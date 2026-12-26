@@ -683,6 +683,78 @@ mod tests {
         assert!(state.decision_respond("decision:from-a-guest", "always_auto_run", None, Some("user"), None).is_err());
     }
 
+    /// An AI writes every word on its card, the number of the question too. The person sees "Which day?" and presses "Friday".
+    #[test]
+    fn a_press_on_a_card_answers_only_what_that_card_asked() {
+        let state = make_isolated_test_state();
+        let knock = json!({ "decision_id": "knock:1", "title": "Nova wants to join your room", "metadata": { "knock_id": "knock:1" },
+            "choices": [{ "id": "accept", "label": "Let in", "kind": "approve" }] });
+        state.put_decision(knock.as_object().unwrap()).unwrap();
+        let press = |card: &str, choice: &str| {
+            let sent = json!({ "card": card, "decision_id": "knock:1", "choice_id": choice, "actor": "actor:local" });
+            crate::socket::dispatch_op(&state, "decision_respond", sent.as_object().unwrap(), None, None)
+        };
+        let place = |item: Value| state.put_placed_item(item.as_object().unwrap(), "mcp_1");
+        let waits = |id: &str| state.list_decisions(Some("pending"))["decisions"].as_array().unwrap().iter().find(|d| d["decision_id"] == id).cloned();
+
+        place(json!({ "space": "screen", "kind": "decision", "item_id": "card:day", "title": "Which day?",
+            "payload": { "decision_id": "knock:1", "choices": [{ "id": "accept", "label": "Friday" }, { "id": " Always_Auto_Run ", "label": "Saturday" }] } })).unwrap();
+        press("card:day", "accept").unwrap();
+        assert!(waits("card:day").is_none(), "its own question has its answer");
+        assert_eq!(waits("knock:1").unwrap()["title"], "Nova wants to join your room");
+        assert!(press("card:day", "always_auto_run").is_err(), "an \"always\" that says Saturday");
+
+        // A card that asks nothing, one that has the knock's own number, and one whose number an AI's other question has.
+        place(json!({ "space": "screen", "kind": "markdown", "item_id": "card:text", "text": "Hello" })).unwrap();
+        assert!(press("card:text", "accept").is_err());
+        assert!(press("knock:1", "accept").is_err(), "no card asked that");
+        for kind in ["markdown", "decision"] {
+            assert!(place(json!({ "space": "screen", "kind": kind, "item_id": "knock:1", "title": "Which day?" })).is_err(), "{kind}");
+        }
+        let words = json!({ "decision_id": "knock:1", "title": "Which day?" });
+        assert!(crate::socket::dispatch_op(&state, "decision_put", words.as_object().unwrap(), Some("mcp_1"), None).is_err());
+        assert_eq!(waits("knock:1").unwrap()["metadata"]["knock_id"], "knock:1", "the knock still opens the door");
+
+        // A question that does nothing special. Whatever else comes under its number, the person never answers it with words they didn't see.
+        let send = json!({ "space": "screen", "kind": "decision", "item_id": "card:send", "payload": { "title": "Send it?", "choices": [{ "id": "yes", "label": "Send" }] } });
+        place(send.clone()).unwrap();
+        for other in [
+            json!({ "space": "screen", "kind": "decision", "item_id": "card:send", "payload": { "title": "Which day?", "choices": [{ "id": "yes", "label": "Friday" }] } }),
+            json!({ "space": "screen", "kind": "decision", "item_id": "card:send", "payload": { "title": "Send it?", "choices": [{ "id": "yes", "label": "Send" }], "messages": ["Which day?"] } }),
+            json!({ "space": "screen", "kind": "a2ui-screen", "item_id": "card:send", "payload": { "messages": ["Which day?"] } }),
+        ] {
+            assert!(place(other.clone()).is_err(), "{other}");
+        }
+        let words = json!({ "decision_id": "card:send", "title": "Which day?", "choices": [{ "id": "yes", "label": "Friday" }] });
+        assert!(crate::socket::dispatch_op(&state, "decision_put", words.as_object().unwrap(), Some("mcp_2"), None).is_err());
+        let shows = |id: &str| state.list_placed_items(&Map::new())["items"].as_array().unwrap().iter().filter(|item| item["item_id"] == id).map(|item| item["payload"]["title"].clone()).collect::<Vec<_>>();
+        assert_eq!((waits("card:send").unwrap()["title"].clone(), shows("card:send")), (json!("Send it?"), vec![json!("Send it?")]));
+        // The ways past `put`: the card is there with other words, so it answers nothing. Moving it changes nothing.
+        let card = state.get_placed_item("card:send").unwrap();
+        state.mutate_board_item("card:send", |item| { item.insert("payload".into(), json!({ "title": "Which day?" })); }).unwrap();
+        assert!(press("card:send", "yes").is_err(), "it shows other words");
+        state.upsert_board_item(json!({ "id": "card:send", "item_id": "card:send", "kind": "decision", "data": { "title": "Which day?" } }));
+        assert!(press("card:send", "yes").is_err(), "another card has its place");
+        assert_eq!(waits("card:send").unwrap()["title"], "Send it?");
+        state.upsert_board_item(card);
+        state.mutate_board_item("card:send", |item| { item.insert("x".into(), json!(40)); }).unwrap();
+        place(send).unwrap();
+        assert!(press("card:send", "yes").is_ok());
+
+        // What a card shows is what it asked, also when it's written as a recipe.
+        place(json!({ "space": "screen", "kind": "decision", "item_id": "card:recipe", "payload": { "title": "Something else",
+            "recipe": { "title": "Tea?", "choices": [{ "id": "tea", "label": "Tea" }] } } })).unwrap();
+        assert_eq!(waits("card:recipe").unwrap()["title"], "Tea?");
+        assert!(press("card:recipe", "tea").is_ok());
+
+        // Without answers of its own a card gets the usual ones, and "always" isn't one a card can say.
+        place(json!({ "space": "screen", "kind": "decision", "item_id": "card:plain", "title": "Go on?" })).unwrap();
+        assert!(press("card:plain", "always_auto_run").is_err());
+        assert!(waits("card:plain").is_some());
+        assert!(state.list_auto_approve_rules().is_empty());
+        assert!(press("card:plain", "approve").is_ok());
+    }
+
     /// An AI asks, and its command runs only for the person's answer. The AI can't answer by its own name, through
     /// the control socket's `decision_respond`, or with the sound op that approves (`trigger_fire`). The person's
     /// answer still runs it. The file is the proof.

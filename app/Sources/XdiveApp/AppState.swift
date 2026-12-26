@@ -1499,10 +1499,10 @@ final class AppState: ObservableObject {
             guard let self else { return }
             if type == "item:put" { itemsDrawn += 1 }
             if type == "decision:respond" {
-                guard let id = payload["decision_id"] as? String, let choice = payload["choice_id"] as? String else { return }
+                guard let card = payload["item_id"] as? String, let choice = payload["choice_id"] as? String else { return }
                 let modality = payload["modality"] as? String ?? "click"
                 Task { @MainActor [weak self] in
-                    await self?.respondToDecision(id: id, choice: choice, modality: modality)
+                    await self?.respondToDecision(id: card, choice: choice, modality: modality, onCard: true)
                     await self?.refreshPendingDecisions()
                 }
             } else if type == "worker:focus",

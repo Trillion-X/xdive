@@ -3067,13 +3067,9 @@ export class ScreenLayerHostApp {
           onScreenAction: (id, action, detail) => {
             this.emit('screen:action', { item_id: id, action, detail });
             this.transport.sendWs({ type: 'screen:action', item_id: id, action, detail });
-            if (action === 'decision:respond' && typeof detail.decision_id === 'string' && typeof detail.choice_id === 'string') {
-              this.respondDecision(
-                detail.decision_id,
-                detail.choice_id,
-                typeof detail.modality === 'string' ? detail.modality : 'click',
-                this.state.actor,
-              );
+            if (action === 'decision:respond' && typeof detail.choice_id === 'string') {
+              // Its maker wrote everything in `detail`, a number of a question too. `id` is the card that was pressed.
+              this.respondDecision(id, detail.choice_id, typeof detail.modality === 'string' ? detail.modality : 'click');
             } else if (action === 'safety:action-preview:resolve' && typeof detail.decision === 'string') {
               this.transport.postRest(`/api/safety/action-preview/${encodeURIComponent(id)}/resolve`, {
                 decision: detail.decision,
@@ -3238,20 +3234,9 @@ export class ScreenLayerHostApp {
     this.renderLinks();
   }
 
-  private respondDecision(
-    decisionId: string,
-    choiceId: string,
-    modality = 'click',
-    actor = this.state.actor,
-  ): void {
-    const payload = {
-      decision_id: decisionId,
-      choice_id: choiceId,
-      modality,
-      actor,
-    };
+  private respondDecision(itemId: string, choiceId: string, modality = 'click'): void {
     // Only the app hears it, and it answers for the person. The service takes no answer from a page: any program could send one.
-    this.emit('decision:respond', payload);
+    this.emit('decision:respond', { item_id: itemId, choice_id: choiceId, modality });
   }
 
   private renderChrome(): void {
@@ -4326,7 +4311,7 @@ export class ScreenLayerHostApp {
       exitReplay: () => this.exitReplay(),
       patchScreenItem: (itemId, ops, actor, note) => this.patchScreenItem(itemId, ops, actor, note),
       revertScreenItem: (itemId, targetVersionId, actor) => this.revertScreenItem(itemId, targetVersionId, actor),
-      respondDecision: (decisionId, choiceId, modality, actor) => this.respondDecision(decisionId, choiceId, modality, actor),
+      respondDecision: (itemId, choiceId, modality) => this.respondDecision(itemId, choiceId, modality),
       reviseDraftLine: (draftId, lineSelector, newText, actor) => this.reviseDraftLine(draftId, lineSelector, newText, actor),
       setSpeechFocus: (utterance, keywords, nowMs) => this.setSpeechFocus(utterance, keywords, nowMs),
       getClutterMetrics: () => this.getClutterMetrics(),

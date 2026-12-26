@@ -97,6 +97,20 @@ import WebKit
         }
     }
 
+    /// An AI writes the whole card. Whatever number it puts on it, the press says which card it was.
+    @Test func aPressOnACardSaysWhichCardItWas() async throws {
+        let page = try await DrawingPage()
+        try await page.run(App.scriptForPutItem(["id": "card:day", "kind": "decision", "made_by": "Juno", "x": 40, "y": 60, "data": ["recipe": [
+            "decision_id": "knock:1", "title": "Which day?", "choices": [["id": "accept", "label": "Friday"]]]]]))
+        try await page.run(App.scriptForSetInteractive(true))
+        let button = "document.querySelector('[data-decision-choice=\"accept\"]')"
+        for _ in 0..<250 where try await page.ask("\(button) === null") { try await Task.sleep(for: .milliseconds(20)) }
+        try await page.run("\(button).click()")
+        for _ in 0..<50 where !page.told.contains(where: { $0.type == "decision:respond" }) { try await Task.sleep(for: .milliseconds(20)) }
+        let said = page.told.filter { $0.type == "decision:respond" }.map { $0.payload.compactMapValues { $0 as? String } }
+        #expect(said == [["item_id": "card:day", "choice_id": "accept", "modality": "click"]])
+    }
+
     /// The app says the same to the page on every screen. A line shows where it was drawn, and nowhere else.
     @Test func aLineIsOnTheScreenItWasDrawnOn() async throws {
         let both = [DrawingPage.left, DrawingPage.right], line = ScreenLayerOp(kind: "line", nums: [1300, 100, 1500, 100])

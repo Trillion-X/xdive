@@ -451,7 +451,7 @@ pub fn dispatch_op(
             Ok(state.list_decisions(status_filter))
         }
         "decision_put" | "proactive_suggest" if crate::surfaces_party::is_an_ai(client) => {
-            state.put_decision(&crate::state::question_in_words(req))
+            state.ask_in_words(req, None)
         }
         "decision_put" | "proactive_suggest" => state.put_decision(req),
         "decision_respond" => {
@@ -470,6 +470,9 @@ pub fn dispatch_op(
                 .and_then(|v| v.as_str())
                 .or(client)
                 .or(Some("actor:local"));
+            if let Some(card) = req.get("card").and_then(Value::as_str) {
+                return state.answer_a_card(card, choice_id, modality, actor);
+            }
             let metadata = req.get("metadata").cloned();
             state.decision_respond(decision_id, choice_id, modality, actor, metadata)
         }

@@ -177,6 +177,23 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(capturedRequests.count == requestsBefore)
     }
 
+    /// An AI wrote the card, so a number on it says nothing about which question the person saw.
+    @Test func aPressOnACardGoesToTheServiceAsThatCard() async throws {
+        let (state, store, suite) = try makeIsolatedState()
+        defer { store.removePersistentDomain(forName: suite) }
+        state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
+        let asked = AsyncStream<[String: String]>.makeStream()
+        state.controlSocketSend = { _, payload, _ in
+            if payload["op"] as? String == "decision_respond" { asked.continuation.yield(payload.compactMapValues { $0 as? String }) }
+            return ["value": ["ok": true]]
+        }
+        let pressed = try #require(state.overlay.screenLayer.onBridgeEvent)
+        pressed("decision:respond", ["decision_id": "knock:1", "choice_id": "accept"])  // no card, so no answer
+        pressed("decision:respond", ["item_id": "card:day", "decision_id": "knock:1", "choice_id": "accept"])
+        var sent = asked.stream.makeAsyncIterator()
+        #expect(await sent.next() == ["op": "decision_respond", "card": "card:day", "choice_id": "accept", "modality": "click", "actor": "actor:local"])
+    }
+
     @Test func aQuestionComesBackWhenTheServiceDidNotTakeTheAnswer() async throws {
         let (state, store, suite) = try makeIsolatedState()
         defer { store.removePersistentDomain(forName: suite) }

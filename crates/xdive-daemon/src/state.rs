@@ -1743,7 +1743,11 @@ fn trim_bounded(s: &str, max_chars: usize) -> String {
 
 // ------------------------------------------------------------------ Unified Decisions & Auto-Approve Rules
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn number_taken() -> DaemonError {
+    DaemonError::Forbidden("The person still has an open question with this number. Use another one.".to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DecisionChoice {
     pub id: String,
     pub label: String,
@@ -1756,6 +1760,15 @@ pub struct DecisionChoice {
     pub metadata: Map<String, Value>,
 }
 
+/// On a question that a placed card asked: the mark of what the card showed. Only the service writes it.
+const ON_A_CARD: &str = "on_a_card";
+
+/// Changes with what a card shows, and stays when it only moves or somebody reacts to it.
+fn what_a_card_shows(item: &Value) -> String {
+    let shown = ["kind", "title", "payload", "data", "messages", "recipe", "spec", "version_tree"].map(|part| &item[part]);
+    sha256_hex(json!(shown).to_string().as_bytes())
+}
+
 /// What an AI asks the person, as the card shows it: words. A command, a rule, or an "always allow" under another name
 /// would be an answer the person never saw, so none of them comes along.
 pub(crate) fn question_in_words(req: &Map<String, Value>) -> Map<String, Value> {
@@ -1763,7 +1776,7 @@ pub(crate) fn question_in_words(req: &Map<String, Value>) -> Map<String, Value> 
     let mut asked: Map<String, Value> = req.iter().filter(|(key, _)| shown.contains(&key.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
     for list in ["choices", "options"] {
         let Some(answers) = asked.get_mut(list).and_then(Value::as_array_mut) else { continue };
-        answers.retain(|answer| answer.get("id").unwrap_or(answer).as_str() != Some("always_auto_run"));
+        answers.retain(|answer| !answer.get("id").unwrap_or(answer).as_str().is_some_and(|id| id.trim().eq_ignore_ascii_case("always_auto_run")));
         for answer in answers.iter_mut().filter_map(Value::as_object_mut) {
             answer.retain(|key, _| ["id", "label", "variant"].contains(&key.as_str()));
         }
@@ -6611,8 +6624,14 @@ impl DaemonState {
             arg.insert("layer".to_string(), Value::String(self.active_layer_path()));
         }
 
+        // The card that has this number now, when it asked something that is still open.
+        let mut asked_before = None;
         let (placed, count) = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let number = arg.get("item_id").and_then(Value::as_str).unwrap_or_default().trim();
+            if guard.decisions.get(number).is_some_and(|open| open.chosen_id.is_none()) {
+                asked_before = Some(guard.placed_items.iter().find(|item| item["item_id"] == number).cloned());
+            }
             if let Some(router) = &self.engines.turn_router {
                 if let Some(ffi_res) = router.placed_items_op(&json!({
                     "op": "put",
@@ -6657,11 +6676,14 @@ impl DaemonState {
             .unwrap_or("")
             .to_string();
         let payload = placed.get("payload").cloned().unwrap_or_else(|| json!({}));
+        // What the page draws when it's there.
+        let payload = payload.get("recipe").filter(|recipe| recipe.is_object()).cloned().unwrap_or(payload);
 
+        let mut taken = asked_before.is_some();
         if is_question(&placed) {
             let mut dec_body = Map::new();
             dec_body.insert("decision_id".to_string(), Value::String(item_id.clone()));
-            dec_body.insert("item_id".to_string(), Value::String(item_id));
+            dec_body.insert("item_id".to_string(), Value::String(item_id.clone()));
             dec_body.insert("made_by".to_string(), Value::String(made_by));
             if let Some(title) = req
                 .get("title")
@@ -6689,7 +6711,13 @@ impl DaemonState {
                     dec_body.insert(key.to_string(), val.clone());
                 }
             }
-            let _ = self.put_decision(&question_in_words(&dec_body));
+            taken = self.ask_in_words(&dec_body, Some(&placed)).is_err();
+        }
+        if taken {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            guard.placed_items.retain(|item| item["item_id"] != item_id.as_str());
+            guard.placed_items.extend(asked_before.flatten());
+            return Err(number_taken());
         }
 
         self.tell_sticker(&placed);
@@ -7438,7 +7466,42 @@ impl DaemonState {
         }
     }
 
+    /// A question from somebody else than the person's own app: words, and never in the place of another one that is still open.
+    pub fn ask_in_words(&self, req: &Map<String, Value>, card: Option<&Value>) -> Result<Value, DaemonError> {
+        let mut asked = question_in_words(req);
+        if let Some(card) = card {
+            asked.insert("metadata".to_string(), json!({ ON_A_CARD: what_a_card_shows(card) }));
+        }
+        self.put_question(&asked, false)
+    }
+
+    /// The person pressed an answer on a card. Its maker wrote every word on it, so the press answers what this card asked,
+    /// whatever number the card names, only while it shows what it asked, and never with "always".
+    pub fn answer_a_card(&self, item_id: &str, choice_id: &str, modality: Option<&str>, actor: Option<&str>) -> Result<Value, DaemonError> {
+        let id = item_id.trim();
+        let always = |word: &str| word.trim().eq_ignore_ascii_case("always_auto_run");
+        {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            let nothing = || DaemonError::NotFound("This card asked nothing.".to_string());
+            let asked = guard.decisions.get(id).ok_or_else(nothing)?;
+            let shown = asked.metadata[ON_A_CARD].as_str().ok_or_else(nothing)?;
+            let card = guard.placed_items.iter().find(|item| item["item_id"] == id || item["id"] == id);
+            if card.map(what_a_card_shows).as_deref() != Some(shown) {
+                return Err(DaemonError::Forbidden("This card has changed since it asked. The question waits in xDive's own window.".to_string()));
+            }
+            let picked = asked.choices.iter().find(|c| c.id == choice_id.trim() || c.kind == choice_id.trim());
+            if picked.is_some_and(|c| always(&c.id) || always(&c.kind)) {
+                return Err(DaemonError::Forbidden("\"Always\" is only said in xDive's own window, not on a card.".to_string()));
+            }
+        }
+        self.decision_respond(id, choice_id, modality, actor, None)
+    }
+
     pub fn put_decision(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        self.put_question(req, true)
+    }
+
+    fn put_question(&self, req: &Map<String, Value>, by_the_app: bool) -> Result<Value, DaemonError> {
         let dec_id = req
             .get("decision_id")
             .and_then(|v| v.as_str())
@@ -7578,6 +7641,10 @@ impl DaemonState {
 
         {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(open) = guard.decisions.get(&dec_id).filter(|open| !by_the_app && open.chosen_id.is_none()) {
+                let same = (&open.title, &open.summary, &open.choices, &open.metadata) == (&decision.title, &decision.summary, &decision.choices, &decision.metadata);
+                return if same { Ok(json!({ "ok": true, "decision": open })) } else { Err(number_taken()) };
+            }
             guard.decisions.insert(dec_id, decision.clone());
         }
 

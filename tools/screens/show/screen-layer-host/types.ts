@@ -463,7 +463,7 @@ export interface XdiveLayerBridge {
   exitReplay(): void;
   patchScreenItem(itemId: string, ops: unknown[], actor?: string, note?: string): RecipeVersionNode;
   revertScreenItem(itemId: string, targetVersionId: string, actor?: string): RecipeVersionNode;
-  respondDecision(decisionId: string, choiceId: string, modality?: string, actor?: string): void;
+  respondDecision(itemId: string, choiceId: string, modality?: string): void;
   reviseDraftLine(draftId: string, lineSelector: number | string, newText: string, actor?: string): void;
   setSpeechFocus(utterance: string, keywords?: string[], nowMs?: number): ClutterMetrics;
   getClutterMetrics(): ClutterMetrics;

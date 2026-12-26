@@ -1051,7 +1051,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 );
             };
             // Whoever asks here has no name, so it is a question in words, as an AI's is.
-            match state.put_decision(&crate::state::question_in_words(obj)) {
+            match state.ask_in_words(obj, None) {
                 Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }

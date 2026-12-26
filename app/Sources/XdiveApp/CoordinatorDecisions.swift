@@ -379,9 +379,10 @@ extension AppState {
 
     /// 1-click decision response directly from Swift:
     /// takes the question away at once, and brings it back when the service didn't take the answer.
+    /// `onCard`: pressed on a placed card, and `id` is that card's. An AI wrote its words, so the service only takes it for what the card asked.
     @MainActor
     @discardableResult
-    func respondToDecision(id: String, choice: String, modality: String = "click") async -> Bool {
+    func respondToDecision(id: String, choice: String, modality: String = "click", onCard: Bool = false) async -> Bool {
         let decisionID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         let choiceID = choice.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !decisionID.isEmpty, !choiceID.isEmpty else { return false }
@@ -408,7 +409,7 @@ extension AppState {
         // Over the socket, because there the service knows that it is this app that asks. Nobody else answers for the person.
         let reply = await askService([
             "op": "decision_respond",
-            "decision_id": decisionID,
+            onCard ? "card" : "decision_id": decisionID,
             "choice_id": choiceID,
             "modality": modality,
             "actor": "actor:local",
