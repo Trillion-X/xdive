@@ -501,7 +501,7 @@ import XdiveCore
 
     // MARK: The rows
 
-    private static func rows() throws -> [[String: Any]] {
+    static func rows() throws -> [[String: Any]] {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../crates/xdive-daemon/read-data/tours.json").standardizedFileURL
         return try #require((try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])?["tours"] as? [[String: Any]])
     }

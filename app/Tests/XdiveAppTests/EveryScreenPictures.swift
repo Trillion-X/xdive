@@ -465,6 +465,20 @@ struct EveryScreenPictures {
         }
     }
 
+    @Test func tourKeys() async throws {
+        for (index, tour) in try TourTests.rows().enumerated() {
+            for (step, row) in (tour["steps"] as? [[String: Any]] ?? []).enumerated() where row["keys"] != nil {
+                for (phase, time) in [("stage", nil), ("cursor", 14.0)] as [(String, Double?)] {
+                    let name = "tour--\(index)-\(step)--\(phase)"
+                    for dark in [false, true] where name.hasPrefix(Self.only) {
+                        let image = await SampleTour.picture(tour, step: step, at: time, on: CGSize(width: 1470, height: 956), desk: nil, state: try state(), everybody: Self.eight, isDark: dark)
+                        try write(NSBitmapImageRep(cgImage: try #require(image)), "\(name)--\(dark ? "dark" : "light")")
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: Settings
 
     @Test func settings() async throws {
