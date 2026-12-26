@@ -98,8 +98,10 @@ import XdiveCore
         desk.click()
         desk.pass(29)
         #expect(desk.you != nil && desk.yours.last?.gone == false)
-        desk.pass(2)
-        #expect(desk.you == nil && desk.yours.last?.gone == true)
+        desk.pass(1.1)
+        #expect(desk.day.cursors.yours == nil && desk.yours.last?.gone == true)
+        desk.pass(1.5)
+        #expect(desk.you == nil, "the arrow has flown home")
     }
 
     @Test func aBurstWaitsForOneFrameAndPlaysOnlyAFewTimes() throws {

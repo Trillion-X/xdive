@@ -43,7 +43,8 @@ public struct HandWave: Sendable {
         if turns.count < 2 { isTold = false }
         guard turns.count >= numbers.turns, !isTold else { return nil }
         isTold = true
-        return turns.flatMap(\.over)
+        // The way to the first turn can start across the screen. The wave lies between turns.
+        return turns.dropFirst().flatMap(\.over)
     }
 
     /// It does something else now.

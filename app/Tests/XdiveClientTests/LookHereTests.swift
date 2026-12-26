@@ -85,6 +85,15 @@ import XdiveCore
         #expect(ok == true && sent.hasPrefix("Look over here!") && sent.contains("Send"))
     }
 
+    @Test func theTripToTheFirstTurnIsNotPartOfTheWave() throws {
+        let desk = try Desk([])
+        desk.look.nameForFriends = { "Alex" }
+        let spot = CGPoint(x: 1350, y: 850)
+        desk.wave(at: spot)
+        let box = try #require(desk.hand.rings.first?.thing.rect)
+        #expect(abs(box.midX - spot.x) < 1 && abs(box.midY - spot.y) < 1)
+    }
+
     @Test func aLookNeedsOneUnbrokenStay() async throws {
         let desk = try Desk()
         desk.wave(at: Self.middle)
