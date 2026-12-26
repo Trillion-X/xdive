@@ -701,10 +701,6 @@
       "part_of": "screen:xdive/first-minute"
     },
     {
-      "symbol": "ShowTable",
-      "part_of": "screen:xdive/first-minute"
-    },
-    {
       "symbol": "ToursSection",
       "part_of": "screen:xdive/pane-general"
     }

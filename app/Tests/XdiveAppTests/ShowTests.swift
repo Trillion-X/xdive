@@ -95,6 +95,13 @@ import Testing
         }
     }
 
+    // MARK: What there is to see
+
+    @Test @MainActor func `the picture on their page is there, on paper that is torn`() throws {
+        let dinner = try #require(ShowPage.dinner)
+        #expect(dinner.width >= 1400 && ![.none, .noneSkipFirst, .noneSkipLast].contains(dinner.alphaInfo))
+    }
+
     // MARK: Ways through it
 
     @Test func `it plays, waits for them, and goes on after their click`() {

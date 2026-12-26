@@ -213,6 +213,13 @@ enum ShowType {
     static func display(_ size: CGFloat) -> Font { .custom("CalSans-Regular", fixedSize: size) }
 }
 
+/// What is painted for the film.
+enum ShowPainting {
+    static func named(_ name: String) -> CGImage? {
+        Bundle.xdiveApp.url(forResource: name, withExtension: "webp").flatMap(NSImage.init(contentsOf:))?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+}
+
 // MARK: - The page
 
 /// The page everybody works on: an invitation. Each part of it comes from another hand.
@@ -222,15 +229,15 @@ struct ShowPage: View {
     let ink: Color
 
     private static let title = "Friday dinner", lines = ["Pasta, the good one", "Lemon cake"]
+    static let dinner = ShowPainting.named("show-dinner")
     private func part(_ name: String) -> Double { page.parts[name] ?? 0 }
     private func typed(_ words: String, _ part: Double) -> String { String(words.prefix(Int((min(max(part, 0), 1) * Double(words.count)).rounded(.up)))) }
 
     var body: some View {
-        let u = page.size.width / 236, shape = RoundedRectangle(cornerRadius: 15 * u, style: .continuous), picture = part("picture")
+        let u = page.size.width / 236, shape = RoundedRectangle(cornerRadius: 15 * u, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
-            ShowTable(size: CGSize(width: page.size.width - 20 * u, height: 124 * u)).clipShape(RoundedRectangle(cornerRadius: 9 * u, style: .continuous))
-                .opacity(min(picture * 3, 1)).scaleEffect(0.8 + 0.2 * ShowEase.back(picture))
-                .background { RoundedRectangle(cornerRadius: 9 * u, style: .continuous).fill(Color.black.opacity(0.045)) }
+            // The picture's place is empty until somebody brings it.
+            RoundedRectangle(cornerRadius: 9 * u, style: .continuous).fill(Color.black.opacity(0.045 * (1 - min(part("picture") * 3, 1)))).frame(height: 124 * u)
             Text(typed(Self.title, part("title"))).font(ShowType.display(28 * u)).foregroundStyle(Color(hex: "#17150F"))
                 .frame(height: 36 * u, alignment: .leading).padding(.top, 10 * u)
             ForEach(Array(Self.lines.enumerated()), id: \.offset) { index, line in row(Text(typed(line, part("lines") * 3 - Double(index))), u) }
@@ -239,12 +246,26 @@ struct ShowPage: View {
         }
         .padding(10 * u)
         .frame(width: page.size.width, height: page.size.height, alignment: .topLeading)
-        .background { shape.fill(Color(hex: "#FFFDF8")) }
+        .background { dinner(u, shade: Color(hex: "#CFC4EA")).clipShape(shape) }
+        // Its own edge and its own shadow, under all that lies on it.
+        .background { shape.fill(Color(hex: "#FFFDF8")).overlay { shape.strokeBorder(.white.opacity(0.9), lineWidth: 1) }.shadow(color: .black.opacity(0.42), radius: 26 * u, y: 14 * u) }
+        .overlay { dinner(u) }
         .overlay(alignment: .topLeading) { note(u) }
-        .overlay { shape.strokeBorder(.white.opacity(0.9), lineWidth: 1) }
-        .shadow(color: .black.opacity(0.42), radius: 26 * u, y: 14 * u)
         .rotationEffect(.degrees(page.turn))
         .scaleEffect(max(page.here, 0.001))
+    }
+
+    /// A dinner on a torn sheet of paper: five are at it already, in the colours of those who are on this page, and one fork is free.
+    /// Whoever brings it puts it down as one does with paper, a little crooked and over the edge. `shade`: only the shadow it throws on
+    /// the page, one flat edge as this hand paints it, which comes closer as the sheet comes down.
+    @ViewBuilder private func dinner(_ u: CGFloat, shade: Color? = nil) -> some View {
+        let here = part("picture"), down = ShowEase.back(here), away = shade == nil ? 0 : u * (1 + 3 * (1 - down))
+        if here > 0, let picture = Self.dinner {
+            Image(decorative: picture, scale: 1).renderingMode(shade == nil ? .original : .template).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                .foregroundStyle(shade ?? .clear).frame(width: 214 * u)
+                .rotationEffect(.degrees(-1.2 - 5 * (1 - down))).scaleEffect(0.8 + 0.2 * down).opacity(min(here * 3, 1))
+                .position(x: page.size.width / 2 + 2.4 * away, y: 65 * u + 2.8 * away)
+        }
     }
 
     private func row(_ text: some View, _ u: CGFloat) -> some View {
@@ -272,48 +293,6 @@ struct ShowPage: View {
                 .rotationEffect(.degrees(-4)).offset(x: 119 * u, y: 221 * u)
         }
     }
-}
-
-/// A table set for everybody, seen from above.
-struct ShowTable: View {
-    let size: CGSize
-
-    private static let food = [("#F6C453", "#D9861F"), ("#F0633F", "#B8321F"), ("#8FBF5A", "#4C7F2C"), ("#F6C453", "#D9861F"), ("#F28DA0", "#C24A66")]
-
-    var body: some View {
-        Canvas { context, _ in paint(&context) }.frame(width: size.width, height: size.height)
-    }
-
-    private func paint(_ context: inout GraphicsContext) {
-        let h: CGFloat = size.height, r: CGFloat = h * 0.62, middle = CGPoint(x: size.width * 0.5, y: h * 0.56)
-        let far = CGPoint(x: size.width, y: h)
-        context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(Self.shades("#F3B27A", "#D9643F", "#8C2F39"), startPoint: .zero, endPoint: far))
-        context.drawLayer { layer in
-            layer.addFilter(.shadow(color: .black.opacity(0.35), radius: h * 0.09, y: h * 0.05))
-            layer.fill(Self.oval(middle, r * 1.62, r * 0.92), with: .linearGradient(Self.shades("#FFF3DF", "#F1D6AE"), startPoint: .zero, endPoint: far))
-        }
-        for (index, food) in Self.food.enumerated() {
-            let turn: Double = Double(index) / 5 * 2 * Double.pi - Double.pi / 2
-            let at = CGPoint(x: middle.x + CGFloat(cos(turn)) * r * 1.08, y: middle.y + CGFloat(sin(turn)) * r * 0.55)
-            context.drawLayer { layer in
-                layer.addFilter(.shadow(color: .black.opacity(0.22), radius: h * 0.03, y: h * 0.018))
-                layer.fill(Self.oval(at, h * 0.155, h * 0.135), with: .color(.white))
-            }
-            ball(&context, at, h * 0.082, food.0, food.1)
-        }
-        // The candle in the middle lights it.
-        let glow = Gradient(colors: [Color(hex: "#FFF6C9").opacity(0.95), Color(hex: "#FFD66B").opacity(0)])
-        context.fill(Self.oval(middle, h * 0.4, h * 0.4), with: .radialGradient(glow, center: middle, startRadius: 0, endRadius: h * 0.34))
-        ball(&context, middle, h * 0.05, "#FFFFFF", "#FFE9A6")
-    }
-
-    private func ball(_ context: inout GraphicsContext, _ at: CGPoint, _ r: CGFloat, _ from: String, _ to: String) {
-        let lit = CGPoint(x: at.x - r * 0.35, y: at.y - r * 0.4)
-        context.fill(Self.oval(at, r, r), with: .radialGradient(Self.shades(from, to), center: lit, startRadius: 0, endRadius: r * 1.5))
-    }
-
-    private static func oval(_ at: CGPoint, _ x: CGFloat, _ y: CGFloat) -> Path { Path(ellipseIn: CGRect(x: at.x - x, y: at.y - y, width: x * 2, height: y * 2)) }
-    private static func shades(_ all: String...) -> Gradient { Gradient(colors: all.map { Color(hex: $0) }) }
 }
 
 extension Color {
