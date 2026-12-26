@@ -238,6 +238,15 @@ import XdiveCore
         #expect(run.world.did == ["stop"])
     }
 
+    /// Also before there is a first step: the service answers, and nothing comes of it any more.
+    @Test func escBeforeItBeginsEndsItToo() async throws {
+        let run = Run([Self.icon]), tour = try #require(run.world.first)
+        run.world.onAsk = { [weak guide = run.guide] in guide?.stop() }
+        #expect(await run.guide.start(tour, now: 0) == nil)
+        await run.pass(2)
+        #expect(run.ended == 1 && run.guide.step == nil && run.said == nil && run.guide.light == .init() && run.world.did == ["stop"])
+    }
+
     @Test func whoListensToTheirMacPressesEverythingThemselves() async throws {
         let run = Run([Self.icon])
         run.world.isListening = true

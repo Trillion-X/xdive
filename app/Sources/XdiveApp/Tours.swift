@@ -35,10 +35,13 @@ import XdiveCore
 
     // MARK: One of them
 
-    /// `window`: somebody else's cursor shows it, and is theirs again when it is over.
-    func start(_ tour: Tour, with pointer: GuideCursor? = nil, in window: GuideWindow? = nil, then: @escaping @MainActor () -> Void = {}) async {
-        guard run == nil, let world = world?() else { return then() }
-        let isOwn = pointer == nil, pointer = pointer ?? GuideCursor(on: world), window = window ?? GuideWindow(pointer), guide = TourGuide(world: world, pointer: pointer), stage = TourStage(guide)
+    /// `window`: somebody else's cursor shows it, and is theirs again when it is over. `dark`: the screens that are dark already.
+    func start(_ tour: Tour, with pointer: GuideCursor? = nil, in window: GuideWindow? = nil, dark: [DarkScreen] = [], then: @escaping @MainActor () -> Void = {}) async {
+        guard run == nil, let world = world?() else {
+            DarkScreen.rise(dark)
+            return then()
+        }
+        let isOwn = pointer == nil, pointer = pointer ?? GuideCursor(on: world), window = window ?? GuideWindow(pointer), guide = TourGuide(world: world, pointer: pointer), stage = TourStage(guide, in: dark)
         // Out of its icon, also when it was only on the stage until now.
         if !pointer.isHere { pointer.begin(now: BuddyModel.now) }
         // Esc ends it wherever the person is. It is theirs again in the same moment.
@@ -50,7 +53,7 @@ import XdiveCore
             problem = why
             return ended(isOwn)
         }
-        guard run != nil else { return }  // all of it was true already
+        guard run?.guide === guide else { return }  // all of it was true already, or they stopped it
         problem = nil
         window.allowsBecomingKey = false
         if isOwn { window.begin() }

@@ -57,7 +57,10 @@ import XdiveCore
     var held: NSEvent.ModifierFlags = []
     func keys(_ shortcut: String) -> [String] { ["talk": Shortcut.modifierOnly([.control, .option]), "room": StepBack.keys, "draw": Shortcut("cmd+shift+d")][shortcut]??.keyCaps ?? [] }
 
+    /// What happens while the service still answers.
+    var onAsk: () -> Void = {}
     func ask(_ request: [String: Any]) async -> [String: Any]? {
+        onAsk()
         guard answers else { return nil }
         if request["stop"] != nil {
             did.append("stop")

@@ -262,11 +262,15 @@ import XdiveCore
     // MARK: What the person does with it
 
     /// The tour that has the trigger `first-minute-ended`. By then they agreed to what is sent, or not: that is the tour's to look at.
-    func showRound(with pointer: GuideCursor, then: @escaping @MainActor () -> Void) {
+    func showRound(with pointer: GuideCursor, in dark: [DarkScreen], then: @escaping @MainActor () -> Void) {
         Task {
             if state.tours.first == nil { await state.tours.refresh() }
-            guard let tour = state.tours.first else { return then() }
-            await state.tours.start(tour, with: pointer, in: window(), then: then)
+            // Its window is gone when somebody has asked for the first minute anew.
+            guard let tour = state.tours.first, let window = window() else {
+                DarkScreen.rise(dark)
+                return then()
+            }
+            await state.tours.start(tour, with: pointer, in: window, dark: dark, then: then)
         }
     }
 

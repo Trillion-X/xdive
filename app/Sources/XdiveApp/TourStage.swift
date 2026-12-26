@@ -18,7 +18,11 @@ struct TourLight {
     private var lamp = (on: CGPoint.zero, wide: 0.0, share: 0.0)
     private var rings: [Ring] = [], blinks = -1.0
 
-    init(_ look: TourLook, isCalm: Bool) { (self.look, self.isCalm, on) = (look, isCalm, LightOnMotion(MacLook.current.rows(), isCalm: isCalm)) }
+    /// `isDark`: it is dark already, as the first minute leaves it.
+    init(_ look: TourLook, isCalm: Bool, isDark: Bool = false) {
+        (self.look, self.isCalm, on) = (look, isCalm, LightOnMotion(MacLook.current.rows(), isCalm: isCalm))
+        if isDark { on.go(to: [], by: 100) }
+    }
 
     /// Nothing is left of it to see.
     var isGone: Bool { on.isGone && rings.isEmpty }
@@ -76,7 +80,7 @@ struct TourLight {
     /// What xdive's cursor draws to show how: the same ink and the same ring as the person's, in its own colour.
     private let hand = HandMarks()
     private var light: TourLight
-    private var floors: [(panel: ShowPanel, floor: ShowFloor, screen: NSScreen)] = []
+    private var floors: [DarkScreen]
     /// The words can be pressed, so they have a window of their own, as big as their place.
     private lazy var words: ShowPanel = {
         let panel = ShowPanel(contentRect: .zero, floatingLevel: ShowTheatre.below, resizable: false)
@@ -86,8 +90,9 @@ struct TourLight {
     private var frames: CADisplayLink?
     private var last = 0.0, bells = 0, wasDark = false, isOver = false
 
-    init(_ guide: TourGuide, isCalm: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
-        (self.guide, light) = (guide, TourLight(guide.look, isCalm: isCalm))
+    /// `dark`: the screens the first minute leaves in the dark. It goes on with them.
+    init(_ guide: TourGuide, in dark: [DarkScreen] = [], isCalm: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+        (self.guide, floors, light) = (guide, dark, TourLight(guide.look, isCalm: isCalm, isDark: !dark.isEmpty))
         sound = ShowSound(isOn: UserDefaults.standard.object(forKey: ShowTheatre.soundKey) as? Bool ?? true) { Bundle.xdiveApp.url(forResource: "show-\($0.rawValue)", withExtension: "m4a") }
         super.init()
         guide.onPress = { [weak self] at in
@@ -121,21 +126,23 @@ struct TourLight {
         NotificationCenter.default.addObserver(self, selector: #selector(raise), name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
-    /// One floor for each screen. A screen can come or go in between.
+    /// One floor for each screen. A screen can come or go in between, and on those that stay it stays dark.
     @objc private func raise() {
-        frames?.invalidate()
-        floors.forEach { $0.panel.orderOut(nil) }
-        floors = NSScreen.screens.map { screen in
-            let panel = ShowPanel(contentRect: screen.frame, floatingLevel: ShowTheatre.below, resizable: false), floor = ShowFloor(on: screen, drawer)
-            panel.setFrame(screen.frame, display: false)
-            (panel.contentView, panel.ignoresMouseEvents, panel.allowsBecomingKey) = (floor, true, false)
-            let stands = NSHostingView(rootView: TourFloorView(guide: guide, hand: hand, screen: OwnControls.shared(screen.frame)))
-            (stands.frame, stands.autoresizingMask) = (floor.bounds, [.width, .height])
-            floor.addSubview(stands)
-            return (panel, floor, screen)
+        let screens = NSScreen.screens, had = floors
+        floors = screens.map { screen in
+            guard var one = had.first(where: { $0.fits(screen) }) else { return DarkScreen(screen, drawer, level: ShowTheatre.below) }
+            one.screen = screen
+            return one
         }
-        hand.screens = NSScreen.screens.map { OwnControls.shared($0.visibleFrame) }
-        let link = (floors.first?.screen ?? NSScreen.main)?.displayLink(target: self, selector: #selector(frame(_:)))
+        had.filter { one in !floors.contains { $0.panel === one.panel } }.forEach { $0.panel.orderOut(nil) }
+        frames?.invalidate()
+        for one in floors {
+            (one.panel.ignoresMouseEvents, one.panel.allowsBecomingKey, one.panel.onCancel) = (true, false, nil)
+            one.floor.layer?.backgroundColor = nil
+            one.floor.front = NSHostingView(rootView: TourFloorView(guide: guide, hand: hand, screen: one.frame))
+        }
+        hand.screens = screens.map { OwnControls.shared($0.visibleFrame) }
+        let link = floors.first?.screen.displayLink(target: self, selector: #selector(frame(_:)))
         link?.add(to: .main, forMode: .common)
         (frames, last) = (link, 0)
     }
@@ -156,12 +163,11 @@ struct TourLight {
         }
         sound.go(by: passed)
         go(round: guide.pointer.glide.current, at: now)
-        for (panel, floor, screen) in floors {
-            guard !light.isGone else { panel.orderOut(nil); continue }
-            if !panel.isVisible { panel.orderFrontRegardless() }
-            let frame = OwnControls.shared(screen.frame)
-            floor.dark.show(light.dark(at: now), in: frame, atLeast: guide.look.dark)
-            drawer?.draw(light.picture(on: frame, at: now), on: floor.paper, scale: floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue)
+        for one in floors {
+            guard !light.isGone else { one.panel.orderOut(nil); continue }
+            if !one.panel.isVisible { one.panel.orderFrontRegardless() }
+            one.floor.dark.show(light.dark(at: now), in: one.frame, atLeast: guide.look.dark)
+            drawer?.draw(light.picture(on: one.frame, at: now), on: one.floor.paper, scale: one.floor.paper.contentsScale, above: one.screen.maximumExtendedDynamicRangeColorComponentValue)
         }
         // Over the dark, which has just come to the front, and under its cursor.
         let place = OwnControls.shared(guide.stage.places.page)
@@ -178,7 +184,9 @@ struct TourLight {
     func end() {
         isOver = true
         sound.ring(.flies)
-        frames?.isPaused = false
+        // It never began, and the dark it was given goes all the same.
+        guard let frames else { return DarkScreen.rise(floors) }
+        frames.isPaused = false
     }
 
     private func close() {

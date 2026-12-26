@@ -137,6 +137,8 @@ enum TourFact: Equatable, Sendable {
     var onCircle: (((thing: HandThing, way: [CGPoint])?) -> Void)?
 
     private var now = 0.0, isFirst = true, isLast = false
+    /// The service is still asked for the first step.
+    private var isStarting = false
     /// Where the thing is, what of it is lit, and when that was there last.
     private var thing: CGRect?, shape: (thing: LitThing, all: CGRect)?, seen = 0.0
     /// Since when its cursor is on what it presses, since when that is done, and since when its words can be read.
@@ -165,9 +167,12 @@ enum TourFact: Equatable, Sendable {
 
     // MARK: How it goes
 
-    /// Nil: it goes. Else why not.
+    /// Nil: it goes, or it was stopped again before it could. Else why not.
     func start(_ tour: Tour, now: Double = BuddyModel.now) async -> String? {
+        isStarting = true
         let answer = await world.ask(["op": "tour", "start": tour.id, "facts": world.facts.mapValues(\.said)])
+        guard isStarting else { return nil }
+        isStarting = false
         guard let answer, answer["ok"] as? Bool == true else { return answer?["error"] as? String ?? "xdive’s service doesn’t answer. Try again in a moment." }
         (self.tour, self.now, isFirst) = (tour, now, true)
         pointer.onArrive = { [weak self] in self?.settle() }
@@ -178,7 +183,8 @@ enum TourFact: Equatable, Sendable {
 
     /// Enough. Also when they press Esc.
     func stop() {
-        guard step != nil else { return }
+        guard step != nil || isStarting else { return }
+        isStarting = false
         Task { [world] in _ = await world.ask(["op": "tour", "stop": true]) }
         end()
     }

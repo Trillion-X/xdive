@@ -418,6 +418,29 @@ import XdiveCore
         #expect(light.light.dark < 0.01 && light.soft.share < 0.01 && light.mark.seen == 0 && hypot(light.mark.at.x - home.x, light.mark.at.y - home.y) < 1, "the mark is in its icon, and the desktop is as it was")
     }
 
+    /// When a tour comes next it never gets lighter, and the last picture of the steps is the first one of the tour.
+    @Test func intoATourItStaysAsDarkAsItIs() throws {
+        let file = try #require(Bundle.xdiveClient.file("show.json", in: "mac-look-app")), show = try JSONDecoder().decode(Show.self, from: Data(contentsOf: file)), tour: TourLook = MacLook.current.rows()
+        let stage = ShowStage(size: CGSize(width: 1470, height: 956), pointer: .zero), places = StepsPlaces(stage: stage), film = ShowNow(show, at: show.ends, on: stage, name: "")
+        let ready = StepsLight.Goal(SampleFirstMinute.guide(showing: "ready"), after: film, show, places, at: 0) { $0 }
+        var light = StepsLight(after: film, isLit: true), picture = film, least = 1.0
+        for at in 1...240 { light.go(to: ready, at: Double(at) / 60, by: 1 / 60, home: .zero, unit: stage.unit) }
+        light.rise(at: 4, into: tour.dark)
+        #expect(light.ends == 4 + StepsLight.toHome, "it is over when the mark is in its icon")
+        for at in 241...(240 + Int(StepsLight.toHome * 60) + 1) {
+            light.go(to: ready, at: Double(at) / 60, by: 1 / 60, home: .zero, unit: stage.unit)
+            light.paint(&picture, at: Double(at) / 60)
+            // What the lamp and the softness make dark together.
+            let both = 1 - (1 - picture.light.dark) * (1 - light.soft.share * light.shade * light.light.dark)
+            least = min(least, both)
+        }
+        #expect(least > min(ready.light.dark, tour.dark) - 0.01)
+        let first = TourLight(tour, isCalm: false, isDark: true).dark(at: 0)
+        #expect(light.soft.share > 0.99 && light.soft.lit.isEmpty && first.share > 0.99 && first.lit.isEmpty)
+        #expect(light.shade > 0.99 && abs(light.light.dark - tour.dark) < 0.01, "as dark as the tour, and all of it comes with the softness")
+        #expect(picture.light.dark < 0.02 && picture.light.beam < 0.02 && picture.light.pool < 0.02 && picture.metal.seen == 0, "nothing of the lamp is left that could go out")
+    }
+
     /// The light rests on what macOS asks, in its shape, and round it the stage is as dark as before all the while.
     @Test func whatMacOSAsksIsInTheLight() throws {
         let file = try #require(Bundle.xdiveClient.file("show.json", in: "mac-look-app")), show = try JSONDecoder().decode(Show.self, from: Data(contentsOf: file))
@@ -590,10 +613,13 @@ import XdiveCore
         let guide = guide(at: .ready, onStage: true)
         guide.press()
         guide.look(now: 1)
-        #expect(world.showsRound == nil, "it waits until it is day")
+        #expect(world.showsRound == nil, "it waits until the stage is gone")
+        let dark = NSScreen.screens.map { DarkScreen($0, nil, level: .normal) }
+        guide.dark = dark
         guide.stage = nil
         guide.look(now: 2)
         #expect(world.did.suffix(2) == ["remember round", "show round"])
+        #expect(world.dark.count == dark.count && zip(world.dark, dark).allSatisfy { $0.panel === $1.panel } && guide.dark.isEmpty, "the tour goes on in the dark the stage leaves")
         guide.pointer.say(GuideCard(id: "tour", title: "This is where I live."))
         let stood = world.stood
         guide.look(now: 3)
@@ -606,6 +632,16 @@ import XdiveCore
         SampleFirstMinute.arrive(guide, from: 4)
         #expect(guide.card?.id == "bye" && guide.card?.shows == .nothing && guide.pointer.card?.press == nil)
         #expect(world.popover == nil && guide.pointer.glide.current == guide.pointer.spot(beside: icon).tip, "it says where it lives, so it stands at its icon and nothing hangs there")
+    }
+
+    /// The old one is gone when somebody asks for the first minute anew, also between its last step and the tour.
+    @Test func whoBeginsAnewIsNotShownRoundByTheOldOne() {
+        world.facts = .init(agreed: true, hands: true, eyes: true)
+        let guide = guide(at: .ready, onStage: true)
+        guide.press()
+        guide.drop()
+        guide.stage = nil
+        #expect(guide.minute.beat == .round && !world.did.contains("show round") && world.stands == nil)
     }
 
     // MARK: What it says

@@ -405,6 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// seen then.
     @MainActor func beginFirstMinute(from beat: String? = nil) {
         state.tours.stop()
+        firstMinute?.guide.drop()
         theatre?.end()
         firstMinute?.looks.end()
         firstMinute?.window.end()

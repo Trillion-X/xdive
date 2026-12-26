@@ -125,8 +125,8 @@ struct StepsLight {
     /// How much of the softness is left. As it gets day it goes with the dark.
     private var left = 1.0
     private var rings: [Ring] = []
-    /// It is over: since when, and where the mark was then. `intoTour`: it stays dark, because a tour goes on with a light of its own.
-    private(set) var rises: (at: Double, from: CGPoint, size: CGFloat, intoTour: Bool)?
+    /// It is over: since when, and where the mark was then. `into`: how dark the tour is that goes on from here. Nil: it gets day.
+    private(set) var rises: (at: Double, from: CGPoint, size: CGFloat, into: Double?)?
 
     /// As the film left it, or with nothing lit yet.
     init(after film: ShowNow, isLit: Bool, isCalm: Bool = false) {
@@ -148,9 +148,9 @@ struct StepsLight {
     }
 
     /// The mark flies home, and the lights go up.
-    mutating func rise(at now: Double, intoTour: Bool = false) { rises = (now, mark.at, mark.size, intoTour) }
+    mutating func rise(at now: Double, into dark: Double? = nil) { rises = (now, mark.at, mark.size, dark) }
     /// When nothing of it is needed any more.
-    var ends: Double? { rises.map { $0.at + ($0.intoTour ? Self.toHome : Self.day) } }
+    var ends: Double? { rises.map { $0.at + ($0.into == nil ? Self.day : Self.toHome) } }
 
     static let toHome = 1.15, day = 2.7
 
@@ -160,7 +160,12 @@ struct StepsLight {
         if let rises {
             let part = (now - rises.at) / Self.day, way = ShowEase.into((now - rises.at) / Self.toHome)
             (light.beam, light.pool) = (near(light.beam, 0, 5), near(light.pool, 0, 5))
-            if !rises.intoTour { (light.dark, left) = (min(light.dark, 0.72) * (1 - ShowEase.glide(part)), 1 - ShowEase.glide(part)) }
+            if let dark = rises.into {
+                // In a tour the dark comes with the softness and not from a lamp. At the end it does here too, so the tour goes on without a seam.
+                (light.dark, shade) = (near(light.dark, dark, 5), near(shade, 1, 6))
+            } else {
+                (light.dark, left) = (min(light.dark, 0.72) * (1 - ShowEase.glide(part)), 1 - ShowEase.glide(part))
+            }
             // It goes home in a bow.
             let bow = sin(way * .pi) * 60 * unit
             mark = (CGPoint(x: Show.mix(rises.from.x, home.x, way), y: Show.mix(rises.from.y, home.y, way) + bow), Show.mix(rises.size, 7 * unit, way), now - rises.at >= Self.toHome ? 0 : 1)

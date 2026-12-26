@@ -9,6 +9,8 @@ import XdiveCore
     @Published var now: ShowNow
     @Published var part = ShowClock.Part.plays
     @Published var hasSound: Bool
+    /// The lights go up: what could be pressed goes.
+    @Published var isLeaving = false
 
     init(now: ShowNow, hasSound: Bool) { (self.now, self.hasSound) = (now, hasSound) }
 }
@@ -23,10 +25,9 @@ import XdiveCore
     private let model: ShowModel
     private let guide: FirstMinuteGuide
     private let isCalm: Bool
-    private let floor: ShowFloor
-    /// The other screens, which go dark with it.
-    private var others: [(floor: ShowFloor, frame: CGRect)] = []
     private let screen: NSScreen
+    /// That one first. The others go dark with it.
+    private var darks: [DarkScreen] = []
     /// The screen it plays on.
     var display: CGDirectDisplayID? { (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value }
     /// That screen is still there, and as big as it was.
@@ -35,7 +36,6 @@ import XdiveCore
     var isFilm: Bool { steps == nil }
     private var stage: ShowStage
     private var clock: ShowClock
-    private var windows: [ShowPanel] = []
     private var frames: CADisplayLink?
     private var last = 0.0
     /// Before the film: since when its first picture stands there, and how many came in time one after another.
@@ -62,7 +62,6 @@ import XdiveCore
         stage = ShowStage(size: screen.frame.size, pointer: Self.pointer(on: screen), windows: desktop.windows.map(\.frame))
         (self.show, self.guide, self.screen, self.isCalm) = (show, guide, screen, isCalm)
         light = ShowLight(source: Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal"))
-        floor = ShowFloor(on: screen, light)
         sound = ShowSound(isOn: hasSound) { Bundle.xdiveApp.url(forResource: "show-\($0.rawValue)", withExtension: "m4a") }
         clock = ShowClock(show, began: .infinity)
         model = ShowModel(now: ShowNow(show, at: 0, on: stage, name: name), hasSound: hasSound)
@@ -82,23 +81,10 @@ import XdiveCore
     static let film = NSWindow.Level(NSWindow.Level.screenSaver.rawValue + 4), below = NSWindow.Level(NSWindow.Level.screenSaver.rawValue - 2)
 
     private func raise() {
-        for one in [screen] + NSScreen.screens.filter({ $0 != screen }) {
-            let window = ShowPanel(contentRect: one.frame, floatingLevel: Self.film, resizable: false)
-            window.setFrame(one.frame, display: false)
-            if one == screen {
-                let front = NSHostingView(rootView: ShowFront(show: show, faces: .shipped, model: model, guide: guide, places: places, press: { [weak self] in self?.press() }, listen: { [weak self] in self?.listen() }))
-                front.frame = floor.bounds
-                front.autoresizingMask = [.width, .height]
-                floor.addSubview(front)
-                window.contentView = floor
-                window.onPress = { [weak self] in self?.press() }
-            } else {
-                let other = ShowFloor(on: one, nil)
-                others.append((other, OwnControls.shared(one.frame)))
-                (window.contentView, window.ignoresMouseEvents) = (other, true)
-            }
-            windows.append(window)
-        }
+        darks = ([screen] + NSScreen.screens.filter { $0 != screen }).map { DarkScreen($0, light, level: Self.film) }
+        darks[0].floor.front = NSHostingView(rootView: ShowFront(show: show, faces: .shipped, model: model, guide: guide, places: places, press: { [weak self] in self?.press() }, listen: { [weak self] in self?.listen() }))
+        darks[0].panel.onPress = { [weak self] in self?.press() }
+        darks.dropFirst().forEach { $0.panel.ignoresMouseEvents = true }
     }
 
     private static func pointer(on screen: NSScreen) -> CGPoint {
@@ -142,10 +128,10 @@ import XdiveCore
     }
 
     private func open() {
-        windows.dropFirst().forEach { $0.orderFrontRegardless() }
+        darks.dropFirst().forEach { $0.panel.orderFrontRegardless() }
         NSApp.activate()
-        windows.first?.makeKeyAndOrderFront(nil)
-        let link = windows.first?.contentView?.displayLink(target: self, selector: #selector(frame(_:)))
+        darks.first?.panel.makeKeyAndOrderFront(nil)
+        let link = darks.first?.floor.displayLink(target: self, selector: #selector(frame(_:)))
         link?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link?.add(to: .main, forMode: .common)
         frames = link
@@ -176,16 +162,15 @@ import XdiveCore
         begins(passed)
         let picture = steps == nil ? film(at: now, passed) : step(at: now, passed)
         last = now
-        if let light { light.draw(picture, on: floor.paper, scale: floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue) } else {
-            // A Mac without a graphics card, like one inside another computer: dark all the same, so that every word can be read.
-            floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
-        }
         // In the film all the dark is the lamp's own, and only the softness comes from here.
         let soft = steps?.soft ?? LightOnNow(share: picture.light.soft), dark = (steps?.light ?? picture.light).dark, shade = steps?.shade ?? 0
-        floor.dark.show(soft, in: CGRect(origin: corner, size: stage.size), atLeast: dark, shade: shade)
-        for other in others {
-            other.floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
-            other.floor.dark.show(soft, in: other.frame, atLeast: dark, shade: shade)
+        for (at, one) in darks.enumerated() {
+            if at == 0, let light { light.draw(picture, on: one.floor.paper, scale: one.floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue) } else {
+                // The other screens, and a Mac without a graphics card, like one inside another computer: dark all the same, so that every
+                // word can be read.
+                one.floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
+            }
+            one.floor.dark.show(soft, in: one.frame, atLeast: dark, shade: shade)
         }
         if let ends = steps?.ends, now > ends { end() }
     }
@@ -229,13 +214,13 @@ import XdiveCore
     // MARK: The steps
 
     private func beginSteps(isLit: Bool, at now: Double) {
-        guard steps == nil, let window = windows.first else { return }
+        guard steps == nil, let window = darks.first?.panel else { return }
         steps = StepsLight(after: rest(at: now), isLit: isLit, isCalm: isCalm)
         model.part = .isOver
         // From here on the keys are for what stands there. Esc is "later".
         window.onPress = nil
         window.onCancel = { [weak self] in self?.guide.goOn() }
-        windows.forEach { $0.level = Self.below }
+        darks.forEach { $0.panel.level = Self.below }
         sound.play(.under, at: now + (isLit ? 1.5 : 0.2), again: true, level: 0)
         bring(under: guide.look.music.alone, over: 5)
         onSteps?()
@@ -248,15 +233,17 @@ import XdiveCore
         var picture = rest(at: now)
         let icon = guide.world.icon.map(onStage), corner = CGPoint(x: stage.size.width - 60, y: 12)
         let home = icon.map { CGPoint(x: $0.midX, y: $0.midY) }.flatMap { CGRect(origin: .zero, size: stage.size).contains($0) ? $0 : nil } ?? corner
-        steps?.go(to: .init(guide, after: picture, show, places, at: isCalm ? StepsPlaces.still : Date.timeIntervalSinceReferenceDate, onStage: onStage), at: now, by: passed, home: home, unit: stage.unit)
+        // The last picture is a finished one, also on a Mac that was late with those before it.
+        let isLast = steps?.ends.map { now > $0 } ?? false
+        steps?.go(to: .init(guide, after: picture, show, places, at: isCalm ? StepsPlaces.still : Date.timeIntervalSinceReferenceDate, onStage: onStage), at: now, by: isLast ? 10 : passed, home: home, unit: stage.unit)
         steps?.paint(&picture, at: now)
-        // What macOS puts there is theirs to click, and an AI that speaks is heard over the music.
-        let isAsked = !guide.macWindows.isEmpty, speaks = guide.speaks != nil || guide.world.somebody?.isSpeaking == true
-        if let window = windows.first, window.ignoresMouseEvents != isAsked { window.ignoresMouseEvents = isAsked }
+        // What macOS puts there is theirs to click, and once the lights change everything is. An AI that speaks is heard over the music.
+        let isTheirs = steps?.rises != nil || !guide.macWindows.isEmpty, speaks = guide.speaks != nil || guide.world.somebody?.isSpeaking == true
+        if let window = darks.first?.panel, window.ignoresMouseEvents != isTheirs { window.ignoresMouseEvents = isTheirs }
         if steps?.rises == nil { bring(under: speaks ? guide.look.music.voice : guide.look.music.alone, over: 0.8) }
         if guide.card?.id != lastCard {
             // Back from Settings, or from an answer: the keys are the stage's again.
-            if guide.card?.isOnStage == true, !guide.world.isWriting { NSApp.activate(); windows.first?.makeKey() }
+            if guide.card?.isOnStage == true, !guide.world.isWriting { NSApp.activate(); darks.first?.panel.makeKey() }
             if guide.card?.id == "ready" { sound.play(.ready, at: now) }
             lastCard = guide.card?.id
         }
@@ -289,35 +276,71 @@ import XdiveCore
 
     /// The lights go up like daybreak.
     private func rise() {
-        steps?.rise(at: CACurrentMediaTime(), intoTour: guide.minute.beat == .round)
+        let tour: TourLook = MacLook.current.rows()
+        steps?.rise(at: CACurrentMediaTime(), into: guide.minute.beat == .round ? tour.dark : nil)
         sound.ring(.flies)
-        windows.first?.ignoresMouseEvents = true
+        withAnimation(.smooth(duration: 0.4)) { model.isLeaving = true }
     }
 
     /// It is over. Before it is day, only when somebody asks for the first minute anew.
     func end() {
-        let (windows, sound, onEnd, intoTour) = (windows, sound, onEnd, steps?.rises?.intoTour == true)
+        let (sound, onEnd) = (sound, onEnd)
         frames?.invalidate()
         frames = nil
         // Its last card comes by day. That is heard too, and so is its way home.
         (guide.onLast, guide.onHome) = ({ sound.ring(.last) }, { sound.ring(.flies) })
+        // The tour goes on in this dark. Nobody took it: then it gets light.
+        if steps?.rises?.into != nil { (guide.dark, darks) = (darks, []) }
         guide.stage = nil
-        self.windows = []
-        NSAnimationContext.runAnimationGroup { context in
-            // The dark of a tour comes up under this one, so it never gets light in between.
-            (context.duration, context.timingFunction) = intoTour ? (1.2, CAMediaTimingFunction(name: .easeIn)) : (0.4, nil)
-            windows.forEach { $0.animator().alphaValue = 0 }
-        } completionHandler: {
-            MainActor.assumeIsolated { windows.forEach { $0.orderOut(nil) } }
-        }
+        DarkScreen.rise(darks + guide.dark)
+        (guide.dark, darks) = ([], [])
         sound.rest(over: 5)  // the last chord may ring out
         onEnd?()
+    }
+}
+
+/// A screen in the dark: its floor, and the window that lays it over everything there. The first minute lays them, and the tour after it goes
+/// on with the same ones: with others it was day between the two for a moment, whenever the new ones came later than the old ones went.
+@MainActor struct DarkScreen {
+    var screen: NSScreen
+    let panel: ShowPanel, floor: ShowFloor
+    /// In the points all screens share.
+    var frame: CGRect { OwnControls.shared(screen.frame) }
+
+    init(_ screen: NSScreen, _ light: ShowLight?, level: NSWindow.Level) {
+        (self.screen, floor) = (screen, ShowFloor(on: screen, light))
+        panel = ShowPanel(contentRect: screen.frame, floatingLevel: level, resizable: false)
+        panel.setFrame(screen.frame, display: false)
+        panel.contentView = floor
+    }
+
+    /// It lies over this screen as that is now.
+    func fits(_ screen: NSScreen) -> Bool { panel.frame == screen.frame && floor.paper.contentsScale == screen.backingScaleFactor }
+
+    /// It gets light on all of them.
+    static func rise(_ all: [DarkScreen]) {
+        guard !all.isEmpty else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.4
+            all.forEach { $0.panel.animator().alphaValue = 0 }
+        } completionHandler: {
+            MainActor.assumeIsolated { all.forEach { $0.panel.orderOut(nil) } }
+        }
     }
 }
 
 /// The whole of one screen: the dark with the light on one thing (`LightOn`), and over it the paper the lamp and the rings are drawn on.
 final class ShowFloor: NSView {
     let dark = LightOnView(), paper = CAMetalLayer()
+    /// What stands on it.
+    var front: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            guard let front else { return }
+            (front.frame, front.autoresizingMask) = (bounds, [.width, .height])
+            addSubview(front)
+        }
+    }
 
     @MainActor init(on screen: NSScreen, _ light: ShowLight?) {
         super.init(frame: NSRect(origin: .zero, size: screen.frame.size))
@@ -355,7 +378,8 @@ final class ShowPanel: KeyablePanel {
     override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
 
     override func sendEvent(_ event: NSEvent) {
-        if InjectedInput.isOurs(event.cgEvent) { return }
+        // The dark of a tour still has the keys from when it was a stage. There is nothing to type in it, and it doesn't beep either.
+        if InjectedInput.isOurs(event.cgEvent) || (event.type == .keyDown && !allowsBecomingKey) { return }
         // Esc, Return, Enter and Space.
         if event.type == .keyDown, [53, 36, 76, 49].contains(event.keyCode), let onPress {
             if !event.isARepeat { onPress() }
@@ -393,7 +417,7 @@ private struct ShowFront: View {
                 if model.part == .plays { IconButton(name: "Skip", title: "Skip", shortcut: "esc", variant: .subtle, action: press) }
                 if !isFilm { IconButton(name: "Finish this later", symbol: "xmark", variant: .subtle, action: guide.leave) }
             }
-            .opacity(isFilm ? min(max((now.alive - 2.5) / 0.8, 0), 0.75) : 0.75)
+            .opacity(model.isLeaving ? 0 : isFilm ? min(max((now.alive - 2.5) / 0.8, 0), 0.75) : 0.75)
             .padding(22)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }

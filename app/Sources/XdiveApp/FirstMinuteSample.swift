@@ -20,6 +20,8 @@ import XdiveCore
     var isWriting = false
     /// What ends the tour that shows them round, while there is one.
     private(set) var showsRound: (@MainActor () -> Void)?
+    /// What that tour was given to go on in.
+    private(set) var dark: [DarkScreen] = []
     var macSwitch: CGRect?
     var macWindows: [CGRect] = []
     var icon: CGRect? = CGRect(x: 1180, y: 5, width: 30, height: 24)
@@ -62,9 +64,9 @@ import XdiveCore
         facts.agreed = true
     }
     func ask(for beat: FirstMinute.Beat) { did.append("ask \(beat)") }
-    func showRound(with pointer: GuideCursor, then: @escaping @MainActor () -> Void) {
+    func showRound(with pointer: GuideCursor, in dark: [DarkScreen], then: @escaping @MainActor () -> Void) {
         did.append("show round")
-        showsRound = then
+        (showsRound, self.dark) = (then, dark)
     }
     func clearTheIcon() { popover = nil }
     func remember(_ beat: FirstMinute.Beat?) { did.append("remember \(beat?.rawValue ?? "nothing")") }

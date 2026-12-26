@@ -118,8 +118,8 @@ enum OnStage: Equatable {
     var macWindows: [CGRect] { get }
     /// What macOS put there goes away again.
     func tidy()
-    /// A tour shows them round with this cursor. `then`: it is over.
-    func showRound(with pointer: GuideCursor, then: @escaping @MainActor () -> Void)
+    /// A tour shows them round with this cursor, in the dark the stage leaves. `then`: it is over.
+    func showRound(with pointer: GuideCursor, in dark: [DarkScreen], then: @escaping @MainActor () -> Void)
     /// What hangs under its icon is gone.
     func clearTheIcon()
     /// Where it stopped. Nil: it is over.
@@ -167,6 +167,8 @@ enum OnStage: Equatable {
 
     /// The stage while it is there, in the points all screens share.
     var stage: CGRect? { didSet { if hasBegun, (stage == nil) != (oldValue == nil) { look(now: now) } } }
+    /// The screens it leaves in the dark, for the tour that comes next.
+    var dark: [DarkScreen] = []
     private var lamp: CGPoint? { stage.map { CGPoint(x: $0.midX, y: $0.minY + $0.height * StepsPlaces.lamp) } }
 
     let world: any FirstMinuteWorld
@@ -220,6 +222,12 @@ enum OnStage: Equatable {
         look(now: now)
     }
 
+    /// Somebody asks for the first minute anew, and nothing more comes from this one.
+    func drop() {
+        hasBegun = false
+        world.stand(nil)
+    }
+
     /// Whatever changed here since the last time. Nothing it says depends on more than this.
     func look(now: Double = BuddyModel.now) {
         self.now = now
@@ -240,7 +248,9 @@ enum OnStage: Equatable {
         // The tour has a light of its own, so it waits until the stage is gone.
         if minute.beat == .round, stage == nil, !isShown {
             isShown = true
-            world.showRound(with: pointer) { [weak self] in
+            let dark = dark
+            self.dark = []
+            world.showRound(with: pointer, in: dark) { [weak self] in
                 self?.speak()
                 if self?.minute.beat == .round { self?.goOn() }
             }
