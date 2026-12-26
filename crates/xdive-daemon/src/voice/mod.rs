@@ -595,26 +595,7 @@ impl VoiceRuntime {
         let custom_path = custom_voice_engines_path_for(&self.config_path);
         let reg = self.stt_registry();
         let _ = reg.reload_if_changed();
-        let mut stt_engines = reg.catalog_entries_json();
-        let overlay = read_custom_voice_engines_overlay(&custom_path);
-        if let Some(custom_stts) = overlay.get("stt_engines").and_then(|v| v.as_array()) {
-            for entry in custom_stts {
-                let Some(id) = entry.get("id").and_then(|v| v.as_str()) else { continue };
-                if !stt_engines.iter().any(|r| r.get("id").and_then(|v| v.as_str()) == Some(id)) {
-                    stt_engines.push(json!({
-                        "id": id,
-                        "label": entry.get("label").or_else(|| entry.get("display_name")).and_then(|v| v.as_str()).unwrap_or(id),
-                        "display_name": entry.get("display_name").or_else(|| entry.get("label")).and_then(|v| v.as_str()).unwrap_or(id),
-                        "backend": entry.get("backend").and_then(|v| v.as_str()).unwrap_or("openai_stt_http"),
-                        "installed": true,
-                        "ready": true,
-                        "authoritative_for_commit": true,
-                        "languages": entry.get("languages").cloned().unwrap_or_else(|| json!(["en"])),
-                        "custom": true,
-                    }));
-                }
-            }
-        }
+        let stt_engines = reg.catalog_entries_json();
 
         let voice_manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
         let default_voice_engine_id = voice_manifest
@@ -665,12 +646,7 @@ impl VoiceRuntime {
         let cfg = read_coordinator_config_at(&self.config_path);
         let fr = self.fast_reply();
 
-        let active_stt_id = cfg
-            .get("stt_engine_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| reg.active_engine_id());
+        let active_stt_id = reg.active_engine_id();
         let active_tts_id = cfg
             .get("tts_engine_id")
             .and_then(|v| v.as_str())
@@ -1010,8 +986,11 @@ impl VoiceRuntime {
                 .and_then(|v| v.as_str())
                 .unwrap_or("MIT")
                 .to_string();
-            let policy = crate::voice::stt_registry::SttLicensePolicy::from_json(None);
-            policy.validate(&id, &spdx)?;
+            let target = entry.get("hf_repo_id").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(&id);
+            self.stt_registry().validate_license(target, &spdx)?;
+            if entry.contains_key("base_url") {
+                entry.entry("backend").or_insert(json!("openai_stt_http"));
+            }
             entry
                 .entry("spdx_license".to_string())
                 .or_insert_with(|| Value::String(spdx));
@@ -1071,6 +1050,9 @@ impl VoiceRuntime {
 
     fn save_own(&self, doc: &Value) -> Result<(), String> {
         write_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path), doc)?;
+        if let Some(reg) = self.stt_registry.get() {
+            reg.use_custom(doc)?;
+        }
         self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
@@ -1088,7 +1070,11 @@ impl VoiceRuntime {
         }
         self.save_own(&own)?;
         drop(guard);
-        let pick = read_coordinator_config_at(&self.config_path)["thinks_with"].as_str().and_then(|pick| pick.split(':').next().map(String::from));
+        let saved = read_coordinator_config_at(&self.config_path);
+        if list == "stt_engines" && saved["stt_engine_id"] == id {
+            merge_coordinator_config_at(&self.config_path, &Map::from_iter([("stt_engine_id".to_string(), Value::Null)]))?;
+        }
+        let pick = saved["thinks_with"].as_str().and_then(|pick| pick.split(':').next().map(String::from));
         if list == "makers" && pick.as_deref() == Some(id) {
             let nothing = Map::from_iter([("thinks_with".to_string(), Value::Null)]);
             return self.configure_voice_stack(&nothing, by_person);
@@ -1223,14 +1209,20 @@ impl VoiceRuntime {
             *url = validate_tts_url(url)?;
         }
 
-        // Last, because this one changes at once: what is refused changes nothing.
-        if let Some(Value::String(stt_id)) = clean_patch.get("stt_engine_id") {
+        // Check admission first, then change the live choice only if it could be saved.
+        let save = || merge_coordinator_config_at(&self.config_path, &clean_patch);
+        let merged = if let Some(Value::String(stt_id)) = clean_patch.get("stt_engine_id") {
+            let _guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
             let reg = self.stt_registry();
-            let _ = reg.reload_if_changed();
-            reg.set_active_engine(stt_id)?;
-        }
-
-        let merged = merge_coordinator_config_at(&self.config_path, &clean_patch)?;
+            let overlay = read_custom_voice_engines_overlay(&custom_path);
+            if !by_person && overlay["stt_engines"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == *stt_id && !all_on_this_mac(row))) {
+                return Err("Only the person can choose a hearing server outside this Mac.".to_string());
+            }
+            reg.use_custom(&overlay)?;
+            reg.select(stt_id, save)?
+        } else {
+            save()?
+        };
 
         // Hot-reload live FastReplyClient config immediately (NO restart!).
         if let Ok(mut fr_guard) = self.fast_reply.write() {
@@ -1496,6 +1488,7 @@ impl VoiceRuntime {
     pub fn stt_registry(&self) -> Arc<SttRegistry> {
         Arc::clone(self.stt_registry.get_or_init(|| {
             let reg = SttRegistry::load_from_roots(&self.discovery_roots);
+            let _ = reg.use_custom(&read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path)));
             let cfg = read_coordinator_config_at(&self.config_path);
             if let Some(saved_stt) = cfg
                 .get("stt_engine_id")
@@ -1741,6 +1734,32 @@ mod voice_stack_tests {
         assert_eq!(selected["voices"], json!(["ok"]));
         assert_eq!(rt.fast_reply().config.kokoro_url, url);
         serve.join().unwrap();
+    }
+
+    #[test]
+    fn custom_hearing_uses_the_real_registry_even_after_a_restart() {
+        let rt = test_runtime("hearing");
+        let reg = rt.stt_registry();
+        let mut row = json!({ "kind": "stt", "id": "mine", "backend": "onnx_asr", "languages": ["es"] });
+        let status = rt.register_custom_voice_engine(row.as_object().unwrap(), true).unwrap();
+        let mine = status["stt_engines"].as_array().unwrap().iter().find(|e| e["id"] == "mine").unwrap();
+        assert_eq!(mine["ready"], false);
+        assert_eq!(mine["languages"], json!(["es"]));
+        row["select"] = json!(true);
+        rt.register_custom_voice_engine(row.as_object().unwrap(), true).unwrap();
+        assert_eq!(reg.active_adapter().unwrap().engine_id(), "mine");
+        let again = VoiceRuntime::new_with_config_path(rt.discovery_roots.clone(), rt.tts_echo.clone(), rt.config_path.clone());
+        assert_eq!(again.stt_registry().active_engine_id(), "mine");
+        let remove = json!({ "kind": "stt", "id": "mine", "remove": true });
+        let status = again.register_custom_voice_engine(remove.as_object().unwrap(), true).unwrap();
+        assert_ne!(status["active"]["stt_engine_id"], "mine");
+        assert!(!again.stt_registry().adapter_ids().contains(&"mine".to_string()));
+        let remote = json!({ "kind": "stt", "id": "remote", "base_url": "https://hear.example.org/v1" });
+        again.register_custom_voice_engine(remote.as_object().unwrap(), true).unwrap();
+        let pick = json!({ "stt_engine_id": "remote" });
+        assert!(again.configure_voice_stack(pick.as_object().unwrap(), false).is_err());
+        assert!(read_coordinator_config_at(&rt.config_path).get("stt_engine_id").is_none());
+        assert_ne!(again.stt_registry().active_engine_id(), "remote");
     }
 
     #[test]
