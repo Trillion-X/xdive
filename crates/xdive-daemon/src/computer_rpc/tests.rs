@@ -1798,3 +1798,40 @@ fn without_the_engine_untrusted_words_are_judged_as_such() {
     assert!(why(json!({ "pattern": "press return", "taint": "untrusted_data" })).starts_with("taint_firewall:"));
     assert_eq!(why(json!({ "pattern": "press return", "taint_sources": [] })), "native_policy_engine_unavailable");
 }
+
+/// What the person gave an AI, like what they circled, it sees by its name, also when its own program may open no file there. It gets
+/// nothing else out of that folder, and nothing beside it.
+#[test]
+fn an_ai_sees_the_picture_it_was_given_and_no_other_file() {
+    let home = std::env::temp_dir().join(format!("xdive-given-{}", std::process::id()));
+    let (folder, jpeg) = (home.join("dropped-photos"), [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
+    std::fs::create_dir_all(&folder).unwrap();
+    for place in [folder.join("circled.jpg"), home.join("beside.jpg")] {
+        std::fs::write(place, jpeg).unwrap();
+    }
+    std::fs::write(folder.join("note.txt"), "Only for me").unwrap();
+    std::os::unix::fs::symlink(home.join("beside.jpg"), folder.join("link.jpg")).unwrap();
+    let [whole, beside] = [folder.join("circled.jpg"), home.join("beside.jpg")].map(|path| path.display().to_string());
+    for name in ["circled.jpg", &whole] {
+        let seen = given(&folder, name).unwrap();
+        assert_eq!(seen["parts"], json!([{ "said": "circled.jpg", "type": "image/jpeg", "data": base64_encode(&jpeg) }]), "{name}");
+    }
+    for name in ["beside.jpg", "../beside.jpg", &beside, "link.jpg", "note.txt", "other.jpg", "..", "/", ""] {
+        let Err(why) = given(&folder, name) else { panic!("{name} was opened") };
+        assert!(!why.message().contains("Only for me"), "{name}: {}", why.message());
+    }
+    // A photo larger than its program takes comes smaller.
+    #[cfg(target_os = "macos")]
+    {
+        let mut noise = 1u32;
+        let dots: Vec<u8> = std::iter::repeat_with(|| { noise ^= noise << 13; noise ^= noise >> 17; noise ^= noise << 5; noise as u8 }).take(1400 * 1000 * 3).collect();
+        let mut photo = png::Encoder::new(std::fs::File::create(folder.join("photo.png")).unwrap(), 1400, 1000);
+        photo.set_color(png::ColorType::Rgb);
+        photo.write_header().unwrap().write_image_data(&dots).unwrap();
+        assert!(std::fs::metadata(folder.join("photo.png")).unwrap().len() > 3_700_000);
+        let seen = given(&folder, "photo.png").unwrap();
+        let data = seen["parts"][0]["data"].as_str().unwrap();
+        assert!(seen["parts"][0]["type"] == "image/jpeg" && data.starts_with("/9j/") && data.len() < 5_000_000, "{}", data.len());
+    }
+    std::fs::remove_dir_all(home).unwrap();
+}

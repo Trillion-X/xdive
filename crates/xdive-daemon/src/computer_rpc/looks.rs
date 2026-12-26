@@ -12,8 +12,9 @@ use crate::look_up::{said, For};
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::load_target_resolver_policy;
 use serde_json::{json, Map, Value};
+use std::path::Path;
 use std::sync::Arc;
-use std::thread;
+use std::{fs, thread};
 use std::time::{Duration, Instant};
 
 /// How long an AI waits for the first picture, and for a change, when it doesn't say. And how long at most.
@@ -23,6 +24,52 @@ const CHANGE: Duration = Duration::from_secs(10);
 const LONGEST: Duration = Duration::from_secs(60);
 /// A thing is shown with this much around it, in pixels of the whole picture.
 const AROUND: f64 = 12.0;
+
+/// Where the app keeps what the person gave their AIs: photos, what they circled, what they drew. Under their home folder.
+pub(crate) const GIVEN: &str = ".xdive/dropped-photos/";
+
+/// The largest picture an AI's program takes, in bytes.
+const LARGEST: u64 = 3_700_000;
+
+/// A picture the person gave an AI, like what they circled: `observe` with `{picture}`, the name of its file in `folder`. The AI's own
+/// program may open no file outside of its folder, and some have no files at all. Nobody hears what else lies there, and nothing
+/// beside it is opened, also not by a link.
+pub(crate) fn given(folder: &Path, name: &str) -> Result<Value, DaemonError> {
+    let none = || DaemonError::NotFound("There is no such picture. Its name stands in what they wrote to you.".to_string());
+    let name = Path::new(name).file_name().ok_or_else(none)?;
+    let path = folder.join(name);
+    fs::symlink_metadata(&path).ok().filter(fs::Metadata::is_file).ok_or_else(none)?;
+    let as_it_is = not_too_large(&path).and_then(|bytes| Some((kind_of(&bytes)?, bytes)));
+    let Some((kind, bytes)) = as_it_is.or_else(|| Some(("image/jpeg", smaller(&path)?))) else {
+        return Err(DaemonError::BadRequest(format!("This one can't be shown here. It lies in {}.", path.display())));
+    };
+    Ok(json!({ "ok": true, "words": "They gave you this picture.", "parts": [{ "said": name.to_string_lossy(), "type": kind, "data": base64_encode(&bytes) }] }))
+}
+
+/// The kinds of picture that every AI's program takes, known by how they begin.
+fn kind_of(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// A photo that is too large for them, or of another kind, made into one they take. macOS does that itself.
+fn smaller(path: &Path) -> Option<Vec<u8>> {
+    let made = std::env::temp_dir().join(format!("xdive-given-{}-{:?}.jpg", std::process::id(), thread::current().id()));
+    let ask = ["/usr/bin/sips", "-s", "format", "jpeg", "-Z", "2000", path.to_str()?, "--out", made.to_str()?].map(str::to_string);
+    let done = crate::wake::run_subprocess_once(&ask, None, Duration::from_secs(20), None, None);
+    let bytes = if done.exit_code == Some(0) { not_too_large(&made) } else { None };
+    let _ = fs::remove_file(&made);
+    bytes
+}
+
+fn not_too_large(path: &Path) -> Option<Vec<u8>> {
+    if fs::metadata(path).ok()?.len() <= LARGEST { fs::read(path).ok() } else { None }
+}
 
 /// One picture of all of the screen.
 #[derive(Debug, Clone)]

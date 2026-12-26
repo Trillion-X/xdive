@@ -1063,6 +1063,14 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         assert!(refused["result"]["content"][0]["text"].as_str().unwrap().starts_with("xDive may not look at this screen"), "{tool}: {refused}");
         assert!(!refused.to_string().contains("image/jpeg"), "{tool}: {refused}");
     }
+    // A picture the person gave to an AI is no look at their screen, so it sees that also now.
+    let folder = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".xdive/dropped-photos");
+    let circled = format!("circled-{}.jpg", std::process::id());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::File::create_new(folder.join(&circled)).unwrap().write_all(&minimal_jpeg_320x240()).unwrap();
+    let given = rpc(json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "xdive_observe", "arguments": { "picture": circled } } }));
+    std::fs::remove_file(folder.join(&circled)).unwrap();
+    assert_eq!((&given["result"]["isError"], &given["result"]["content"][2]["mimeType"]), (&json!(false), &json!("image/jpeg")), "{given}");
 
     // tools/call -> xdive_observe with a session: text + image blocks
     let observe = json!({

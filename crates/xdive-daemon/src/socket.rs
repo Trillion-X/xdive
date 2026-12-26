@@ -855,6 +855,11 @@ pub fn dispatch_op(
             if state.is_kicked_request(client, req) {
                 return Err(DaemonError::Forbidden(crate::hub_ops::KICKED_REFUSAL_ERROR.to_string()));
             }
+            // What the person gave it is no look at their screen.
+            if let Some(name) = req.get("picture").and_then(Value::as_str).filter(|_| op == "observe") {
+                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+                return crate::computer_rpc::given(&home.join(crate::computer_rpc::GIVEN), name);
+            }
             // What an AI is told and does is its own: its numbers, its marks, the person's rules about it.
             let mut asked = req.clone();
             asked.insert("client".to_string(), json!(client));
@@ -1836,6 +1841,22 @@ mod tests {
         let told = dispatch_op(&state, "actor_steer", json!({ "text": "now", "targeted_actor_ids": ["bot-here"] }).as_object().unwrap(), Some("person"), None).unwrap();
         assert_eq!((&told["dispatched"], &told["delivered"]), (&json!([{ "actor_id": "bot-here", "mode": "heard" }]), &json!(true)));
         assert_eq!((listens.join().unwrap().as_deref(), heard(&state, "bot-here")), (Some("now"), None));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_picture_named_in_a_message_comes_with_how_to_see_it() {
+        let (state, dir) = temp_state("picture-named");
+        state.register_present("bot-here", json!({ "name": "Here" }).as_object().unwrap()).unwrap();
+        let told = |text: &str| {
+            let ask = json!({ "text": text, "targeted_actor_ids": ["bot-here"], "invoke_bridge": false });
+            dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), Some("person"), None).unwrap();
+            heard(&state, "bot-here").unwrap()
+        };
+        let asked = "What is this?\n[On their screen they circled: a part of the screen. Picture: /Users/sam/.xdive/dropped-photos/8a.jpg]";
+        let how = told(asked).strip_prefix(asked).map(str::to_string).unwrap();
+        assert!(how.starts_with("\n\n[") && how.contains("xdive_observe") && how.contains("as picture"), "{how}");
+        assert_eq!(told("What is this?"), "What is this?");
         let _ = fs::remove_dir_all(&dir);
     }
 

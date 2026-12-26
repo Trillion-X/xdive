@@ -152,6 +152,16 @@ pub fn words_of_an_ai(name: &str, text: &str) -> String {
     interpolate_template(template, &HashMap::from([("name".to_string(), name), ("text".to_string(), text.to_string())]), true)
 }
 
+/// How an AI sees a picture that is named in what it gets, or nothing when there is none: with xDive's own tool. Its program may open no
+/// file outside of its folder, and some have no files at all.
+pub fn how_to_see_it(text: &str) -> String {
+    if !text.contains(crate::computer_rpc::GIVEN) {
+        return String::new();
+    }
+    let (rules, _) = load_runtime_rules_and_catalog(None);
+    rules["message_with_a_picture"].as_str().map(|words| format!("\n\n{words}")).unwrap_or_default()
+}
+
 pub fn interpolate_argv(
     template: &[String],
     values: &HashMap<String, String>,

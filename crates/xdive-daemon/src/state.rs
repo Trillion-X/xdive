@@ -5840,9 +5840,9 @@ impl DaemonState {
     }
 
     /// Says a line to these AIs, once to each: who listens hears it now, the others get it as a message, or, without a
-    /// `modality`, when they listen next. The person's notes for the app in use go with it.
+    /// `modality`, when they listen next. How to see a picture that is named in it, and the person's notes for the app in use, go with it.
     pub fn tell(&self, text: &str, targets: &[String], modality: Option<&str>) -> Vec<Value> {
-        let text = &format!("{text}{}", self.app_notes_block());
+        let text = &format!("{text}{}{}", crate::wake::how_to_see_it(text), self.app_notes_block());
         let have_it = self.enqueue_heard_line(text, targets);
         let Some(modality) = modality else { return Vec::new() };
         let (heard, others): (Vec<String>, Vec<String>) = targets.iter().cloned().partition(|who| have_it.contains(who));

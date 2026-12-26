@@ -41,6 +41,10 @@
             },
             "description": "Only a part of at, or of the screen: left, top, width, height in percent. [50, 0, 50, 100] is the right half."
           },
+          "picture": {
+            "type": "string",
+            "description": "A picture they gave you instead of the screen: its path, or its name."
+          },
           "timeout_s": {
             "type": "number",
             "description": "Seconds to wait for a change, from 0 to 60. 10 without it."

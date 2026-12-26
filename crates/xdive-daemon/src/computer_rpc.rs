@@ -19,6 +19,7 @@ use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::{
     load_target_resolver_policy, parse_grounder_response, DisambiguateChoice, GrounderHit, ResolvedTarget, ResolverBackend,
 };
+pub(crate) use looks::{given, GIVEN};
 pub use looks::FrameSnapshot;
 use crate::voice::session_ws::realtime::base64_encode;
 use serde_json::{json, Map, Value};
