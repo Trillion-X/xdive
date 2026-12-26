@@ -242,6 +242,16 @@ import Testing
         #expect(started().count == 2 && state.firstMinuteBeat == nil)
     }
 
+    /// Whoever closed xdive in the middle of the tour has said yes long ago. Opened again, their company is there for it.
+    @Test func whoComesBackInTheMiddleOfTheTourHasTheirCompanyAtOnce() {
+        let (state, started) = newPerson(), world = FirstMinuteInApp(state: state)
+        world.agree()
+        world.goesOn(from: .hi)
+        #expect(started().count == 1, "macOS may still close it")
+        world.goesOn(from: .round)
+        #expect(started().count == 2 && !state.servesOnly)
+    }
+
     /// The steps and a tour look several times a second, and on a busy Mac the answer takes a while. Nobody waits for it, and what
     /// somebody has just allowed still arrives.
     @Test func nobodyWaitsForMacOSWhileTheyAreShownRound() async throws {

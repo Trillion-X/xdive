@@ -65,6 +65,7 @@ import XdiveCore
     func stopSample() { did.append("stop sample") }
     func keep(voice: String) { did.append("keep \(voice)") }
     func tidy() { did.append("tidy") }
+    func letGo() { did.append("let go") }
     func copyTheCall() { did.append("copy") }
     let line = "Say hi to me on my screen with xdive, in your own words, and wait for my answer."
     /// Whether what they write goes out.

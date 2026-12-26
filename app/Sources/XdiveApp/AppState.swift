@@ -1294,6 +1294,8 @@ final class AppState: ObservableObject {
         get { defaults.string(forKey: "onboardingStep") }
         set { defaults.set(newValue, forKey: "onboardingStep") }
     }
+    /// The first minute is on their screen. Where it stopped the last time says nothing about that.
+    var isShownRound = false
     /// They have no AI yet and went to get their first one. xdive says when one is here.
     var waitsForFirstAI: Bool {
         get { defaults.bool(forKey: "waitsForFirstAI") }
@@ -1788,7 +1790,7 @@ final class AppState: ObservableObject {
     /// An AI was told that it may not look yet. They're asked right then, and after the yes it goes on by itself: the service tells it. Whoever
     /// said "Later" isn't asked again before they write to an AI the next time, and the first minute asks when it's time for that.
     func aiWantsToLook(_ id: String) {
-        guard !disclosureAccepted, firstMinuteBeat == nil, written.times != writtenAtLater else { return }
+        guard !disclosureAccepted, !isShownRound, written.times != writtenAtLater else { return }
         wantsToLook = id
         askForTheYes(isWanted: true)
     }

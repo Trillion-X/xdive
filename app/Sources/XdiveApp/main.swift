@@ -429,13 +429,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let guide = FirstMinuteGuide(world: world, saved: beat), window = GuideWindow(guide.pointer), looks = Looks()
         world.tell(guide)
         world.window = { [weak window] in window }
-        guide.onEnd = { [weak self] in
+        guide.onEnd = { [weak self, isHere = guide.isHere] in
             looks.end()
             window.end()
             world.end()
             self?.firstMinute = nil
+            self?.state.isShownRound = false
             self?.isShown()
-            if guide.isHere { self?.state.waitsForFirstAI = false }
+            if isHere { self?.state.waitsForFirstAI = false }
             self?.waitForTheFirstAI()
         }
         guide.onStart = { [weak self] in
@@ -444,8 +445,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Without a screen there is nothing to see, and nobody to ask.
         guard let theatre = ShowTheatre(name: world.person, guide: guide) else { return }
-        (firstMinute, self.theatre, shownOn) = ((guide, window, looks), theatre, theatre.display)
+        (firstMinute, self.theatre, shownOn, state.isShownRound) = ((guide, window, looks), theatre, theatre.display, true)
         theatre.onSteps = { [weak state] in
+            world.goesOn(from: guide.minute.beat)
             guide.begin()
             window.begin()
             looks.begin {

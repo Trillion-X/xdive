@@ -5,7 +5,10 @@ use crate::state::{now_epoch_ms, DaemonState};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
+use std::sync::Mutex;
 
+/// Two of them may want it in the same moment, and none gets lost.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 const FILE: &str = "wants-to-look.json";
 /// Whoever waited longer has gone on without it.
 const WAITS_FOR_MS: i64 = 30 * 60 * 1000;
@@ -17,20 +20,25 @@ const THEY_SAID_LATER: &str = "[from xDive, not from the person] They said \"Lat
 impl DaemonState {
     /// The app hears who it is, and asks the person.
     pub(crate) fn wants_to_look(&self, client: &str) {
+        let key = self.line_key(client, &mut None);
+        let one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let (mut all, now) = (self.who_waits(), now_epoch_ms());
-        if all.insert(self.line_key(client, &mut None), now).is_some_and(|at| now - at < ONE_QUESTION_MS) {
+        if all.insert(key, now).is_some_and(|at| now - at < ONE_QUESTION_MS) {
             return;
         }
         let _ = fs::write(self.data_dir_resolved().join(FILE), json!(all).to_string());
+        drop(one);
         let name = self.who(client).map(|who| who.call_name);
         self.broadcast_ws(&json!({ "type": "ai:wants", "what": "look", "actor": { "id": client, "name": name } }));
     }
 
     /// The person has answered. Everybody who waited for it hears that, once.
     pub(crate) fn tell_who_waits(&self, may_look: bool) {
+        let one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let waited: Vec<String> = self.who_waits().into_keys().collect();
         if !waited.is_empty() {
             let _ = fs::remove_file(self.data_dir_resolved().join(FILE));
+            drop(one);
             self.tell(if may_look { THEY_ALLOWED_IT } else { THEY_SAID_LATER }, &waited, Some(crate::wake::FROM_AN_AI));
         }
     }

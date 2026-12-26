@@ -60,10 +60,12 @@ import XdiveCore
         }
     }
 
+    func letGo() { state.overlay.actorActions.onSendMessage = send }
+
     func end() {
         finding?.cancel()
         stand(nil)
-        state.overlay.actorActions.onSendMessage = send
+        letGo()
         state.onboarded = true
         keepName()
         goLive()
@@ -315,11 +317,19 @@ import XdiveCore
     func remember(_ beat: FirstMinute.Beat?) {
         state.firstMinuteBeat = beat?.rawValue
         // Its eyes are open, or that waits for later: now it can be asked something.
-        isDue = beat.map { ![.hello, .call, .hi, .hands, .eyes].contains($0) } ?? true
+        isDue = Self.isDue(at: beat)
         // "Later": an AI that wanted to look answers without it.
         if beat == .voice, !state.disclosureAccepted { Task { await state.askService(["op": "look_later"]) } }
         // The tour needs all of it, so nobody is waited for any longer.
         if [nil, .round, .bye].contains(beat) { owes = nil }
+        goLive()
+    }
+
+    private static func isDue(at beat: FirstMinute.Beat?) -> Bool { beat.map { ![.hello, .call, .hi, .hands, .eyes].contains($0) } ?? true }
+
+    /// It goes on where it stopped the last time. Whoever was past those steps has said yes or no to them already.
+    func goesOn(from beat: FirstMinute.Beat?) {
+        isDue = Self.isDue(at: beat)
         goLive()
     }
 

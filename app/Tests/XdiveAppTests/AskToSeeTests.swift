@@ -203,7 +203,7 @@ import Testing
         #expect(one.raised.count == asked && one.question.panel == nil && one.state.wantsToLook == nil)
         // The first minute asks when it's time for that.
         let inIt = Person()
-        inIt.state.firstMinuteBeat = "hi"
+        inIt.state.isShownRound = true
         inIt.state.handleCoordinatorActivityEvent(type: "ai:wants", payload: ["what": "look", "actor": ["id": "mcp_juno"]])
         #expect(inIt.raised.isEmpty && !inIt.state.needsDisclosure)
         // The yes opens the session. The service tells the AI, and it goes on.

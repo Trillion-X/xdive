@@ -140,6 +140,8 @@ enum OnStage: Equatable {
     var asksWhichApps: Bool { get }
     /// Everything macOS has put on the screen since it was asked.
     var macWindows: [CGRect] { get }
+    /// What they write goes its usual way again.
+    func letGo()
     /// What macOS put there goes away again.
     func tidy()
     /// A tour shows them round with this cursor, in the dark the stage leaves. `then`: it is over.
@@ -268,6 +270,7 @@ enum OnStage: Equatable {
         hasBegun = false
         stopWaiting()
         world.stand(nil)
+        world.letGo()
     }
 
     /// Whatever changed here since the last time. Nothing it says depends on more than this.
