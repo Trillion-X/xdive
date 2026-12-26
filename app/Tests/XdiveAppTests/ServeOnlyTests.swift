@@ -25,7 +25,7 @@ import Testing
     /// Juno says it, and the stage is looked at until it stands there. Looks are counted and not seconds: on a busy Mac a minute can lie
     /// between two of them.
     private func says(_ words: String, over connection: String, _ state: AppState, _ world: FirstMinuteInApp) async throws -> String? {
-        state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": words, "mine": false, "speaker_id": connection, "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
+        state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": "\(words) \(BuddyModel.now)", "mine": false, "speaker_id": connection, "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
         try await Task.sleep(for: .milliseconds(50))  // nobody has looked since the list changed
         for _ in 0..<2000 where world.somebody?.says != words {
             world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
@@ -431,7 +431,8 @@ import Testing
     }
 
     /// The yes starts the service anew. An answer that is still on its way would be lost with that, so it's waited for, but never into the tour.
-    @Test(arguments: [true, false]) func theYesCutsOffNoAnswer(comes: Bool) async throws {
+    /// "Hi Sam!" is what Juno said before, and an answer all the same.
+    @Test(arguments: ["Your photos?", "Hi Sam!", nil]) func theYesCutsOffNoAnswer(answer: String?) async throws {
         let (state, started) = newPerson()
         state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
         state.overlay.actorActions.onSendMessage = { _, _ in true }
@@ -447,9 +448,35 @@ import Testing
         world.remember(.voice)
         _ = world.facts
         #expect(started() == ["serves"], "Juno is still writing")
-        if comes { #expect(try await says("Your photos?", over: "one", state, world) == "Your photos?") } else { world.remember(.round) }
+        if let answer { #expect(try await says(answer, over: "one", state, world) == answer) } else { world.remember(.round) }
         _ = world.facts
         #expect(started() == ["serves", "runs"])
+    }
+
+    /// The first minute asks for their screen in its own step, and an AI waits for that. After it nobody is asked, and nobody waits.
+    @Test func inTheFirstMinuteAnAIWaitsOnlyForItsOwnStep() async throws {
+        let (state, _) = newPerson(), world = FirstMinuteInApp(state: state)
+        var told = 0, asked = 0
+        state.showDisclosure = { asked += 1 }
+        state.controlSocketSend = { @MainActor _, what, _ in
+            if what["op"] as? String == "look_later" { told += 1 }
+            return [:]
+        }
+        state.isShownRound = true
+        state.aiWantsToLook("mcp_juno")  // while the film runs
+        for beat in [FirstMinute.Beat.hello, .hi, .eyes] {
+            world.remember(beat)
+            state.aiWantsToLook("mcp_juno")
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(told == 0, "it is asked for soon")
+        world.remember(.voice)
+        for _ in 0..<1000 where told < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(told == 1, "they said Later")
+        world.remember(.round)
+        state.aiWantsToLook("mcp_theo")  // for what they asked it in the tour
+        for _ in 0..<1000 where told < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(told == 2 && asked == 0)
     }
 
     /// The service starts nobody for a kind of trigger it doesn't know (the kinds stand in `flow_dispatch.rs`), and one more for each

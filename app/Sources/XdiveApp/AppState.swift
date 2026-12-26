@@ -1263,6 +1263,8 @@ final class AppState: ObservableObject {
     }
     /// The first minute is on their screen. Where it stopped the last time says nothing about that.
     var isShownRound = false
+    /// It has yet to ask them whether AIs may see their screen.
+    var willAskToSee = false
     /// They have no AI yet and went to get their first one. xdive says when one is here.
     var waitsForFirstAI: Bool {
         get { defaults.bool(forKey: "waitsForFirstAI") }
@@ -1639,13 +1641,18 @@ final class AppState: ObservableObject {
         Task { await surfaceShare.stopShowingThisScreen() }
     }
 
-    /// An AI was told that it may not look yet. They're asked right then, and after the yes it goes on by itself: the service tells it. Whoever
-    /// said "Later" isn't asked again before they write to an AI the next time, and the first minute asks when it's time for that.
+    /// An AI was told that it may not look yet. They're asked right then, and after the yes it goes on by itself: the service tells it. The
+    /// first minute asks when it's time for that. Whoever said "Later" isn't asked again before they write to an AI the next time, and no AI
+    /// waits for that: it hears "Later" at once.
     func aiWantsToLook(_ id: String) {
-        guard !disclosureAccepted, !isShownRound, written.times != writtenAtLater else { return }
+        guard !disclosureAccepted, !(isShownRound && willAskToSee) else { return }
+        guard !isShownRound, written.times != writtenAtLater else { return sayLater() }
         wantsToLook = id
         askForTheYes(isWanted: true)
     }
+
+    /// Whoever waits for the yes answers without it.
+    func sayLater() { Task { await askService(["op": "look_later"]) } }
 
     func acceptDisclosure() {
         let wanted = needsDisclosure  // something tried to connect before
@@ -1678,7 +1685,7 @@ final class AppState: ObservableObject {
     /// needs it. Later to Live alone leaves everything they agreed to as it is.
     func putOffDisclosure() {
         (wantsToLook, writtenAtLater) = (nil, written.times)
-        Task { await askService(["op": "look_later"]) }  // whoever waited for the yes answers without it
+        sayLater()
         needsDisclosure = false
         wantsLive = false
         if !disclosureAccepted || session == nil { failPending(CompanionNotice.nothingSent.full) }

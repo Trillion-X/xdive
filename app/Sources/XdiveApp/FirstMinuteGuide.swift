@@ -76,14 +76,17 @@ struct AIHere: Equatable {
     var name: String
     /// The app it is in: "Claude Code".
     var app: String?
-    /// What it says now, beside its cursor.
-    var says: String?
+    /// What it says now, beside its cursor, and when it said that.
+    var says: String?, saidAt: Double?
     /// What its cursor covers.
     var at: CGRect
     /// Its words have just come, and are heard now.
     var isSpeaking = false
     /// The colour of its cursor.
     var colour: String?
+
+    /// It has said something since then, be it in the same words.
+    func hasSpoken(since then: AIHere?) -> Bool { says != nil && (says, saidAt) != (then?.says, then?.saidAt) }
 }
 
 /// What an AI asks them: whether it may do something only they can allow. `exactly`: what would happen, word for word.
@@ -232,7 +235,7 @@ enum OnStage: Equatable {
     /// What is still to happen on this step, if they stay for it.
     private var pending: Task<Void, Never>?
     /// Whom you wrote to, and what stood at their cursor then: what comes after it is their answer.
-    private var said: (to: String, id: String, before: String?)?
+    private var said: (to: String, id: String, before: AIHere?)?
     private var trouble: String?
     /// The app that is being started, those that were tried, and since when it said it was done and yet nobody came.
     private var calling: AIApp?, called: Set<String> = [], cameNot: Double?
@@ -296,7 +299,7 @@ enum OnStage: Equatable {
         guard let before = minute.beat else { return }
         if let somebody = world.somebody {
             lastSeen = (somebody, now)
-            if let said, somebody.actorId == said.id, let says = somebody.says, says != said.before { answered = true }
+            if let said, somebody.actorId == said.id, somebody.hasSpoken(since: said.before) { answered = true }
         }
         minute.look(facts)
         // It has said where it lives. Then it goes there by itself.
@@ -552,16 +555,19 @@ enum OnStage: Equatable {
 
     var hasDraft: Bool { minute.beat == .hi && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// What you wrote on your card flies over to them. Didn't it go out, it stands there again.
+    /// What you wrote on your card flies over to them. Didn't it go out, it stands there again. Sent is sent: whoever goes on while it
+    /// flies takes nothing back.
     func write() {
         let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard minute.beat == .hi, flies == nil, !words.isEmpty, let actor = world.somebody?.actorId else { return }
         flies = words
-        duringStep { [weak self, look] in
+        let goes = Task { [world, look] in
             try? await Task.sleep(for: .seconds(look.seconds.flies))
+            return await world.write(words, to: actor)
+        }
+        duringStep { [weak self] in
+            let went = await goes.value
             guard !Task.isCancelled, let self else { return }
-            let went = await world.write(words, to: actor)
-            guard !Task.isCancelled else { return }
             if went { draft = "" }
             flies = nil
         }
@@ -576,7 +582,7 @@ enum OnStage: Equatable {
     /// A message of yours went out to them.
     func said(to name: String, id: String) {
         guard minute.beat == .hi else { return }
-        (said, answered) = ((name, id, world.somebody?.says), false)
+        (said, answered) = ((name, id, world.somebody), false)
         pointer.play("cheer")
         onDone?(.hi, nil)
         look(now: now)

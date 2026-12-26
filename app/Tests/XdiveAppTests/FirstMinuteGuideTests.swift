@@ -399,8 +399,23 @@ import XdiveCore
         #expect(!guide.hasDraft)
         guide.press(returnKey: true)
         #expect(world.did.last == "ask hands")
-        try await Task.sleep(for: .seconds(look.seconds.flies + look.seconds.looks))
-        #expect(world.recipient == nil)
+        try await until { world.recipient != nil }
+        #expect(world.recipient == "juno" && guide.minute.beat == .hands, "sent is sent, and it goes on all the same")
+    }
+
+    /// "Got it." is an answer, the second time too.
+    @Test func theSameWordsAgainAreAnAnswer() {
+        somebodyComes()
+        let guide = guide(at: .hi, onStage: true)
+        for time in [10.0, 20] {
+            guide.said(to: "Juno", id: "juno")
+            guide.look(now: time)
+            #expect(guide.card?.id == "hi-done", "what stood there before is no answer")
+            world.somebody?.says = "Got it."
+            world.somebody?.saidAt = time + 1
+            guide.look(now: time + 1)
+            #expect(guide.card?.id == "hi-answered")
+        }
     }
 
     /// Another AI can come and say something while they wait. That isn't the answer to what they wrote.
