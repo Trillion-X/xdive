@@ -1699,20 +1699,16 @@ struct PopoverView: View {
     }
 
     var kindFilterList: some View {
-        let here = liveAgents.visible, kinds = RoomKindFilter.availableKinds(actors: here, catalog: nil)
+        let choices = RoomKindFilter.Choices(liveAgents.visible)
         return MenuCard {
             MenuCardLines {
                 kindFilterRow("Everybody", kind: nil)
-                ForEach(ActorCapabilities.sixInteractionTypes) { way in
+                ForEach(choices.ways) { way in
                     kindFilterRow(way.label, kind: "type:\(way.id)", mark: AnyView(picture(of: way)))
-                        .disabled(!here.contains { ActorCapabilities.interactionType(for: $0).id == way.id })
                 }
+                ForEach(choices.kinds, id: \.self) { kindFilterRow(RoomKindFilter.displayLabel(for: $0, catalog: state.peerCatalog), kind: $0) }
             }
-            if kinds.count > 1 {
-                MenuCardLines(isApart: true) {
-                    ForEach(kinds, id: \.self) { kindFilterRow(RoomKindFilter.displayLabel(for: $0, catalog: state.peerCatalog), kind: $0) }
-                }
-            }
+            .padding(.vertical, Theme.Space.s4)
         }
     }
 
@@ -1740,7 +1736,7 @@ struct PopoverView: View {
     /// Pinned Row 2 toolbar: `[Room · N here ⌄] [+] [Filter ⌄]` — Spacer — `[Live] [💬 N] [All]`
     @ViewBuilder
     private var roomToolbarRow: some View {
-        let visible = liveAgents.visible
+        let visible = liveAgents.visible, choices = RoomKindFilter.Choices(visible)
         HStack(spacing: ScreenLookControlMetrics.gap) {
             roomHeaderTitle
 
@@ -1750,7 +1746,7 @@ struct PopoverView: View {
             .accessibilityLabel(showAddPeerLauncher ? "Close" : "Add an AI")
             .xdiveTooltip(showAddPeerLauncher ? "Close" : "Add an AI")
 
-            if !liveAgents.visible.isEmpty { kindFilterTrigger }
+            if !choices.isEmpty { kindFilterTrigger }
 
             AISearch(list: aiList)
 
@@ -1782,6 +1778,10 @@ struct PopoverView: View {
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
+        }
+        .onChange(of: choices, initial: true) { _, available in
+            if let selectedKindFilter, !available.contains(selectedKindFilter) { self.selectedKindFilter = nil }
+            if available.isEmpty { hoverPopoverGroup.dismiss(id: "filter") }
         }
     }
 

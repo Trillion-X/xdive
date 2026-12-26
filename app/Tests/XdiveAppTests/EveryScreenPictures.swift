@@ -236,7 +236,11 @@ struct EveryScreenPictures {
         let panel = PopoverView(state: state)
         state.rooms = [RoomSummary(id: "main", name: "Main", peerCount: 3), RoomSummary(id: "launch", name: "Launch week", peerCount: 5), RoomSummary(id: "studio", name: "Studio", peerCount: 1)]
         try await draw("room-switcher", .none) { panel.roomSwitcherCard.frame(width: 320).padding(28).background(Color(nsColor: .underPageBackgroundColor)) }
-        try await draw("filter-popover", .bubble) { panel.kindFilterList }
+        var listener = Self.mina
+        listener.capabilities = ["continuous_listen", "concurrent_respond"]
+        let mixed = try self.state([Self.ada, listener])
+        try await draw("filter-popover", .bubble) { PopoverView(state: mixed).kindFilterList }
+        try await draw("menu-bar-popover--mixed") { PopoverView(state: mixed) }
         try await draw("drops-inbox-popover--empty", .bubble) { panel.dropsInboxPopoverView }
         state.dropsInbox = [("person:sam-lee", "Notes for the review on Monday, and the two photos from the court"), ("ai:theo", "The build log")].enumerated().map {
             LocketDropItem(id: "\($0.offset)", fromActorID: $0.element.0, toActorID: "actor:local", payloadKind: "text", text: $0.element.1, hasImage: false, strokeCount: 0, deliveredChannel: "inbox", acked: false, createdAt: nil)

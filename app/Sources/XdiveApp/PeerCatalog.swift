@@ -5,6 +5,26 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
+extension RoomKindFilter {
+    struct Choices: Equatable {
+        let ways: [ActorCapabilities.InteractionType]
+        let kinds: [String]
+
+        init(_ actors: [ActorSeen]) {
+            let ids = Set(actors.map { ActorCapabilities.interactionType(for: $0).id })
+            ways = ids.count > 1 ? ActorCapabilities.sixInteractionTypes.filter { ids.contains($0.id) } : []
+            let names = RoomKindFilter.availableKinds(actors: actors, catalog: nil)
+            kinds = names.count > 1 ? names : []
+        }
+
+        var isEmpty: Bool { ways.isEmpty && kinds.isEmpty }
+
+        func contains(_ selection: String) -> Bool {
+            ways.contains { "type:" + $0.id == selection } || kinds.contains { $0.caseInsensitiveCompare(selection) == .orderedSame }
+        }
+    }
+}
+
 // MARK: - Open-DATA Peer Catalog & Multi-Room Wire Models (Zero Closed Vendor Enums)
 
 struct PeerCatalogPayload: Codable, Equatable, Sendable {
