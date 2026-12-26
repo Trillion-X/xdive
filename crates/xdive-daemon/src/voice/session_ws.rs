@@ -1442,11 +1442,14 @@ fn show_voices_the_screen(state: &DaemonState, voices: &PeerStreamsMap, paused: 
 
 /// Takes the row of the table for somebody who talks hands free, by whom they have chosen or, with nobody chosen, by who is here. The app
 /// is told when it is another one.
-fn listen_hands_free(state: &DaemonState, sess: &mut SessionRuntimeState, audio_cap: &mut AudioCapturePipeline, tx: &SessionOutboundTx, started: Instant) -> bool {
+fn listen_hands_free(state: &Arc<DaemonState>, sess: &mut SessionRuntimeState, audio_cap: &mut AudioCapturePipeline, tx: &SessionOutboundTx, started: Instant) -> bool {
     let Some(hands) = sess.hands_free.as_mut() else { return false };
     let mode = state.hands_free_mode();
     let row = state.capture_mode(&mode);
     hands.closes = ["closes_without_a_word_s", "closes_after_quiet_s"].map(|after| row[after].as_u64().map(Duration::from_secs));
+    if row["first_words"] == true {
+        state.wakes_its_voice();
+    }
     let is_another = mode != audio_cap.capture_mode();
     if is_another {
         audio_cap.set_capture_mode(&mode);
@@ -5793,13 +5796,15 @@ mod tests {
         rx: SessionOutboundRx,
         to_the_app: mpsc::Receiver<String>,
         out_loud: mpsc::Receiver<Value>,
+        /// What it is asked to say only so that the voice wakes up.
+        wakes: mpsc::Receiver<Value>,
     }
 
     /// Writes down what it is asked to say, so a test never makes a sound. Back comes where it listens.
-    fn pretend_voice() -> (String, mpsc::Receiver<Value>) {
+    fn pretend_voice() -> (String, mpsc::Receiver<Value>, mpsc::Receiver<Value>) {
         use std::io::{Read, Write};
         let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let (at, (says, out_loud)) = (format!("http://{}/v1", door.local_addr().unwrap()), mpsc::channel());
+        let (at, (says, out_loud), (woken, wakes)) = (format!("http://{}/v1", door.local_addr().unwrap()), mpsc::channel(), mpsc::channel());
         thread::spawn(move || {
             for mut line in door.incoming().flatten() {
                 let (mut asked, mut piece) = (Vec::new(), [0u8; 4096]);
@@ -5811,10 +5816,10 @@ mod tests {
                 }
                 let _ = line.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
                 let body = asked.windows(4).position(|end| end == b"\r\n\r\n").map_or(&[][..], |end| &asked[end + 4..]);
-                let _ = serde_json::from_slice(body).map(|said| says.send(said));
+                let _ = serde_json::from_slice(body).map(|said: Value| if said["input"] == "Hm." { woken.send(said) } else { says.send(said) });
             }
         });
-        (at, out_loud)
+        (at, out_loud, wakes)
     }
 
     const LOUD: f64 = 5_000.0;
@@ -5831,7 +5836,7 @@ mod tests {
             fs::write(dir.join("takes-turns.sh"), format!("printf '%s\\n' \"$1\" >> '{}'\n", dir.join("got.txt").display())).unwrap();
             let adapters = json!({ "adapters": [{ "id": "takes-turns", "command": format!("sh {}", dir.join("takes-turns.sh").display()) }] });
             fs::write(dir.join("custom-peer-adapters.json"), adapters.to_string()).unwrap();
-            let (voice, out_loud) = pretend_voice();
+            let (voice, out_loud, wakes) = pretend_voice();
             fs::write(dir.join("voice-config.json"), json!({ "speak_replies": true, "tts_backend": "openai_tts_http", "tts_url": voice }).to_string()).unwrap();
             let config = DaemonConfig { enable_native_engines: false, http_port: 0, auto_approve_rules_path: dir.join("auto-approve-rules.json"), ..DaemonConfig::default() };
             let state = Arc::new(DaemonState::new(config));
@@ -5885,7 +5890,7 @@ mod tests {
                 dictation_preview_busy: Arc::default(),
                 hands_free: None,
             };
-            Self { dir, state, sess, cap, flags, queue, thoughts, tx, rx, to_the_app, out_loud }
+            Self { dir, state, sess, cap, flags, queue, thoughts, tx, rx, to_the_app, out_loud, wakes }
         }
 
         /// An AI comes that listens all the time (`stream`) or takes turns (`turn`).

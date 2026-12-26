@@ -8,11 +8,13 @@ use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PAGE: &str = include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/first-words.md");
 /// After that the answer itself is nearer than they are.
 const TOO_LATE: Duration = Duration::from_secs(5);
+/// Its first sentence after a longer rest takes a voice seconds.
+const VOICE_RESTS_AFTER: Duration = Duration::from_secs(60);
 
 /// Takes a page and what somebody said, and gives back a few words. When nothing was said yet it only gets ready.
 type Model = dyn Fn(&str, &str) -> Option<String> + Send + Sync;
@@ -27,12 +29,14 @@ pub struct FirstWords {
     last: Arc<Mutex<String>>,
     /// Goes up whenever somebody begins to talk or wants it quiet. What was thought of before is too late then.
     turn: AtomicUsize,
+    /// Whose voice was woken last, and when.
+    woken: Mutex<Option<(String, Instant)>>,
 }
 
 impl Default for FirstWords {
     fn default() -> Self {
         let model: Arc<Model> = if cfg!(test) { Arc::new(|_, _| None) } else { Arc::new(crate::voice::stt_registry::the_macs_own_model) };
-        Self { model: Mutex::new(model), thought: Mutex::default(), last: Arc::default(), turn: AtomicUsize::new(0) }
+        Self { model: Mutex::new(model), thought: Mutex::default(), last: Arc::default(), turn: AtomicUsize::new(0), woken: Mutex::default() }
     }
 }
 
@@ -111,21 +115,43 @@ fn fit_to_say(words: &str, said: &str) -> Option<String> {
 }
 
 impl DaemonState {
+    /// The one AI they talk to, when its answer is to be heard.
+    fn who_answers_aloud(&self) -> Option<String> {
+        let mut chosen = self.targeted_actor_ids_snapshot();
+        (chosen.len() == 1 && crate::hub_ops::is_somebody(&chosen) && self.voice_runtime().speaks_replies()).then(|| chosen.remove(0))
+    }
+
+    /// Somebody could talk to an AI from now on. Its voice says something that nobody hears, and then it is awake.
+    pub fn wakes_its_voice(self: &Arc<Self>) {
+        let Some(who) = self.who_answers_aloud() else { return };
+        let mut woken = open(&self.first_words().woken);
+        if woken.as_ref().is_some_and(|(whose, at)| *whose == who && at.elapsed() < VOICE_RESTS_AFTER) {
+            return;
+        }
+        *woken = Some((who.clone(), Instant::now()));
+        let state = Arc::clone(self);
+        let _ = thread::Builder::new().name("xdive-voice-wakes".into()).spawn(move || {
+            let says = Map::from_iter([("text".to_string(), json!("Hm.")), ("synthesize_only".to_string(), json!(true))]);
+            let _ = crate::socket::dispatch_op(&state, "say", &says, Some(&who), None);
+        });
+    }
+
     /// Somebody begins to talk. The one AI they talk to gets ready meanwhile.
     pub fn gets_first_words_ready(self: &Arc<Self>) {
+        self.wakes_its_voice();
         let (state, turn) = (Arc::clone(self), self.first_words().too_late());
         let _ = thread::Builder::new().name("xdive-first-words-ready".into()).spawn(move || {
-            if let ([one], true) = (state.targeted_actor_ids_snapshot().as_slice(), state.voice_runtime().speaks_replies()) {
+            if let Some(who) = state.who_answers_aloud() {
                 let model = Arc::clone(&open(&state.first_words().model));
-                model(&page(&state.called(one).unwrap_or_default(), turn), "");
+                model(&page(&state.called(&who).unwrap_or_default(), turn), "");
             }
         });
     }
 
     /// What somebody has said sounds finished. The one AI they talk to thinks of its first words, before it is sure that they are done.
     pub fn thinks_of_first_words(&self, said: &str) {
-        if let ([one], true) = (self.targeted_actor_ids_snapshot().as_slice(), self.voice_runtime().speaks_replies()) {
-            self.first_words().think(&self.called(one).unwrap_or_default(), said);
+        if let Some(who) = self.who_answers_aloud() {
+            self.first_words().think(&self.called(&who).unwrap_or_default(), said);
         }
     }
 
