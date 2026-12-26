@@ -2659,17 +2659,11 @@ struct PopoverView: View {
             if needsApproval, let summary = pendingSummary, !summary.isEmpty {
                 return summary.hasSuffix("?") || summary.hasSuffix(".") ? summary : "\(summary)?"
             }
-            return t.title
+            return needsApproval ? "Waiting for you" : t.title
         }()
 
         let quietSubtitle: String? = {
-            if needsApproval, let summary = pendingSummary, !summary.isEmpty {
-                let cleanTitle = t.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleanTitle.isEmpty && cleanTitle.caseInsensitiveCompare(summary) != .orderedSame {
-                    return cleanTitle
-                }
-                return nil
-            }
+            if needsApproval { return nil }
             if state.menuBarActivity.displayLabel == .paused { return "Paused" }
             if let activeStep = t.steps.first(where: { $0.status == .active }) {
                 let text = activeStep.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2700,7 +2694,7 @@ struct PopoverView: View {
                     Spacer(minLength: 8)
 
                     if needsApproval {
-                        Text("\(countdownSecs) s left")
+                        Text(BuddyModel.Confirm.seconds(countdownSecs))
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                             .foregroundStyle(P.hold)
                             .fixedSize()
@@ -2755,15 +2749,18 @@ struct PopoverView: View {
                 // Spacious, zero-duplication action row: pure "Allow" beside subtle "Stop".
                 if needsApproval {
                     HStack(spacing: 8) {
-                        ScreenLookTactileButton(title: "Allow", symbol: "checkmark", variant: .primary, fillsWidth: true) { allow(asks?.id) }
+                        Text(BuddyModel.Confirm.noAnswer).font(T.callout).foregroundStyle(P.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        ScreenLookTactileButton(title: "Allow", symbol: "checkmark", variant: .primary) { allow(asks?.id) }
                         .accessibilityLabel("Allow")
-                        .xdiveTooltip("Allow this. It is canceled in \(countdownSecs) s if you do nothing", visibleTriggerLabel: "Allow")
+                        .xdiveTooltip(BuddyModel.Confirm.noAnswer, visibleTriggerLabel: "Allow")
 
                         ScreenLookTactileButton(title: "Stop", variant: .subtle) { state.stop() }
                         .accessibilityLabel("Stop task")
                         .xdiveTooltip("Stop", shortcut: "Esc ×2", visibleTriggerLabel: "Stop")
                     }
-                    .padding(.top, 14)
+                    .padding(.top, 8)
                 }
 
                 // Expandable developer trace: collapsed by default so the card breathes effortlessly.

@@ -403,7 +403,7 @@ public struct WordForWord: View {
     }
 
     public var body: some View {
-        let all = Text(words).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.Palette.ink2)
+        let all = Text(verbatim: words).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.Palette.ink2)
         if Self.lines(words) > 8 {
             // Eight and a half of them are to be seen: the half one says that it goes on.
             ScrollView { all }.frame(height: 119)
@@ -419,19 +419,15 @@ public struct ConfirmPill: View {
     /// What would happen, word for word. Whoever says yes to a command has read it.
     public var exactly: String?
     public let remaining: Double
-    public let total: Double
-    public var hovering = false
     public var onApprove: (BuddyModel.ConfirmSource) -> Void
     public var onCancel: () -> Void
 
-    public init(summary: String, exactly: String? = nil, remaining: Double, total: Double, hovering: Bool = false,
+    public init(summary: String, exactly: String? = nil, remaining: Double,
                 onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void)
     {
         self.summary = summary
         self.exactly = exactly
         self.remaining = remaining
-        self.total = total
-        self.hovering = hovering
         self.onApprove = onApprove
         self.onCancel = onCancel
     }
@@ -441,24 +437,13 @@ public struct ConfirmPill: View {
         HStack(spacing: 8) {
             CappedWidthLayout(maxWidth: 420) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(2)
+                    Text(verbatim: summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).fixedSize(horizontal: false, vertical: true)
                     if let exactly { WordForWord(exactly) }
+                    Text(BuddyModel.Confirm.noAnswer).font(Theme.Typography.callout).foregroundStyle(Theme.Palette.ink2)
                 }
             }
-            // The time runs in the button it presses when nobody answers.
-            Button(action: onCancel) {
-                HStack(spacing: 6) {
-                    ZStack {
-                        Circle().stroke(Theme.Palette.ink.opacity(0.10), lineWidth: 2.0)
-                        Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
-                            .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                        Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
-                    }
-                    .frame(width: 20, height: 20)
-                    Text("Cancel")
-                }
-            }
+            Text(BuddyModel.Confirm.seconds(secs)).font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
+            Button("Cancel", action: onCancel)
             .buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
             .keyboardShortcut(.cancelAction)
             // No Return shortcut: a Return still on its way from the agent's

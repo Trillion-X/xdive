@@ -382,10 +382,14 @@ struct EveryScreenPictures {
         let asks = BuddyModel(), tells = BuddyModel()
         asks.confirm = BuddyModel.Confirm(id: "send", summary: "Press \"Send\" in Mail", total: 20, start: BuddyModel.now - 7, who: "Claude Code")
         tells.tell("Your AIs can't click or type right now.", button: "Let them") {}
-        for (name, model) in [("waiting", asks), ("notice", tells)] {
+        let mail = BuddyModel(), purchase = BuddyModel(), deletion = BuddyModel()
+        mail.requestConfirm(id: "mail", summary: "Press \"Send\" in Mail\nTo: ana@example.com\nFirst line: The edit is ready.", countdown: 20, who: "Claude Code")
+        purchase.requestConfirm(id: "pay", summary: "Press \"Buy\"\nTotal: $15\nShop: Books", countdown: 20, who: "Ada")
+        deletion.requestConfirm(id: "delete", summary: "Press \"Delete\"\nItem: Notes.txt", countdown: 20, who: "Theo")
+        for (name, model) in [("waiting", asks), ("unknown", asks), ("mail", mail), ("purchase", purchase), ("delete", deletion), ("notice", tells)] {
             try await draw("screen-overlay--\(name)", .none, size: CGSize(width: 560, height: 220)) {
                 Group {
-                    if let c = model.confirm { ConfirmPill(summary: c.words, remaining: 13, total: c.total, onApprove: { _ in }, onCancel: {}) }
+                    if let c = model.confirm { ConfirmPill(summary: c.words, exactly: c.exactly, remaining: 13, onApprove: { _ in }, onCancel: {}) }
                     if let notice = model.notice { NoticePill(notice: notice) { _ in } }
                 }
                 .frame(width: 560, height: 220).background(desk)

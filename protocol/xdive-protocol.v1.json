@@ -2271,6 +2271,10 @@
           "type": "string",
           "description": "The program the element is in, on a whole-screen read."
         },
+        "windowGroup": {
+          "type": "string",
+          "description": "Groups fields from one window or sheet within a single accessibility read."
+        },
         "inside": {
           "type": "string",
           "description": "The nearest thing around it with a name, else its window's title."

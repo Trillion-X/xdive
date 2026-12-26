@@ -397,6 +397,8 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var app: String?
     /// The nearest thing around it with a name, else its window's title.
     public var inside: String?
+    /// Local to one read. Fields in two drafts with the same title must never be mixed.
+    public var windowGroup: String?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
                 help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil,

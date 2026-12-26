@@ -62,6 +62,13 @@ func window(_ title: String, _ kids: [FakeThing]) -> FakeThing {
         ScreenWalk.read(roots, app: "Mail", view: ScreenView(mapping: mapping, windows: windows, covering: true), limit: limit, deadline: deadline)
     }
 
+    @Test func twoDraftsWithTheSameTitleHaveDifferentGroups() throws {
+        let buttons = ["One", "Two"].map { FakeThing("AXButton", $0, frame: rect(100, 500, 80, 30)) }
+        let found = Self.read(buttons.map { ScreenRoot(node: window("Draft", [$0]), own: 0) })
+        let groups = found.elements.filter { $0.info.role == "AXButton" }.compactMap { $0.info.windowGroup }
+        #expect(Set(groups).count == 2)
+    }
+
     static func titles(_ found: ScreenWalk.Found<FakeThing>) -> [String] {
         found.elements.map { $0.info.title ?? "" }
     }

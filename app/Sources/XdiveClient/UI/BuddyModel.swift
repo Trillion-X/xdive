@@ -94,6 +94,8 @@ public final class BuddyModel: ObservableObject {
     }
 
     public struct Confirm: Equatable {
+        public static let noAnswer = "Nothing happens if you don't answer."
+        public static func seconds(_ count: Int) -> String { "\(count) s" }
         public var id: String
         public var summary: String
         /// What would happen, word for word: the command, the file, the page.
@@ -499,7 +501,7 @@ public final class BuddyModel: ObservableObject {
 
     /// For screen readers. No answer means no, so it must not sound like it goes ahead by itself.
     static func confirmWords(_ summary: String, seconds: Int) -> String {
-        "xdive needs your OK. \(summary)\(summary.hasSuffix(".") ? "" : ".") It is canceled in \(seconds) seconds if you do nothing."
+        "xdive needs your OK. \(summary)\(summary.hasSuffix(".") ? "" : ".") \(seconds) seconds. \(Confirm.noAnswer)"
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the

@@ -80,7 +80,7 @@ import XdiveCore
         let reply = ConfirmReply(confirmID: "c1", approved: nil)
         #expect(!reply.approved && reply.unanswered == true && ConfirmReply(confirmID: "c1", approved: false).unanswered == nil)
         #expect(BuddyModel.confirmWords("Claude wants to press \"Send\" in Mail", seconds: 10)
-            == "xdive needs your OK. Claude wants to press \"Send\" in Mail. It is canceled in 10 seconds if you do nothing.")
+            == "xdive needs your OK. Claude wants to press \"Send\" in Mail. 10 seconds. Nothing happens if you don't answer.")
     }
 
     /// Whoever says yes to a command has read it, or heard it.
@@ -90,7 +90,12 @@ import XdiveCore
         m.requestConfirm(id: "c2", summary: "list files in Downloads.\nls ~/Downloads\n| head", countdown: 120, who: "Juno")
         let asks = try #require(m.confirm)
         #expect(asks.words == "Juno wants to list files in Downloads." && asks.exactly == "ls ~/Downloads\n| head")
-        #expect(BuddyModel.confirmWords(asks.aloud, seconds: 120).hasPrefix("xdive needs your OK. Juno wants to list files in Downloads. ls ~/Downloads\n| head. It is canceled"))
+        #expect(BuddyModel.confirmWords(asks.aloud, seconds: 120).hasPrefix("xdive needs your OK. Juno wants to list files in Downloads. ls ~/Downloads\n| head. 120 seconds. Nothing happens"))
+    }
+
+    @Test func theClockHasUnitsAndStopsWithoutAnAnswer() {
+        #expect(BuddyModel.Confirm.seconds(13) == "13 s")
+        #expect(BuddyModel.Confirm.noAnswer == "Nothing happens if you don't answer.")
     }
 
     /// What takes more than eight lines scrolls. Before, the end of a long command was cut off, and somebody could say yes to it.
@@ -98,7 +103,7 @@ import XdiveCore
         #expect(WordForWord.lines("ls ~/Downloads") == 1 && WordForWord.lines("one\n\nthree") == 3)
         #expect(WordForWord.lines(String(repeating: "a", count: 60)) == 1 && WordForWord.lines(String(repeating: "a", count: 61)) == 2)
         func height(_ words: String) -> CGFloat {
-            NSHostingView(rootView: ConfirmPill(summary: "Juno wants to tidy up.", exactly: words, remaining: 9, total: 10, onApprove: { _ in }, onCancel: {})).fittingSize.height
+            NSHostingView(rootView: ConfirmPill(summary: "Juno wants to tidy up.", exactly: words, remaining: 9, onApprove: { _ in }, onCancel: {})).fittingSize.height
         }
         let eight = height(Array(repeating: "rm old.zip", count: 8).joined(separator: "\n")), hundred = height(Array(repeating: "rm old.zip", count: 100).joined(separator: "\n"))
         #expect(eight > height("rm old.zip") + 60)
