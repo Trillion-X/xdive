@@ -234,14 +234,20 @@ private struct WindowSight: NSViewRepresentable {
     final class Listener: NSView {
         var tell: (Bool) -> Void = { _ in }
         private var told = true
+        private var hadAWindow = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let changed = NSWindow.didChangeOcclusionStateNotification
             NotificationCenter.default.removeObserver(self, name: changed, object: nil)
-            guard let window else { return }
+            // SwiftUI can be the one that moves this view, so tell it after.
+            guard let window else {
+                // Taken out of its window, as Settings does with a pane it keeps. A picture never had one, and draws.
+                if hadAWindow { DispatchQueue.main.async { [weak self] in if self?.window == nil { self?.settle(false) } } }
+                return
+            }
+            hadAWindow = true
             NotificationCenter.default.addObserver(self, selector: #selector(sightChanged), name: changed, object: window)
-            // This view may have left while its window was closed. SwiftUI can be the one that moves it, so tell it after.
             if !told { DispatchQueue.main.async { [weak self] in self?.settle(!window.isVisible || window.canBeSeen) } }
         }
 

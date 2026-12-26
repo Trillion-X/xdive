@@ -73,13 +73,13 @@ extension OpenedScreensTests {
         try await settle(window)
 
         /// Three changes, and what each pane did meanwhile.
-        func change() async throws -> (draws: [SettingsView.Pane: Int], frames: [SettingsView.Pane: Int]) {
-            let (draws, frames) = (model.draws, model.frames)
+        func change() async throws -> (draws: [SettingsView.Pane: Int], frames: [SettingsView.Pane: Int], beats: [SettingsView.Pane: Int]) {
+            let (draws, frames, beats) = (model.draws, model.frames, model.beats)
             for _ in 0..<3 {
                 model.value += 1
                 try await settle(window, 2)
             }
-            return (model.draws.merging(draws) { $0 - $1 }, model.frames.merging(frames) { $0 - $1 })
+            return (model.draws.merging(draws) { $0 - $1 }, model.frames.merging(frames) { $0 - $1 }, model.beats.merging(beats) { $0 - $1 })
         }
 
         var did = try await change()
@@ -90,6 +90,7 @@ extension OpenedScreensTests {
         did = try await change()
         #expect(did.draws == [.general: 0, .about: 3])
         #expect(did.frames[.general] == 0 && did.frames[.about]! > 0)
+        #expect(did.beats[.general] == 0 && did.beats[.about]! > 0)
         navigation.open(.general)
         try await settle(window)
         #expect(model.drawn[.general] == model.value)
@@ -99,6 +100,7 @@ extension OpenedScreensTests {
         try await settle(window)
         did = try await change()
         #expect(did.draws == [.general: 0, .about: 0] && did.frames == [.general: 0, .about: 0])
+        #expect(did.beats == [.general: 0, .about: 0])
 
         // General leaves the closed window, and comes back when it is open again.
         navigation.open(.about)
@@ -110,6 +112,7 @@ extension OpenedScreensTests {
         try await settle(window)
         did = try await change()
         #expect(did.draws[.general] == 3 && did.frames[.general]! > 0)
+        #expect(did.beats[.general]! > 0 && did.beats[.about] == 0)
         #expect(model.drawn[.general] == model.value)
     }
 
@@ -264,6 +267,8 @@ private final class SightWindow: NSWindow {
     var drawn: [SettingsView.Pane: Int] = [:]
     var draws: [SettingsView.Pane: Int] = [:]
     var frames: [SettingsView.Pane: Int] = [:]
+    /// How often the shared clock, for up to 30 pictures a second, asked a pane how it looks.
+    var beats: [SettingsView.Pane: Int] = [:]
 }
 
 private struct TwoPanes: View {
@@ -285,6 +290,9 @@ private struct WatchedPane: View {
         TimelineWhileSeen(framesPerSecond: 60) { _ in
             let _ = model.frames[pane, default: 0] += 1
             Watched.colour
+        }
+        .background {
+            TimelineWhileSeen(framesPerSecond: 30, look: { model.beats[pane, default: 0] += 1; return $0 }) { _ in Color.clear }
         }
     }
 }
