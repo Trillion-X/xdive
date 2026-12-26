@@ -85,7 +85,8 @@ struct TeammatesView: View {
     var mutedActorIDs: Set<String> = []
     var isLiveDuplex: Bool = false
     var onToggleMute: ((ActorSeen) -> Void)? = nil
-    @StateObject private var hoverGlance = ActorHoverGlanceController()
+    /// The faces stand in rows, and a card lies over the rows below. So it waits until you rest on a face, and never opens on your way to another.
+    @StateObject private var hoverGlance = ActorHoverGlanceController(hoverDelayMs: 500)
     @ViewState private var memory = ListMemory()
     @Environment(\.popoverShotStatic) private var shotStatic
 
@@ -294,7 +295,8 @@ struct TeammatesView: View {
             hoverGlance.onRenameInline = onRenameInline
             hoverGlance.onViewSurface = onViewSurface
             hoverGlance.beginHover(
-                actor: actor, avatarKey: face, anchorRect: place, connectedNames: connectedNames, needsAttention: ai.needs, speechLevel: actor.speaking ? speechLevel : 0
+                actor: actor, avatarKey: face, anchorRect: place, connectedNames: connectedNames, needsAttention: ai.needs, speechLevel: actor.speaking ? speechLevel : 0,
+                isStillThere: { anchor.isUnderPointer }
             )
         }
     }

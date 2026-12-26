@@ -312,6 +312,30 @@ import XdiveCore
         #expect(controller.isPresented == false)
         #expect(captureCalls.value == 0, "transient pass-over under 180ms must incur zero frame capture cost")
 
+        // On a busy Mac the news that the pointer left comes late: by then the card would lie over the one it went to.
+        controller.beginHover(
+            actor: neon,
+            anchorRect: CGRect(x: 500, y: 320, width: 80, height: 28),
+            connectedNames: ["Neon"],
+            openPanelWindow: false,
+            isStillThere: { false }
+        )
+        try await Task.sleep(for: .milliseconds(260))
+        #expect(controller.isPresented == false)
+        controller.endHover(actorID: neon.id)
+
+        // A press on a face closes whatever was coming, as the list does it: no card lies over it a moment later.
+        controller.beginHover(
+            actor: neon,
+            anchorRect: CGRect(x: 500, y: 320, width: 80, height: 28),
+            connectedNames: ["Neon"],
+            openPanelWindow: false
+        )
+        try await Task.sleep(for: .milliseconds(50))
+        controller.dismissImmediately()
+        try await Task.sleep(for: .milliseconds(260))
+        #expect(controller.isPresented == false)
+
         // Sustained dwell (>= 180ms) opens hover glance and populates async off-main-thread thumbnail.
         controller.beginHover(
             actor: neon,

@@ -2697,7 +2697,8 @@ public final class ActorHoverGlanceController: ObservableObject {
         connectedNames: Set<String> = [],
         needsAttention: Bool = false,
         speechLevel: Double = 0,
-        openPanelWindow: Bool = true
+        openPanelWindow: Bool = true,
+        isStillThere: @escaping @MainActor () -> Bool = { true }
     ) {
         dismissTask?.cancel()
         dismissTask = nil
@@ -2726,7 +2727,7 @@ public final class ActorHoverGlanceController: ObservableObject {
             if delay > 0 {
                 try? await Task.sleep(for: .milliseconds(delay))
             }
-            guard let self, !Task.isCancelled, self.pendingHoverActorID == targetID else { return }
+            guard let self, !Task.isCancelled, self.pendingHoverActorID == targetID, isStillThere() else { return }
             self.presentNow(
                 actor: actor,
                 avatarKey: avatarKey,
@@ -3099,6 +3100,13 @@ public final class ActorHoverAnchorBox {
     weak var view: NSView?
 
     public init() {}
+
+    /// Asked of the mouse itself: on a busy Mac the news that it left comes late.
+    @MainActor
+    public var isUnderPointer: Bool {
+        guard let view, let window = view.window else { return false }
+        return window.convertToScreen(view.convert(view.bounds, to: nil)).insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation)
+    }
 
     @MainActor
     public func quartzScreenRect() -> CGRect? {
