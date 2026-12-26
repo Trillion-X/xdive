@@ -141,6 +141,12 @@ import Testing
         #expect(before.words > 40, "in the scenes before it their desktop is as sharp as it is: \(before.words)")
     }
 
+    @Test func `what stands there while it waits for them is all there`() {
+        let there = (show.words + [show.button]).filter { $0.at < show.holds && $0.until > show.holds }
+        #expect(there.count == 2, "the words and the button")
+        for words in there { #expect(Show.shown(words, at: show.holds) == 1, "\"\(words.say)\" is only \(Show.shown(words, at: show.holds)) there") }
+    }
+
     @Test func `only where it waits for them it is soft, and the steps go on from there`() {
         let stage = stage(Self.screens[0]), ends = ShowNow(show, at: show.ends, on: stage, name: "")
         for time in stride(from: 0.0, through: show.hall.until, by: 0.1) {
