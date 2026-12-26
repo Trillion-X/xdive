@@ -225,14 +225,13 @@ import XdiveCore
         #expect(run.said?.id == "read")
     }
 
-    /// Also in the moment its finger is about to go down.
+    /// Also in the moment its finger goes down.
     @Test func escEndsItAtOnce() async throws {
         let run = Run([Self.icon])
+        run.guide.onPress = { [weak guide = run.guide] _ in guide?.stop() }
         try await run.begin()
         for _ in 0..<200 where run.pointer.clicks == 0 { await run.pass(1 / 30) }
-        #expect(run.pointer.clicks == 1 && run.world.did.isEmpty)
-        run.guide.stop()
-        #expect(run.ended == 1 && run.said == nil && run.guide.light == .init())
+        #expect(run.pointer.clicks == 1 && run.ended == 1 && run.said == nil && run.guide.light == .init())
         try await Task.sleep(for: .milliseconds(300))
         await run.pass(5)
         #expect(run.world.did == ["stop"])
