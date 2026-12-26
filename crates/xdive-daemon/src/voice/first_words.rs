@@ -127,13 +127,15 @@ impl DaemonState {
     /// Before a word is heard, get the likeliest voice ready.
     fn who_answers_aloud(&self, said: Option<&str>) -> Option<String> {
         let chosen = self.targeted_actor_ids_snapshot();
-        let who = if chosen.len() == 1 || (said.is_none() && !chosen.is_empty()) {
+        let who = if said.is_none() && !chosen.is_empty() {
             self.newest_first(chosen)
         } else {
             let listed = self.list_actors(None);
             let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
-            let route = said.and_then(|words| self.spoken_route(rows, &chosen, words, None));
-            self.takers(rows, &chosen, said.unwrap_or_default(), route.as_ref(), false).0
+            let route = said.and_then(|words| self.spoken_route(rows, words, None));
+            let takers = self.takers(rows, &chosen, said.unwrap_or_default(), route.as_ref(), false);
+            if takers.unclear { return None; }
+            takers.who
         };
         who.into_iter().next().filter(|id| id != crate::hub_ops::NOBODY && self.voice_runtime().speaks_replies())
     }

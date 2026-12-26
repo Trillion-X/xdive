@@ -282,6 +282,8 @@ enum WhoHears: Equatable {
     @Published private(set) var inside: String? { didSet { sayWhoHears() } }
     /// Who was picked by hand, by their keys. While it's nobody, everybody in the open group hears you, or everybody there is.
     @Published private(set) var picked: [String] = [] { didSet { sayWhoHears() } }
+    /// Who was called out loud in the sentence that is still going on, by their keys.
+    @Published private(set) var listening: [String] = []
     /// What somebody is looking for. Nil while they aren't.
     @Published var search: String?
     @Published private var shelf: Shelf
@@ -914,8 +916,19 @@ enum WhoHears: Equatable {
     func hears(_ keys: [String]) {
         guard Set(keys) != Set(hearers) || (keys.isEmpty && whoHears != .everybody) else { return }
         if keys.isEmpty { return letGo() }
+        // Somebody who isn't in the open group stands outside of it.
+        if let group = inside, !Set(keys).isSubset(of: arrangement.inside(group).map(\.key)) { inside = nil }
         picked = inside.map { Set(here(in: $0)) == Set(keys) } == true ? [] : keys
     }
+
+    /// While you still talk: whoever you called out loud listens already, and you see it before the sentence is over.
+    func listens(_ keys: [String]) {
+        let others = Set(keys) == Set(hearers) ? [] : keys
+        if listening != others { listening = others }
+    }
+
+    /// Whose face is lit: whoever listens right now, or else whoever was picked.
+    func isLit(_ key: String) -> Bool { (listening.isEmpty ? picked : listening).contains(key) }
 
     // MARK: Dragging
 

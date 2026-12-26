@@ -1112,8 +1112,8 @@ struct SessionRuntimeState {
     clause_fsm: Arc<Mutex<ClauseBoundaryFsm>>,
     spec_ledger: Arc<Mutex<SessionSpeculativeLedger>>,
     early_pause_busy: Arc<AtomicBool>,
-    last_dictation_preview_at: Option<Instant>,
-    dictation_preview_busy: Arc<AtomicBool>,
+    last_look_at: Option<Instant>,
+    look_busy: Arc<AtomicBool>,
     hands_free: Option<HandsFree>,
 }
 
@@ -1238,6 +1238,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                         &tx_bg,
                         started,
                     );
+                    state_bg.listen(Vec::new());
                 }
             })
     };
@@ -1305,8 +1306,8 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         clause_fsm: Arc::new(Mutex::new(ClauseBoundaryFsm::new(clause_fsm_cfg))),
         spec_ledger,
         early_pause_busy: Arc::new(AtomicBool::new(false)),
-        last_dictation_preview_at: None,
-        dictation_preview_busy: Arc::new(AtomicBool::new(false)),
+        last_look_at: None,
+        look_busy: Arc::new(AtomicBool::new(false)),
         hands_free: None,
     };
 
@@ -1530,7 +1531,9 @@ fn follow_the_person(
     let chosen = state.targeted_actor_ids_snapshot();
     if chosen != hands.chosen {
         // What they had been saying is for whom they had chosen until now. A word that comes together with the click is for the new one.
-        let is_with_the_click = crate::hub_ops::is_somebody(&chosen) && !audio_cap.is_in_a_pause() && audio_cap.buffered_samples() <= WITH_THE_CLICK_SAMPLES;
+        // A name they called counts from the moment they said it, so what they are saying now is for that one already.
+        let was_called = state.chosen_at(hands.looked) == chosen;
+        let is_with_the_click = was_called || (crate::hub_ops::is_somebody(&chosen) && !audio_cap.is_in_a_pause() && audio_cap.buffered_samples() <= WITH_THE_CLICK_SAMPLES);
         if audio_cap.is_active() && crate::hub_ops::is_somebody(&hands.chosen) && !is_with_the_click {
             hands.said.get_or_insert(hands.looked);
         }
@@ -1620,7 +1623,7 @@ fn write_it_down(state: &Arc<DaemonState>, sess: &mut SessionRuntimeState, tx: &
 
 /// Whoever has chosen somebody knows within a second that they were heard, where the row of the mode says so. The app plays its sound.
 fn tell_they_are_heard(state: &DaemonState, tx: &SessionOutboundTx, session_id: &str, started: Instant, mode: &str, said: Instant, words: &str) {
-    if state.capture_mode(mode)["heard_after_ms"].is_u64() && !state.is_lone_filler(mode, words) && crate::hub_ops::is_somebody(&state.chosen_at(said)) {
+    if state.capture_mode(mode)["heard_after_ms"].is_u64() && !state.is_lone_filler(mode, words) && state.is_listened_to(&state.chosen_at(said)) {
         send_envelope(tx, "input.audio.heard", Some(session_id), started, json!({ "text": words }));
     }
 }
@@ -1739,49 +1742,35 @@ fn handle_binary_frame(
     if audio_cap.is_active() {
         get_ready_to_hear(state, None);
     }
-    // In `turn_dictate`, emit periodic read-only `dictation.preview` (~600ms) without waking any peer
-    if audio_cap.is_turn_dictate() && audio_cap.is_active() {
-        let should_preview = sess
-            .last_dictation_preview_at
-            .map(|t| t.elapsed() >= Duration::from_millis(600))
-            .unwrap_or(true);
-        if should_preview
-            && sess
-                .dictation_preview_busy
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            sess.last_dictation_preview_at = Some(Instant::now());
+    // While somebody still talks, a look every 600 ms: dictating they see their words, and talking to an AI they see who listens. A name mostly
+    // comes early, and later the pauses find it.
+    let dictates = audio_cap.is_turn_dictate();
+    if (dictates && audio_cap.is_active()) || (!dictates && audio_cap.a_person_talks() && !audio_cap.is_in_a_pause()) {
+        let should_look = sess.last_look_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(600));
+        if should_look && sess.look_busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            sess.last_look_at = Some(Instant::now());
             let snap_pcm = audio_cap.snapshot_utterance_pcm();
-            if snap_pcm.len() >= 3_200 {
+            if snap_pcm.len() >= 3_200 && (dictates || snap_pcm.len() < 8 * 16_000) {
                 let state_pv = Arc::clone(state);
                 let tx_pv = tx.clone();
                 let sid_pv = sess.session_id.clone();
                 let utt_ep = sess.active_utterance_epoch.load(Ordering::Acquire);
-                let busy_pv = Arc::clone(&sess.dictation_preview_busy);
+                let busy_pv = Arc::clone(&sess.look_busy);
                 let _ = thread::Builder::new()
-                    .name("xdive-dictation-preview".to_string())
+                    .name("xdive-look-while-talking".to_string())
                     .spawn(move || {
                         let res = state_pv.voice_runtime().transcribe_16k(&snap_pcm);
                         busy_pv.store(false, Ordering::Release);
-                        if let Ok(stt) = res {
-                            let clean = stt.text.trim();
-                            if !clean.is_empty() {
-                                send_envelope(
-                                    &tx_pv,
-                                    "dictation.preview",
-                                    Some(&sid_pv),
-                                    started,
-                                    json!({
-                                        "text": clean,
-                                        "utterance_epoch": utt_ep,
-                                    }),
-                                );
-                            }
+                        let clean = res.map(|stt| stt.text.trim().to_string()).unwrap_or_default();
+                        if clean.is_empty() { return; }
+                        if dictates {
+                            send_envelope(&tx_pv, "dictation.preview", Some(&sid_pv), started, json!({ "text": clean, "utterance_epoch": utt_ep }));
+                        } else {
+                            state_pv.shows_who_listens(&clean, Duration::from_millis(snap_pcm.len() as u64 / 16));
                         }
                     });
             } else {
-                sess.dictation_preview_busy.store(false, Ordering::Release);
+                sess.look_busy.store(false, Ordering::Release);
             }
         }
     }
@@ -2630,9 +2619,10 @@ fn handle_text_frame(
                 ready: state.voice_runtime().stt_registry().is_ready(),
                 _waits: waits,
             });
+            if is_live { state.learns_names(); } else { state.listen(Vec::new()); }
             audio_cap.set_capture_mode(mode);
             sess.pressed_to_talk = data.get("pressed_to_talk").and_then(|v| v.as_bool()).unwrap_or(false);
-            sess.last_dictation_preview_at = None;
+            sess.last_look_at = None;
             if !listen_hands_free(state, sess, audio_cap, tx, started) {
                 send_envelope(
                     tx,
@@ -2647,7 +2637,7 @@ fn handle_text_frame(
         "input.audio.cancel" => {
             audio_cap.cancel();
             let_go(sess, audio_cap);
-            sess.last_dictation_preview_at = None;
+            sess.last_look_at = None;
             sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
             if let Ok(mut fsm) = sess.clause_fsm.lock() {
                 fsm.reset();
@@ -3371,7 +3361,7 @@ fn spawn_early_pause_worker(
             let words = format!("{} {}", tick.words_before, hyp.text.trim()).trim().to_string();
 
             // Stream verified, non-echo partial user words directly into chat as they speak.
-            let _ = emit_user_partial_transcript(
+            if emit_user_partial_transcript(
                 &tx,
                 &session_id,
                 started,
@@ -3380,7 +3370,9 @@ fn spawn_early_pause_worker(
                 owner_verified,
                 echo_detected,
                 &last_user_partial,
-            );
+            ) {
+                state.shows_who_listens(&words, Duration::from_millis(tick.speech_ms + tick.quiet_ms));
+            }
 
             // 4. Whether the thought is over: the sentence model, asked once for each pause, and the recognizer's own full stop.
             let profile = voice_rt.turn_profile();
@@ -3668,6 +3660,7 @@ fn spawn_audio_turn_worker(
             let nothing_came_of_it = |why: &str| {
                 let rolled_back = spec_ledger.lock().map(|mut l| l.rollback_epoch(utterance_epoch, why)).unwrap_or_default();
                 emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rolled_back);
+                state.listen(Vec::new());
                 if !during_tts {
                     say_it_listens_again(&tx, &session_id, started, why);
                 }
@@ -4154,6 +4147,9 @@ fn run_routed_reply(
     let profile = voice_rt.turn_profile();
     let potion = voice_rt.potion_classifier();
     let decision = route_what_was_said_to(state, potion.as_deref(), &profile, text, &state.chosen_at(t_pipeline));
+    if decision.wake_actors || decision.called_by_name {
+        state.goes_over_to(&decision.target_actors, decision.called_by_name, t_pipeline);
+    }
 
     if decision.action == "mute_mic" {
         mic_paused.store(true, Ordering::Release);
@@ -6052,8 +6048,8 @@ mod tests {
                 clause_fsm: Arc::new(Mutex::new(ClauseBoundaryFsm::new(ClauseFsmConfig::default()))),
                 spec_ledger: Arc::new(Mutex::new(SessionSpeculativeLedger::new(session_cancel))),
                 early_pause_busy: Arc::default(),
-                last_dictation_preview_at: None,
-                dictation_preview_busy: Arc::default(),
+                last_look_at: None,
+                look_busy: Arc::default(),
                 hands_free: None,
             };
             Self { dir, state, sess, cap, flags, queue, thoughts, tx, rx, to_the_app, out_loud, wakes }
@@ -6377,14 +6373,13 @@ mod tests {
     }
 
     #[test]
-    fn words_to_nobody_in_particular_wake_nobody_who_takes_turns_and_the_person_hears_it() {
+    fn with_nobody_here_the_person_hears_why_and_with_nobody_chosen_the_one_in_front_gets_it() {
         let mut talk = Talk::new("That was a long day.");
-        talk.comes("Emma", "turn");
         talk.wants("live");
         talk.hears(1_000, LOUD);
         talk.hears(3_000, 0.0);
         let thought = talk.is_over().pop().unwrap();
-        assert!(talk.sent("input.audio.heard").is_empty(), "nobody is chosen, so nobody has it");
+        assert!(talk.sent("input.audio.heard").is_empty(), "nobody is here, so nobody has it");
         let told = talk.hands_on(thought);
         let heard = talk.out_loud.recv_timeout(Duration::from_secs(2)).expect("a reason aloud");
         assert!(heard["input"].as_str().unwrap().contains("Settings"));
@@ -6397,7 +6392,16 @@ mod tests {
         assert_eq!(talk.sent("live.transcript").last().unwrap()["text"], heard["input"]);
         assert!(talk.out_loud.try_recv().is_err(), "spoken only once");
         assert!(told.is_empty(), "no peer delivery receipt when xdive answers: {told:?}");
-        assert!(talk.got(0).is_empty());
+        // Somebody comes. Without a click and without a name they have it, and are the one from now on.
+        let emma = talk.comes("Emma", "turn");
+        talk.wants("live");
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        let thought = talk.is_over().pop().unwrap();
+        assert_eq!(talk.sent("input.audio.heard").len(), 1);
+        assert_eq!(talk.hands_on(thought)[0]["targets"], json!([emma]));
+        assert_eq!(talk.state.targeted_actor_ids_snapshot(), [emma]);
+        assert_eq!(talk.got(1), ["That was a long day."]);
     }
 
     #[test]
@@ -6454,6 +6458,34 @@ mod tests {
         line.close();
         assert_eq!([line.pop_next_ready(), line.pop_next_ready(), line.pop_next_ready()], [Some("to Emma"), Some("and this"), None]);
         assert!(line.clear_cancel_if_current(u64::MAX, &AtomicBool::new(true)), "it is handed over");
+    }
+
+    #[test]
+    fn a_name_said_out_loud_reaches_that_ai_without_a_click() {
+        let mut talk = Talk::new("The logo is too small. Kero, how far are you?");
+        let (emma, kero) = (talk.comes("Emma", "turn"), talk.comes("Kero", "turn"));
+        talk.chooses(&[&emma]);
+        talk.wants("live");
+        talk.hears(2_000, LOUD);
+        // The sentence isn't over yet, and the screen shows already who listens.
+        let until = Instant::now() + Duration::from_secs(5);
+        let shown = std::iter::from_fn(|| talk.to_the_app.recv_timeout(until.saturating_duration_since(Instant::now())).ok()).find(|said| said.contains("room:listens"));
+        assert!(shown.is_some_and(|said| said.contains(&kero)));
+        talk.hears(3_000, 0.0);
+        let thought = talk.is_over().pop().unwrap();
+        // They have gone on talking before it is handed over. That is for Kero too, and stays whole.
+        talk.hears(1_500, LOUD);
+        let told = talk.hands_on(thought);
+        assert_eq!(told[0]["targets"], json!([kero]));
+        talk.hears(300, LOUD);
+        talk.hears(300, 0.0);
+        talk.hears(20, LOUD);
+        assert!(talk.sess.hands_free.as_ref().unwrap().said.is_none() && talk.cap.is_active(), "being called is no click");
+        talk.hears(3_000, 0.0);
+        let next = talk.is_over();
+        assert_eq!(next.iter().map(|thought| talk.state.chosen_at(thought.t_pipeline)).collect::<Vec<_>>(), [vec![kero]]);
+        let got = talk.got(1);
+        assert!(got[0].contains("The logo is too small. Kero, how far are you?"), "{got:?}");
     }
 
     #[test]

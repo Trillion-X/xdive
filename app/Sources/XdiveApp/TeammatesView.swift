@@ -207,7 +207,7 @@ struct TeammatesView: View {
             ai.groups = groups[key] ?? []
             ai.question = questions[actor.id]
             ai.needs = ai.question != nil || needing.contains(actor.id) || attentionActorID == actor.id
-            ai.isPicked = list.picked.contains(key)
+            ai.isPicked = list.isLit(key)
             ai.isDeaf = isLiveDuplex && !ActorCapabilities.supportsLiveStream(actor)
             ai.isOnCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
             // In steps of a twentieth: nobody sees less, and every step is drawn.

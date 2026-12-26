@@ -58,10 +58,11 @@ fn sound(letters: &str) -> Vec<u8> {
     for (a, b) in [
         ("ph", "f"), ("gh", "g"), ("rh", "r"), ("wh", "w"), ("ck", "k"), ("sch", "S"), ("sh", "S"), ("ch", "C"), ("tch", "C"), ("th", "T"), ("qu", "kw"),
         ("x", "ks"), ("ce", "se"), ("ci", "si"), ("c", "k"), ("z", "s"), ("ee", "i"), ("ea", "i"), ("ie", "i"), ("ey", "i"), ("y", "i"), ("oo", "u"),
-        ("ou", "u"), ("ow", "o"), ("ai", "e"), ("ay", "e"), ("ah", "a"), ("oh", "o"), ("er", "a"), ("j", "J"), ("dg", "J"),
+        ("ou", "u"), ("ow", "o"), ("ai", "e"), ("ay", "e"), ("ah", "a"), ("oh", "o"), ("j", "J"), ("dg", "J"),
     ] {
         if w.contains(a) { w = w.replace(a, b); }
     }
+    if ["er", "or", "ar"].iter().any(|end| w.len() > 3 && w.ends_with(end)) { w.replace_range(w.len() - 2.., "a"); }
     let mut sounds = w.into_bytes();
     sounds.dedup();
     if sounds.len() > 3 && sounds.last() == Some(&b'e') { sounds.pop(); }
@@ -103,6 +104,19 @@ fn sentences(line: &str) -> Vec<Vec<Word<'_>>> {
         if ends && !words.is_empty() { all.push(std::mem::take(&mut words)); }
     }
     all
+}
+
+/// How many words come before this one since the last break.
+fn since(words: &[Word], at: usize) -> usize {
+    words[..=at].iter().rev().take_while(|word| !word.opens).count()
+}
+
+/// What stands there is said to them: at the beginning or after a word or two, and with a break behind it.
+pub fn stands_like_a_call(line: &str, from: usize, to: usize) -> bool {
+    sentences(line).iter().any(|words| {
+        let inside: Vec<usize> = (0..words.len()).filter(|at| (from..to).contains(&words[*at].from)).collect();
+        inside.first().is_some_and(|first| since(words, *first) <= 2 && words[inside[inside.len() - 1]].closes)
+    })
 }
 
 /// The names that stand in a sentence, one for each place.
@@ -151,11 +165,10 @@ pub fn who_is_called<'a>(actors: &[&'a ActorEntry], line: &str) -> Called<'a> {
                 let breaks = words[pair[0].to..=pair[1].from].iter().any(|word| word.opens);
                 match pair[1].from - pair[0].to { 0 => breaks, 1 => !breaks, _ => false }
             };
-            let since = |at: usize| words[..=at].iter().rev().take_while(|word| !word.opens).count();
             let ends_at_a_break = |many: usize| words[rest[many - 1].to - 1].closes;
-            let row = if since(rest[0].from) > 2 { 1 } else { 1 + rest.windows(2).take_while(|pair| goes_on(pair)).count() };
+            let row = if since(&words, rest[0].from) > 2 { 1 } else { 1 + rest.windows(2).take_while(|pair| goes_on(pair)).count() };
             let many = (1..=row).rev().find(|many| ends_at_a_break(*many)).unwrap_or(row);
-            let (before, closes) = (since(rest[0].from), ends_at_a_break(many));
+            let (before, closes) = (since(&words, rest[0].from), ends_at_a_break(many));
             let (row, later) = rest.split_at(many);
             rest = later;
             let is_called = before <= 2 && closes;
@@ -229,5 +242,12 @@ mod tests {
         assert_eq!(line("Muscle, stop. Is that a muscle?"), "Mosel, stop. Is that a muscle?");
         assert_eq!(line("Hey zoë, komm mal."), "Hey Zoë, komm mal.");
         assert_eq!(line("Nobody is called here."), "Nobody is called here.");
+    }
+
+    #[test]
+    fn everybody_is_called_like_a_name() {
+        let calls = |line: &str| line.find("everybody").or(line.find("Everybody")).is_some_and(|at| stands_like_a_call(line, at, at + 9));
+        for line in ["Everybody, stop.", "Good morning, everybody.", "Hey everybody, look at this.", "It's done. Everybody?"] { assert!(calls(line), "{line}"); }
+        for line in ["Everybody knows that.", "Did you tell everybody about it?", "I want everybody to see it, Emma."] { assert!(!calls(line), "{line}"); }
     }
 }

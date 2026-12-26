@@ -601,6 +601,14 @@ impl FastReplyClient {
         self.speak_kokoro_with_rate(text, voice, None, volume, synthesize_only)
     }
 
+    /// A voice says it into memory, as a WAV file. Nobody hears it.
+    pub(super) fn says_into_memory(&self, text: &str, voice: &str) -> Option<Vec<u8>> {
+        let speech = parse_http_url(&format!("{}/audio/speech", self.config.kokoro_url.trim_end_matches('/')))?;
+        let body = json!({ "input": text, "voice": voice, "response_format": "wav" }).to_string();
+        let (status, wav) = http_request_bytes(&speech, "POST", body.as_bytes(), Duration::from_secs(20)).ok()?;
+        (status == 200).then_some(wav)
+    }
+
     pub fn speak_kokoro_with_rate(
         &self,
         text: &str,

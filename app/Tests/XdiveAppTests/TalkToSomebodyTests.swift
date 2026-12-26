@@ -87,6 +87,9 @@ import Testing
             ])
         }
 
+        /// The service has heard a name.
+        @MainActor func tells(_ news: String, _ ids: [String]) { state.handleCoordinatorActivityEvent(type: news, payload: ["actor_ids": ids]) }
+
         var types: [String] { sent.map(\.type) }
         /// The modes the app asked for.
         var modes: [String] { sent.filter { $0.type == "audio.mode.set" }.compactMap { $0.data["mode"]?.string } }
@@ -354,6 +357,36 @@ import Testing
         #expect(desk.state.whoGotIt == nil && desk.state.peerDispatchError == "Nobody got that. Say a name, or click somebody.")
         desk.state.handleCoordinatorActivityEvent(type: "room:message_delivered", payload: ["text": "Typed", "modality": "typed", "targets": ["ada"], "delivered": true])
         #expect(desk.state.whoGotIt == nil, "only what was said out loud")
+    }
+
+    @Test func whoeverYouCallListensBeforeTheSentenceIsOverAndIsTheOneAfterIt() {
+        let desk = desk()
+        let list = desk.state.aiList
+        list.know(desk.state.actors)
+        list.hears(["ai:ada"])
+        desk.tells("room:listens", ["ada"])
+        #expect(list.listening.isEmpty && list.isLit("ai:ada"), "whoever hears you anyway looks as before")
+        desk.tells("room:listens", ["kai"])
+        #expect(list.isLit("ai:kai") && !list.isLit("ai:ada") && list.picked == ["ai:ada"])
+        desk.tells("room:listens", [])
+        #expect(!list.isLit("ai:kai") && list.isLit("ai:ada"), "nothing came of it")
+        desk.tells("room:listens", ["kai", "juno"])
+        desk.tells("room:talks_with", ["kai", "juno"])
+        #expect(list.picked == ["ai:kai", "ai:juno"] && list.listening.isEmpty)
+        desk.tells("room:talks_with", ["somebody who isn't here"])
+        #expect(list.picked == ["ai:kai", "ai:juno"], "nobody would be everybody")
+        desk.tells("room:listens", ["ada"])
+        desk.state.setLive(false)
+        #expect(list.listening.isEmpty && desk.isListening == false)
+    }
+
+    @Test func aNameNeverOpensTheMicrophone() {
+        let desk = desk(clicked: [])
+        desk.state.aiList.know(desk.state.actors)
+        desk.tells("room:listens", ["kai"])
+        desk.tells("room:talks_with", ["kai"])
+        #expect(desk.state.aiList.picked == ["ai:kai"])
+        #expect(!desk.isListening && !desk.mic.isOpen && desk.modes.isEmpty)
     }
 
     @Test func aThoughtThatCameToNothingLeavesNoWords() {

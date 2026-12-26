@@ -1260,14 +1260,15 @@ pub fn dispatch_op(
                 }));
             }
             let modality = req.get("modality").and_then(|v| v.as_str()).unwrap_or("text");
-            let (targets, called_by_name) = if modality == "voice" && !crate::surfaces_party::is_an_ai(client) {
+            let takers = if modality == "voice" && !crate::surfaces_party::is_an_ai(client) {
                 state.who_takes(&allowed_targets, text)
             } else {
-                (allowed_targets.clone(), false)
+                crate::voice::room::Takers { who: allowed_targets.clone(), room: allowed_targets.clone(), ..Default::default() }
             };
+            let (targets, called_by_name) = (takers.who, takers.called_by_name);
             let said = crate::said::Said {
                 called_by_name,
-                room: &allowed_targets,
+                room: &takers.room,
                 text,
                 modality,
                 from: client,

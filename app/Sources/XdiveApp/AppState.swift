@@ -2652,6 +2652,23 @@ final class AppState: ObservableObject {
                 }
             }
 
+        case "room:listens":
+            // They are still talking, and whoever they called by name listens already.
+            let called = keysInList(payload["actor_ids"] as? [String] ?? [])
+            MainActor.assumeIsolated {
+                let before = aiList.listening
+                aiList.listens(called.map(\.key))
+                for one in called where aiList.listening.contains(one.key) && !before.contains(one.key) { overlay.cursors.act("called", at: nil, by: one.id) }
+            }
+
+        case "room:talks_with":
+            // They said a name, so from now on they talk with that one, as after a click. The microphone stays as it is.
+            let called = keysInList(payload["actor_ids"] as? [String] ?? [])
+            MainActor.assumeIsolated {
+                aiList.listens([])
+                if !called.isEmpty { aiList.hears(called.map(\.key)) }
+            }
+
         case "chime:event":
             triggerSoundCue(SoundCueEvent((payload["event"] as? String) ?? ""), forActorID: payload["actor_id"] as? String)
 
@@ -2724,6 +2741,12 @@ final class AppState: ObservableObject {
         default:
             break
         }
+    }
+
+    /// Those whom the service names, the way the list of AIs knows them.
+    private func keysInList(_ ids: [String]) -> [(id: String, key: String)] {
+        let here = AIList.keyed(ActiveActors.strip(from: actors, connectedNames: connectedActorNames).visible)
+        return ids.compactMap { id in (here.first { $0.actor.id == id } ?? here.first { $0.actor.goes(by: id) }).map { (id, $0.key) } }
     }
 
     /// Somebody said something. It stands beside their cursor, or in the corner where you wouldn't see it there.
@@ -4222,6 +4245,7 @@ final class AppState: ObservableObject {
         liveVoicePartialText = ""
         whoGotIt = nil
         listenedBeforeTheClick = nil
+        MainActor.assumeIsolated { aiList.listens([]) }
         guard wasLive else { return }
         liveDetail = nil
         mic.stopAsync()

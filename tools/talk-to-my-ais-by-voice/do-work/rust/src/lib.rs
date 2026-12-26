@@ -237,7 +237,7 @@ impl Default for RoutingConfig {
             ],
             hand_out: HandOutRule::default(),
             all_actor_patterns: vec![
-                r"\b(?:every|all)\b(?:\s+of)?(?:\s+the)?\s+(?:ai|ais|agent|agents|assistant|assistants|you|team)\b"
+                r"\b(?:every|all)\b(?:\s+of)?(?:\s+the)?\s+(?:ai|ais|agent|agents|assistant|assistants|(?P<you>you)|team)\b"
                     .to_string(),
                 r"\b(?:everyone|everybody)\b".to_string(),
                 r"^\s*(?:hey\s+|hi\s+|ok(?:ay)?\s+|to\s+)?all\s*[,:!]".to_string(),
@@ -595,11 +595,17 @@ pub fn match_trigger_bindings(req: &RouteRequest) -> Vec<MatchedTrigger> {
 }
 
 fn any_matches(patterns: &[String], text: &str) -> bool {
-    first_match(patterns, text).is_some()
+    patterns.iter().any(|pattern| compile_ci(pattern).is_some_and(|re| re.is_match(text)))
 }
 
-fn first_match(patterns: &[String], text: &str) -> Option<usize> {
-    patterns.iter().filter_map(|p| Some(compile_ci(p)?.find(text)?.start())).min()
+/// Where everybody is named, and whether that calls them: "Everybody, stop" and "Can all of you see it?" do, "Everybody knows that" doesn't.
+fn everybody_in(patterns: &[String], text: &str) -> Option<(usize, bool)> {
+    let find = |pattern: &String| {
+        let re = compile_ci(pattern)?;
+        let all = re.find(text)?;
+        Some((all.start(), re.captures(text)?.name("you").is_some() || called::stands_like_a_call(text, all.start(), all.end())))
+    };
+    patterns.iter().filter_map(find).min_by_key(|(at, _)| *at)
 }
 
 /// Extract word tokens (`[^\W_]+` equivalent) in lowercase for whole-word name/fit matching.
@@ -917,7 +923,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
 
     // 3. Explicit broadcast (`everyone`, `all agents`, `all, ...`), unless somebody is called before it: "Neon, tell everybody what happened"
     let called_before = |at: usize| active.iter().any(|a| find_name_match(&a.name, &req.text).is_some_and(|name| name < at));
-    if first_match(&cfg.all_actor_patterns, &req.text).is_some_and(|at| !called_before(at)) {
+    if let Some((_, is_called)) = everybody_in(&cfg.all_actor_patterns, &req.text).filter(|(at, _)| !called_before(*at)) {
         let on_call = on_call_actors(&active, cfg);
         let pool = if !on_call.is_empty() { on_call } else { active.clone() };
         if !pool.is_empty() {
@@ -932,7 +938,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
                 Vec::new(),
                 Vec::new(),
                 false,
-                "explicit_broadcast",
+                if req.spoken && is_called { "everybody_called_out_loud" } else { "explicit_broadcast" },
             );
         }
     }
@@ -1728,6 +1734,9 @@ mod tests {
             vec!["a1", "a3"]
         );
 
+        for (line, reason) in [("Everybody, stop.", "everybody_called_out_loud"), ("Can all of you see it?", "everybody_called_out_loud"), ("Everybody knows that.", "explicit_broadcast"), ("All agents are at work.", "explicit_broadcast")] {
+            assert_eq!(route_turn(&base_req(line, actors.clone(), cfg.clone())).reason, reason, "{line}");
+        }
         // Broadcast "everyone" -> all on-call actors (a1, a2)
         let r3 = route_turn(&base_req("Hey everyone, give me a quick status", actors.clone(), cfg.clone()));
         assert_eq!(r3.kind, "broadcast");

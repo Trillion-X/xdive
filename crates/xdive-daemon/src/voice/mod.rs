@@ -20,6 +20,7 @@ pub mod fast_reply;
 pub mod first_words;
 pub mod kaldi_fbank;
 pub mod model_files;
+pub mod names;
 pub mod own_voice;
 pub mod own_voice_echo;
 pub mod own_voice_level;
@@ -1613,6 +1614,11 @@ impl VoiceRuntime {
             let _ = ensure_ort_initialized();
             SpeakerGateEngine::discover()
         })
+    }
+
+    /// Which recognizer turns sound into words right now. Each one writes a strange name its own way.
+    pub(crate) fn which_ears(&self) -> String {
+        self.stt_registry().authoritative_adapter_for_transcribe().map(|ears| format!("{}:{}", ears.engine_id(), ears.variant_id())).unwrap_or_default()
     }
 
     pub fn transcribe_16k(&self, pcm_16k: &[i16]) -> Result<SttResult, String> {

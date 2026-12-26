@@ -36,6 +36,19 @@ import XdiveCore
         #expect(list.stepBack() && list.whoHears == .everybody && list.ids(among: ais) == [])
     }
 
+    @Test func somebodyOutsideTheOpenGroupIsCalledOutOfIt() async throws {
+        let ais = people("Ada", "Boris", "Cleo"), list = try await list(ais)
+        list.group(["ai:Ada", "ai:Boris"])
+        let group = try #require(list.naming)
+        list.naming = nil
+        await list.settled()
+        list.press(group: group)
+        list.hears(["ai:Boris"])
+        #expect(list.inside == group && list.ids(among: ais) == ["Boris"])
+        list.hears(["ai:Cleo"])
+        #expect(list.inside == nil && list.ids(among: ais) == ["Cleo"])
+    }
+
     @Test func whoeverTakesTheOpenGroupApartStepsOutOfIt() async throws {
         let ais = people("Ada", "Boris"), list = try await list(ais)
         list.group(["ai:Ada"])

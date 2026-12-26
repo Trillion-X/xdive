@@ -270,6 +270,7 @@
   "message": "[voice] {text}",
   "in_a_room": "{words}\n\n(Said to a room: {others} and you. {called}{asked}{before}{ending})",
   "called_by_name": "They called you by name, so answer. ",
+  "called_over": "{words}\n\n({called}{before})",
   "not_called": "If it's for one of them, hand it on with xdive_steer and tell the person so in one short sentence. If it's for nobody here, answer only with a dash: -",
   "asked_also": "{names} is asked too, so say only what's yours. ",
   "asked_too": "{names} are asked too, so say only what's yours. ",

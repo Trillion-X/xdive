@@ -127,9 +127,9 @@ impl DaemonState {
         let people = if said.room.is_empty() { targets } else { said.room };
         let keys = self.room_keys(people);
         let takers = self.room_keys(targets);
-        self.room().claim(said.called_by_name && said.text.split_whitespace().count() < 3);
+        let claimed = self.room().claim(said.called_by_name && said.text.split_whitespace().count() < 4, &takers);
         let mut lines = vec![said.text.to_string(); targets.len()];
-        if people.len() > 1 && !targets.is_empty() {
+        if !targets.is_empty() && (people.len() > 1 || claimed) {
             let rules = crate::wake::load_default_rules();
             let listed = self.list_actors(None);
             let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
@@ -157,7 +157,7 @@ impl DaemonState {
                     ("asked".into(), if asked.is_empty() { String::new() } else { fill(if asked.len() == 1 { "asked_also" } else { "asked_too" }, "{names}", asked.join(", ")) }),
                     ("before".into(), if before.is_empty() { before } else { fill("said_before", "{lines}", before) }),
                 ]);
-                *line = crate::wake::interpolate_template(rules["in_a_room"].as_str().unwrap_or("{words}"), &values, true);
+                *line = crate::wake::interpolate_template(rules[if people.len() > 1 { "in_a_room" } else { "called_over" }].as_str().unwrap_or("{words}"), &values, true);
             }
         }
         if said.modality == "voice" { self.said_in_room(said.text, keys.clone(), when, targets.is_empty()); }

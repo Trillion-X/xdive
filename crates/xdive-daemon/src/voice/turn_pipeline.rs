@@ -17,7 +17,8 @@ use memmap2::Mmap;
 use ort::session::Session;
 use ort::value::Tensor;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use super::room::Takers;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -1522,8 +1523,10 @@ pub fn route_what_was_said_to(
     // Build active actors list for libturn_router.dylib addressing
     let actors_val = state.list_actors(None);
     let rows = actors_val["actors"].as_array().map_or(&[][..], Vec::as_slice);
-    let router_res = state.spoken_route(rows, chosen, trimmed, Some(&profile.fast_tier_policy));
-    let (target_actors, called_by_name) = state.takers(rows, chosen, trimmed, router_res.as_ref(), true);
+    let router_res = state.spoken_route(rows, trimmed, Some(&profile.fast_tier_policy));
+    let Takers { who: target_actors, room, called_by_name, .. } = state.takers(rows, chosen, trimmed, router_res.as_ref(), true);
+    // Their names stand there the way they are written, however the ears wrote them.
+    let written = router_res.as_ref().and_then(|route| route["line"].as_str()).unwrap_or(trimmed);
 
     // Evaluate final action combining mic-mute intent + backchannel guard + Potion ONNX classifier
     // + libturn_router + fast_tier_policy. Real sentences/feedback/questions (>= min_engaged_words
@@ -1640,7 +1643,7 @@ pub fn route_what_was_said_to(
     };
 
     TurnDecision {
-        text: trimmed.to_string(),
+        text: written.to_string(),
         action,
         ack_mode,
         fast_spoke,
@@ -1649,21 +1652,12 @@ pub fn route_what_was_said_to(
         coalesce_grace_ms: profile.coalesce_grace_ms,
         profile: profile.profile_id.clone(),
         potion: potion_res,
-        room: chosen.to_vec(),
+        room,
         called_by_name,
         router_result: router_res,
         router_us: t0.elapsed().as_micros() as u64,
         target_actors,
     }
-}
-
-/// Whom a line is for: whom the person had chosen, and of several those they name in it. A name that isn't among them is only talked about,
-/// unless none of those they chose is here.
-pub(super) fn who_is_meant(rows: &[Value], chosen: &[String], named: &[String]) -> Vec<String> {
-    let id_of = |who: &String| crate::chats::who_is(rows, who).and_then(|row| row["id"].as_str()).unwrap_or(who).to_string();
-    let chosen: Vec<String> = chosen.iter().map(id_of).collect();
-    let named: Vec<String> = named.iter().map(id_of).filter(|who| !crate::hub_ops::is_somebody(&chosen) || chosen.contains(who)).collect();
-    if named.is_empty() { chosen } else { named }
 }
 
 fn classify_addressed_turn(
@@ -2029,22 +2023,6 @@ mod tests {
         );
         assert_ne!(aud.action, "stay_quiet");
         assert_eq!(route_voice_turn(&state, None, &answering, "uh huh").action, "stay_quiet");
-    }
-
-    #[test]
-    fn whom_they_chose_gets_it_and_of_several_those_they_name() {
-        let rows = [json!({ "id": "bot-one", "name": "One" }), json!({ "id": "bot-two", "name": "Two" }), json!({ "id": "bot-three", "name": "Three" })];
-        let meant = |chosen: &[&str], named: &[&str]| {
-            let ids = |who: &[&str]| who.iter().map(|who| who.to_string()).collect::<Vec<_>>();
-            who_is_meant(&rows, &ids(chosen), &ids(named)).join(" ")
-        };
-        assert_eq!(meant(&["bot-one"], &[]), "bot-one");
-        assert_eq!(meant(&["bot-one"], &["bot-two"]), "bot-one", "Two is only talked about");
-        assert_eq!(meant(&["bot-one", "bot-two"], &["Two", "bot-three"]), "bot-two");
-        assert_eq!(meant(&["bot-one", "bot-two"], &["bot-three"]), "bot-one bot-two");
-        assert_eq!(meant(&[], &["Three"]), "bot-three");
-        assert_eq!(meant(&[], &[]), "");
-        assert_eq!((meant(&["nobody"], &[]).as_str(), meant(&["nobody"], &["Three"]).as_str()), ("nobody", "bot-three"), "a group nobody is in");
     }
 
     #[test]

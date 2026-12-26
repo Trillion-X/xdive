@@ -763,7 +763,7 @@ fn is_clear_speech(pcm_16k: &[i16]) -> bool {
 }
 
 /// The speed and samples of a one-channel, 16-bit WAV file.
-fn read_wav_pcm16(file: &[u8]) -> Result<(u32, Vec<i16>), &'static str> {
+pub(super) fn read_wav_pcm16(file: &[u8]) -> Result<(u32, Vec<i16>), &'static str> {
     const BAD: &str = "the recording is not a one-channel, 16-bit WAV file";
     if file.get(..4) != Some(b"RIFF") || file.get(8..12) != Some(b"WAVE") {
         return Err(BAD);

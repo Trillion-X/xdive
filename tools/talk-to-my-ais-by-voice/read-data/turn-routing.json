@@ -91,7 +91,7 @@
     "delimiter": "|"
   },
   "all_actor_patterns": [
-    "\\b(?:every|all)\\b(?:\\s+of)?(?:\\s+the)?\\s+(?:ai|ais|agent|agents|assistant|assistants|you|team)\\b",
+    "\\b(?:every|all)\\b(?:\\s+of)?(?:\\s+the)?\\s+(?:ai|ais|agent|agents|assistant|assistants|(?P<you>you)|team)\\b",
     "\\b(?:everyone|everybody|tout\\s+le\\s+monde|todos|الجميع)\\b",
     "^\\s*(?:hey\\s+|hi\\s+|ok(?:ay)?\\s+|to\\s+)?all\\s*[,:!]"
   ],
