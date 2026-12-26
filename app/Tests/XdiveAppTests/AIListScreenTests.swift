@@ -503,7 +503,9 @@ extension ActorListScrollTests {
     }
 
     @Test func aTitleOnTwoLinesTakesItsMeasuredHeight() {
+        // On a call the status takes the place of the title.
         var actor = Made.ai(1)
+        actor.on_call = false
         actor.sessionTitle = "Write the invitation to the first show of the spring season"
         let boris = AIInList(key: key(1), actor: actor, face: actor.id)
         let row = AIRoomsRow(thing: .ai(boris), side: .line, measure: AIRoomsMeasure(width: 448))
@@ -563,7 +565,7 @@ extension ActorListScrollTests {
             #expect(stage.mic.isOpen && stage.says("Boris hears you…"), "and what somebody else got is no news here")
             stage.state.setMicMuted(true)
             try await stage.wait(100)
-            #expect(stage.says("Nobody hears you while the microphone is muted…"))
+            #expect(stage.says("Nobody hears you while the microphone is muted."))
             stage.state.setMicMuted(false)
             stage.state.session?.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": false, "reason": "quiet"]))
             try await stage.wait(300)

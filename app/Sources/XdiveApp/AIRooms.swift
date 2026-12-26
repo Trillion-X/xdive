@@ -26,7 +26,7 @@ struct AIInList: Identifiable, Equatable {
     /// Live is on, and it can't hear that.
     var isDeaf = false
     var isOnCall = false
-    var speechLevel: Double = 0
+    var speechLevel: Double?
     /// Set while the AIs of all rooms are shown.
     var room: RoomSummary?
     /// Its program and its model, each only where not all of those around it have the same.

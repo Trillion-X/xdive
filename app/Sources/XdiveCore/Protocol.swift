@@ -753,6 +753,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     /// Joined locally from the activity and decision feeds. These never travel in an actor record.
     public var activity: AIAtWork? = nil
     public var question: String? = nil
+    public var questionID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id

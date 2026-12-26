@@ -57,7 +57,7 @@ struct TeammatesView: View {
     var onAnswer: ((CoordinatorDecisionItem, String) -> Void)? = nil
     var onGoToRoom: ((RoomSummary) -> Void)? = nil
     var connectedNames: Set<String> = []
-    var speechLevel: Double = 0
+    var speechLevel: Double? = nil
     var attentionActorID: String? = nil
     @Binding var focusedActorID: String?
     @Binding var targetedActorIDs: [String]
@@ -101,7 +101,7 @@ struct TeammatesView: View {
         onAnswer: ((CoordinatorDecisionItem, String) -> Void)? = nil,
         onGoToRoom: ((RoomSummary) -> Void)? = nil,
         connectedNames: Set<String> = [],
-        speechLevel: Double = 0,
+        speechLevel: Double? = nil,
         attentionActorID: String? = nil,
         focusedActorID: Binding<String?> = .constant(nil),
         targetedActorIDs: Binding<[String]> = .constant([]),
@@ -211,7 +211,7 @@ struct TeammatesView: View {
             ai.isDeaf = isLiveDuplex && !ActorCapabilities.supportsLiveStream(actor)
             ai.isOnCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
             // In steps of a twentieth: nobody sees less, and every step is drawn.
-            ai.speechLevel = actor.speaking ? (speechLevel * 20).rounded() / 20 : 0
+            ai.speechLevel = actor.speaking ? speechLevel.map { ($0 * 20).rounded() / 20 } : nil
             ai.room = rooms.isEmpty ? nil : rooms[actor.roomID ?? "main"]
             return ai
         }
@@ -298,7 +298,7 @@ struct TeammatesView: View {
             hoverGlance.onRenameInline = onRenameInline
             hoverGlance.onViewSurface = onViewSurface
             hoverGlance.beginHover(
-                actor: actor, avatarKey: face, anchorRect: place, connectedNames: connectedNames, needsAttention: ai.needs, speechLevel: actor.speaking ? speechLevel : 0,
+                actor: actor, avatarKey: face, anchorRect: place, connectedNames: connectedNames, needsAttention: ai.needs, speechLevel: actor.speaking ? speechLevel ?? 0 : 0,
                 isStillThere: { anchor.isUnderPointer }
             )
         }
