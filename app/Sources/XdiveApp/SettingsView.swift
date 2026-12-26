@@ -626,7 +626,6 @@ struct SettingsGeneralPane: View {
                     help: SettingsHelpCatalog.inputMode
                 ) {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-                        .frame(width: 384)
                 }
 
                 SettingsRow(

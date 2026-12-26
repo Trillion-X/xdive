@@ -62,9 +62,10 @@ struct ModeSegments: View {
     var body: some View {
         ScreenLookSegmentedControl(selection: $mode, options: [InputMode.background, .guide, .drive].map { one in
             let isAllowed = one != .drive || driveAllowed
-            return SegmentOption(value: one, label: one.plainLabel, symbol: one.symbol,
+            return SegmentOption(value: one, label: one.plainLabel,
                                  tooltip: isAllowed ? one.note : "Turn on “Let them take over the mouse” in Safety first.", isEnabled: isAllowed)
         })
+        .frame(width: 348)
     }
 }
 
