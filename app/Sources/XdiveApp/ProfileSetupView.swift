@@ -2612,7 +2612,7 @@ struct CustomGesturesSetupSheet: View {
         ("dismiss_pending", "Dismiss"),
         ("pause_mic", "Pause microphone"),
         ("toggle_live", "Start or stop Live"),
-        ("undock", "Float popover"),
+        ("undock", ScreenLookLabels.triggerOperation("undock")),
         ("show_everyone", "Open all actor surfaces"),
         ("party_set_mode:lock", "Lock your room"),
     ].filter { AIDesktops.areOn || $0.0 != "show_everyone" }

@@ -44,7 +44,7 @@ import XdiveClient
             let label = MultimodalGazeLabels.skinLabel(for: skin)
             #expect(!label.localizedCaseInsensitiveContains("fovea"))
         }
-        #expect(MultimodalGazeLabels.skinLabel(for: GazeCursorSkinOption.defaultSkins[0]) == "Reticle")
+        #expect(MultimodalGazeLabels.skinLabel(for: GazeCursorSkinOption.defaultSkins[0]) == "Crosshairs")
         #expect(MultimodalGazeLabels.skinLabel(for: GazeCursorSkinOption.defaultSkins[1]) == "Soft Dot")
         #expect(MultimodalGazeLabels.skinLabel(for: GazeCursorSkinOption.defaultSkins[2]) == "Halo Ring")
 

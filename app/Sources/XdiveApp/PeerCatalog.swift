@@ -700,8 +700,18 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
 
 extension PeerCatalogItem {
     /// Its name without what stands in brackets or after a dash behind it.
+    var displayName: String {
+        switch id {
+        case "custom-a2a": return "An AI on another server"
+        case "custom-mcp": return "An AI that uses MCP"
+        case "custom-acp": return "An AI that uses ACP"
+        case "harnessrouter-uhp": return "HarnessRouter"
+        default: return name
+        }
+    }
+
     var shortName: String {
-        let words = name.components(separatedBy: " (")[0].replacingOccurrences(of: " — ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = displayName.components(separatedBy: " (")[0].replacingOccurrences(of: " — ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         return words.isEmpty ? name : words
     }
 }
@@ -1548,7 +1558,7 @@ struct InlineHarnessSetupDrawer: View {
                     height: 26,
                     onSubmit: { saveAndVerifyAPIKey(method: method, account: envVar, skipVerify: false) }
                 )
-                .accessibilityLabel("\(item.name) \(envVar)")
+                .accessibilityLabel("\(item.displayName) \(envVar)")
 
                 ScreenLookTactileButton(
                     title: apiKeyBusy ? "Saving…" : "Save & Verify",
@@ -1582,7 +1592,7 @@ struct InlineHarnessSetupDrawer: View {
     private func localCLISection(_ method: PeerSetupMethod) -> some View {
         let command = (method.installCommand ?? item.setup?.installCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let binary = (method.binary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayCmd = command.isEmpty ? (binary.isEmpty ? "Install \(item.name)" : binary) : command
+        let displayCmd = command.isEmpty ? (binary.isEmpty ? "Install \(item.displayName)" : binary) : command
 
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
@@ -1720,7 +1730,7 @@ struct InlineHarnessSetupDrawer: View {
                 height: 26,
                 onSubmit: { saveEndpoint() }
             )
-            .accessibilityLabel("\(item.name) endpoint URL")
+            .accessibilityLabel("\(item.displayName) endpoint URL")
 
             HStack(spacing: 6) {
                 ScreenLookTactileButton(
@@ -2236,7 +2246,7 @@ struct AddPeerLauncherView: View {
                     symbol: ready ? "plus" : "wrench.and.screwdriver",
                     variant: .primary,
                     fillsWidth: true,
-                    accessibilityLabelText: ready ? "Add \(item.name) to room" : "Set up \(item.name)"
+                    accessibilityLabelText: ready ? "Add \(item.displayName) to room" : "Set up \(item.displayName)"
                 ) {
                     if !ready && expandedSetupItemID != item.id {
                         withAnimation(Theme.Motion.snappy) {

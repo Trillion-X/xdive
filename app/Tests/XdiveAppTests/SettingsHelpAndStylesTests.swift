@@ -652,7 +652,7 @@ private struct SettingsRaycastWindowProof: View {
                     XdiveMark(size: 36)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("xdive").font(.system(size: 15, weight: .semibold)).foregroundStyle(P.ink)
-                        Text("Version \(Xdive.version) · Open source, model-agnostic").font(T.callout).foregroundStyle(P.ink2)
+                        Text("Version \(Xdive.version) · Open source · Works with every AI").font(T.callout).foregroundStyle(P.ink2)
                     }
                     Spacer(minLength: 12)
                     ScreenLookTactileButton(title: "Membership Card", variant: .secondary) {}

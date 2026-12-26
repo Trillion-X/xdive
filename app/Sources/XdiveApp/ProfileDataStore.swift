@@ -73,6 +73,14 @@ struct ProfileTriggerBinding: Codable, Equatable, Identifiable, Sendable {
         self.custom = custom
     }
 
+    var displayLabel: String {
+        switch (id, label) {
+        case ("starter-undock", "Float popover"), ("starter-dock", "Dock popover to menu bar"):
+            return ScreenLookLabels.triggerOperation(operation)
+        default: return label
+        }
+    }
+
     /// The service runs these same rows until someone changes a trigger.
     static let starterBindings: [ProfileTriggerBinding] = ThemeTokens.loadBundledJSON(named: "starter-triggers")
         .flatMap { try? JSONDecoder().decode([ProfileTriggerBinding].self, from: $0) }?

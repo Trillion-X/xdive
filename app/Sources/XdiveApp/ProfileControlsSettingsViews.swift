@@ -465,7 +465,7 @@ struct ProfileTriggersSettingsSection: View {
                     triggerEditorRow(isNew: false, itemID: item.id)
                 } else {
                     SettingsRow(
-                        title: item.label,
+                        title: item.displayLabel,
                         subtitle: "\(ScreenLookLabels.triggerModality(item.modality)) · \(Self.displayTriggerMatchKey(item.match_key, modality: item.modality)) → \(Self.displayTriggerOperation(item.operation))"
                     ) {
                         HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
@@ -475,7 +475,7 @@ struct ProfileTriggersSettingsSection: View {
                                 tooltip: "Edit trigger binding"
                             ) {
                                 editingID = item.id
-                                draftLabel = item.label
+                                draftLabel = item.displayLabel
                                 draftModality = item.modality
                                 draftKey = item.match_key
                                 draftOperation = item.operation
@@ -489,7 +489,7 @@ struct ProfileTriggersSettingsSection: View {
                                     symbol: "trash",
                                     variant: .destructive,
                                     tooltip: "Remove custom trigger",
-                                    accessibilityLabelText: "Remove \(item.label)"
+                                    accessibilityLabelText: "Remove \(item.displayLabel)"
                                 ) {
                                     store.remove(id: item.id)
                                 }
@@ -500,7 +500,7 @@ struct ProfileTriggersSettingsSection: View {
                                     get: { item.enabled },
                                     set: { store.setEnabled(item.id, enabled: $0) }
                                 ),
-                                accessibilityLabel: "Enable \(item.label)"
+                                accessibilityLabel: "Enable \(item.displayLabel)"
                             )
                         }
                     }
@@ -547,7 +547,7 @@ struct ProfileTriggersSettingsSection: View {
                     placeholder: isSoundModality ? "Sound name (e.g. Single snap)" : "When (e.g. Float bar)",
                     text: $draftKey
                 )
-                ScreenLookTextField(placeholder: "Action (e.g. Float popover)", text: $draftOperation)
+                ScreenLookTextField(placeholder: "Action", text: $draftOperation)
             }
 
             if isSoundModality {

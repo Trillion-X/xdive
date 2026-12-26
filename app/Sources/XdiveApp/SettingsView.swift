@@ -324,7 +324,7 @@ struct SettingsView: View {
         case history = "History"
         case profiles = "Profiles"
         case voice = "Voice"
-        case harnesses = "Harnesses"
+        case harnesses = "Your AI apps"
         case models = "Models"
         case safety = "Safety"
         case shortcuts = "Shortcuts"
@@ -333,7 +333,7 @@ struct SettingsView: View {
 
         var id: String { rawValue }
 
-        var address: String { "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
+        var address: String { self == .harnesses ? "screen:xdive/pane-harnesses" : "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
 
         var iconSymbol: String {
             switch self {
@@ -381,11 +381,11 @@ struct SettingsView: View {
             case .history:
                 return ["history", "tasks", "runs", "log", "logs", "recent", "timing", "conversations"]
             case .profiles:
-                return ["profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
+                return ["not enrolled", "your voice isn't set up", "float popover", "dock popover to menu bar", "keep xdive on the screen", "put xdive back in the menu bar", "reticle", "crosshairs", "profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
-                return ["voice", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
+                return ["voice & ears stack", "ears (speech recognition)", "voice (speech engine)", "live voice engine", "audio format: live mic stream", "how xdive hears you", "how your ais sound", "when you talk live", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
             case .harnesses:
-                return ["harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
+                return ["another ai", "custom a2a peer", "custom mcp", "custom acp", "harnessrouter (uhp)", "harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
             case .models:
                 return ["models", "model", "thinks with", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "own server", "api key", "keychain", "brain"]
             case .safety:
@@ -393,9 +393,9 @@ struct SettingsView: View {
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
-                return ["privacy", "private mode", "see your screen", "screen", "memory", "fts5", "3-tier", "long-horizon", "long-term", "recall", "quiet turns", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
+                return ["system & app protection override", "click and type for you", "privacy", "private mode", "see your screen", "screen", "memory", "fts5", "3-tier", "long-horizon", "long-term", "recall", "quiet turns", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
             case .about:
-                return ["about", "version", "diagnostic", "report", "support", "membership"]
+                return ["model-agnostic", "works with every ai", "about", "version", "diagnostic", "report", "support", "membership"]
             }
         }
 
@@ -477,16 +477,6 @@ struct SettingsView: View {
         if item.installed { return ("Installed", true) }
         if item.definition.category == "protocol" { return ("Available", false) }
         return ("Not installed", false)
-    }
-
-    static func audioFormatLabel(for state: AppState) -> String {
-        let fmt = PCMConverter.outputFormat
-        let khz = Int((fmt.sampleRate / 1000.0).rounded())
-        let channels = fmt.channelCount == 1 ? "mono" : "\(fmt.channelCount) ch"
-        if state.companion.microphoneUID != nil || state.voiceOn {
-            return "\(khz) kHz \(channels) · Live mic stream"
-        }
-        return "Live mic stream"
     }
 
     var body: some View {
@@ -960,9 +950,9 @@ struct SettingsPrivacyPane: View {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
                 permissionRow(
-                    ControlPermission.name(),
+                    "Click and type for you",
                     allowed?.accessibility,
-                    subtitle: allowed.flatMap { InputReadiness.staleGrantNote($0) } ?? ControlPermission.note()
+                    subtitle: allowed.flatMap { InputReadiness.staleGrantNote($0) } ?? "This lets xdive click and type in other apps."
                 ) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
@@ -1281,11 +1271,6 @@ struct SettingsVoicePane: View {
                     )
                 }
 
-                SettingsRow(title: "Audio format") {
-                    Text(SettingsView.audioFormatLabel(for: state))
-                        .font(T.mono)
-                        .foregroundStyle(P.ink2)
-                }
             }
 
             if let problem = state.voiceProblem ?? capabilities.problem {
@@ -1394,7 +1379,7 @@ struct SettingsAboutPane: View {
                         Text("xdive")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(P.ink)
-                        Text("Version \(Xdive.buildIdentity()) · Open source, model-agnostic")
+                        Text("Version \(Xdive.buildIdentity()) · Open source · Works with every AI")
                             .font(T.callout)
                             .foregroundStyle(P.ink2)
                     }
@@ -1941,7 +1926,7 @@ struct SettingsSidebarProfileRow: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(P.ink)
                         .lineLimit(1)
-                    Text(profile.active ? "Active profile" : "Not enrolled")
+                    Text(profile.voiceSignature.completed ? "Your voice is set up" : "Your voice isn't set up")
                         .font(.system(size: 10.5))
                         .foregroundStyle(P.ink3)
                         .lineLimit(1)
@@ -2691,6 +2676,7 @@ struct SettingsHarnessesPane: View {
         return base.filter { item in
             let fields = [
                 item.name,
+                item.displayName,
                 item.id,
                 item.harnessKind,
                 item.provider ?? "",
@@ -2770,10 +2756,10 @@ struct SettingsHarnessesPane: View {
     @ViewBuilder
     private func row(_ item: PeerCatalogItem) -> some View {
         let isReady = isItemReady(item), isOpen = expandedItemID == item.id
-        SettingsRow(title: item.name, leading: AnyView(ProviderLogoView(provider: item.id, maker: item.provider, size: 20).frame(width: 24, height: 24))) {
+        SettingsRow(title: item.displayName, leading: AnyView(ProviderLogoView(provider: item.id, maker: item.provider, size: 20).frame(width: 24, height: 24))) {
             Group {
                 if isReady {
-                    ScreenLookTactileButton(symbol: "slider.horizontal.3", variant: .subtle, isOpen: isOpen, tooltip: "Set up", accessibilityLabelText: "Set up \(item.name)") { toggle(item) }
+                    ScreenLookTactileButton(symbol: "slider.horizontal.3", variant: .subtle, isOpen: isOpen, tooltip: "Set up", accessibilityLabelText: "Set up \(item.displayName)") { toggle(item) }
                 } else {
                     ScreenLookTactileButton(title: isOpen ? "Done" : "Set up", variant: .secondary, isOpen: isOpen) { toggle(item) }
                 }

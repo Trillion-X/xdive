@@ -147,8 +147,8 @@ enum ScreenLookLabels {
 
     static func triggerOperation(_ raw: String) -> String {
         switch raw.lowercased() {
-        case "undock": return "Float popover"
-        case "dock": return "Dock to menu bar"
+        case "undock": return "Keep xdive on the screen"
+        case "dock": return "Put xdive back in the menu bar"
         case "show_everyone": return "Open all actor surfaces"
         case "party_set_mode:lock": return "Lock screen access"
         case "party_set_mode:knock": return "Ask before joining"
