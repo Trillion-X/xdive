@@ -680,14 +680,16 @@ struct SettingsGeneralPane: View {
 
     private var startupSection: some View {
         SettingsSection(title: "Startup") {
-            SettingsToggleRow(
-                title: "Open xdive at login",
-                subtitle: state.launchAtLoginNote,
-                isOn: Binding(
-                    get: { state.launchAtLoginEnabled },
-                    set: { on in state.setLaunchAtLogin(on) }
+            if state.loginItem.isAvailable {
+                SettingsToggleRow(
+                    title: "Open xdive at login",
+                    subtitle: state.launchAtLoginNote,
+                    isOn: Binding(
+                        get: { state.launchAtLoginEnabled },
+                        set: { on in state.setLaunchAtLogin(on) }
+                    )
                 )
-            )
+            }
             SettingsToggleRow(
                 title: "Check for updates daily",
                 help: SettingsHelpCatalog.dailyUpdates,

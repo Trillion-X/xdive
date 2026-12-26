@@ -167,7 +167,9 @@ final class FakeInputs: AudioInputListing {
         #expect(l.note == "Could not turn on launch at login.")
         fake.state = .unavailable
         fake.fail = false
-        #expect(LaunchAtLogin(service: fake).note == nil)
+        let unavailable = LaunchAtLogin(service: fake)
+        #expect(!unavailable.isAvailable && unavailable.note == nil)
+        #expect(!unavailable.set(true) && fake.state == .unavailable)
     }
 
     @Test func microphoneComesFromTheFakeList() {
