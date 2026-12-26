@@ -11,7 +11,7 @@ public final class CalledOver {
     public struct Numbers: LookRows, Equatable {
         public static var key: String { "called" }
         public struct Beside: Codable, Equatable, Sendable { public var x: Double, y: Double }
-        public var waits: Double, holds: Double, rests: Double
+        public var waits: Double, holds: Double, rests: Double, together: Double, betweenMoves: Double
         public var near: Double, sleeve: Double, pull: Double, beat: Double, every: Double
         public var beside: Beside, behind: Double, moves: Double
     }
@@ -27,8 +27,10 @@ public final class CalledOver {
         case isThere
     }
     private var step = Step.waits
-    private var friend: LiveCursor?
-    private var since = 0.0, now = 0.0
+    private var friend: (id: String, whose: String)?
+    /// Your own wave ends before your arrow is lent to a visitor.
+    var onCome: (() -> Void)?
+    private var since = 0.0, pullsSince = 0.0, now = 0.0
     /// Where they have you by the sleeve, and where your hand was when you went along.
     private var grip = CGPoint.zero, leftAt = CGPoint.zero, pointer = CGPoint.zero
     /// Until when somebody who pulled at you doesn't do it again.
@@ -42,23 +44,24 @@ public final class CalledOver {
     func wave(from friend: LiveCursor) {
         guard self.friend == nil, let whose = friend.whose, now >= rests[whose] ?? 0 else { return }
         guard let there = cursors.tip(of: friend), far(pointer, there) > numbers.near else { return }
-        (self.friend, step, since) = (friend, .waits, now)
+        (self.friend, step, since) = ((friend.id, whose), .waits, now)
     }
 
     /// Once a frame. `isBusy`: you type, draw, drag or write to somebody, or a film fills your screen.
-    func step(pointer: CGPoint, isBusy: Bool, now: Double) {
+    func step(pointer: CGPoint, isBusy: @autoclosure () -> Bool, now: Double) {
         (self.pointer, self.now) = (pointer, now)
-        guard let friend else { return }
-        guard let there = cursors.tip(of: friend) else { return over() }
+        guard let id = friend?.id else { return }
+        guard let friend = cursors.visitorCandidate(id), let there = cursors.tip(of: friend) else { return over() }
         switch step {
         case .waits where now - since > numbers.waits: self.friend = nil
-        case .waits where !isBusy: come(friend, there)
+        case .waits where !isBusy(): come(friend, there)
         case .comes, .pulls:
-            if far(pointer, there) <= numbers.near { return look(friend, there) }
-            if step == .comes, !friend.place.isFlying { (step, since) = (.pulls, now) }
-            if step == .pulls, now - since > numbers.holds { return over() }
+            if now - since >= numbers.holds { return over() }
+            // They can point at your hand. Only you can take it there.
+            if far(pointer, leftAt) > numbers.moves, far(pointer, there) <= numbers.near { return look(friend, there) }
+            if step == .comes, !friend.place.isFlying { (step, pullsSince) = (.pulls, now) }
             pull(friend, there)
-        case .isThere where far(pointer, leftAt) > numbers.moves: over()
+        case .isThere where now - since >= numbers.together || far(pointer, leftAt) > numbers.moves: over()
         case .isThere: cursors.yours(goesAlong: beside(there), behind: numbers.behind)
         default: break
         }
@@ -67,8 +70,9 @@ public final class CalledOver {
     /// You click them: yes. False: they don't pull at you.
     @discardableResult
     func yes(_ who: LiveCursor) -> Bool {
-        guard let friend, friend.id == who.id, step != .isThere, let there = cursors.tip(of: friend) else { return false }
-        look(friend, there)
+        guard friend?.id == who.id, step == .comes || step == .pulls,
+              cursors.visitorCandidate(who.id) === who, let there = cursors.tip(of: who) else { return false }
+        look(who, there)
         return true
     }
 
@@ -81,7 +85,8 @@ public final class CalledOver {
 
     private func come(_ friend: LiveCursor, _ there: CGPoint) {
         guard let name = name?() else { return self.friend = nil }
-        (step, since) = (.comes, now)
+        onCome?()
+        (step, since, leftAt) = (.comes, now, pointer)
         let way = way(to: there)
         grip = CGPoint(x: pointer.x + way.dx * numbers.sleeve / 2, y: pointer.y + way.dy * numbers.sleeve / 2)
         cursors.yours = name
@@ -95,7 +100,7 @@ public final class CalledOver {
             grip = CGPoint(x: pointer.x + (grip.x - pointer.x) / away * numbers.sleeve, y: pointer.y + (grip.y - pointer.y) / away * numbers.sleeve)
         }
         // Two pulls, and a rest. None while you are about to click them.
-        let time = (now - since).truncatingRemainder(dividingBy: numbers.every), isPulling = step == .pulls && time < 2 * numbers.beat && !cursors.isOnVisitor && !Theme.Motion.reduce
+        let time = (now - pullsSince).truncatingRemainder(dividingBy: numbers.every), isPulling = step == .pulls && time < 2 * numbers.beat && !cursors.isOnVisitor && !Theme.Motion.reduce
         let much = isPulling ? numbers.pull * pow(sin(.pi * time / numbers.beat), 2) : 0
         cursors.visit(friend, at: CGPoint(x: grip.x + way.dx * much, y: grip.y + way.dy * much), onLeft: way.dx < 0, now: now)
         cursors.pullYours(to: step == .pulls && !Theme.Motion.reduce ? friend.place.tip : nil)
@@ -103,17 +108,17 @@ public final class CalledOver {
 
     private func look(_ friend: LiveCursor, _ there: CGPoint) {
         (step, since, leftAt) = (.isThere, now, pointer)
-        cursors.leaveYou(friend, now: now)
+        cursors.leaveYou(friend.id, now: now)
         cursors.pullYours(to: nil)
         cursors.yours(does: "looks-with-you", at: beside(there), now: now)
     }
 
     private func over() {
-        if let friend {
-            if step != .isThere { cursors.leaveYou(friend, now: now) }
-            rests[friend.whose ?? ""] = now + numbers.rests
-        }
-        friend = nil
+        guard let friend else { return }
+        self.friend = nil
+        guard step != .waits else { return }
+        if step != .isThere { cursors.leaveYou(friend.id, now: now) }
+        rests[friend.whose] = now + numbers.rests
         cursors.yours = nil
     }
 

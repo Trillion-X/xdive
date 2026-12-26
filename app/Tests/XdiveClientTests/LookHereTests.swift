@@ -11,6 +11,14 @@ import XdiveCore
     private static let send = CGRect(x: 500, y: 300, width: 90, height: 32)
     private static let middle = CGPoint(x: 545, y: 316), corner = CGPoint(x: 590, y: 332)
 
+    /// Your hand goes to and fro there, four times a second, and stops.
+    private static func wave(at point: CGPoint, move: (CGPoint) -> Void) {
+        for step in 0 ..< 48 {
+            move(CGPoint(x: point.x + 60 * sin(Double(step) / 60 * 8 * .pi), y: point.y))
+        }
+        move(point)
+    }
+
     /// AIs at work, one button, and your hand. Time only passes when a test says so.
     @MainActor private final class Desk {
         let day: LiveCursorsTests.Day
@@ -39,14 +47,11 @@ import XdiveCore
                 look.step(pointer: day.pointer, pressed: day.pressed, isAsking: isAsking, isPenOut: isPenOut, now: day.now)
             }
         }
-        /// Your hand goes to and fro there, four times a second, and stops.
         func wave(at point: CGPoint) {
-            for step in 0 ..< 48 {
-                day.pointer = CGPoint(x: point.x + 60 * sin(Double(step) / 60 * 8 * .pi), y: point.y)
+            LookHereTests.wave(at: point) { pointer in
+                day.pointer = pointer
                 pass(1.0 / 60)
             }
-            day.pointer = point
-            pass(1.0 / 60)
         }
         /// What lies there is known a moment later, and who is told answers.
         func know() async {
@@ -137,6 +142,19 @@ import XdiveCore
         #expect(desk.told == ["Ada", "Ada"])
     }
 
+    @Test func aLateReceiptCannotAnswerTheNextWaveToTheSameAI() async throws {
+        let desk = try Desk(["Ada"])
+        desk.wave(at: Self.middle)
+        desk.pass(2)
+        await desk.know()
+        let who = try #require(desk.look.who), turn = desk.look.turn
+        desk.wave(at: CGPoint(x: 1100, y: 600))
+        desk.look.heard(who, turn: turn)
+        desk.pass(2)
+        await desk.know()
+        #expect(desk.told == ["Ada", "Ada"])
+    }
+
     @Test func aHandThatDrawsNeverWavesAndADrawingStaysWithItsWords() async throws {
         let desk = try Desk()
         desk.isPenOut = true
@@ -198,7 +216,7 @@ import XdiveCore
         desk.pass(2)
         await desk.know()
         let who = try #require(desk.look.who)
-        desk.look.heard(who)
+        desk.look.heard(who, turn: desk.look.turn)
         desk.pass(3)
         #expect(desk[who.name].face?.motion == "nod", "it heard")
         desk.day.cursors.say("That button is grey until there is a subject.", by: who.id, now: desk.day.now)
@@ -324,6 +342,31 @@ import XdiveCore
         #expect(desk.day.cursors.yours == "Alex")
         desk.pass(46)
         #expect(desk.day.cursors.you == nil)
+    }
+
+    @Test func aVisitorTakesTheArrowAfterYourWaveEnds() throws {
+        let overlay = OverlayController(), cursors = overlay.cursors
+        overlay.opensWindows = false
+        overlay.hand.look = { _, _, _ in }
+        overlay.lookHere.nameForFriends = { "Alex" }
+        overlay.called.name = { "Alex" }
+        var now = 1000.0
+        Self.wave(at: Self.middle) { pointer in
+            now += 1.0 / 60
+            overlay.lookHere.step(pointer: pointer, pressed: false, isAsking: false, now: now)
+        }
+        let wave = try #require(cursors.you)
+        cursors.show(SharedCursor(id: "hand", name: "Sam", whose: "sam", isPerson: true, tip: CGPoint(x: 1100, y: 600)), now: now)
+        cursors.saw(LiveCursorsTests.Day.desk(LiveCursorsTests.Day.frame, []), now: now)
+        let sam = try #require(cursors.shown.first)
+        overlay.called.step(pointer: Self.middle, isBusy: false, now: now)
+        overlay.called.wave(from: sam)
+        overlay.called.step(pointer: Self.middle, isBusy: false, now: now)
+        #expect(cursors.you !== wave && cursors.yours == "Alex")
+        overlay.lookHere.came(sam)
+        #expect(cursors.you?.face == nil)
+        overlay.lookHere.step(pointer: .zero, pressed: false, isAsking: false, now: now + 2)
+        #expect(cursors.yours == "Alex" && overlay.called.no())
     }
 
     @Test func eachFriendGetsOneWelcomePerWave() throws {

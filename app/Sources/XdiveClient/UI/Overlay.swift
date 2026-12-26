@@ -990,7 +990,11 @@ public final class OverlayController {
         cursors.talkingTo = { [weak self] in self?._actorHoverGlance.flatMap { $0.isPresented ? $0.state.actor?.id : nil } }
         ActorHoverGlanceCard.isAtWork = { [weak cursors] in cursors?.isAtWork($0) ?? false }
         cursors.onTouch = { [weak self] cursor, touch in
-            guard let self, !called.yes(cursor) else { return }
+            guard let self else { return }
+            if cursor.whose != nil {
+                called.yes(cursor)
+                return
+            }
             presentActorHoverGlance(for: cursor.actor, anchorRect: cursor.cardFrame(MacLook.current.rows()), expandMessage: touch == .write, openPanelWindow: opensWindows)
             if touch == .character { actorHoverGlance.chooseCharacter() }
         }
@@ -998,6 +1002,7 @@ public final class OverlayController {
             if what == "waves" { called.wave(from: friend) } else if what == "looks-with-you" { lookHere.came(friend) }
         }
         lookHere.shakesOff = { [called] in called.no() }
+        called.onCome = { [weak lookHere] in lookHere?.stopCallingFriends() }
         called.name = { [things] in things.yours()?.name }
         lookHere.whom = { [weak self] in self?.whoIsAsked?("").flatMap { one in one.isSure && self?.cursors.actors.contains { $0.id == one.actor.id } == true ? one.actor : nil } }
         lookHere.tell = { [weak self] actor in
@@ -1126,11 +1131,12 @@ public final class OverlayController {
     /// Your words go to an AI together with what you drew, and its cursor comes there.
     @MainActor
     private func send(_ words: String, about drawing: Drawing? = nil, to actor: ActorSeen, by send: (ActorSeen, String) async -> Bool) async -> Bool {
+        let turn = lookHere.turn
         let thing = hand.rings.last?.thing.rect ?? drawing?.place
         guard let said = await hand.saying(words, about: drawing), await send(actor, said) else { return false }
         if let drawing { hand.gave?(drawing.id, actor.id) }
         if let thing, lookHere.who?.id != actor.id { cursors.act(nil, at: CGPoint(x: thing.maxX, y: thing.maxY), by: actor.id) }
-        lookHere.heard(actor)
+        lookHere.heard(actor, turn: turn)
         return true
     }
 

@@ -721,6 +721,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
         endTimer?.cancel()
         // Nothing more leaves from this computer's cursors, and friends' cursors go from this screen.
+        appState?.overlay.lookHere.nameForFriends = nil
         cursorPort?.disconnectShare()
         cursorPort?.forgetFriend(nil)
         videoSender.onSurfaceMoved = nil

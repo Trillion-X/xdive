@@ -41,6 +41,10 @@ public final class LookHere {
     private var step = Step.looksUp
     /// You wave at your friends, and they come if they want to.
     private var isForFriends = false
+    private var welcomed: Set<String> = []
+    /// The same AI may be looking at the next thing by the time it answers.
+    private(set) var turn = 0
+    private var stayedSince: Double?
     /// When that began, and when you were last beside it.
     private var since = 0.0, there = 0.0
     /// Where your hand meant it, and how far it goes from there with a cursor until it means something else.
@@ -62,7 +66,7 @@ public final class LookHere {
         self.now = now
         let carried = cursors.inYourHand
         if far(pointer, stillAt) > numbers.still { (stillAt, stillSince) = (pointer, now) }
-        if isPenOut || hand.holdsSomething(isOpen: isAsking) || pressed && carried == nil {
+        if isPenOut || hand.holdsSomething || pressed && carried == nil {
             wave.stop()  // you draw, ask about something, or drag something else
         } else if let line = wave.move(to: pointer, now: now) {
             waved(line, at: pointer, with: carried)
@@ -70,10 +74,16 @@ public final class LookHere {
             begin(.isHeldOver, carried.actor, at: pointer, reach: numbers.leaves, on: carried.place.tip, Self.dot(carried.place.tip))
         }
         guard who != nil || isForFriends else { return }
-        if far(pointer, place) <= numbers.near || hand.isHeld || isAsking { there = now }
+        let near = far(pointer, place) <= numbers.near
+        if near || hand.isHeld || isAsking { there = now }
         guard let who else {
-            if now - there > numbers.away { over() }
+            if nameForFriends?() == nil || now - since >= numbers.waits || now - there > numbers.away { over() }
             return
+        }
+        if near && !hand.isHeld && !isAsking {
+            if stayedSince == nil { stayedSince = now }
+        } else {
+            stayedSince = nil
         }
         switch step {
         case .isHeldOver where carried == nil, .isHeldOver where far(pointer, place) > reach, .asks where carried != nil && far(pointer, place) > reach: over()
@@ -81,7 +91,7 @@ public final class LookHere {
         case .asks where carried == nil && come(who): look(who)
         case .looksUp where now - since >= numbers.comes && come(who): step = .isThere
         case .isThere where now - there > numbers.away: over()
-        case .isThere where now - since >= numbers.tells && !hand.isHeld && !isAsking: look(who)
+        case .isThere where stayedSince.map({ now - $0 >= numbers.tells }) == true: look(who)
         case .isTold where cursors.saidAt(who).map { $0 > since } ?? false: (step, since) = (.hasSaidIt, now)
         case .isTold where now - since > numbers.waits: over()
         case .hasSaidIt where cursors.saidAt(who) != nil || hand.isHeld || isAsking: since = now
@@ -91,15 +101,20 @@ public final class LookHere {
     }
 
     /// They got what you wrote or said to them. If they look at something with you, that was about it.
-    func heard(_ actor: ActorSeen) {
-        guard actor.id == who?.id else { return }
+    func heard(_ actor: ActorSeen, turn: Int) {
+        guard turn == self.turn, actor.id == who?.id else { return }
         (step, since) = (.isTold, now)
         cursors.act("hears", at: nil, by: actor.id, now: now)
     }
 
     /// A friend came to what you waved at.
     func came(_ friend: LiveCursor) {
-        if isForFriends { cursors.yours(does: "met", now: now) }
+        guard isForFriends, let whose = friend.whose, welcomed.insert(whose).inserted else { return }
+        cursors.yours(does: "met", now: now)
+    }
+
+    func stopCallingFriends() {
+        if isForFriends { over() }
     }
 
     /// You mean the middle of where your hand goes to and fro.
@@ -123,8 +138,11 @@ public final class LookHere {
 
     /// Your friends see your own cursor wave there. What it does travels with it, and each of them decides.
     private func call(_ line: [CGPoint], at middle: CGPoint, as name: String) {
+        // A visitor may already be taking your arrow along.
+        guard isForFriends || cursors.yours == nil else { return }
         if !isForFriends { over() }
-        (isForFriends, there, place) = (true, now, middle)
+        welcomed.removeAll()
+        (isForFriends, since, there, place) = (true, now, now, middle)
         hand.waved(line, at: middle, around: CGSize(width: numbers.around.wide, height: numbers.around.high))
         cursors.turnHeads(to: middle, each: numbers.heads, late: numbers.late, now: now)
         cursors.yours = name
@@ -133,6 +151,8 @@ public final class LookHere {
 
     private func begin(_ step: Step, _ next: ActorSeen, at place: CGPoint, reach: Double, on point: CGPoint, _ line: [CGPoint]) {
         if isForFriends || who.map({ $0.id != next.id }) ?? false { over() }
+        turn += 1
+        stayedSince = nil
         (who, self.step, since, there, self.place, self.reach) = (next, step, now, now, place, reach)
         hand.waved(line, at: point, around: CGSize(width: numbers.around.wide, height: numbers.around.high))
     }
@@ -156,19 +176,20 @@ public final class LookHere {
     private func look(_ who: ActorSeen) {
         (step, since) = (.isTold, now)
         guard let tell else { return }
-        Task {
-            guard await !tell(who), self.who?.id == who.id else { return }
+        Task { [turn] in
+            guard turn == self.turn, await !tell(who), turn == self.turn else { return }
             (step, since) = (.hasSaidIt, now)
             cursors.act("cannot-come", at: nil, by: who.id, now: now)
         }
     }
 
     private func over() {
+        turn += 1
         if let who { cursors.go(who) }
         if isForFriends { cursors.yours = nil }
         (who, isForFriends) = (nil, false)
         // What you drew meanwhile is still yours to ask about.
-        if !hand.holdsSomething(isOpen: false) { hand.done() }
+        if !hand.holdsSomething { hand.done() }
     }
 
     private func far(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }

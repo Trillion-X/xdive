@@ -178,8 +178,8 @@ public final class HandMarks: ObservableObject {
         rings.removeAll { $0.id >= first }
     }
 
-    /// Your drawing, or what you circled while its card is open, belongs to your next words. A wave there would take it from them.
-    func holdsSomething(isOpen: Bool) -> Bool { isHeld || drawing != nil || question != nil || isOpen && rings.contains { !$0.isWaved } }
+    /// What you circled belongs to your words, even before the card opens.
+    var holdsSomething: Bool { isHeld || drawing != nil || question != nil || rings.contains { !$0.isWaved } }
 
     /// You waved at something. The line of your hand becomes the ring round what lies there, and stays until you are `done`.
     func waved(_ line: [CGPoint], at point: CGPoint, around: CGSize) {

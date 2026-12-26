@@ -113,6 +113,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
     fileprivate var aside: (word: String, until: Double)?
     private var last: (did: SharedCursor.Did, at: Double)?
     fileprivate var runs = 0
+    fileprivate var nextMove = 0.0
     fileprivate var doneSince: Double?
     fileprivate var goodbye: Goodbye?
     fileprivate enum Goodbye { case onItsWay, since(Double) }
@@ -340,6 +341,9 @@ public final class LiveCursors: ObservableObject {
     private var early: [String: AIAtWork] = [:]
     /// The cursors that come from friends' computers, and when each last changed.
     private var friends: [String: (cursor: SharedCursor, at: Double)] = [:]
+    // A wave can arrive before the first frame that shows its cursor.
+    private var pending: [String: (did: SharedCursor.Did, until: Double)] = [:]
+    private let calls = MacLook.current.rows(CalledOver.Numbers.self)
     private lazy var hexes = MacLook.current.cursorHexes
     private var pointer = CGPoint.zero
     /// What your mouse button is down on, a cursor or the number of the others (`id` is nil): where it went down, where that was,
@@ -524,17 +528,15 @@ public final class LiveCursors: ObservableObject {
         let id = "\(whose)/\(cursor.id)", before = friends[id]?.cursor
         guard before != cursor else { return }
         friends[id] = cursor.gone ? nil : (cursor, now)
-        let isNew = cursor.did != nil && cursor.did != before?.did
-        if isNew, self.cursor(id) == nil { arrange(now: now) }
-        if let mine = self.cursor(id) {
-            if visitor != id { mine.place.glide.follow(to: cursor.tip, behind: look.motion.follow.hand) }
-            if isNew, let what = cursor.did?.what {
-                play(what, on: mine)
-                if cursor.isPerson { onFriend?(mine, what) }
-            }
+        if cursor.gone {
+            pending[id] = nil
+        } else if let did = cursor.did, did != before?.did {
+            pending[id] = (did, now + calls.waits)
         }
+        if visitor != id, !cursor.gone { self.cursor(id)?.place.glide.follow(to: cursor.tip, behind: look.motion.follow.hand) }
         var moved = before
         moved?.tip = cursor.tip
+        moved?.did = cursor.did
         if moved != cursor { nextArrange = 0 }  // more than its place changed
     }
 
@@ -544,6 +546,7 @@ public final class LiveCursors: ObservableObject {
     /// A friend left, or you stopped sharing: their cursor and their AIs' go. Without a name, everybody's.
     public func forget(_ whose: String? = nil) {
         friends = friends.filter { whose != nil && $0.value.cursor.whose != whose }
+        pending = pending.filter { friends[$0.key] != nil }
         nextArrange = 0
     }
 
@@ -559,6 +562,14 @@ public final class LiveCursors: ObservableObject {
         carry(pressed: pressed, now: now)
         lookAround(now: now)
         if now >= nextArrange { arrange(now: now) }
+        if !pending.isEmpty {
+            for cursor in shown where cursor.whose != nil && cursor.goodbye == nil {
+                guard let move = pending.removeValue(forKey: cursor.id), now < move.until, now >= cursor.nextMove else { continue }
+                cursor.nextMove = now + calls.betweenMoves
+                play(move.did.what, on: cursor)
+                if cursor.isPerson { onFriend?(cursor, move.did.what) }
+            }
+        }
         for cursor in shown { move(cursor, by: passed, now: now) }
         moveYours(by: passed, now: now)
         while let head = heads.first, now >= head.at {
@@ -1075,13 +1086,22 @@ public final class LiveCursors: ObservableObject {
     }
 
     /// It goes back to where they really point.
-    func leaveYou(_ friend: LiveCursor, now: Double) {
-        (visitor, friend.aside, nextArrange) = (nil, nil, 0)
+    func leaveYou(_ id: String, now: Double) {
+        guard visitor == id else { return }
+        (visitor, nextArrange) = (nil, 0)
+        guard let friend = cursor(id) else { return }
+        friend.aside = nil
         if let there = tip(of: friend) { friend.place.glide.glide(to: there, at: now) }
     }
 
     /// Your pointer is on the friend who came to you.
     var isOnVisitor: Bool { visitor != nil && pointerOn?.id == visitor }
+
+    /// They may still be in the room after their cursor left this screen.
+    func visitorCandidate(_ id: String) -> LiveCursor? {
+        guard let friend = cursor(id), friend.goodbye == nil else { return nil }
+        return friend
+    }
 
     /// Where a friend really points. Nil: they are gone.
     func tip(of friend: LiveCursor) -> CGPoint? { friends[friend.id]?.cursor.tip }

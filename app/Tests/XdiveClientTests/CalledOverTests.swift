@@ -116,6 +116,17 @@ import XdiveCore
         #expect((1 ... 4).contains(desk.sam.clicks))
     }
 
+    @Test func aWaveCanArriveBeforeTheFirstScreen() throws {
+        let desk = try Desk()
+        desk.day.cursors.saw(CursorDesk(), now: desk.day.now)
+        desk.wave()
+        desk.pass(0.2)
+        #expect(desk.day.cursors.shown.isEmpty)
+        desk.day.open(LiveCursorsTests.Day.frame)
+        desk.pass(0.2)
+        #expect(desk.sam.arrow?.motion == "wave" && desk.you != nil)
+    }
+
     @Test func onlyAWaitingFriendAsksWhetherYouAreBusy() throws {
         let desk = try Desk()
         var checks = 0
