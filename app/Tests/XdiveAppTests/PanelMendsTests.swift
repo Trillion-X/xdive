@@ -40,3 +40,15 @@ extension PanelMendsTests {
         #expect(panel.showsAllAsChosen)
     }
 }
+
+extension PanelMendsTests {
+    @Test func theConversationReplacesTheListOnlyWhileThereAreMessages() {
+        let state = onboardingState()
+        let open = PopoverView(state: state, initialRoomChatExpanded: true)
+        #expect(!open.showsConversation)
+        state.coordinatorMessages = [.init(id: "1", isUser: false, senderName: "Ada", text: "All done.", partial: false, modality: "text", timestamp: Date())]
+        #expect(open.showsConversation)
+        #expect(!PopoverView(state: state).showsConversation)
+        #expect(state.coordinatorMessages.count == 1)
+    }
+}

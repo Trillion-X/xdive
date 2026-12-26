@@ -769,7 +769,7 @@ struct PopoverView: View {
                 equalPeerRoomMiddleContent
             }
 
-            if let decision = state.pendingDecisions.first(where: { asker(of: $0) == nil }) {
+            if let decision = state.pendingDecisions.first(where: { showsConversation || asker(of: $0) == nil }) {
                 ScreenOpener.open("screen:xdive/peer-decision-card") { peerDecisionCard(decision) }
             }
 
@@ -1594,6 +1594,8 @@ struct PopoverView: View {
     }
 
     /// Coalesced, sanitized room messages (zero `"Sent to "` acks, zero lone fillers, 45s same-speaker merge).
+    var showsConversation: Bool { coordinatorChatExpanded && !visibleRoomMessages.isEmpty }
+
     private var visibleRoomMessages: [RoomMessageCoalescer.CoalescedMessage] {
         RoomMessageCoalescer.coalesce(state.coordinatorMessages)
     }
@@ -1859,11 +1861,9 @@ struct PopoverView: View {
                 addPeerLauncherPanel
             }
 
-            if coordinatorChatExpanded, !visibleRoomMessages.isEmpty {
+            if showsConversation {
                 ScreenOpener.open("screen:xdive/room-messages") { roomMessagesFeedSection }
-            }
-
-            if liveAgents.visible.isEmpty {
+            } else if liveAgents.visible.isEmpty {
                 if !showAddPeerLauncher { nobodyHere }
             } else if visible.isEmpty {
                 EmptyPlace("Nobody here works like that", symbol: "line.3.horizontal.decrease", press: "Show everybody", isSmall: true) { selectedKindFilter = nil }
