@@ -169,15 +169,16 @@ import WebKit
         var answers = 0
         layer.onBridgeEvent = { type, _ in if type == "decision:respond" { answers += 1 } }
         layer.setInteractive(true)
-        let click = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 10, y: 10), mouseButton: .left))
-        let key = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true))
-        for event in [click, key] {
+        for isKey in [false, true] {
             for (isAI, count) in [(true, 0), (false, 1)] {
-                event.setIntegerValueField(.eventSourceUserData, value: isAI ? Xdive.eventTag : 0)
+                // A new event each time: macOS lets this mark be written on an event once, and never changed.
+                let event = try #require(isKey ? CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true)
+                    : CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 10, y: 10), mouseButton: .left))
+                if isAI { event.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag) }
                 answers = 0
                 panel.sendEvent(try #require(NSEvent(cgEvent: event)))
                 layer.handleScriptMessage(body: ["type": "decision:respond", "payload": ["item_id": "ask", "choice_id": "Tea"]], from: web)
-                #expect(answers == count, "\(event.type) \(isAI)")
+                #expect(answers == count, "key: \(isKey), AI: \(isAI)")
             }
         }
     }
