@@ -339,3 +339,48 @@ private final class Asked: @unchecked Sendable {
     var onMain: Bool { lock.withLock { answers.contains(true) } }
     func add(onMain: Bool) { lock.withLock { answers.append(onMain) } }
 }
+
+extension EveryScreenPictures {
+    /// Exercise the real controls against a disposable file and a stand-in for the service.
+    @Test func privacyWithSavedMemory() async throws {
+        guard "pane-privacy--saved".hasPrefix(Self.only) else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = try #require(UserDefaults(suiteName: dir.lastPathComponent))
+        let old = ProcessInfo.processInfo.environment["XDIVE_SCREEN_LAYER_URL"]
+        defer {
+            if let old { setenv("XDIVE_SCREEN_LAYER_URL", old, 1) } else { unsetenv("XDIVE_SCREEN_LAYER_URL") }
+            try? FileManager.default.removeItem(at: dir)
+            store.removePersistentDomain(forName: dir.lastPathComponent)
+        }
+        let service = try MadeUpService { Self.service($0.line) }
+        for dark in [false, true] {
+            setenv("XDIVE_SCREEN_LAYER_URL", "http://127.0.0.1:9/", 1)
+            let app = AppState(store: store, memory: MemoryStore(directory: dir))
+            try Data(#"{"version":1,"tasks":[{"text":"Open Mail"}],"preferences":[{"text":"Use dark mode"}]}"#.utf8).write(to: app.memory.url)
+            app.consent = Disclosure.Consent(accepted: Set(app.recipients))
+            app.status = .unreachable("Offline")
+            var starts = 0
+            app.ensureBrain = { _, _ in starts += 1 }
+            let pane = SettingsPrivacyPane(state: app).environment(\.colorScheme, dark ? .dark : .light)
+            let window = hidden(pane, size: CGSize(width: 620, height: 920))
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await settle(window, 16)
+            let view = try #require(window.contentView)
+            try press("View memory", in: view)
+            try await settle(window, 10)
+            try save(view, "pane-privacy--saved--\(dark ? "dark" : "light")")
+            try press("Clear memory", in: view)
+            try await settle(window)
+            #expect(!FileManager.default.fileExists(atPath: app.memory.url.path))
+            try press("Try again", in: view)
+            try await settle(window)
+            #expect(starts == 1)
+            let before = service.questions.count
+            setenv("XDIVE_SCREEN_LAYER_URL", service.url.absoluteString + "/", 1)
+            app.status = .connected
+            try await settle(window, 10)
+            #expect(service.questions.dropFirst(before).contains { $0.line.hasSuffix("app-notes") })
+        }
+    }
+}

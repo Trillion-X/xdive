@@ -84,12 +84,12 @@ struct EveryScreenPictures {
         }
     }
 
-    private func save(_ view: NSView, _ name: String) throws {
+    func save(_ view: NSView, _ name: String) throws {
         view.layoutSubtreeIfNeeded()
         try write(try #require(Self.drawn(view), "\(name)"), name)
     }
 
-    private func write(_ picture: NSBitmapImageRep, _ name: String) throws {
+    func write(_ picture: NSBitmapImageRep, _ name: String) throws {
         let folder = try #require(Self.folder)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try picture.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name).png"))
@@ -465,20 +465,6 @@ struct EveryScreenPictures {
         }
     }
 
-    @Test func tourKeys() async throws {
-        for (index, tour) in try TourTests.rows().enumerated() {
-            for (step, row) in (tour["steps"] as? [[String: Any]] ?? []).enumerated() where row["keys"] != nil {
-                for (phase, time) in [("stage", nil), ("cursor", 14.0)] as [(String, Double?)] {
-                    let name = "tour--\(index)-\(step)--\(phase)"
-                    for dark in [false, true] where name.hasPrefix(Self.only) {
-                        let image = await SampleTour.picture(tour, step: step, at: time, on: CGSize(width: 1470, height: 956), desk: nil, state: try state(), everybody: Self.eight, isDark: dark)
-                        try write(NSBitmapImageRep(cgImage: try #require(image)), "\(name)--\(dark ? "dark" : "light")")
-                    }
-                }
-            }
-        }
-    }
-
     // MARK: Settings
 
     @Test func settings() async throws {
@@ -540,6 +526,7 @@ struct EveryScreenPictures {
 
     /// What the service would say, for the pages that ask it.
     nonisolated static func service(_ line: String) -> (Int, String) {
+        if line.hasSuffix("app-notes") { return (200, #"{"ok":true,"apps":{"Mail":["Keep replies short."]},"enabled":true}"#) }
         if line.hasSuffix("thinks-with") { return (200, Zz.many) }
         if line.contains("voice-stack") { return (200, Zz.stack) }
         return (404, "{}")
