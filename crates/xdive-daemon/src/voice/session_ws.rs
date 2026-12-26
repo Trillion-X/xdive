@@ -1239,6 +1239,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                         started,
                     );
                     state_bg.listen(Vec::new());
+                    state_bg.learns_names();
                 }
             })
     };
@@ -1714,6 +1715,7 @@ fn handle_binary_frame(
         if sess.mic_state != "paused" {
             sess.mic_state = "paused".to_string();
             audio_cap.reset();
+            state.listen(Vec::new());
         }
         return;
     }
@@ -2268,6 +2270,7 @@ fn handle_text_frame(
             mic_paused.store(paused, Ordering::Release);
             if paused {
                 audio_cap.reset();
+                state.listen(Vec::new());
             }
             send_envelope(
                 tx,
@@ -2634,6 +2637,7 @@ fn handle_text_frame(
 
         "input.audio.cancel" => {
             audio_cap.cancel();
+            state.listen(Vec::new());
             let_go(sess, audio_cap);
             sess.last_look_at = None;
             sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);

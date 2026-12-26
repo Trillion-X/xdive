@@ -1261,9 +1261,7 @@ pub fn dispatch_op(
             }
             let modality = req.get("modality").and_then(|v| v.as_str()).unwrap_or("text");
             let takers = if modality == "voice" && !crate::surfaces_party::is_an_ai(client) {
-                let takers = state.who_takes(&allowed_targets, text);
-                state.goes_over_to(&takers.who, takers.called_by_name, std::time::Instant::now());
-                takers
+                state.who_takes(&allowed_targets, text)
             } else {
                 crate::voice::room::Takers { who: allowed_targets.clone(), room: allowed_targets.clone(), ..Default::default() }
             };

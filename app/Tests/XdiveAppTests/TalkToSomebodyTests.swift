@@ -88,7 +88,7 @@ import Testing
         }
 
         /// The service has heard a name.
-        @MainActor func tells(_ news: String, _ ids: [String]) { state.handleCoordinatorActivityEvent(type: news, payload: ["actor_ids": ids]) }
+        @MainActor func tells(_ news: String, _ ids: [String], ago: Int = 0) { state.handleCoordinatorActivityEvent(type: news, payload: ["actor_ids": ids, "ago_ms": ago]) }
 
         var types: [String] { sent.map(\.type) }
         /// The modes the app asked for.
@@ -378,6 +378,18 @@ import Testing
         desk.tells("room:listens", ["ada"])
         desk.state.setLive(false)
         #expect(list.listening.isEmpty && desk.isListening == false)
+    }
+
+    @Test func aPressCountsMoreThanANameTheySaidBeforeIt() {
+        let desk = desk()
+        let list = desk.state.aiList
+        list.know(desk.state.actors)
+        list.letGo()
+        list.press(ai: "ai:ada")
+        desk.tells("room:talks_with", ["kai"], ago: 4000)
+        #expect(list.picked == ["ai:ada"])
+        desk.tells("room:talks_with", ["kai"])
+        #expect(list.picked == ["ai:kai"])
     }
 
     @Test func aNameNeverOpensTheMicrophone() {

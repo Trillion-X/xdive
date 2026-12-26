@@ -79,9 +79,13 @@ impl DaemonState {
                 for (voice, (before, after)) in VOICES.iter().flat_map(|voice| SAYS.iter().map(move |says| (voice, says))) {
                     while state.tts_echo().is_playing_or_grace() || state.tts_echo().somebody_talks() { std::thread::sleep(Duration::from_millis(500)); }
                     let said = state.voice_runtime().fast_reply().says_into_memory(&format!("{before}{name}{after}"), voice);
-                    let Some((rate, pcm)) = said.and_then(|wav| super::speaker_gate::read_wav_pcm16(&wav).ok()) else { break };
-                    let pcm = state.resample_pcm16(&pcm, rate, 16_000);
-                    let Ok(line) = state.voice_runtime().transcribe_16k(&pcm) else { break };
+                    let line = said.and_then(|wav| super::speaker_gate::read_wav_pcm16(&wav).ok()).and_then(|(rate, pcm)| state.voice_runtime().transcribe_16k(&state.resample_pcm16(&pcm, rate, 16_000)).ok());
+                    // Half of it would count as all of it. The next time it begins again with this name.
+                    let Some(line) = line else {
+                        eprintln!("[voice] name={name} not learned: the voice or the ears did not answer");
+                        state.names.listens.store(false, Ordering::Release);
+                        return;
+                    };
                     ways.extend(between(&line.text, before, after).filter(|way| !ways.contains(way)));
                 }
                 if !ways.is_empty() {

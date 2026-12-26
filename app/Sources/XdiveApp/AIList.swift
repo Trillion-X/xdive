@@ -874,8 +874,13 @@ enum WhoHears: Equatable {
         return arrangement.inside(group).filter { standsAlone($0) && here.contains($0.key) && seen.insert($0.key).inserted }.map(\.key)
     }
 
+    /// When somebody last pressed one of them. That counts more than a name they said before it.
+    private var pressedAt = -Double.infinity
+    func wasPressed(within seconds: Double) -> Bool { ProcessInfo.processInfo.systemUptime - pressedAt < seconds }
+
     /// One press goes into a group, and everybody in it hears you. The same press goes out again.
     func press(group: String) {
+        pressedAt = ProcessInfo.processInfo.systemUptime
         if inside == group, picked.isEmpty { return goOut() }
         search = nil
         inside = group
@@ -889,6 +894,7 @@ enum WhoHears: Equatable {
     /// A press picks one, or lets the only one go. Whoever was looked for is picked, never let go. With Command it adds or takes away, with Shift it takes everybody between
     /// the first one and this. `shown` is who stands there, as it reads.
     func press(ai key: String, adding: Bool = false, through: Bool = false, of shown: [String] = []) {
+        pressedAt = ProcessInfo.processInfo.systemUptime
         if through, let from = firstPicked.flatMap(shown.firstIndex), let to = shown.firstIndex(of: key) {
             picked = Array(shown[min(from, to)...max(from, to)])
             return

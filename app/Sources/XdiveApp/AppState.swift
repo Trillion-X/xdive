@@ -2640,7 +2640,12 @@ final class AppState: ObservableObject {
                 peerDispatchError = problem
             } else if delivered && targetCount > 0 {
                 setPeerDispatchReceipt("Sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
-                if isSaid { showWhoGotIt(payload["targets"] as? [String] ?? [], words: payload["text"] as? String ?? lastHeardUtterance ?? "") }
+                if isSaid {
+                    let got = payload["targets"] as? [String] ?? []
+                    showWhoGotIt(got, words: payload["text"] as? String ?? lastHeardUtterance ?? "")
+                    // Whoever got it nods, without a word and without a sound.
+                    MainActor.assumeIsolated { for id in got { overlay.cursors.act("hears", at: nil, by: id) } }
+                }
             } else if !delivered {
                 setPeerDispatchReceipt(nil)
                 if visibleRoomActors.isEmpty {
@@ -2665,7 +2670,8 @@ final class AppState: ObservableObject {
             MainActor.assumeIsolated {
                 let called = keysInList(payload["actor_ids"] as? [String] ?? [])
                 aiList.listens([])
-                if !called.isEmpty { aiList.hears(called.map(\.key)) }
+                let began = ((payload["ago_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
+                if !called.isEmpty, !aiList.wasPressed(within: began) { aiList.hears(called.map(\.key)) }
             }
 
         case "chime:event":

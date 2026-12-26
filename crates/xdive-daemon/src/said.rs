@@ -29,12 +29,11 @@ pub(crate) fn is_a_dash(words: &str) -> bool {
     words.trim().chars().all(|c| matches!(c, '-' | '.' | '\u{2013}' | '\u{2014}'))
 }
 
-/// "Emma?" or "Emma and Kero!", and nothing that is said to them.
+/// "Emma?", and not a word more.
 fn is_only_names<'a>(text: &str, names: impl Iterator<Item = &'a str>) -> bool {
     let words = |text: &str| text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
-    let (said, names) = (words(text), words(&names.collect::<Vec<_>>().join(" ")));
-    let is_a_name = |word: Option<&String>| word.is_some_and(|word| names.contains(word));
-    is_a_name(said.first()) && is_a_name(said.last()) && said.len() < names.len() * 2
+    let names = words(&names.collect::<Vec<_>>().join(" "));
+    words(text).iter().all(|word| names.contains(word))
 }
 
 impl DaemonState {

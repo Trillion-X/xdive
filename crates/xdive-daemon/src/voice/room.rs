@@ -135,7 +135,7 @@ impl DaemonState {
             if is_talking { who.truncate(1); } else { who = or_else; }
         }
         // "Emma can you see it" or "Emma can see it": she knows at once, so she gets it too.
-        if is("unclear") { who.extend(named.into_iter().filter(|one| !here.contains(one))); }
+        if is("unclear") { who.extend(named); }
         let mut room = here;
         room.extend(who.iter().filter(|one| *one != crate::hub_ops::NOBODY).cloned());
         let mut once = std::collections::HashSet::new();
@@ -152,20 +152,20 @@ impl DaemonState {
         let (were, are) = (self.room_keys(&chosen), self.room_keys(who));
         if are.iter().all(|who| were.contains(who)) { return; }
         if self.talks_with(who, then) {
-            self.broadcast_ws(&json!({ "type": "room:talks_with", "actor_ids": who }));
+            self.broadcast_ws(&json!({ "type": "room:talks_with", "actor_ids": who, "ago_ms": then.elapsed().as_millis() as u64 }));
         }
     }
 
     /// While the sentence is still going on, the screen shows who listens. `for_so_long` they have been talking.
     pub(crate) fn shows_who_listens(&self, words: &str, for_so_long: Duration) {
-        if !self.tts_echo().somebody_talks() { return; }
         let chosen = self.chosen_at(Instant::now() - for_so_long);
         let listed = self.list_actors(None);
         let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
         let route = self.spoken_route(rows, words, None).unwrap_or_default();
         // Who in a room takes it is known at the end. Until then the whole room listens, unless somebody is called.
         let who = if chosen.len() > 1 && route["kind"] != "addressed" { chosen } else { self.takers(rows, &chosen, Some(&route)).who };
-        self.listen(who);
+        // The sentence can be over by now.
+        if self.tts_echo().somebody_talks() { self.listen(who); }
     }
 
     /// The screen shows these as listening, and nobody any more once the sentence is over.
@@ -326,7 +326,7 @@ mod tests {
             assert_eq!(says(state, "Ruby?", Instant::now()), ids[3..4]);
             assert!(reads(&ids[3..4]).contains("Is the poster done?"));
             // What was for one of them alone stays there, however quickly somebody else is called.
-            for (alone, next) in [("How much do I earn?", "Emma, stop."), ("How much do I earn?", "Thanks, Emma."), ("Max, how much do I earn?", "Emma?")] {
+            for (alone, next) in [("How much do I earn?", "Emma, stop."), ("How much do I earn?", "Thanks, Emma."), ("How much do I earn?", "Emma. Stop. Emma?"), ("Max, how much do I earn?", "Emma?")] {
                 picks(state, max);
                 assert_eq!(says(state, alone, Instant::now()), max);
                 assert_eq!(says(state, next, Instant::now()), emma);
@@ -354,6 +354,10 @@ mod tests {
             picks(state, &ids[..1]);
             assert_eq!(says(state, "Kero can you open the window", Instant::now()), [ids[0].clone(), ids[2].clone()]);
             assert_eq!(state.targeted_actor_ids_snapshot(), ids[..1]);
+            // In a group it isn't only the last one who talked.
+            picks(state, &ids[..2]);
+            says(state, "Max, any news?", Instant::now());
+            assert_eq!(says(state, "Emma can you see it", Instant::now()), [ids[1].clone(), ids[0].clone()]);
         });
     }
 

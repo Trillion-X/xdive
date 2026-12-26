@@ -906,6 +906,21 @@ extension Trait where Self == HeldMotion {
         #expect(day.cursors.shown.allSatisfy { $0.place.tip.x == 1008 })
     }
 
+    /// Its name was said, and then it has got the words. Its face shows both, and nobody speaks for it.
+    @Test func whoeverYouCallLooksUpAndWhoeverGotItNods() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada"))
+        day.pass(1)
+        day.cursors.act("called", at: nil, by: "present:Ada", now: day.now)
+        day.pass(1.0 / 60)
+        let ada = try #require(day["Ada"])
+        #expect(ada.word == "Listening" && ada.face?.motion == "look-up")
+        day.pass(9)
+        day.cursors.act("hears", at: nil, by: "present:Ada", now: day.now)
+        day.pass(1.0 / 60)
+        #expect(ada.face?.motion == "nod" && ada.word != "Listening")
+    }
+
     /// On the menu bar and the Dock too, where nobody would stand by themselves.
     @Test func itPointsExactlyThere() throws {
         let day = try Day()

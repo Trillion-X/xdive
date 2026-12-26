@@ -35,6 +35,8 @@ struct Word<'t> {
 
 struct Name<'a> {
     who: &'a ActorEntry,
+    /// Agent 2 is not Agent 3, however alike they sound.
+    number: String,
     written: Vec<String>,
     heard: Vec<String>,
     sounds: Vec<Vec<u8>>,
@@ -50,6 +52,10 @@ struct Found<'a> {
 
 fn letters(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn number(letters: &str) -> String {
+    letters.chars().filter(|c| c.is_numeric()).collect()
 }
 
 /// Letters that sound the same become the same.
@@ -122,16 +128,20 @@ pub fn stands_like_a_call(line: &str, from: usize, to: usize) -> bool {
 /// The names that stand in a sentence, one for each place.
 fn names_in<'a>(words: &[Word], names: &[Name<'a>]) -> Vec<Found<'a>> {
     let mut all = Vec::new();
+    let longest = names.iter().map(|name| name.who.name.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).count()).fold(3, usize::max);
     for from in 0..words.len() {
-        for to in from + 1..=words.len().min(from + 3) {
+        for to in from + 1..=words.len().min(from + longest) {
             if words[from + 1..to].iter().any(|word| word.opens) { break; }
             let written = letters(&words[from..to].iter().map(|word| word.text).collect::<String>());
             let heard = sound(&written);
             for name in names {
                 let like = if name.written.contains(&written) { 1.0 } else if name.heard.contains(&written) { 0.99 } else {
                     // In a short name only one vowel may differ: "fun" is not Finn, and "line" is not Lena.
+                    if number(&written) != name.number { continue; }
                     let near = |sound: &Vec<u8>| Some(like(sound, &heard)).filter(|like| sound.len().max(heard.len()) > 4 || (1.0 - like) * sound.len().max(heard.len()) as f64 <= 0.5);
-                    name.sounds.iter().filter_map(near).fold(0.0, f64::max).min(0.98) - 0.06 * (to - from - 1) as f64
+                    // A longer name that sounds exactly the same is as good as written right. In a short one it can be a word: "fine" and Finn.
+                    let at_most = if heard.len() > 4 && name.sounds.contains(&heard) { RIGHT } else { 0.98 };
+                    name.sounds.iter().filter_map(near).fold(0.0, f64::max).min(at_most) - 0.06 * (to - from - 1) as f64
                 };
                 if like >= 0.6 { all.push(Found { from, to, who: name.who, like, ahead: 1.0 }); }
             }
@@ -153,17 +163,19 @@ pub fn who_is_called<'a>(actors: &[&'a ActorEntry], line: &str) -> Called<'a> {
         let own = sound(&letters(&who.name));
         let heard: Vec<String> = who.heard_as.iter().map(|word| letters(word)).filter(|word| like(&sound(word), &own) >= 0.5).collect();
         let sounds = std::iter::once(letters(&who.name)).chain(heard.iter().cloned()).map(|word| sound(&word)).collect();
-        Name { who, written: std::iter::once(&who.name).chain(&who.aliases).map(|word| letters(word)).filter(|word| word.chars().count() > 1).collect(), heard, sounds }
+        Name { who, number: number(&letters(&who.name)), written: std::iter::once(&who.name).chain(&who.aliases).map(|word| letters(word)).filter(|word| word.len() > 1).collect(), heard, sounds }
     }).collect();
     let (mut result, mut right) = (Called::default(), Vec::new());
     for words in sentences(line) {
         let found = names_in(&words, &names);
         let mut rest = &found[..];
+        // Behind the last name that was only talked about. "Emma asked Tony, but …": in the same breath nobody else is called either.
+        let mut told: Option<usize> = None;
         while !rest.is_empty() {
-            // "Emma, Tony and Kero": nothing but a break between two, or one word without a break. After a comma "Emma" is called alone: "Send it to Tony, Emma."
+            // "Emma, Tony and Kero": nothing but a break between two, or one short word without a break: "Emma asked Tony" is no row.
             let goes_on = |pair: &[Found]| {
                 let breaks = words[pair[0].to..=pair[1].from].iter().any(|word| word.opens);
-                match pair[1].from - pair[0].to { 0 => breaks, 1 => !breaks, _ => false }
+                match pair[1].from - pair[0].to { 0 => breaks, 1 => !breaks && words[pair[0].to].text.chars().count() < 4, _ => false }
             };
             let ends_at_a_break = |many: usize| words[rest[many - 1].to - 1].closes;
             let row = if since(&words, rest[0].from) > 2 { 1 } else { 1 + rest.windows(2).take_while(|pair| goes_on(pair)).count() };
@@ -171,13 +183,16 @@ pub fn who_is_called<'a>(actors: &[&'a ActorEntry], line: &str) -> Called<'a> {
             let (before, closes) = (since(&words, rest[0].from), ends_at_a_break(many));
             let (row, later) = rest.split_at(many);
             rest = later;
-            let is_called = before <= 2 && closes;
             let ends = row[many - 1].to == words.len();
-            let least = if many > 1 || (before == 0 && closes) { ALONE } else if !is_called { ELSEWHERE } else if ends { RIGHT } else { GREETED };
+            // "Emma met Tony." looks like "Emma and Tony." When it's the whole sentence, it calls nobody.
+            let is_told = ends && row.windows(2).any(|pair| pair[1].from > pair[0].to) && !words[1..=row[0].from].iter().any(|word| word.opens);
+            let is_told = is_told || told.is_some_and(|to| !words[to..=row[0].from].iter().any(|word| word.opens));
+            let is_called = before <= 2 && closes && !is_told;
+            let least = if !is_called { ELSEWHERE } else if many > 1 || before == 0 { ALONE } else if ends { RIGHT } else { GREETED };
             for one in row.iter().filter(|one| one.like >= least && (one.like >= RIGHT || one.ahead >= AHEAD)) {
-                let list = if is_called { &mut result.called } else if before == 0 && one.like >= RIGHT { &mut result.unclear } else { &mut result.talked_about };
+                let list = if is_called { &mut result.called } else if before == 0 && !is_told && one.like >= RIGHT { &mut result.unclear } else { &mut result.talked_about };
                 if !list.iter().any(|who| who.id == one.who.id) { list.push(one.who); }
-                if is_called { right.push((words[one.from].from, words[one.to - 1].from + words[one.to - 1].text.len(), &one.who.name)); }
+                if is_called { right.push((words[one.from].from, words[one.to - 1].from + words[one.to - 1].text.len(), &one.who.name)); } else { told = Some(one.to); }
             }
         }
     }
@@ -224,6 +239,7 @@ mod tests {
     fn whoever_is_only_talked_about_is_not_called() {
         for line in [
             "What did Emma say about it?", "I think Emma already fixed that.", "We should wait for Emma.", "Send it to Emma when you're done.", "Emma is working on the logo.", "You and Emma should split it.",
+            "Emma hired Tony.", "Emma met Tony.", "Did Emma ask Kero?", "Emma asked Tony, but he didn't know.", "Emma told Kero, so he knows.",
             "That's a tune.", "Kiro said so.", "We visited Cairo on Tuesday.", "What time is it?", "The train is here.", "Please check the file.", "Thanks for the help.", "", "?!",
         ] {
             assert_eq!(hears(line).0, "", "{line}");
@@ -237,6 +253,12 @@ mod tests {
 
     #[test]
     fn a_name_that_was_heard_a_little_wrong_is_written_right() {
+        let here = [somebody("Prenor", &[]), somebody("Finn", &[])];
+        let called = |words: &str| who_is_called(&here.iter().collect::<Vec<_>>(), words).called.len();
+        assert_eq!([called("Come on prenner."), called("That's fine.")], [1, 0]);
+        let here = [somebody("Agent2", &["agent two"]), somebody("李", &[]), somebody("The one who paints it", &[])];
+        let called = |words: &str| who_is_called(&here.iter().collect::<Vec<_>>(), words).called.iter().map(|who| who.name.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!([called("Agent3, stop."), called("Agent two, stop."), called("李，停。"), called("The one who paints it, stop.")], ["", "Agent2", "李", "The one who paints it"]);
         let here = [somebody("Mosel", &["Muscle"]), somebody("Zoë", &[])];
         let line = |words: &str| who_is_called(&here.iter().collect::<Vec<_>>(), words).line;
         assert_eq!(line("Muscle, stop. Is that a muscle?"), "Mosel, stop. Is that a muscle?");
