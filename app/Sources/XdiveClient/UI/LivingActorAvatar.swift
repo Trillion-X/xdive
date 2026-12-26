@@ -1043,17 +1043,21 @@ public struct ActorIdentityStack: View {
     /// How far a face that stands on its own reaches out of its room, on each side.
     var overhang: CGFloat { cutOut.map { ($0.longest - size) / 2 } ?? 0 }
 
+    /// Leave the same room for the widest part of a cheer even when the face is still.
+    private var beforeLogo: CGFloat { overhang * 2 }
+
     public var totalWidth: CGFloat {
         let count = badgeCount
         guard count > 0 else { return size }
-        return size + overhang + CGFloat(count) * size * (Self.bareLogo + Self.bareGap)
+        return size + beforeLogo + CGFloat(count) * size * (Self.bareLogo + Self.bareGap)
     }
 
-    public var body: some View {
-        let badges = resolvedBadges
+    public var body: some View { withFace { $0 } }
 
-        HStack(alignment: .center, spacing: size * Self.bareGap) {
-            LivingActorAvatar(
+    func withFace<Face: View>(_ draw: (LivingActorAvatar) -> Face) -> some View {
+        let badges = resolvedBadges
+        return HStack(alignment: .center, spacing: size * Self.bareGap) {
+            draw(LivingActorAvatar(
                 actorId: actorId,
                 size: size,
                 speaking: status == .speaking,
@@ -1063,8 +1067,8 @@ public struct ActorIdentityStack: View {
                 blinkOverride: blinkOverride,
                 mouthOverride: mouthOverride,
                 cutOut: cutOut
-            )
-            .padding(.trailing, badges.isEmpty ? 0 : overhang)
+            ))
+            .padding(.trailing, badges.isEmpty ? 0 : beforeLogo)
 
             ForEach(badges, id: \.name) { ProviderLogoView(provider: $0.name, size: size * Self.bareLogo) }
         }
