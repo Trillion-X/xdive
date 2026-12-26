@@ -897,12 +897,18 @@ public final class LiveCursors: ObservableObject {
 
     // MARK: Yours to move
 
+    /// The drawn tip trails your hand. What you point at keeps the offset where you grabbed it.
+    func carriedTip(at point: CGPoint) -> CGPoint {
+        guard let grab = grabbed else { return point }
+        return CGPoint(x: grab.tip.x + point.x - grab.from.x, y: grab.tip.y + point.y - grab.from.y)
+    }
+
     /// Carries what you hold along, and puts it down when you let go.
     private func carry(pressed: Bool, now: Double) {
         guard let grab = grabbed else { return }
         let cursor = grab.id.flatMap(cursor)
         guard cursor != nil || grab.id == nil else { return grabbed = nil }
-        let there = CGPoint(x: grab.tip.x + pointer.x - grab.from.x, y: grab.tip.y + pointer.y - grab.from.y)
+        let there = carriedTip(at: pointer)
         guard pressed else {
             grabbed = nil
             switch (cursor, grab.isCarried) {

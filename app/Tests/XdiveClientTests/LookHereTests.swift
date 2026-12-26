@@ -267,6 +267,8 @@ import XdiveCore
         desk.carry(desk["Neon"], to: Self.middle)
         desk.wave(at: desk.day.pointer)
         #expect(desk.look.who?.name == "Neon", "your hand swings on, and still means this")
+        let box = try #require(desk.hand.rings.first?.thing.rect)
+        #expect(abs(box.midX - Self.middle.x) < 1 && abs(box.midY - Self.middle.y) < 1, "the tip meant Send: \(box)")
         await desk.know()
         desk.pass(0.2)
         #expect(desk["Neon"].word == "This one?" && desk.hand.rings.map(\.thing.name) == ["Send"])

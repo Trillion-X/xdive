@@ -52,6 +52,7 @@ public final class LookHere {
     /// Where your hand holds still, since when, and what time it is.
     private var stillAt = CGPoint.zero, stillSince = 0.0, now = 0.0
     private var wave: HandWave
+    private var carrying: String?
     private let cursors: LiveCursors
     private let hand: HandMarks
     private let numbers: Numbers
@@ -65,11 +66,15 @@ public final class LookHere {
     func step(pointer: CGPoint, pressed: Bool, isAsking: Bool, isPenOut: Bool = false, now: Double) {
         self.now = now
         let carried = cursors.inYourHand
+        if carrying != carried?.id {
+            carrying = carried?.id
+            wave.stop()
+        }
         if far(pointer, stillAt) > numbers.still { (stillAt, stillSince) = (pointer, now) }
         if isPenOut || hand.holdsSomething || pressed && carried == nil {
             wave.stop()  // you draw, ask about something, or drag something else
         } else if let line = wave.move(to: pointer, now: now) {
-            waved(line, at: pointer, with: carried)
+            waved(line, with: carried)
         } else if let carried, now - stillSince >= numbers.holds, !isHeldOver {
             begin(.isHeldOver, carried.actor, at: pointer, reach: numbers.leaves, on: carried.place.tip, Self.dot(carried.place.tip))
         }
@@ -118,7 +123,7 @@ public final class LookHere {
     }
 
     /// You mean the middle of where your hand goes to and fro.
-    private func waved(_ line: [CGPoint], at pointer: CGPoint, with carried: LiveCursor?) {
+    private func waved(_ line: [CGPoint], with carried: LiveCursor?) {
         let swing = HandLoops.box(line), middle = CGPoint(x: swing.midX, y: swing.midY)
         guard shakesOff?() != true, !cursors.isWatched(middle) else { return }
         if carried == nil, let name = nameForFriends?(), cursors.nearest(to: middle, within: numbers.near) == nil { return call(line, at: middle, as: name) }
@@ -127,8 +132,8 @@ public final class LookHere {
             cursors.act("is-here", at: nil, by: next.id, now: now)
             return
         }
-        let tip = carried.map { CGPoint(x: middle.x + $0.place.tip.x - pointer.x, y: middle.y + $0.place.tip.y - pointer.y) }
-        begin(carried == nil ? .looksUp : .asks, next, at: middle, reach: numbers.leaves + hypot(swing.width, swing.height) / 2, on: tip ?? middle, line)
+        let tip = carried == nil ? middle : cursors.carriedTip(at: middle)
+        begin(carried == nil ? .looksUp : .asks, next, at: middle, reach: numbers.leaves + hypot(swing.width, swing.height) / 2, on: tip, line)
         cursors.turnHeads(to: middle, each: numbers.heads, late: numbers.late, now: now)
         cursors.expect(next)
         guard carried != nil else { return }
