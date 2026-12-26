@@ -1090,7 +1090,7 @@ struct SettingsPrivacyPane: View {
 
             SettingsRow(title: "New note") {
                 HStack(spacing: 8) {
-                    ScreenLookTextField(placeholder: "One line, up to 200 chars", text: $noteText)
+                    ScreenLookTextField(placeholder: "One line, up to 200 characters", text: $noteText)
                         .frame(minWidth: 96, maxWidth: 210)
                         .accessibilityLabel("New note")
                     ScreenLookTactileButton(title: "Add note", variant: .secondary) {
@@ -1099,17 +1099,26 @@ struct SettingsPrivacyPane: View {
                     .disabled(appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
-            if let err = appNotes.error, !err.isEmpty {
-                Text(err)
-                    .font(T.caption)
-                    .foregroundStyle(P.cutaway)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-                    .padding(.bottom, SettingsMetrics.rowVerticalPadding)
+            if appNotes.error == AppNotesModel.unreachable {
+                SettingsRow(title: AppNotesModel.unreachable) {
+                    ScreenLookTactileButton(title: "Try again", variant: .secondary) {
+                        if state.servesOnly || !state.disclosureAccepted {
+                            state.serveOnly()
+                            if state.answersAlone { appNotes.refresh() }
+                        } else {
+                            state.connect()
+                        }
+                    }
+                    .disabled(state.status == .connecting || appNotes.working)
+                }
+            } else if let err = appNotes.error, !err.isEmpty {
+                SettingsRow(title: err) { EmptyView() }
             }
         }
         .onAppear { appNotes.refresh() }
+        .onChange(of: state.letsAIsIn) { _, ready in
+            if ready && appNotes.error == AppNotesModel.unreachable { appNotes.refresh() }
+        }
     }
 
     private func remove(_ app: String) {
