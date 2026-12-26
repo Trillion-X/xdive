@@ -1125,7 +1125,7 @@ public final class OverlayController {
 
     /// Your words go to an AI together with what you drew, and its cursor comes there.
     @MainActor
-    private func send(_ words: String, about drawing: Drawing?, to actor: ActorSeen, by send: (ActorSeen, String) async -> Bool) async -> Bool {
+    private func send(_ words: String, about drawing: Drawing? = nil, to actor: ActorSeen, by send: (ActorSeen, String) async -> Bool) async -> Bool {
         let thing = hand.rings.last?.thing.rect ?? drawing?.place
         guard let said = await hand.saying(words, about: drawing), await send(actor, said) else { return false }
         if let drawing { hand.gave?(drawing.id, actor.id) }

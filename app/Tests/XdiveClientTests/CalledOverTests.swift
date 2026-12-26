@@ -60,9 +60,105 @@ import XdiveCore
         }
     }
 
+    @Test func aHiddenFriendLetsGoEvenWhileFlying() throws {
+        let desk = try Desk()
+        desk.wave()
+        desk.pass(1.0 / 60)
+        #expect(desk.sam.place.isFlying && desk.you != nil)
+        desk.day.cursors.settings.show([CursorSettings.everybody: .none])
+        desk.pass(2)
+        #expect(desk.day.cursors.shown.isEmpty && desk.you == nil && !desk.called.no())
+    }
+
+    @Test func theFlightAlsoHasADeadline() throws {
+        let desk = try Desk()
+        desk.wave()
+        desk.pass(1.0 / 60)
+        #expect(desk.sam.place.isFlying)
+        // No cursor frame has landed while the clock went on.
+        desk.called.step(pointer: desk.day.pointer, isBusy: false, now: desk.day.now + 10)
+        #expect(desk.day.cursors.yours == nil && !desk.called.no())
+    }
+
+    @Test func theirHandCannotSayYesForYou() throws {
+        let desk = try Desk()
+        desk.wave()
+        desk.pass(1)
+        desk.point(at: desk.day.pointer)
+        desk.pass(1)
+        desk.day.pointer.x += 20
+        desk.pass(1)
+        #expect(desk.yours.isEmpty && desk.called.no())
+    }
+
+    @Test func lookingTogetherEndsEvenIfYouStayStill() throws {
+        let desk = try Desk()
+        desk.wave()
+        desk.pass(1.5)
+        desk.click()
+        desk.pass(29)
+        #expect(desk.you != nil && desk.yours.last?.gone == false)
+        desk.pass(2)
+        #expect(desk.you == nil && desk.yours.last?.gone == true)
+    }
+
+    @Test func aBurstWaitsForOneFrameAndPlaysOnlyAFewTimes() throws {
+        let desk = try Desk()
+        desk.wave()
+        desk.point(at: Self.there)
+        #expect(desk.day.cursors.shown.isEmpty)
+        desk.pass(1.0 / 60)
+        #expect(desk.sam.arrow?.motion == "wave" && desk.you != nil)
+        for run in 1 ... 600 {
+            desk.point(at: Self.there, did: .init(what: "clicks", run: run))
+            if run.isMultiple(of: 10) { desk.pass(1.0 / 60) }
+        }
+        #expect((1 ... 4).contains(desk.sam.clicks))
+    }
+
+    @Test func onlyAWaitingFriendAsksWhetherYouAreBusy() throws {
+        let desk = try Desk()
+        var checks = 0
+        func busy() -> Bool { checks += 1; return false }
+        func step() {
+            desk.day.pass(1.0 / 60)
+            desk.called.step(pointer: desk.day.pointer, isBusy: busy(), now: desk.day.now)
+        }
+        step()
+        #expect(checks == 0)
+        desk.wave()
+        step()
+        step()
+        #expect(checks == 1 && desk.you != nil)
+    }
+
+    @Test func aClickAfterTheyLeaveNeverOpensAnAICard() throws {
+        let desk = try Desk(), overlay = OverlayController()
+        overlay.opensWindows = false
+        desk.wave()
+        desk.pass(1.5)
+        let sam = desk.sam
+        desk.day.cursors.forget("sam")
+        #expect(!desk.called.yes(sam))
+        overlay.cursors.onTouch?(sam, .write)
+        #expect(!overlay.actorHoverGlance.isPresented)
+    }
+
+    @Test func aWaitingFriendDoesNotOwnYourArrow() throws {
+        let desk = try Desk()
+        desk.day.cursors.yours = "Alex"
+        desk.isBusy = true
+        desk.wave()
+        desk.pass(0.2)
+        desk.day.cursors.forget("sam")
+        desk.pass(1)
+        #expect(desk.day.cursors.yours == "Alex")
+    }
+
     @Test func theyComeAndTakeYouByTheSleeve() throws {
         let desk = try Desk()
         desk.wave()
+        desk.pass(1.0 / 60)
         #expect(desk.sam.arrow?.motion == "wave", "the first thing you see of them is that they wave")
         desk.pass(1.5)
         #expect(desk.far < 90 && desk.sam.open && desk.sam.word == "Look over here", "\(desk.far) \(desk.sam.word)")

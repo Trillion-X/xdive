@@ -95,6 +95,23 @@ import XdiveCore
         #expect(desk.hand.letGo() && !desk.hand.isHeld)
     }
 
+    @Test func aCircleIsSafeBetweenTheQuestionAndItsCard() throws {
+        let desk = Desk(), day = try LiveCursorsTests.Day([])
+        let look = LookHere(cursors: day.cursors, hand: desk.hand)
+        look.nameForFriends = { "Alex" }
+        desk.hand.hold()
+        desk.circle(Self.mail)
+        #expect(desk.hand.letGo())
+        desk.hand.whenHere { _ in }
+        let ring = try #require(desk.hand.rings.first?.id)
+        for step in 0 ..< 48 {
+            let point = CGPoint(x: 1100 + 60 * sin(Double(step) / 60 * 8 * .pi), y: 600)
+            desk.pass(1.0 / 60, at: point)
+            look.step(pointer: point, pressed: false, isAsking: false, now: desk.now)
+        }
+        #expect(desk.hand.rings.map(\.id) == [ring] && day.cursors.yours == nil)
+    }
+
     @Test func oneHoldMayMeanSeveralThingsAndTheSameTwiceIsOne() async {
         let desk = Desk(), other = CGRect(x: 1000, y: 600, width: 120, height: 60)
         desk.hand.hold()

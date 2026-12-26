@@ -65,6 +65,78 @@ import XdiveCore
         subscript(_ name: String) -> LiveCursor { day[name]! }
     }
 
+    @Test func aWaveSendsWhatYouPointedAtWithoutADrawing() async throws {
+        let overlay = OverlayController(), ada = LiveCursorsTests.Day.somebody("Ada")
+        overlay.opensWindows = false
+        overlay.hand.look = { loop, _, tell in await tell(HandThing(rect: loop, names: ["Send"]), nil) }
+        overlay.hand.waved([Self.middle, Self.corner], at: Self.middle, around: Self.send.size)
+        var sent = ""
+        overlay.actorActions.onSendMessage = { actor, words in
+            #expect(actor.id == ada.id)
+            sent = words
+            return true
+        }
+        let ok = await overlay.lookHere.tell?(ada)
+        #expect(ok == true && sent.hasPrefix("Look over here!") && sent.contains("Send"))
+    }
+
+    @Test func aLookNeedsOneUnbrokenStay() async throws {
+        let desk = try Desk()
+        desk.wave(at: Self.middle)
+        desk.pass(0.65)
+        desk.day.pointer = CGPoint(x: 1300, y: 900)
+        desk.pass(0.96)
+        await desk.know()
+        #expect(desk.told.isEmpty && desk.look.who != nil)
+        desk.day.pointer = Self.middle
+        desk.pass(1.4)
+        await desk.know()
+        #expect(desk.told.isEmpty)
+        desk.pass(0.3)
+        await desk.know()
+        #expect(desk.told.count == 1)
+    }
+
+    @Test func writingOrHoldingTheKeyStartsTheWaitAgain() async throws {
+        let desk = try Desk()
+        desk.wave(at: Self.middle)
+        desk.pass(1)
+        desk.isAsking = true
+        desk.pass(1)
+        desk.isAsking = false
+        desk.pass(1)
+        await desk.know()
+        #expect(desk.told.isEmpty)
+        desk.hand.hold()
+        desk.pass(1)
+        desk.hand.drop()
+        desk.pass(1)
+        await desk.know()
+        #expect(desk.told.isEmpty)
+        desk.pass(0.7)
+        await desk.know()
+        #expect(desk.told.count == 1)
+    }
+
+    @Test func aLateFailureCannotDismissTheNextWaveToTheSameAI() async throws {
+        let desk = try Desk(["Ada"])
+        desk.look.tell = { [weak desk] actor in
+            guard let desk else { return false }
+            desk.told.append(actor.name)
+            if desk.told.count == 1 {
+                desk.wave(at: CGPoint(x: 1100, y: 600))
+                return false
+            }
+            return true
+        }
+        desk.wave(at: Self.middle)
+        desk.pass(2)
+        await desk.know()
+        desk.pass(2)
+        await desk.know()
+        #expect(desk.told == ["Ada", "Ada"])
+    }
+
     @Test func aHandThatDrawsNeverWavesAndADrawingStaysWithItsWords() async throws {
         let desk = try Desk()
         desk.isPenOut = true
@@ -239,6 +311,42 @@ import XdiveCore
 
     // MARK: With friends
 
+    @Test func yourWaveEndsWhenTheLastFriendLeavesOrTimeRunsOut() throws {
+        let desk = try Desk([])
+        desk.look.nameForFriends = { "Alex" }
+        desk.wave(at: Self.middle)
+        #expect(desk.day.cursors.yours == "Alex")
+        desk.look.nameForFriends = { nil }
+        desk.pass(1)
+        #expect(desk.day.cursors.you == nil && desk.hand.rings.isEmpty)
+        desk.look.nameForFriends = { "Alex" }
+        desk.wave(at: Self.middle)
+        #expect(desk.day.cursors.yours == "Alex")
+        desk.pass(46)
+        #expect(desk.day.cursors.you == nil)
+    }
+
+    @Test func eachFriendGetsOneWelcomePerWave() throws {
+        let desk = try Desk([])
+        desk.look.nameForFriends = { "Alex" }
+        desk.day.cursors.onFriend = { [weak desk] friend, _ in desk?.look.came(friend) }
+        func join(_ name: String, _ run: Int) {
+            desk.day.cursors.show(SharedCursor(id: "hand", name: name, whose: name, isPerson: true, tip: Self.corner,
+                                               did: .init(what: "looks-with-you", run: run)), now: desk.day.now)
+            desk.pass(0.6)
+        }
+        desk.wave(at: Self.middle)
+        join("Sam", 1)
+        let first = try #require(desk.day.cursors.you?.face?.run)
+        join("Sam", 2)
+        #expect(desk.day.cursors.you?.face?.run == first)
+        join("Lee", 1)
+        #expect(desk.day.cursors.you?.face?.run == first + 1)
+        desk.wave(at: Self.middle)
+        join("Sam", 3)
+        #expect(desk.day.cursors.you?.face?.motion == "hop")
+    }
+
     @Test func whileFriendsSeeYourScreenAWaveIsForThem() async throws {
         let desk = try Desk()
         var seen: [SharedCursor] = []
@@ -258,6 +366,7 @@ import XdiveCore
         let sam = SharedCursor(id: "hand", name: "Sam", whose: "sam", isPerson: true, tip: CGPoint(x: 1316, y: 858), did: .init(what: "looks-with-you", run: 1))
         desk.day.cursors.onFriend = { friend, what in if what == "looks-with-you" { desk.look.came(friend) } }
         desk.day.cursors.show(sam, now: desk.day.now)
+        desk.pass(1.0 / 60)
         #expect(desk.day.cursors.you?.face?.motion == "hop" && desk.day.cursors.you?.open == false, "you are glad, and need not say it again")
         desk.day.pointer = CGPoint(x: 300, y: 200)
         desk.pass(2)
