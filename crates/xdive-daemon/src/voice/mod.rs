@@ -662,6 +662,21 @@ impl VoiceRuntime {
             .and_then(|v| v.as_str())
             .unwrap_or("kokoro-82m")
             .to_string();
+        let cfg = read_coordinator_config_at(&self.config_path);
+        let fr = self.fast_reply();
+
+        let active_stt_id = cfg
+            .get("stt_engine_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| reg.active_engine_id());
+        let active_tts_id = cfg
+            .get("tts_engine_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or(default_tts_id);
         let tts_engines: Vec<Value> = tts_manifest
             .get("engines")
             .and_then(|v| v.as_array())
@@ -692,21 +707,10 @@ impl VoiceRuntime {
                             .get("default_base_url")
                             .and_then(|v| v.as_str())
                             .map(String::from);
-                        let reachable = if protocol == "native_macos_say" {
-                            true
-                        } else if let Some(ref u) = default_base_url {
-                            is_loopback_url_reachable(u, 15)
-                        } else {
-                            false
-                        };
-                        let live_voices = if reachable && protocol != "native_macos_say" {
-                            default_base_url
-                                .as_deref()
-                                .map(fast_reply::fetch_voices_from_base_url)
-                                .unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        };
+                        let url = if id == active_tts_id { Some(fr.config.kokoro_url.as_str()) } else { default_base_url.as_deref() };
+                        let available = url.filter(|url| is_loopback_url_reachable(url, 15));
+                        let reachable = protocol == "native_macos_say" || available.is_some();
+                        let live_voices = available.map(fast_reply::fetch_voices_from_base_url).unwrap_or_default();
                         let voices = if !live_voices.is_empty() {
                             Value::Array(
                                 live_voices
@@ -752,21 +756,6 @@ impl VoiceRuntime {
             .unwrap_or_default();
 
         let (default_int_mode_id, ai_modes) = load_ai_interruption_modes(&self.discovery_roots);
-        let cfg = read_coordinator_config_at(&self.config_path);
-        let fr = self.fast_reply();
-
-        let active_stt_id = cfg
-            .get("stt_engine_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| reg.active_engine_id());
-        let active_tts_id = cfg
-            .get("tts_engine_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .unwrap_or(default_tts_id);
         let chosen_tts = tts_engines
             .iter()
             .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(active_tts_id.as_str()));
@@ -1012,7 +1001,7 @@ impl VoiceRuntime {
                 .and_then(|v| v.as_str())
                 .map(String::from)
             {
-                let safe = validate_tts_url(&raw_url, by_person)?;
+                let safe = validate_tts_url(&raw_url)?;
                 entry.insert("default_base_url".to_string(), Value::String(safe));
             }
         } else if array_key == "stt_engines" {
@@ -1192,20 +1181,7 @@ impl VoiceRuntime {
 
         // Validate TTS engine against loaded tts-engines.json (+ custom overlay) and enforce SSRF/CRLF safety on tts_url.
         let tts_manifest = load_tts_engines_manifest_with_custom(&self.discovery_roots, &custom_path);
-        let existing_cfg = read_coordinator_config_at(&self.config_path);
-        let effective_tts_id = clean_patch
-            .get("tts_engine_id")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .or_else(|| {
-                existing_cfg
-                    .get("tts_engine_id")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-            });
-
         let mut resolved_tts_backend: Option<String> = None;
-        let mut allow_remote_https = false;
         if let Some(tts_id) = clean_patch
             .get("tts_engine_id")
             .and_then(|v| v.as_str())
@@ -1223,9 +1199,6 @@ impl VoiceRuntime {
             let backend = tts_backend_for_protocol(protocol);
             resolved_tts_backend = Some(backend.to_string());
             clean_patch.insert("tts_backend".to_string(), Value::String(backend.to_string()));
-            allow_remote_https = tts_id == "custom-openai-tts"
-                || found.get("billing_tier").and_then(|v| v.as_str()) == Some("user_configured");
-
             if backend == "native_macos_say" {
                 // Always clear any prior HTTP server URL when switching to native macOS say.
                 clean_patch.insert("tts_url".to_string(), Value::Null);
@@ -1241,24 +1214,13 @@ impl VoiceRuntime {
                     clean_patch.insert("tts_voice".to_string(), Value::String(v.trim().to_string()));
                 }
             }
-        } else if let Some(ref eff_id) = effective_tts_id {
-            if let Some(found) = find_tts_engine_entry(&tts_manifest, eff_id) {
-                allow_remote_https = eff_id == "custom-openai-tts"
-                    || found.get("billing_tier").and_then(|v| v.as_str()) == Some("user_configured");
-            }
         }
 
-        // Validate any non-null tts_url before persisting (SSRF & CRLF injection guard).
-        if let Some(raw_tts_url) = clean_patch
-            .get("tts_url")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-        {
-            let safe = validate_tts_url(&raw_tts_url, allow_remote_https)?;
-            if !by_person && validate_tts_url(&raw_tts_url, false).is_err() {
-                return Err("Only the person can have answers spoken by a server outside this Mac. Ask them to pick it in Settings.".to_string());
+        if let Some(Value::String(url)) = clean_patch.get_mut("tts_url") {
+            if !by_person && !is_on_this_mac(url) {
+                return Err("Only the person can choose a server outside this Mac.".to_string());
             }
-            clean_patch.insert("tts_url".to_string(), Value::String(safe));
+            *url = validate_tts_url(url)?;
         }
 
         // Last, because this one changes at once: what is refused changes nothing.
@@ -1746,6 +1708,42 @@ mod voice_stack_tests {
     }
 
     #[test]
+    fn speech_servers_must_support_local_playback() {
+        let rt = test_runtime("speech-address");
+        for url in ["https://voice.example.org/v1", "https://localhost:8183/v1"] {
+            let row = json!({ "kind": "tts", "id": "mine", "base_url": url });
+            assert!(rt.register_custom_voice_engine(row.as_object().unwrap(), true).unwrap_err().contains("this Mac"));
+            let pick = json!({ "tts_engine_id": "custom-openai-tts", "tts_url": url });
+            assert!(rt.configure_voice_stack(pick.as_object().unwrap(), true).is_err());
+        }
+        assert!(!custom_voice_engines_path_for(&rt.config_path).exists());
+    }
+
+    #[test]
+    fn speech_readiness_checks_the_selected_address() {
+        let rt = test_runtime("speech-probe");
+        let voice = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", voice.local_addr().unwrap());
+        let serve = std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Write};
+            drop(voice.accept().unwrap()); // TCP probe
+            let (mut stream, _) = voice.accept().unwrap();
+            for line in BufReader::new(&stream).lines() {
+                if line.unwrap().is_empty() { break }
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\n{\"voices\":[\"ok\"]}").unwrap();
+        });
+        let pick = json!({ "tts_engine_id": "custom-openai-tts", "tts_url": url });
+        let status = rt.configure_voice_stack(pick.as_object().unwrap(), true).unwrap();
+        let rows = status["tts_engines"].as_array().unwrap();
+        let selected = rows.iter().find(|e| e["id"] == "custom-openai-tts").unwrap();
+        assert_eq!(selected["reachable"], true);
+        assert_eq!(selected["voices"], json!(["ok"]));
+        assert_eq!(rt.fast_reply().config.kokoro_url, url);
+        serve.join().unwrap();
+    }
+
+    #[test]
     fn what_is_not_here_yet_is_looked_for_now_and_then() {
         let (place, looks) = (OnceHere::<bool>::default(), std::cell::Cell::new(0));
         let get = |comes: bool| {
@@ -1961,8 +1959,14 @@ mod voice_stack_tests {
         assert_eq!(rt.stt_registry().active_engine_id(), hears_with, "what is refused changes nothing");
         pick(json!({ "stt_engine_id": other }), false).unwrap();
         assert_eq!(rt.stt_registry().active_engine_id(), other);
-        pick(json!({ "voice_engine_id": "openai_realtime_gpt_live", "tts_engine_id": "custom-openai-tts", "tts_url": "https://says.example.com/v1" }), true).unwrap();
-        assert_eq!(rt.goes_to(), json!({ "voice": "OpenAI", "speech": "your server at says.example.com" }));
+        assert!(pick(json!({ "voice_engine_id": "openai_realtime_gpt_live", "tts_engine_id": "custom-openai-tts", "tts_url": "https://says.example.com/v1" }), true).is_err());
+        assert_eq!(rt.goes_to(), json!({}), "an invalid speech server leaves the previous choice alone");
+        pick(json!({ "voice_engine_id": "openai_realtime_gpt_live" }), true).unwrap();
+        assert_eq!(rt.goes_to(), json!({ "voice": "OpenAI" }));
+        // An old configuration still names every destination in the consent prompt.
+        merge_coordinator_config_at(&rt.config_path, json!({ "tts_url": "https://says.example.com/v1" }).as_object().unwrap()).unwrap();
+        let old = VoiceRuntime::new_with_config_path(rt.discovery_roots.clone(), rt.tts_echo.clone(), rt.config_path.clone());
+        assert_eq!(old.goes_to(), json!({ "voice": "OpenAI", "speech": "your server at says.example.com" }));
         pick(json!({ "voice_engine_id": null, "tts_engine_id": "system-say" }), true).unwrap();
         assert_eq!(rt.goes_to(), json!({}));
         let _ = fs::remove_dir_all(&tmp);

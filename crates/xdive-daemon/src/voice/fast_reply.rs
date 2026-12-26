@@ -205,52 +205,12 @@ fn resolve_verified_loopback_addrs(parsed: &ParsedLoopbackUrl) -> Option<Vec<Soc
     Some(addrs)
 }
 
-/// Strictly validate a TTS endpoint URL against SSRF and HTTP CRLF injection.
-/// Allows `http://` only for loopback hosts (`127.0.0.1`, `localhost`, `::1`), and allows
-/// remote `https://` ONLY when `allow_remote_https == true`.
-pub fn validate_tts_url(url: &str, allow_remote_https: bool) -> Result<String, String> {
-    if url.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-        return Err("TTS URL must not contain CR, LF, or NUL bytes".to_string());
-    }
-    let trimmed = url.trim_matches(|c| c == ' ' || c == '\t');
-    if trimmed.is_empty() {
-        return Err("TTS URL must not be empty".to_string());
-    }
-    if trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
-        return Err("TTS URL must not contain whitespace".to_string());
-    }
-    let parsed = parse_http_url(trimmed).ok_or_else(|| "invalid TTS URL syntax".to_string())?;
-    let is_loopback_host = if let Ok(ip) = parsed.host.parse::<IpAddr>() {
-        ip.is_loopback()
-    } else if parsed.host.eq_ignore_ascii_case("localhost") {
-        let resolved: Vec<SocketAddr> = (parsed.host.as_str(), parsed.port)
-            .to_socket_addrs()
-            .map_err(|_| "failed to resolve localhost for TTS URL".to_string())?
-            .collect();
-        if resolved.is_empty() || !resolved.iter().all(|a| a.ip().is_loopback()) {
-            return Err("localhost resolved to a non-loopback address".to_string());
-        }
-        true
-    } else {
-        false
-    };
-
-    if parsed.scheme == "http" {
-        if !is_loopback_host {
-            return Err(format!(
-                "refusing non-loopback HTTP TTS URL host '{}'",
-                parsed.host
-            ));
-        }
-        return Ok(trimmed.trim_end_matches('/').to_string());
-    }
-    if parsed.scheme == "https" {
-        if is_loopback_host || allow_remote_https {
-            return Ok(trimmed.trim_end_matches('/').to_string());
-        }
-        return Err("remote HTTPS TTS URL is only allowed for custom-openai-tts".to_string());
-    }
-    Err(format!("unsupported TTS URL scheme '{}'", parsed.scheme))
+/// The server plays the sound itself. It must run here and accept the same transport as playback.
+pub fn validate_tts_url(url: &str) -> Result<String, String> {
+    let parsed = parse_http_url(url).ok_or("Enter the address of a speech server on this Mac.")?;
+    resolve_verified_loopback_addrs(&parsed)
+        .ok_or("Choose a speech server on this Mac with an address that starts with http://.")?;
+    Ok(url.trim().trim_end_matches('/').to_string())
 }
 
 /// Fast loopback TCP reachability probe (`timeout_ms`, e.g. 15 ms).
@@ -971,13 +931,6 @@ fn http_request_bytes(
     {
         return Err("refusing HTTP request with invalid control/whitespace characters".to_string());
     }
-    let full_url = format!(
-        "{}://{}{}",
-        parsed.scheme,
-        parsed.host_header(),
-        parsed.path
-    );
-    let _ = validate_tts_url(&full_url, false)?;
     let addrs = resolve_verified_loopback_addrs(parsed)
         .ok_or_else(|| format!("refusing non-loopback HTTP target '{}'", parsed.host))?;
     let mut last_err = String::new();
@@ -1329,38 +1282,30 @@ mod tests {
 
     #[test]
     fn validate_tts_url_blocks_ssrf_and_crlf_injection() {
-        // Metadata SSRF rejected (even when remote https allowed because scheme is http)
-        assert!(validate_tts_url("http://169.254.169.254/latest/meta-data", false).is_err());
-        assert!(validate_tts_url("http://169.254.169.254/latest/meta-data", true).is_err());
-        assert!(!is_loopback_url_reachable("http://169.254.169.254/latest/meta-data", 15));
-
-        // CRLF injection rejected everywhere
-        assert!(validate_tts_url("http://127.0.0.1:8183/v1\r\nX-Injected: 1", false).is_err());
-        assert!(validate_tts_url("http://127.0.0.1:8183/v1\r\nX-Injected: 1", true).is_err());
-        assert!(parse_http_url("http://127.0.0.1:8183/v1\r\nX-Injected: 1").is_none());
-        assert!(validate_tts_url("http://127.0.0.1:8183/v1\0evil", false).is_err());
-        assert!(validate_tts_url("http://127.0.0.1@169.254.169.254/v1", false).is_err());
-
-        // Remote cleartext HTTP rejected even for custom engines
-        assert!(validate_tts_url("http://api.example.com/v1", true).is_err());
-        // Remote HTTPS rejected unless explicitly allowed
-        assert!(validate_tts_url("https://api.example.com/v1", false).is_err());
-        assert_eq!(
-            validate_tts_url("https://api.example.com/v1/", true).unwrap(),
-            "https://api.example.com/v1"
-        );
+        for url in [
+            "http://169.254.169.254/latest/meta-data",
+            "http://127.0.0.1:8183/v1\r\nX-Injected: 1",
+            "http://127.0.0.1:8183/v1\0evil",
+            "http://127.0.0.1@169.254.169.254/v1",
+            "http://api.example.com/v1",
+            "https://api.example.com/v1",
+            "https://localhost:8183/v1",
+        ] {
+            assert!(validate_tts_url(url).is_err());
+            assert!(!is_loopback_url_reachable(url, 15));
+        }
 
         // Valid loopback HTTP URLs accepted
         assert_eq!(
-            validate_tts_url("http://127.0.0.1:8183/v1/", false).unwrap(),
+            validate_tts_url("http://127.0.0.1:8183/v1/").unwrap(),
             "http://127.0.0.1:8183/v1"
         );
         assert_eq!(
-            validate_tts_url("http://[::1]:8183/v1", false).unwrap(),
+            validate_tts_url("http://[::1]:8183/v1").unwrap(),
             "http://[::1]:8183/v1"
         );
         assert_eq!(
-            validate_tts_url("http://localhost:8183/v1", false).unwrap(),
+            validate_tts_url("http://localhost:8183/v1").unwrap(),
             "http://localhost:8183/v1"
         );
     }
