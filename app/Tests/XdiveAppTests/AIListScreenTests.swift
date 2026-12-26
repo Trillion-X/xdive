@@ -573,7 +573,7 @@ extension ActorListScrollTests {
         }
     }
 
-    @Test func onlyWhoeverSpeaksWhileListeningStaysInTheOtherMode() async throws {
+    @Test func theOneYouChoseStaysChosenInTheOtherMode() async throws {
         for streams in [false, true] {
             var ais = Made.ais(6)
             ais[0].hasStreamSlot = streams
@@ -583,10 +583,11 @@ extension ActorListScrollTests {
             try await stage.choose(0)
             #expect(stage.mic.isOpen && stage.targets == [[Made.ai(0).id]])
             try await stage.takes("live_duplex")
-            #expect(stage.mic.isOpen && stage.targets.last == (streams ? [Made.ai(0).id] : []))
+            // Also when it can't hear this: with nobody chosen, what was said to it would go to everybody.
+            #expect(stage.mic.isOpen && stage.targets.last == [Made.ai(0).id])
             stage.state.setLive(false)
             try await stage.wait(300)
-            #expect(stage.targets.last == [Made.ai(0).id], "and whoever was left out comes back")
+            #expect(stage.targets.last == [Made.ai(0).id])
         }
     }
 
