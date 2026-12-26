@@ -120,7 +120,8 @@ import XdiveCore
             if let app = guide.apps.last { guide.leave(app) }
         case "on", "apps":
             world.asksWhichApps = then == "apps"
-            (world.macSwitch, world.macWindows) = (CGRect(x: 900, y: 300, width: 38, height: 22), [CGRect(x: 500, y: 200, width: 480, height: 400)])
+            world.macWindows = [CGRect(x: 500, y: 200, width: 480, height: 400)]
+            world.macSwitch = world.asksWhichApps ? CGRect(x: 536, y: 404, width: 22, height: 22) : CGRect(x: 896, y: 300, width: 44, height: 22)
             guide.press()
         case "yes": guide.press()
         case "asks":
@@ -201,13 +202,21 @@ import XdiveCore
                 Text("System Settings").font(.headline).frame(height: 40)
                 Divider()
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(eyes ? "Screen & System Audio Recording" : "Accessibility").font(.title3.bold())
-                    HStack {
-                        Text(add ? "Choose Apps" : "xdive")
-                        Spacer()
-                        if add { Image(systemName: "plus") } else { CanopySwitchTrack(isOn: false) }
+                    Text(eyes ? "Screen & System Audio Recording" : add ? ControlPermission.overrideName : "Accessibility").font(.title3.bold())
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Text(add ? "Choose Apps" : "xdive")
+                            Spacer()
+                            if !add { CanopySwitchTrack(isOn: false) }
+                        }
+                        .padding(.horizontal, 16).frame(height: 44)
+                        if add {
+                            Divider()
+                            Text("No apps selected").foregroundStyle(.secondary).frame(maxWidth: .infinity).frame(height: 64)
+                            Divider()
+                            Image(systemName: "plus").padding(.horizontal, 16).frame(height: 36)
+                        }
                     }
-                    .padding(.horizontal, 16).frame(height: 44)
                     .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
                 }
                 .padding(.horizontal, 24).padding(.top, 16)
