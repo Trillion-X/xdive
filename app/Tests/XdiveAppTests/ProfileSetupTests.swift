@@ -590,11 +590,13 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
     @Test func faceRetakeNeedsAnEligibleCamera() async throws {
         let backend = MockFaceCameraBackend(devices: [])
         let bus = SharedCameraBus(config: .default, backend: backend)
-        let session = FaceCalibrationSession(busFactory: { bus })
+        let session = FaceCalibrationSession(busFactory: { bus }, canUseCamera: { _ in true })
+        let busy = FaceCalibrationSession(busFactory: { bus }, canUseCamera: { _ in false })
         try await withAScreenReader {
             for available in [false, true] {
                 backend.devices = available ? [CameraDeviceDescriptor(uniqueID: "fake", localizedName: "Camera", isBuiltIn: true)] : []
                 #expect(session.cameraIsFree() == available)
+                #expect(!busy.cameraIsFree())
                 let window = hidden(FaceRecognitionSetupSheet(controller: .previewSample(), session: session), size: CGSize(width: 460, height: 480))
                 try await settle(window)
                 #expect(labels(in: window.contentView).contains("Take it again") == available)

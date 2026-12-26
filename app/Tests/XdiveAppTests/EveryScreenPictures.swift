@@ -507,7 +507,7 @@ struct EveryScreenPictures {
             let camera = CameraDeviceDescriptor(uniqueID: "fake", localizedName: "Camera", isBuiltIn: true)
             let bus = SharedCameraBus(config: .default, backend: MockFaceCameraBackend(devices: available ? [camera] : []))
             try await draw(available ? "face-recognition-sheet" : "face-recognition-sheet--no-camera") {
-                FaceRecognitionSetupSheet(controller: .previewSample(), session: FaceCalibrationSession(busFactory: { bus }))
+                FaceRecognitionSetupSheet(controller: .previewSample(), session: FaceCalibrationSession(busFactory: { bus }, canUseCamera: { _ in true }))
             }
         }
         for (name, phase) in [("recording", VoiceEnrollmentPhase.recording(elapsed: 4, progress: 0.4)), ("done", .enrolled(samplesCount: 1, matchScore: 0.97)), ("failed", .needsMicrophone), ("unplugged", .failed("xdive couldn’t open your microphone. Check that it’s connected."))] {

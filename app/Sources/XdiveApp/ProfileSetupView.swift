@@ -1942,6 +1942,7 @@ final class FaceCalibrationSession: ObservableObject {
 
     private let busFactory: () -> SharedCameraBus
     private let permissionChecker: () async -> Bool
+    private let canUseCamera: (String) -> Bool
     private var activeBus: SharedCameraBus?
     private var subscriptionToken: CameraSubscriptionToken?
     private var tickTimer: Timer?
@@ -1960,12 +1961,17 @@ final class FaceCalibrationSession: ObservableObject {
         poses: [FaceCalibrationPose] = FaceCalibrationPose.defaultPoses,
         noFrameTimeoutSeconds: Double = 4.5,
         busFactory: (() -> SharedCameraBus)? = nil,
-        permissionChecker: (() async -> Bool)? = nil
+        permissionChecker: (() async -> Bool)? = nil,
+        canUseCamera: @escaping (String) -> Bool = { uid in
+            guard let device = AVCaptureDevice(uniqueID: uid) else { return false }
+            return device.isConnected && !device.isSuspended && !device.isInUseByAnotherApplication
+        }
     ) {
         self.poses = poses.isEmpty ? FaceCalibrationPose.defaultPoses : poses
         self.noFrameTimeoutSeconds = max(2.5, noFrameTimeoutSeconds)
         self.busFactory = busFactory ?? { SharedCameraBus(config: Self.loadCameraBusConfig()) }
         self.permissionChecker = permissionChecker ?? { await Self.requestCameraPermission() }
+        self.canUseCamera = canUseCamera
     }
 
     var currentPose: FaceCalibrationPose {
@@ -2013,7 +2019,7 @@ final class FaceCalibrationSession: ObservableObject {
     func cameraIsFree() -> Bool {
         let bus = busFactory()
         guard let camera = CameraDeviceSelector.select(from: bus.listEligibleDevices(), config: bus.currentConfig()) else { return false }
-        return AVCaptureDevice(uniqueID: camera.uniqueID)?.isInUseByAnotherApplication != true
+        return canUseCamera(camera.uniqueID)
     }
 
     /// Starts real 3-pose guided face capture over `SharedCameraBus`.
@@ -2084,7 +2090,7 @@ final class FaceCalibrationSession: ObservableObject {
             switch busError {
             case .noEligibleCamera(let excludedCount):
                 if excludedCount > 0 {
-                    fail("No built-in camera available. Protected streaming and studio cameras stay untouched — connect or enable a built-in webcam to calibrate.")
+                    fail("Connect a camera or turn on your built-in camera.")
                 } else {
                     fail("No camera found. Connect a webcam or check Privacy & Security > Camera.")
                 }
