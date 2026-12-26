@@ -8,8 +8,8 @@
     "claude": { "name": "Claude", "logo": "anthropic", "colour": "#D97757" },
     "codex": { "name": "Codex", "logo": "openai", "colour": "#12A150" },
     "gemini": { "name": "Gemini", "logo": "gemini", "colour": "#8B5CF6" },
-    "jen": { "name": "Jen", "picture": "dimensional-studio/jennifer", "colour": "#EC4899" },
-    "alec": { "name": "Alec", "picture": "dimensional-studio/alec", "colour": "#38BDF8" }
+    "jen": { "name": "Jen", "picture": "dimensional-studio/jennifer", "colour": "#EC4899", "desk": "show-jen" },
+    "alec": { "name": "Alec", "picture": "dimensional-studio/alec", "colour": "#38BDF8", "desk": "show-alec" }
   },
   "moves": [
     { "who": "claude", "at": 15.2, "takes": 1.05, "from": { "of": "middle", "y": -80 }, "to": { "x": 0.2, "y": 0.36 }, "by": [0.42, 0.1], "ease": "swing" },

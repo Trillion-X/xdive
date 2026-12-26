@@ -22,7 +22,7 @@ enum ShowDesks {
         guard let own else { return [] }
         let small = CGSize(width: 1120, height: 1120 * stage.size.height / stage.size.width)
         return [own] + show.hall.screens.compactMap { screen in
-            show.cast[screen.who].flatMap { picture(ShowFriendsDesk(colour: Color(hex: $0.colour), size: small, shared: own), scale: 1) }
+            show.cast[screen.who].flatMap { picture(ShowFriendsDesk(who: $0, size: small, shared: own), scale: 1) }
         }
     }
 
@@ -102,18 +102,17 @@ private struct ShowWindow: View {
     }
 }
 
-/// A friend's screen: their own colours, and the person's screen in their browser.
+/// A friend's screen: what they like to look at, in their own colour, and the person's screen in their browser.
 private struct ShowFriendsDesk: View {
-    let colour: Color
+    let who: Show.Player
     let size: CGSize
     let shared: CGImage
 
     var body: some View {
         let u = size.width / 1120, shape = RoundedRectangle(cornerRadius: 18 * u, style: .continuous), wide = 860 * u
         ZStack {
-            Rectangle().fill(colour)
-            LinearGradient(colors: [.white.opacity(0.28), .black.opacity(0.62)], startPoint: .topLeading, endPoint: .bottomTrailing)
-            Ellipse().fill(.white.opacity(0.2)).frame(width: size.width * 0.9, height: size.height * 0.7).blur(radius: 110 * u).offset(x: -size.width * 0.28, y: -size.height * 0.36)
+            Rectangle().fill(Color(hex: who.colour))
+            if let desk = who.desk.flatMap(ShowPainting.named) { Image(decorative: desk, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fill) }
             VStack(spacing: 0) {
                 HStack(spacing: 10 * u) {
                     ForEach(["#FF5F57", "#FEBC2E", "#28C840"], id: \.self) { Circle().fill(Color(hex: $0)).frame(width: 14 * u, height: 14 * u) }

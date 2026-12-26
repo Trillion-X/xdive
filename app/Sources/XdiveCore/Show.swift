@@ -11,6 +11,8 @@ public struct Show: Codable, Sendable, Equatable {
         public var logo: String?
         public var picture: String?
         public var colour: String
+        /// What a friend has on their desktop, painted for the film.
+        public var desk: String?
     }
 
     /// A place. Without `of`, `x` and `y` are shares of the stage. With it they are units from there: "middle", "pointer" (the

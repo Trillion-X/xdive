@@ -157,6 +157,13 @@ import Testing
         #expect(dinner.width >= 1400 && ![.none, .noneSkipFirst, .noneSkipLast].contains(dinner.alphaInfo))
     }
 
+    @Test func `every friend whose screen stands in the room has something on it`() throws {
+        for screen in show.hall.screens {
+            let desk = try #require(show.cast[screen.who]?.desk, "\(screen.who)"), picture = try #require(ShowPainting.named(desk), "\(desk)")
+            #expect(picture.width >= 1120, "as wide as it is drawn: \(desk)")
+        }
+    }
+
     // MARK: Ways through it
 
     @Test func `it plays, waits for them, and goes on after their click`() {

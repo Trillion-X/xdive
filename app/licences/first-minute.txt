@@ -18,5 +18,6 @@ ShangusBurger: the people in the hall, https://freesound.org/people/ShangusBurge
 Its letters are Cal Sans, by the Cal Sans Project Authors, https://github.com/calcom/font
   Licence: SIL Open Font License 1.1. Its text lies beside the letters in the app, in CalSans-OFL.txt.
 
-The dinner on its invitation was painted for xDive with OpenAI's image model, from words of our own, and mended by hand.
-  It comes with xDive, under the licence of xDive.
+Its pictures (the dinner on the invitation, and what the two friends have on their desktops) were painted for xDive with OpenAI's
+image model, from words of our own, and mended by hand.
+  They come with xDive, under the licence of xDive.
