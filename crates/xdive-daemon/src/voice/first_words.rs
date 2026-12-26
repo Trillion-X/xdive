@@ -54,6 +54,11 @@ impl FirstWords {
         Arc::clone(&open(&self.model))
     }
 
+    /// Did xDive say this for somebody, before they answered?
+    pub(super) fn were(&self, words: &str) -> bool {
+        !words.is_empty() && *open(&self.last) == words
+    }
+
     pub fn too_late(&self) -> usize {
         self.turn.fetch_add(1, Ordering::AcqRel) + 1
     }

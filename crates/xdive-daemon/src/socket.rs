@@ -1128,6 +1128,10 @@ pub fn dispatch_op(
             // Use the same cursor and volume when the program speaks over its own connection.
             let added = client.and_then(|id| state.chats().key_of(id)).filter(|key| key.starts_with("peer:"));
             let client = added.as_deref().or(client);
+            if crate::said::is_a_dash(text) {
+                client.into_iter().for_each(|client| state.kept_quiet(client));
+                return Ok(json!({ "ok": true, "spoken": false, "words": "Nobody hears a dash, so it stays quiet.", "engine": "rust:kokoro" }));
+            }
             if state.is_actor_muted(client) {
                 return Ok(json!({
                     "ok": true,

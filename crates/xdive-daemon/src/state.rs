@@ -5967,6 +5967,12 @@ impl DaemonState {
     /// Says a line to these AIs, once to each: who listens hears it now, the others get it as a message, or, without a
     /// `modality`, when they listen next. How to see a picture that is named in it, and the person's notes for the app in use, go with it.
     pub fn tell(&self, text: &str, targets: &[String], modality: Option<&str>) -> Vec<Value> {
+        self.tell_among(text, targets, modality, &self.room_keys(targets))
+    }
+
+    /// `among` are all who heard it. What these AIs answer is for nobody else.
+    pub(crate) fn tell_among(&self, text: &str, targets: &[String], modality: Option<&str>, among: &[String]) -> Vec<Value> {
+        targets.iter().for_each(|who| self.tells_in_room(who, among));
         let text = &format!("{text}{}{}", crate::wake::how_to_see_it(text), self.app_notes_block());
         let have_it = self.enqueue_heard_line(text, targets);
         let Some(modality) = modality else { return Vec::new() };
@@ -6006,7 +6012,10 @@ impl DaemonState {
     /// What a woken chat answered in writing stands beside its cursor, and with "Speak replies" on its first sentences are spoken
     /// (`answers` in `wake.json`). One that said something out loud itself since it was woken has answered already.
     fn say_its_answer(self: &Arc<Self>, actor_id: &str, answer: &str, woken_ms: i64, rules: &Value) {
-        if !answer.contains(char::is_alphanumeric) || self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) {
+        if crate::said::is_a_dash(answer) {
+            return self.kept_quiet(actor_id);
+        }
+        if self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) {
             return;
         }
         let most = rules["answers"]["spoken_letters"].as_u64().unwrap_or(240) as usize;
@@ -10042,6 +10051,8 @@ mod unit_tests {
         let state = Arc::new(state);
         let (_, events) = state.subscribe_ws();
         state.say_its_answer("bot", " - ", now_epoch_ms(), &Value::Null);
+        let said = crate::socket::dispatch_op(&state, "say", json!({ "text": "\u{2014}" }).as_object().unwrap(), Some("bot"), None).unwrap();
+        assert_eq!(said["spoken"], false);
         assert!(events.recv_timeout(std::time::Duration::from_millis(150)).is_err());
         let _ = fs::remove_dir_all(dir);
     }

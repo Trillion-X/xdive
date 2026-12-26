@@ -24,6 +24,11 @@ pub struct Said<'a> {
     pub answered: bool,
 }
 
+/// How an AI says that a line wasn't for it.
+pub(crate) fn is_a_dash(words: &str) -> bool {
+    words.trim().chars().all(|c| matches!(c, '-' | '.' | '\u{2013}' | '\u{2014}'))
+}
+
 impl DaemonState {
     /// Whom a spoken line reaches, and whether it was meant for somebody: those it was said to, or else those the person has chosen. With
     /// neither, it is for everybody who is here. `row` is how they were heard. A way for AIs that listen all the time reaches only those, and
@@ -88,17 +93,23 @@ impl DaemonState {
         let _ = self.append_or_update_desk_event(&event);
         let dispatched = if from.is_none() {
             self.tell_each(said, targets)
-        } else if targets.is_empty() { Vec::new() } else { self.tell(&words, targets, said.wakes.then_some(modality)) };
+        } else if targets.is_empty() { Vec::new() } else {
+            let among = said.from.and_then(|ai| self.may_know_what_it_says(ai)).unwrap_or_else(|| self.room_keys(targets));
+            self.tell_among(&words, targets, said.wakes.then_some(modality), &among)
+        };
         let unreachable: Vec<&Value> = dispatched.iter().filter(|told| told["mode"] == "setup_required" || told["mode"] == "inbox_only").collect();
         let problem = match unreachable.first() {
             Some(told) => Some(self.why_not(told)),
             None if targets.is_empty() && said.room.len() > 1 && !said.answered => crate::wake::load_default_rules()["for_nobody"].as_str().map(String::from),
             None => (targets.is_empty() && !said.answered).then(|| self.why_nobody_got_it()),
         };
+        let missed = |who: &&String| unreachable.iter().any(|told| told["actor_id"] == who.as_str());
+        let got_it: Vec<_> = targets.iter().filter(|who| !missed(who)).collect();
+        let reached = if got_it.is_empty() { targets.iter().collect() } else { got_it };
         let mut told = json!({
             "delivered": unreachable.len() < targets.len(),
-            "targets": targets,
-            "target_count": targets.len(),
+            "targets": reached,
+            "target_count": reached.len(),
             "dispatched_count": dispatched.len(),
         });
         if let Some(problem) = problem {
@@ -118,6 +129,7 @@ impl DaemonState {
         let people = if said.room.is_empty() { targets } else { said.room };
         let keys = self.room_keys(people);
         let takers = self.room_keys(targets);
+        self.room().claim(said.called_by_name && said.text.split_whitespace().count() < 3);
         let mut lines = vec![said.text.to_string(); targets.len()];
         if people.len() > 1 && !targets.is_empty() {
             let rules = crate::wake::load_default_rules();
@@ -150,10 +162,10 @@ impl DaemonState {
                 *line = crate::wake::interpolate_template(rules["in_a_room"].as_str().unwrap_or("{words}"), &values, true);
             }
         }
-        if said.modality == "voice" { self.said_in_room(said.text, keys, when); }
+        if said.modality == "voice" { self.said_in_room(said.text, keys.clone(), when, targets.is_empty()); }
         let mut dispatched = Vec::new();
         for ((target, key), line) in targets.iter().zip(takers).zip(lines) {
-            let told = self.tell(&line, std::slice::from_ref(target), said.wakes.then_some(said.modality));
+            let told = self.tell_among(&line, std::slice::from_ref(target), said.wakes.then_some(said.modality), &keys);
             if !told.iter().any(|t| matches!(t["mode"].as_str(), Some("setup_required" | "inbox_only" | "skipped_kicked"))) {
                 self.told_in_room(key, when);
             }

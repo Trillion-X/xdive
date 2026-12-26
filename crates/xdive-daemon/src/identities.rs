@@ -475,9 +475,9 @@ fn extract_uuid_suffix(key: &str) -> Option<String> {
     None
 }
 
-/// A name nobody has, made of a beginning and an ending of ordinary ones, so that it's heard right when somebody calls it. When
-/// those run out it gets longer.
-fn made_up_name(key: &str, taken: impl Fn(&str) -> bool) -> String {
+/// Made of a beginning and an ending of ordinary names, so that it's heard right when somebody calls it. `free_since` is when a name
+/// was used last, or None while somebody has it. It takes one that nobody ever had, else the one unused for the longest time, else a longer one.
+fn made_up_name(key: &str, free_since: impl Fn(&str) -> Option<i64>) -> String {
     static PARTS: OnceLock<[Vec<String>; 2]> = OnceLock::new();
     let [starts, ends] = PARTS.get_or_init(|| {
         let styles: Value = serde_json::from_str(NAMING_STYLES).unwrap_or_default();
@@ -489,12 +489,20 @@ fn made_up_name(key: &str, taken: impl Fn(&str) -> bool) -> String {
     let (few, mut n) = (starts.len() * ends.len(), fnv1a_64(key.as_bytes()) as usize);
     let mut middle = String::new();
     loop {
+        let mut oldest = (i64::MAX, String::new());
         for _ in 0..few {
             n = n.wrapping_add(1) % few;
             let name = format!("{}{middle}{}", starts[n % starts.len()], ends[n / starts.len()]);
-            if !taken(&name) {
-                return name[..1].to_uppercase() + &name[1..];
+            match free_since(&name) {
+                Some(at) if at < oldest.0 => oldest = (at, name),
+                _ => continue,
             }
+            if oldest.0 == i64::MIN {
+                break;
+            }
+        }
+        if oldest.0 < i64::MAX {
+            return oldest.1[..1].to_uppercase() + &oldest.1[1..];
         }
         middle += &starts[n % starts.len()];
     }
@@ -1077,8 +1085,8 @@ impl IdentityStore {
         if let Some(name) = names.find(is_free).or_else(long_unused) {
             return Ok((name.name.clone(), name.sex.clone(), "human_pool"));
         }
-        let taken = |name: &str| last_used.get(name).is_some_and(|at| *at >= now - A_NAME_RESTS_MS);
-        Ok((made_up_name(key, taken), None, "phonetic"))
+        let free_since = |name: &str| Some(last_used.get(name).copied().unwrap_or(i64::MIN)).filter(|at| *at < now - A_NAME_RESTS_MS);
+        Ok((made_up_name(key, free_since), None, "phonetic"))
     }
 
     fn voice_usage_counts_locked(
@@ -1810,13 +1818,16 @@ mod tests {
     #[test]
     fn a_made_up_name_is_made_of_ordinary_ones_and_nobody_shares_it() {
         let all: HashSet<String> = (0..3_000).fold(HashSet::new(), |mut all, n| {
-            let name = made_up_name(&format!("a:{n}"), |name| all.contains(name));
+            let name = made_up_name(&format!("a:{n}"), |name| (!all.contains(name)).then_some(i64::MIN));
             assert!(name.starts_with(char::is_uppercase) && name.is_ascii() && all.insert(name.to_lowercase()), "{name}");
             all
         });
         let sounds_like_one = all.iter().filter(|name| name.len() <= 9).count();
         assert!(sounds_like_one > 2_000, "short ones first: {sounds_like_one}");
-        assert_eq!(made_up_name("b", |_| false), made_up_name("b", |_| false), "the same on every computer");
+        let first = made_up_name("b", |_| Some(i64::MIN));
+        assert_eq!(first, made_up_name("b", |_| Some(i64::MIN)), "the same on every computer");
+        let last = made_up_name("c", |name| Some(if name == first.to_lowercase() { 1 } else { 2 }));
+        assert_eq!(last, first, "once all of them were used it's the one that rested longest");
     }
 
     #[test]

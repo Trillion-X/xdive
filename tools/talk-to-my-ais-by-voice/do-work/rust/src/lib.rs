@@ -588,10 +588,11 @@ pub fn match_trigger_bindings(req: &RouteRequest) -> Vec<MatchedTrigger> {
 }
 
 fn any_matches(patterns: &[String], text: &str) -> bool {
-    patterns
-        .iter()
-        .filter_map(|p| compile_ci(p))
-        .any(|re| re.is_match(text))
+    first_match(patterns, text).is_some()
+}
+
+fn first_match(patterns: &[String], text: &str) -> Option<usize> {
+    patterns.iter().filter_map(|p| Some(compile_ci(p)?.find(text)?.start())).min()
 }
 
 /// Extract word tokens (`[^\W_]+` equivalent) in lowercase for whole-word name/fit matching.
@@ -955,8 +956,9 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         }
     }
 
-    // 2. Explicit broadcast (`everyone`, `all agents`, `all, ...`)
-    if any_matches(&cfg.all_actor_patterns, &req.text) {
+    // 2. Explicit broadcast (`everyone`, `all agents`, `all, ...`), unless somebody is called before it: "Neon, tell everybody what happened"
+    let called_before = |at: usize| active.iter().any(|a| find_name_match(&a.name, &req.text).is_some_and(|name| name < at));
+    if first_match(&cfg.all_actor_patterns, &req.text).is_some_and(|at| !called_before(at)) {
         let on_call = on_call_actors(&active, cfg);
         let pool = if !on_call.is_empty() { on_call } else { active.clone() };
         if !pool.is_empty() {
@@ -1792,6 +1794,10 @@ mod tests {
             r3.targets.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
             vec!["a1", "a2"]
         );
+
+        // Whoever is called before that answers
+        let called = route_turn(&base_req("Codex, can you tell everybody what happened?", actors.clone(), cfg.clone()));
+        assert_eq!((called.kind.as_str(), called.targets[0].id.as_str(), called.targets.len()), ("addressed", "a3", 1));
 
         // Explicit opt-in (`fast_tier_policy = "ack_and_deliver"`) restores fast-tier ack alongside delivery!
         let mut r4_req = base_req("Neon, fix the voice router", actors, cfg);
