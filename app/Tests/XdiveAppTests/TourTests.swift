@@ -596,7 +596,8 @@ import XdiveCore
 
     @Test func theCursorPressesOnlyWhatTheListAllows() {
         func may(_ screen: String, _ query: String?) -> Tour.Act.Does? { TourWords.cursorMay(Tour.Target(from: .words, screen: screen, query: query)) }
-        #expect(may("menu-bar", "xdive") == .press && may(Self.popover, "Message ") == .type && may(Self.popover, "Copy the line") == .press)
+        #expect(may("menu-bar", "xdive") == .press && may(Self.popover, "Message ") == .type)
+        #expect(may(Self.popover, "Copy the line") == nil, "what they have copied is theirs")
         #expect(may("screen:xdive/invite-popover", "Send link and share your screen") == nil && may("screen:xdive/add-peer", nil) == nil && may(Self.popover, "Quit") == nil)
     }
 }

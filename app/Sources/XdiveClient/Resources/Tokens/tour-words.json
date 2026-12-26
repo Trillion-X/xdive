@@ -1,5 +1,5 @@
 {
-  "about": "What a tour may point at, press and wait for. The service checks a tour against this when it is saved, and the app again before it presses. cursor_may: what xdive's own cursor does for the person there; without it only the person does. In the words of a step, {who} is the name of the cursor it is about, and without one the name of an AI that is here. since: the app counts it from 0 whenever a step begins.",
+  "about": "What a tour may point at, press and wait for. The service checks a tour against this when it is saved, and the app again before it presses. cursor_may: what xdive's own cursor does for the person there; without it only the person does, and so it is with all that takes something of theirs or tells somebody else. In the words of a step, {who} is the name of the cursor it is about, and without one the name of an AI that is here. since: the app counts it from 0 whenever a step begins.",
   "things": [
     { "in": "menu-bar", "query": "xdive", "says": "The icon. A press opens the popover.", "cursor_may": "press" },
     { "in": "screen:xdive/menu-bar-popover", "query": "Peers in room", "says": "The AIs in the room." },
@@ -9,7 +9,7 @@
     { "in": "screen:xdive/invite-popover", "query": "Send link and share your screen", "says": "Hands out the link. From then on friends can see the screen." },
     { "in": "screen:xdive/invite-popover", "query": "Copy link and share your screen", "says": "Copies the link. From then on friends can see the screen." },
     { "in": "screen:xdive/add-peer", "says": "The whole box where the person picks an AI." },
-    { "in": "screen:xdive/menu-bar-popover", "query": "Copy the line", "says": "Copies the line that calls an AI here. It is there while no AI is.", "cursor_may": "press" },
+    { "in": "screen:xdive/menu-bar-popover", "query": "Copy the line", "says": "Copies the line that calls an AI here. It is there while no AI is. Only the person presses it: what they had copied before is gone then." },
     { "in": "drawing-bar", "query": "Drawing", "says": "The bar with the pens, while they are out." },
     { "in": "drawing-bar", "query": "Done", "says": "Puts the pens away." }
   ],

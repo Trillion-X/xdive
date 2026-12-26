@@ -16,9 +16,8 @@
         },
         {
           "id": "call",
-          "title": "Paste it into your AI’s chat.",
+          "title": "Copy this into your AI’s chat.",
           "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Copy the line" },
-          "act": { "do": "press" },
           "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "ais_here", "at_least": 1 } }
         },
         {
