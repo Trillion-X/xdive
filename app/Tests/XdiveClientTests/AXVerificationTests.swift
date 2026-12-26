@@ -62,21 +62,17 @@ import Testing
         let session = ClientSession(config: SessionConfig())
         let cmd = WireCommand(cmdID: "c_001", line: "click 100 200", frameSeq: 1, mode: "background")
         let out = ExecOutcome(ok: true, via: "ax", postedAt: 1.0)
-        let verification = ClientSession.runPostActionVerification(
-            out: out,
-            request: spec,
-            targetApp: nil,
-            bound: nil,
-            customVerifier: { req in
-                AXVerificationResult(
-                    verified: req.expectedText == "Order Confirmed",
-                    matchedText: "Order Confirmed #42",
-                    matchedRole: "AXStaticText",
-                    elapsedMs: 0.45,
-                    nodesChecked: 3
-                )
-            }
-        )
+        session.pendingVerifications = extracted
+        session.axVerifier = { req, _ in
+            AXVerificationResult(
+                verified: req.expectedText == "Order Confirmed",
+                matchedText: "Order Confirmed #42",
+                matchedRole: "AXStaticText",
+                elapsedMs: 0.45,
+                nodesChecked: 3
+            )
+        }
+        let verification = session.checkAfter(cmd)(out)
         #expect(verification?.verified == true)
         #expect(verification?.matchedText == "Order Confirmed #42")
 

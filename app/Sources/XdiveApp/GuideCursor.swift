@@ -56,7 +56,10 @@ struct GuideScreen: Equatable { var all, free: CGRect }
     var icon: CGRect? { get }
     var popover: CGRect? { get }
     var screens: [GuideScreen] { get }
+    /// Where the person's pointer is.
+    var hand: CGPoint? { get }
 }
+extension GuideGround { var hand: CGPoint? { nil } }
 
 /// xdive's own cursor when it shows somebody something: it flies out of a lamp or its icon, stands beside what it means, and says it.
 /// The first minute and every tour speak through it.
@@ -72,6 +75,13 @@ struct GuideScreen: Equatable { var all, free: CGRect }
     /// Where it points, now and in the end.
     private(set) var glide = CursorGlideState(initialPoint: .zero)
     private(set) var isFlying = false
+    /// How big its card is drawn: its view says so.
+    var cardSize = CGSize.zero
+    /// Its card, for the light to fall on. Nil while it says nothing.
+    var lit: LitThing? {
+        guard card != nil, cardSize != .zero else { return nil }
+        return LitThing(rows.card(of: cardSize, onLeft: onLeft).offsetBy(dx: glide.current.x, dy: glide.current.y), corner: rows.ask.cornerRadius)
+    }
 
     var onMove: (() -> Void)?
     /// It stands where it flew to.
@@ -86,6 +96,9 @@ struct GuideScreen: Equatable { var all, free: CGRect }
     private weak var ground: (any GuideGround)?
     /// Where the person put it.
     private var chosen: CGPoint?
+    /// The line it draws, and since when.
+    private var line: (points: [CGPoint], since: Double, seconds: Double)?
+    var isDrawing: Bool { line != nil }
     private var now = 0.0
 
     init(on ground: any GuideGround, look: GuideLook = MacLook.current.rows(), rows: CursorLook = MacLook.current.rows()) {
@@ -143,6 +156,9 @@ struct GuideScreen: Equatable { var all, free: CGRect }
     /// What it stands beside may move a little (a window you drag, a card that opens): then it goes along and keeps talking.
     private static let goesAlong = 140.0
 
+    /// The person's pointer is on its card: they are about to press something there, so it doesn't fly away under them.
+    var isUnderTheHand: Bool { lit.map { lit in ground?.hand.map { lit.frame.insetBy(dx: -8, dy: -8).contains($0) } ?? false } ?? false }
+
     func stand(at spot: (tip: CGPoint, onLeft: Bool), now: Double) {
         self.now = now
         let far = hypot(spot.tip.x - glide.target.x, spot.tip.y - glide.target.y)
@@ -164,11 +180,33 @@ struct GuideScreen: Equatable { var all, free: CGRect }
         isFlying = glide.isMoving
     }
 
-    /// Once a frame while it moves. False: it is there.
+    /// Its tip goes along here, as a hand does. At the end of the line it is there. Under Reduce Motion that is at once.
+    func draw(along points: [CGPoint], in seconds: Double, now: Double) {
+        self.now = now
+        say(nil)
+        (line, isFlying) = ((points, now, Theme.Motion.reduce ? 0 : seconds), true)
+        onMove?()
+    }
+
+    /// It leaves its line where it is.
+    func stopDrawing() { if isDrawing { (line, isFlying) = (nil, false) } }
+
+    /// Once a frame while it moves. False: it is there. It is there as well when what it flew to still moves a little, and it goes along.
     func fly(by seconds: Double, now: Double = BuddyModel.now) -> Bool {
         self.now = now
+        if let line {
+            let part = line.seconds > 0 ? min(max((now - line.since) / line.seconds, 0), 1) : 1
+            // It begins and ends a little slower than it goes in the middle.
+            let at = part * part * (3 - 2 * part) * Double(line.points.count - 1), one = min(Int(at), line.points.count - 2), rest = at - Double(one)
+            let (from, to) = (line.points[one], line.points[one + 1])
+            glide = CursorGlideState(initialPoint: CGPoint(x: from.x + (to.x - from.x) * rest, y: from.y + (to.y - from.y) * rest))
+            guard part >= 1 else { return true }
+            (self.line, isFlying) = (nil, false)
+            onArrive?()
+            return isFlying || glide.isMoving
+        }
         glide.advance(dt: seconds, now: now)
-        guard !glide.isMoving else { return true }
+        guard !glide.isFlying, isFlying || !glide.isMoving else { return true }
         let flew = isFlying
         isFlying = false
         if flew { play("bounce", much: 0.5) }
@@ -203,6 +241,7 @@ struct GuideView: View {
             Color.clear
             if let card = guide.card {
                 ask(card)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { guide.cardSize = $0 }
                     .offset(x: tip.x + near.x, y: tip.y + near.y)
                     .transition(.scale(scale: reduceMotion ? 1 : rows.motion.appearScale, anchor: UnitPoint(x: tip.x / Self.size.width, y: tip.y / Self.size.height)).combined(with: .opacity))
             }

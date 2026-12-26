@@ -1,23 +1,26 @@
 import AppKit
+import ScreenLookMacChrome
 import SwiftUI
 
 /// Says that a screen is drawn here, so that it can be found while it is open. There is nothing to see and nothing to click. A still
 /// picture has none: it is no screen.
 public struct ScreenMark: ViewModifier {
-    private let address: String
+    private let address: String?, corner: Double?
     @Environment(\.livingAvatarStatic) private var isStill
-    public init(_ address: String) { self.address = address }
-    public func body(content: Content) -> some View { if isStill { content } else { content.background(Here(address: address)) } }
+    public init(_ address: String) { (self.address, corner) = (address, nil) }
+    /// No screen, only something the eye takes for one thing, this round: a light on anything in it lights all of it.
+    public init(corner: Double) { (address, self.corner) = (nil, corner) }
+    public func body(content: Content) -> some View { if isStill { content } else { content.background(Here(address: address, corner: corner)) } }
 
     private struct Here: NSViewRepresentable {
-        let address: String
+        let address: String?, corner: Double?
         func makeNSView(context: Context) -> Mark { Mark() }
-        func updateNSView(_ view: Mark, context: Context) { view.address = address }
+        func updateNSView(_ view: Mark, context: Context) { (view.address, view.corner) = (address, corner) }
     }
 
     final class Mark: NSView {
         static let all = NSHashTable<Mark>.weakObjects()
-        var address = ""
+        var address: String?, corner: Double?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -53,10 +56,19 @@ public struct ScreenMark: ViewModifier {
     // MARK: Screens
 
     /// The addresses of the screens that are open now.
-    public static var open: Set<String> { Set(marks.map(\.address)) }
+    public static var open: Set<String> { Set(marks.compactMap(\.address)) }
 
     /// Where the whole screen is.
     public static func frame(of screen: String) -> CGRect? { mark(screen).flatMap(place) }
+
+    /// What something at this place is a part of, and how round that is (`ScreenMark(corner:)`): the smallest first, the window it is in
+    /// last. None: it is a thing by itself.
+    public static func around(_ frame: CGRect) -> [LitThing] {
+        marks.compactMap { mark in
+            guard let corner = mark.corner, let place = place(mark), place.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
+            return LitThing(place, corner: corner)
+        }.sorted { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+    }
 
     private static var marks: [ScreenMark.Mark] { ScreenMark.Mark.all.allObjects.filter { $0.window.map(isOpen) == true && !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 1 } }
     private static func mark(_ screen: String) -> ScreenMark.Mark? { marks.first { $0.address == screen } }

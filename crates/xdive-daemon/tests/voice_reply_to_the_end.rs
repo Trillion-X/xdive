@@ -326,9 +326,16 @@ fn send(s: &mut TcpStream, op: u8, payload: &[u8]) {
 /// The plan's test: three sentences to the end while the microphone hears the app, then a second turn.
 #[test]
 #[ignore = "needs the speech models; run scripts/test-voice-replies.sh"]
-fn a_three_sentence_reply_is_spoken_whole_and_a_second_turn_is_answered() {
+fn a_three_sentence_reply_is_spoken_whole_and_a_second_turn_is_answered() { three_sentences_and_a_second_turn(true) }
+
+/// The same for somebody who never saved their voice: what echo cancelling leaves of xdive's own voice is not a person.
+#[test]
+#[ignore = "needs the speech models; run scripts/test-voice-replies.sh"]
+fn a_three_sentence_reply_is_spoken_whole_without_a_voiceprint() { three_sentences_and_a_second_turn(false) }
+
+fn three_sentences_and_a_second_turn(known: bool) {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let room = Room::open(&[REPLY, OTHER_REPLY], true);
+    let room = Room::open_for(&[REPLY, OTHER_REPLY], true, known);
     room.owner_says(QUESTION);
     room.wait(30, |r| r.spoken(0));
     room.assert_spoken_whole(0, REPLY, 3);
@@ -365,6 +372,7 @@ fn the_same_question_asked_again_is_answered_without_a_voiceprint() {
     assert!(room.wait(30, |r| r.spoken(0)), "the first answer was not spoken");
     std::thread::sleep(Duration::from_millis(5000));
     assert_eq!(room.heard.lock().unwrap().len(), 1, "it answered its own voice");
+    assert_eq!(room.stops(), 0, "its own sound stopped the voice");
     room.owner_says(QUESTION);
     room.wait(15, |r| r.spoken(1));
     assert_eq!(room.lines().get(1).map(|l| l.input.clone()).as_deref(), Some(OTHER_REPLY));
@@ -396,6 +404,27 @@ fn a_question_after_talking_over_the_reply_is_answered() {
     room.wait(20, |r| r.spoken(n));
     room.assert_spoken_whole(n, OTHER_REPLY, 1);
     let _ = (&room.echo, &room.events);
+}
+
+/// Without a voiceprint, being clearly louder than its own voice stops it, and nothing of the question is lost.
+#[test]
+#[ignore = "needs the speech models; run scripts/test-voice-replies.sh"]
+fn talking_over_the_reply_stops_it_without_a_voiceprint() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let room = Room::open_for(&[REPLY, OTHER_REPLY], true, false);
+    room.owner_says(QUESTION);
+    assert!(room.wait(30, |r| !r.lines().is_empty()), "no reply was spoken");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(room.stops(), 0, "its own sound stopped the voice");
+    room.owner_says(OTHER_QUESTION);
+    assert!(room.wait(3, |r| r.stops() > 0), "talking over it did not stop it");
+    room.echo.lock().unwrap().clear(); // a voice that has stopped leaves no echo
+    assert!(room.wait(5, |r| r.spoken(0)), "the stopped line never finished");
+    assert_eq!(room.lines()[0].answered.clone().unwrap().1["stopped"], true, "the first line was not cut");
+    room.wait(20, |r| r.spoken(1));
+    room.assert_spoken_whole(1, OTHER_REPLY, 1);
+    let heard = room.heard.lock().unwrap()[1].to_lowercase();
+    assert!(heard.contains("time is the tennis match"), "it lost the beginning: {heard:?}");
 }
 
 /// Dec 23: words sounded like a desk knock and three claps, so Live turned itself off and answers were dropped.

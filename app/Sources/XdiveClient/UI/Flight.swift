@@ -101,6 +101,8 @@ public struct CursorGlideState: Equatable, Sendable {
     }
 
     public var isMoving: Bool { flight != nil || current != target }
+    /// On its way to somewhere else. It may also move because it goes along with something.
+    public var isFlying: Bool { flight != nil }
     public func secondsLeft(at time: Double) -> Double { flight.map { max(0, $0.startTime + $0.duration - time) } ?? 0 }
 
     /// Flies to `destination`. With reduced motion it is there at once.

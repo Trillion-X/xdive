@@ -130,7 +130,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// may record their screen.
     private static func askMacOS(desktop: Bool, onScreenOnly: Bool) async throws -> SCShareableContent {
         if ["swiftpm-testing-helper", "xctest"].contains(ProcessInfo.processInfo.processName) { throw SCStreamError(.userDeclined) }
-        return try await .excludingDesktopWindows(!desktop, onScreenWindowsOnly: onScreenOnly)
+        return try await onceMore { try await .excludingDesktopWindows(!desktop, onScreenWindowsOnly: onScreenOnly) }
+    }
+
+    /// Now and then macOS says at once that the person doesn't allow it, though they do: 2 of 130 starts. The same question right after
+    /// is answered. A person who says no takes longer, and one who took the permission away is told no again.
+    static func onceMore<T>(isAllowed: () -> Bool = CGPreflightScreenCaptureAccess, now: () -> Double = { ProcessInfo.processInfo.systemUptime },
+                            _ ask: () async throws -> T) async throws -> T {
+        let began = now()
+        do { return try await ask() } catch let no as SCStreamError where no.code == .userDeclined && now() - began < 0.3 && isAllowed() { return try await ask() }
     }
 
     /// The running process for `targetApp`: a pid, or the same lookup the

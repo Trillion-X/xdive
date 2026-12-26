@@ -51,6 +51,11 @@ struct ScreenView {
         CGRect(x: mapping.display.x, y: mapping.display.y, width: mapping.display.widthPt, height: mapping.display.heightPt)
     }
 
+    /// Whether anybody sees something of this window. One that says nothing can still be in front of them.
+    func shows(_ own: Int) -> Bool {
+        !covering || windows.indices.contains(own) && windows[own].shared && ScreenParts.isSeen(windows[own].frame, own: own, windows: windows, display: display)
+    }
+
     /// The index of the window an AX window is: same program, same place (within a point).
     func index(of window: AXNode) -> Int? {
         guard let frame = window.frame else { return nil }
@@ -73,6 +78,8 @@ struct ScreenView {
 enum ScreenWalk {
     /// A thing the walk listed: its handle, what goes on the wire, and its snapshot for the check before a press.
     typealias Listed<N> = (node: N, info: AXElementInfo, snapshot: ElementSnapshot)
+    /// `hasPage`: it came past a web page that says what is in it.
+    typealias Found<N> = (elements: [Listed<N>], truncated: Bool, hasPage: Bool)
 
     /// Named containers, listed with their name and their role as it is.
     static let areaRoles: Set<String> = [
@@ -82,13 +89,13 @@ enum ScreenWalk {
     /// Walks the roots in the order given, depth first, and lists what the rules allow: at most `limit` elements, `maxNodes` things
     /// looked at, and nothing after `deadline`. `truncated` says whether anything was left unread.
     static func read<N: ScreenNode>(_ roots: [ScreenRoot<N>], app: String?, view: ScreenView, limit: Int, maxNodes: Int = 4000,
-                                    deadline: Date) -> (elements: [Listed<N>], truncated: Bool) {
+                                    deadline: Date) -> Found<N> {
         let display = view.display
         var stack = roots.reversed().map { ScreenVisit(node: $0.node, dialog: $0.dialog, clip: display, own: $0.own, isRoot: true) }
         var out: [Listed<N>] = []
-        var seen = 0
+        var (seen, hasPage) = (0, false)
         while !stack.isEmpty {
-            if out.count >= limit || seen >= maxNodes || Date() >= deadline { return (out, true) }
+            if out.count >= limit || seen >= maxNodes || Date() >= deadline { return (out, true, hasPage) }
             let visit = stack.removeLast()
             seen += 1
             // A container that is a root is walked once, from its own entry, not again inside the window it sits in.
@@ -96,6 +103,7 @@ enum ScreenWalk {
             // A window its owner hides from pictures shows nothing, not even to the walk.
             if visit.isRoot, view.covering, view.windows.indices.contains(visit.own), !view.windows[visit.own].shared { continue }
             guard let facts = visit.node.facts(), !ElementContext.isSecure(role: facts.role, subrole: facts.subrole) else { continue }  // gone, or a password field and all under it
+            hasPage = hasPage || facts.role == "AXWebArea" && !facts.children.isEmpty
             var visible: CGRect?
             if let frame = facts.frame, frame.width > 1, frame.height > 1 {
                 let part = frame.intersection(visit.clip)
@@ -137,7 +145,7 @@ enum ScreenWalk {
                 }
             }
         }
-        return (out, false)
+        return (out, false, hasPage)
     }
 
     static let roles: Set<String> = AXNode.textRoles.union(AXNode.pressRoles).union([
@@ -201,11 +209,20 @@ public enum AXSearch {
     /// The walk behind `ElementReader.table` and the program answers: one program's things, with their handles and snapshots.
     /// Nothing is left out for being covered, because the program may be behind others on purpose.
     static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int, until end: Date = .distantFuture) -> ScreenPart {
-        guard let a, let m = mapping, a.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return ([], false) }
+        guard let a, let m = mapping, a.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return ([], false, false) }
         let view = ScreenView(mapping: m)
         let root = AXNode.application(pid: a.processIdentifier)
-        return ScreenWalk.read(startingPlaces(of: root, view: view, bar: nil), app: a.localizedName, view: view,
-                               limit: limit, maxNodes: maxNodes, deadline: end)
+        return read(startingPlaces(of: root, view: view, bar: nil), of: a.processIdentifier, app: a.localizedName, view: view,
+                    limit: limit, maxNodes: maxNodes, until: end)
+    }
+
+    /// Reads one program. One that is made like a web page and shows no page is asked for its names, unless nothing of it is seen
+    /// here. `bar`: where the menu bar is among the places.
+    private static func read(_ places: [ScreenRoot<AXNode>], of pid: pid_t, app: String?, view: ScreenView, bar: Int? = nil, limit: Int,
+                             maxNodes: Int = 4000, until end: Date) -> ScreenPart {
+        let found = ScreenWalk.read(places, app: app, view: view, limit: limit, maxNodes: maxNodes, deadline: end)
+        let isHere = places.contains { $0.own != bar && view.shows($0.own) }
+        return (found.elements, found.truncated, isHere && SecureFieldMask.askForNames(of: pid, showsPage: found.hasPage))
     }
 
     /// The switch of a program beside these words, in the points all screens share: macOS writes an app's name beside its switch.
@@ -385,7 +402,8 @@ extension AXSearch {
         }
     }
 
-    typealias ScreenPart = (elements: [ScreenWalk.Listed<AXNode>], truncated: Bool)
+    /// `coming`: a program was just asked for its names, and doesn't say them yet. A moment later there is more.
+    typealias ScreenPart = (elements: [ScreenWalk.Listed<AXNode>], truncated: Bool, coming: Bool)
 
     /// The most things one answer lists.
     static let listed = 1500
@@ -396,10 +414,9 @@ extension AXSearch {
 
     /// The whole screen as a person sees it: each program with a window on this display (the one in front first, 600 things, the
     /// others 200 each), the menu bar of the program in front, the Dock, and the small symbols at the right of the menu bar of every
-    /// running program. What is covered or scrolled away is left out. All of it takes at most 1 s. `windows` are the windows'
-    /// rectangles in picture pixels, front first, without xDive's own and without see-through overlays. Nothing is read in an app
-    /// that `isClosed` to AIs.
-    static func screen(mapping: Mapping, isClosed: (pid_t) -> Bool = { _ in false }) -> (elements: [ScreenWalk.Listed<AXNode>], truncated: Bool, windows: [[Int]]) {
+    /// running program. What is covered or scrolled away is left out. All of it takes at most 1 s. `windows` are the places
+    /// of the windows, without xDive's own and without see-through overlays. Nothing is read in an app that `isClosed` to AIs.
+    static func screen(mapping: Mapping, isClosed: (pid_t) -> Bool = { _ in false }) -> (part: ScreenPart, windows: Places) {
         let end = Date().addingTimeInterval(1.0)
         let display = ScreenView(mapping: mapping).display
         let windows = screenWindows(display: display)
@@ -422,11 +439,20 @@ extension AXSearch {
             reads.append { end in readExtras(pid, own: menuBar, view: view, until: end) }
         }
         let shown = windows.filter { $0.pid != me && !ScreenParts.isOverlay($0, display: display) }
-        let rects = CaptureSource.maskRects(windows: shown.map { w in
-            (x: Double(w.frame.minX), y: Double(w.frame.minY), w: Double(w.frame.width), h: Double(w.frame.height))
-        }, mapping: mapping)
-        let (elements, truncated) = gather(reads, until: end)
-        return (elements, truncated, rects)
+        let places = places(of: shown, mapping: mapping, isClosed: isClosed)
+        return (gather(reads, until: end), places)
+    }
+
+    /// Rectangles in picture pixels, front first, and which of them, counted from 0, belong to an app that is closed to AIs.
+    typealias Places = (rects: [[Int]], closed: [Int])
+    static func places(of windows: [ScreenWindow], mapping: Mapping, isClosed: (pid_t) -> Bool) -> Places {
+        var all: Places = ([], [])
+        for w in windows {
+            guard let rect = CaptureSource.maskRects(windows: [(Double(w.frame.minX), Double(w.frame.minY), Double(w.frame.width), Double(w.frame.height))], mapping: mapping).first else { continue }
+            if isClosed(w.pid) { all.closed.append(all.rects.count) }
+            all.rects.append(rect)
+        }
+        return all
     }
 
     /// The programs with something to read in sight, the one in front first.
@@ -443,16 +469,17 @@ extension AXSearch {
     private static func readProgram(_ pid: pid_t, front: Bool, bar: Int, view: ScreenView, until end: Date) -> ScreenPart {
         let root = AXNode.application(pid: pid)
         AXUIElementSetMessagingTimeout(root.element, 0.1)
-        return ScreenWalk.read(startingPlaces(of: root, view: view, bar: front ? bar : nil),
-                               app: NSRunningApplication(processIdentifier: pid)?.localizedName, view: view,
-                               limit: front ? 600 : 200, deadline: min(end, Date().addingTimeInterval(front ? 1.0 : 0.5)))
+        let bar = front ? bar : nil
+        return read(startingPlaces(of: root, view: view, bar: bar), of: pid, app: NSRunningApplication(processIdentifier: pid)?.localizedName,
+                    view: view, bar: bar, limit: front ? 600 : 200, until: min(end, Date().addingTimeInterval(front ? 1.0 : 0.5)))
     }
 
     private static func readDock(_ pid: pid_t, own: Int, view: ScreenView, until end: Date) -> ScreenPart {
         let dock = AXNode.application(pid: pid)
         AXUIElementSetMessagingTimeout(dock.element, 0.1)
-        return ScreenWalk.read([ScreenRoot(node: dock, own: own)], app: "Dock", view: view, limit: 200,
-                               deadline: min(end, Date().addingTimeInterval(0.5)))
+        let found = ScreenWalk.read([ScreenRoot(node: dock, own: own)], app: "Dock", view: view, limit: 200,
+                                    deadline: min(end, Date().addingTimeInterval(0.5)))
+        return (found.elements, found.truncated, false)
     }
 
     /// The small symbols at the right of one program's menu bar, at most 0.05 s. A program with none is remembered for a minute.
@@ -461,10 +488,11 @@ extension AXSearch {
         AXUIElementSetMessagingTimeout(root.element, 0.05)
         guard let extras = root.node("AXExtrasMenuBar") else {
             withoutExtras.add(pid)
-            return ([], false)
+            return ([], false, false)
         }
-        return ScreenWalk.read([ScreenRoot(node: extras, own: own)], app: NSRunningApplication(processIdentifier: pid)?.localizedName,
-                               view: view, limit: 200, deadline: min(end, Date().addingTimeInterval(0.05)))
+        let found = ScreenWalk.read([ScreenRoot(node: extras, own: own)], app: NSRunningApplication(processIdentifier: pid)?.localizedName,
+                                    view: view, limit: 200, deadline: min(end, Date().addingTimeInterval(0.05)))
+        return (found.elements, found.truncated, false)
     }
 
     /// Runs the reads side by side and keeps what is back by `end`. The rest is cut and says so.
@@ -483,14 +511,8 @@ extension AXSearch {
         }
         _ = group.wait(timeout: .now() + max(0, end.timeIntervalSinceNow))
         let parts = results.close()
-        var elements: [ScreenWalk.Listed<AXNode>] = []
-        var truncated = parts.count < reads.count
-        for i in reads.indices {
-            guard let part = parts[i] else { continue }
-            elements += part.elements
-            truncated = truncated || part.truncated
-        }
-        return (elements, truncated)
+        let inOrder = reads.indices.compactMap { parts[$0] }
+        return (inOrder.flatMap(\.elements), parts.count < reads.count || inOrder.contains(where: \.truncated), inOrder.contains(where: \.coming))
     }
 }
 

@@ -1,0 +1,394 @@
+diff --git a/app/Sources/XdiveApp/AIList.swift b/app/Sources/XdiveApp/AIList.swift
+index db418769..0b639ffa 100644
+--- a/app/Sources/XdiveApp/AIList.swift
++++ b/app/Sources/XdiveApp/AIList.swift
+@@ -267,8 +267,6 @@ struct ReadyMadeGroup: Identifiable, Equatable {
+     private var waiting: [Change] = []
+     private var names: [String: String] = [:]
+     private var present: [String] = []
+-    /// Everybody who was here since the app started, in the order they came.
+-    private var came: [String] = []
+     /// The service's ids of groups made here, by the id they had until it answered.
+     private var realIDs: [String: String] = [:]
+     private var line: Task<Void, Never>?
+@@ -333,13 +331,12 @@ struct ReadyMadeGroup: Identifiable, Equatable {
+         }
+     }
+ 
+-    /// The screen says who it shows. Whoever goes and comes back stands where they stood, whatever order they are told in.
++    /// The screen says who it shows, in its order.
+     func know(_ actors: [ActorSeen]) {
+         let ais = Self.keyed(actors)
+         names = Dictionary(ais.map { ($0.key, ActiveActors.shortName(for: $0.actor.name)) }, uniquingKeysWith: { first, _ in first })
+-        let here = Set(ais.map(\.key)), known = Set(came)
+-        came += ais.map(\.key).filter { !known.contains($0) }
+-        let next = came.filter(here.contains)
++        let next = ais.map(\.key)
++        let here = Set(next)
+         let started = Dictionary(ais.compactMap { one in
+             one.actor.parent.map { (one.key, "ai:" + $0) }
+         }.filter { $0.0 != $0.1 && here.contains($0.1) }, uniquingKeysWith: { first, _ in first })
+diff --git a/app/Sources/XdiveApp/NoticeFeed.swift b/app/Sources/XdiveApp/NoticeFeed.swift
+index fc207c66..b060d9ec 100644
+--- a/app/Sources/XdiveApp/NoticeFeed.swift
++++ b/app/Sources/XdiveApp/NoticeFeed.swift
+@@ -13,7 +13,6 @@ import XdiveCore
+ @MainActor
+ final class NoticeFeed {
+     static let limit = 200
+-    static let joinedKept = 100
+ 
+     /// The app's one list. It lives in memory until the app, at its start, opens the saved one: a test or a picture never
+     /// touches the person's list.
+@@ -58,14 +57,11 @@ final class NoticeFeed {
+         refresh()
+     }
+ 
+-    /// An AI came. That calls nobody. Everybody who came is in one row, which opens to each of them. What an AI does is in a
+-    /// row of its own.
++    /// An AI came. That calls nobody: its row says so until the AI does something.
+     func joined(_ actor: ActorSeen) {
+         let id = Self.rowID(of: actor)
+-        var row = ai("joined:" + id, "joined", title: title(actor), face: face(actor), news: false, quiet: true)
+-        (row.group, row.about) = ("joined", id)
+-        put([row])
+-        center.forget(ids: Set(records("joined:").dropFirst(Self.joinedKept).map(\.id)))
++        guard held(id)?.running != true else { return }
++        put([ai(id, "joined", title: title(actor), face: face(actor), news: false, quiet: true)])
+     }
+ 
+     /// Something said in the room or in an AI's text: the AI's row when the speaker is an AI the app lists, else a person.
+@@ -151,7 +147,7 @@ final class NoticeFeed {
+             if !work.isEmpty { next.append(ai(Self.rowID(of: actor), "working", title: title(actor), face: face(actor), detail: work, news: false, quiet: isMuted(actor))) }
+         }
+         let told = Set(next.map(\.id)), here = Set(actors.map(Self.rowID))
+-        for old in records("ai:") where !told.contains(old.id) {
++        for old in records("ai:") where !told.contains(old.id) && old.kind != "ai-joined" {
+             let asked = old.kind == "ai-needs-you"
+             guard !asked || atWork != nil else { continue } // the service has not told yet who still asks
+             // Nobody says any more that it works or asks: it has finished, or it left. A finish the person has read is an AI
+diff --git a/app/Sources/XdiveApp/PopoverView.swift b/app/Sources/XdiveApp/PopoverView.swift
+index c86d690f..d16b06d3 100644
+--- a/app/Sources/XdiveApp/PopoverView.swift
++++ b/app/Sources/XdiveApp/PopoverView.swift
+@@ -1024,7 +1024,7 @@ struct PopoverView: View {
+                 await state.refreshPendingDecisions()
+                 NoticeFeed.shared.answerNotTaken(id, stillAsked: state.pendingDecisions.contains { $0.id == id })
+             }
+-        } else if let actor = state.actors.first(where: { NoticeFeed.rowID(of: $0) == record.about ?? record.id }) {
++        } else if let actor = state.actors.first(where: { NoticeFeed.rowID(of: $0) == record.id }) {
+             focusChatHere(for: actor)
+         }
+     }
+@@ -3397,7 +3397,6 @@ struct PopoverPanelHostView: View {
+             .padding(.top, PopoverPlacement.shadowTop)
+             .padding(.bottom, PopoverPlacement.shadowBottom)
+             .padding(.horizontal, PopoverPlacement.shadowHorizontal)
+-            .hangsInItsWindow()
+     }
+ }
+ 
+diff --git a/app/Sources/XdiveApp/RoomMessageToast.swift b/app/Sources/XdiveApp/RoomMessageToast.swift
+index 0cdbbbf9..ffe1b048 100644
+--- a/app/Sources/XdiveApp/RoomMessageToast.swift
++++ b/app/Sources/XdiveApp/RoomMessageToast.swift
+@@ -179,8 +179,7 @@ final class RoomMessageToastController {
+             p.backgroundColor = .clear
+             p.hasShadow = false
+             p.level = .floating
+-            // The window is larger than the card. macOS hands a click on its empty part to what lies below, for as long as
+-            // nobody sets `ignoresMouseEvents`: even `false` would make the whole window take it.
++            p.ignoresMouseEvents = false
+             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+             p.hidesOnDeactivate = false
+             let root = RoomMessageToastView(
+diff --git a/app/Sources/XdiveApp/main.swift b/app/Sources/XdiveApp/main.swift
+index bb60385a..b9e6e4ee 100644
+--- a/app/Sources/XdiveApp/main.swift
++++ b/app/Sources/XdiveApp/main.swift
+@@ -38,7 +38,6 @@ final class PopoverPanel: ScreenLookTopPinnedPanel {
+         didSet { isUserDraggingWindow = isUserDragging || isUserResizing }
+     }
+     private var movedDuringCurrentDrag = false
+-    private(set) lazy var follow = WindowFit(self)
+ 
+     func beginUserResize() {
+         isUserResizing = true
+@@ -530,7 +529,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+         if expandedSectionOpen, let savedHeight = state.popoverCustomHeight {
+             initialHeight = PopoverView.clampedHeight(savedHeight, screenLimit: screenMaxHeight)
+         } else {
+-            let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: 0)) // it fills more, so: the least it needs
++            let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: maxCeiling))
+             initialHeight = min(max(ceil(fitted.height), 120), maxCeiling)
+         }
+         let initialBubbleSize = CGSize(width: initialWidth, height: initialHeight)
+@@ -1131,7 +1130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+                 minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                 maxWidth: PopoverView.maxWidth
+             )
+-            MainActor.assumeIsolated { panel.follow.fit(pinned.frame) }
++            panel.setFrame(pinned.frame, display: true)
++            panel.invalidateShadow()
+             return
+         }
+         keepPopoverOnScreen()
+@@ -1162,7 +1162,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+             || abs(panel.frame.minY - pinned.frame.minY) > 0.5
+             || abs(panel.frame.width - pinned.frame.width) > 0.5
+             || abs(panel.frame.height - pinned.frame.height) > 0.5 {
+-            MainActor.assumeIsolated { panel.follow.fit(pinned.frame, atOnce: resizeStartMouse != nil) }
++            panel.setFrame(pinned.frame, display: true)
++            panel.invalidateShadow()
+         }
+         if CommandBox.fits(pinned.frame, in: screen.visibleFrame, tolerance: 16) { return }
+         closePopover()
+diff --git a/app/Sources/XdiveClient/UI/ActorHoverGlanceCard.swift b/app/Sources/XdiveClient/UI/ActorHoverGlanceCard.swift
+index d116eaf9..1f878a4e 100644
+--- a/app/Sources/XdiveClient/UI/ActorHoverGlanceCard.swift
++++ b/app/Sources/XdiveClient/UI/ActorHoverGlanceCard.swift
+@@ -1611,6 +1611,8 @@ public struct ActorHoverGlanceCard: View {
+         .background(cardBackground(outerShape: outerShape))
+         .clipShape(outerShape)
+         .overlay(outerShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75))
++        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.44 : 0.14), radius: 18, y: 8)
++        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), radius: 3, y: 1)
+         .accessibilityElement(children: .contain)
+         .accessibilityLabel([model.spokenName, runsOn, model.statusLabel].filter { !$0.isEmpty }.joined(separator: ", "))
+     }
+@@ -2197,11 +2199,14 @@ public struct ActorHoverGlanceCard: View {
+ /// Prefers placing cleanly below the hovered chip (directly under the menu-bar popover footer),
+ /// flipping cleanly above near the bottom screen edge, and clamping strictly inside `visibleFrameQuartz`.
+ public struct ActorHoverGlancePlacement: Equatable, Sendable {
++    /// Room for the whole shadow (18 wide, 8 down). With less the window cuts it off, and you see a box around the card.
++    public static let shadowHorizontal: CGFloat = 44
++    public static let shadowTop: CGFloat = 36
++    public static let shadowBottom: CGFloat = 52
+     public static let anchorGap: CGFloat = 4
+     public static let screenEdgeMargin: CGFloat = 10
+ 
+     public let cardFrameQuartz: CGRect
+-    /// The window ends where the card ends. What lies beside it can be pressed, and a pointer there has left the card.
+     public let panelFrameAppKit: CGRect
+     public let flippedAbove: Bool
+ 
+@@ -2236,11 +2241,17 @@ public struct ActorHoverGlancePlacement: Equatable, Sendable {
+         }
+ 
+         let cardQuartz = CGRect(x: clampedX, y: chosenY, width: cardSize.width, height: cardSize.height)
++        let panelQuartz = CGRect(
++            x: cardQuartz.minX - shadowHorizontal,
++            y: cardQuartz.minY - shadowTop,
++            width: cardQuartz.width + shadowHorizontal * 2,
++            height: cardQuartz.height + shadowTop + shadowBottom
++        )
+         let panelAppKit = CGRect(
+-            x: cardQuartz.minX,
+-            y: mainDisplayHeight - cardQuartz.maxY,
+-            width: cardQuartz.width,
+-            height: cardQuartz.height
++            x: panelQuartz.minX,
++            y: mainDisplayHeight - panelQuartz.maxY,
++            width: panelQuartz.width,
++            height: panelQuartz.height
+         )
+         return ActorHoverGlancePlacement(
+             cardFrameQuartz: cardQuartz,
+@@ -2327,10 +2338,10 @@ final class ActorHoverGlancePanel: NSPanel {
+         level = panelLevel
+         isOpaque = false
+         backgroundColor = .clear
+-        hasShadow = true
++        hasShadow = false
+         isReleasedWhenClosed = false
+         hidesOnDeactivate = false
+-        animationBehavior = .none // macOS lets a new window swell and shrink twice
++        ignoresMouseEvents = false
+         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+         sharingType = .readOnly
+         setAccessibilityIdentifier("xdive.actorHoverGlancePanel")
+@@ -2338,8 +2349,6 @@ final class ActorHoverGlancePanel: NSPanel {
+ 
+     override var canBecomeKey: Bool { allowKeyWindow }
+     override var canBecomeMain: Bool { false }
+-
+-    private(set) lazy var follow = WindowFit(self)
+ }
+ 
+ private struct ActorHoverGlanceHostView: View {
+@@ -2429,10 +2438,13 @@ private struct ActorHoverGlanceHostView: View {
+                 .background(GeometryReader { g in
+                     Color.clear.preference(key: HoverGlanceCardSizeKey.self, value: g.size)
+                 })
++                .padding(.top, ActorHoverGlancePlacement.shadowTop)
++                .padding(.bottom, ActorHoverGlancePlacement.shadowBottom)
++                .padding(.horizontal, ActorHoverGlancePlacement.shadowHorizontal)
+             }
+         }
+         // While the card grows or shrinks, the edge next to its AI stays still.
+-        .hangsInItsWindow(state.flippedAbove ? .bottom : .top)
++        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: state.flippedAbove ? .bottom : .top)
+         .onPreferenceChange(HoverGlanceCardSizeKey.self) { size in
+             guard size.width > 10, size.height > 10 else { return }
+             onCardSizeChange(size)
+@@ -2764,8 +2776,8 @@ public final class ActorHoverGlanceController: ObservableObject {
+         let fitted = hosting.fittingSize
+         guard fitted.width > 10, fitted.height > 10 else { return }
+         reposition(cardSize: CGSize(
+-            width: max(ActorHoverGlanceCard.minWidth, ceil(fitted.width)),
+-            height: max(60, ceil(fitted.height))
++            width: max(ActorHoverGlanceCard.minWidth, ceil(fitted.width - ActorHoverGlancePlacement.shadowHorizontal * 2)),
++            height: max(60, ceil(fitted.height - (ActorHoverGlancePlacement.shadowTop + ActorHoverGlancePlacement.shadowBottom)))
+         ))
+     }
+ 
+@@ -2960,7 +2972,7 @@ public final class ActorHoverGlanceController: ObservableObject {
+         if let existing = panel {
+             let placement = place()
+             if state.flippedAbove != placement.flippedAbove { state.flippedAbove = placement.flippedAbove }
+-            existing.follow.fit(placement.panelFrameAppKit)
++            existing.setFrame(placement.panelFrameAppKit, display: true)
+             if ordersPanelFront { existing.orderFront(nil) }
+             return
+         }
+@@ -3022,7 +3034,12 @@ public final class ActorHoverGlanceController: ObservableObject {
+         let hosting = NSHostingView(rootView: ScreenOpener.open("screen:xdive/actor-hover-card") { hostView })
+         // Measured before it is placed, so the card opens centred on its agent at its own size.
+         let fitted = hosting.fittingSize
+-        if fitted.width > 10, fitted.height > 10 { lastCardSize = fitted }
++        if fitted.width > 10, fitted.height > 10 {
++            lastCardSize = CGSize(
++                width: fitted.width - ActorHoverGlancePlacement.shadowHorizontal * 2,
++                height: fitted.height - ActorHoverGlancePlacement.shadowTop - ActorHoverGlancePlacement.shadowBottom
++            )
++        }
+         let placement = place()
+         state.flippedAbove = placement.flippedAbove
+         let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit, panelLevel: panelLevel)
+@@ -3031,7 +3048,6 @@ public final class ActorHoverGlanceController: ObservableObject {
+         hosting.autoresizingMask = [.width, .height]
+         p.contentView = hosting
+         if ordersPanelFront { p.orderFront(nil) }
+-        p.follow.castShadow()
+         self.hostingViewRef = hosting
+         self.panel = p
+     }
+diff --git a/app/Sources/XdiveClient/UI/SettingHelpButton.swift b/app/Sources/XdiveClient/UI/SettingHelpButton.swift
+index bb958365..8efb45aa 100644
+--- a/app/Sources/XdiveClient/UI/SettingHelpButton.swift
++++ b/app/Sources/XdiveClient/UI/SettingHelpButton.swift
+@@ -395,6 +395,7 @@ private final class SettingHelpWindowPresenter {
+             p.hasShadow = false
+             p.level = .floating
+             p.hidesOnDeactivate = true
++            p.ignoresMouseEvents = false
+             p.contentView = hostingView
+             self.panel = p
+             targetPanel = p
+diff --git a/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Notices/NoticeCenter.swift b/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Notices/NoticeCenter.swift
+index 8dfb0f90..3b93bf99 100644
+--- a/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Notices/NoticeCenter.swift
++++ b/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Notices/NoticeCenter.swift
+@@ -6,15 +6,14 @@
+ //   as the web center for the same records: tools/ui/show/notifications/test/center-cases.json holds the steps both must pass.
+ //
+ // NON-NEGOTIABLE INVARIANTS
+-//   1. A record with an id already held updates that one. So does a record whose key the list holds, settled or
+-//      running (an AI's one row): never a second one. A key update that changes state or kind reads as news.
++//   1. A record with an id already held is updated in place. A record whose key the list holds is updated in place
++//      too, settled or running (an AI's one row); a key update that changes state or kind reads as news.
+ //   2. Running work never expires and is never cut by the limit; running work is never grouped.
+ //   3. Repeats of one `group` (settled records) are one row with a count, the first and last time. A record's own
+ //      `count` says how many repeats it stands for, and `since` when the first of them happened.
+ //   4. Quiet records (the record's `quiet`, or a kind row with `"place": "quiet"`) never raise the unread count.
+-//   5. Rows are kept newest first by the time they show, ties newest arrival first. What runs keeps its place, what
+-//      settles or gets another time goes where that time puts it, and nothing else moves a row. Work that ends without
+-//      saying when ended now. A clock that jumps back changes only the time of records that have no `at` of their own.
++//   5. Rows are kept newest first by the time they arrived with, ties newest arrival first; an update keeps its place,
++//      as the web center does. A clock that jumps back changes only the time of records that have no `at` of their own.
+ //   6. The list is cut at the app's limit, oldest settled rows first.
+ //   7. It publishes only what changed: `rows` and `unreadCount` are assigned only when their value differs.
+ //   8. Saving and loading are functions the app gives. Nothing here touches a file, a network or a clock by itself.
+@@ -199,13 +198,9 @@ public final class NoticeCenter: ObservableObject {
+         return taken
+     }
+ 
+-    /// What runs keeps its place. What settles goes where its time puts it, and so does a settled one that gets another
+-    /// time. Nothing else moves a row.
++    /// An update keeps the place the record was given when it arrived, as the web center does: it is not moved by its time.
+     private func replace(_ index: Int, with next: NoticeRecord) {
+-        let held = records[index]
+-        guard !next.running, held.running || held.at != next.at else { records[index] = next; return }
+-        records.remove(at: index)
+-        insert(next)
++        records[index] = next
+     }
+ 
+     private func insert(_ record: NoticeRecord) {
+diff --git a/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Notices/NoticeRecord.swift b/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Notices/NoticeRecord.swift
+index f72c555b..9c3d7d81 100644
+--- a/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Notices/NoticeRecord.swift
++++ b/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Notices/NoticeRecord.swift
+@@ -9,7 +9,6 @@
+ //   1. Reading never throws and never drops a record for a field it does not know.
+ //   2. An update merges into the held record: a field the update does not mention keeps its value (the web's
+ //      `{...stored, ...input}`), and a finish (running work that is no longer running) clears its progress and reads as news.
+-//      Work that ends without saying when ended now.
+ 
+ import Foundation
+ 
+@@ -69,7 +68,7 @@ public struct NoticeAction: Codable, Equatable, Sendable {
+ 
+ public struct NoticeRecord: Codable, Equatable, Identifiable, Sendable {
+     public var id: String
+-    /// The caller's identity for one ongoing thing: a record with the same key is updated, never doubled.
++    /// The caller's identity for one ongoing thing: a live record with the same key is updated in place.
+     public var key: String?
+     /// Repeats of one group are one row with a count.
+     public var group: String?
+@@ -164,20 +163,17 @@ extension NoticeRecord {
+         var fields = dictionary(of: held)
+         for (name, value) in object where !(byKey && name == "read") { fields[name] = value }
+         fields["id"] = held.id
+-        if byKey {
+-            let givesState = object["running"] != nil || object["progress"] != nil
+-            let runningNow = givesState ? (parse(object, now: now)?.running ?? false) : held.running
+-            let finished = held.running && !runningNow
+-            let kindChanged = (object["kind"] as? String).map { $0 != held.kind } ?? false
+-            if finished {
+-                fields["progress"] = NSNull()
+-                fields["running"] = false
+-            }
+-            fields["read"] = held.read && !(finished || kindChanged)
++        guard byKey else { return parse(fields, now: now) }
++        let givesState = object["running"] != nil || object["progress"] != nil
++        let runningNow = givesState ? (parse(object, now: now)?.running ?? false) : held.running
++        let finished = held.running && !runningNow
++        let kindChanged = (object["kind"] as? String).map { $0 != held.kind } ?? false
++        if finished {
++            fields["progress"] = NSNull()
++            fields["running"] = false
+         }
+-        guard var next = parse(fields, now: now) else { return nil }
+-        if held.running, !next.running, number(object["at"]) == nil { next.at = now }
+-        return next
++        fields["read"] = held.read && !(finished || kindChanged)
++        return parse(fields, now: now)
+     }
+ 
+     /// The record as a JSON-like object, the same shape `parse` reads.
+diff --git a/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Parts/BigQuestion.swift b/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Parts/BigQuestion.swift
+index 51dcfb4f..ba95e9cc 100644
+--- a/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Parts/BigQuestion.swift
++++ b/tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Parts/BigQuestion.swift
+@@ -276,9 +276,7 @@ import AppKit
+             already.makeKeyAndOrderFront(nil)
+             return (.later, text)
+         }
+-        // In front of whatever it is asked from, also a menu.
+-        let front = NSWindow.Level(max(NSWindow.Level.modalPanel.rawValue, (NSApp.keyWindow?.level.rawValue ?? 0) + 1))
+-        let panel = Asking(contentRect: .zero, floatingLevel: front, resizable: false), thing = thing()
++        let panel = Asking(contentRect: .zero, floatingLevel: .modalPanel, resizable: false), thing = thing()
+         (panel.isOpaque, panel.backgroundColor, panel.hasShadow, panel.isMovableByWindowBackground) = (false, .clear, true, true)
+         panel.setAccessibilityLabel(words.title)
+         open[words.title] = panel

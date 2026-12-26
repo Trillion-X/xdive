@@ -24,8 +24,6 @@ import XdiveCore
     var opensAtLogin = false { didSet { did.append(opensAtLogin ? "open at login" : "don't open at login") } }
     var macSwitch: CGRect?
     var macWindows: [CGRect] = []
-    private(set) var hears: (([Double]) -> Void)?
-    var keysToTalk = Shortcut.modifierOnly([.control, .option]).keyCaps
     var icon: CGRect? = CGRect(x: 1180, y: 5, width: 30, height: 24)
     var popover: CGRect?
     var screens = [GuideScreen(all: CGRect(x: 0, y: 0, width: 1470, height: 956), free: CGRect(x: 0, y: 37, width: 1470, height: 860))]
@@ -48,9 +46,9 @@ import XdiveCore
         return await calls(app)
     }
     /// Who is on the stage, and whoever is here goes where they are to stand.
-    private(set) var stands: OnStage?
+    private(set) var stands: OnStage?, stood = 0
     func stand(_ who: OnStage?) {
-        stands = who
+        (stands, stood) = (who, stood + 1)
         guard case .them(let at, let size) = who, let one = somebody else { return }
         let look: CursorLook = MacLook.current.rows(), wide = ShowPicture.wide(one.name, says: one.says, look, size: size)
         let high = (look.card.y + look.card.height + (one.says == nil ? 0 : look.card.says.size * 1.4)) * size
@@ -59,10 +57,6 @@ import XdiveCore
     func say(_ words: String, in voice: String) async { did.append("say \(words) in \(voice)") }
     func keep(voice: String) { did.append("keep \(voice)") }
     func tidy() { did.append("tidy") }
-    func listen(_ hears: (([Double]) -> Void)?) {
-        did.append(hears == nil ? "stop listening" : "listen")
-        self.hears = hears
-    }
     func copyTheCall() { did.append("copy") }
     func bringTheVoice() { did.append("voice") }
     func agree() {
@@ -74,6 +68,7 @@ import XdiveCore
         did.append("show round")
         showsRound = then
     }
+    func clearTheIcon() { popover = nil }
     func remember(_ beat: FirstMinute.Beat?) { did.append("remember \(beat?.rawValue ?? "nothing")") }
 
     /// The guide as it stands when this card shows, on a stage of this size.
@@ -83,7 +78,7 @@ import XdiveCore
         if then == "ready" { world.here = world.here.map { var app = $0; app.isIn = true; return app } }
         if then == "anew" { world.chats = (["Claude Desktop"], false) }
         if ["comes", "next", "failed"].contains(then) { world.starts = world.here.prefix(then == "next" ? 2 : 1).map(\.id) }
-        if ["voice", "you", "ready", "bye"].contains(beat) { world.facts = .init(agreed: true, hands: true, eyes: true, ears: true, hasVoices: true) }
+        if ["voice", "you", "ready", "bye"].contains(beat) { world.facts = .init(agreed: true, hands: true, eyes: true, hasVoices: true) }
         if ["hi", "voice"].contains(beat) {
             world.somebody = AIHere(name: "Juno", app: "Claude Code", says: beat == "hi" ? "Hi Sam! Nice to see you." : nil, at: CGRect(x: 640, y: 350, width: 190, height: 60))
             world.facts.somebodyIsHere = true
@@ -96,10 +91,7 @@ import XdiveCore
         case "on":
             (world.macSwitch, world.macWindows) = (CGRect(x: 900, y: 300, width: 38, height: 22), [CGRect(x: 500, y: 200, width: 480, height: 400)])
             guide.press()
-        case "done" where beat == "ears":
-            guide.press()
-            world.facts.ears = true
-            guide.look(now: 0)
+        case "yes": guide.press()
         case "done", "answered":
             guide.said(to: "Juno")
             if then == "answered" { world.somebody?.says = "Let’s start small: what’s on your list today?" }
@@ -120,7 +112,7 @@ import XdiveCore
         let guide = guide(showing: card, stage: size), stage = ShowStage(size: size, pointer: CGPoint(x: size.width * 0.4, y: size.height * 0.42), windows: windows), places = StepsPlaces(stage: stage)
         var now = ShowNow(show, at: show.ends, alive: 70, on: stage, name: ""), steps = StepsLight(after: now, isLit: true)
         if guide.stage == nil { steps.rise(at: -100) }
-        steps.go(to: .init(guide, after: now, show, places, at: 1.4, onStage: { $0 }), at: 0, by: 100, home: .zero, unit: stage.unit)
+        steps.go(to: .init(guide, after: now, show, places, at: StepsPlaces.still, onStage: { $0 }), at: 0, by: 100, home: .zero, unit: stage.unit)
         steps.paint(&now, at: 0)
         func paint(_ view: some View) -> CGImage? {
             let painter = ImageRenderer(content: view.frame(width: size.width, height: size.height, alignment: .topLeading).environment(\.livingAvatarStatic, true))
@@ -137,8 +129,7 @@ import XdiveCore
             GuideView.placed(guide.pointer).environment(\.colorScheme, isDark ? .dark : .light)
         })
         let high = CGFloat(Int(size.height * scale)), all = CGRect(x: 0, y: 0, width: CGFloat(Int(size.width * scale)), height: high)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let page = CGContext(data: nil, width: Int(all.width), height: Int(high), bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
-              let lit = light.picture(now, scale: scale) else { return nil }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let page = CGContext(data: nil, width: Int(all.width), height: Int(high), bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         page.interpolationQuality = .high
         if let under { page.draw(under, in: all) }
         if let settings {  // where Settings would be
@@ -146,7 +137,8 @@ import XdiveCore
             page.addPath(CGPath(roundedRect: CGRect(x: settings.minX * scale, y: high - settings.maxY * scale, width: settings.width * scale, height: settings.height * scale), cornerWidth: 12 * scale, cornerHeight: 12 * scale, transform: nil))
             page.fillPath()
         }
-        page.draw(lit, in: all)
+        if steps.soft.share > 0, let soft = page.makeImage().flatMap({ steps.soft.over($0, area: CGRect(origin: .zero, size: size), isDark: isDark, atLeast: steps.light.dark, shade: steps.shade) }) { page.draw(soft, in: all) }
+        if let lit = page.makeImage().flatMap({ light.picture(now, over: $0, scale: scale) }) { page.draw(lit, in: all) }
         if let over { page.draw(over, in: all) }
         return page.makeImage()
     }
@@ -154,7 +146,7 @@ import XdiveCore
     /// Whoever is here, as the app's own cursors draw them: over everything else.
     static func cursor(of somebody: AIHere, size: CGFloat = 1) -> some View {
         let look: CursorLook = MacLook.current.rows(), minute: FirstMinuteLook = MacLook.current.rows(), tint = Color(hex: minute.tints["claude-code"] ?? "")
-        let face = ActorIdentityStack(actorId: somebody.name, size: look.sized(size).card.face, provider: "claude")
+        let card = look.sized(size).card, face = ActorIdentityStack(actorId: somebody.name, size: card.face, provider: "claude", bareLogos: true, cutOut: FaceCutOut(card.figure, status: .working, look: .current))
         return CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: face.totalWidth, light: tint) { face }, size: size)
             .offset(x: somebody.at.minX, y: somebody.at.minY)
     }

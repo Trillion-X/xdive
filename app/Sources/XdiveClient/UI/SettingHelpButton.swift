@@ -395,7 +395,6 @@ private final class SettingHelpWindowPresenter {
             p.hasShadow = false
             p.level = .floating
             p.hidesOnDeactivate = true
-            p.ignoresMouseEvents = false
             p.contentView = hostingView
             self.panel = p
             targetPanel = p

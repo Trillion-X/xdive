@@ -20,6 +20,7 @@ pub mod kaldi_fbank;
 pub mod model_files;
 pub mod own_voice;
 pub mod own_voice_echo;
+pub mod own_voice_level;
 pub mod parakeet_stt;
 pub mod ring_buffer;
 pub mod session_ws;
@@ -168,6 +169,21 @@ pub struct HeardUtterance {
     /// Those of them who have not heard it yet.
     waits_for: Vec<String>,
     pub ts_ms: i64,
+    /// Which one it was. Two can come in the same moment.
+    number: u64,
+}
+
+impl HeardUtterance {
+    /// It stands in this message, and they don't have it yet. "ok" doesn't stand in "Look at this book". A message leaves out empty lines
+    /// and cuts a very long one short, so only the words count, and of a long line its beginning.
+    fn is_new_in(&self, message: &str, who: &str) -> bool {
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (message, line) = (words(message), words(&self.text));
+        let begins = line.char_indices().nth(400).map_or(&line[..], |(at, _)| &line[..at]);
+        let ends_here = |beside: Option<char>| !beside.is_some_and(char::is_alphanumeric);
+        let is_all_of_it = |at: usize| ends_here(message[..at].chars().next_back()) && (begins.len() < line.len() || ends_here(message[at + begins.len()..].chars().next()));
+        self.waits_for.iter().any(|other| other.eq_ignore_ascii_case(who)) && message.match_indices(begins).any(|(at, _)| is_all_of_it(at))
+    }
 }
 
 #[derive(Default)]
@@ -1197,11 +1213,14 @@ impl VoiceRuntime {
         if heard.lines.len() >= 64 {
             heard.lines.pop_front();
         }
+        heard.count += 1;
+        let number = heard.count;
         heard.lines.push_back(HeardUtterance {
             text: text.to_string(),
             target_actors: targets.to_vec(),
             waits_for: targets.to_vec(),
             ts_ms: crate::state::now_epoch_ms(),
+            number,
         });
         let has_it = |who: &&String| {
             let at = heard.listening.iter().position(|(_, names)| is_one_of(names, who));
@@ -1241,11 +1260,40 @@ impl VoiceRuntime {
         !self.heard.lock().unwrap().listening.is_empty()
     }
 
-    /// Everything up to then reached them as a message, so they don't hear it again when they listen.
-    pub fn has_read(&self, who: &str, until_ms: i64) {
+    /// `send` gives somebody this message, and says whether it went well. What is in it they have read from the start: when they listen
+    /// while they still answer, they hear what comes next. When it fails, it waits for them again. What was said since it was put
+    /// together isn't in it, and comes with the next one.
+    pub fn send_as_message<T>(&self, who: &str, message: &str, send: impl FnOnce() -> (T, bool)) -> T {
+        let is_who = |other: &String| other.eq_ignore_ascii_case(who);
+        let mut read = Vec::new();
+        {
+            let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+            for line in heard.lines.iter_mut().filter(|line| line.is_new_in(message, who)) {
+                line.waits_for.retain(|other| !is_who(other));
+                read.push(line.clone());
+            }
+            heard.lines.retain(|line| line.target_actors.is_empty() || !line.waits_for.is_empty());
+        }
+        let (sent, went_well) = send();
+        if went_well {
+            return sent;
+        }
         let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
-        heard.lines.iter_mut().filter(|line| line.ts_ms <= until_ms).for_each(|line| line.waits_for.retain(|other| !other.eq_ignore_ascii_case(who)));
-        heard.lines.retain(|line| line.target_actors.is_empty() || !line.waits_for.is_empty());
+        for line in read {
+            let at = heard.lines.iter().position(|kept| kept.number >= line.number).unwrap_or(heard.lines.len());
+            match heard.lines.get_mut(at) {
+                // Others still have to hear it, too.
+                Some(kept) if kept.number == line.number => kept.waits_for.push(who.to_string()),
+                _ => heard.lines.insert(at, HeardUtterance { waits_for: vec![who.to_string()], ..line }),
+            }
+        }
+        self.heard_bell.notify_all();
+        sent
+    }
+
+    /// Whether something in this message is new to them: they have neither heard nor read it.
+    pub fn is_news(&self, who: &str, message: &str) -> bool {
+        self.heard.lock().unwrap_or_else(|e| e.into_inner()).lines.iter().any(|line| line.is_new_in(message, who))
     }
 
     /// Pure voice I/O settings persisted in `~/.xdive/voice-config.json`
@@ -1695,12 +1743,42 @@ mod voice_stack_tests {
         assert_eq!(line.unwrap().text, "now");
         assert!(heard.saturating_duration_since(said) < Duration::from_secs(5));
 
-        // What came as a message is not heard again. What comes after it is.
-        rt.has_read("T3:one", crate::state::now_epoch_ms());
-        assert_eq!((hear(&["t3:one"]), hear(&["t3:two"]).as_deref(), hear(&["t3:two"]).as_deref()), (None, Some("now"), Some("and this")));
-        rt.enqueue_heard_line("later", &both);
-        rt.has_read("t3:one", 0);
-        assert_eq!(hear(&["t3:one"]).as_deref(), Some("later"));
+        // What comes as a message is not heard again, not even while they still answer it. What is said meanwhile is.
+        let next = "[voice] meanwhile";
+        let sent = rt.send_as_message("T3:one", "[voice] and this", || {
+            assert_eq!((hear(&["t3:one"]), rt.is_news("t3:one", "[voice] and this")), (None, false));
+            rt.enqueue_heard_line("meanwhile", &both);
+            assert!(rt.is_news("T3:one", next));
+            assert_eq!((hear(&["t3:one"]).as_deref(), rt.is_news("t3:one", next)), (Some("meanwhile"), false), "and then there is nothing left to send them");
+            ("sent", true)
+        });
+        assert_eq!((sent, hear(&["t3:one"])), ("sent", None));
+        assert_eq!([(); 4].map(|()| hear(&["t3:two"])), [Some("now"), Some("and this"), Some("meanwhile"), None].map(|line| line.map(String::from)));
+
+        // A message that fails: they hear it after all, in its place and once. Nobody else notices.
+        for line in ["first", "second"] {
+            rt.enqueue_heard_line(line, &both);
+        }
+        assert_eq!(hear(&["t3:two"]).as_deref(), Some("first"));
+        rt.send_as_message("t3:one", "[coalesced 2 turns over 1.3s]\n[+0.0s] [voice] first\n[+1.3s] [voice] second", || {
+            rt.enqueue_heard_line("third", &both);
+            ((), false)
+        });
+        assert_eq!([(); 4].map(|()| hear(&["t3:one"])), [Some("first"), Some("second"), Some("third"), None].map(|line| line.map(String::from)));
+        assert_eq!([(); 3].map(|()| hear(&["t3:two"])), [Some("second"), Some("third"), None].map(|line| line.map(String::from)));
+
+        // What is said between putting a message together and sending it isn't in it. It comes with the next one, or they hear it.
+        for line in ["Look at this book.", "ok", "Which one?"] {
+            rt.enqueue_heard_line(line, &both[..1]);
+        }
+        rt.send_as_message("t3:one", "[voice] Look at this book.", || ((), true));
+        assert!(rt.is_news("t3:one", "[coalesced 2 turns over 0.4s]\n[+0.0s] [voice] ok\n[+0.4s] [voice] Which one?"));
+        assert_eq!([(); 3].map(|()| hear(&["t3:one"])), [Some("ok"), Some("Which one?"), None].map(|line| line.map(String::from)));
+        // A message leaves out empty lines, and ends a very long one early. They have read it all the same.
+        let long = format!("Read this:\n\n\n\n{}", "word ".repeat(3000));
+        rt.enqueue_heard_line(&long, &both[..1]);
+        rt.send_as_message("t3:one", &format!("[voice] Read this:\n\n{}…", "word ".repeat(1500)), || ((), true));
+        assert_eq!(hear(&["t3:one"]), None);
         assert!(rt.hear(&["t3:one".to_string()], Duration::from_secs(20), || true).is_none(), "it stops when it is told to");
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -24,6 +24,8 @@ import XdiveCore
     private let guide: FirstMinuteGuide
     private let isCalm: Bool
     private let floor: ShowFloor
+    /// The other screens, which go dark with it.
+    private var others: [(floor: ShowFloor, frame: CGRect)] = []
     private let screen: NSScreen
     /// The screen it plays on.
     var display: CGDirectDisplayID? { (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value }
@@ -42,6 +44,8 @@ import XdiveCore
     /// The light of the steps, once the film is over.
     private var steps: StepsLight?
     private var bells = 0
+    /// How loud the music under the steps is to be.
+    private var under: Double?
     private var lastCard: String?
     /// The film is over, or there was none: the steps begin.
     var onSteps: (() -> Void)?
@@ -67,6 +71,7 @@ import XdiveCore
         light?.hang(ShowDesks.pictures(show, stage: stage, wallpaper: desktop.wallpaper, windows: desktop.windows, isDark: desktop.isDark))
         guide.stage = CGRect(origin: corner, size: stage.size)
         guide.onDone = { [weak self] in self?.happened($0, $1) }
+        guide.onAllow = { [weak self] in self?.allowed($0) }
         guide.onReady = { [weak self] in self?.rise() }
         raise()
     }
@@ -88,8 +93,9 @@ import XdiveCore
                 window.contentView = floor
                 window.onPress = { [weak self] in self?.press() }
             } else {
-                window.backgroundColor = .black
-                window.ignoresMouseEvents = true
+                let other = ShowFloor(on: one, nil)
+                others.append((other, OwnControls.shared(one.frame)))
+                (window.contentView, window.ignoresMouseEvents) = (other, true)
             }
             windows.append(window)
         }
@@ -136,7 +142,7 @@ import XdiveCore
     }
 
     private func open() {
-        windows.dropFirst().forEach { $0.alphaValue = 0; $0.orderFrontRegardless() }
+        windows.dropFirst().forEach { $0.orderFrontRegardless() }
         NSApp.activate()
         windows.first?.makeKeyAndOrderFront(nil)
         let link = windows.first?.contentView?.displayLink(target: self, selector: #selector(frame(_:)))
@@ -174,7 +180,11 @@ import XdiveCore
             // A Mac without a graphics card, like one inside another computer: dark all the same, so that every word can be read.
             floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
         }
-        windows.dropFirst().forEach { $0.alphaValue = picture.light.dark }
+        if let steps { floor.dark.show(steps.soft, in: CGRect(origin: corner, size: stage.size), atLeast: steps.light.dark, shade: steps.shade) }
+        for other in others {
+            other.floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
+            if let steps { other.floor.dark.show(steps.soft, in: other.frame, atLeast: steps.light.dark, shade: steps.shade) }
+        }
         if let ends = steps?.ends, now > ends { end() }
     }
 
@@ -218,14 +228,14 @@ import XdiveCore
 
     private func beginSteps(isLit: Bool, at now: Double) {
         guard steps == nil, let window = windows.first else { return }
-        steps = StepsLight(after: rest(at: now), isLit: isLit)
+        steps = StepsLight(after: rest(at: now), isLit: isLit, isCalm: isCalm)
         model.part = .isOver
         // From here on the keys are for what stands there. Esc is "later".
         window.onPress = nil
         window.onCancel = { [weak self] in self?.guide.goOn() }
         windows.forEach { $0.level = Self.below }
         sound.play(.under, at: now + (isLit ? 1.5 : 0.2), again: true, level: 0)
-        sound.bring(.under, to: 0.6, over: 5)
+        bring(under: guide.look.music.alone, over: 5)
         onSteps?()
     }
 
@@ -236,22 +246,33 @@ import XdiveCore
         var picture = rest(at: now)
         let icon = guide.world.icon.map(onStage), corner = CGPoint(x: stage.size.width - 60, y: 12)
         let home = icon.map { CGPoint(x: $0.midX, y: $0.midY) }.flatMap { CGRect(origin: .zero, size: stage.size).contains($0) ? $0 : nil } ?? corner
-        steps?.go(to: .init(guide, after: picture, show, places, at: isCalm ? nil : Date.timeIntervalSinceReferenceDate, onStage: onStage), at: now, by: passed, home: home, unit: stage.unit)
+        steps?.go(to: .init(guide, after: picture, show, places, at: isCalm ? StepsPlaces.still : Date.timeIntervalSinceReferenceDate, onStage: onStage), at: now, by: passed, home: home, unit: stage.unit)
         steps?.paint(&picture, at: now)
         // What macOS puts there is theirs to click, and an AI that speaks is heard over the music.
-        let isAsked = !guide.macWindows.isEmpty, speaks = guide.speaks != nil || (guide.somebody != nil && guide.world.somebody?.says != nil)
+        let isAsked = !guide.macWindows.isEmpty, speaks = guide.speaks != nil || guide.world.somebody?.isSpeaking == true
         if let window = windows.first, window.ignoresMouseEvents != isAsked { window.ignoresMouseEvents = isAsked }
-        if steps?.rises == nil { sound.bring(.under, to: speaks ? 0.18 : 0.6, over: 0.8) }
+        if steps?.rises == nil { bring(under: speaks ? guide.look.music.voice : guide.look.music.alone, over: 0.8) }
         if guide.card?.id != lastCard {
             // Back from Settings, or from an answer: the keys are the stage's again.
             if guide.card?.isOnStage == true, !guide.world.isWriting { NSApp.activate(); windows.first?.makeKey() }
-            if guide.card?.id == "ready" {
-                sound.bring(.under, to: 0, over: 1.2)
-                sound.play(.ready, at: now)
-            }
+            if guide.card?.id == "ready" { sound.play(.ready, at: now) }
             lastCard = guide.card?.id
         }
         return picture
+    }
+
+    /// It goes there once, and isn't told again on the way: it would begin anew each time and never arrive as slowly as it should.
+    private func bring(under level: Double, over seconds: Double) {
+        guard level != under else { return }
+        under = level
+        sound.bring(.under, to: Float(level), over: seconds)
+    }
+
+    /// They said yes, and macOS takes a moment. The light comes in from where the AI looks, or what it wrote is sent.
+    private func allowed(_ beat: FirstMinute.Beat) {
+        guard beat == .eyes else { return sound.ring(ShowSound.Bell.key.rawValue, after: isCalm ? 0 : StepsHands.quick) }
+        sound.ring(.lamp)
+        if let at = steps?.light.on { steps?.ring(from: at, far: 1500 * stage.unit, strong: 0.6, at: CACurrentMediaTime()) }
     }
 
     /// A step is done, or an app is in: a bell higher than the last, and a ring of light from where it was.
@@ -273,10 +294,12 @@ import XdiveCore
 
     /// It is over. Before it is day, only when somebody asks for the first minute anew.
     func end() {
+        let (windows, sound, onEnd, intoTour) = (windows, sound, onEnd, steps?.rises?.intoTour == true)
         frames?.invalidate()
         frames = nil
+        // Its last card comes by day. That is heard too, and so is its way home.
+        (guide.onLast, guide.onHome) = ({ sound.ring(.last) }, { sound.ring(.flies) })
         guide.stage = nil
-        let (windows, sound, onEnd, intoTour) = (windows, sound, onEnd, steps?.rises?.intoTour == true)
         self.windows = []
         NSAnimationContext.runAnimationGroup { context in
             // The dark of a tour comes up under this one, so it never gets light in between.
@@ -285,22 +308,14 @@ import XdiveCore
         } completionHandler: {
             MainActor.assumeIsolated { windows.forEach { $0.orderOut(nil) } }
         }
-        // The last chord may ring out.
-        Task { @MainActor in
-            ShowSound.Piece.allCases.forEach { sound.bring($0, to: 0, over: 5) }
-            for _ in 0..<52 {
-                sound.go(by: 0.1)
-                try? await Task.sleep(for: .seconds(0.1))
-            }
-            sound.end()
-        }
+        sound.rest(over: 5)  // the last chord may ring out
         onEnd?()
     }
 }
 
-/// The whole of one screen, for the light to fall on.
+/// The whole of one screen: the dark with the light on one thing (`LightOn`), and over it the paper the lamp and the rings are drawn on.
 final class ShowFloor: NSView {
-    let paper = CAMetalLayer()
+    let dark = LightOnView(), paper = CAMetalLayer()
 
     @MainActor init(on screen: NSScreen, _ light: ShowLight?) {
         super.init(frame: NSRect(origin: .zero, size: screen.frame.size))
@@ -309,7 +324,13 @@ final class ShowFloor: NSView {
         (paper.device, paper.pixelFormat, paper.isOpaque, paper.frame) = (light?.device, ShowLight.onScreen, false, bounds)
         (paper.wantsExtendedDynamicRangeContent, paper.colorspace) = (true, CGColorSpace(name: CGColorSpace.extendedSRGB))
         (paper.contentsScale, paper.drawableSize) = (scale, CGSize(width: frame.width * scale, height: frame.height * scale))
-        layer?.addSublayer(paper)
+        let page = NSView(frame: bounds)
+        page.wantsLayer = true
+        page.layer?.addSublayer(paper)
+        for one in [dark, page] {
+            (one.frame, one.autoresizingMask) = (bounds, [.width, .height])
+            addSubview(one)
+        }
     }
 
     required init?(coder: NSCoder) { nil }

@@ -1,0 +1,16 @@
+diff --git a/crates/xdive-daemon/src/surfaces_party.rs b/crates/xdive-daemon/src/surfaces_party.rs
+index cffaa89f..1a53cb88 100644
+--- a/crates/xdive-daemon/src/surfaces_party.rs
++++ b/crates/xdive-daemon/src/surfaces_party.rs
+@@ -2837,7 +2837,10 @@ impl SurfacesPartyStore {
+     /// The room the person is in. A running share has an address of its own (`room_<hex>`): nobody is in that one, and no
+     /// list shows it.
+     pub fn active_room_id(&self) -> String {
+-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).default_active_room_id.clone()
++        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
++        g.active_room_id
++            .clone()
++            .unwrap_or_else(|| g.default_active_room_id.clone())
+     }
+ 
+     pub fn list_rooms(&self) -> (String, Vec<Value>) {

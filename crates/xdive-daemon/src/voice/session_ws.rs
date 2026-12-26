@@ -1234,11 +1234,9 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         .spawn(move || {
             let mut last_json = String::new();
             while !stop_actors_poll_bg.load(Ordering::Acquire) {
-                for _ in 0..25 {
-                    if stop_actors_poll_bg.load(Ordering::Acquire) {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(100));
+                thread::park_timeout(Duration::from_millis(2500)); // the end of the session wakes it
+                if stop_actors_poll_bg.load(Ordering::Acquire) {
+                    return;
                 }
                 let actors = state_actors_poll.list_actors(None)["actors"].clone();
                 // Compare structural identity (id, name, status, speaking) only so hovering an
@@ -1372,6 +1370,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         let _ = h.join();
     }
     if let Ok(h) = actors_poll_handle {
+        h.thread().unpark();
         let _ = h.join();
     }
     if let Ok(h) = rpc_bridge_handle {
@@ -1596,6 +1595,7 @@ fn handle_binary_frame(
             } => {
                 // Verify genuine owner barge-in BEFORE stopping Kokoro playback:
                 // - When WeSpeaker + enrolled owner voiceprint are available, require owner match!
+                // - Without a saved voice the microphone has already waited for somebody clearly louder than xdive's own voice.
                 // - Under `software-ducking-only` (no hardware AEC), never auto-barge-in without
                 //   confirmed owner verification (explicit Escape/Stop/triple_clap/shhh still work).
                 let gate = state.voice_runtime().speaker_gate();
@@ -2488,7 +2488,7 @@ fn handle_text_frame(
         }
 
         "computer.command.results" => {
-            sess.screen.resolve_command_results(data);
+            sess.screen.take_from(&sess.session_id, |hub| hub.resolve_command_results(data));
         }
 
         "ax.result" | "ax.elements" => {
@@ -3267,8 +3267,7 @@ fn spawn_early_pause_worker(
                                         .filter(|t| state_exec.peer_supports_live_stream(t))
                                         .collect();
                                     if !stream_targets.is_empty() {
-                                        state_exec
-                                            .enqueue_heard_line(&text, &stream_targets);
+                                        state_exec.tell(&text, &stream_targets, None);
                                     }
                                     Ok(String::new())
                                 },
@@ -3424,6 +3423,7 @@ fn spawn_audio_turn_worker(
                     None,
                 );
                 if echo_eval.is_echo {
+                    state.tts_echo().heard_own_words(clip_rms);
                     eprintln!(
                         "[voice] turn={turn_id} vad_end_ms={vad_end_ms} dropped=self_echo reason={} backend={} speaker_gate_decision={gate_decision_lbl} score={gate_score_opt:?} is_me={gate_is_me} lexical_echo={:?} captured_during_tts={during_tts} text={:?}",
                         echo_eval.reason,

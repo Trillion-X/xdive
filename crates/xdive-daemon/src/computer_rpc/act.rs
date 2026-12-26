@@ -60,6 +60,8 @@ struct Aim {
     window: Option<String>,
     /// It presses something, and nobody can tell what.
     is_unknown: bool,
+    /// Several windows have something at that place, and the list doesn't say which is in front.
+    lies_over_another: bool,
     place: Option<(i32, i32)>,
 }
 
@@ -380,6 +382,9 @@ impl Call<'_> {
             let (list, is_now) = self.hub.things(None, MAY_TAKE);
             if let Some(list) = list.filter(|_| is_now) {
                 let at = if holds_the_mouse { list.pointer } else { places.last().copied() }; // a drag counts by where it ends
+                if at.iter().chain(&places).any(|at| list.is_closed(*at)) {
+                    return Err(line::error("password_manager").to_string().into()); // and nobody is asked about what lies under it
+                }
                 // Any of them can be the one in front, so the riskiest is judged.
                 let check = line.for_the_check(&line.for_places(&places));
                 let here = at.map(|(x, y)| things_at((x.into(), y.into()), &list, &self.policy)).unwrap_or_default();
@@ -422,7 +427,7 @@ impl Call<'_> {
             Some((_, n)) => line.for_thing(*n),
             None => (line.for_places(&places), ""),
         };
-        Ok(Aim { wire, handle, action, on, is_alone, key, window, is_unknown, place })
+        Ok(Aim { wire, handle, action, on, is_alone, key, window, is_unknown, lies_over_another, place })
     }
 
     /// What xDive's own check says about something that is done to these things.
@@ -605,7 +610,10 @@ impl Call<'_> {
         }
         self.landed = answer["landed"] != false;
         let is_sent = !matches!(self.mode.as_str(), "dry-run" | "guide");
-        let on = went_to(line, aim.on.first(), &answer["observed"], is_sent, &self.policy);
+        let on = match aim.lies_over_another {
+            true if is_sent => pressed_there(&answer["observed"], &self.policy),
+            _ => went_to(line, aim.on.first(), &answer["observed"], is_sent, &self.policy),
+        };
         if let Some(why) = self.stopped.get().filter(|_| answer["ok"] != true) {
             return Did::not(why.to_string());
         }
@@ -664,6 +672,16 @@ fn not_allowed(question: &str, answer: Option<bool>) -> String {
     match answer {
         Some(_) => format!("declined: the person was asked '{question}?' and said no"),
         None => format!("not done: the person was asked '{question}?' and did not answer. Tell them what you need, and try again when they are there"),
+    }
+}
+
+/// What a click by its place pressed where several windows lie, as the app saw it. Only what it pressed itself has a name: after
+/// a click with the mouse it says what has the keyboard, and that can be anything.
+fn pressed_there(observed: &Value, policy: &TargetResolverPolicy) -> String {
+    let own = |key: &str| observed[key].as_str().map(String::from);
+    match own("role").filter(|_| matches!(observed["via"].as_str(), Some("ax-press" | "ax-focus"))) {
+        Some(role) => format!(", {}", said(&AxElementRecord { role, title: own("title"), label: own("label"), ..AxElementRecord::default() }, policy)),
+        None => ", but what it pressed there isn't known. Look whether it did what you meant, or name the thing".to_string(),
     }
 }
 

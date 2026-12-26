@@ -1,0 +1,28 @@
+{
+  "_about": "\"May your AIs see your screen?\" when it is asked outside the first minute (XdiveApp/AskToSee.swift). The window is the shared big question (big-question.json); its words are the card `eyes` in first-minute.json, and so is the cursor's colour. scene: what stands over the words, `wide` and `high` in points. It shows a stage `stage` wide in small, with the plain windows that stand there, side by side; `lines` is how long the lines in one are, as parts of its width. `dark` is how strong a window is where no light falls, `lit` where the cursor looks, `glow` the light itself, and `far` how far that reaches on the stage. `cursor`: how big it is against its size on the desktop. `still`: the second of the scene that a picture shows, and whoever has motion reduced. choice: what is shared; `name` and `apps` are said by VoiceOver.",
+  "scene": {
+    "wide": 440,
+    "high": 132,
+    "stage": 1400,
+    "windows": [
+      { "x": 0, "y": 84, "width": 400, "height": 292, "lines": [0.62, 0.86, 0.46] },
+      { "x": 446, "y": 24, "width": 508, "height": 372, "lines": [0.44, 0.9, 0.82, 0.88, 0.56] },
+      { "x": 1000, "y": 84, "width": 400, "height": 292, "lines": [0.5, 0.74, 0.9] }
+    ],
+    "dark": 0.08,
+    "lit": 0.4,
+    "glow": 0.1,
+    "far": 350,
+    "cursor": 1.6,
+    "still": 2.6
+  },
+  "choice": {
+    "name": "What an AI may see",
+    "screen": "The whole screen",
+    "app": "Only one app",
+    "pick": "Pick an app",
+    "apps": "The app an AI may see",
+    "wide": 256,
+    "appWide": 174
+  }
+}

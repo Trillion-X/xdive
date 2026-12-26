@@ -5,11 +5,11 @@ import XdiveCore
 
 struct TourLook: LookRows {
     static var key: String { "tour" }
-    struct Seconds: Codable, Sendable { var looks, reads, letter, finds, waits: Double }
+    struct Seconds: Codable, Sendable { var looks, reads, letter, finds, waits, circles: Double }
     struct Words: Codable, Sendable {
         var show, go_on, done, stop, missing, by: String
     }
-    var dark, beam, pool, wide, around, corner, from, music: Double
+    var beam, music, air: Double
     var seconds: Seconds
     var words: Words
 }
@@ -76,10 +76,15 @@ enum TourFact: Equatable, Sendable {
     func begins()
     /// Where this is now. Nil: it isn't to be seen.
     func place(of target: Tour.Target) -> CGRect?
+    /// What the eye takes for it, in its own shape: a field with the box it stands in, a card with its corners. And what the light falls
+    /// on: that, or the small window it is in. Half a window in the light looks torn.
+    func shape(of target: Tour.Target, at place: CGRect) -> (thing: LitThing, lit: LitThing)
     /// The screen a step needs opens.
     func open(_ screen: String)
     func press(_ target: Tour.Target)
     func write(_ text: String, into target: Tour.Target) async
+    /// Something with a name on the screen, to go round. Nil: there is nothing, or nobody may look.
+    func something() async -> HandThing?
     /// The keycaps of a shortcut, and which modifiers are down now.
     func keys(_ shortcut: String) -> [String]
     var held: NSEvent.ModifierFlags { get }
@@ -98,9 +103,8 @@ enum TourFact: Equatable, Sendable {
     struct Light: Equatable {
         /// Dark round `thing`. Else it is day.
         var isDark = false
-        var thing: CGRect?
-        /// It means no thing, so the light falls on what is said here.
-        var words: CGPoint?
+        /// When it means no thing, the light falls on what is said: on its card.
+        var thing: LitThing?
     }
 
     let pointer: GuideCursor
@@ -114,11 +118,20 @@ enum TourFact: Equatable, Sendable {
     var onDone: ((CGPoint) -> Void)?
     var onPress: ((CGPoint) -> Void)?
     var onEnd: (() -> Void)?
+    /// It goes round this now, this way, and draws. Nil: that may go again.
+    var onCircle: (((thing: HandThing, way: [CGPoint])?) -> Void)?
 
     private var now = 0.0, isFirst = true, isLast = false
     /// Where the thing is, when it was there last, and since when its words can be read.
-    private var thing: CGRect?, seen = 0.0, reads: Double?
+    private var thing: CGRect?, shape: (thing: LitThing, lit: LitThing)?, seen = 0.0, reads: Double?
     private var isActing = false, hasActed = false, hasOpened = false
+    /// Before it is their turn to circle something, it does that itself, round something that is really there.
+    private enum Example: Equatable {
+        case looks, goes(HandThing), draws(HandThing), drawn(HandThing)
+        var thing: HandThing? { switch self { case .looks: nil; case .goes(let thing), .draws(let thing), .drawn(let thing): thing } }
+        var isDone: Bool { if case .drawn = self { true } else { false } }
+    }
+    private var example: Example?, way: [CGPoint] = [], isCircled = false
     /// They pressed "Show me", or want to go on.
     private var isAsked = false, goesOn = false
     /// What the service knows, and how often it didn't answer.
@@ -150,6 +163,7 @@ enum TourFact: Equatable, Sendable {
 
     private func end() {
         (step, thing) = (nil, nil)
+        forget()
         pointer.say(nil)
         onEnd?()
     }
@@ -159,9 +173,40 @@ enum TourFact: Equatable, Sendable {
         if step != nil { onDone?(thing.map { CGPoint(x: $0.midX, y: $0.midY) } ?? pointer.glide.current) }
         (step, self.isLast, thing, seen, reads, told) = (next, isLast, nil, now, nil, nil)
         (isActing, hasActed, hasOpened, isAsked, goesOn) = (false, false, false, false, false)
+        forget()
         world.begins()
         pointer.show(true)
+        if next.keys == "talk", !world.isListening { find(for: next) }
         _ = look(now: now)
+    }
+
+    private func find(for step: Tour.Step) {
+        example = .looks
+        Task { [weak self, world] in
+            let thing = await world.something()
+            guard let self, self.step?.id == step.id, example == .looks else { return }
+            example = thing.map(Example.goes)
+            way = thing.map { Self.way(round: $0.rect, air: look.air) } ?? []
+        }
+    }
+
+    /// Once round it and a little further, wide and not quite even, as a hand goes.
+    static func way(round thing: CGRect, air: Double) -> [CGPoint] {
+        (0...72).map { one in
+            let part = Double(one) / 72, angle = (0.2 + part * 2.16) * .pi, out = 1 + 0.045 * sin(angle * 2 + 0.7) - 0.05 * part
+            return CGPoint(x: thing.midX + (thing.width / 2 + air) * out * cos(angle), y: thing.midY + (thing.height / 2 + air) * out * sin(angle))
+        }
+    }
+
+    /// Its example is over, and what it drew goes.
+    private func forget() {
+        pointer.stopDrawing()
+        example = nil
+        clear()
+    }
+    private func clear() {
+        if isCircled { onCircle?(nil) }
+        isCircled = false
     }
 
     /// Looks at what is true now, and says in how many seconds to look again.
@@ -170,11 +215,16 @@ enum TourFact: Equatable, Sendable {
         guard let step else { return 1 }
         tell(world.facts, about: step)
         thing = step.target.flatMap(world.place)
+        shape = step.target.flatMap { target in thing.map { world.shape(of: target, at: $0) } }
         if thing != nil || step.target == nil { seen = now } else if !hasOpened, let screen = step.target?.screen {
             hasOpened = true
             world.open(screen)
         }
-        pointer.stand(at: spot, now: now)
+        // They are quicker than its example, or it is their turn now.
+        if example?.isDone == false, !down.isEmpty { forget() } else if isTheirTurn { clear() }
+        // What they are about to press stays where it is, until the step is another one or xdive presses something itself.
+        let stays = pointer.isUnderTheHand && !isActing && !wantsToAct && pointer.card?.id.hasPrefix(step.id) == true
+        if !stays, !pointer.isDrawing { pointer.stand(at: spot, now: now) }
         settle()
         return step.keys == nil ? look.seconds.looks : look.seconds.looks / 2
     }
@@ -221,29 +271,51 @@ enum TourFact: Equatable, Sendable {
         return isAsked || !world.isListening && (act.does == .type || reads.map { now - $0 >= toRead } ?? false)
     }
 
-    var light: Light { step == nil || isTheirTurn || world.isCovered ? Light() : Light(isDark: true, thing: thing, words: step?.target == nil ? spot.tip : nil) }
+    var light: Light {
+        guard step != nil, !isTheirTurn, !world.isCovered else { return Light() }
+        if let round = example?.thing?.rect { return Light(isDark: true, thing: LitThing(round.insetBy(dx: -look.air / 2, dy: -look.air / 2), corner: look.air / 2)) }
+        return Light(isDark: true, thing: step?.target == nil ? pointer.lit : shape?.lit)
+    }
 
     private var spot: (tip: CGPoint, onLeft: Bool) {
         guard let thing else {
             guard step?.target == nil else { return (pointer.home, false) }
+            switch example {
+            case .looks: return (pointer.glide.target, pointer.onLeft)  // one moment
+            case .goes: return (way.first ?? pointer.glide.target, pointer.onLeft)
+            case .draws(let round), .drawn(let round): return pointer.spot(beside: round.rect.insetBy(dx: -look.air, dy: -look.air))
+            case nil: break
+            }
             // It means no place: the middle of the screen it lives on.
             let screen = pointer.screen(of: world.icon ?? .null)
             return (CGPoint(x: screen.midX - 150, y: screen.midY - 90), false)
         }
         // On the thing it presses, and in the beginning of what it writes.
         if isActing || wantsToAct { return (CGPoint(x: min(thing.midX, thing.minX + 46), y: thing.midY), pointer.onLeft) }
-        return pointer.spot(beside: thing)
+        // Beside all of it: nothing of that is covered.
+        return pointer.spot(beside: shape.map { thing.union($0.thing.frame) } ?? thing)
     }
 
     /// It is there: now the words, or the press.
     private func settle() {
-        guard let step, !pointer.glide.isMoving else { return }
+        guard let step, !pointer.isFlying else { return }
         if isActing { return }
         if wantsToAct, let act = step.act, let target = step.target {
+            guard !pointer.glide.isMoving else { return }  // on the thing first
             isActing = true
             pointer.say(nil)
             Task { await self.act(act, on: target, in: step) }
             return
+        }
+        switch example {
+        case .looks: return
+        case .goes(let round):
+            guard !pointer.glide.isMoving else { return }  // where it begins first
+            (example, isCircled) = (.draws(round), true)
+            onCircle?((round, way))
+            return pointer.draw(along: way, in: look.seconds.circles, now: now)
+        case .draws(let round): return example = .drawn(round)  // and now beside it
+        case .drawn, nil: break
         }
         reads = reads ?? now
         pointer.say(card(step))

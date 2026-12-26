@@ -1245,68 +1245,33 @@ extension AppState {
         Task { await createRoom(name: room.name, id: room.id) }
     }
 
-    /// Opens a lightweight native prompt to set or clear a peer's optional ephemeral role tag.
+    /// Asks what somebody does in this room. An empty line takes the role away.
     @MainActor
     func promptSetPeerRole(for actor: ActorSeen) {
         let short = ActiveActors.shortName(for: actor.name)
-        let display = short.isEmpty ? actor.name : short
-        let alert = NSAlert()
-        alert.messageText = "Set role for \(display)"
-        alert.informativeText = "Optional temporary tag for this room. Leave blank to clear."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-        field.placeholderString = "e.g. referee, reviewer, scribe"
-        field.stringValue = actor.ephemeralRole ?? ""
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let peerID = actor.id
-        Task { @MainActor [weak self] in
-            await self?.setPeerRole(peerID: peerID, role: value.isEmpty ? nil : value)
+        askForOneLine("What does \(short.isEmpty ? actor.name : short) do in this room?", field: "Referee, reviewer, scribe", text: actor.ephemeralRole ?? "", press: "Save", thing: { BigQuestionThing.face(actor.id) }) {
+            await $0.setPeerRole(peerID: actor.id, role: $1.isEmpty ? nil : $1)
         }
     }
 
-    /// Opens a lightweight native prompt to create and switch into a new room.
     @MainActor
     func promptCreateRoom() {
-        let alert = NSAlert()
-        alert.messageText = "New room"
-        alert.informativeText = "Create a separate room for a group of peers."
-        alert.addButton(withTitle: "Create")
-        alert.addButton(withTitle: "Cancel")
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-        field.placeholderString = "Room name"
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-        Task { @MainActor [weak self] in
-            await self?.createRoom(name: name)
+        askForOneLine("What's the new room called?", field: "Friday dinner", press: "Create") { if !$1.isEmpty { await $0.createRoom(name: $1) } }
+    }
+
+    @MainActor
+    func promptRenameRoom(room: RoomSummary) {
+        askForOneLine("What do you want to call this room?", field: "Friday dinner", text: room.name, press: "Save") {
+            if !$1.isEmpty, $1 != room.name { await $0.createRoom(name: $1, id: room.id) }
         }
     }
 
-    /// Renames an existing room in place via `POST /api/rooms`.
+    /// Asks for one line, and does something with it when the person says so.
     @MainActor
-    func promptRenameRoom(room: RoomSummary) {
-        let alert = NSAlert()
-        alert.messageText = "Rename room"
-        alert.informativeText = "Give this room a clear name."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-        field.stringValue = room.name
-        field.placeholderString = "Room name"
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let nextName = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !nextName.isEmpty, nextName != room.name else { return }
-        let roomID = room.id
+    private func askForOneLine(_ question: String, field: String, text: String = "", press: String, @ViewBuilder thing: @escaping @MainActor () -> some View = { EmptyView() }, then: @escaping @MainActor (AppState, String) async -> Void) {
         Task { @MainActor [weak self] in
-            await self?.createRoom(name: nextName, id: roomID)
+            let asked = await BigQuestionWindow.ask(BigQuestionWords(question, press: press, later: "Cancel"), field: field, text: text, thing: thing)
+            if asked.answer == .press, let self { await then(self, asked.text.trimmingCharacters(in: .whitespacesAndNewlines)) }
         }
     }
 
@@ -2288,6 +2253,7 @@ struct AddPeerLauncherView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.cardRadius)
+        .modifier(ScreenMark(corner: PopoverRoomMetrics.cardRadius))
     }
 
     private static func cleanDisplayName(_ raw: String) -> String {

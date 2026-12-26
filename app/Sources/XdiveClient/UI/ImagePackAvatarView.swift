@@ -133,15 +133,18 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
     private var unreadableImagePaths = Set<String>()
     /// When each file in the cache was last changed, as it was when the file was read.
     private var changedByPath: [String: Date] = [:]
+    /// The pictures that are cut out already, each with its edge. None: that picture fills its square.
+    private var cutOuts: [String: CutOutPicture?] = [:]
 
     private init() {}
 
     /// Forgets the files that changed on disk since they were read, so an edited custom pack shows its new PNGs and
-    /// every other portrait stays ready.
-    public func forgetChangedFiles() {
+    /// every other portrait stays ready. True when a picture may look different now.
+    public func forgetChangedFiles() -> Bool {
         let known = lock.withLock { changedByPath }
         let stale = known.filter { Self.lastChanged($0.key) != $0.value }.keys
-        lock.withLock {
+        return lock.withLock {
+            let isAnyNew = !stale.isEmpty || !unreadableImagePaths.isEmpty
             for path in stale {
                 imagesByPath[path] = nil
                 manifestsByPath[path] = nil
@@ -149,7 +152,19 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
             }
             missingManifestPaths.removeAll()
             unreadableImagePaths.removeAll()
+            cutOuts.removeAll()
+            return isAnyNew
         }
+    }
+
+    /// The character on its own, if its picture has nothing else in it. Worked out once for each edge.
+    func cutOut(_ face: ResolvedImagePackAvatar, edge: CGFloat) -> CutOutPicture? {
+        let key = "\(face.imageURL?.path ?? face.emoji ?? "") \(edge)"
+        if let known = lock.withLock({ cutOuts[key] }) { return known }
+        let picture = face.imageURL.flatMap { image(at: $0) } ?? face.emoji.map(AvatarEmoji.picture)
+        let made = picture?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap { CutOutPicture($0, edge: edge) }
+        lock.withLock { cutOuts[key] = .some(made) }
+        return made
     }
 
     private static func lastChanged(_ path: String) -> Date? {
@@ -256,6 +271,15 @@ public enum AvatarEmoji {
         }
     }()
 
+    /// The system's own drawing of one, as a picture.
+    static func picture(_ emoji: String) -> NSImage {
+        NSImage(size: NSSize(width: 256, height: 256), flipped: false) { paper in
+            let words = NSAttributedString(string: emoji, attributes: [.font: NSFont.systemFont(ofSize: 200)]), size = words.size()
+            words.draw(at: NSPoint(x: paper.midX - size.width / 2, y: paper.midY - size.height / 2))
+            return true
+        }
+    }
+
     /// What it is called, for the search: "fox face".
     public static func words(_ emoji: String) -> String {
         emoji.unicodeScalars.filter { $0.value != 0xFE0F }.compactMap { $0.properties.name }.joined(separator: " ").lowercased()
@@ -313,6 +337,12 @@ public enum ImagePackAvatarRenderer {
             blinkEntry: blinkEntry,
             overlayRendering: manifest?.overlayRendering
         )
+    }
+
+    /// The character on its own, if its picture is cut out already.
+    static func cutOut(actorId: String, definition: AvatarStyleDefinition, edge: CGFloat) -> CutOutPicture? {
+        guard definition.kind == .imagePack, let face = resolve(actorId: actorId, definition: definition) else { return nil }
+        return ImagePackAvatarCache.shared.cutOut(face, edge: edge)
     }
 
     /// Returns up to `count` distinct representative portraits for a Settings preview card trio.
@@ -417,27 +447,7 @@ public enum ImagePackAvatarRenderer {
                 layer.draw(Text(emoji).font(.system(size: imageRect.width * 0.9)), at: CGPoint(x: imageRect.midX, y: imageRect.midY))
             }
 
-            // Code-driven natural eye-blink overlay from `eye-blink-overlay.json`
-            let clampedBlink = LivingCharacterMotion.clamp(blink, min: 0, max: 1)
-            if clampedBlink > 0.02, let blinkEntry = resolved.blinkEntry {
-                let padX = CGFloat(resolved.overlayRendering?.lidPadScaleX ?? 1.18)
-                let padY = CGFloat(resolved.overlayRendering?.lidPadScaleY ?? 1.12)
-                let strokeRatio = CGFloat(resolved.overlayRendering?.closedArcStrokeRatio ?? 0.18)
-                let curvature = CGFloat(resolved.overlayRendering?.closedArcCurvature ?? 0.22)
-
-                for eye in [blinkEntry.leftEye, blinkEntry.rightEye] {
-                    drawEyelidOverlay(
-                        in: &layer,
-                        eye: eye,
-                        imageRect: imageRect,
-                        blink: CGFloat(clampedBlink),
-                        padScaleX: padX,
-                        padScaleY: padY,
-                        strokeRatio: strokeRatio,
-                        curvature: curvature
-                    )
-                }
-            }
+            drawEyelids(of: resolved, in: &layer, imageRect: imageRect, blink: blink)
         }
 
         // Crisp subtle hairline edge when no external statusRing owns the border.
@@ -446,6 +456,24 @@ public enum ImagePackAvatarRenderer {
                 circlePath,
                 with: .color(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)),
                 lineWidth: max(0.5, side * 0.018)
+            )
+        }
+    }
+
+    /// The live eyelids over a picture, where its `eye-blink-overlay.json` says its eyes are.
+    static func drawEyelids(of face: ResolvedImagePackAvatar, in context: inout GraphicsContext, imageRect: CGRect, blink: Double) {
+        let clampedBlink = LivingCharacterMotion.clamp(blink, min: 0, max: 1)
+        guard clampedBlink > 0.02, let blinkEntry = face.blinkEntry else { return }
+        for eye in [blinkEntry.leftEye, blinkEntry.rightEye] {
+            drawEyelidOverlay(
+                in: &context,
+                eye: eye,
+                imageRect: imageRect,
+                blink: CGFloat(clampedBlink),
+                padScaleX: CGFloat(face.overlayRendering?.lidPadScaleX ?? 1.18),
+                padScaleY: CGFloat(face.overlayRendering?.lidPadScaleY ?? 1.12),
+                strokeRatio: CGFloat(face.overlayRendering?.closedArcStrokeRatio ?? 0.18),
+                curvature: CGFloat(face.overlayRendering?.closedArcCurvature ?? 0.22)
             )
         }
     }

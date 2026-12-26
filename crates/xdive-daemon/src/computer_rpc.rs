@@ -197,6 +197,19 @@ impl ComputerRpcInner {
         self.forgotten_at = Some(Instant::now());
     }
 
+    /// Whoever waits for something from a session that is gone hears it now, not when the time is up.
+    fn end_the_waits(&mut self, why: &str) {
+        for (_, (_, tell)) in self.pending_cmd_waiters.drain() {
+            let _ = tell.send(json!({ "ok": false, "error": why }));
+        }
+        for (_, (_, tell)) in self.pending_confirm_waiters.drain() {
+            let _ = tell.send(None);
+        }
+        for (_, tell) in self.pending_ax_waiters.drain() {
+            let _ = tell.send(None);
+        }
+    }
+
     /// A session is open, or the next one is on its way.
     fn a_picture_comes(&self) -> bool {
         self.active_session.is_some() || self.forgotten_at.is_some_and(|at| at.elapsed() < COMES_BACK_WITHIN)
@@ -264,6 +277,7 @@ impl ComputerRpcHub {
             self.live.anew();
             let mut g = self.lock();
             g.forget_what_was_seen();
+            g.end_the_waits("no_answer"); // the last one may have done it, and what it says now is no longer taken
             (g.target_app, g.only_app, g.capture_mode) = (None, None, "screen".to_string()); // the last session's
         }
         self.lock().active_session = Some(ActiveSessionSlot { session_id: session_id.to_string(), outbound_tx });
@@ -278,15 +292,7 @@ impl ComputerRpcHub {
             let mut g = self.lock();
             g.active_session = None;
             g.forget_what_was_seen();
-            for (_, (_, tx)) in g.pending_cmd_waiters.drain() {
-                let _ = tx.send(json!({ "ok": false, "error": "closed" }));
-            }
-            for (_, (_, tx)) in g.pending_confirm_waiters.drain() {
-                let _ = tx.send(None);
-            }
-            for (_, tx) in g.pending_ax_waiters.drain() {
-                let _ = tx.send(None);
-            }
+            g.end_the_waits("closed");
             for (_, tx) in g.pending_surface_waiters.drain(..) {
                 let _ = tx.send(json!({ "error": MAY_NOT_LOOK }));
             }

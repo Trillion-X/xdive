@@ -1414,7 +1414,7 @@ public struct ActorHoverGlanceCard: View {
     nonisolated static func doing(_ work: String?, title: String?, hasPicture: Bool, isAtWork: Bool = false) -> String? {
         let work = work?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !work.isEmpty, !["connected live", "standing by", "on the call", "ready on their own workspace"].contains(work.lowercased()) else {
-            return hasPicture || isAtWork ? nil : "Not working"
+            return hasPicture || isAtWork ? nil : "Resting"
         }
         return work.lowercased() == title?.lowercased() ? nil : work
     }
@@ -1611,8 +1611,6 @@ public struct ActorHoverGlanceCard: View {
         .background(cardBackground(outerShape: outerShape))
         .clipShape(outerShape)
         .overlay(outerShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75))
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.44 : 0.14), radius: 18, y: 8)
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), radius: 3, y: 1)
         .accessibilityElement(children: .contain)
         .accessibilityLabel([model.spokenName, runsOn, model.statusLabel].filter { !$0.isEmpty }.joined(separator: ", "))
     }
@@ -2199,14 +2197,11 @@ public struct ActorHoverGlanceCard: View {
 /// Prefers placing cleanly below the hovered chip (directly under the menu-bar popover footer),
 /// flipping cleanly above near the bottom screen edge, and clamping strictly inside `visibleFrameQuartz`.
 public struct ActorHoverGlancePlacement: Equatable, Sendable {
-    /// Room for the whole shadow (18 wide, 8 down). With less the window cuts it off, and you see a box around the card.
-    public static let shadowHorizontal: CGFloat = 44
-    public static let shadowTop: CGFloat = 36
-    public static let shadowBottom: CGFloat = 52
     public static let anchorGap: CGFloat = 4
     public static let screenEdgeMargin: CGFloat = 10
 
     public let cardFrameQuartz: CGRect
+    /// The window ends where the card ends. What lies beside it can be pressed, and a pointer there has left the card.
     public let panelFrameAppKit: CGRect
     public let flippedAbove: Bool
 
@@ -2241,17 +2236,11 @@ public struct ActorHoverGlancePlacement: Equatable, Sendable {
         }
 
         let cardQuartz = CGRect(x: clampedX, y: chosenY, width: cardSize.width, height: cardSize.height)
-        let panelQuartz = CGRect(
-            x: cardQuartz.minX - shadowHorizontal,
-            y: cardQuartz.minY - shadowTop,
-            width: cardQuartz.width + shadowHorizontal * 2,
-            height: cardQuartz.height + shadowTop + shadowBottom
-        )
         let panelAppKit = CGRect(
-            x: panelQuartz.minX,
-            y: mainDisplayHeight - panelQuartz.maxY,
-            width: panelQuartz.width,
-            height: panelQuartz.height
+            x: cardQuartz.minX,
+            y: mainDisplayHeight - cardQuartz.maxY,
+            width: cardQuartz.width,
+            height: cardQuartz.height
         )
         return ActorHoverGlancePlacement(
             cardFrameQuartz: cardQuartz,
@@ -2338,10 +2327,10 @@ final class ActorHoverGlancePanel: NSPanel {
         level = panelLevel
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = false
+        hasShadow = true
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        ignoresMouseEvents = false
+        animationBehavior = .none // macOS lets a new window swell and shrink twice
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         sharingType = .readOnly
         setAccessibilityIdentifier("xdive.actorHoverGlancePanel")
@@ -2349,6 +2338,8 @@ final class ActorHoverGlancePanel: NSPanel {
 
     override var canBecomeKey: Bool { allowKeyWindow }
     override var canBecomeMain: Bool { false }
+
+    private(set) lazy var follow = WindowFit(self)
 }
 
 private struct ActorHoverGlanceHostView: View {
@@ -2438,13 +2429,10 @@ private struct ActorHoverGlanceHostView: View {
                 .background(GeometryReader { g in
                     Color.clear.preference(key: HoverGlanceCardSizeKey.self, value: g.size)
                 })
-                .padding(.top, ActorHoverGlancePlacement.shadowTop)
-                .padding(.bottom, ActorHoverGlancePlacement.shadowBottom)
-                .padding(.horizontal, ActorHoverGlancePlacement.shadowHorizontal)
             }
         }
         // While the card grows or shrinks, the edge next to its AI stays still.
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: state.flippedAbove ? .bottom : .top)
+        .hangsInItsWindow(state.flippedAbove ? .bottom : .top)
         .onPreferenceChange(HoverGlanceCardSizeKey.self) { size in
             guard size.width > 10, size.height > 10 else { return }
             onCardSizeChange(size)
@@ -2776,8 +2764,8 @@ public final class ActorHoverGlanceController: ObservableObject {
         let fitted = hosting.fittingSize
         guard fitted.width > 10, fitted.height > 10 else { return }
         reposition(cardSize: CGSize(
-            width: max(ActorHoverGlanceCard.minWidth, ceil(fitted.width - ActorHoverGlancePlacement.shadowHorizontal * 2)),
-            height: max(60, ceil(fitted.height - (ActorHoverGlancePlacement.shadowTop + ActorHoverGlancePlacement.shadowBottom)))
+            width: max(ActorHoverGlanceCard.minWidth, ceil(fitted.width)),
+            height: max(60, ceil(fitted.height))
         ))
     }
 
@@ -2972,7 +2960,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         if let existing = panel {
             let placement = place()
             if state.flippedAbove != placement.flippedAbove { state.flippedAbove = placement.flippedAbove }
-            existing.setFrame(placement.panelFrameAppKit, display: true)
+            existing.follow.fit(placement.panelFrameAppKit)
             if ordersPanelFront { existing.orderFront(nil) }
             return
         }
@@ -3034,12 +3022,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         let hosting = NSHostingView(rootView: ScreenOpener.open("screen:xdive/actor-hover-card") { hostView })
         // Measured before it is placed, so the card opens centred on its agent at its own size.
         let fitted = hosting.fittingSize
-        if fitted.width > 10, fitted.height > 10 {
-            lastCardSize = CGSize(
-                width: fitted.width - ActorHoverGlancePlacement.shadowHorizontal * 2,
-                height: fitted.height - ActorHoverGlancePlacement.shadowTop - ActorHoverGlancePlacement.shadowBottom
-            )
-        }
+        if fitted.width > 10, fitted.height > 10 { lastCardSize = fitted }
         let placement = place()
         state.flippedAbove = placement.flippedAbove
         let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit, panelLevel: panelLevel)
@@ -3048,6 +3031,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         hosting.autoresizingMask = [.width, .height]
         p.contentView = hosting
         if ordersPanelFront { p.orderFront(nil) }
+        p.follow.castShadow()
         self.hostingViewRef = hosting
         self.panel = p
     }

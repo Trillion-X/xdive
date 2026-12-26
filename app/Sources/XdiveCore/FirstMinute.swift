@@ -1,8 +1,9 @@
 import Foundation
 
 /// The first minute with xdive, after its film: one thing at a time. What it asks depends only on what is true here right now, so
-/// nothing is asked twice. A beat is over when it really happened, or when the person says "later", and never comes back. The words
-/// are rows of `first-minute.json`.
+/// nothing is asked twice. A beat is over when it really happened, or when the person says "later", and never comes back. What can wait
+/// until it is needed isn't asked here: macOS asks for the microphone when they first hold the keys to talk. The words are rows of
+/// `first-minute.json`.
 public struct FirstMinute: Equatable, Sendable {
     public enum Beat: String, CaseIterable, Sendable {
         /// The AI apps it found here: shall they come?
@@ -15,8 +16,6 @@ public struct FirstMinute: Equatable, Sendable {
         case hands
         /// What is sent and to whom, then Screen Recording.
         case eyes
-        /// The microphone.
-        case ears
         /// How your AI sounds.
         case voice
         /// What your AIs call you.
@@ -33,18 +32,16 @@ public struct FirstMinute: Equatable, Sendable {
         public var somebodyIsHere: Bool
         /// The person agreed to everybody who would get something of theirs.
         public var agreed: Bool
-        public var hands: Bool, eyes: Bool, ears: Bool
+        public var hands: Bool, eyes: Bool
         /// Voices can be heard on this computer.
         public var hasVoices: Bool
-        /// They have just let it hear them, and try that.
-        public var isTrying = false
         /// They want to be shown round.
         public var wantsRound = false
         /// They said yes to their AIs. With "later" none of them is started.
         public var wantsThem = true
 
-        public init(somebodyIsHere: Bool = false, agreed: Bool = false, hands: Bool = false, eyes: Bool = false, ears: Bool = false, hasVoices: Bool = false) {
-            (self.somebodyIsHere, self.agreed, self.hands, self.eyes, self.ears, self.hasVoices) = (somebodyIsHere, agreed, hands, eyes, ears, hasVoices)
+        public init(somebodyIsHere: Bool = false, agreed: Bool = false, hands: Bool = false, eyes: Bool = false, hasVoices: Bool = false) {
+            (self.somebodyIsHere, self.agreed, self.hands, self.eyes, self.hasVoices) = (somebodyIsHere, agreed, hands, eyes, hasVoices)
         }
 
         func ask(for beat: Beat) -> Bool {
@@ -54,7 +51,6 @@ public struct FirstMinute: Equatable, Sendable {
             case .hi: somebodyIsHere
             case .hands: !hands
             case .eyes: !agreed || !eyes
-            case .ears: !ears || isTrying
             case .voice: hasVoices
             case .round: wantsRound
             }

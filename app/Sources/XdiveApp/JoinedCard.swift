@@ -25,13 +25,18 @@ struct Arrivals: Equatable {
     }
 
     /// One: its chat, or the app it runs in. More: who they are.
-    var line: String {
+    var line: String { lines.first ?? "" }
+
+    /// The same, shorter each time. A card shows the first that fits, so how many there are is never cut off.
+    var lines: [String] {
         guard actors.count == 1 else {
-            return names.count > 3 ? "\(names[0]), \(names[1]) and \(names.count - 2) more" : ListFormatter.localizedString(byJoining: names)
+            guard names.count > 1 else { return [] }
+            let some = stride(from: min(names.count - 1, 2), to: 0, by: -1).map { "\(names[..<$0].joined(separator: ", ")) and \(names.count - $0) more" }
+            return names.count > 3 ? some : [ListFormatter.localizedString(byJoining: names)] + some
         }
-        if let chat = ActiveActors.cleanedSessionTitle(for: actors[0]) { return chat }
+        if let chat = ActiveActors.cleanedSessionTitle(for: actors[0]) { return [chat] }
         let app = ActiveActors.harnessAndModel(for: actors[0]).harness ?? actors[0].provider
-        return app.flatMap(ProviderBrand.resolve).map { "In \($0.displayName)" } ?? ""
+        return app.flatMap(ProviderBrand.resolve).map { ["In \($0.displayName)"] } ?? []
     }
 }
 
@@ -55,11 +60,11 @@ struct JoinedCard: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(P.ink)
                     .contentTransition(.numericText())
-                if !arrivals.line.isEmpty {
-                    Text(arrivals.line)
+                if !arrivals.lines.isEmpty {
+                    ViewThatFits(in: .horizontal) { ForEach(arrivals.lines, id: \.self) { Text($0) } }
                         .font(.system(size: 11.5))
                         .foregroundStyle(P.ink2)
-                        .truncationMode(.tail)
+                        .truncationMode(only == nil ? .middle : .tail)
                 }
             }
             .lineLimit(1)

@@ -267,6 +267,8 @@ struct ReadyMadeGroup: Identifiable, Equatable {
     private var waiting: [Change] = []
     private var names: [String: String] = [:]
     private var present: [String] = []
+    /// Everybody who was here since the app started, in the order they came.
+    private var came: [String] = []
     /// The service's ids of groups made here, by the id they had until it answered.
     private var realIDs: [String: String] = [:]
     private var line: Task<Void, Never>?
@@ -331,12 +333,13 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         }
     }
 
-    /// The screen says who it shows, in its order.
+    /// The screen says who it shows. Whoever goes and comes back stands where they stood, whatever order they are told in.
     func know(_ actors: [ActorSeen]) {
         let ais = Self.keyed(actors)
         names = Dictionary(ais.map { ($0.key, ActiveActors.shortName(for: $0.actor.name)) }, uniquingKeysWith: { first, _ in first })
-        let next = ais.map(\.key)
-        let here = Set(next)
+        let here = Set(ais.map(\.key)), known = Set(came)
+        came += ais.map(\.key).filter { !known.contains($0) }
+        let next = came.filter(here.contains)
         let started = Dictionary(ais.compactMap { one in
             one.actor.parent.map { (one.key, "ai:" + $0) }
         }.filter { $0.0 != $0.1 && here.contains($0.1) }, uniquingKeysWith: { first, _ in first })

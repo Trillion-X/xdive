@@ -179,7 +179,8 @@ final class RoomMessageToastController {
             p.backgroundColor = .clear
             p.hasShadow = false
             p.level = .floating
-            p.ignoresMouseEvents = false
+            // The window is larger than the card. macOS hands a click on its empty part to what lies below, for as long as
+            // nobody sets `ignoresMouseEvents`: even `false` would make the whole window take it.
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
             p.hidesOnDeactivate = false
             let root = RoomMessageToastView(

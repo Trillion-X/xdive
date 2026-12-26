@@ -28,6 +28,9 @@ import Testing
 
     #expect(RoomPictureWay(.full, codecs: ["VP9", "VP8", "rtx"]) == .own)
     #expect(RoomPictureWay(.small, codecs: ["VP9"]) == .small && RoomPictureWay(.small, codecs: ["H265"]) == .small)
+    #expect(RoomPictureWay(.full, codecs: ["VP9"], isThin: true) == .small && RoomPictureWay(.full, codecs: ["H265"], isThin: true) != .small)
+    RoomPictureSize.full.set(encoding, .small, longestSide: 2560, maxFPS: 120, maxBitrateBps: 60_000_000)
+    #expect(encoding.scaleResolutionDownBy == 4 && encoding.maxFramerate == 30 && encoding.maxBitrateBps == 6_000_000)
     #expect(RoomPictureWay(.full, codecs: []) == .shared)
     #expect((RoomPictureWay(.full, codecs: ["H265", "VP9"]) == .shared) == SharedVideoEncoder.makes("H265"), "a Mac without the chip makes none")
 }

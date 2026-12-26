@@ -966,12 +966,14 @@ public final class AvatarStyleStore: ObservableObject {
     /// Re-scans `~/.xdive/avatar-styles/<slug>/` and updates `availableStyles` immediately with zero recompile.
     /// It looks at every file there, so call it off the main thread.
     public func refreshAvailableStyles() {
-        ImagePackAvatarCache.shared.forgetChangedFiles()
+        let isAnyNew = ImagePackAvatarCache.shared.forgetChangedFiles()
         let refreshed = registry.reload()
         let apply = { [weak self] in
             guard let self else { return }
             if self.availableStyles != refreshed {
                 self.availableStyles = refreshed
+            } else if isAnyNew {
+                self.objectWillChange.send()  // the same files, with other pictures in them
             }
             self.startWatchingUserPacksDirectoryIfPresent()
         }

@@ -385,6 +385,11 @@ struct GazePointerAndEyeCursorTests {
         let settlingPixels = renderedNonZeroAlphaCount(GazeCalibrationOverlayLeaf(gaze: state, size: viewport))
         #expect(settlingPixels > 1000)
 
+        // The shared light is on the point, as round as it is, and never on two at once.
+        let point = GazeCalibrationOverlayLeaf.targetPoint(for: 0, in: viewport)
+        let lit = try #require(GazeCalibrationOverlayLeaf.lit(phase: state.calibrationPhase, at: point, bannerOpacity: 0))
+        #expect(lit.count == 1 && lit[0].frame.midX == point.x && lit[0].frame.midY == point.y && lit[0].corner == lit[0].frame.width / 2)
+
         // 4. Locking stage sweeps progress ring cleanly 0 -> 1.
         state.calibrationStepIndex = 1
         state.calibrationPhase = GazeCalibrationStage.locking
@@ -413,6 +418,8 @@ struct GazePointerAndEyeCursorTests {
         #expect(GazeCalibrationOverlayLeaf.completionBannerOpacity(phase: state.calibrationPhase, elapsed: 0.1, duration: 0.80) == 1.0)
         #expect(GazeCalibrationOverlayLeaf.completionBannerOpacity(phase: state.calibrationPhase, elapsed: 0.70, duration: 0.80) < 1.0)
         #expect(GazeCalibrationOverlayLeaf.completionBannerOpacity(phase: state.calibrationPhase, elapsed: 0.80, duration: 0.80) == 0.0)
+        #expect(GazeCalibrationOverlayLeaf.lit(phase: state.calibrationPhase, at: point, bannerOpacity: 1)?.isEmpty == true, "dark under the last words")
+        #expect(GazeCalibrationOverlayLeaf.lit(phase: state.calibrationPhase, at: point, bannerOpacity: 0.9) == nil, "and day as they go")
         let completedPixels = renderedNonZeroAlphaCount(GazeCalibrationOverlayLeaf(gaze: state, size: viewport))
         #expect(completedPixels > 1000)
 

@@ -186,9 +186,10 @@ public struct AXNode: CustomStringConvertible {
 
     /// Sub-2ms bounded verification checking `expectedText` (case-insensitive substring match
     /// against titles, labels, and non-secure values) and optional `expectedRole` across the
-    /// focused element, its parent, and breadth-first over target windows.
+    /// focused element, its parent, and breadth-first over target windows. With a `screen`, only over the windows on it.
     public func verifyExpectedText(
         _ expectedText: String,
+        on screen: CGRect? = nil,
         expectedRole: String? = nil,
         maxNodes: Int = 600,
         budgetMs: Double = 2.0
@@ -222,14 +223,14 @@ public struct AXNode: CustomStringConvertible {
         }
 
         // Fast path 1: focused element & immediate parent (~0.2 ms)
-        if let f = focused {
+        if let f = focused, AXTextVerifier.isOn(screen, { (f.role == "AXWindow" ? f : f.node(kAXWindowAttribute))?.frame }) {
             if let hit = checkNode(f) { return hit }
             if let p = f.parent, let hit = checkNode(p) { return hit }
         }
 
         // Fast path 2: breadth-first walk of target windows bounded by maxNodes & budgetMs
         let roots = role == "AXApplication" ? allWindows : [self]
-        var queue = roots
+        var queue = roots.filter { window in AXTextVerifier.isOn(screen) { window.frame } }
         var head = 0
         while head < queue.count && checked < maxNodes {
             if checked > 16 && CFAbsoluteTimeGetCurrent() >= deadline { break }
@@ -277,6 +278,18 @@ public struct AXVerificationResult: Equatable, Sendable {
 
 /// Pure, testable matching & polling helpers for `<2 ms` AX `expected_text` post-click verification.
 public enum AXTextVerifier {
+    /// Where to look: in which app, and with a `screen` only in its windows there.
+    public struct Place: Equatable, Sendable {
+        public let app: pid_t?
+        public let screen: CGRect?
+    }
+
+    /// A window belongs to the screen its middle is on. One that doesn't say where it is belongs to none.
+    static func isOn(_ screen: CGRect?, _ frame: () -> CGRect?) -> Bool {
+        guard let screen else { return true }
+        return frame().map { screen.contains(CGPoint(x: $0.midX, y: $0.midY)) } ?? false
+    }
+
     public static func roleMatches(actual: String, expected: String) -> Bool {
         let exp = expected.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !exp.isEmpty else { return true }
@@ -342,6 +355,7 @@ public enum AXTextVerifier {
     /// `timeoutMs` if the first pass has not matched yet.
     public static func verify(
         app: AXNode?,
+        on screen: CGRect? = nil,
         expectedText: String,
         expectedRole: String? = nil,
         timeoutMs: Int = 0,
@@ -357,7 +371,7 @@ public enum AXTextVerifier {
                 nodesChecked: 0
             )
         }
-        let first = app.verifyExpectedText(expectedText, expectedRole: expectedRole, maxNodes: maxNodes, budgetMs: 2.0)
+        let first = app.verifyExpectedText(expectedText, on: screen, expectedRole: expectedRole, maxNodes: maxNodes, budgetMs: 2.0)
         if first.verified || timeoutMs <= 0 {
             return first
         }
@@ -365,7 +379,7 @@ public enum AXTextVerifier {
         var totalChecked = first.nodesChecked
         while CFAbsoluteTimeGetCurrent() < deadline {
             usleep(20_000)
-            let pass = app.verifyExpectedText(expectedText, expectedRole: expectedRole, maxNodes: maxNodes, budgetMs: 2.0)
+            let pass = app.verifyExpectedText(expectedText, on: screen, expectedRole: expectedRole, maxNodes: maxNodes, budgetMs: 2.0)
             totalChecked += pass.nodesChecked
             if pass.verified {
                 return AXVerificationResult(

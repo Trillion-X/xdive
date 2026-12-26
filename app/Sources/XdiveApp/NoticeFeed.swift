@@ -13,6 +13,7 @@ import XdiveCore
 @MainActor
 final class NoticeFeed {
     static let limit = 200
+    static let joinedKept = 100
 
     /// The app's one list. It lives in memory until the app, at its start, opens the saved one: a test or a picture never
     /// touches the person's list.
@@ -57,11 +58,14 @@ final class NoticeFeed {
         refresh()
     }
 
-    /// An AI came. That calls nobody: its row says so until the AI does something.
+    /// An AI came. That calls nobody. Everybody who came is in one row, which opens to each of them. What an AI does is in a
+    /// row of its own.
     func joined(_ actor: ActorSeen) {
         let id = Self.rowID(of: actor)
-        guard held(id)?.running != true else { return }
-        put([ai(id, "joined", title: title(actor), face: face(actor), news: false, quiet: true)])
+        var row = ai("joined:" + id, "joined", title: title(actor), face: face(actor), news: false, quiet: true)
+        (row.group, row.about) = ("joined", id)
+        put([row])
+        center.forget(ids: Set(records("joined:").dropFirst(Self.joinedKept).map(\.id)))
     }
 
     /// Something said in the room or in an AI's text: the AI's row when the speaker is an AI the app lists, else a person.
@@ -147,7 +151,7 @@ final class NoticeFeed {
             if !work.isEmpty { next.append(ai(Self.rowID(of: actor), "working", title: title(actor), face: face(actor), detail: work, news: false, quiet: isMuted(actor))) }
         }
         let told = Set(next.map(\.id)), here = Set(actors.map(Self.rowID))
-        for old in records("ai:") where !told.contains(old.id) && old.kind != "ai-joined" {
+        for old in records("ai:") where !told.contains(old.id) {
             let asked = old.kind == "ai-needs-you"
             guard !asked || atWork != nil else { continue } // the service has not told yet who still asks
             // Nobody says any more that it works or asks: it has finished, or it left. A finish the person has read is an AI

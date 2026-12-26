@@ -670,7 +670,14 @@ mod tests {
 
         assert!(state.decision_respond("dec:ai-asks-a-command", "write", None, Some("mcp_1"), None).is_err());
         assert!(by_ai("decision_respond", json!({ "decision_id": "dec:ai-asks-a-command", "choice_id": "write", "actor": "actor:local" })).is_err());
-        assert_eq!(by_ai("trigger_fire", json!({ "action": "approve_pending", "modality": "click" })).unwrap()["fired"], false);
+        // Each of these is the person's own hand: approve, click where they look, listen, let everybody in, let the emergency stop go.
+        for action in ["approve_pending", "pointer.click_at_gaze", "toggle_live", "party_set_mode:open", "kill_switch"] {
+            assert!(by_ai("trigger_fire", json!({ "action": action, "modality": "click" })).is_err(), "{action}");
+        }
+        for op in ["profile_set_gesture", "sound_gesture_record_start", "sound_gesture_record_save", "sound_gesture_delete"] {
+            assert!(by_ai(op, json!({ "id": "snap" })).unwrap_err().message().starts_with("Gestures and sounds are the person's own"), "{op}");
+        }
+        assert_eq!(crate::socket::dispatch_op(&state, "trigger_fire", json!({ "action": "undock" }).as_object().unwrap(), None, None).unwrap()["fired"], true, "the app still can");
         assert_eq!(pending(), 1, "an AI's answer took the question");
         assert!(!proof.exists(), "an AI's answer ran the command");
 

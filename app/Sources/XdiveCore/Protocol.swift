@@ -435,6 +435,8 @@ public struct AXResult: Codable, Equatable, Sendable {
     public var elements: [AXElementInfo]
     /// The app's window rectangles [x, y, w, h] in frame pixels, front first.
     public var windows: [[Int]]?
+    /// Which of `windows`, counted from 0, belong to an app that is closed to AIs. Absent: none.
+    public var closed: [Int]?
     /// [width, height] of the frame these pixel coordinates belong to.
     public var frame: [Int]?
     /// The id of the numbered table the elements' `n` belong to.
@@ -445,6 +447,8 @@ public struct AXResult: Codable, Equatable, Sendable {
     public var keyboard: AXKeyboard?
     /// True only when something was left out.
     public var truncated: Bool?
+    /// True while a program that was just asked for its names doesn't say them yet: a moment later there is more.
+    public var coming: Bool?
     /// Instead of a list, why none was read (`accessibility_off`).
     public var error: String?
     public init(queryID: String, app: String?, elements: [AXElementInfo], windows: [[Int]]? = nil, frame: [Int]? = nil,

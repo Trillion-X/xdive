@@ -603,7 +603,7 @@ import XdiveCore
         func doing(_ work: String?, _ title: String? = nil, picture: Bool = false) -> String? { ActorHoverGlanceCard.doing(work, title: title, hasPicture: picture) }
         #expect(doing("Running the tests", "Launch film") == "Running the tests")
         #expect(doing("launch film ", "Launch film") == nil, "its chat is called that")
-        #expect(doing(nil, "Launch film") == "Not working" && doing("Standing by") == "Not working")
+        #expect(doing(nil, "Launch film") == "Resting" && doing("Standing by") == "Resting", "it asks nothing of you")
         #expect(doing(" ", picture: true) == nil, "you see it")
         #expect(ActorHoverGlanceCard.doing("Standing by", title: nil, hasPicture: false, isAtWork: true) == nil, "its cursor says what it does")
     }

@@ -38,6 +38,7 @@ final class PopoverPanel: ScreenLookTopPinnedPanel {
         didSet { isUserDraggingWindow = isUserDragging || isUserResizing }
     }
     private var movedDuringCurrentDrag = false
+    private(set) lazy var follow = WindowFit(self)
 
     func beginUserResize() {
         isUserResizing = true
@@ -123,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var popoverHostController: NSHostingController<AnyView>?
     private let popoverAnchor = PopoverAnchorState()
     private var popoverMonitors: [Any] = []
+    private var iconPresses: Any?
     private var popoverSpaceObserver: NSObjectProtocol?
     private var popoverMoveObserver: NSObjectProtocol?
     private var screenParamsObserver: NSObjectProtocol?
@@ -140,6 +142,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var stepBack: StepBack?
     private var firstMinute: (guide: FirstMinuteGuide, window: GuideWindow, looks: Looks)?
     private var theatre: ShowTheatre?
+    /// The first minute asks for this itself, in a step of its own.
+    @MainActor private lazy var askToSee = AskToSee(state: state, isOnStage: { [weak self] in self?.firstMinute != nil }, comes: { [weak self] in self?.closePopover() })
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     private var shownPopover: NSWindow? { popoverPanel.flatMap { $0.isVisible ? $0 : nil } }
     var windows: [String: NSWindow] = [:]
@@ -270,9 +274,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.image = StatusIcon.image(running: false)
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
-        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        item.button?.sendAction(on: [.leftMouseDown, .rightMouseUp])
         item.button?.setAccessibilityLabel("xdive")
         statusItem = item
+        // On a screen that isn't in use macOS shows a copy of the icon, and brings the icon itself only while the first click there goes on.
+        // The press comes here all the same, but it lies beside the button. So it is heard here. With ⌘ down it is macOS's: it moves icons.
+        iconPresses = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] press in
+            guard let self, let icon = self.statusItem?.button?.window, let pressed = press.window, type(of: pressed) == type(of: icon), !press.modifierFlags.contains(.command) else { return press }
+            self.iconPressed(press)
+            return nil
+        }
 
         state.overlay.model.visible = state.showFloatingVoiceOrb
         state.overlay.model.followPointer = state.followCursor
@@ -285,8 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
             }
-        // The first minute asks for this itself, in a step of its own.
-        state.showDisclosure = { [weak self] in if self?.firstMinute == nil { self?.show("disclosure") } }
+        state.showDisclosure = { [weak self] in MainActor.assumeIsolated { _ = self?.askToSee.ask() } }
         state.showMeRound = { [weak self] in
             self?.windows["settings"]?.close()
             MainActor.assumeIsolated { self?.beginFirstMinute() }
@@ -395,7 +405,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         theatre?.end()
         firstMinute?.looks.end()
         firstMinute?.window.end()
-        let world = FirstMinuteInApp(state: state, icon: { [weak self] in self?.statusItemButtonScreenFrame() }, popover: { [weak self] in self?.shownPopover })
+        askToSee.close()
+        let world = FirstMinuteInApp(state: state, icon: { [weak self] in self?.statusItemButtonScreenFrame() }, popover: { [weak self] in self?.shownPopover }, close: { [weak self] in self?.closePopover() })
         let guide = FirstMinuteGuide(world: world, saved: beat), window = GuideWindow(guide.pointer), looks = Looks()
         world.tell(guide)
         world.window = { [weak window] in window }
@@ -415,9 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             looks.begin {
                 guide.look()
                 if state?.tours.running == nil { window.lie(guide.stage == nil ? .byDay : .overTheDark) }
-                guard case .keys? = guide.card?.shows else { return guide.minute.beat == .hi ? guide.look.seconds.looks / 4 : guide.look.seconds.looks }
-                guide.keysAre(NSEvent.modifierFlags)
-                return 0.05
+                return guide.minute.beat == .hi ? guide.look.seconds.looks / 4 : guide.look.seconds.looks
             }
         }
         theatre.onEnd = { [weak self, weak theatre] in if self?.theatre === theatre { self?.theatre = nil } }
@@ -521,7 +530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if expandedSectionOpen, let savedHeight = state.popoverCustomHeight {
             initialHeight = PopoverView.clampedHeight(savedHeight, screenLimit: screenMaxHeight)
         } else {
-            let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: maxCeiling))
+            let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: 0)) // it fills more, so: the least it needs
             initialHeight = min(max(ceil(fitted.height), 120), maxCeiling)
         }
         let initialBubbleSize = CGSize(width: initialWidth, height: initialHeight)
@@ -663,6 +672,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     },
                     registerDismissMentionPicker: { [weak self] dismiss in
                         self?.popoverAnchor.onDismissMentionPicker = dismiss
+                    },
+                    registerCloseInFront: { [weak self] close in
+                        self?.popoverAnchor.onCloseInFront = close
                     },
                     onOpenSurfaceViewer: { [weak self] actors in
                         self?.openSurfaceViewer(actors: actors)
@@ -1017,12 +1029,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let localKey = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak panel] event in
             guard let self, let panel, panel.isVisible, event.window === panel else { return event }
             if event.keyCode == 53 {
-                if MainActor.assumeIsolated({ self.state.aiList.stepBack() }) { return nil }
-                if self.popoverAnchor.isMentionPickerOpen {
-                    self.popoverAnchor.onDismissMentionPicker?()
-                    return nil
-                }
-                self.closePopover()
+                if !MainActor.assumeIsolated({ self.popoverAnchor.stepBack() || self.state.aiList.stepBack() }) { self.closePopover() }
                 return nil
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -1124,8 +1131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 minSize: CGSize(width: PopoverView.minWidth, height: 120),
                 maxWidth: PopoverView.maxWidth
             )
-            panel.setFrame(pinned.frame, display: true)
-            panel.invalidateShadow()
+            MainActor.assumeIsolated { panel.follow.fit(pinned.frame) }
             return
         }
         keepPopoverOnScreen()
@@ -1156,8 +1162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             || abs(panel.frame.minY - pinned.frame.minY) > 0.5
             || abs(panel.frame.width - pinned.frame.width) > 0.5
             || abs(panel.frame.height - pinned.frame.height) > 0.5 {
-            panel.setFrame(pinned.frame, display: true)
-            panel.invalidateShadow()
+            MainActor.assumeIsolated { panel.follow.fit(pinned.frame, atOnce: resizeStartMouse != nil) }
         }
         if CommandBox.fits(pinned.frame, in: screen.visibleFrame, tolerance: 16) { return }
         closePopover()
@@ -1371,13 +1376,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             b.toolTip = "xdive · Click to open"
             b.setAccessibilityLabel("xdive\(word). Click to open")
         }
+        if isPopoverShown { b.toolTip = nil }  // it says all that itself, and nothing should lie on it
     }
 
-    @objc func togglePopover() {
-        guard let b = statusItem?.button else { return }
-        if let e = NSApp.currentEvent, e.type == .rightMouseUp || e.modifierFlags.contains(.control) {
+    @objc func togglePopover() { iconPressed(NSApp.currentEvent) }
+
+    private func iconPressed(_ click: NSEvent?) {
+        guard statusItem?.button != nil else { return }
+        if let click, click.type == .rightMouseUp || click.modifierFlags.contains(.control) {
             closePopover()
-            statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
+            if let icon = statusItemButtonScreenFrame(), let screen = menuBarScreen {
+                statusMenu().popUp(positioning: nil, at: StatusIcon.menuPlace(under: icon, visible: screen.visibleFrame), in: nil)
+            }
             return
         }
         if isPopoverShown {
@@ -1385,6 +1395,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if let p = commandPanel, p.isVisible {
             p.close()
         } else {
+            // It opens where it was clicked. macOS says so only a moment later.
+            if shownOn == nil, click?.type == .leftMouseDown { shownOn = Displays.containing(Displays.pointer)?.id }
             showCommandBox()
         }
     }
@@ -1545,17 +1557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Rename a seat: the name is what the AI says and what the cursor shows (1 to 40 characters).
     @objc func renameSeat(_ sender: NSMenuItem) {
         guard let seat = sender.representedObject as? SeatSeen else { return }
-        let alert = NSAlert()
-        alert.messageText = "Name for \(seat.name)"
-        alert.informativeText = "The name this AI goes by: it is said at its first line and shown by the cursor (1 to 40 characters)."
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.stringValue = seat.name
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn {
-            state.session?.setSeat(seat.key, name: field.stringValue)
-        }
+        Task { @MainActor in if let name = await AppState.newName(for: seat.name) { state.session?.setSeat(seat.key, name: name) } }
     }
 
     @objc func pickTalkMode(_ sender: NSMenuItem) {
@@ -1572,17 +1574,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func show(_ name: String) {
         closePopover()
-        openWindow(name) { [weak self] in
-            self?.windows[name]?.close()
-            if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
-        }
+        openWindow(name)
     }
 
     /// Brings a window forward, or makes it in the middle of the screen the first time.
     private func openWindow(
         _ name: String,
-        initialSettingsPane: SettingsView.Pane = .general,
-        done: @escaping () -> Void = {}
+        initialSettingsPane: SettingsView.Pane = .general
     ) {
         let w: NSWindow
         if let existing = windows[name] {
@@ -1592,8 +1590,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 name,
                 state: state,
                 initialSettingsPane: initialSettingsPane,
-                settingsNavigation: settingsNavigation,
-                done: done
+                settingsNavigation: settingsNavigation
             )
             w.isReleasedWhenClosed = false
             w.center()
@@ -1624,7 +1621,6 @@ enum AppWindows {
     static let frames: [String: Frame] = [
         "screen:xdive/settings": .settings,
         "screen:xdive/history": .settings,
-        "screen:xdive/disclosure": Frame(title: "What xdive sends"),
         "screen:xdive/default-window": Frame(),
     ]
 
@@ -1645,8 +1641,7 @@ enum AppWindows {
         _ name: String,
         state: AppState,
         initialSettingsPane: SettingsView.Pane = .general,
-        settingsNavigation: SettingsNavigationState? = nil,
-        done: @escaping () -> Void = {}
+        settingsNavigation: SettingsNavigationState? = nil
     ) -> NSWindow {
         let named = "screen:xdive/\(name)"
         let address = frames[named] == nil ? "screen:xdive/default-window" : named
@@ -1657,7 +1652,6 @@ enum AppWindows {
                 SettingsView(state: state, initialPane: initialSettingsPane, navigation: settingsNavigation)
             }
             screens.finished("screen:xdive/history") { SettingsView(state: state, initialPane: .history) }
-            screens.finished("screen:xdive/disclosure") { DisclosureView(state: state, done: done) }
             screens.finished("screen:xdive/default-window") { PopoverView(state: state, showArrow: false).background(P.surface) }
             return NSHostingController(rootView: screens.view(address))
         }
@@ -1700,6 +1694,10 @@ enum AppWindows {
 /// Always rendered as a pure macOS template image (`isTemplate = true`) with zero dot
 /// so macOS automatically matches light and dark menu bars on every Space/display.
 enum StatusIcon {
+    /// Where the menu of the icon begins, in the screen's own points. The bar beside a camera is higher than the icon in it, and a menu that
+    /// begins inside the bar loses its first line.
+    static func menuPlace(under icon: CGRect, visible: CGRect) -> CGPoint { CGPoint(x: icon.minX, y: min(icon.minY - 4, visible.maxY)) }
+
     enum Dot: Equatable {
         case none
 

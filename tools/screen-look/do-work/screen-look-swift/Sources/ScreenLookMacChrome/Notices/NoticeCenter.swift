@@ -6,14 +6,15 @@
 //   as the web center for the same records: tools/ui/show/notifications/test/center-cases.json holds the steps both must pass.
 //
 // NON-NEGOTIABLE INVARIANTS
-//   1. A record with an id already held is updated in place. A record whose key the list holds is updated in place
-//      too, settled or running (an AI's one row); a key update that changes state or kind reads as news.
+//   1. A record with an id already held updates that one. So does a record whose key the list holds, settled or
+//      running (an AI's one row): never a second one. A key update that changes state or kind reads as news.
 //   2. Running work never expires and is never cut by the limit; running work is never grouped.
 //   3. Repeats of one `group` (settled records) are one row with a count, the first and last time. A record's own
 //      `count` says how many repeats it stands for, and `since` when the first of them happened.
 //   4. Quiet records (the record's `quiet`, or a kind row with `"place": "quiet"`) never raise the unread count.
-//   5. Rows are kept newest first by the time they arrived with, ties newest arrival first; an update keeps its place,
-//      as the web center does. A clock that jumps back changes only the time of records that have no `at` of their own.
+//   5. Rows are kept newest first by the time they show, ties newest arrival first. What runs keeps its place, what
+//      settles or gets another time goes where that time puts it, and nothing else moves a row. Work that ends without
+//      saying when ended now. A clock that jumps back changes only the time of records that have no `at` of their own.
 //   6. The list is cut at the app's limit, oldest settled rows first.
 //   7. It publishes only what changed: `rows` and `unreadCount` are assigned only when their value differs.
 //   8. Saving and loading are functions the app gives. Nothing here touches a file, a network or a clock by itself.
@@ -198,9 +199,13 @@ public final class NoticeCenter: ObservableObject {
         return taken
     }
 
-    /// An update keeps the place the record was given when it arrived, as the web center does: it is not moved by its time.
+    /// What runs keeps its place. What settles goes where its time puts it, and so does a settled one that gets another
+    /// time. Nothing else moves a row.
     private func replace(_ index: Int, with next: NoticeRecord) {
-        records[index] = next
+        let held = records[index]
+        guard !next.running, held.running || held.at != next.at else { records[index] = next; return }
+        records.remove(at: index)
+        insert(next)
     }
 
     private func insert(_ record: NoticeRecord) {

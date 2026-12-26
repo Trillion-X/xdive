@@ -2834,11 +2834,10 @@ impl SurfacesPartyStore {
         }))
     }
 
+    /// The room the person is in. A running share has an address of its own (`room_<hex>`): nobody is in that one, and no
+    /// list shows it.
     pub fn active_room_id(&self) -> String {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.active_room_id
-            .clone()
-            .unwrap_or_else(|| g.default_active_room_id.clone())
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).default_active_room_id.clone()
     }
 
     pub fn list_rooms(&self) -> (String, Vec<Value>) {
@@ -2940,11 +2939,7 @@ impl SurfacesPartyStore {
             }
         }
         save_party_locked(&g);
-        let active_id = g
-            .active_room_id
-            .clone()
-            .unwrap_or_else(|| g.default_active_room_id.clone());
-        Ok((active_id, json!({ "id": id, "name": display_name })))
+        Ok((g.default_active_room_id.clone(), json!({ "id": id, "name": display_name })))
     }
 
     // ------------------------------------------------------------------ Party / Roster / Drop Ops
@@ -4668,6 +4663,34 @@ mod tests {
     use super::*;
     use crate::state::DaemonConfig;
     use std::sync::atomic::AtomicUsize;
+
+    /// With a share running, "everyone", "organize this" and a new AI still mean the room on the screen.
+    #[test]
+    fn a_running_share_is_not_the_room_the_person_is_in() {
+        let dir = std::env::temp_dir().join(format!("xdive-share-and-room-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let state = DaemonState::new(DaemonConfig { enable_native_engines: false, auto_approve_rules_path: dir.join("auto-approve-rules.json"), ..Default::default() });
+        let start = |args: Value| state.spawn_peer(args.as_object().unwrap()).unwrap()["peer"].clone();
+        let ann = start(json!({ "harness_kind": "turn", "name": "Ann", "room_id": "main" }));
+        let dee = start(json!({ "harness_kind": "turn", "name": "Dee", "room_id": "studio" }));
+        state.surfaces_party().inner.lock().unwrap().active_room_id = Some("room_9c9e6c367801".to_string());
+
+        let everyone = state.collect_broadcast_actor_targets(None);
+        let is_asked = |peer: &Value| everyone.iter().any(|id| peer["id"] == id.as_str());
+        assert!(is_asked(&ann) && !is_asked(&dee), "only who is in this room: {everyone:?}");
+
+        assert_eq!(start(json!({ "harness_kind": "turn", "name": "Bo" }))["room_id"], "main", "a new one comes where the person is");
+
+        state.register_present("mcp_7", json!({ "name": "Juno" }).as_object().unwrap()).unwrap();
+        let organized = crate::socket::dispatch_op(&state, "organize", json!({ "pin": ["Ann"] }).as_object().unwrap(), Some("mcp_7"), None);
+        let said = organized.unwrap_or_else(|refused| panic!("{}", refused.message()));
+        assert!(said.as_str().unwrap().starts_with("Juno pinned Ann."), "{said}");
+
+        let made = state.create_or_activate_room(json!({ "id": "studio", "name": "Studio", "activate": false }).as_object().unwrap()).unwrap();
+        assert_eq!(made["active_room_id"], "main", "a room made beside it changes nothing about that");
+        let _ = fs::remove_dir_all(dir);
+    }
 
     fn test_state(_dir: &Path) -> DaemonState {
         DaemonState::new(DaemonConfig::default())

@@ -145,6 +145,17 @@ import XdiveCore
         #expect(reads(list) == ["cy", "ann", "bo", "new"])
     }
 
+    /// A program that starts anew is told last. Pinning somebody else once sent it to the end of the list.
+    @Test func whoGoesAndComesBackStandsWhereTheyStood() async throws {
+        let list = try await list(people("ann", "bo", "cy"))
+        list.know(people("bo", "cy"))
+        list.know(people("bo", "cy", "ann"))
+        list.pin(["ai:cy"], true)
+        await list.settled()
+        #expect(reads(list) == ["*cy", "ann", "bo"])
+        #expect(service.asked.last?["present"] as? [String] == ["ai:ann", "ai:bo", "ai:cy"], "the service hears the order on the screen")
+    }
+
     @Test func aRefusedChangeGoesBack() async throws {
         let list = try await list(people("ann", "bo", "cy"))
         var said: [String] = []

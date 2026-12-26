@@ -297,10 +297,9 @@ struct AvatarCharacterTests {
 
     /// The colours of the face at the card's top left, as far apart as two pictures of it are.
     private static func faceDifference(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> Double {
-        // The face is 28 points, inside the card's padding, below the room the panel leaves for the shadow.
+        // The face is 28 points, inside the card's padding.
         let scale = Double(a.pixelsWide) / Double(a.size.width)
-        let left = Int((ActorHoverGlancePlacement.shadowHorizontal + ActorHoverGlanceCard.horizontalPadding) * scale)
-        let top = Int((ActorHoverGlancePlacement.shadowTop + ActorHoverGlanceCard.horizontalPadding) * scale)
+        let left = Int(ActorHoverGlanceCard.horizontalPadding * scale), top = left
         var sum = 0.0, count = 0.0
         for x in left ..< left + Int(28 * scale) {
             for y in top ..< top + Int(56 * scale) {
@@ -365,7 +364,7 @@ struct AvatarCharacterTests {
             print("MEASURED characters: card \(closed.size) closed, \(open.size) with the sets")
             #expect(open.height >= closed.height + AvatarCharacterPicker.listHeight)
             // Nothing in it is wider than the card, which would push everything off its middle.
-            let card = try Self.panel(of: glance).frame.insetBy(dx: ActorHoverGlancePlacement.shadowHorizontal + ActorHoverGlanceCard.horizontalPadding - 1, dy: 0)
+            let card = try Self.panel(of: glance).frame.insetBy(dx: ActorHoverGlanceCard.horizontalPadding - 1, dy: 0)
             for name in ["Surprise me", "Your picture"] {
                 let at = try Self.control(name, in: try Self.panel(of: glance).contentView).value(forKey: "accessibilityFrame") as? NSRect
                 let inside = try #require(at, "\(name) says where it is")
@@ -404,7 +403,7 @@ struct AvatarCharacterTests {
             try await Self.settleCard(glance)
             let panel = try Self.panel(of: glance)
             let share = try #require(try Self.control("Send to a friend", in: panel.contentView).value(forKey: "accessibilityFrame") as? NSRect)
-            #expect(share.maxX <= panel.frame.maxX - ActorHoverGlancePlacement.shadowHorizontal - ActorHoverGlanceCard.horizontalPadding + 1,
+            #expect(share.maxX <= panel.frame.maxX - ActorHoverGlanceCard.horizontalPadding + 1,
                     "all three fit on one line: \(share) in \(panel.frame)")
             try Self.pressControl("Send to a friend", in: panel.contentView)
         }

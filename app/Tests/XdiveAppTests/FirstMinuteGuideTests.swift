@@ -52,14 +52,15 @@ import XdiveCore
     }
 
     @Test func whenAllIsSaidItGoesHomeIntoItsIcon() throws {
-        world.facts = .init(agreed: true, hands: true, eyes: true, ears: true)
+        world.facts = .init(agreed: true, hands: true, eyes: true)
         let guide = guide(at: .bye), icon = try #require(world.icon)
-        var ended = 0
+        var ended = 0, heard: [String] = []
         guide.onEnd = { ended += 1 }
+        guide.onHome = { heard.append("home") }
         #expect(!guide.opensAtLogin, "nothing is switched on for you")
         guide.opensAtLogin = true
         guide.press()
-        #expect(guide.card == nil && ended == 0)
+        #expect(guide.card == nil && ended == 0 && heard == ["home"], "it is heard on its way")
         SampleFirstMinute.arrive(guide)
         #expect(ended == 1 && !guide.pointer.isHere)
         #expect(guide.pointer.glide.current == CGPoint(x: icon.midX, y: icon.midY))
@@ -69,7 +70,7 @@ import XdiveCore
     }
 
     @Test func theLastCardLeavesByItself() {
-        world.facts = .init(agreed: true, hands: true, eyes: true, ears: true)
+        world.facts = .init(agreed: true, hands: true, eyes: true)
         let guide = guide(at: .bye)
         guide.look(now: look.seconds.asks - 1)
         #expect(guide.card?.id == "bye")
@@ -165,11 +166,11 @@ import XdiveCore
     }
 
     @Test func theVoiceIsNamedWhileItIsStillToCome() {
-        #expect(guide(at: .hello).card?.words.note == "This adds xdive to the tools of these apps. Click one to leave it out. A voice for your AIs is on its way, too (176 MB).")
+        #expect(guide(at: .hello).card?.words.text == "This adds xdive to these apps. Click one to leave it out. A voice for your AIs is on its way, too (176 MB).")
         world.voiceToCome = 0
-        #expect(guide(at: .hello).card?.words.note == "This adds xdive to the tools of these apps. Click one to leave it out.")
+        #expect(guide(at: .hello).card?.words.text == "This adds xdive to these apps. Click one to leave it out.")
         world.here = world.here.map { var app = $0; app.isIn = true; return app }
-        #expect(guide(at: .hello).card?.id == "hello-ready" && guide(at: .hello).card?.words.note == nil)
+        #expect(guide(at: .hello).card?.id == "hello-ready" && guide(at: .hello).card?.words.text == nil)
         world.here = []
         #expect(guide(at: .hello).card?.id == "hello-none")
     }
@@ -333,7 +334,7 @@ import XdiveCore
         #expect(world.stands != .nobody)
         hi.goOn()
         #expect(hi.minute.beat == .hands && world.stands == .nobody, "whoever stood there goes at once, and not in front of what comes")
-        (world.facts, world.voiceToCome) = (.init(somebodyIsHere: true, agreed: true, hands: true, eyes: true, ears: true, hasVoices: true), 0)
+        (world.facts, world.voiceToCome) = (.init(somebodyIsHere: true, agreed: true, hands: true, eyes: true, hasVoices: true), 0)
         let guide = guide(at: .voice, onStage: true)
         guard case .them(let at, let size)? = world.stands else { Issue.record("whoever gets a voice is there"); return }
         #expect(at.y < 956 * 0.25 && size < 2, "over the voices, and it says what you hear")
@@ -341,22 +342,18 @@ import XdiveCore
         #expect(world.stands == nil)
     }
 
-    @Test func youHearYourselfBeforeItGoesOn() {
-        let guide = guide(at: .ears, onStage: true)
-        guide.press()
-        world.facts.ears = true
-        guide.look(now: 1)
-        #expect(world.did == ["ask ears", "listen"] && guide.card?.id == "ears-done" && guide.card?.shows == .wave)
-        world.hears?([0.8, 0.6])
-        #expect(guide.bands == [0.8, 0.6])
-        guide.look(now: 2)
-        #expect(guide.minute.beat == .ears)
-        guide.look(now: 3 + look.seconds.asks)
-        #expect(guide.minute.beat == .you && world.did.suffix(3) == ["stop listening", "tidy", "remember you"] && guide.bands.isEmpty, "somebody who says nothing isn't waited for forever")
+    /// Green when it said hi, green when it shows how it clicks.
+    @Test func whatComesAfterTheyMetIsShownWithItsCursor() {
+        somebodyComes()
+        world.somebody?.colour = "#12A150"
+        let guide = guide(at: .hi, onStage: true)
+        world.somebody = nil
+        guide.goOn()
+        #expect(guide.minute.beat == .hands && guide.met?.colour == "#12A150")
     }
 
     @Test func youHearAVoiceInTheirOwnWordsAndTheOneYouTakeStays() async throws {
-        (world.facts, world.voiceToCome) = (.init(agreed: true, hands: true, eyes: true, ears: true, hasVoices: true), 0)
+        (world.facts, world.voiceToCome) = (.init(agreed: true, hands: true, eyes: true, hasVoices: true), 0)
         somebodyComes()
         let guide = guide(at: .voice, onStage: true)
         #expect(guide.card?.words.title == "How should Juno sound?" && guide.card?.shows == .voices)
@@ -376,7 +373,7 @@ import XdiveCore
     }
 
     @Test func theLightsGoUpAndThenItStandsAtItsIcon() throws {
-        world.facts = .init(agreed: true, hands: true, eyes: true, ears: true)
+        world.facts = .init(agreed: true, hands: true, eyes: true)
         let guide = guide(at: .ready, onStage: true)
         var day = 0
         guide.onReady = { day += 1 }
@@ -384,37 +381,105 @@ import XdiveCore
         #expect(day == 1 && guide.minute.beat == .round && !guide.pointer.isHere, "while it gets light nobody speaks")
     }
 
-    @Test(arguments: [FirstMinute.Beat.hello, .hands, .ears]) func whoHasEnoughHasTheirDesktopBackAtOnce(at beat: FirstMinute.Beat) {
+    @Test(arguments: [FirstMinute.Beat.hello, .hands, .voice]) func whoHasEnoughHasTheirDesktopBackAtOnce(at beat: FirstMinute.Beat) {
         let guide = guide(at: beat, onStage: true)
-        var day = 0
+        var day = 0, last = 0
         guide.onReady = { day += 1 }
-        if beat == .ears {
-            guide.press()
-            world.facts.ears = true
-            guide.look(now: 1)
-        }
+        guide.onLast = { last += 1 }
         guide.leave()
-        #expect(day == 1 && guide.minute.beat == .bye && guide.card == nil && !guide.pointer.isHere)
-        #expect(beat != .ears || world.did.contains("stop listening"), "the microphone closes")
+        #expect(day == 1 && guide.minute.beat == .bye && guide.card == nil && !guide.pointer.isHere && last == 0)
         guide.stage = nil
         SampleFirstMinute.arrive(guide, from: 1)
-        #expect(guide.card?.id == "bye" && guide.pointer.isHere)
+        #expect(guide.card?.id == "bye" && guide.pointer.isHere && last == 1, "its last words are heard, too")
     }
 
     @Test func theLightGoesWhereTheTalkIsAndAtTheEndItIsDay() throws {
         let file = try #require(Bundle.xdiveClient.file("show.json", in: "mac-look-app")), show = try JSONDecoder().decode(Show.self, from: Data(contentsOf: file))
         let stage = ShowStage(size: CGSize(width: 1470, height: 956), pointer: .zero), places = StepsPlaces(stage: stage), film = ShowNow(show, at: show.ends, on: stage, name: ""), home = CGPoint(x: 1200, y: 14)
         somebodyComes()
-        let guide = guide(at: .hi, onStage: true), goal = StepsLight.Goal(guide, after: film, show, places, at: nil) { $0 }
+        let guide = guide(at: .hi, onStage: true), goal = StepsLight.Goal(guide, after: film, show, places, at: 0) { $0 }
         let there = try #require(world.somebody.map { CGPoint(x: $0.at.midX, y: $0.at.midY) })
-        #expect(goal.light.on == there && abs(there.x - 735) < 1 && goal.opens.isEmpty, "whoever is here comes into the light, wherever they were before")
+        #expect(goal.light.on == there && abs(there.x - 735) < 1 && goal.lit.isEmpty, "whoever is here comes into the light, wherever they were before")
         var light = StepsLight(after: film, isLit: false)
         #expect(light.light.dark == 0 && light.mark.seen == 0)
         for at in 1...240 { light.go(to: goal, at: Double(at) / 60, by: 1 / 60, home: home, unit: stage.unit) }
         #expect(abs(light.light.dark - goal.light.dark) < 0.01 && hypot(light.light.on.x - there.x, light.light.on.y - there.y) < 1 && light.mark.seen > 0.99)
         light.rise(at: 4)
         for at in 241...(240 + Int(StepsLight.day * 60) + 1) { light.go(to: goal, at: Double(at) / 60, by: 1 / 60, home: home, unit: stage.unit) }
-        #expect(light.light.dark < 0.01 && light.mark.seen == 0 && hypot(light.mark.at.x - home.x, light.mark.at.y - home.y) < 1, "the mark is in its icon, and the desktop is as it was")
+        #expect(light.light.dark < 0.01 && light.soft.share < 0.01 && light.mark.seen == 0 && hypot(light.mark.at.x - home.x, light.mark.at.y - home.y) < 1, "the mark is in its icon, and the desktop is as it was")
+    }
+
+    /// The light rests on what macOS asks, in its shape, and round it the stage is as dark as before all the while.
+    @Test func whatMacOSAsksIsInTheLight() throws {
+        let file = try #require(Bundle.xdiveClient.file("show.json", in: "mac-look-app")), show = try JSONDecoder().decode(Show.self, from: Data(contentsOf: file))
+        let stage = ShowStage(size: CGSize(width: 1470, height: 956), pointer: .zero), places = StepsPlaces(stage: stage), film = ShowNow(show, at: show.ends, on: stage, name: "")
+        func goal(_ card: String) -> StepsLight.Goal { StepsLight.Goal(SampleFirstMinute.guide(showing: card), after: film, show, places, at: 0) { $0 } }
+        let before = goal("hands"), asks = goal("hands-on"), window = CGRect(x: 500, y: 200, width: 480, height: 400)
+        #expect(before.lit.isEmpty && asks.lit == [LitThing(window, corner: LitThing.windowCorner)])
+        var light = StepsLight(after: film, isLit: true), at = 0.0, least = 1.0
+        func pass(_ goal: StepsLight.Goal, _ frames: Int) -> [Double] {
+            (0..<frames).map { _ in
+                at += 1 / 60
+                light.go(to: goal, at: at, by: 1 / 60, home: .zero, unit: stage.unit)
+                var picture = film
+                light.paint(&picture, at: at)
+                // What both of them make dark together, away from the window.
+                return 1 - (1 - picture.light.dark) * (1 - light.soft.share * light.shade * light.light.dark)
+            }
+        }
+        _ = pass(before, 240)
+        least = pass(asks, 120).min() ?? 0
+        #expect(least > min(before.light.dark, asks.light.dark) - 0.02 && light.on.now.lit.map(\.frame.width).allSatisfy { abs($0 - 480) < 1 })
+        #expect((pass(before, 120).min() ?? 0) > min(before.light.dark, asks.light.dark) - 0.02)
+        #expect(light.soft.share > 0.99 && light.soft.lit.isEmpty && light.shade < 0.01, "under the lamp alone the desktop is only soft")
+    }
+
+    /// They allow it: from the window their AI looks at the light opens over the whole desktop, and nothing that was in it gets dark on the way.
+    @Test func whenYourAIsMaySeeTheLightComesIn() throws {
+        let file = try #require(Bundle.xdiveClient.file("show.json", in: "mac-look-app")), show = try JSONDecoder().decode(Show.self, from: Data(contentsOf: file))
+        let all = CGRect(x: 0, y: 0, width: 1470, height: 956), window = CGRect(x: 300, y: 120, width: 500, height: 300), corner = CGPoint(x: 1470, y: -100)
+        let stage = ShowStage(size: all.size, pointer: .zero, windows: [window, CGRect(x: 850, y: 90, width: 420, height: 300)]), places = StepsPlaces(stage: stage), film = ShowNow(show, at: show.ends, on: stage, name: "")
+        func goal(_ card: String) -> StepsLight.Goal { StepsLight.Goal(SampleFirstMinute.guide(showing: card), after: film, show, places, at: 1) { $0.offsetBy(dx: -corner.x, dy: -corner.y) } }
+        let asks = goal("eyes"), yes = goal("eyes-yes"), shared = window.offsetBy(dx: corner.x, dy: corner.y)
+        #expect(asks.lit.map(\.frame) == [shared] && yes.lit == [LitThing(all.offsetBy(dx: corner.x, dy: corner.y), corner: 0)])
+        var light = StepsLight(after: film, isLit: true), at = 0.0, wide: [Double] = [], darkest = 0.0
+        func pass(_ goal: StepsLight.Goal, _ frames: Int) {
+            wide = []
+            for _ in 0..<frames {
+                at += 1 / 60
+                light.go(to: goal, at: at, by: 1 / 60, home: .zero, unit: stage.unit)
+                var picture = film
+                light.paint(&picture, at: at)
+                wide.append(Double(light.soft.lit.first?.frame.width ?? 0))
+                darkest = max(darkest, picture.light.dark, light.soft.dark(at: CGPoint(x: shared.midX, y: shared.midY), MacLook.current.rows()))
+            }
+        }
+        pass(asks, 240)
+        darkest = 0
+        pass(yes, 90)
+        #expect(darkest < 0.02 && zip(wide, wide.dropFirst()).allSatisfy { $1 > $0 - 0.5 } && abs((wide.last ?? 0) - 1470) < 2, "\(darkest), \(wide.suffix(3))")
+        #expect(light.light.beam < 0.02 && light.light.pool < 0.02, "no lamp stands before what they see")
+        var calm = StepsLight(after: film, isLit: true, isCalm: true), picture = film
+        calm.ring(from: .zero, far: 900, strong: 1, at: 0)
+        calm.paint(&picture, at: 0.2)
+        #expect(picture.rings.isEmpty, "with Reduce Motion nothing runs over the screen")
+    }
+
+    /// While it is said what an AI sees, the light goes from one of their windows to the next and has the shape of each. Of one with another
+    /// in front of it, the part that is to be seen is lit.
+    @Test func theLightGoesFromWindowToWindow() {
+        let size = CGSize(width: 1470, height: 956), front = CGRect(x: 100, y: 80, width: 500, height: 300), covered = CGRect(x: 300, y: 200, width: 600, height: 300), free = CGRect(x: 950, y: 90, width: 420, height: 800)
+        func seen(_ windows: [CGRect]) -> [LitThing] {
+            let places = StepsPlaces(stage: ShowStage(size: size, pointer: .zero, windows: windows))
+            return (0..<8).map { places.looks(at: Double($0) * 1.7 + 0.1).thing }
+        }
+        let all = seen([front, covered, free]), words = StepsPlaces(stage: ShowStage(size: size, pointer: .zero)).words
+        #expect(Set(all.map(\.frame.minX)) == [front.minX, front.maxX, free.minX] && all.contains { $0.frame == CGRect(x: 600, y: 200, width: 300, height: 300) })
+        #expect(all.allSatisfy { $0.corner == LitThing.windowCorner && $0.frame.maxY < words }, "the words stay on the dark")
+        #expect(Set(seen([front, front.insetBy(dx: 40, dy: 40), free]).map(\.frame.minX)) == [front.minX, free.minX], "nothing is to be seen of the one behind")
+        let few = seen([front])
+        #expect(few.contains { $0.frame == front } && few.filter { $0.frame != front }.allSatisfy { !$0.frame.intersects(front) && $0.corner == $0.frame.width / 2 }, "with few windows it looks at the desktop too")
+        #expect(Set(seen([]).map(\.frame.minX)).count == 4)
     }
 
     @Test(arguments: [1, 2, 3, 5, 7, 11]) func everyAppHasItsPlaceOnTheStage(count: Int) {
@@ -430,6 +495,38 @@ import XdiveCore
     }
 
     // MARK: What macOS is asked
+
+    /// macOS takes a moment to come. Until then they see what they said yes to, so nobody wonders whether the press counted.
+    @Test(arguments: [FirstMinute.Beat.hands, .eyes]) func whatYouAllowIsSeenAtOnce(at beat: FirstMinute.Beat) {
+        let guide = guide(at: beat, onStage: true), shows = guide.card?.shows
+        var allowed: [FirstMinute.Beat] = []
+        guide.onAllow = { allowed.append($0) }
+        #expect(guide.card?.isAllowed == false)
+        guide.press()
+        #expect(allowed == [beat] && guide.card?.isAllowed == true && guide.card?.shows == shows)
+        guide.look(now: look.seconds.stays - 1)
+        #expect(guide.card?.isAllowed == true)
+        guide.look(now: look.seconds.stays + 1)
+        #expect(guide.card?.id == beat.rawValue && guide.card?.isAllowed == false, "nothing came, so it can be pressed again")
+        guide.press()
+        #expect(allowed == [beat, beat] && guide.card?.isAllowed == true)
+        world.macWindows = [CGRect(x: 500, y: 200, width: 480, height: 400)]
+        guide.look(now: look.seconds.stays + 2)
+        #expect(guide.card == nil, "macOS asks now, and the light is on that")
+        world.macWindows = []
+        guide.look(now: look.seconds.stays + 3)
+        #expect(guide.card?.id == beat.rawValue && guide.card?.isAllowed == false, "they closed it without a yes")
+    }
+
+    /// Wherever it is in its round when they allow it: the message is on its way half a second later, and stays.
+    @Test func whatItWroteIsSentAtOnce() {
+        for from in stride(from: 0.01, to: 5.4, by: 0.1) {  // not where the round closes: the end and the start are one moment
+            let since = 5400 + from, sent = StepsHands.moment(at: since + StepsHands.quick + 0.001, since: since)
+            #expect(sent >= 3.1 && sent <= 4.4 && abs(StepsHands.moment(at: since, since: since) - from) < 0.001, "\(from): \(sent)")
+            #expect(StepsHands.moment(at: since + 3, since: since) == StepsHands.moment(at: since + 30, since: since) && abs(StepsHands.moment(at: since + 3, since: since) - 4.4) < 0.001)
+        }
+        #expect(abs(StepsHands.moment(at: 5401, since: nil) - 1) < 0.001, "else it goes round")
+    }
 
     @Test func itPointsAtTheSwitchOnlyAfterYouAskedForItAndGoesOnWhenItIsOn() {
         world.macSwitch = CGRect(x: 900, y: 300, width: 38, height: 22)  // that window was open anyway
@@ -458,16 +555,14 @@ import XdiveCore
     @Test func laterAgreesToNothing() {
         let guide = guide(at: .eyes)
         guide.goOn()
-        #expect(world.did == ["remember ears"] && !world.facts.agreed)
-        guide.goOn()
-        #expect(guide.minute.beat == .you)
+        #expect(world.did == ["remember you"] && !world.facts.agreed)
     }
 
     // MARK: Shown round
 
     /// The tour speaks with the same cursor. Then the first minute has the last word.
-    @Test func aTourShowsYouRoundAndThenItIsOver() {
-        world.facts = .init(agreed: true, hands: true, eyes: true, ears: true)
+    @Test func aTourShowsYouRoundAndThenItIsOver() throws {
+        world.facts = .init(agreed: true, hands: true, eyes: true)
         let guide = guide(at: .ready, onStage: true)
         guide.press()
         guide.look(now: 1)
@@ -476,19 +571,17 @@ import XdiveCore
         guide.look(now: 2)
         #expect(world.did.suffix(2) == ["remember round", "show round"])
         guide.pointer.say(GuideCard(id: "tour", title: "This is where I live."))
+        let stood = world.stood
         guide.look(now: 3)
+        #expect(world.stood == stood, "the AI the tour is about is held by the tour, and nobody lets go of it")
         #expect(guide.pointer.card?.id == "tour" && world.did.last == "show round", "it doesn't talk in between, and begins once")
+        let icon = try #require(world.icon)
+        world.popover = CGRect(x: icon.midX - 230, y: 40, width: 460, height: 380)
+        #expect(guide.pointer.home.x < icon.midX - 230)
         world.showsRound?()
         SampleFirstMinute.arrive(guide, from: 4)
         #expect(guide.card?.id == "bye" && guide.card?.shows == .login && guide.pointer.card?.choice?.isOn == false)
-    }
-
-    @Test func theKeysLightUpUnderYourFingers() {
-        let guide = guide(at: .hello)
-        guide.keysAre([.control, .option])
-        #expect(guide.held == Set(world.keysToTalk))
-        guide.keysAre([])
-        #expect(guide.held.isEmpty)
+        #expect(world.popover == nil && guide.pointer.glide.current == guide.pointer.spot(beside: icon).tip, "it says where it lives, so it stands at its icon and nothing hangs there")
     }
 
     // MARK: What it says

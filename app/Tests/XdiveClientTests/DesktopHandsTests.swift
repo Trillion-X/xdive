@@ -133,6 +133,35 @@ import XdiveCore
         #expect(options.isOnlyThatDisplay && options.displayID == 7)
     }
 
+    /// The check for an expected text read the app in front of the person, and gave the AI the words it found there.
+    @Test func whatAStepShouldShowIsLookedForOnItsDesktopOnly() {
+        var config = SessionConfig()
+        config.desktopID = "desktop:1"
+        config.capture.displayID = 7
+        let session = ClientSession(config: config)
+        let cmd = WireCommand(cmdID: "c", line: "click 1 1", frameSeq: 1, mode: "background")
+        var looked: [AXTextVerifier.Place] = []
+        session.axVerifier = { _, place in
+            looked.append(place)
+            return AXVerificationResult(verified: false, matchedText: nil, matchedRole: nil, elapsedMs: 0, nodesChecked: 0)
+        }
+        func check() { session.pendingVerifications["c"] = .init(expectedText: "Sent"); _ = session.checkAfter(cmd)(ExecOutcome(ok: true, via: "ax")) }
+        session.executor.desktop = { [] }
+        check()
+        #expect(looked.last?.app == nil && looked.last?.screen != nil, "no window there: nothing is read")
+        let me = ProcessInfo.processInfo.processIdentifier
+        session.executor.desktop = { [mail] in [PlacedWindow(windowID: 3, pid: me, appName: "Mine", title: "", frame: mail.frame)] }
+        check()
+        #expect(looked.count == 2 && looked.last?.screen != nil, "in an app the person has open too, only its windows there are read")
+        session.isManager = { $0 == me }
+        check()
+        #expect(looked.count == 3 && looked.last?.app == nil, "an app that keeps passwords is closed here too")
+        let screen = CGRect(x: -1280, y: 1117, width: 1280, height: 800)
+        #expect(AXTextVerifier.isOn(screen) { mail.frame } && AXTextVerifier.isOn(nil) { nil })
+        #expect(!AXTextVerifier.isOn(screen) { CGRect(x: 200, y: 200, width: 560, height: 448) } && !AXTextVerifier.isOn(screen) { nil })
+        #expect(!AXTextVerifier.isOn(.null) { mail.frame }, "its screen just went away")
+    }
+
     /// Its app would put the words into another window, maybe the person's.
     @Test func whenItsWindowJustLeftNothingIsTyped() {
         let (executor, poster, _) = hands(front: 1, pause: 9)

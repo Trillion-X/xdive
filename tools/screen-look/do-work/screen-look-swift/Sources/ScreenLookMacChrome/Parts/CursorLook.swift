@@ -155,6 +155,7 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
     public var shadows: [CursorShadowRows]
     /// Under the face while the card is closed: then there is no card, only the face.
     public var faceShadow: CursorShadowRows
+    public var figure: CursorFigureRows
     public var name: CursorTextRows
     public var word: CursorTextRows
     /// What somebody says, and how many lines of it there is room for.
@@ -174,14 +175,34 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
         big.maxWidth = min(maxWidth * by, max(maxWidth, widest))
         big.shadows = shadows.map { $0.sized(by) }
         big.faceShadow = faceShadow.sized(by)
+        big.figure = figure.sized(by)
         (big.name, big.word, big.says, big.line, big.past, big.more) = (name.sized(by), word.sized(by), says.sized(by), line.sized(by), past.sized(by), more.sized(by))
         return big
+    }
+}
+
+/// The face beside an arrow. It stands on its own as the arrow does: cut along its own outline, with an edge around it and
+/// nothing behind it. It reaches a little out of its room, and out of the card.
+public struct CursorFigureRows: Codable, Sendable, Equatable {
+    /// Its longest side. A face that fills its whole picture is a circle instead, `round` wide.
+    public var longest: Double
+    public var round: Double
+    public var edge: Double
+    /// The edge of one that needs you, or speaks: it has the colour for that.
+    public var callingEdge: Double
+    public var colour: LookColour
+
+    func sized(_ by: Double) -> Self {
+        Self(longest: longest * by, round: round * by, edge: edge * by, callingEdge: callingEdge * by, colour: colour)
     }
 }
 
 public struct CursorMotionRows: Codable, Sendable, Equatable {
     public var open: AnimationLook
     public var close: AnimationLook
+    /// Words come once there is room for them, and are gone before the card closes over them.
+    public var wordsCome: AnimationLook
+    public var wordsGo: AnimationLook
     public var word: AnimationLook
     /// How far a new word comes from, and the old one goes to.
     public var wordTravel: Double

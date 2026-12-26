@@ -385,8 +385,6 @@ impl StayQuietPolicy {
 pub struct EndCallPolicy {
     #[serde(default = "default_end_call_phrases")]
     pub phrases: Vec<String>,
-    #[serde(default = "default_end_call_max_words")]
-    pub max_words: usize,
     #[serde(default = "default_end_call_ack_text")]
     pub ack_text: String,
 }
@@ -406,10 +404,6 @@ fn default_end_call_phrases() -> Vec<String> {
     .collect()
 }
 
-fn default_end_call_max_words() -> usize {
-    6
-}
-
 fn default_end_call_ack_text() -> String {
     "Call ended. Tap Live whenever you want me back.".to_string()
 }
@@ -418,7 +412,6 @@ impl Default for EndCallPolicy {
     fn default() -> Self {
         Self {
             phrases: default_end_call_phrases(),
-            max_words: default_end_call_max_words(),
             ack_text: default_end_call_ack_text(),
         }
     }
@@ -529,46 +522,18 @@ impl Default for TurnReleaseProfile {
 }
 
 impl TurnReleaseProfile {
-    /// Deterministic open-DATA voice exit command matcher (`end_call_policy` in `turn-routing.json`).
-    /// Strips punctuation, enforces `word_count <= policy.max_words`, rejects negated/narrative
-    /// mentions, and matches configured phrases cleanly on word boundaries.
+    /// Whether somebody ends the call: the whole sentence is one of the phrases of `end_call_policy` in `turn-routing.json`.
+    /// Only xdive's name, "please" or a filler like "okay" may stand around it, so "leave the call open" ends nothing.
     pub fn is_end_call_command(&self, text: &str) -> bool {
-        let policy = &self.end_call_policy;
-        if policy.phrases.is_empty() || policy.max_words == 0 {
-            return false;
-        }
-        let collapsed = normalize_command_phrase(text);
-        if collapsed.is_empty() {
-            return false;
-        }
-        let word_count = collapsed.split_whitespace().count();
-        if word_count > policy.max_words {
-            return false;
-        }
-        for guard in [
-            "don't ",
-            "do not ",
-            "didn't ",
-            "did not ",
-            "never ",
-            "not ",
-            "why did ",
-            "when did ",
-            "how do ",
-            "said ",
-            "told me to ",
-            "wanted to ",
-        ] {
-            if collapsed.contains(guard) {
-                return false;
-            }
-        }
-        policy.phrases.iter().any(|phrase| {
-            let p_collapsed = normalize_command_phrase(phrase);
-            if p_collapsed.is_empty() {
-                return false;
-            }
-            collapsed == p_collapsed || contains_phrase(&collapsed, &p_collapsed)
+        let said = format!(" {} ", normalize_command_phrase(text));
+        self.end_call_policy.phrases.iter().any(|phrase| {
+            let phrase = normalize_command_phrase(phrase);
+            !phrase.is_empty()
+                && said.split_once(&format!(" {phrase} ")).is_some_and(|(before, after)| {
+                    before.split(' ').chain(after.split(' ')).all(|word| {
+                        matches!(word, "" | "hey" | "xdive" | "please") || self.stay_quiet_policy.is_backchannel(word)
+                    })
+                })
         })
     }
 
@@ -1570,9 +1535,6 @@ pub fn load_turn_release_profile(discovery_roots: &[PathBuf], requested_profile:
                 profile.end_call_policy.phrases = list;
             }
         }
-        if let Some(v) = ec.get("max_words").and_then(|x| x.as_u64()) {
-            profile.end_call_policy.max_words = v as usize;
-        }
         if let Some(ack) = ec
             .get("ack_text")
             .and_then(|v| v.as_str())
@@ -2129,6 +2091,7 @@ mod tests {
             "close the call",
             "bye for now",
             "Hey xdive, end the call!",
+            "Okay, hang up please.",
         ] {
             assert!(
                 profile.is_end_call_command(cmd),
@@ -2141,6 +2104,12 @@ mod tests {
             "don't hang up",
             "do not end the call",
             "why did you hang up",
+            "leave the call open",
+            "leave the call volume alone",
+            "did she hang up on you",
+            "hang up my coat please",
+            "sign it bye for now",
+            "do people still hang up phones",
             "Open Safari and check the build",
             "",
         ] {
@@ -2166,7 +2135,6 @@ mod tests {
         let cfg = r#"{
           "end_call_policy": {
             "phrases": ["corte la llamada", "sayonara voice"],
-            "max_words": 4,
             "ack_text": "Llamada finalizada."
           }
         }"#;
@@ -2175,7 +2143,6 @@ mod tests {
         let prof = load_turn_release_profile(&[tmp_dir.clone()], None);
         let _ = fs::remove_dir_all(&tmp_dir);
 
-        assert_eq!(prof.end_call_policy.max_words, 4);
         assert_eq!(prof.end_call_policy.ack_text, "Llamada finalizada.");
         assert!(prof.is_end_call_command("corte la llamada."));
         assert!(prof.is_end_call_command("sayonara voice"));

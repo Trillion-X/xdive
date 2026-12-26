@@ -27,7 +27,7 @@ final class RoomLinkShareList: NSObject, @preconcurrency NSSharingServicePickerD
     static func open(_ link: String, sharing: LiveSurfaceShareController, from view: NSView, onOpenChanged: @escaping (Bool) -> Void) {
         guard let window = view.window, let items = items(link) else { return }
         let list = RoomLinkShareList(link: link, sharing: sharing, onOpenChanged: onOpenChanged)
-        current = list
+        list.isInFront()
         let picker = NSSharingServicePicker(items: items)
         picker.delegate = list
         list.picker = picker
@@ -49,6 +49,15 @@ final class RoomLinkShareList: NSObject, @preconcurrency NSSharingServicePickerD
             window.publisher(for: \.isVisible).filter { !$0 }.sink { [weak self] _ in MainActor.assumeIsolated { self?.close() } },
             sharing.$shareLink.filter { [link] in $0 != link }.sink { [weak self] _ in MainActor.assumeIsolated { self?.close() } },
         ]
+    }
+
+    func isInFront() { Self.current = self }
+
+    /// Escape. Nothing is sent. False when no list is open.
+    static func closeOpen() -> Bool {
+        guard let current, current.isOpen else { return false }
+        current.close()
+        return true
     }
 
     private func close() {

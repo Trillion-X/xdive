@@ -5797,8 +5797,9 @@ impl DaemonState {
     }
 
     /// Says a line to these AIs, once to each: who listens hears it now, the others get it as a message, or, without a
-    /// `modality`, when they listen next.
+    /// `modality`, when they listen next. The person's notes for the app in use go with it.
     pub fn tell(&self, text: &str, targets: &[String], modality: Option<&str>) -> Vec<Value> {
+        let text = &format!("{text}{}", self.app_notes_block());
         let have_it = self.enqueue_heard_line(text, targets);
         let Some(modality) = modality else { return Vec::new() };
         let (heard, others): (Vec<String>, Vec<String>) = targets.iter().cloned().partition(|who| have_it.contains(who));
@@ -5810,13 +5811,12 @@ impl DaemonState {
     /// Queues what the person said for the AIs that listen. Whom it is for is decided here and once, by the lasting key of
     /// their chat: by the time somebody listens, a name or a connection can be another's. Back come those that listen now.
     pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) -> Vec<String> {
-        let text = format!("{text}{}", self.app_notes_block());
         let mut listed: Option<Value> = None;
         let keys: Vec<String> = targets.iter().map(|who| self.line_key(who, &mut listed)).collect();
         let mut each = keys.clone();
         each.sort();
         each.dedup();
-        let have_it = self.voice_runtime().enqueue_heard_line(&text, &each);
+        let have_it = self.voice_runtime().enqueue_heard_line(text, &each);
         targets.iter().zip(keys).filter(|(_, key)| have_it.contains(key)).map(|(who, _)| who.clone()).collect()
     }
 
@@ -5858,7 +5858,6 @@ impl DaemonState {
         text: &str,
         modality: &str,
     ) -> Vec<Value> {
-        let text = &format!("{text}{}", self.app_notes_block());
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
         let run_limit = crate::wake::run_limit(&rules, false);
         let sp = crate::wake::search_path(None, &rules);
@@ -6260,19 +6259,25 @@ impl DaemonState {
                 .spawn(move || {
                     let mut todo_argv = launch_argv;
                     let mut todo_words = Some(launch_words);
+                    let mut is_first = true;
                     while let Some(w) = todo_words.take() {
                         let sent_ms = now_epoch_ms();
-                        let res = crate::wake::run_subprocess_once(&todo_argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref());
-                        let failed = res.why_not(&ok_codes, &rules_bg);
-                        if failed.is_none() {
-                            voice_bg.has_read(&key_bg, sent_ms);
-                        }
+                        // What was said while it answered it may have heard by listening. Then there is nothing left to send it.
+                        let has_it = !std::mem::take(&mut is_first) && !voice_bg.is_news(&key_bg, &w);
+                        let (res, failed) = if has_it { (None, None) } else {
+                            voice_bg.send_as_message(&key_bg, &w, || {
+                                let res = crate::wake::run_subprocess_once(&todo_argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref());
+                                let failed = res.why_not(&ok_codes, &rules_bg);
+                                let went_well = failed.is_none();
+                                ((Some(res), failed), went_well)
+                            })
+                        };
                         if is_steer {
                             break;
                         }
                         // A program that ends before its chat has answered has no answer.
                         let ended_well = failed.is_none() && blocks_until_complete;
-                        let answer = route.as_ref().filter(|_| ended_well).and_then(|route| res.answer(route));
+                        let answer = route.as_ref().filter(|_| ended_well).and_then(|route| res.as_ref()?.answer(route));
                         let step = wake_mailbox_call(
                             &wake_bg,
                             &json!({

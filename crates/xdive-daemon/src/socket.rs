@@ -332,6 +332,12 @@ pub fn dispatch_op(
         "decision_respond" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
             "Only the person can answer a question. An AI can ask it.".to_string(),
         )),
+        // Their gestures, sounds and words are their own hand: they click where the person looks, turn listening on, open the
+        // room and let the emergency stop go. An AI neither does one nor changes what one does.
+        "trigger_fire" | "profile_set_gesture" | "sound_gesture_record_start" | "sound_gesture_record_sample" | "sound_gesture_record_save"
+        | "sound_gesture_delete" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
+            "Gestures and sounds are the person's own. Ask them, or use the screen with xdive_act.".to_string(),
+        )),
         "status" | "hello" => Ok(state.status_payload()),
         "ping" => Ok(json!({ "ok": true, "pong": true, "daemon": crate::state::DAEMON_NAME })),
         "metrics" => Ok(state.metrics_payload()),
@@ -738,8 +744,7 @@ pub fn dispatch_op(
                 .sound_gestures()
                 .bound_operation(word("modality"), word("key"))
                 .unwrap_or_else(|| word("action").to_string());
-            // Set here from the connection, never copied from the caller: an AI's sound can't approve or dismiss.
-            let params = json!({ "modality": word("modality"), "key": word("key"), "by_an_ai": crate::surfaces_party::is_an_ai(client) });
+            let params = json!({ "modality": word("modality"), "key": word("key") });
             let fired = crate::sound_gestures::dispatch_sound_gesture_operation(state, &operation, &params);
             Ok(json!({ "ok": true, "fired": fired, "operation": operation }))
         }
@@ -1316,7 +1321,7 @@ pub fn dispatch_op(
                     let actor = act.get("actor").and_then(|v| v.as_str()).unwrap_or("worker");
                     match dec {
                         "wake" | "steer" if !sid.is_empty() => {
-                            let recs = state.dispatch_wake_or_steer(&[sid.to_string()], text, modality);
+                            let recs = state.tell(text, &[sid.to_string()], Some(modality));
                             if dec == "steer" {
                                 steered.extend(recs);
                             } else {

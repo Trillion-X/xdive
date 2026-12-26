@@ -17,6 +17,7 @@ import XdiveCore
     private var switchAt: CGRect?
     private var finding: Task<Void, Never>?
     private let send: ((ActorSeen, String) async -> Bool)?
+    private let closePopover: () -> Void
     /// Every AI app here, also the ones that have xdive already.
     private lazy var installed = HarnessCatalog.detectInstalled().filter { HarnessMCPInstaller.spec(for: $0.id) != nil }
     private var allApps: [HarnessDefinition] { installed.map(\.definition) }
@@ -25,10 +26,9 @@ import XdiveCore
     /// The windows there were before macOS was asked, those of macOS there are now, and when that was looked at.
     private var before: Set<CGWindowID>?, macOnes: (frames: [CGRect], at: Double) = ([], 0)
     private var hadSettings = false
-    private var stopsListening: (() -> Void)?
 
-    init(state: AppState, icon: @escaping () -> CGRect? = { nil }, popover: @escaping () -> NSWindow? = { nil }) {
-        self.state = state
+    init(state: AppState, icon: @escaping () -> CGRect? = { nil }, popover: @escaping () -> NSWindow? = { nil }, close: @escaping () -> Void = {}) {
+        (self.state, closePopover) = (state, close)
         send = state.overlay.actorActions.onSendMessage
         super.init(icon: icon, popover: popover)
         isLive = state.session != nil
@@ -44,6 +44,7 @@ import XdiveCore
             let went = await send?(actor, text) ?? false
             if went {
                 guide?.said(to: ActiveActors.shortName(for: actor.name))
+                overlay.cursors.answered(actor.id)
                 // The stage says that it went, and the answer comes up where the box is.
                 if guide?.stage != nil { overlay.actorHoverGlance.dismissImmediately() }
             }
@@ -64,7 +65,7 @@ import XdiveCore
         let hands = AXIsProcessTrusted()
         if hands, !hadHands { state.shortcutsChanged?() }  // its keys reach it in other apps from now on
         hadHands = hands
-        return .init(somebodyIsHere: whoIsHere != nil, agreed: state.disclosureAccepted, hands: hands, eyes: CGPreflightScreenCaptureAccess(), ears: MicStreamer.permission == .authorized, hasVoices: voice.available && voice.toCome[SpeechModels.voice] == 0)
+        return .init(somebodyIsHere: whoIsHere != nil, agreed: state.disclosureAccepted, hands: hands, eyes: CGPreflightScreenCaptureAccess(), hasVoices: voice.available && voice.toCome[SpeechModels.voice] == 0)
     }
 
     // MARK: The person
@@ -121,7 +122,7 @@ import XdiveCore
         guard let one = cursor else { return nil }
         let card = one.cardFrame(look), tip = one.place.tip
         return AIHere(name: one.name, app: allApps.first { $0.id == one.actor.harnessId }?.name, says: one.says,
-                      at: card.isNull ? look.arrow.offsetBy(dx: tip.x, dy: tip.y) : card.union(CGRect(origin: tip, size: .zero)))
+                      at: card.isNull ? look.arrow.offsetBy(dx: tip.x, dy: tip.y) : card.union(CGRect(origin: tip, size: .zero)), isSpeaking: cursors.isSaying(one), colour: cursors.hex(of: one.id))
     }
 
     func callable(_ ids: [String]) -> [AIApp] {
@@ -193,16 +194,6 @@ import XdiveCore
         state.setVoice(voice, of: one)
     }
 
-    func listen(_ hears: (([Double]) -> Void)?) {
-        stopsListening?()
-        stopsListening = nil
-        guard let hears, let mic = state.mic as? MicStreamer else { return }
-        stopsListening = mic.listen({ samples in
-            let bands = AudioLevel.spectralBands(samples)
-            Task { @MainActor in hears(bands) }
-        }, failed: { NSLog("first minute: the microphone does not open: %@", $0.localizedDescription) })
-    }
-
     var isWriting: Bool { cursors.talkingTo?() != nil }
 
     // MARK: What macOS is asked for
@@ -215,7 +206,6 @@ import XdiveCore
         switch beat {
         case .hands: PermissionsModel.open("Privacy_Accessibility")
         case .eyes: PermissionsModel.open("Privacy_ScreenCapture")
-        case .ears: PermissionsModel.open("Privacy_Microphone")
         default: break
         }
     }
@@ -274,8 +264,6 @@ import XdiveCore
 
     // MARK: What the person does with it
 
-    var keysToTalk: [String] { state.companion.talk.keyCaps }
-
     /// The tour that has the trigger `first-minute-ended`. By then they agreed to what is sent, or not: that is the tour's to look at.
     func showRound(with pointer: GuideCursor, then: @escaping @MainActor () -> Void) {
         Task {
@@ -285,6 +273,7 @@ import XdiveCore
         }
     }
 
+    func clearTheIcon() { closePopover() }
     func remember(_ beat: FirstMinute.Beat?) {
         state.firstMinuteBeat = beat?.rawValue
         // Its eyes are open, or that waits for later: now it can be asked something.

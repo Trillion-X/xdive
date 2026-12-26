@@ -1,12 +1,13 @@
 {
-  "job": "Before an AI states what was decided or what state a subject is in, read the newest shared seeds about that subject, name the seed ids read, and let a newer decision win only when it names the decision row it replaces",
+  "job": "Before an AI states what was decided or what state a subject is in, read the newest shared seeds about that subject, name the seed ids read, and let the newest word win: the last seven days come first, whole and newest on top, everything older after them",
   "invoke": {
     "command": ["python3", "-I", "do-work/read-seeds.py", "read", "SUBJECT"]
   },
   "check": {
     "command": ["python3", "-I", "do-work/read-seeds.py", "check", "ANSWER.json"]
   },
-  "database": "trillion_x_pursuits_for_who_runs_it",
+  "settings": "~/.config/read-the-newest-seeds-about-a-subject/settings.json names the person's own database and the pin of the engine that reads it",
   "reads": ["public.seeds"],
-  "writes": []
+  "writes": [],
+  "records": []
 }

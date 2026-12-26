@@ -6,7 +6,8 @@
   read-seeds.py check ANSWER.json             re-reads the subject's rows now and prints {"passes", "reasons"}
 
 The rows come from the owner's SQL reader (tool:run-sql-in-my-database, through the engine operation tools:run), so the
-database password is held by the vault and never appears here. Pass the database with --database when it differs.
+database password is held by the vault and never appears here. Which database holds the person's seeds, and the pin of the
+engine that reads it, stand on their own computer: SETTINGS holds {"database": NAME, "pin": PIN}; --database and --pin come first.
 """
 
 from __future__ import annotations
@@ -22,17 +23,22 @@ sys.path.insert(0, os.path.join(HERE, "..", "read-data"))
 
 import seed_citations  # noqa: E402
 
-DEFAULT_DATABASE = "trillion_x_pursuits_for_who_runs_it"
-DEFAULT_PIN = "f596fa0076f6c620"
+SETTINGS = "~/.config/read-the-newest-seeds-about-a-subject/settings.json"
+
+
+def own_settings() -> dict:
+    try:
+        with open(os.path.expanduser(SETTINGS), encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return {}
 
 
 def seeds_sql(term_count: int) -> str:
     """Seeds whose words or his_words hold any of the terms ($1..$n, each as %term%), newest first, LIMIT $n+1."""
     tests = " OR ".join(f"words ILIKE ${i} OR his_words ILIKE ${i}" for i in range(1, term_count + 1))
-    return (
-        f"SELECT id, words, his_words, at, came_from FROM public.seeds WHERE {tests} "
-        f"ORDER BY at DESC LIMIT ${term_count + 1}"
-    )
+    return (f"SELECT id, words, his_words, at, came_from FROM public.seeds WHERE {tests} "
+            f"ORDER BY at DESC LIMIT ${term_count + 1}")
 
 
 def run_sql(database: str, sql: str, params: list, pin: str) -> list[dict]:
@@ -42,11 +48,10 @@ def run_sql(database: str, sql: str, params: list, pin: str) -> list[dict]:
         "input": {"database": database, "sql": sql, "params": params},
     }
     proc = subprocess.run(
-        ["trillion", "run-an-engine-operation", "tools:run", json.dumps(request), "--pin", pin],
+        ["trillion", "run-an-engine-operation", "tools:run", json.dumps(request), *(["--pin", pin] if pin else [])],
         capture_output=True,
         text=True,
         timeout=120,
-        cwd=os.path.expanduser("~/dev/ai-command-center"),
     )
     text = proc.stdout
     start = text.find("{")
@@ -54,7 +59,7 @@ def run_sql(database: str, sql: str, params: list, pin: str) -> list[dict]:
         raise RuntimeError(f"no JSON from tools:run: {text[:300]!r} {proc.stderr[:300]!r}")
     reply = json.loads(text[start:])
     if "result" not in reply:
-        raise RuntimeError(f"tools:run refused: {text[start : start + 600]!r}")
+        raise RuntimeError(f"tools:run refused: {text[start:start + 600]!r}")
     columns = reply["result"]["columns"]
     return [{column: row.get(column) for column in columns} for row in reply["result"]["rows"]]
 
@@ -75,9 +80,7 @@ def cmd_read(args: argparse.Namespace) -> int:
     out = {
         "subject": args.subject,
         "read_seed_ids": [row["id"] for row in rows],
-        "rows": [
-            {"id": row["id"], "at_cst": seed_citations.cst_text(row["at"]), "words": row["words"]} for row in rows
-        ],
+        "rows": [{"id": row["id"], "at_cst": seed_citations.cst_text(row["at"]), "words": row["words"]} for row in rows],
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
@@ -97,7 +100,7 @@ def brief_block(words: str, rows: list[dict]) -> str:
     lines.append(
         "Before you state what was decided or what state something is in, read these rows. End your reply with one line "
         'exactly: SEEDS-READ: {"subject": "<the terms>", "read_seed_ids": [<the ids you read, newest first>], '
-        '"statement": "<your answer in one sentence>"}. A newer seed undoes an older decision only when it names the decision row in its came_from.replaces.'
+        '"statement": "<your answer in one sentence>"}.'
     )
     return "\n".join(lines)
 
@@ -106,12 +109,7 @@ def cmd_brief(args: argparse.Namespace) -> int:
     terms = seed_citations.terms_of(args.words)
     subject = "|".join(terms)
     rows = subject_rows_from_db(subject, args.limit, args.database, args.pin) if terms else []
-    print(
-        json.dumps(
-            {"subject": subject, "read_seed_ids": [row["id"] for row in rows], "block": brief_block(args.words, rows)},
-            ensure_ascii=False,
-        )
-    )
+    print(json.dumps({"subject": subject, "read_seed_ids": [row["id"] for row in rows], "block": brief_block(args.words, rows)}, ensure_ascii=False))
     return 0
 
 
@@ -126,8 +124,9 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--database", default=DEFAULT_DATABASE)
-    parser.add_argument("--pin", default=DEFAULT_PIN)
+    own = own_settings()
+    parser.add_argument("--database", default=own.get("database"))
+    parser.add_argument("--pin", default=own.get("pin"))
     sub = parser.add_subparsers(dest="command", required=True)
     read = sub.add_parser("read")
     read.add_argument("subject")
@@ -142,6 +141,8 @@ def main() -> int:
     check.add_argument("--limit", type=int, default=200)
     check.set_defaults(func=cmd_check)
     args = parser.parse_args()
+    if not args.database:
+        parser.error(f"no database of seeds is named: {SETTINGS} names it, or --database")
     return args.func(args)
 
 

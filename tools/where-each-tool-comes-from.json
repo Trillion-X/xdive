@@ -1445,28 +1445,27 @@
     "read-the-newest-seeds-about-a-subject": {
       "at": "tools/read-the-newest-seeds-about-a-subject",
       "from": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/read-the-newest-seeds-about-a-subject",
-        "commit": "45c73fa7e82d77767343cf7faad5c393f60f5854"
+        "registry": "https://github.com/Trillion-X/tool-registry.git",
+        "tool": "read-the-newest-seeds-about-a-subject"
       },
       "synced": true,
-      "copied_at_commit": "45c73fa7e82d77767343cf7faad5c393f60f5854",
-      "copied_at_files_blake3": "775f392ce2f4f0e2b26bab6653c9786936856cb62442cb8ac7cb4f273f67b06a",
-      "closure_blake3": "da3d6256969c788a1309a0c2f9312c5e159d40e57478924bcf6171a87312fe10",
+      "copied_at_commit": "224138a7428bf715c65e237da003e503e8e119d4",
+      "copied_at_files_blake3": "dc48d158dc6ff2856b6650f49d43c5780f356596fb5447563ff47fffccaebf0f",
+      "closure_blake3": "08a5de5e6867c809d7b51bdb3503b4c81eb07eabd74dc9da8a5eca5a98f025ae",
       "needs_tools": [],
       "files": {
-        "README.md": "62f8bf5f7b662c078aa2ead5478c25b23babf4c8e658ab088f1aa476fe65825e",
-        "do-work/read-seeds.py": "754d794607f6dc18e10ad8b82ae14072ab5b47ad62f3c67949a39f0f8ec44ffe",
-        "read-data/seed_citations.py": "08505aae1d26f4ef1859b704d662716720813a76bd3bd666244e3dc9ba06fb25",
-        "what-this-tool-does-and-how-to-run-it.json": "7831083aacfb62e65fcb32308332581cbad051684f4bdb5b928d36b737cf6a1e"
+        "README.md": "3491386b423739c84405f78c8cbf4b75570dd6a1de061ee7930bea3a22f6f1e7",
+        "do-work/read-seeds.py": "7ffc97ed53cdc3ab373600be14a09c86f364f4e2479ea7c145c3e7b335a03e2a",
+        "read-data/seed_citations.py": "68d0cdf911f51832f138c7ff5f060ac9164f8c171e25fdb060627aabb624254f",
+        "test/test_seed_citations.py": "8e90d22054021b353f9a7bfc2012500662051d8df4ef68193bf0e7c61a8257da",
+        "what-this-tool-does-and-how-to-run-it.json": "f5274e89eec8a6221d1ce3a4557bc227eca2288bef19bc819daa839b42289be8"
       },
       "source": {
         "repo": "https://github.com/Trillion-X/tool-registry.git",
         "path": "tools/read-the-newest-seeds-about-a-subject"
       },
       "executable_files": [],
-      "module_requests": "relative",
-      "tree_blake3": "f9d3e961072fd25ae012a25960ab902faa1f8513135470acf401f8ca69310748"
+      "module_requests": "relative"
     },
     "read-what-is-on-screen": {
       "at": "tools/read-what-is-on-screen",

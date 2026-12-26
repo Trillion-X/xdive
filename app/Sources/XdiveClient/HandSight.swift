@@ -39,6 +39,11 @@ public struct HandThing: Equatable, Sendable {
     private static let mostTold = 600
 }
 
+public extension HandThing {
+    /// Something with a name, for a picture.
+    init(rect: CGRect, names: [String]) { self.init(rect: rect, names: names, kind: "") }
+}
+
 /// Reads what lies inside a loop, and takes a picture of it. Neither runs on the main thread. It never looks into a password
 /// field, and without permission it finds nothing instead of asking for it.
 enum HandSight {
@@ -79,6 +84,17 @@ enum HandSight {
         thing.app = NSRunningApplication(processIdentifier: pid)?.localizedName ?? ""
         if !thing.name.isEmpty { thing.beside = beside(thing.rect) { program.element(at: $0)?.facts()?.frame } }
         return thing
+    }
+
+    /// Of all that is on a screen, the thing to show circling on: it says in a few words what it is, a hand can go round it, and it is the
+    /// biggest near the middle.
+    static func best(of all: [HandThing], on screen: CGRect) -> HandThing? {
+        func far(_ one: HandThing) -> CGFloat {
+            hypot((one.rect.midX - screen.midX) / screen.width, (one.rect.midY - screen.midY) / screen.height) - min(one.rect.width * one.rect.height, 20_000) / 20_000 * 0.15
+        }
+        return all.filter { one in
+            screen.contains(one.rect) && one.name.count > 1 && (36 ... 460).contains(one.rect.width) && (16 ... 240).contains(one.rect.height)
+        }.min { far($0) < far($1) }
     }
 
     /// Asks at two points on each side of it, where its name could go.

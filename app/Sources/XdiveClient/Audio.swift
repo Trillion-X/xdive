@@ -540,9 +540,16 @@ public protocol MicrophoneStreaming: AnyObject {
     func stopAsync()
     /// Closes and reopens a microphone that says it is running but has gone silent.
     func restartAsync(_ completion: @escaping @Sendable (Error?) -> Void)
+    /// macOS hasn't asked the person yet whether this may open. A pretend one in a test never makes macOS ask.
+    var isUnasked: Bool { get }
+    /// macOS asks them. Nothing opens.
+    func ask()
 }
 
 public extension MicrophoneStreaming {
+    var isUnasked: Bool { false }
+    func ask() {}
+
     var onBands: (([Double]) -> Void)? {
         get { nil }
         set {}
@@ -617,6 +624,8 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     public init() {}
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
+    public var isUnasked: Bool { Self.permission == .notDetermined }
+    public func ask() { AVCaptureDevice.requestAccess(for: .audio) { _ in } }
 
     public func startAsync(_ completion: @escaping @Sendable (Error?) -> Void) {
         stateLock.withLock { appWants = true }

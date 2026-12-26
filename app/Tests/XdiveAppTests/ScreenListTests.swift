@@ -88,7 +88,6 @@ import XdiveClient
         let expected: [(name: String, title: String, style: NSWindow.StyleMask, size: CGSize?)] = [
             ("settings", "", settings, CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)),
             ("history", "", settings, CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)),
-            ("disclosure", "What xdive sends", plain, nil),
             ("default-window", "xdive", plain, nil),
             ("no window has this name", "xdive", plain, nil),
         ]

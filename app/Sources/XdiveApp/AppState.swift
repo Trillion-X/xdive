@@ -727,8 +727,13 @@ final class AppState: ObservableObject {
     var disclosureAccepted: Bool { consent.covers(shownRecipients) }
     /// Set when something wanted to connect before the disclosure was accepted.
     @Published var needsDisclosure = false
-    /// Shows the disclosure window (set by the app delegate).
+    /// Asks the person for it (set by the app delegate).
     var showDisclosure: () -> Void = {}
+    /// The companies they said "Later" to. xdive doesn't come back to them by itself, only when somebody wants something that needs it.
+    private(set) var putOff: Set<String> {
+        get { Set(defaults.stringArray(forKey: "disclosureLater") ?? []) }
+        set { defaults.set(newValue.isEmpty ? nil : newValue.sorted(), forKey: "disclosureLater") }
+    }
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
     /// Settings > Startup: check GitHub for a newer release once a day.
@@ -1061,7 +1066,7 @@ final class AppState: ObservableObject {
     /// Something is circled while you hold the key: you are heard until you let go, whatever your way to talk is. What you had
     /// begun to say belongs to it.
     private func hearQuestion() {
-        guard !live, voiceCaptureMode != .turnDictate, checkReadiness(for: .spoken) == nil else { return }
+        guard !live, voiceCaptureMode != .turnDictate, !mic.isUnasked, checkReadiness(for: .spoken) == nil else { return }
         question.isRecorded = true
         guard listening else { return startTurnDictation() }
         voiceCaptureMode = .turnDictate
@@ -1691,8 +1696,11 @@ final class AppState: ObservableObject {
         Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
     }
 
-    var disclosureText: String {
-        Disclosure.toAgree(recipients: shownRecipients, voiceLocal: voiceStaysLocal)
+    var disclosureText: String { disclosureText(capture: captureMode, app: sharedApp) }
+
+    /// What they agree to if this is shared: the question also says it for a choice nobody has said yes to yet.
+    func disclosureText(capture: CaptureMode, app: String?) -> String {
+        Disclosure.toAgree(recipients: shownRecipients, voiceLocal: voiceStaysLocal, capture: capture, app: app)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -1743,6 +1751,7 @@ final class AppState: ObservableObject {
         let wanted = needsDisclosure  // something tried to connect before
         let liveWanted = wantsLive
         consent.accept(shownRecipients)
+        putOff = []
         needsDisclosure = false
         wantsLive = false
         if liveWanted {
@@ -1752,7 +1761,42 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Shown under the disclosure when it comes back: the companies added
+    /// "Later": what waited for the yes is given up, no session stays, and nobody is asked again before they want something that
+    /// needs it. Later to Live alone leaves everything they agreed to as it is.
+    func putOffDisclosure() {
+        needsDisclosure = false
+        wantsLive = false
+        if !disclosureAccepted || session == nil { failPending(CompanionNotice.nothingSent.full) }
+        if !disclosureAccepted {
+            putOff.formUnion(consent.unaccepted(shownRecipients))
+            connectionAttempt = UUID()  // whatever is on its way opens nothing any more
+            reconnectWork?.cancel()
+            reconnectWork = nil
+            if live { endLive(notify: false) }
+            if listening { cancelListening() }
+            session?.close()
+            session = nil
+            status = .off
+            serveUntilTheYes()
+        }
+        overlay.model.showError(CompanionNotice.nothingSent.short)
+    }
+
+    /// Somebody waits for something that needs the yes.
+    private var isWanted: Bool { live || wantsLive || demo == .running || !pendingText.isEmpty }
+
+    /// Nothing is sent before the yes. A new company is asked about at once, and whoever said "Later" when they want something.
+    private func askForTheYes(isWanted: Bool) {
+        let isPutOff = consent.accepted == nil || putOff.isSuperset(of: consent.unaccepted(shownRecipients))
+        guard isWanted || !isPutOff else { return serveUntilTheYes() }
+        needsDisclosure = true
+        showDisclosure()
+    }
+
+    /// Until then the service runs alone. One that runs already stays as it is.
+    private func serveUntilTheYes() { if servesOnly || !brainIsRunning() { serveOnly() } }
+
+    /// Shown with the question when it comes back: the companies added
     /// since the user last agreed (nil on the first run).
     var disclosureNewLine: String? {
         consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients))
@@ -1891,12 +1935,7 @@ final class AppState: ObservableObject {
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
-            // Whoever said "Later" in the first minute is asked when they want something that needs it. Until then the service runs alone.
-            let isWanted = live || wantsLive || demo == .running || !pendingText.isEmpty
-            guard isWanted || consent.accepted != nil else { return serveOnly() }
-            needsDisclosure = true
-            showDisclosure()
-            return
+            return askForTheYes(isWanted: isWanted)
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
             let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
@@ -1968,8 +2007,11 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        // The first connect after the consent starts it with what is chosen by then.
-        guard disclosureAccepted, !servesOnly else { return }
+        // Another company than they agreed to: the open session goes to the old one, so it closes, and they are asked.
+        if session != nil, !disclosureAccepted { return connect() }
+        // The first connect after the consent starts it with what is chosen by then. Whoever said "Later" to one company and picks
+        // another they agreed to is connected at once.
+        guard disclosureAccepted, !servesOnly || !putOff.isEmpty else { return }
         switch BrainLaunch.settingsChange(brainRunning: brainIsRunning(), sessionOpen: session != nil) {
         case .nothing:
             return
@@ -2159,6 +2201,8 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.syncVoiceVolume()
+            // Turned while the service was away, the switch counts, too. Nil, and nothing is sent: they never touched it.
+            self.syncVoiceSettings(speakReplies: self.defaults.object(forKey: "voiceOn") as? Bool)
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
             self.brainReportsDecider = created.decider
@@ -2174,13 +2218,12 @@ final class AppState: ObservableObject {
             // close before anything is sent, and ask with that company named.
             // Queued requests wait for the answer.
             guard self.disclosureAccepted else {
+                let isWanted = self.isWanted  // before Live ends
                 s.close()
                 self.session = nil
                 self.status = .off
                 if self.live { self.endLive(notify: false) }
-                self.needsDisclosure = true
-                self.showDisclosure()
-                return
+                return self.askForTheYes(isWanted: isWanted)
             }
             self.rememberedTaskIDs.removeAll()
             self.watchLinks.removeAll()  // task ids restart with each brain session
@@ -4148,6 +4191,8 @@ final class AppState: ObservableObject {
         session?.stopSpeaking()  // the talk shortcut silences xdive at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
+        // The first time they hold the keys, macOS asks whether xdive may hear them. To answer they let go, so nothing is said yet.
+        if !handsFree, mic.isUnasked { return mic.ask() }
         // A denied microphone records silence: say so instead of showing Listening.
         if stoppedByPermission(.spoken) { return }
         listeningOff = false
@@ -5076,19 +5121,14 @@ final class AppState: ObservableObject {
 
     /// Presents a clean macOS prompt to rename any teammate chip directly from the popover.
     func promptRenameActor(_ actor: ActorSeen) {
-        let currentName = ActiveActors.shortName(for: actor.name)
-        let alert = NSAlert()
-        alert.messageText = "Rename \(currentName)"
-        alert.informativeText = "Choose the name this teammate goes by in the popover, cursor, and voice (1 to 40 characters)."
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.stringValue = currentName
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        if alert.runModal() == .alertFirstButtonReturn {
-            _ = renameActor(actor, to: field.stringValue)
-        }
+        Task { @MainActor in if let name = await Self.newName(for: ActiveActors.shortName(for: actor.name), id: actor.id) { _ = renameActor(actor, to: name) } }
+    }
+
+    /// Asks what an AI is called from now on. Nil: nothing changes.
+    static func newName(for name: String, id: String? = nil) async -> String? {
+        let asked = await BigQuestionWindow.ask(BigQuestionWords("What do you want to call \(name)?", press: "Save", later: "Cancel"), field: "A name", text: name, atMost: 40) { BigQuestionThing.face(id ?? name) }
+        let new = asked.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return asked.answer == .press && !new.isEmpty && new != name ? new : nil
     }
 }
 

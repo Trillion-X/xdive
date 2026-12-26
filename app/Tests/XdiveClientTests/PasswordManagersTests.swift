@@ -7,14 +7,14 @@ import XdiveCore
 /// The apps that keep a person's passwords stay out of what friends see.
 @Suite struct PasswordManagersTests {
     /// An app on disk that says of itself what a real one does.
-    static func app(_ name: String, fillsInPasswords: Bool, opensPages: Bool = false) throws -> URL {
+    static func app(_ name: String, fillsInPasswords: Bool, opensPages: Bool = false, kind: String = "NSApplication") throws -> URL {
         let app = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)/\(name).app")
         func write(_ info: [String: Any], in bundle: URL) throws {
             let contents = bundle.appendingPathComponent("Contents")
             try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
             try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
         }
-        try write(["CFBundleIdentifier": "com.example.\(name)", "CFBundleURLTypes": [["CFBundleURLSchemes": opensPages ? ["http", "https"] : [name]]]], in: app)
+        try write(["CFBundleIdentifier": "com.example.\(name)", "NSPrincipalClass": kind, "CFBundleURLTypes": [["CFBundleURLSchemes": opensPages ? ["http", "https"] : [name]]]], in: app)
         let point = fillsInPasswords ? "com.apple.authentication-services-credential-provider-ui" : "com.apple.share-services"
         try write(["CFBundleIdentifier": "com.example.\(name).part", "NSExtension": ["NSExtensionPointIdentifier": point]], in: app.appendingPathComponent("Contents/PlugIns/Part.appex"))
         return app
@@ -175,6 +175,14 @@ import XdiveCore
             AXSearch.programs(front: front, windows: windows, display: CGRect(x: 0, y: 0, width: 1000, height: 800), isClosed: closed.contains, me: 1, isOne: { _ in true })
         }
         #expect(read(vault, []) == [7, 8, 9] && read(vault, [vault]) == [8, 9] && read(notes, [vault]) == [8, 9])
+    }
+
+    /// The service hears where such a window lies, so that nobody is asked about what is under it.
+    @Test func itSaysWhichWindowsAreClosed() {
+        let windows = [notes, vault, 9, vault].enumerated().map { ScreenWindow(pid: $1, layer: 0, frame: CGRect(x: $0 == 2 ? 5000 : 100 * $0, y: 50, width: 80, height: 60)) }
+        let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 800, scale: 2)
+        let places = AXSearch.places(of: windows, mapping: Mapping(shotW: 1000, shotH: 800, display: display), isClosed: { $0 == vault })
+        #expect(places.rects == [[0, 50, 80, 60], [100, 50, 80, 60], [300, 50, 80, 60]] && places.closed == [1, 2], "one that isn't on this display has no place")
     }
 
     /// An AI asks for it by name: no list, and the capture of that app doesn't begin. What the person picked for "One app" is theirs to show.

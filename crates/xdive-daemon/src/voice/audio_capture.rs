@@ -3,6 +3,7 @@
 
 use crate::state::DaemonState;
 use crate::voice::own_voice_echo::TtsEchoTracker;
+use crate::voice::own_voice_level::OwnVoiceLevel;
 use crate::voice::ring_buffer::{AudioRingBuffer, RingCursorKind, PRE_ROLL_300MS_SAMPLES};
 use ort::session::Session;
 use ort::value::Tensor;
@@ -315,6 +316,9 @@ pub struct AudioCapturePipeline {
     last_end_was_barge_in: bool,
     tts_bleed_rms: f64,
     tts_bleed_samples: usize,
+    own_voice: OwnVoiceLevel,
+    /// A saved voice decides who talks over xdive. Without one, only somebody clearly louder than its own voice does.
+    knows_a_voice: bool,
     utterance_overlapped_tts: bool,
     active: bool,
     barge_in_fired: bool,
@@ -362,6 +366,8 @@ impl AudioCapturePipeline {
             last_end_was_barge_in: false,
             tts_bleed_rms: 0.0,
             tts_bleed_samples: 0,
+            own_voice: OwnVoiceLevel::default(),
+            knows_a_voice: false,
             utterance_overlapped_tts: false,
             active: false,
             barge_in_fired: false,
@@ -506,6 +512,7 @@ impl AudioCapturePipeline {
         self.last_end_was_barge_in = false;
         self.tts_bleed_rms = 0.0;
         self.tts_bleed_samples = 0;
+        self.own_voice = OwnVoiceLevel::default(); // the microphone was off: it may hear other speakers now
         self.utterance_overlapped_tts = false;
         self.ring.reset();
         self.utterance_start_sample = 0;
@@ -546,6 +553,7 @@ impl AudioCapturePipeline {
         if raw_le.len() < 2 {
             return Vec::new();
         }
+        self.knows_a_voice = state.voice_runtime().speaker_gate().knows_a_voice();
         let samples_in = bytes_to_pcm16_le(raw_le);
         let samples_16k = if self.input_rate != SILERO_RATE {
             state.resample_pcm16(&samples_in, self.input_rate, SILERO_RATE)
@@ -625,6 +633,12 @@ impl AudioCapturePipeline {
 
             let barge_in_energy =
                 db > self.min_db.max(self.noise_db + self.margin_db + extra_margin_db);
+            let clearly_louder = self.tts_echo.as_ref().is_none_or(|echo| {
+                if let Some(rms) = echo.take_own_words() {
+                    self.own_voice.had_own_words(rms);
+                }
+                self.own_voice.is_exceeded(rms, n, energy_voiced, &echo.policy().thresholds)
+            });
             let ducking_ratio: Option<f64> = if full_duplex_aec {
                 None
             } else {
@@ -644,7 +658,7 @@ impl AudioCapturePipeline {
             };
 
             let barge_in_voiced = if full_duplex_aec {
-                voiced && barge_in_energy
+                voiced && barge_in_energy && (self.knows_a_voice || clearly_louder)
             } else {
                 voiced
                     && barge_in_energy
@@ -664,7 +678,9 @@ impl AudioCapturePipeline {
                 self.barge_in_dip_samples = 0;
                 self.barge_in_samples += n;
                 let chunk_start = write_pos.saturating_sub(n as u64);
-                let start = *self.barge_in_start_sample.get_or_insert(chunk_start);
+                // Loudness only notices a word once it is loud. Its soft beginning belongs to it.
+                let before = if self.knows_a_voice { 0 } else { PRE_ROLL_300MS_SAMPLES as u64 };
+                let start = *self.barge_in_start_sample.get_or_insert(chunk_start.saturating_sub(before));
                 if write_pos.saturating_sub(start) > MAX_BARGE_PCM {
                     self.barge_in_start_sample = Some(write_pos.saturating_sub(MAX_BARGE_PCM));
                 }
@@ -720,6 +736,9 @@ impl AudioCapturePipeline {
             self.barge_in_start_sample = None;
             self.tts_bleed_rms = 0.0;
             self.tts_bleed_samples = 0;
+            if let Some(ref echo) = self.tts_echo {
+                self.own_voice.reply_over(&echo.policy().thresholds);
+            }
         }
 
         if !self.active {
@@ -822,29 +841,37 @@ impl AudioCapturePipeline {
                 self.ring
                     .copy_range_vec(self.utterance_start_sample, write_pos)
             };
-            let duration_ms = ((pcm.len() as u64) * 1000) / (SILERO_RATE as u64);
-            let clip_rms = rms_linear_i16(&pcm);
-            let captured_during_tts = self.utterance_overlapped_tts || tts_active;
-            self.last_end_was_barge_in = self.barge_in_accepted_for_utterance;
-            self.barge_in_accepted_for_utterance = false;
-            self.active = false;
-            self.voiced_samples = 0;
-            self.silent_samples = 0;
-            self.utterance_overlapped_tts = false;
-            self.emitted_ticks_mask = 0;
-            self.pending_early_pause_ticks.clear();
-            self.utterance_start_sample = write_pos;
-            events.push(VadEvent::End {
-                pcm_16k: pcm,
-                t_s,
-                duration_ms,
-                vad_end_ms: silent_ms,
-                captured_during_tts,
-                clip_rms,
-            });
+            events.push(self.end(pcm, silent_ms, tts_active));
         }
 
         events
+    }
+
+    /// The open utterance is over, and `pcm_16k` is what was said.
+    fn end(&mut self, pcm_16k: Vec<i16>, vad_end_ms: u64, tts_active: bool) -> VadEvent {
+        let clip_rms = rms_linear_i16(&pcm_16k);
+        let captured_during_tts = self.utterance_overlapped_tts || tts_active;
+        self.last_end_was_barge_in = self.barge_in_accepted_for_utterance;
+        if !captured_during_tts || self.last_end_was_barge_in {
+            self.own_voice.person_said(clip_rms);
+        }
+        self.barge_in_accepted_for_utterance = false;
+        self.barge_in_fired = false; // what xdive says next, even right away, can be stopped again
+        self.active = false;
+        self.voiced_samples = 0;
+        self.silent_samples = 0;
+        self.utterance_overlapped_tts = false;
+        self.emitted_ticks_mask = 0;
+        self.pending_early_pause_ticks.clear();
+        self.utterance_start_sample = self.ring.write_cursor();
+        VadEvent::End {
+            t_s: (self.total_samples_16k as f64) / (SILERO_RATE as f64),
+            duration_ms: ((pcm_16k.len() as u64) * 1000) / (SILERO_RATE as u64),
+            pcm_16k,
+            vad_end_ms,
+            captured_during_tts,
+            clip_rms,
+        }
     }
 
     /// Force-flush the currently open utterance (e.g. on client `input.audio.end` push-to-talk release).
@@ -865,33 +892,13 @@ impl AudioCapturePipeline {
         if pcm.is_empty() {
             return None;
         }
-        let duration_ms = ((pcm.len() as u64) * 1000) / (SILERO_RATE as u64);
-        let clip_rms = rms_linear_i16(&pcm);
         let tts_active = self.tts_playing.load(Ordering::Acquire)
             || self
                 .tts_echo
                 .as_ref()
                 .map(|e| e.is_playing_or_grace())
                 .unwrap_or(false);
-        let captured_during_tts = self.utterance_overlapped_tts || tts_active;
-        let t_s = (self.total_samples_16k as f64) / (SILERO_RATE as f64);
-        self.last_end_was_barge_in = self.barge_in_accepted_for_utterance;
-        self.barge_in_accepted_for_utterance = false;
-        self.active = false;
-        self.voiced_samples = 0;
-        self.silent_samples = 0;
-        self.utterance_overlapped_tts = false;
-        self.emitted_ticks_mask = 0;
-        self.pending_early_pause_ticks.clear();
-        self.utterance_start_sample = write_pos;
-        Some(VadEvent::End {
-            pcm_16k: pcm,
-            t_s,
-            duration_ms,
-            vad_end_ms: 0,
-            captured_during_tts,
-            clip_rms,
-        })
+        Some(self.end(pcm, 0, tts_active))
     }
 }
 
@@ -1009,6 +1016,54 @@ mod tests {
     }
 
     #[test]
+    fn without_a_saved_voice_only_somebody_clearly_louder_than_its_own_voice_stops_it() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[root]));
+        echo.set_vqe_backend("voice-processing-io");
+        echo.mark_tts_started("A long answer.", 60_000);
+        let mut cap = AudioCapturePipeline::new(16_000, 800, None, Arc::new(AtomicBool::new(true)), Arc::default());
+        cap.set_tts_echo(echo);
+        // Loud and soft syllables in turn, 160 ms each, in the pieces the app sends.
+        let voice = |loudest: f64, seconds: usize| -> Vec<i16> {
+            (0..seconds * 16_000)
+                .map(|i| (i as f64 * 0.0864).sin() * if i / 2_560 % 2 == 0 { loudest } else { loudest / 2.0 })
+                .map(|s| s as i16)
+                .collect()
+        };
+        let mut stops = |sound: &[i16]| {
+            sound.chunks(640).position(|piece| cap.feed_16k_samples(piece).iter().any(|e| matches!(e, VadEvent::BargeIn { .. })))
+        };
+        assert_eq!(stops(&voice(300.0, 8)), None, "its own voice stopped it");
+        let pieces = stops(&voice(4_000.0, 1)).expect("a person didn't stop it") + 1;
+        assert!(pieces * 40 <= 240, "it took {} ms", pieces * 40);
+        cap.accept_barge_in();
+        assert_eq!(cap.buffered_samples(), pieces * 640 + PRE_ROLL_300MS_SAMPLES, "the soft beginning of their word is lost");
+    }
+
+    /// The next answer, or the line of another AI, can begin before xdive was silent even once.
+    #[test]
+    fn what_it_says_right_after_you_stopped_it_can_be_stopped_too() {
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")]));
+        echo.set_vqe_backend("voice-processing-io");
+        echo.mark_tts_started("One long answer right after the other.", 60_000);
+        let mut cap = AudioCapturePipeline::new(16_000, 800, None, Arc::new(AtomicBool::new(true)), Arc::default());
+        cap.set_tts_echo(echo);
+        let person: Vec<i16> = (0..16_000).map(|i| ((i as f64 * 0.0864).sin() * 4_000.0) as i16).collect();
+        for time in ["the first", "the second"] {
+            let mut stops = 0;
+            for piece in person.chunks(640) {
+                if cap.feed_16k_samples(piece).iter().any(|e| matches!(e, VadEvent::BargeIn { .. })) {
+                    stops += 1;
+                    cap.accept_barge_in();
+                }
+            }
+            assert_eq!(stops, 1, "{time} time");
+            let ends = vec![0_i16; 16_000].chunks(640).flat_map(|piece| cap.feed_16k_samples(piece)).filter(|e| matches!(e, VadEvent::End { .. })).count();
+            assert_eq!(ends, 1, "their sentence is over, {time} time");
+        }
+    }
+
+    #[test]
     fn normal_speaking_volume_owner_barge_in_interrupts_under_250ms_and_cleans_transcript_buffer() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -1031,6 +1086,7 @@ mod tests {
         );
         cap.set_tts_echo(Arc::clone(&echo));
 
+        cap.knows_a_voice = true;
         // Calibrate realistic room noise floor (~-44 dBFS) before speech starts:
         cap.noise_db = -44.0;
 

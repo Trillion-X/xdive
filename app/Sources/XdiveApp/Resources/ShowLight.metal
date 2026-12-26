@@ -15,12 +15,10 @@ struct Stage {
     float4x4 upperTurn, lowerTurn;
     float4 eye, looks;            // the hall: the camera and how much of the hall is there, what it looks at and the view's half height
     int4 counts;     // glows, windows, rings, screens
-    int4 more;       // openings
 };
 struct Glow { float4 at; float4 colour; };                // x, y, radius, strength
 struct Ring { float4 at; float4 how; };                   // x, y, radius, strength; width
 struct Screen { float4 at; float4 size; };                // x, y, z, yaw; half width, half height, how lit, corner
-struct Open { float4 at; float4 how; };                   // what stays bright, as a rectangle: its middle and half its size; its corner, strength
 
 struct Corner { float4 at [[position]]; };
 
@@ -227,22 +225,10 @@ static float3 hall(float2 px, constant Stage &s, constant Screen *screens, array
 // MARK: Everything
 
 fragment float4 showLight(Corner in [[stage_in]], constant Stage &s [[buffer(0)]], constant Glow *glows [[buffer(1)]], constant float4 *windows [[buffer(2)]],
-                          constant Ring *rings [[buffer(3)]], constant Screen *screens [[buffer(4)]], constant Open *opens [[buffer(5)]],
+                          constant Ring *rings [[buffer(3)]], constant Screen *screens [[buffer(4)]],
                           array<texture2d<float>, 8> pictures [[texture(0)]]) {
     float2 p = in.at.xy; float unit = s.size.z, time = s.size.w, dark = s.house.x, above = s.house.z - 1.0;
     float3 light = 0.0; float shown = 0.0;
-
-    // What is talked about stays as it is, with a line of light around it that goes round. Two that touch have one line.
-    if (s.more.x > 0) {
-        float d = 1e5; int nearest = 0;
-        for (int i = 0; i < s.more.x; i++) {
-            float one = boxed(p - opens[i].at.xy, opens[i].at.zw, opens[i].how.x);
-            shown = max(shown, smoothstep(3.0 * unit, -1.0 * unit, one) * opens[i].how.y);
-            if (one < d) { d = one; nearest = i; }
-        }
-        float2 to = p - opens[nearest].at.xy; float run = 0.55 + 0.45 * pow(0.5 + 0.5 * cos(atan2(to.y, to.x) - time), 6.0);
-        light += float3(1.0, 0.985, 0.94) * (smoothstep(2.4 * unit, 0.4 * unit, abs(d - 2.0 * unit)) * run + exp(-max(d, 0.0) / (26.0 * unit)) * 0.10 * step(0.0, d)) * opens[nearest].how.y;
-    }
 
     // The pool on the desktop, and the beam in the air above it.
     float2 lamp = s.lamp.xy, middle = s.lamp.zw, way = middle - lamp; float len = max(length(way), 1.0); way /= len;

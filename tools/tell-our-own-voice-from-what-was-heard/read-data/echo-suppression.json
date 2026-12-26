@@ -47,7 +47,11 @@
     "software_barge_in_margin_db": 6.0,
     "barge_in_dip_grace_ms": 64,
     "barge_in_recheck_interval_ms": 180,
-    "barge_in_min_owner_score": 0.32
+    "barge_in_min_owner_score": 0.32,
+    "own_voice_louder_by_db": 10.0,
+    "own_voice_learn_ms": 800,
+    "own_voice_follow": 0.02,
+    "own_voice_unknown_db": -30.0
   },
   "decisions": {
     "suppress_as_echo": {

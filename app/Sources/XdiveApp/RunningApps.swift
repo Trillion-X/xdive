@@ -11,6 +11,13 @@ enum RunningApps {
             return AppNotes.choices(running: apps.map(\.localizedName), own: NSRunningApplication.current.localizedName)
         }.value
     }
+
+    /// The icon of the app with this name, also while it isn't running. The system's empty one when there is no such app.
+    static func icon(of name: String) -> NSImage {
+        let paths = ["/Applications", "/System/Applications", "/System/Applications/Utilities"].map { "\($0)/\(name).app" }
+        if let path = paths.first(where: FileManager.default.fileExists) { return NSWorkspace.shared.icon(forFile: path) }
+        return NSWorkspace.shared.runningApplications.first { $0.localizedName == name }?.icon ?? NSWorkspace.shared.icon(for: .application)
+    }
 }
 
 extension [String] {

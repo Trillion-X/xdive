@@ -412,6 +412,7 @@ struct PopoverView: View {
     /// Notifies the panel controller when the inline `@mention` picker opens/closes so `Esc` closes the menu first.
     var onMentionPickerOpenChanged: ((Bool) -> Void)? = nil
     var registerDismissMentionPicker: ((@escaping () -> Void) -> Void)? = nil
+    var registerCloseInFront: ((@escaping () -> Bool) -> Void)? = nil
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = all active).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)? = nil
 
@@ -477,6 +478,7 @@ struct PopoverView: View {
         onResetSize: (() -> Void)? = nil,
         onMentionPickerOpenChanged: ((Bool) -> Void)? = nil,
         registerDismissMentionPicker: ((@escaping () -> Void) -> Void)? = nil,
+        registerCloseInFront: ((@escaping () -> Bool) -> Void)? = nil,
         onOpenSurfaceViewer: (([ActorSeen]) -> Void)? = nil
     ) {
         self.state = state
@@ -504,6 +506,7 @@ struct PopoverView: View {
         self.onResetSize = onResetSize
         self.onMentionPickerOpenChanged = onMentionPickerOpenChanged
         self.registerDismissMentionPicker = registerDismissMentionPicker
+        self.registerCloseInFront = registerCloseInFront
         self.onOpenSurfaceViewer = onOpenSurfaceViewer
         _stepsExpanded = ViewState(initialValue: initialStepsExpanded)
         _coordinatorChatExpanded = ViewState(initialValue: initialRoomChatExpanded)
@@ -935,6 +938,7 @@ struct PopoverView: View {
             }
         }
         .contentShape(bubbleShape)
+        .background { Color.clear.modifier(ScreenMark(corner: Self.cornerRadius)).padding(.top, activeArrowHeight) }
         .animation(.easeOut(duration: 0.18), value: stepsExpanded)
         .animation(Theme.Motion.snappy, value: coordinatorChatExpanded)
         .animation(Theme.Motion.snappy, value: focusedActorID)
@@ -942,6 +946,7 @@ struct PopoverView: View {
             registerDismissMentionPicker? {
                 dismissMentionPicker()
             }
+            registerCloseInFront? { [hoverPopoverGroup] in Self.closeInFront(of: hoverPopoverGroup) }
             onMentionPickerOpenChanged?(isMentionPickerVisible)
             state.setRoomChatExpanded(coordinatorChatExpanded)
             answerRequestedPeer(peerReply.message)
@@ -1019,7 +1024,7 @@ struct PopoverView: View {
                 await state.refreshPendingDecisions()
                 NoticeFeed.shared.answerNotTaken(id, stillAsked: state.pendingDecisions.contains { $0.id == id })
             }
-        } else if let actor = state.actors.first(where: { NoticeFeed.rowID(of: $0) == record.id }) {
+        } else if let actor = state.actors.first(where: { NoticeFeed.rowID(of: $0) == record.about ?? record.id }) {
             focusChatHere(for: actor)
         }
     }
@@ -2230,6 +2235,14 @@ struct PopoverView: View {
         return InlineMentionParser.filter(mentionCandidates, query: query)
     }
 
+    /// The Mac's share list stands in front of Invite. A small window that only hovers isn't in the way and goes with the main one.
+    static func closeInFront(of small: ScreenLookHoverPopoverGroup) -> Bool {
+        if RoomLinkShareList.closeOpen() { return true }
+        guard let id = small.pinnedID else { return false }
+        small.dismiss(id: id)
+        return true
+    }
+
     private var isMentionPickerVisible: Bool {
         guard !mentionPickerSuppressed else { return false }
         let triggered = mentionPickerForcedOpen || activeMentionQuery != nil
@@ -2564,6 +2577,7 @@ struct PopoverView: View {
             .background(
                 BorderlessTonalGlassWell(cornerRadius: trayRadius, focused: inlineComposerFocused)
             )
+            .modifier(ScreenMark(corner: trayRadius))
         }
     }
 
@@ -3127,6 +3141,16 @@ final class PopoverAnchorState: ObservableObject {
     @Published var customHeight: CGFloat?
     var isMentionPickerOpen: Bool = false
     var onDismissMentionPicker: (() -> Void)?
+    /// Closes what was opened from the window and stands in front of it. False when there is nothing.
+    var onCloseInFront: (() -> Bool)?
+
+    /// Escape closes one thing at a time, the front one first. False: now it's the window's turn.
+    @MainActor func stepBack() -> Bool {
+        if onCloseInFront?() == true { return true }
+        guard isMentionPickerOpen else { return false }
+        onDismissMentionPicker?()
+        return true
+    }
 }
 
 /// First-mouse AppKit edge/corner resize hit-target for borderless `PopoverPanel`.
@@ -3373,6 +3397,7 @@ struct PopoverPanelHostView: View {
             .padding(.top, PopoverPlacement.shadowTop)
             .padding(.bottom, PopoverPlacement.shadowBottom)
             .padding(.horizontal, PopoverPlacement.shadowHorizontal)
+            .hangsInItsWindow()
     }
 }
 

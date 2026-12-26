@@ -1183,8 +1183,6 @@ struct SettingsPrivacyPane: View {
     @ViewState private var askingForMicrophone = false
     @ViewState private var noteApp = ""
     @ViewState private var noteText = ""
-    /// The app whose notes Remove is about to delete (asks first).
-    @ViewState private var removeNotesApp: String?
     @ViewState private var memoryContents = MemoryStore.Contents()
     @ViewState private var showingMemoryItems = false
 
@@ -1407,7 +1405,7 @@ struct SettingsPrivacyPane: View {
                     title: app,
                     subtitle: (appNotes.answer.apps[app] ?? []).joined(separator: " · ")
                 ) {
-                    ScreenLookTactileButton(title: "Remove", variant: .destructive) { removeNotesApp = app }
+                    ScreenLookTactileButton(title: "Remove", variant: .destructive) { remove(app) }
                         .disabled(appNotes.working)
                 }
             }
@@ -1433,20 +1431,12 @@ struct SettingsPrivacyPane: View {
                     .padding(.bottom, SettingsMetrics.rowVerticalPadding)
             }
         }
-        .confirmationDialog(
-            "Remove all notes for \(removeNotesApp ?? "this app")?",
-            isPresented: Binding(get: { removeNotesApp != nil }, set: { if !$0 { removeNotesApp = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Remove all notes", role: .destructive) {
-                if let app = removeNotesApp { appNotes.remove(app: app) }
-                removeNotesApp = nil
-            }
-            Button("Cancel", role: .cancel) { removeNotesApp = nil }
-        } message: {
-            Text("Every note for this app is deleted. This cannot be undone.")
-        }
         .onAppear { appNotes.refresh() }
+    }
+
+    private func remove(_ app: String) {
+        let words = BigQuestionWords("Remove every note for \(app)?", text: "You can't get them back.", press: "Remove", later: "Keep them", takesAway: true)
+        Task { if await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.icon(RunningApps.icon(of: app)) }).answer == .press { appNotes.remove(app: app) } }
     }
 }
 

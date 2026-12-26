@@ -26,6 +26,9 @@ struct Pretended {
     things: Vec<Value>,
     name: Option<&'static str>,
     pointer: Option<(i32, i32)>,
+    /// The places of the windows, front first, and which of them are closed to AIs.
+    windows: Value,
+    closed: Value,
     /// `{on, return}`: what has the keyboard, and the button Return presses.
     keyboard: Value,
     /// Who asked last, as the person's card says it.
@@ -40,6 +43,8 @@ struct Pretended {
     is_busy: bool,
     /// What is on the screen after the next command.
     then: Option<Vec<Value>>,
+    /// For so many more looks there are only windows: the program was just asked for its names.
+    names_in: u32,
     lists: u32,
     /// In which app it looked last.
     looked_in: Value,
@@ -192,12 +197,14 @@ impl Pretended {
             "ax.query" => {
                 self.lists += 1;
                 self.looked_in = data["app"].clone();
+                let coming = self.names_in > 0;
+                self.names_in = self.names_in.saturating_sub(1);
                 let things: Vec<Value> = self.things.iter().enumerate().map(|(i, thing)| {
                     let mut thing = thing.clone();
                     thing["n"] = json!(i + 1);
                     thing
-                }).collect();
-                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "pointer": self.pointer, "keyboard": self.keyboard }));
+                }).filter(|thing| !coming || thing["role"] == "AXWindow").collect();
+                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "windows": self.windows, "closed": self.closed, "pointer": self.pointer, "keyboard": self.keyboard, "coming": coming }));
             }
             "confirm.request" => {
                 self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
@@ -333,6 +340,26 @@ fn a_list_says_which_app_it_is_and_what_to_do_when_nothing_fits() {
     app.is().things = (0..400).map(|i| thing("AXButton", &format!("Number {i}"), 0, 30 * i, 80, 20)).collect();
     let many = app.look(json!({}));
     assert!(many.ends_with("\n\nThese are 150 of 400 things. To see others, name an app, a role or some words in query."), "{many}");
+}
+
+/// Slack and everything else that is made like a web page says no names until it is asked. Its window is called something, though.
+#[test]
+fn a_program_that_only_begins_to_say_its_names_is_waited_for() {
+    let mut things = bank();
+    things.push(thing("AXWindow", "What comes next", 0, 0, 1000, 800));
+    let app = App::open(things);
+    let asked_for_names = |looks: u32| app.is().names_in = looks;
+    asked_for_names(2);
+    assert_eq!(app.mark(json!({ "at": "Next" })).1, ["circle 100 200 80 30 #2"], "round the button, not round the window");
+    asked_for_names(2);
+    assert_eq!(app.act("click \"Next\""), "(ok, \"Next\", a button)");
+    asked_for_names(2);
+    assert!(app.look(json!({})).contains("button \"Next\""), "the first look is whole");
+    // Whoever has no time to wait hears what there is.
+    asked_for_names(u32::MAX);
+    let looks = app.is().lists;
+    assert_eq!(app.look(json!({ "timeout_ms": 1000 })), "#10 window \"What comes next\"");
+    assert_eq!(app.is().lists, looks + 1, "at once");
 }
 
 #[test]
@@ -514,6 +541,46 @@ fn a_click_by_its_place_asks_when_anything_that_lies_there_is_risky() {
     }
     // By its name, only that thing counts.
     assert!(click(both, Some("Bank"), "click \"More\"").0.starts_with("(ok"));
+}
+
+/// The list has only what lies under it, so the person was asked about something in the app below.
+#[test]
+fn a_click_by_its_place_on_an_app_that_keeps_passwords_asks_nobody() {
+    let app = App::open(bank());
+    app.is().windows = json!([[900, 0, 100, 800], [100, 100, 500, 30], [0, 0, 1000, 800]]);
+    app.is().closed = json!([1]);
+    for line in ["click 130 115", "right_click 130 115", "drag 130 115 130 215", "drag 130 215 130 115"] {
+        let said = app.act(line);
+        assert!(said.starts_with("(error: ") && said.contains("keeps the person's passwords"), "{line}: {said}");
+    }
+    app.is().pointer = Some((130, 115));
+    assert!(app.act("hold mouse").contains("keeps the person's passwords"));
+    assert_eq!(app.seen(), Vec::<String>::new(), "nobody was asked and nothing was done");
+    // Beside it, and where another window lies over it, everything is as it was.
+    assert!(app.act("click 130 215").starts_with("(ok"));
+    app.is().closed = json!([2]);
+    assert_eq!(app.act("click 130 115"), declined("Press \"Delete account\""));
+}
+
+/// Seen in the browser Dia: it pressed "Count this press" and was told "Reload", from the page of the window behind.
+#[test]
+fn a_press_by_its_place_is_told_by_what_was_pressed() {
+    let window = |name: &str, x: i32| thing("AXWindow", name, x, 0, 600, 500);
+    let mut app = App::open(vec![window("Terms", 0), window("News", 50), thing("AXButton", "Reload", 100, 100, 40, 30)]);
+    let mut told = |things: Option<Vec<Value>>, line: &str, observed: Value| {
+        if let Some(things) = things { app = App::open(things); }
+        app.is().allows = Some(true);
+        app.is().name = Some("Bank");
+        app.is().answers = [json!({ "ok": true, "observed": observed })].into();
+        app.act(line)
+    };
+    let saw = |via: &str| json!({ "via": via, "role": "AXButton", "title": "Count this press" });
+    assert_eq!(told(None, "click 110 115", saw("ax-press")), "(ok, \"Count this press\", a button)");
+    // After a click with the mouse the app says what has the keyboard.
+    assert_eq!(told(None, "click 110 115", saw("pid-events")), "(ok, but what it pressed there isn't known. Look whether it did what you meant, or name the thing)");
+    assert_eq!(told(None, "click \"Reload\"", saw("ax-press")), "(ok, \"Reload\", a button)");
+    let one = vec![window("Terms", 0), thing("AXButton", "Reload", 100, 100, 40, 30)];
+    assert_eq!(told(Some(one), "click 110 115", saw("pid-events")), "(ok, \"Reload\", a button)", "one window: the list knows it");
 }
 
 /// Words can go to another app than the AI thinks. It hears where they went.
@@ -1171,6 +1238,30 @@ fn an_ai_cannot_allow_itself_to_drive_the_pointer() {
     assert!(hub.sync_session_config(None, None, Some(false)));
     assert!(!hub.sync_session_config(None, None, Some(false)));
     assert_eq!(app.call(json!({ "lines": ["click Next"] })), json!(ONLY_THE_PERSON_ALLOWS_DRIVE));
+}
+
+/// The person changes what AIs may see, so another session begins. A step or a question of the one before ends then, and
+/// what that one still says reaches nobody.
+#[test]
+fn a_step_of_the_session_before_ends_when_the_next_begins() {
+    for (line, said, asked) in [("click Next", "(error: xDive did not say in time whether it happened", "press #2 of e1"), ("click \"Delete account\"", "did not answer", "Press \"Delete account\"?")] {
+        let app = App::open(bank());
+        app.is().is_busy = true;
+        let hub = app.state.computer_rpc();
+        thread::scope(|all| {
+            let step = all.spawn(|| (app.call(json!({ "client": "a", "lines": [line], "confirm_timeout_ms": 20_000, "timeout_ms": 20_000 })), Instant::now()));
+            while !app.is().seen.iter().any(|seen| seen == asked) {
+                thread::yield_now();
+            }
+            let began = Instant::now();
+            hub.attach_session_owned("the next one", true, app.tell.clone());
+            let (answer, ended) = step.join().unwrap();
+            assert!(answer[0].as_str().unwrap().contains(said), "{answer}");
+            assert!(ended - began < Duration::from_secs(5), "{line} waited {:?}", ended - began);
+        });
+        let g = hub.lock();
+        assert!(g.pending_cmd_waiters.is_empty() && g.pending_confirm_waiters.is_empty() && g.pending_ax_waiters.is_empty());
+    }
 }
 
 /// What an AI gets when it looks, waiting at most so long: the number of the picture, or why there is none.

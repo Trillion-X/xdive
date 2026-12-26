@@ -20,3 +20,5 @@ ignore = ["B905", "E741"]
 
 [tool.ruff.format]
 line-ending = "lf"
+# A copy stays exactly as its home has it (tools/where-each-tool-comes-from.json holds its hashes).
+exclude = ["tools/read-the-newest-seeds-about-a-subject/**"]

@@ -86,10 +86,20 @@ private enum Made {
     /// Whom a click chose to talk to, each time.
     var targets: [[String]] { chosen.targets }
     private final class Chosen { var targets: [[String]] = [] }
+    /// What the app does with the menu's window when the menu tells its size.
+    @MainActor private final class Held {
+        var fit: WindowFit?
+        weak var window: NSWindow?
+        func follow(_ size: CGSize) {
+            guard let window, abs(window.frame.height - ceil(size.height)) > 0.5 else { return }
+            fit?.fit(CGRect(x: window.frame.minX, y: window.frame.maxY - ceil(size.height), width: window.frame.width, height: ceil(size.height)))
+        }
+    }
     private let chosen = Chosen()
     var list: AIList { state.aiList }
 
-    init(_ ais: [ActorSeen], still: Bool = true, dark: Bool = false, width: CGFloat? = nil, arrange: (ListService) -> Void = { _ in }) async throws {
+    /// `hung`: from the menu bar, in a window that follows it, as in the app.
+    init(_ ais: [ActorSeen], still: Bool = true, dark: Bool = false, width: CGFloat? = nil, hung: Bool = false, arrange: (ListService) -> Void = { _ in }) async throws {
         _ = NSApplication.shared
         UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
         suite = "ai.xdive.ai-list-screen-tests.\(UUID().uuidString)"
@@ -108,16 +118,26 @@ private enum Made {
         state.actors = ais
         self.state = state
         service.hears.append(state.aiList)
-        let view = PopoverView(state: state, maximumHeight: 937, preferredWidth: width)
+        let menu = PopoverView(state: state, maximumHeight: 937, preferredWidth: width), held = Held()
+        let root = hung ? AnyView(PopoverPanelHostView(anchor: PopoverAnchorState(), buildContent: { _, _, _, _, _ in menu }, onSizeChange: { held.follow($0) })) : AnyView(menu)
+        let view = root
             .environment(\.drawProbe, probe)
             .environment(\.avatarStyleOverride, AvatarStylePreference(rawValue: "illustrated-character"))
             .environment(\.livingAvatarStatic, still)
         let host = NSHostingController(rootView: AnyView(view))
-        host.sizingOptions = [.preferredContentSize]
+        host.sizingOptions = hung ? [] : [.preferredContentSize]
         window = UnseenWindow(contentViewController: host)
         window.styleMask = [.borderless]
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.setFrameOrigin(NSPoint(x: -30000, y: -30000))
+        if hung {
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            let least = host.sizeThatFits(in: CGSize(width: PopoverView.fixedWidth, height: 0))
+            window.setFrame(CGRect(x: -30000, y: -30000, width: PopoverView.fixedWidth, height: ceil(least.height)), display: true)
+            held.fit = WindowFit(window)
+            held.window = window
+        }
         // How the list goes along near its ends depends on the clock. A test that names a place wants it to hold still.
         if still {
             var look: ReorderLook = MacLook.current.rows()
@@ -313,6 +333,96 @@ extension ActorListScrollTests {
         #expect(scrolling().count == 1 && beside < alone && beside > AIWholeList.leastHeight, "\(scrolling().map(\.frame))")
         #expect(stage.window.frame.height <= PopoverView.maxListHeight)
         try stage.picture("menu-whole-list-with-a-notice")
+    }
+
+    /// The menu hangs from the menu bar. While the whole list opens and closes, its header stays where it is, nothing of
+    /// the list lies on it, and its lower corners are round.
+    @Test func theHeaderStaysStillWhileTheListOpensAndCloses() async throws {
+        try await Theme.Motion.$reduceInTest.withValue(false) { try await watchTheListOpenAndClose() }
+    }
+
+    private func watchTheListOpenAndClose() async throws {
+        let stage = try await Stage(Made.ais(42), hung: true)
+        defer { stage.close() }
+        let view = try #require(stage.window.contentView)
+        /// The arrow, the header and the line with the room, as they are drawn now, and whether the menu ends in a corner of its window.
+        func look() throws -> (header: NSBitmapImageRep, isCutOff: Bool) {
+            stage.draw()
+            func drawn(_ part: CGRect) throws -> NSBitmapImageRep {
+                let paper = try #require(view.bitmapImageRepForCachingDisplay(in: part))
+                view.cacheDisplay(in: part, to: paper)
+                return paper
+            }
+            let corner = try drawn(CGRect(x: 0, y: view.isFlipped ? view.bounds.height - 3 : 0, width: 3, height: 3))
+            return (try drawn(CGRect(x: 0, y: view.isFlipped ? 0 : view.bounds.height - 88, width: view.bounds.width, height: 88)),
+                    (corner.colorAt(x: 0, y: corner.pixelsHigh - 1)?.alphaComponent ?? 0) > 0.5)
+        }
+        /// Which part of the header is drawn differently.
+        func change(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) throws -> Double {
+            try #require(a.bytesPerRow == b.bytesPerRow && a.pixelsHigh == b.pixelsHigh)
+            let one = try #require(a.bitmapData), other = try #require(b.bitmapData), each = a.bitsPerPixel / 8
+            var changed = 0, all = 0
+            for y in stride(from: 0, to: a.pixelsHigh, by: 2) {
+                for x in stride(from: 0, to: a.pixelsWide, by: 2) {
+                    let at = y * a.bytesPerRow + x * each
+                    if (0 ..< min(each, 4)).contains(where: { abs(Int(one[at + $0]) - Int(other[at + $0])) > 24 }) { changed += 1 }
+                    all += 1
+                }
+            }
+            return Double(changed) / Double(all)
+        }
+        let before = try look()
+        let small = stage.window.frame
+        #expect(!before.isCutOff)
+        for opens in [true, false] {
+            withAnimation(Theme.Motion.snappy) {
+                stage.list.isWhole = opens
+                stage.list.chooseNone()
+            }
+            var most = 0.0, cut = 0, looks = 0, worst = before.header
+            let until = Date().addingTimeInterval(0.8)
+            while Date() < until {
+                let now = try look(), much = try change(before.header, now.header)
+                if much > most { (most, worst) = (much, now.header) }
+                if now.isCutOff { cut += 1 }
+                looks += 1
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            print("MEASURED the list \(opens ? "opens" : "closes"): at most \(String(format: "%.2f", most * 100)) % of the header changed, cut off in \(cut) of \(looks) looks, window \(Int(stage.window.frame.height))")
+            #expect(most < 0.01 && cut == 0 && looks > 8, "\(opens ? "opening" : "closing")")
+            if let pictures { try worst.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(pictures)/menu-header-at-worst-\(opens ? "opening" : "closing").png")) }
+        }
+        #expect(stage.window.frame == small, "and its window is as it was: \(stage.window.frame), \(small)")
+    }
+
+    /// A window grows at once and gets smaller when what is in it has arrived. Pulled at its edge, it comes along at once.
+    @Test func aWindowFollowsWhatIsInIt() async throws {
+        try await Theme.Motion.$reduceInTest.withValue(false) {
+            let window = UnseenWindow(contentRect: CGRect(x: -30000, y: -30000, width: 300, height: 100), styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let follow = WindowFit(window), small = window.frame, tall = CGRect(x: small.minX, y: small.maxY - 400, width: 300, height: 400)
+            follow.fit(tall)
+            #expect(window.frame == tall)
+            follow.fit(small)
+            #expect(window.frame == tall, "still drawn large")
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(window.frame == small)
+            follow.fit(tall)
+            follow.fit(small, atOnce: true)
+            #expect(window.frame == small)
+            follow.fit(tall)
+            follow.fit(small)
+            follow.fit(tall)
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(window.frame == tall, "it grew again on the way")
+        }
+        await Theme.Motion.$reduceInTest.withValue(true) {
+            let window = UnseenWindow(contentRect: CGRect(x: -30000, y: -30000, width: 300, height: 400), styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let small = CGRect(x: -30000, y: -29700, width: 300, height: 100)
+            WindowFit(window).fit(small)
+            #expect(window.frame == small, "with Reduce Motion nothing is on its way")
+        }
     }
 
     /// The first group brings room above every tile, also above those that did not change.

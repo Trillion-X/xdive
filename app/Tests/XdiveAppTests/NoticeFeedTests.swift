@@ -97,23 +97,42 @@ import XdiveCore
 
     // MARK: - Somebody joins
 
-    @Test func whoJoinsHasOneQuietRowThatTurnsIntoWhatTheyDo() {
-        let f = feed()
+    @Test func whoJoinedStaysInTheBellWhateverTheyDoNext() {
+        let clock = Clock()
+        let f = feed(clock)
         var ada = actor("mcp_7", "Ada", session: "g")
         (ada.sessionTitle, ada.harnessId) = ("Plan the launch week", "cursor")
         f.joined(ada)
-        #expect(state(f, "ai:g") == ["ai-joined", "Joined", "read", "settled"])
-        #expect(record(f, "ai:g")?.title == "Ada · Plan the launch week")
-        #expect(record(f, "ai:g")?.face == NoticeFace(name: "Ada", id: "mcp_7", provider: "cursor"))
+        #expect(state(f, "joined:ai:g") == ["ai-joined", "Joined", "read", "settled"])
+        #expect(record(f, "joined:ai:g")?.title == "Ada · Plan the launch week")
+        #expect(record(f, "joined:ai:g")?.face == NoticeFace(name: "Ada", id: "mcp_7", provider: "cursor"))
+        #expect(record(f, "joined:ai:g")?.about == NoticeFeed.rowID(of: ada), "a press on it finds its chat")
         f.actorsSeen([ada], muted: [])
-        #expect(state(f, "ai:g")?.first == "ai-joined", "a list that says nothing new about it changes nothing")
-        #expect(f.center.unreadCount == 0, "it calls nobody")
         f.aisAtWork([work("g", "Plan the launch week")])
         #expect(state(f, "ai:g") == ["ai-working", "Running tests", "read", "running"])
-        f.joined(ada)
-        #expect(state(f, "ai:g")?.first == "ai-working", "it is at work already")
+        clock.ms += 60_000
+        f.joined(actor("mcp_8", "Theo", session: "h"))
+        clock.ms += 60_000
         f.aisAtWork([work("g", "Plan the launch week", state: "finished")])
-        #expect(state(f, "ai:g")?.first == "ai-finished" && records(f).count == 1)
+        #expect(f.center.rows.map { $0.members.map(\.title) } == [["Ada · Plan the launch week"], ["Theo", "Ada · Plan the launch week"]],
+                "all who came are one row, which opens to each of them")
+        clock.ms += 60_000
+        f.joined(actor("mcp_9", "Ada", session: "g"))
+        #expect(records(f).filter { $0.kind == "ai-joined" }.map(\.id) == ["joined:ai:g", "joined:ai:h"], "who comes back is there once, on top")
+        #expect(f.center.unreadCount == 1, "only the finish calls")
+        for n in 0 ..< 150 { f.joined(actor("mcp_a\(n)", "Bo", session: "s\(n)")) }
+        #expect(records(f).filter { $0.kind == "ai-joined" }.count == 100)
+    }
+
+    @Test func whatJustFinishedStandsOnTop() {
+        let clock = Clock()
+        let f = feed(clock)
+        f.aisAtWork([work("a"), work("b")])
+        clock.ms += 60_000
+        f.aisAtWork([work("a"), work("b", state: "finished")])
+        clock.ms += 60_000
+        f.aisAtWork([work("a", state: "finished"), work("b", state: "finished")])
+        #expect(records(f).map(\.id) == ["ai:a", "ai:b"])
     }
 
     @Test func theServiceSaysWhoJoinedAndHelpersAndMutedOnesShowNoCard() async {

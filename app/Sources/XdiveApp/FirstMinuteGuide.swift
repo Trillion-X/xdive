@@ -10,7 +10,7 @@ struct FirstMinuteLook: LookRows {
         var title: String
         var text, note, press, later: String?
     }
-    struct Seconds: Codable, Sendable { var starts, looks, stays, asks, tries, comes: Double }
+    struct Seconds: Codable, Sendable { var starts, looks, stays, asks, comes: Double }
     struct Voice: Codable, Sendable, Equatable, Identifiable { var id, name: String }
     /// The light of a step on the stage. What it leaves out stays as the film left it.
     struct Light: Codable, Sendable, Equatable {
@@ -22,6 +22,7 @@ struct FirstMinuteLook: LookRows {
         /// Where the AI that is here stands.
         var ai: Stands?
     }
+    struct Music: Codable, Sendable { var alone, voice: Double }
     struct Stands: Codable, Sendable, Equatable {
         var x, y: Double
         /// How many times as big as on your desktop.
@@ -44,6 +45,8 @@ struct FirstMinuteLook: LookRows {
     var voices: [Voice]
     /// What a voice says so that you hear it.
     var sample: String
+    /// How loud it is under the steps.
+    var music: Music
 }
 
 /// An AI app on this computer that xdive can join.
@@ -67,6 +70,10 @@ struct AIHere: Equatable {
     var says: String?
     /// What its cursor covers.
     var at: CGRect
+    /// Its words have just come, and are heard now.
+    var isSpeaking = false
+    /// The colour of its cursor.
+    var colour: String?
 }
 
 /// Which of your AIs' own cursors are to be seen on the stage.
@@ -117,13 +124,12 @@ enum OnStage: Equatable {
     var macWindows: [CGRect] { get }
     /// What macOS put there goes away again.
     func tidy()
-    /// The microphone, while they try it: how loud it is in each band. Nil: it closes.
-    func listen(_ hears: (([Double]) -> Void)?)
-    var keysToTalk: [String] { get }
     /// What the switch on the last card says, and what you left it at.
     var opensAtLogin: Bool { get set }
     /// A tour shows them round with this cursor. `then`: it is over.
     func showRound(with pointer: GuideCursor, then: @escaping @MainActor () -> Void)
+    /// What hangs under its icon is gone.
+    func clearTheIcon()
     /// Where it stopped. Nil: it is over.
     func remember(_ beat: FirstMinute.Beat?)
 }
@@ -133,12 +139,14 @@ enum OnStage: Equatable {
 /// and again, so it never waits for a click that isn't needed any more.
 @MainActor final class FirstMinuteGuide: ObservableObject {
     struct Card: Equatable {
-        enum Shows: Equatable { case nothing, apps, app(String), hands, windows, wave, keys([String]), voices, name, login }
+        enum Shows: Equatable { case nothing, apps, app(String), hands, windows, voices, name, login }
         var id: String
         var words: FirstMinuteLook.Words
         var shows = Shows.nothing
         /// In big words on the stage. Else at its cursor.
         var isOnStage = false
+        /// They allowed it, and macOS's window is on its way. Until it is there you see what they said yes to, and the words are gone.
+        var isAllowed = false
     }
 
     /// Nil while its cursor flies, and while you do what it asked for.
@@ -147,10 +155,6 @@ enum OnStage: Equatable {
     @Published private(set) var leftOut: Set<String> = []
     @Published private(set) var joined: Set<String> = []
     @Published private(set) var isBusy = false { didSet { tell() } }
-    /// The keys that are down, while it shows you some.
-    @Published private(set) var held: Set<String> = [] { didSet { tell() } }
-    /// Your voice, while you try it.
-    @Published private(set) var bands: [Double] = []
     /// The voice you picked, and the one that speaks now.
     @Published private(set) var voice: String?
     @Published private(set) var speaks: String?
@@ -164,6 +168,10 @@ enum OnStage: Equatable {
     var onEnd: (() -> Void)?
     /// A step is done, or somebody is in: something to hear and see. `at`: where, if not where the light is.
     var onDone: ((FirstMinute.Beat, _ app: String?) -> Void)?
+    /// They allowed something on the stage, and see at once what that means.
+    var onAllow: ((FirstMinute.Beat) -> Void)?
+    /// It says its last words, and then it flies home.
+    var onLast, onHome: (() -> Void)?
     /// From here on it is their desktop again.
     var onReady: (() -> Void)?
 
@@ -187,8 +195,8 @@ enum OnStage: Equatable {
     /// They answered what you wrote last.
     private var answered = false
     private var lastSeen: (who: AIHere, when: Double)?
-    /// How long they have been heard while they try their voice. Nil: they don't.
-    private var heard: Double?, lastHeard = 0.0
+    /// The AI they met here. What comes after it is shown with its cursor.
+    var met: AIHere? { lastSeen?.who }
     /// They want to be shown round when the lights are up, and that has begun.
     private var wantsRound = false, isShown = false
     /// They pressed the button on the first card. One of their AIs is only started then: it uses some of what they pay for.
@@ -231,15 +239,14 @@ enum OnStage: Equatable {
             lastSeen = (somebody, now)
             if let said, let says = somebody.says, says != said.before { answered = true }
         }
-        let facts = self.facts
-        if before == .ears, hasPressed, heard == nil, facts.ears { tryVoice() }
-        minute.look(self.facts)
-        if minute.beat == before, isOver(before) { minute.goOn(from: before, self.facts) }
+        minute.look(facts)
+        if minute.beat == before, before == .bye, hasWaited(look.seconds.asks) { minute.goOn(from: before, facts) }
         if minute.beat != before {
             if before == .call, minute.beat == .hi { onDone?(.call, nil) }  // whoever was called is here
             began(after: before)
         }
-        world.stand(onStage)
+        // Whoever the tour is about is the tour's: it holds them still.
+        if !isShown || minute.beat != .round { world.stand(onStage) }
         // The tour has a light of its own, so it waits until the stage is gone.
         if minute.beat == .round, stage == nil, !isShown {
             isShown = true
@@ -255,17 +262,8 @@ enum OnStage: Equatable {
         var facts = world.facts
         // Somebody whose work just ended was here a moment ago, and what you do with them still counts.
         if said != nil || world.isWriting || lastSeen.map({ now - $0.when < look.seconds.stays }) ?? false { facts.somebodyIsHere = true }
-        (facts.isTrying, facts.wantsRound, facts.wantsThem) = (heard != nil, wantsRound, wantsThem)
+        (facts.wantsRound, facts.wantsThem) = (wantsRound, wantsThem)
         return facts
-    }
-
-    /// You did it, or it was said for long enough.
-    private func isOver(_ beat: FirstMinute.Beat) -> Bool {
-        switch beat {
-        case .ears: heard.map { $0 >= look.seconds.tries || hasWaited(look.seconds.asks) } ?? false
-        case .bye: hasWaited(look.seconds.asks)
-        default: false
-        }
     }
 
     /// On the stage is whoever the step is about, and nobody else.
@@ -301,9 +299,8 @@ enum OnStage: Equatable {
     func isLit(_ beat: FirstMinute.Beat?) -> Bool { beat.map { look.lights[$0.rawValue] != nil } ?? false }
 
     private func began(after before: FirstMinute.Beat) {
-        if heard != nil { world.listen(nil) }
-        if hasPressed, [.hands, .eyes, .ears].contains(before) { world.tidy() }
-        (hasPressed, said, trouble, since, answered, heard, calling, cameNot, bands) = (false, nil, nil, nil, false, nil, nil, nil, [])
+        if hasPressed, [.hands, .eyes].contains(before) { world.tidy() }
+        (hasPressed, said, trouble, since, answered, calling, cameNot) = (false, nil, nil, nil, false, nil, nil)
         world.remember(minute.beat)
         world.stand(onStage)  // at once: whoever stood there would stand in front of what comes now
         if isLit(before), !isLit(minute.beat) { onReady?() }
@@ -314,12 +311,14 @@ enum OnStage: Equatable {
     /// What a step does without being asked.
     private func starts() {
         if minute.beat == .call { callTheNext() }
+        if minute.beat == .bye { world.clearTheIcon() }  // it says that it lives there
     }
 
     private func end() {
         // Back into its icon, where you find it from now on.
         card = nil
         world.stand(nil)
+        onHome?()
         pointer.fly(to: pointer.iconPoint, now: now)
         pointer.onMove?()
     }
@@ -337,16 +336,16 @@ enum OnStage: Equatable {
             world.copyTheCall()
             hasPressed = true
             show()
-        case .hands, .eyes, .ears:
-            if heard != nil { return done() }
+        case .hands, .eyes:
             if beat == .eyes {
                 // You agree to the words you read. If they changed just now, you read the new ones first.
                 guard card?.words.text == world.sent else { return show() }
                 world.agree()
             }
-            hasPressed = true
+            (hasPressed, since) = (true, nil)
             world.ask(for: beat)
             look(now: now)
+            if card?.isAllowed == true { onAllow?(beat) }
         case .voice:
             if let voice { world.keep(voice: voice) }
             done()
@@ -438,20 +437,7 @@ enum OnStage: Equatable {
     /// You asked for it from somewhere else: here it is.
     func wave() { pointer.play("wave") }
 
-    // MARK: Your voice, their voice
-
-    private func tryVoice() {
-        (heard, lastHeard) = (0, now)
-        onDone?(.ears, nil)
-        world.listen { [weak self] in self?.hear($0) }
-    }
-
-    private func hear(_ bands: [Double]) {
-        guard let heard else { return }
-        let at = BuddyModel.now, passed = min(max(at - lastHeard, 0), 0.2)
-        (self.bands, lastHeard) = (bands, at)
-        if (bands.max() ?? 0) > 0.3 { self.heard = heard + passed }
-    }
+    // MARK: Their voice
 
     /// Lets you hear a voice, and picks it.
     func hear(voice id: String) {
@@ -470,23 +456,27 @@ enum OnStage: Equatable {
         // While a tour shows them round, that one speaks.
         guard let beat = minute.beat, beat != .round || stage != nil else { return }
         let isAsking = !macWindows.isEmpty
+        if isAsking { since = -.infinity }  // it came. Closed without a yes, the question is there again at once
         let id: String? = switch beat {
         case .hello: apps.isEmpty ? "hello-none" : coming.isEmpty && !isBusy ? "hello-ready" : "hello"
         case .call: call
         case .hi: world.isWriting ? nil : said == nil ? "hi" : answered ? "hi-answered" : "hi-done"
-        case .ears where heard != nil: "ears-done"
-        case .hands, .eyes, .ears: macSwitch != nil ? "\(beat.rawValue)-on" : isAsking ? nil : beat.rawValue
+        case .hands, .eyes: macSwitch != nil ? "\(beat.rawValue)-on" : isAsking ? nil : beat.rawValue
         case .voice, .you, .ready, .bye: beat.rawValue
         case .round: nil
         }
         let isOnStage = stage != nil && isLit(beat) && !isAsking
         // What is said without the stage waits until it is day.
         let isDawn = stage != nil && !isLit(beat)
-        pointer.stand(at: isOnStage || isDawn ? (lamp ?? pointer.home, false) : spot(beat), now: now)
-        let next = isDawn ? nil : id.flatMap { id in look.cards[id].map { Card(id: id, words: filled($0), shows: shows(beat), isOnStage: isOnStage) } }
+        // What they are about to press stays where it is.
+        if card == nil || card?.id != id || !pointer.isUnderTheHand { pointer.stand(at: isOnStage || isDawn ? (lamp ?? pointer.home, false) : spot(beat), now: now) }
+        let next = isDawn ? nil : id.flatMap { id in look.cards[id].map { Card(id: id, words: filled($0), shows: shows(beat), isOnStage: isOnStage, isAllowed: isOnStage && isAllowed) } }
         // It says nothing while it flies: first there, then the words. On the stage nobody has to fly anywhere.
         let arrives = pointer.isFlying && !isOnStage ? nil : next
-        if card != arrives { card = arrives }
+        if card != arrives {
+            if arrives?.id == "bye", card?.id != "bye" { onLast?() }
+            card = arrives
+        }
         pointer.show(!isOnStage && !isDawn && (stage == nil || arrives != nil || pointer.isFlying))
     }
 
@@ -496,7 +486,6 @@ enum OnStage: Equatable {
         pointer.say(card.flatMap { card in
             guard !card.isOnStage else { return nil }
             var says = GuideCard(id: card.id, title: card.words.title, text: card.words.text, note: card.words.note, press: card.words.press, later: card.words.later, isBusy: isBusy)
-            if case .keys(let keys) = card.shows { (says.keys, says.held) = (keys, held) }
             if card.shows == .login { says.choice = .init(title: "Open xdive when I log in", isOn: opensAtLogin) }
             return says
         })
@@ -515,7 +504,10 @@ enum OnStage: Equatable {
     /// The switch of macOS counts only after you asked for it here: its window may still be open from something else.
     private var macSwitch: CGRect? { hasPressed ? world.macSwitch : nil }
     /// What macOS shows now because you asked for it here. The light opens around it.
-    var macWindows: [CGRect] { hasPressed && [.hands, .eyes, .ears].contains(minute.beat) && heard == nil ? world.macWindows : [] }
+    var macWindows: [CGRect] { hasPressed && [.hands, .eyes].contains(minute.beat) ? world.macWindows : [] }
+
+    /// They pressed "Allow", and macOS has nothing on the screen yet. If nothing comes, the question stands there again.
+    private var isAllowed: Bool { hasPressed && [.hands, .eyes].contains(minute.beat) && !hasWaited(look.seconds.stays) }
 
     private func shows(_ beat: FirstMinute.Beat) -> Card.Shows {
         switch beat {
@@ -523,8 +515,6 @@ enum OnStage: Equatable {
         case .call: calling.map { .app($0.id) } ?? .nothing
         case .hands where macSwitch == nil: .hands
         case .eyes where macSwitch == nil: .windows
-        case .ears where heard != nil: .wave
-        case .ears where macSwitch == nil: .keys(world.keysToTalk)
         case .voice: .voices
         case .you: .name
         case .bye: .login
@@ -550,6 +540,8 @@ enum OnStage: Equatable {
             "{next}": next?.name ?? "",
             "{trouble}": trouble ?? "",
             "{them}": coming.count == 1 ? "it" : "them",
+            "{these apps}": coming.count == 1 ? "this app" : "these apps",
+            "{one}": coming.count == 1 ? "it" : "one",
             "{chat}": apps.isEmpty ? "a chat with your AI" : "a chat in " + apps,
             "{apps}": apps,
             "{sent}": world.sent,
@@ -567,7 +559,12 @@ enum OnStage: Equatable {
 
     /// Where its cursor stands: beside what it means, else where it lives.
     private func spot(_ beat: FirstMinute.Beat) -> (tip: CGPoint, onLeft: Bool) {
-        let thing = beat == .hi ? lastSeen?.who.at : [.hands, .eyes, .ears].contains(beat) ? macSwitch : nil
+        let thing = switch beat {
+        case .hi: lastSeen?.who.at
+        case .hands, .eyes: macSwitch
+        case .bye: world.icon
+        default: CGRect?.none
+        }
         return thing.map(pointer.spot) ?? (lamp ?? pointer.home, false)
     }
 
@@ -576,11 +573,5 @@ enum OnStage: Equatable {
         if minute.beat != nil { return show() }
         pointer.show(false)
         onEnd?()
-    }
-
-    /// Which keys are down, while it shows you some: they light up under your fingers.
-    func keysAre(_ flags: NSEvent.ModifierFlags) {
-        let down = GuideCard.down(flags)
-        if held != down { held = down }
     }
 }

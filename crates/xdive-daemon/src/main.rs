@@ -8,25 +8,29 @@
 //!   --auto-approve-rules ~/.xdive/auto-approve-rules.json
 //! ```
 
+use std::io::Read;
+use std::os::fd::IntoRawFd;
 use std::os::raw::c_int;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
-use std::time::Duration;
 use xdive_daemon::state::{DaemonConfig, DAEMON_NAME, DAEMON_VERSION};
 use xdive_daemon::DaemonHandle;
 
 const SIGINT: c_int = 2;
 const SIGTERM: c_int = 15;
 
-static SIGNAL_STOP: AtomicBool = AtomicBool::new(false);
+/// Whoever writes here ends the service. It sleeps until then.
+static STOP: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" {
     fn signal(sig: c_int, handler: extern "C" fn(c_int)) -> usize;
 }
 
-extern "C" fn handle_termination_signal(_sig: c_int) {
-    SIGNAL_STOP.store(true, Ordering::SeqCst);
+extern "C" fn stop(_sig: c_int) {
+    // Runs in the middle of anything, so it may do no more than this.
+    unsafe { libc::write(STOP.load(Ordering::Acquire), [0u8].as_ptr().cast(), 1) };
 }
 
 fn print_usage() {
@@ -408,9 +412,11 @@ fn main() {
         }
     };
 
+    let (tells, mut told) = UnixStream::pair().expect("a line to stop the service");
+    STOP.store(tells.into_raw_fd(), Ordering::Release);
     unsafe {
-        signal(SIGINT, handle_termination_signal);
-        signal(SIGTERM, handle_termination_signal);
+        signal(SIGINT, stop);
+        signal(SIGTERM, stop);
     }
 
     let mut handle = match DaemonHandle::start(config) {
@@ -440,7 +446,6 @@ fn main() {
         let _ = thread::Builder::new()
             .name("xdive-stdin-eof".to_string())
             .spawn(|| {
-                use std::io::Read;
                 let mut stdin = std::io::stdin();
                 let mut buf = [0u8; 64];
                 while let Ok(n) = stdin.read(&mut buf) {
@@ -448,7 +453,7 @@ fn main() {
                         break;
                     }
                 }
-                SIGNAL_STOP.store(true, Ordering::SeqCst);
+                stop(0);
             });
     }
 
@@ -468,9 +473,7 @@ fn main() {
     });
     println!("{ready}");
 
-    while !SIGNAL_STOP.load(Ordering::Acquire) {
-        thread::sleep(Duration::from_millis(25));
-    }
+    let _ = told.read_exact(&mut [0u8]);
 
     handle.stop();
 }

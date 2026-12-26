@@ -118,7 +118,7 @@
       "id_is": "CODEX_SESSION_ID",
       "name": "Codex",
       "provider": "codex",
-      "files": "~/.codex/sessions/*/*/*/rollout-*{session}.jsonl",
+      "files": "~/.codex/sessions/*/*/*/rollout-*T*-*-*-{session}.jsonl",
       "entries": "payload",
       "type": "type",
       "at": "timestamp",

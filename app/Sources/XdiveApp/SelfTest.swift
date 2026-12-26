@@ -8,7 +8,7 @@ import XdiveCore
 ///
 /// It picks the Demo model and asks for the dry run before anybody agreed to
 /// what is sent: the gate must hold (no brain, no session, so no frame). It
-/// then agrees the way "I understand" does, and the waiting dry run starts:
+/// then agrees the way "Allow" does, and the waiting dry run starts:
 /// the app starts its own brain (the bundled one in a DMG build) on a free
 /// loopback port and waits for the scripted plan to finish. Settings live in a
 /// throwaway defaults suite, history is off, no Keychain item is read, and the
