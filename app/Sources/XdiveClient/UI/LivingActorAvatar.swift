@@ -540,6 +540,10 @@ public struct LivingActorAvatar: View {
         )
     }
 
+    /// A picture is always drawn in the usual colours, wherever it stands. macOS 15 keeps a copy of it for each way it was drawn, and
+    /// with copies for linear colours beside the usual ones it crashes (RB::TextureCache::use_entry) once graphics memory is short.
+    static func colours(for kind: AvatarStyleKind) -> ColorRenderingMode { kind == .imagePack ? .nonLinear : .linear }
+
     private func avatarCanvas(
         _ moment: Moment,
         tTraits: LivingCharacterTraits,
@@ -553,7 +557,7 @@ public struct LivingActorAvatar: View {
         picture: CutOutPicture?
     ) -> some View {
         let (gaze, blink, mouth) = (moment.gaze, moment.blink, moment.mouth)
-        return Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: false) { context, canvasSize in
+        return Canvas(opaque: false, colorMode: Self.colours(for: activeKind), rendersAsynchronously: false) { context, canvasSize in
             #if DEBUG
             let began = CACurrentMediaTime()
             defer { probe?.faces += 1; probe?.faceSeconds += CACurrentMediaTime() - began }

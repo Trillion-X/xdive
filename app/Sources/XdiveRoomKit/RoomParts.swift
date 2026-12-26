@@ -266,10 +266,15 @@ public struct SharedLight: View {
     /// Nine colours of a still picture, row by row, as the room page tells them of a moving one.
     public static func colours(of image: UIImage?) -> [String] {
         var pixels = [UInt8](repeating: 0, count: 36)
-        guard let picture = image?.cgImage, let small = CGContext(data: &pixels, width: 3, height: 3, bitsPerComponent: 8, bytesPerRow: 12, space: CGColorSpaceCreateDeviceRGB(),
-                                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return [] }
-        small.interpolationQuality = .medium
-        small.draw(picture, in: CGRect(x: 0, y: 0, width: 3, height: 3))
+        guard let picture = image?.cgImage else { return [] }
+        let isDrawn = pixels.withUnsafeMutableBytes { bytes in
+            guard let small = CGContext(data: bytes.baseAddress, width: 3, height: 3, bitsPerComponent: 8, bytesPerRow: 12, space: CGColorSpaceCreateDeviceRGB(),
+                                        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            small.interpolationQuality = .medium
+            small.draw(picture, in: CGRect(x: 0, y: 0, width: 3, height: 3))
+            return true
+        }
+        guard isDrawn else { return [] }
         return stride(from: 0, to: 36, by: 4).map { String(format: "#%02x%02x%02x", pixels[$0], pixels[$0 + 1], pixels[$0 + 2]) }
     }
 

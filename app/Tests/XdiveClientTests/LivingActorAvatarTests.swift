@@ -7,6 +7,13 @@ import Testing
 @testable import XdiveClient
 
 @Suite struct LivingActorAvatarTests {
+    /// macOS 15 crashes when the same picture was drawn in linear colours and in the usual ones and graphics memory is short.
+    /// Only a face that is painted by hand may use linear colours, for its soft edges.
+    @Test func aFaceThatIsAPictureIsDrawnInTheUsualColours() {
+        #expect(LivingActorAvatar.colours(for: .imagePack) == .nonLinear)
+        for painted in [AvatarStyleKind.illustratedCharacter, .globs, .generated, .vrm] { #expect(LivingActorAvatar.colours(for: painted) == .linear) }
+    }
+
     @Test func fnv1a32MatchesPublishedTestVectorsAndUtf8Bytes() {
         #expect(LivingCharacterTraits.fnv1a32("") == 0x811C_9DC5)
         #expect(LivingCharacterTraits.fnv1a32("a") == 0xE40C_292C)

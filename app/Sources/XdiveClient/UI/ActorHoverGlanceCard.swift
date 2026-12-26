@@ -991,19 +991,21 @@ public enum ActorSurfaceGlanceCapturer {
         let sampleW = 12
         let sampleH = 12
         var pixels = [UInt8](repeating: 0, count: sampleW * sampleH * 4)
-        guard let ctx = CGContext(
-            data: &pixels,
-            width: sampleW,
-            height: sampleH,
-            bitsPerComponent: 8,
-            bytesPerRow: sampleW * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return false
+        let isDrawn = pixels.withUnsafeMutableBytes { bytes in
+            guard let ctx = CGContext(
+                data: bytes.baseAddress,
+                width: sampleW,
+                height: sampleH,
+                bitsPerComponent: 8,
+                bytesPerRow: sampleW * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+            return true
         }
-        ctx.interpolationQuality = .low
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+        guard isDrawn else { return false }
 
         var sumLuma = 0.0
         var sumSqLuma = 0.0
