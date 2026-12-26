@@ -1,5 +1,6 @@
 import CoreGraphics
 import Testing
+import WebRTC
 @testable import XdiveClient
 
 // Made-up display layouts, in the window server's space (origin at the top left of the main display).
@@ -67,4 +68,19 @@ private let main = CGRect(x: 0, y: 0, width: 1440, height: 900)
     #expect(sender.refused.contains("owen"))
     sender.allowAgain("owen")
     #expect(!sender.refused.contains("owen"))
+}
+
+@MainActor
+@Test func aFriendsFirstMessageHasAListenerTheMomentTheirLineOpens() throws {
+    let known = ["xdive-cursors", "xdive-control"], factory = RTCPeerConnectionFactory()
+    let link = RoomViewerLink(remoteID: "ana", session: nil, connectionID: "c", initiator: false, lines: known, owner: nil)
+    let none = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+    let pc = try #require(factory.peerConnection(with: RTCConfiguration(), constraints: none, delegate: nil))
+    defer { pc.close() }
+    for label in known + ["a-newer-line"] {
+        let channel = try #require(pc.dataChannel(forLabel: label, configuration: RTCDataChannelConfiguration()))
+        link.peerConnection(pc, didOpen: channel)
+        // Asked at once: a message that comes before the main queue has its turn must find somebody.
+        #expect((channel.delegate === link) == known.contains(label), "\(label)")
+    }
 }

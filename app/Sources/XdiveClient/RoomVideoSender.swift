@@ -1119,7 +1119,7 @@ public final class RoomVideoSender {
         if let old = links[id] { offers.close(old.connectionID) }
         let link = RoomViewerLink(
             remoteID: id, session: session, connectionID: connectionID ?? RoomViewerLink.randomID(),
-            initiator: opens, owner: self
+            initiator: opens, lines: dataChannels.prefix(2).map(\.label), owner: self
         )
         let config = RTCConfiguration()
         config.iceServers = iceServers
@@ -1850,6 +1850,8 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     let session: String?
     let initiator: Bool
     let connectionID: String
+    /// The lines this version knows. One it doesn't know is left alone: a newer friend may bring it.
+    private let lines: [String]
     private let openedAt = Date()
     weak var owner: RoomVideoSender?
     var pc: RTCPeerConnection!
@@ -1885,11 +1887,12 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     /// The restart and wait after a failed connection (see linkStateChanged).
     var failWatch: Task<Void, Never>?
 
-    init(remoteID: String, session: String?, connectionID: String, initiator: Bool, owner: RoomVideoSender) {
+    init(remoteID: String, session: String?, connectionID: String, initiator: Bool, lines: [String], owner: RoomVideoSender?) {
         self.remoteID = remoteID
         self.session = session
         self.connectionID = connectionID
         self.initiator = initiator
+        self.lines = lines
         self.owner = owner
         super.init()
     }
@@ -1947,6 +1950,8 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
+        // The first message comes at once, and what comes while nobody listens is lost.
+        if lines.contains(dataChannel.label) { dataChannel.delegate = self }
         Task { @MainActor in owner?.linkOpenedChannel(self, dataChannel) }
     }
 
