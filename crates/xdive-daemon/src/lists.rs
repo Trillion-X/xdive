@@ -5,7 +5,7 @@
 //!
 //! There are three ways in, to the same lists, and each change is told in `lists:changed`:
 //! - The app's screens ask on the control socket: `lists_show`, `lists_add`, `lists_also`, `lists_move`, `lists_name`, `lists_colour`,
-//!   `lists_icon`, `lists_says`, `lists_place`, `lists_picture`, `lists_fold`, `lists_pin`, `lists_group`, `lists_ungroup`, `lists_remove` and `lists_undo`. They go by
+//!   `lists_icon`, `lists_says`, `lists_place`, `lists_picture`, `lists_fold`, `lists_pin`, `lists_close`, `lists_group`, `lists_ungroup`, `lists_remove` and `lists_undo`. They go by
 //!   row id or key, and get `{ ok, list, … }`.
 //! - An AI that comes new goes into its group by itself (`arrive.rs`).
 //! - An AI has one tool, `xdive_organize` (`organize.rs`). It goes by names and answers in words.

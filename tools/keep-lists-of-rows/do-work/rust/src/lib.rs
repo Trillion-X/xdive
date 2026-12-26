@@ -3,7 +3,7 @@
 //! A list has a label, a place among the lists, and maybe a colour, an icon and a room. A row has its own id, maybe a key
 //! saying what it stands for (`ai:<canonical key>`, `friend:<id>`, `moment:<id>`; a group has none), a parent row, an
 //! order, and maybe a name, colour, icon, `folded`, `pinned`. A group can also say what it is for (`says`), what you see when
-//! you open its door (`place`) and which picture shows that (`picture`). Lists are kept as Trillion's list records and rows as their
+//! you open its door (`place`) and which picture shows that (`picture`), and be `closed` to those who come by themselves. Lists are kept as Trillion's list records and rows as their
 //! `values` (`order` is the same fractional key), so Trillion can read them as they are.
 //!
 //! Who is there is the caller's to say (`present`, keys in the order the screen had them). Whoever nobody placed shows
@@ -39,6 +39,9 @@ const SCHEMA: [&str; 6] = [
 const TEXTS: [(&str, &str); 6] =
     [("name", "Name"), ("colour", "Colour"), ("icon", "Icon"), ("says", "What it is for"), ("place", "What you see there"), ("picture", "Picture")];
 
+/// The verbs that say yes or no about a row, each with the field it says it in.
+const YES_OR_NO: [(&str, &str); 3] = [("fold", "folded"), ("pin", "pinned"), ("close", "closed")];
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Row {
     key: Option<String>,
@@ -49,6 +52,8 @@ struct Row {
     folded: bool,
     pinned: bool,
     also: bool,
+    /// A group nobody who comes by itself is put into. Who puts them there has to look: `arrive` goes where it is told.
+    closed: bool,
     /// Fields somebody else added to the record. They stay.
     more: Map<String, Value>,
 }
@@ -74,7 +79,7 @@ impl Row {
         if let Some(parent) = &self.parent {
             out.insert("parent".into(), json!([parent]));
         }
-        for (field, yes) in [("folded", self.folded), ("pinned", self.pinned), ("also", self.also)] {
+        for (field, yes) in [("folded", self.folded), ("pinned", self.pinned), ("also", self.also), ("closed", self.closed)] {
             if yes {
                 out.insert(field.into(), json!(1));
             }
@@ -93,6 +98,7 @@ impl Row {
             folded: more.remove("folded").is_some_and(|value| value == 1),
             pinned: more.remove("pinned").is_some_and(|value| value == 1),
             also: more.remove("also").is_some_and(|value| value == 1),
+            closed: more.remove("closed").is_some_and(|value| value == 1),
             more,
         })
     }
@@ -124,8 +130,10 @@ impl Row {
         for (field, text) in [("key", &self.key), ("parent", &self.parent), ("order", &self.order)] {
             put_text(&mut out, field, text);
         }
-        if self.also {
-            out.insert("also".into(), json!(true));
+        for (field, yes) in [("also", self.also), ("closed", self.closed)] {
+            if yes {
+                out.insert(field.into(), json!(true));
+            }
         }
         out
     }
@@ -149,6 +157,7 @@ impl Head {
             field("key", "Key", "text"),
             json!({ "id": "parent", "label": "Inside", "kind": "link", "links_to": id, "max_links": 1 }),
             field("order", "Order", "text"), field("folded", "Folded", "number"), field("pinned", "Pinned", "number"), field("also", "Also here", "number"),
+            field("closed", "Closed to newcomers", "number"),
         ]);
         let mut out = json!({
             "label": self.label,
@@ -544,7 +553,7 @@ impl Lists {
 
     fn write(&self, edit: &Edit, by: &str, says: &str, how: &How) -> Result<Option<i64>, sqlite::Problem> {
         // A list written by an older version needs the new fields when a row first uses one.
-        let uses_new = |row: &Row| row.also || ["says", "place", "picture"].iter().any(|field| row.texts.contains_key(field));
+        let uses_new = |row: &Row| row.also || row.closed || ["says", "place", "picture"].iter().any(|field| row.texts.contains_key(field));
         let added = edit.rows.iter().filter(|((list, id), was)| !was.as_ref().is_some_and(uses_new) && self.row(list, id).is_some_and(uses_new));
         for list in edit.heads.keys().chain(added.map(|((list, _), _)| list)).collect::<HashSet<_>>() {
             match self.lists.get(list) {
@@ -583,7 +592,7 @@ impl Lists {
         }
     }
 
-    /// One call, one step. Verbs: add, also, move, name, colour, icon, fold, pin, group, ungroup, remove.
+    /// One call, one step. Verbs: add, also, move, name, colour, icon, fold, pin, close, group, ungroup, remove.
     pub fn change(&mut self, verb: &str, args: &Value, ask: &Ask) -> Result<Changed, String> {
         let (mut changed, made) = self.together(ask, |step| step.run(verb, args))?;
         changed.made = made;
@@ -704,7 +713,7 @@ impl Lists {
                         (row.parent, row.order, row.pinned) = (before.parent, before.order, before.pinned);
                     }
                     macro_rules! back { ($($field:ident),*) => { $( if row.$field == after.$field { row.$field = before.$field; } )* } }
-                    back!(key, folded, also);
+                    back!(key, folded, also, closed);
                     for (field, _) in &TEXTS {
                         if row.texts.get(field) == after.texts.get(field) {
                             match before.texts.get(field) {
@@ -1166,14 +1175,19 @@ impl<'a> Step<'a> {
                 self.move_to(ids, &spot, false)?;
                 format!("moved {what}{into}")
             }
-            _ if matches!(verb, "fold" | "pin") || TEXTS.iter().any(|(field, _)| *field == verb) => {
-                let value = if matches!(verb, "fold" | "pin") { None } else { text(args, verb)? };
-                let yes = args[if verb == "fold" { "folded" } else { "pinned" }].as_bool().unwrap_or(true);
+            _ if YES_OR_NO.iter().chain(&TEXTS).any(|(known, _)| *known == verb) => {
+                let field = YES_OR_NO.iter().find(|(known, _)| *known == verb).map(|(_, field)| *field);
+                let value = if field.is_some() { None } else { text(args, verb)? };
+                let yes = field.is_some_and(|field| args[field].as_bool().unwrap_or(true));
+                if verb == "close" && ids.iter().any(|id| self.row(id).key.is_some()) {
+                    return Err("Choose a group.".into());
+                }
                 for id in &ids {
                     let mut row = self.row(id);
                     match verb {
                         "fold" => row.folded = yes,
                         "pin" => row.pinned = yes,
+                        "close" => row.closed = yes,
                         _ => row.say(&json!({ verb: value.clone().unwrap_or_default() }))?,
                     }
                     if row.key.is_some() && row.plain() && !self.rows().into_iter().flatten().any(|(_, other)| other.also && other.key == row.key) {
@@ -1192,6 +1206,7 @@ impl<'a> Step<'a> {
                     "says" => format!("said what {what} is for"),
                     "fold" => format!("{} {what}", if yes { "folded" } else { "opened" }),
                     "pin" => format!("{} {what}", if yes { "pinned" } else { "unpinned" }),
+                    "close" => format!("{} {what} to newcomers", if yes { "closed" } else { "opened" }),
                     _ => format!("changed the {verb} of {what}"),
                 }
             }

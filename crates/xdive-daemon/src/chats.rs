@@ -687,6 +687,7 @@ impl DaemonState {
             if seat.as_ref().map_or_else(|| held(&self.chats().coming).contains_key(connection(&id)), |seat| seat.waits) {
                 continue;
             }
+            let mut names: Vec<String> = ["canonical_key", "id", "session_id"].iter().map(|field| text(&row, field).to_string()).collect();
             if let Some(Seat { who, own, shows, .. }) = seat {
                 let key = who.canonical_key.clone();
                 is_who(&mut row, who);
@@ -697,6 +698,11 @@ impl DaemonState {
                     row["parent"] = json!(self.starter_of(&own, None, &key));
                 }
                 row["model_provider"] = json!(own.iter().find_map(|name| self.title_resolver().model_provider_of(name)));
+                names = own;
+            }
+            // Said only when it is known: without the field, nobody can tell.
+            if let Some(at_work) = names.iter().find_map(|name| self.title_resolver().at_work(name)) {
+                row["at_work"] = json!(at_work);
             }
             row["connections"] = json!([id]);
             let key = Some(text(&row, "canonical_key")).filter(|key| !key.is_empty()).unwrap_or(&id).to_string();
@@ -1321,6 +1327,22 @@ mod tests {
         assert_eq!((rows.len(), &rows[0]["id"], &rows[0]["source"]), (1, &json!("mcp_rust_1a_900501"), &json!("antigravity")));
         assert!(rows[0]["only_seen"].is_null());
         assert!(who_is(&rows, "agy:s1").is_some() && who_is(&rows, "agy:s2").is_none());
+    }
+
+    #[test]
+    fn a_row_says_whether_its_ai_is_at_work_when_that_is_known() {
+        let state = state("at-work");
+        for (n, session) in ["s1", "s2", "s3"].iter().enumerate() {
+            connect(&state, &format!("mcp_rust_1{n}_90050{n}"), t3(&format!("thread-{n}"), session));
+        }
+        state.title_resolver().says_at_work("s1", true);
+        state.title_resolver().says_at_work("s2", false);
+        let rows = list(&state);
+        let said = |thread: &str| rows.iter().find(|row| row["canonical_key"] == thread).unwrap().get("at_work").cloned();
+        assert_eq!((said("t3:thread-0"), said("t3:thread-1"), said("t3:thread-2")), (Some(json!(true)), Some(json!(false)), None));
+        // Also one that was only seen.
+        let seen = state.one_row_for_each_chat(vec![json!({ "id": "agy:s1", "only_seen": true }), json!({ "id": "agy:s9", "only_seen": true })]);
+        assert_eq!((seen[0].get("at_work"), seen[1].get("at_work")), (Some(&json!(true)), None));
     }
 
     #[test]

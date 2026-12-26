@@ -216,8 +216,23 @@ struct TitleCacheState {
     /// Which chat was started by which other one.
     started_in: HashMap<String, String>,
     model_providers: HashMap<String, String>,
+    /// Whether the AI of a chat is working, by the chat's bare id. Only of sources that say which statuses mean that (`at_work`).
+    at_work: HashMap<String, bool>,
     not_fully_idle_ids: HashSet<String>,
     active_lock_ids: HashSet<String>,
+}
+
+/// A name without the app in front of it, in small letters.
+fn bare(name: &str) -> String {
+    name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase()
+}
+
+impl TitleCacheState {
+    /// The bare ids of a chat: its own, and those of the sessions that run in it when it is a thread.
+    fn ids_of<'a>(&'a self, name: &'a str) -> impl Iterator<Item = String> + 'a {
+        let inner = self.alias_pairs.iter().filter(move |(thread, _)| thread == name).map(|(_, native)| native.as_str());
+        std::iter::once(name).chain(inner).map(bare)
+    }
 }
 
 pub struct TitleResolver {
@@ -431,6 +446,7 @@ impl TitleResolver {
         let mut alias_pairs: Vec<(String, String)> = Vec::new();
         let mut started_in: HashMap<String, String> = HashMap::new();
         let mut model_providers: HashMap<String, String> = HashMap::new();
+        let mut at_work: HashMap<String, bool> = HashMap::new();
         let mut not_fully_idle_ids: HashSet<String> = HashSet::new();
         let mut active_lock_ids: HashSet<String> = HashSet::new();
 
@@ -499,6 +515,12 @@ impl TitleResolver {
                                 not_fully_idle_ids.insert(cid.to_ascii_lowercase());
                                 not_fully_idle_ids.insert(format!("agy:{}", cid.to_ascii_lowercase()));
                             }
+                        }
+
+                        let status = row.get("status").filter(|s| !s.is_empty());
+                        let chat = provider_tid.or(conv_id).or(generic_id);
+                        if let (Some(working), Some(status), Some(id)) = (src["at_work"].as_array(), status, chat) {
+                            at_work.insert(bare(id), working.iter().any(|one| one == status.as_str()));
                         }
 
                         let own_key = thread_id.map(|id| ("t3", id)).or(conv_id.map(|id| ("agy", id)));
@@ -603,6 +625,7 @@ impl TitleResolver {
         guard.alias_pairs = alias_pairs;
         guard.started_in = started_in;
         guard.model_providers = model_providers;
+        guard.at_work = at_work;
         guard.not_fully_idle_ids = not_fully_idle_ids;
         guard.active_lock_ids = active_lock_ids;
         guard.good_until.get_or_insert(Instant::now() + SLOW_BEAT);
@@ -697,8 +720,24 @@ impl TitleResolver {
     pub fn model_provider_of(self: &Arc<Self>, name: &str) -> Option<String> {
         self.refresh_if_stale();
         let cache = self.cache.lock().ok()?;
-        let inner = cache.alias_pairs.iter().filter(|(thread, _)| thread == name).map(|(_, native)| native.as_str());
-        std::iter::once(name).chain(inner).find_map(|name| cache.model_providers.get(&name.rsplit(':').next()?.to_ascii_lowercase()).cloned())
+        let served = cache.ids_of(name).find_map(|id| cache.model_providers.get(&id).cloned());
+        served
+    }
+
+    /// Whether the AI of a chat is working right now, by one of the chat's names as in `model_provider_of`. None when no source says.
+    pub fn at_work(self: &Arc<Self>, name: &str) -> Option<bool> {
+        self.refresh_if_stale();
+        let cache = self.cache.lock().ok()?;
+        let working = cache.ids_of(name).filter_map(|id| cache.at_work.get(&id).copied()).reduce(|one, other| one || other);
+        working
+    }
+
+    /// As if a source had just said it.
+    #[cfg(test)]
+    pub(crate) fn says_at_work(&self, id: &str, yes: bool) {
+        let mut cache = self.cache.lock().unwrap();
+        cache.good_until = Some(Instant::now() + Duration::from_secs(3600));
+        cache.at_work.insert(bare(id), yes);
     }
 
     pub fn is_open_in_host(self: &Arc<Self>, id: &str) -> bool {
@@ -851,6 +890,20 @@ mod tests {
         let rows = RoSqlite::open_ro(&db).unwrap().query_rows(source["query"].as_str().unwrap());
         let stand: Vec<_> = rows.iter().map(|row| (row["title"].as_str(), row["status"].as_str())).collect();
         assert_eq!(stand, [("Works now", "running"), ("Rests now", "completed")]);
+
+        let look = |change: fn(&mut Value)| {
+            let mut source = source.clone();
+            source["db_path"] = db.to_str().unwrap().into();
+            change(&mut source);
+            Arc::new(TitleResolver::with_sources(dir.clone(), vec![source]))
+        };
+        let resolver = look(|_| {});
+        for (name, at_work) in [("t3:works", Some(true)), ("session:w", Some(true)), ("agy:W", Some(true)), ("t3:rests", Some(false)), ("r", Some(false)), ("t3:nobody", None)] {
+            assert_eq!(resolver.at_work(name), at_work, "{name}");
+        }
+        // Which statuses mean work is the source's to say. One that doesn't say it knows nothing about it.
+        assert_eq!(look(|source| source["at_work"] = serde_json::json!(["completed"])).at_work("t3:rests"), Some(true));
+        assert_eq!(look(|source| drop(source.as_object_mut().unwrap().remove("at_work"))).at_work("t3:works"), None);
         let _ = fs::remove_dir_all(&dir);
     }
 

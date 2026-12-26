@@ -5176,6 +5176,7 @@ impl DaemonState {
             "long_horizon_fts5_enabled",
             "remember_quiet_turns",
             "coordinator_voice_engine_id",
+            crate::lists::arrive::SORTED_BY,
         ] {
             if let Some(v) = req.get(key) {
                 doc.insert(key.to_string(), v.clone());

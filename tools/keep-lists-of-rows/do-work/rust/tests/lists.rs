@@ -762,3 +762,63 @@ fn a_group_says_what_it_is_for_and_what_you_see_there() {
     here.undo();
     assert_eq!(here.lists.as_trillion("ais").unwrap()["rows"].as_array().unwrap().iter().filter(|row| row["values"]["key"] == "ai:B").count(), 0);
 }
+
+#[test]
+fn a_group_is_closed_to_newcomers_and_opened_again() {
+    let mut here = Here::new("closed", &["A", "B"]);
+    here.call("group", json!({ "rows": ["ai:A"], "name": "Studio" }));
+    let studio = here.group("Studio");
+    let closed = |here: &Here| here.shown().into_iter().find(|row| row["id"] == studio.as_str()).unwrap().get("closed").cloned();
+    assert_eq!(closed(&here), None);
+    assert_eq!(here.call("close", json!({ "row": studio, "closed": true })).says, "You closed “Studio” to newcomers");
+    assert!(here.call("close", json!({ "row": studio, "closed": true })).is_empty());
+    here.reopen();
+    assert_eq!(closed(&here), Some(json!(true)));
+    assert_eq!(here.call("close", json!({ "row": studio, "closed": false })).says, "You opened “Studio” to newcomers");
+    assert_eq!(closed(&here), None);
+    here.undo();
+    assert_eq!(closed(&here), Some(json!(true)));
+    // What else somebody did to it since stays when that is taken back.
+    here.call("colour", json!({ "row": studio, "colour": "#f80" }));
+    let step = here.lists.steps()[1]["step"].as_i64();
+    here.lists.undo(step, None, "You").unwrap();
+    assert_eq!((closed(&here), here.shown().iter().any(|row| row["colour"] == "#f80")), (None, true));
+    assert_eq!(here.try_by("You", "close", json!({ "row": "ai:A", "closed": true })).unwrap_err(), "Choose a group.");
+}
+
+#[link(name = "sqlite3")]
+extern "C" {
+    fn sqlite3_open(name: *const std::ffi::c_char, db: *mut *mut std::ffi::c_void) -> i32;
+    fn sqlite3_exec(db: *mut std::ffi::c_void, sql: *const std::ffi::c_char, each: *const std::ffi::c_void, with: *const std::ffi::c_void, problem: *const std::ffi::c_void) -> i32;
+    fn sqlite3_close(db: *mut std::ffi::c_void) -> i32;
+}
+
+#[test]
+fn a_database_from_before_groups_could_be_closed_opens_and_learns_it() {
+    let file = file("before-closed");
+    let sql = r#"
+        CREATE TABLE lists (id TEXT PRIMARY KEY, record TEXT NOT NULL);
+        CREATE TABLE rows (list TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (list, id)) WITHOUT ROWID;
+        CREATE TABLE steps (n INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT NOT NULL, whose TEXT NOT NULL, says TEXT NOT NULL, at_ms INTEGER NOT NULL, lists TEXT NOT NULL, changes TEXT NOT NULL);
+        PRAGMA user_version = 1;
+        INSERT INTO lists VALUES ('ais', '{"label":"AIs","row_type":"ais","title_field":"name","fields":[{"id":"name","label":"Name","kind":"text"}]}');
+        INSERT INTO rows VALUES ('ais', 'g1-0', '{"name":"Studio","order":"V","folded":1}'), ('ais', 'ai:A', '{"key":"ai:A","parent":["g1-0"],"order":"V"}');
+    "#;
+    let (name, sql) = (std::ffi::CString::new(file.to_str().unwrap()).unwrap(), std::ffi::CString::new(sql).unwrap());
+    let mut db = std::ptr::null_mut();
+    unsafe {
+        assert_eq!(sqlite3_open(name.as_ptr(), &mut db), 0);
+        assert_eq!(sqlite3_exec(db, sql.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null()), 0);
+        sqlite3_close(db);
+    }
+    let mut here = Here { lists: Lists::open(&file).unwrap(), file: file.clone(), present: ais(&["A"]) };
+    assert_eq!((here.lists.problem(), here.reads()), (None, vec!["Studio".to_string(), "  A".into()]));
+    assert!(here.shown().iter().all(|row| row.get("closed").is_none()));
+    here.call("close", json!({ "row": "g1-0" }));
+    here.reopen();
+    assert_eq!((&here.shown()[0]["closed"], &here.shown()[0]["folded"]), (&json!(true), &json!(true)));
+    drop(here);
+    // The list's own record names the new field now, for whoever reads the list by it.
+    let kept = std::fs::read(&file).unwrap();
+    assert!(String::from_utf8_lossy(&kept).contains("Closed to newcomers"));
+}

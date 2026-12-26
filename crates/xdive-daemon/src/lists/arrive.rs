@@ -2,12 +2,14 @@
 //!
 //! A small model says which one, by what the groups say they are for (`says`) and what the chat is called. It is the model of
 //! the company the chat talks to anyway (`ask` of its row in `agent-harnesses.json`): what a chat is about goes to nobody else.
-//! The chat itself hears nothing of it.
+//! The person can name one program for all of them instead (`SORTED_BY`). The chat itself hears nothing of it.
 //!
 //! What the person arranged stays. Only an AI without a place goes anywhere, and only into a group that was there before it
-//! came. The same question is asked once, also after a restart (`ANSWERED`), so nothing moves while somebody is arranging.
+//! came and isn't closed. A helper goes where the AI that started it was, also into a closed one: it belongs to that AI.
+//! The same question is asked once, also after a restart (`ANSWERED`), so nothing moves while somebody is arranging.
 
 use super::{kept_up, opened, room_list, same_ai, tell, there, There, ALL, FILE};
+use crate::memory_store::DEFAULT_CAPABILITIES_SETTINGS_FILENAME;
 use crate::state::DaemonState;
 use crate::wake;
 use keep_lists_of_rows::{Ask, Lists};
@@ -30,6 +32,8 @@ const GONE: Duration = Duration::from_secs(90);
 /// The questions that were answered, as hashes, the newest last. No title is in it.
 const ANSWERED: &str = "lists-answered.json";
 const ANSWERED_KEPT: usize = 2000;
+/// The setting of this computer that names the program that is asked about every new chat, by its id or an alias.
+pub(crate) const SORTED_BY: &str = "new_ais_are_sorted_by";
 
 #[derive(Clone, Debug, PartialEq)]
 struct Group {
@@ -38,6 +42,7 @@ struct Group {
     inside: Option<String>,
     says: String,
     made_ms: Option<i64>,
+    closed: bool,
 }
 
 impl Group {
@@ -149,7 +154,7 @@ fn groups(rows: &[Value]) -> Vec<Group> {
     let called = |id: &Value| rows.iter().find(|row| row["id"] == *id && row["key"].is_null()).map(|row| text(row, "name")).filter(|name| !name.is_empty());
     let mut all: Vec<Group> = rows.iter().filter(|row| row["key"].is_null() && row["name"].is_string()).map(|row| {
         let id = text(row, "id");
-        Group { made_ms: made_ms(&id), name: text(row, "name"), inside: called(&row["parent"]), says: text(row, "says"), id }
+        Group { made_ms: made_ms(&id), name: text(row, "name"), inside: called(&row["parent"]), says: text(row, "says"), closed: row["closed"] == true, id }
     }).collect();
     // The same order however the person arranges them: a new order is no new question.
     all.sort_by(|a, b| a.id.cmp(&b.id));
@@ -184,7 +189,7 @@ fn without_a_place(lists: &Lists, here: &[There], came: &dyn Fn(&str) -> Option<
             }
             let title: String = row["session_title"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect();
             let Some(came) = came(key.trim_start_matches("ai:")).filter(|_| !title.is_empty()) else { continue };
-            let groups: Vec<Group> = groups.iter().filter(|group| group.made_ms.is_none_or(|made| made < came)).cloned().collect();
+            let groups: Vec<Group> = groups.iter().filter(|group| !group.closed && group.made_ms.is_none_or(|made| made < came)).cloned().collect();
             if !groups.is_empty() {
                 let text = |field: &str| row[field].as_str().unwrap_or("").to_string();
                 new.push(New { list: list.to_string(), key: key.clone(), title, program: text("program"), provider: text("provider"), model_provider: text("model_provider"), groups });
@@ -228,9 +233,29 @@ fn meant<'a>(said: &str, groups: &'a [Group]) -> Option<&'a Group> {
     only(&|group| group.called().to_lowercase() == said || line(group) == said).or_else(|| only(&|group| group.name.to_lowercase() == said))
 }
 
-/// The row whose model is asked about a chat: its own program's, or another one of the same company. Nobody's, when that
-/// program can talk to several companies and it isn't known that this chat talks to the one that would be asked.
-fn who_answers<'a>(programs: &'a [Value], New { program, provider, model_provider, .. }: &New) -> Option<&'a Value> {
+/// Whom the person named to sort new chats. Empty when they named nobody, and none when the settings can't be read just now,
+/// while another program writes them: they may name somebody, so nobody else is asked meanwhile.
+fn named_to_sort(state: &DaemonState) -> Option<String> {
+    let settings = match std::fs::read_to_string(state.data_dir_resolved().join(DEFAULT_CAPABILITIES_SETTINGS_FILENAME)) {
+        Ok(settings) => serde_json::from_str::<Value>(&settings).ok()?,
+        Err(problem) if problem.kind() == io::ErrorKind::NotFound => Value::Null,
+        Err(_) => return None,
+    };
+    match &settings[SORTED_BY] {
+        Value::Null => Some(String::new()),
+        named => named.as_str().map(|named| named.trim().to_string()),
+    }
+}
+
+/// The row whose model is asked about a chat: the one the person named, and then never another. Without one, its own
+/// program's, or another one of the same company. Nobody's, when that program can talk to several companies and it isn't
+/// known that this chat talks to the one that would be asked.
+fn who_answers<'a>(programs: &'a [Value], named: &str, New { program, provider, model_provider, .. }: &New) -> Option<&'a Value> {
+    if !named.is_empty() {
+        let row = programs.iter().find(|row| row["id"] == named)
+            .or_else(|| programs.iter().find(|row| row["aliases"].as_array().is_some_and(|all| all.iter().any(|alias| alias == named))));
+        return row.filter(|row| row["ask"]["cmd"].is_array());
+    }
     let can = |row: &&Value| {
         row["ask"]["cmd"].is_array() && row["ask"]["only_for"].as_array().is_none_or(|only| only.iter().any(|one| one == model_provider.as_str()))
     };
@@ -271,10 +296,17 @@ fn round(state: &DaemonState, here: &[There], came: &dyn Fn(&str) -> Option<i64>
     if due.is_empty() {
         return;
     }
+    let Some(named) = named_to_sort(state) else {
+        due.iter().for_each(|new| memory.has_failed(asks(new)));
+        return;
+    };
     let (_, programs) = wake::load_runtime_rules_and_catalog(None);
     let mut questions: BTreeMap<(String, String, String), (&Value, Vec<New>)> = BTreeMap::new();
     for new in due {
-        let Some(program) = who_answers(&programs, &new) else {
+        let Some(program) = who_answers(&programs, &named, &new) else {
+            if !named.is_empty() {
+                eprintln!("xdive-daemon: “{named}” is set to sort new chats, but it can't be asked. Nobody else is.");
+            }
             // Its program may still write down who it talks to.
             memory.has_failed(asks(&new));
             continue;
@@ -299,11 +331,17 @@ fn round(state: &DaemonState, here: &[There], came: &dyn Fn(&str) -> Option<i64>
             let Ok(said) = said else { continue };
             let goes: Vec<Goes> = some.iter().enumerate().filter_map(|(n, new)| {
                 let group = meant(said[(n + 1).to_string()].as_str()?, &new.groups)?;
-                Some(Goes { list: list.clone(), key: new.key.clone(), group: group.id.clone() })
+                // The person may have closed it while the model thought.
+                (!is_closed(state, &list, &group.id)).then(|| Goes { list: list.clone(), key: new.key.clone(), group: group.id.clone() })
             }).collect();
             let_in(state, here, &goes);
         }
     }
+}
+
+fn is_closed(state: &DaemonState, list: &str, group: &str) -> bool {
+    let mut held = state.lists.lock().unwrap_or_else(|e| e.into_inner());
+    opened(state, &mut held).is_ok_and(|open| open.lists.show(list, &[], &|_| None).iter().any(|row| row["id"] == group && row["closed"] == true))
 }
 
 fn let_in(state: &DaemonState, here: &[There], goes: &[Goes]) {
@@ -373,6 +411,12 @@ mod tests {
             self.asked.borrow().len()
         }
 
+        fn close(&self, group: &str, closed: bool) -> Value {
+            let rows = call(&self.state, "lists_show", json!({}))["rows"].take();
+            let id = &rows.as_array().unwrap().iter().find(|row| row["name"] == group).unwrap()["id"];
+            call(&self.state, "lists_close", json!({ "row": id, "closed": closed }))
+        }
+
         /// Each chat with the group it is in.
         fn places(&self) -> Vec<String> {
             let present = keys(&self.here, "ais-main");
@@ -427,7 +471,7 @@ mod tests {
         world.round(NOW, Ok("{\"1\": \"Films\", \"2\": \"Films\"}"));
         assert_eq!(world.asked(), 0);
         // A name that two groups have, and one that none has.
-        let groups = |names: [&str; 2]| names.map(|name| Group { id: name.into(), name: name.into(), inside: None, says: String::new(), made_ms: None });
+        let groups = |names: [&str; 2]| names.map(|name| Group { id: name.into(), name: name.into(), inside: None, says: String::new(), made_ms: None, closed: false });
         assert_eq!(meant("Films", &groups(["Films", "films"])), None);
         assert_eq!(meant("Books", &groups(["Films", "Live"])), None);
         assert_eq!(meant(" live ", &groups(["Films", "Live"])).map(|group| group.id.as_str()), Some("Live"));
@@ -480,6 +524,98 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_group_is_not_offered_and_only_a_helper_still_goes_in() {
+        let mut world = World::new("arrive-closed");
+        let films = Ok("{\"1\": \"Films\"}");
+        world.come(&[chat("a", "Cut the trailer")]);
+        world.round(NOW, films);
+        let closed = world.close("Films", true);
+        assert!(closed["says"].as_str().unwrap().ends_with("closed “Films” to newcomers"), "{closed}");
+        assert!(call(&world.state, "lists_show", json!({}))["rows"].as_array().unwrap().iter().any(|row| row["name"] == "Films" && row["closed"] == true));
+        world.come(&[chat("a", "Cut the trailer"), chat("b", "A film")]);
+        world.round(NOW, films);
+        assert_eq!((world.asked(), world.places()), (2, vec!["a Films".to_string(), "b -".into()]));
+        let question = world.asked.borrow()[1].1.clone();
+        assert!(question.contains("- Live (inside Films)\n") && !question.contains("- Films"), "{question}");
+        // With all of them closed there is nothing to ask.
+        world.close("Live", true);
+        world.come(&[chat("b", "Another film")]);
+        world.round(NOW, films);
+        assert_eq!(world.asked(), 2);
+        // A helper belongs to the AI that started it.
+        let helper = json!({ "id": "h", "canonical_key": "h", "room_id": "main", "session_title": "Look for faults", "parent": "a", "provider": "claude" });
+        world.come(&[helper, chat("b", "Another film")]);
+        world.round(NOW, films);
+        for since in world.memory.away.values_mut() {
+            *since = Instant::now().checked_sub(GONE).unwrap();
+        }
+        world.round(NOW, films);
+        assert_eq!((world.asked(), world.places()), (2, vec!["h Films".to_string(), "a Films".into(), "b -".into()]));
+        // Opening one asks again, and only once.
+        world.close("Films", false);
+        world.round(NOW, Ok("{\"1\": \"none\"}"));
+        world.close("Films", true);
+        world.round(NOW, films);
+        world.close("Films", false);
+        world.round(NOW, films);
+        assert_eq!(world.asked(), 3);
+    }
+
+    #[test]
+    fn a_group_that_is_closed_while_the_model_thinks_stays_closed() {
+        let mut world = World::new("arrive-closing");
+        world.come(&[chat("a", "Cut the trailer")]);
+        let ask = |_: &Value, _: &str| {
+            world.close("Films", true);
+            Ok("{\"1\": \"Films\"}".to_string())
+        };
+        let mut memory = Memory::default();
+        round(&world.state, &world.here, &|_| Some(NOW), &ask, &mut memory);
+        assert_eq!(world.places(), ["a -"]);
+    }
+
+    #[test]
+    fn the_program_the_person_named_is_asked_about_every_chat_and_no_other_one_ever_is() {
+        let mut world = World::new("arrive-named");
+        let settings = world.state.data_dir_resolved().join(DEFAULT_CAPABILITIES_SETTINGS_FILENAME);
+        std::fs::write(&settings, "{\"somebody_elses\": 1}").unwrap();
+        let name = |world: &World, named: &str| drop(call(&world.state, "capabilities_set_preferences", json!({ (SORTED_BY): named })));
+        let of_others = |title: &str| {
+            let mut all = [chat("c", title), chat("d", title)];
+            (all[0]["program"], all[0]["provider"], all[0]["model_provider"]) = (json!("codex"), json!("openai"), json!("openai"));
+            (all[1]["program"], all[1]["provider"]) = (json!("cursor"), json!("cursor"));
+            all
+        };
+        let who = |world: &World| world.asked.borrow().iter().map(|(program, _)| program.clone()).collect::<Vec<_>>();
+        name(&world, "claude");
+        world.come(&of_others("A film"));
+        world.round(NOW, Ok("{\"1\": \"Films\", \"2\": \"none\"}"));
+        assert_eq!((who(&world), world.places()), (vec!["claude-code".to_string()], vec!["c Films".to_string(), "d -".into()]));
+        assert!(std::fs::read_to_string(&settings).unwrap().contains("somebody_elses"));
+        // It doesn't answer, it has no `ask`, there is no such program, or the settings are just being written.
+        world = World::new("arrive-named-2");
+        let settings = world.state.data_dir_resolved().join(DEFAULT_CAPABILITIES_SETTINGS_FILENAME);
+        name(&world, "claude-code");
+        world.come(&of_others("A film"));
+        world.round(NOW, Err("Not signed in"));
+        assert_eq!(who(&world), ["claude-code"]);
+        for (n, named) in ["cursor", "nobody-we-know"].iter().enumerate() {
+            name(&world, named);
+            world.come(&of_others(&format!("Film {n}")));
+            world.round(NOW, Ok("{\"1\": \"Films\"}"));
+        }
+        std::fs::write(&settings, "{\"new_ais").unwrap();
+        world.come(&of_others("Half a film"));
+        world.round(NOW, Ok("{\"1\": \"Films\"}"));
+        assert_eq!((world.asked(), world.places()), (1, vec!["c -".to_string(), "d -".into()]));
+        // Nobody named: each company is asked about its own.
+        std::fs::write(&settings, "{\"new_ais_are_sorted_by\": \"\"}").unwrap();
+        world.come(&of_others("A whole film"));
+        world.round(NOW, Ok("{\"1\": \"Films\"}"));
+        assert_eq!((who(&world), world.places()), (vec!["claude-code".to_string(), "codex".into()], vec!["c Films".to_string(), "d -".into()]));
+    }
+
+    #[test]
     fn without_an_answer_it_waits_and_asks_again() {
         let mut world = World::new("arrive-fails");
         world.come(&[chat("a", "Cut the trailer")]);
@@ -501,7 +637,7 @@ mod tests {
         let who = |program: &str, provider: &str, model_provider: &str| {
             let text = String::from;
             let new = New { list: text(""), key: text(""), title: text(""), program: text(program), provider: text(provider), model_provider: text(model_provider), groups: Vec::new() };
-            who_answers(&programs, &new).map(|row| row["id"].as_str().unwrap().to_string())
+            who_answers(&programs, "", &new).map(|row| row["id"].as_str().unwrap().to_string())
         };
         assert_eq!(who("codex", "openai", "openai").as_deref(), Some("codex"));
         assert_eq!(who("claude-desktop", "claude", "").as_deref(), Some("claude-code"));

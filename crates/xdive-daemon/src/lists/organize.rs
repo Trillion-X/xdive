@@ -19,6 +19,8 @@ struct Group {
     icon: Option<String>,
     says: Option<String>,
     place: Option<String>,
+    /// Whether new chats stay out of it.
+    closed: Option<bool>,
     /// The group this one goes inside; "" is the top of the list.
     into: Option<String>,
 }
@@ -52,8 +54,8 @@ fn names(value: &Value, field: &str) -> Result<Vec<String>, String> {
 
 fn group_of(spec: &Value) -> Result<Group, String> {
     let fields = spec.as_object().ok_or("Each of `groups` is like {\"name\": \"Writers\", \"of\": [\"Juno\"]}.")?;
-    if let Some(other) = fields.keys().find(|field| !["name", "of", "also", "remove", "colour", "icon", "says", "place", "into"].contains(&field.as_str())) {
-        return Err(format!("A group has no `{other}`. It takes name, of, also, remove, colour, icon, says, place and into."));
+    if let Some(other) = fields.keys().find(|field| !["name", "of", "also", "remove", "colour", "icon", "says", "place", "closed", "into"].contains(&field.as_str())) {
+        return Err(format!("A group has no `{other}`. It takes name, of, also, remove, colour, icon, says, place, closed and into."));
     }
     let text = |field: &str| spec[field].as_str().map(|text| text.trim().to_string());
     let name = text("name").filter(|name| !name.is_empty()).ok_or("Each of `groups` needs a name.")?;
@@ -62,7 +64,11 @@ fn group_of(spec: &Value) -> Result<Group, String> {
     if colour.as_deref().is_some_and(|colour| !hex(colour)) {
         return Err("A colour is written like #ff8800.".to_string());
     }
-    Ok(Group { name, of: names(&spec["of"], "of")?, also: names(&spec["also"], "also")?,
+    let closed = match &spec["closed"] {
+        Value::Null => None,
+        said => Some(said.as_bool().ok_or("`closed` is true or false.")?),
+    };
+    Ok(Group { name, closed, of: names(&spec["of"], "of")?, also: names(&spec["also"], "also")?,
         remove: names(&spec["remove"], "remove")?, colour, icon: text("icon"), says: text("says"), place: text("place"), into: text("into") })
 }
 
@@ -432,6 +438,15 @@ fn sentence(before: &Picture, after: &Picture, apart: &HashSet<String>, names: &
     if !words.is_empty() {
         parts.push(format!("changed what {} is for", some(&words, "groups")));
     }
+    let is_closed = |group: &Value| group["closed"] == true;
+    for (verb, is) in [("closed", true), ("opened", false)] {
+        let changed: Vec<String> = after.groups()
+            .filter(|group| is_closed(group) == is && before.row(text(group, "id")).map_or(is, |was| is_closed(was) != is))
+            .map(called).collect();
+        if !changed.is_empty() {
+            parts.push(format!("{verb} {} to newcomers", some(&changed, "groups")));
+        }
+    }
     let gone = |asked: bool| -> Vec<String> {
         before.groups().filter(|group| after.row(text(group, "id")).is_none() && apart.contains(text(group, "id")) == asked).map(called).collect()
     };
@@ -528,8 +543,11 @@ fn arrange(step: &mut Step, wanted: &Wanted, names: &Names) -> Result<HashSet<St
             None if !group.remove.is_empty() => return Err(format!("There is no group “{}”.", group.name)),
             None => {
                 let made = step.run("add", &json!({ "name": group.name, "colour": group.colour, "icon": group.icon, "says": group.says, "place": group.place }))?.1;
-                ids.extend(made.into_iter().next().map(|id| (low, id)));
+                ids.extend(made.into_iter().next().map(|id| (low.clone(), id)));
             }
+        }
+        if let Some(closed) = group.closed {
+            step.run("close", &json!({ "row": ids[&low], "closed": closed }))?;
         }
     }
     let handle = |thing: &Thing, ids: &HashMap<String, String>| match thing {
@@ -645,6 +663,7 @@ fn lines(rows: &[Value], view: &View, people: &People, rooms: &Rooms, present: u
         let line = if is_group(row) {
             after.extend([row["colour"].as_str(), row["icon"].as_str()].into_iter().flatten().map(String::from));
             after.extend((row["pinned"] == true).then(|| "pinned".to_string()));
+            after.extend((row["closed"] == true).then(|| "closed to newcomers".to_string()));
             let away = picture.inside(text(row, "id")).filter(|row| !shows(row)).count();
             let none = picture.inside(text(row, "id")).next().is_none();
             let rest = match away {
@@ -882,6 +901,25 @@ mod tests {
         assert!(changed.starts_with("Juno changed what “Films” is for."), "{changed}");
         assert_eq!(list(&changed)[0], "Group “Films”, for “Films and songs”:");
         assert_eq!(steps(&state), 2);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_group_is_closed_to_newcomers_and_opened_again() {
+        let folder = folder("organize-closed");
+        let state = start(&folder);
+        four(&state);
+        let ask = |args| say(&state, "mcp_0", args).unwrap();
+        let made = ask(json!({ "groups": [{ "name": "Studio", "of": ["Ann"], "closed": true }] }));
+        assert!(made.starts_with("Juno put Ann into “Studio” and closed “Studio” to newcomers."), "{made}");
+        assert_eq!(list(&made)[0], "Group “Studio” (closed to newcomers):");
+        assert!(ask(json!({ "groups": [{ "name": "Studio", "closed": true }] })).starts_with("Nothing changed"));
+        let opened = ask(json!({ "groups": [{ "name": "Studio", "closed": false }] }));
+        assert!(opened.starts_with("Juno opened “Studio” to newcomers."), "{opened}");
+        assert_eq!(list(&opened)[0], "Group “Studio”:");
+        assert_eq!(list(&ask(json!({ "undo": true })))[0], "Group “Studio” (closed to newcomers):");
+        let refused = say(&state, "mcp_0", json!({ "groups": [{ "name": "Studio", "closed": "yes" }] })).unwrap_err();
+        assert!(refused.contains("`closed` is true or false."), "{refused}");
         let _ = std::fs::remove_dir_all(folder);
     }
 
