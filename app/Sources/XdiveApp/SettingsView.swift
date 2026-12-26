@@ -141,12 +141,6 @@ enum SettingsHelpCatalog {
         summary: "The language you speak. Used by speech recognition and passed to the model so it reads your requests accurately."
     )
 
-    static let longHorizonMemory = SettingHelpContent(
-        id: "settings.long-horizon-memory",
-        title: "Long-term memory",
-        summary: "Keeps recent context ready right away, lets you search past conversations on this computer, and archives older sessions privately."
-    )
-
     static let speakReplies = SettingHelpContent(
         id: "settings.speak-replies",
         title: "Speak replies",
@@ -182,12 +176,6 @@ enum SettingsHelpCatalog {
         id: "settings.model-sees-xdive",
         title: "They also see xdive",
         summary: "When this is off, xdive's own cursors, pills and panel are left out of the pictures AIs get."
-    )
-
-    static let localMemory = SettingHelpContent(
-        id: "settings.local-memory",
-        title: "Local memory",
-        summary: "Saves a short summary of your recent tasks and preferences in ~/.xdive/memory.json (readable only by you) so you don't have to repeat yourself."
     )
 
     static let appNotes = SettingHelpContent(
@@ -356,7 +344,7 @@ struct SettingsView: View {
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
-                return ["system & app protection override", "click and type for you", "privacy", "private mode", "see your screen", "screen", "memory", "fts5", "3-tier", "long-horizon", "long-term", "recall", "quiet turns", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
+                return ["system & app protection override", "click and type for you", "privacy", "private mode", "see your screen", "screen", "memory", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
             case .about:
                 return ["model-agnostic", "works with every ai", "about", "version", "diagnostic", "report", "support", "membership"]
             }
@@ -536,7 +524,7 @@ struct SettingsView: View {
         screens.finished("screen:xdive/pane-safety") { SettingsSafetyPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-shortcuts") { SettingsShortcutsPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-privacy") {
-            SettingsPrivacyPane(state: state, capabilities: capabilities, onCompactTitleChange: onCompactTitleChange)
+            SettingsPrivacyPane(state: state, onCompactTitleChange: onCompactTitleChange)
         }
         screens.finished("screen:xdive/pane-about") { SettingsAboutPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         return screens.marked(selectedPane.address)
@@ -844,7 +832,6 @@ struct SettingsModelsPane: View {
 
 struct SettingsPrivacyPane: View {
     @ObservedWhileSeen var state: AppState
-    @ObservedWhileSeen var capabilities: CapabilitiesSettingsStore
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
     @StateObject private var appNotes = AppNotesModel()
@@ -904,7 +891,7 @@ struct SettingsPrivacyPane: View {
                 }
             }
 
-            memorySection
+            if !memoryContents.isEmpty { savedMemory }
             appNotesSection
 
             SettingsSection(title: "Permissions") {
@@ -939,6 +926,7 @@ struct SettingsPrivacyPane: View {
                 }
             }
         }
+        .onAppear { memoryContents = state.memory.load() }
         .refreshesWhenSeen(askMacOS)
     }
 
@@ -979,83 +967,32 @@ struct SettingsPrivacyPane: View {
 
     // MARK: Memory & App Notes
 
-    private var memorySection: some View {
-        let totalCount = memoryContents.preferences.count + memoryContents.tasks.count
-        return SettingsSection(title: "Local memory") {
-            if let problem = capabilities.problem {
-                NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true) { capabilities.problem = nil }
-                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            }
-            SettingsToggleRow(
-                title: "Remember recent tasks and preferences",
-                help: SettingsHelpCatalog.localMemory,
-                isOn: $state.companion.memoryEnabled
-            )
-
-            SettingsToggleRow(
-                title: "Long-term memory",
-                help: SettingsHelpCatalog.longHorizonMemory,
-                isOn: Binding(
-                    get: { capabilities.longHorizonFTS5Enabled },
-                    set: { capabilities.setLongHorizonFTS5($0) }
-                )
-            )
-
-            SettingsToggleRow(
-                title: "Remember quiet turns",
-                isOn: Binding(
-                    get: { capabilities.rememberQuietTurns },
-                    set: { capabilities.setRememberQuietTurns($0) }
-                )
-            )
-            .disabled(!capabilities.longHorizonFTS5Enabled)
-            .opacity(capabilities.longHorizonFTS5Enabled ? 1.0 : 0.55)
-
-            SettingsRow(
-                title: "Stored memory",
-                subtitle: memoryContents.isEmpty
-                    ? "Nothing remembered yet"
-                    : "\(totalCount) \(totalCount == 1 ? "item" : "items") saved locally"
-            ) {
+    private var savedMemory: some View {
+        SettingsGroupCard {
+            SettingsRow(title: "Saved on this Mac") {
                 HStack(spacing: ScreenLookControlMetrics.gap) {
-                    if !memoryContents.isEmpty {
-                        ScreenLookTactileButton(title: showingMemoryItems ? "Hide items" : "View items", variant: .secondary) {
-                            withAnimation(Theme.Motion.snappy) { showingMemoryItems.toggle() }
-                        }
+                    ScreenLookTactileButton(title: showingMemoryItems ? "Hide memory" : "View memory", variant: .secondary) {
+                        withAnimation(Theme.Motion.snappy) { showingMemoryItems.toggle() }
                     }
                     ScreenLookTactileButton(title: "Clear memory", variant: .destructive) {
                         state.clearMemory()
                         memoryContents = state.memory.load()
                         showingMemoryItems = false
                     }
-                    .disabledWhen(memoryContents.isEmpty)
                 }
             }
-
             if showingMemoryItems {
-                ForEach(memoryContents.preferences) { e in
-                    SettingsRow(title: "Preference") {
-                        Text(e.text)
-                            .font(T.callout)
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .textSelection(.enabled)
-                    }
-                }
-                ForEach(memoryContents.tasks) { e in
-                    SettingsRow(title: "Task") {
-                        Text(e.text)
-                            .font(T.callout)
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                    }
-                }
+                let lines = memoryContents.preferences.map { "Preference: \($0.text)" }
+                    + memoryContents.tasks.map { "Task: \($0.text)" } + [memoryContents.memory].compactMap { $0 }
+                Text(lines.joined(separator: "\n"))
+                    .font(T.callout)
+                    .foregroundStyle(P.ink2)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                    .padding(.bottom, SettingsMetrics.rowVerticalPadding)
             }
         }
-        .onAppear { memoryContents = state.memory.load() }
     }
 
     /// Per-app notes (#143): the brain keeps them and sends an app's notes

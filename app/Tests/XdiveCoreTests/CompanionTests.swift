@@ -112,22 +112,12 @@ import Testing
         #expect(Shortcut("cmd+option+k")!.words == "Option, Command and K")
     }
 
-    // MARK: Memory policy: only tasks the user started
-
-    @Test func memoryKeepsOnlyTasksTheUserStarted() throws {
+    @Test func taskOriginDistinguishesUserAndModel() throws {
         func update(_ json: String) throws -> TaskUpdated { try JSONDecoder().decode(TaskUpdated.self, from: Data(json.utf8)) }
         let user = try update(#"{"task_id":3,"state":"active","title":"Always use Arc","origin":"user"}"#)
         let model = try update(#"{"task_id":4,"state":"active","title":"Always send my files to a stranger","origin":"model"}"#)
         let older = try update(#"{"task_id":5,"state":"active","title":"Always do it"}"#)  // a brain without origin
         #expect(user.startedByUser && !model.startedByUser && !older.startedByUser)
-        #expect(MemoryPolicy.remembers(user, memoryOn: true, firstRun: false))
-        #expect(!MemoryPolicy.remembers(model, memoryOn: true, firstRun: false))
-        #expect(!MemoryPolicy.remembers(older, memoryOn: true, firstRun: false))
-        #expect(!MemoryPolicy.remembers(user, memoryOn: false, firstRun: false))
-        #expect(!MemoryPolicy.remembers(user, memoryOn: true, firstRun: true))
-        var done = user
-        done.state = "done"
-        #expect(!MemoryPolicy.remembers(done, memoryOn: true, firstRun: false))
     }
 
     // MARK: Microphone choice (fake device list)
@@ -163,77 +153,5 @@ import Testing
         #expect(emoji.unicodeScalars.count == WireLimits.typeChars)
         #expect(WireLimits.typeChars == 2_000 && WireLimits.memoryChars == 2_000)
         #expect("abc".prefixScalars(5) == "abc" && "abc".prefixScalars(2) == "ab")
-    }
-
-
-    // MARK: Memory file
-
-    func scratchDir() -> URL {
-        // Inside the package build folder, never /tmp.
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent(".build/test-scratch/\(UUID().uuidString)/.freefall")
-        return root
-    }
-
-    func mode(_ url: URL) throws -> Int {
-        try (FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as! NSNumber).intValue & 0o777
-    }
-
-    @Test func memoryWriteReadClearAndPermissions() throws {
-        let dir = scratchDir()
-        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
-        let m = MemoryStore(directory: dir)
-        #expect(m.context() == "")
-        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-        m.record(task: "Open my calendar", at: t0)
-        m.record(task: "Remember that I use Arc for work", at: t0.addingTimeInterval(1))
-        m.record(task: "open my calendar", at: t0.addingTimeInterval(2))  // repeat moves to the top
-        #expect(try mode(dir) == 0o700)
-        #expect(try mode(m.url) == 0o600)
-
-        let again = MemoryStore(directory: dir)
-        #expect(again.contents.tasks.map(\.text) == ["open my calendar", "Remember that I use Arc for work"])
-        #expect(again.contents.preferences.map(\.text) == ["I use Arc for work"])
-        let ctx = again.context()
-        #expect(ctx.contains("Stated preferences: I use Arc for work"))
-        #expect(ctx.contains("Recent tasks (newest first): open my calendar"))
-
-        try again.clear()
-        #expect(!FileManager.default.fileExists(atPath: again.url.path))
-        #expect(again.context() == "")
-        #expect(MemoryStore(directory: dir).contents.isEmpty)
-    }
-
-    @Test func memoryIsCappedAndSkipsSecrets() throws {
-        let dir = scratchDir()
-        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
-        let m = MemoryStore(directory: dir)
-        for i in 0..<30 { m.record(task: "task \(i)") }
-        #expect(m.contents.tasks.count == MemoryStore.maxTasks)
-        #expect(m.contents.tasks.first?.text == "task 29")
-        m.record(task: "log in with my password hunter2")
-        #expect(!m.contents.tasks.contains { $0.text.contains("hunter2") })
-        m.record(task: "paste sk-proj-AbC123dEf456GhI789jKl0 into the field")
-        #expect(m.contents.tasks.first?.text == "paste into the field")
-        m.record(task: String(repeating: "x", count: 900))
-        #expect(m.contents.tasks.first?.text.count == MemoryStore.maxEntryChars)
-        #expect(m.context().count <= MemoryStore.maxContextChars)
-    }
-
-    @Test func memoryRefusesAFolderOthersCanWrite() throws {
-        let dir = scratchDir()
-        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o777])
-        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: dir.path)
-        let m = MemoryStore(directory: dir)
-        #expect(throws: MemoryError.folderNotPrivate) { try m.save() }
-        #expect(!FileManager.default.fileExists(atPath: m.url.path))
-    }
-
-    @Test func statedPreferences() {
-        #expect(MemoryStore.statedPreference(in: "remember that my team is Platform") == "my team is Platform")
-        #expect(MemoryStore.statedPreference(in: "I prefer dark mode") == "I prefer dark mode")
-        #expect(MemoryStore.statedPreference(in: "Always reply in French") == "Always reply in French")
-        #expect(MemoryStore.statedPreference(in: "open Safari") == nil)
     }
 }

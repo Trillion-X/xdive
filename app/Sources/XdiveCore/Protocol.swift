@@ -1504,7 +1504,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
     public var title: String
     public var notes: [String]?
     /// "user" when the user started it (typed, spoken, re-activated); "model"
-    /// for a task the model added. Memory keeps only "user" tasks.
+    /// for a task the model added.
     public var origin: String?
     public init(taskID: String, state: String, title: String, notes: [String]? = nil, origin: String? = nil) {
         self.task_id = taskID

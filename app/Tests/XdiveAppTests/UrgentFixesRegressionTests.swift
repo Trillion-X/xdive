@@ -246,11 +246,21 @@ import XdiveCore
         HistoryStore.enabled = false
         defer { HistoryStore.enabled = enabled }
         let state = AppState(store: store, memory: MemoryStore(directory: dir))
+        let session = ClientSession(config: SessionConfig())
+        var sent: [Envelope] = []
+        session.connection.sentTap = { sent.append($0) }
+        state.session = session
+        state.status = .connected
         let task = TaskUpdated(taskID: "3", state: "active", title: "Open Mail", origin: "user")
         state.taskUpdated(task)
         #expect(state.memory.load().preferences.first?.text == "Use dark mode")
         #expect(try Data(contentsOf: url) == old)
+        #expect(sent.isEmpty)
         state.clearMemory()
+        try #require(sent.count == 1)
+        #expect(sent[0].type == EventType.memorySet)
+        #expect(sent[0].data["text"]?.string == "")
+        #expect(sent[0].data["clear"]?.bool == true)
         #expect(!FileManager.default.fileExists(atPath: url.path))
         var other = task
         other.task_id = "4"
@@ -264,35 +274,9 @@ import XdiveCore
         defer { try? FileManager.default.removeItem(at: dir) }
         let memory = MemoryStore(directory: dir)
         try Data(#"{"memory":"Recent tasks: Open Mail","updated_at_ms":1000}"#.utf8).write(to: memory.url)
+        #expect(memory.load().memory == "Recent tasks: Open Mail")
         #expect(!memory.load().isEmpty)
         try Data(#"{"memory":"","updated_at_ms":2000}"#.utf8).write(to: memory.url)
         #expect(memory.load().isEmpty)
-    }
-
-    @MainActor @Test func sendMemorySkipsEmptyPayloadUnlessExplicitlyAllowed() throws {
-        let suite = "ai.xdive.urgent-memory-guard-tests"
-        let store = try #require(UserDefaults(suiteName: suite))
-        store.removePersistentDomain(forName: suite)
-        defer { store.removePersistentDomain(forName: suite) }
-
-        let state = AppState(store: store)
-        let session = ClientSession(config: SessionConfig())
-        var sent: [Envelope] = []
-        session.connection.sentTap = { sent.append($0) }
-        state.session = session
-        state.status = .connected
-        #expect(state.memoryContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-        // Normal empty-connect sendMemory() must NOT send memory.set (must not wipe daemon WAL).
-        state.sendMemory()
-        #expect(sent.isEmpty)
-
-        // Explicit clearMemory() MUST send memory.set with text: "" and clear: true.
-        state.clearMemory()
-        #expect(sent.count == 1)
-        #expect(sent[0].type == EventType.memorySet)
-        #expect(sent[0].data["text"]?.string == "")
-        #expect(sent[0].data["clear"]?.bool == true)
-        #expect(state.memoryContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 }

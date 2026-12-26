@@ -13,7 +13,7 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
     public var open: Shortcut? = Shortcut.defaultOpen
     /// Core Audio device UID of the chosen microphone; nil = system default.
     public var microphoneUID: String?
-    /// Remember recent tasks and stated preferences (~/.xdive/memory.json).
+    /// Keep the older app’s preference when saving other settings. No tasks are recorded.
     public var memoryEnabled = true
     /// The id of the talk mode picked in the menu bar (a row of TalkModes); nil = the default row.
     /// Optional so settings saved before talk modes still decode.

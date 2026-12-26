@@ -991,7 +991,6 @@ final class AppState: ObservableObject {
             if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
                 shortcutsChanged?()
             }
-            if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
             if companion.talkMode != oldValue.talkMode { talkModeChanged(from: oldTalkMode(oldValue)) }
             if companion.agentVoices != oldValue.agentVoices { sendAgentVoices() }
         }
@@ -2125,9 +2124,7 @@ final class AppState: ObservableObject {
             // before anything is sent, and ask with the name of who gets it.
             // Queued requests wait for the answer.
             guard self.disclosureAccepted else { return self.holdForTheYes() }
-            self.rememberedTaskIDs.removeAll()
             self.watchLinks.removeAll()  // task ids restart with each brain session
-            self.sendMemory()  // before any queued request, so its plan gets it
             self.voices = created.speaks == true ? created.voices ?? [] : []
             self.sendAgentVoices()
             if self.listeningOff { s.setMicPaused(true) }
@@ -4384,8 +4381,6 @@ final class AppState: ObservableObject {
         answerNote = !ok ? "Insert did not run" : dryRun ? "Dry run: planned, nothing typed" : "Inserted"
     }
 
-    /// Task ids of this session already in memory (ids restart per brain session).
-    var rememberedTaskIDs = Set<String>()
     /// Live-watch page of each job the brain has announced and that has not finished (task id -> URL).
     var watchLinks: [Int: String] = [:]
     /// The page of the newest job still running, for the menu bar's "Watch live"; nil when none runs.
@@ -4393,27 +4388,9 @@ final class AppState: ObservableObject {
 
     func watchLink(_ w: WatchLink) { watchLinks[w.task_id] = w.url }
 
-    func remember(task: String) {
-        memory.record(task: task)
-        sendMemory()
-    }
-
-    /// The planner context for the brain: the memory when on, else "".
-    var memoryContext: String { companion.memoryEnabled ? memory.context() : "" }
-
-    func sendMemory(allowEmpty: Bool = false) {
-        guard status == .connected else { return }
-        let context = memoryContext
-        let isEmpty = context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if !allowEmpty && isEmpty {
-            return
-        }
-        session?.setMemory(context, clear: allowEmpty && isEmpty)
-    }
-
     func clearMemory() {
         try? memory.clear()
-        sendMemory(allowEmpty: true)
+        if status == .connected { session?.setMemory("", clear: true) }
         objectWillChange.send()
     }
 
@@ -4426,11 +4403,6 @@ final class AppState: ObservableObject {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         if t.state == "done" && prevState != "done" {
             triggerSoundCue(.agentFinished)
-        }
-        // Task ids restart with each brain session; this set is cleared on connect.
-        if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: false),
-           rememberedTaskIDs.insert(t.task_id).inserted {
-            remember(task: t.title)
         }
         HistoryStore.save(tasks, session: brainSession)
     }
