@@ -159,7 +159,7 @@ import Testing
 
     private func check(_ pixels: [UInt8], against raw: CutOutPicture, longest: CGFloat) throws -> (tested: Int, wrong: Int) {
         let paper = try #require(CGContext(data: nil, width: 80, height: 80, bitsPerComponent: 8, bytesPerRow: 80,
-                                           space: nil, bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
+                                           space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
         let side = 2 * longest / max(raw.box.width, raw.box.height)
         let x = 40 - raw.box.midX * side, y = 40 - raw.box.midY * side
         paper.draw(raw.picture, in: CGRect(x: x, y: 80 - y - side, width: side, height: side))
@@ -272,7 +272,8 @@ extension AvatarCutOutTests {
         }.environment(\.livingAvatarStatic, true)
         let renderer = ImageRenderer(content: sheet)
         renderer.scale = 2
-        let png = try #require(NSBitmapImageRep(cgImage: #require(renderer.cgImage)).representation(using: .png, properties: [:]))
+        let image = try #require(renderer.cgImage)
+        let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("character-sets.png"))
     }

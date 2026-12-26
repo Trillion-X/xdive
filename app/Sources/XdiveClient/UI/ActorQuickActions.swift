@@ -274,7 +274,7 @@ public enum ActiveActors {
         return short
     }
 
-    /// Resolves the avatar status ring state for an actor.
+    /// Resolves the avatar status for an actor.
     public static func status(for actor: ActorSeen, needsAttention: Bool = false) -> ActorAvatarStatus {
         if actor.speaking { return .speaking }
         if needsAttention { return .needsYou }

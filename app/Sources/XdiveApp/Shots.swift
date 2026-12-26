@@ -513,8 +513,8 @@ enum Shots {
             .background(isDark ? srgb(0x121520) : srgb(0xE8E2D6))
     }
 
-    /// High-resolution close-up of the overlapping `[Avatar(ring)]⫘[ModelLogo]` chips,
-    /// status ring states, and 26pt approval-header stack in dark & light Liquid Glass.
+    /// High-resolution close-up of the faces and logos,
+    /// status outlines, and 26pt approval-header stack in dark & light Liquid Glass.
     @MainActor private static func chipsZoomPreviewCanvas(isDark: Bool) -> some View {
         let backdrop = LinearGradient(
             colors: isDark
@@ -534,7 +534,7 @@ enum Shots {
 
         let sampleActors: [ActorSeen] = [
             ActorSeen(id: "ai:antigravity:neon", name: "Neon", voice: "am_michael", working_on: "Reviewing actor stack", speaking: true, provider: "antigravity"),
-            ActorSeen(id: "live:claude:1", name: "Claude Code · ai-command-center", voice: "af_heart", working_on: "Updating avatar ring", speaking: false, provider: "claude"),
+            ActorSeen(id: "live:claude:1", name: "Claude Code · ai-command-center", voice: "af_heart", working_on: "Updating avatar outline", speaking: false, provider: "claude"),
             ActorSeen(id: "live:t3:2", name: "T3 Code", voice: "af_bella", working_on: "Building release", speaking: false, provider: "t3-code"),
             ActorSeen(id: "live:codex:3", name: "Codex", voice: "am_adam", working_on: nil, speaking: false, provider: "openai"),
             ActorSeen(id: "ai:claude:ada", name: "Ada", voice: "bf_emma", working_on: "Waiting on Press Search", speaking: false, provider: "claude"),
@@ -560,7 +560,7 @@ enum Shots {
                 Divider().overlay(P.hairline)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("STATUS RINGS (NO FLOATING DOTS)")
+                    Text("STATUS OUTLINES")
                         .font(.system(size: 9.5, weight: .semibold))
                         .tracking(0.6)
                         .foregroundStyle(P.ink3)
@@ -709,7 +709,7 @@ enum Shots {
 
     /// Visual proof showcase for V80-16M:
     /// 1. Raycast-craft Settings window (`Search settings…` + Active Profile row + 2-card `Characters` vs `Globs` picker).
-    /// 2. Side-by-side live `ActorIdentityStack` strip comparing Characters vs Globs (status rings + lip-sync + provider overlap).
+    /// 2. Side-by-side live `ActorIdentityStack` strip comparing Characters vs Globs (status outlines, speech and logos).
     /// 3. Native Kliourr Globs silhouettes & expressive eye emotions strip.
     private static func globsVsCharactersPreviewCanvas(state: AppState, isDark: Bool) -> some View {
         let backdrop = LinearGradient(

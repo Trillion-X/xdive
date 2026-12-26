@@ -157,14 +157,6 @@
       "part_of": "screen:xdive/pane-voice"
     },
     {
-      "symbol": "AmbientActorIdentityStack",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "AmbientAvatarActivityRing",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
       "symbol": "AvatarStyleOptionCard",
       "part_of": "screen:xdive/pane-general"
     },
@@ -379,10 +371,6 @@
     {
       "symbol": "ProfileTriggersSettingsSection",
       "part_of": "screen:xdive/pane-profiles"
-    },
-    {
-      "symbol": "ProviderCircleBadge",
-      "part_of": "screen:xdive/pane-general"
     },
     {
       "symbol": "ScreenLookOptionCard",
