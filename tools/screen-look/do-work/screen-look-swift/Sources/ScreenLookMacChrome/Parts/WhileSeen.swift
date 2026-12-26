@@ -38,15 +38,12 @@ public struct TimelineWhileSeen<Look: Equatable, Content: View>: View {
     }
 
     public var body: some View {
-        let rests = paused || !isSeen
-        Group {
-            if framesPerSecond > 30 {
-                TimelineView(.animation(minimumInterval: 1 / framesPerSecond, paused: rests)) { content(look($0.date)) }
-            } else {
-                OnAClock(framesPerSecond: rests ? nil : framesPerSecond, look: look, content: content)
-            }
+        if framesPerSecond > 30 {
+            TimelineView(.animation(minimumInterval: 1 / framesPerSecond, paused: paused || !isSeen)) { content(look($0.date)) }
+                .background { WindowSight { isSeen = $0 } }
+        } else {
+            OnAClock(framesPerSecond: paused ? nil : framesPerSecond, look: look, content: content)
         }
-        .background { WindowSight { isSeen = $0 } }
     }
 }
 
@@ -64,7 +61,9 @@ private struct OnAClock<Look: Equatable, Content: View>: View {
     @StateObject private var hand = Hand()
 
     var body: some View {
-        content(hand.drawn(look)).onChange(of: framesPerSecond, initial: true) { _, pace in hand.follow(pace) }
+        content(hand.drawn(look))
+            .onChange(of: framesPerSecond, initial: true) { _, pace in hand.pace = pace }
+            .tells(hand.sight)
     }
 
     @MainActor private final class Hand: ObservableObject {
@@ -72,6 +71,14 @@ private struct OnAClock<Look: Equatable, Content: View>: View {
         private var look: ((Date) -> Look)?
         private var last: Look?
         private var following: AnyCancellable?
+        private var watching: AnyCancellable?
+        /// Asked directly: a view that was taken out of its window draws no more, so nothing it would draw can stop the clock.
+        let sight = Sight()
+        var pace: Double? { didSet { if pace != oldValue { follow() } } }
+
+        init() {
+            watching = sight.changes.sink { [weak self] _ in self?.follow() }
+        }
 
         func drawn(_ look: @escaping (Date) -> Look) -> Look {
             let now = look(date)
@@ -79,8 +86,8 @@ private struct OnAClock<Look: Equatable, Content: View>: View {
             return now
         }
 
-        func follow(_ framesPerSecond: Double?) {
-            following = framesPerSecond.map { Clocks.clock($0).sink { [weak self] now in
+        private func follow() {
+            following = (sight.isSeen ? pace : nil).map { Clocks.clock($0).sink { [weak self] now in
                 if let self, look?(now) != last { date = now }
             } }
         }
@@ -190,7 +197,13 @@ private struct RestsWhileUnseen: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.sight, sight)
-            .background { WindowSight { sight.windowIsSeen = $0 } }
+            .tells(sight)
+    }
+}
+
+private extension View {
+    func tells(_ sight: Sight) -> some View {
+        background { WindowSight { sight.windowIsSeen = $0 } }
             .onAppear { sight.isInWindow = true }
             .onDisappear { sight.isInWindow = false }
     }
@@ -234,20 +247,14 @@ private struct WindowSight: NSViewRepresentable {
     final class Listener: NSView {
         var tell: (Bool) -> Void = { _ in }
         private var told = true
-        private var hadAWindow = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let changed = NSWindow.didChangeOcclusionStateNotification
             NotificationCenter.default.removeObserver(self, name: changed, object: nil)
-            // SwiftUI can be the one that moves this view, so tell it after.
-            guard let window else {
-                // Taken out of its window, as Settings does with a pane it keeps. A picture never had one, and draws.
-                if hadAWindow { DispatchQueue.main.async { [weak self] in if self?.window == nil { self?.settle(false) } } }
-                return
-            }
-            hadAWindow = true
+            guard let window else { return }
             NotificationCenter.default.addObserver(self, selector: #selector(sightChanged), name: changed, object: window)
+            // This view may have left while its window was closed. SwiftUI can be the one that moves it, so tell it after.
             if !told { DispatchQueue.main.async { [weak self] in self?.settle(!window.isVisible || window.canBeSeen) } }
         }
 
