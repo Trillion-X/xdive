@@ -132,20 +132,6 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
 }
 
 @Suite struct ProfileSetupTests {
-    @MainActor @Test func aSavedFaceDoesNotHideAMissingCamera() async throws {
-        let bus = SharedCameraBus(config: .default, backend: MockFaceCameraBackend(devices: []))
-        let session = FaceCalibrationSession(busFactory: { bus }, canUseCamera: { _ in true })
-        try await withAScreenReader {
-            let sheet = FaceRecognitionSetupSheet(controller: .previewSample(), session: session)
-            let window = hidden(sheet, size: CGSize(width: 430, height: 470))
-            try await settle(window)
-            let words = labels(in: window.contentView)
-            #expect(words.contains("No camera is available."))
-            #expect(words.contains("Try again"))
-            #expect(!words.contains("Your face is saved"))
-        }
-    }
-
     @MainActor @Test func savedGesturesAreOffUntilTheCameraUsesThem() async throws {
         let camera = MultimodalGazeGesturesStore.shared
         let wasOn = camera.handGesturesEnabled
@@ -157,10 +143,12 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
             let pane = ProfileSetupView(state: makeTestAppState(), controller: controller).environment(\.profileShotStatic, true)
             let window = hidden(pane, size: CGSize(width: 600, height: 2200))
             try await settle(window)
-            #expect(labels(in: window.contentView).contains("Off"))
+            let off = labels(in: window.contentView, role: "AXStaticText")
+            #expect(off.contains("Off"))
             camera.handGesturesEnabled = true
             try await settle(window)
-            #expect(!labels(in: window.contentView).contains("Off"))
+            let on = labels(in: window.contentView, role: "AXStaticText")
+            #expect(on.filter { $0 == "Ready" }.count > off.filter { $0 == "Ready" }.count)
             #expect(controller.triggers.bindings == saved)
         }
     }
@@ -632,7 +620,11 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
                 #expect(!busy.cameraIsFree())
                 let window = hidden(FaceRecognitionSetupSheet(controller: .previewSample(), session: session), size: CGSize(width: 460, height: 480))
                 try await settle(window)
-                #expect(labels(in: window.contentView).contains("Take it again") == available)
+                let words = labels(in: window.contentView)
+                #expect(words.contains("Take it again") == available)
+                #expect(words.contains("Try again") == !available)
+                #expect(words.contains("No camera is available.") == !available)
+                #expect(words.contains("Your face is saved") == available)
                 #expect(!backend.isRunning)
             }
         }
