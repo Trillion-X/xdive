@@ -831,22 +831,12 @@ impl FastReplyClient {
                     Ok((text, model)) if !text.trim().is_empty() => (text, model, None),
                     other => {
                         let why = other.err().unwrap_or_else(|| thinks_with::problem("empty"));
-                        eprintln!("[voice] no_answer cause={} llm_ms={llm_ms:.0}", why.cause);
                         (why.words, "none".into(), Some(why.cause))
                     }
                 };
                 let id = speaker_peer_id.as_deref().unwrap_or("xdive");
                 let name = speaker_peer_name.as_deref().unwrap_or("xdive");
-                // desk:event feeds both the chat and NoticeFeed, even when speech
-                // is off, a repeat is quiet, or the speaker itself has failed.
-                let event = json!({
-                    "actor_id": id, "actor_name": name, "speaker_id": id, "speaker_name": name,
-                    "mine": false, "modality": "voice", "text": reply_text, "partial": false,
-                });
-                let _ = state.append_or_update_desk_event(event.as_object().unwrap());
-
-                let aloud = current() && voice.speaks_replies()
-                    && problem.is_none_or(|cause| voice.first_reminder(cause, Instant::now()));
+                let aloud = show_reply(state, id, name, &reply_text, problem) && current();
                 // The client can also speak a say event. Suppress that event for
                 // repeats, but always return text for live.transcript.
                 let (fast_spoke, tts_first_ms, tts_bytes) = if aloud {
@@ -883,6 +873,21 @@ impl FastReplyClient {
             model_used: "direct:peer_steer".to_string(),
         }
     }
+}
+
+/// The desk event feeds both chat and NoticeFeed, including quiet repeats.
+/// Record it before attempting speech, which can itself fail.
+pub(super) fn show_reply(state: &DaemonState, id: &str, name: &str, words: &str, cause: Option<&'static str>) -> bool {
+    if let Some(why) = cause {
+        eprintln!("[voice] no_answer cause={why}");
+    }
+    let event = json!({
+        "actor_id": id, "actor_name": name, "speaker_id": id, "speaker_name": name,
+        "mine": false, "modality": "voice", "text": words, "partial": false,
+    });
+    let _ = state.append_or_update_desk_event(event.as_object().unwrap());
+    let voice = state.voice_runtime();
+    voice.speaks_replies() && cause.is_none_or(|why| voice.first_reminder(why, Instant::now()))
 }
 
 /// The engine, the id and the name of an AI that speaks with xdive's own voice.

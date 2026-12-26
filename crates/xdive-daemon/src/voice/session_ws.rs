@@ -2373,15 +2373,56 @@ fn handle_text_frame(
                     let pool_ev = Arc::clone(&sess.tool_pool);
                     let t_ev = Arc::clone(&transport);
                     let cancel_ev = live_cancel;
+                    let synthesize_only = sess.synthesize_only_tts;
+                    let voice_override = sess.voice_override.clone();
                     let state_ev = Arc::clone(state);
                     let _ = thread::Builder::new()
                         .name(format!("xdive-live-ev-{adapter_id}"))
                         .spawn(move || {
                             let mut out_seq = 0u64;
+                            let mut deadline: Option<Instant> = None;
+                            let explain = |cause| {
+                                let words = super::thinks_with::line(cause);
+                                let speak = super::fast_reply::show_reply(&state_ev, "xdive", "xdive", words, Some(cause));
+                                send_envelope(&tx_ev, "live.transcript", Some(&sid_ev), started,
+                                    json!({"role":"agent", "text":words, "partial":false, "final":true}));
+                                if speak && !cancel_ev.is_cancelled() {
+                                    let voice = state_ev.voice_runtime().fast_reply();
+                                    let volume = state_ev.voice_volume(None);
+                                    let name = voice_override.clone();
+                                    let cancel = cancel_ev.clone();
+                                    let _ = thread::Builder::new().name("xdive-live-reminder".into()).spawn(move || {
+                                        if !cancel.is_cancelled() {
+                                            voice.speak_kokoro(words, name.as_deref(), volume, synthesize_only);
+                                        }
+                                    });
+                                }
+                            };
                             while !cancel_ev.is_cancelled() {
-                                let Ok(ev) = ev_rx.recv() else { break };
+                                // Wait only when the server has heard a question. Idle Live,
+                                // an interruption and a tool call are not failed answers.
+                                let next = match deadline {
+                                    Some(until) => ev_rx.recv_timeout(until.saturating_duration_since(Instant::now())),
+                                    None => ev_rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+                                };
+                                if cancel_ev.is_cancelled() { break; }
+                                let ev = match next {
+                                    Ok(ev) => ev,
+                                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                                        deadline = None;
+                                        explain("slow");
+                                        continue;
+                                    }
+                                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                        if deadline.is_some() { explain("live"); }
+                                        break;
+                                    }
+                                };
                                 match ev {
                                     RealtimeEvent::TranscriptIn { text, is_final } => {
+                                        if is_final && !text.trim().is_empty() {
+                                            deadline.get_or_insert_with(|| Instant::now() + super::thinks_with::MOST);
+                                        }
                                         send_envelope(
                                             &tx_ev,
                                             "live.transcript",
@@ -2391,6 +2432,7 @@ fn handle_text_frame(
                                         );
                                     }
                                     RealtimeEvent::TranscriptOut { text, is_final } => {
+                                        if !text.trim().is_empty() { deadline = None; }
                                         send_envelope(
                                             &tx_ev,
                                             "live.transcript",
@@ -2400,10 +2442,12 @@ fn handle_text_frame(
                                         );
                                     }
                                     RealtimeEvent::AudioOut { pcm16_le, sample_rate_hz } => {
+                                        if !pcm16_le.is_empty() { deadline = None; }
                                         out_seq = out_seq.wrapping_add(1);
                                         tx_ev.push_audio_out(pcm16_le, sample_rate_hz, out_seq);
                                     }
                                     RealtimeEvent::UserActivity { active } => {
+                                        deadline = (!active).then(|| Instant::now() + super::thinks_with::MOST);
                                         send_envelope(
                                             &tx_ev,
                                             "live.activity",
@@ -2413,6 +2457,7 @@ fn handle_text_frame(
                                         );
                                     }
                                     RealtimeEvent::Interrupted { source } => {
+                                        deadline = None;
                                         tx_ev.bump_playback_gen();
                                         pool_ev.cancel_all(&source);
                                         send_envelope(
@@ -2429,6 +2474,7 @@ fn handle_text_frame(
                                         }
                                     }
                                     RealtimeEvent::ToolCall { call_id, name, args } => {
+                                        deadline = None;
                                         let t_res = Arc::clone(&t_ev);
                                         let state_tool = Arc::clone(&state_ev);
                                         pool_ev.dispatch(
@@ -2452,7 +2498,16 @@ fn handle_text_frame(
                                             },
                                         );
                                     }
-                                    RealtimeEvent::Closed { .. } => break,
+                                    RealtimeEvent::TurnComplete => {
+                                        if deadline.take().is_some() { explain("empty"); }
+                                    }
+                                    RealtimeEvent::Error { .. } => {
+                                        if deadline.take().is_some() { explain("live"); }
+                                    }
+                                    RealtimeEvent::Closed { .. } => {
+                                        if deadline.is_some() { explain("live"); }
+                                        break;
+                                    }
                                     _ => {}
                                 }
                             }

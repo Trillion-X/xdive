@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 const MAKERS: &str = include_str!("../../../../tools/route-model-calls/read-data/vendors.json");
 
 /// The longest an answer may take, and the longest somebody may take to say which models they have.
-const MOST: Duration = Duration::from_secs(20);
+pub(super) const MOST: Duration = Duration::from_secs(20);
 const MOST_FOR_A_LIST: Duration = Duration::from_secs(5);
 
 /// Somebody who runs models: a company, or a program on this Mac.
