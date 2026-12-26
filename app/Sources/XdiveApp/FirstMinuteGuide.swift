@@ -389,6 +389,7 @@ enum OnStage: Equatable {
             }
         }
         isBusy = false
+        guard minute.beat == .hello else { return show() }  // they went on by themselves in the meantime
         self.trouble = trouble
         // What went wrong is said once. Pressed again, it tries those again.
         if trouble == nil { goOn() } else { show() }

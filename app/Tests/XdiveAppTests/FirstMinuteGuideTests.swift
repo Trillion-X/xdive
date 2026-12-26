@@ -137,6 +137,17 @@ import XdiveCore
         #expect(guide.minute.beat == .call && seen.isSuperset(of: [1, 2]))
     }
 
+    /// Esc while they come in is one step on, not two, and whoever they wanted here still comes.
+    @Test func laterWhileTheyComeInIsOneStepOn() async throws {
+        let guide = guide(at: .hello, onStage: true)
+        guide.press()
+        try await until { !guide.joined.isEmpty }
+        guide.goOn()
+        #expect(guide.isBusy && guide.minute.beat == .call)
+        try await until { !guide.isBusy }
+        #expect(guide.minute.beat == .call && guide.joined.count == 3)
+    }
+
     @Test func whatWentWrongIsSaidAndOnlyThatIsTriedAgain() async throws {
         let guide = guide(at: .hello), broken = guide.apps[1]
         world.troubles = [broken.id: "\(broken.name): its settings are locked."]
