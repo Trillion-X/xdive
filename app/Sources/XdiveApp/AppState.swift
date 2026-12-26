@@ -4022,7 +4022,6 @@ final class AppState: ObservableObject {
         peerDispatchError = nil
         guard !live else { return }
         let before = listening && handsFree
-        if hearsRepliesFromNowOn() { syncVoiceSettings(speakReplies: true) }  // whoever talks wants to hear the answer
         setLive(true)
         if live { listenedBeforeTheClick = before }
     }
@@ -4031,7 +4030,6 @@ final class AppState: ObservableObject {
     func turnMicrophoneOn() {
         guard !live else { return setMicMuted(false) }
         isMicMuted = false
-        if hearsRepliesFromNowOn() { syncVoiceSettings(speakReplies: true) }
         setLive(true)
     }
 
@@ -4125,6 +4123,7 @@ final class AppState: ObservableObject {
         }
         if stoppedByPermission(howTheyTalk) { return sayWhichPermission() }
         listeningOff = false
+        if hearsRepliesFromNowOn() { syncVoiceSettings(speakReplies: true) }  // whoever talks wants to hear the answer
         if listening { stopListening(sounds: false) }  // nothing was sent, another way of listening begins
         somethingWasSaid = false
         whoGotIt = nil
@@ -4892,7 +4891,7 @@ final class AppState: ObservableObject {
 
     /// Sends an inline text steering message to `targetIDs` (empty = broadcast to all live peers)
     /// via `actor_steer` and returns the real delivery receipt from the daemon.
-    func steerPeersWithReceipt(targetIDs: [String], text: String) async -> PeerSteerResult {
+    func steerPeersWithReceipt(targetIDs: [String], text: String, spoken: Bool = false) async -> PeerSteerResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return PeerSteerResult(ok: false, delivered: false, targets: [], dispatchedCount: 0, error: "Message is empty.")
@@ -4902,7 +4901,7 @@ final class AppState: ObservableObject {
             "op": "actor_steer",
             "targeted_actor_ids": targetIDs,
             "text": trimmed,
-            "modality": "text",
+            "modality": spoken ? "voice" : "text",
         ]
         guard let reply = try? await controlSocketSend(socketPath, payload, 5.0) else {
             return PeerSteerResult(ok: false, delivered: false, targets: [], dispatchedCount: 0, error: "Could not reach daemon.")

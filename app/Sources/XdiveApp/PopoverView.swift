@@ -963,7 +963,7 @@ struct PopoverView: View {
             guard !clean.isEmpty else { return }
             inlineChatDraft = clean
             if event.autoSend {
-                sendInlineChatMessage(clean)
+                sendInlineChatMessage(spoken: clean)
                 inlineChatDraft = ""
             } else {
                 inlineComposerFocused = true
@@ -2165,8 +2165,9 @@ struct PopoverView: View {
     /// 2. else whoever is chosen in the list
     /// 3. else broadcast `actor_steer` (`targeted_actor_ids: []`) to all live peers.
     /// Fails immediately if a targeted peer disconnected.
-    func sendInlineChatMessage(_ raw: String? = nil) {
-        let text = (raw ?? inlineChatDraft).trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Of several who are chosen, the service gives something `spoken` to the one it's for.
+    func sendInlineChatMessage(spoken: String? = nil) {
+        let text = (spoken ?? inlineChatDraft).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let visible = liveAgents.visible
         // Read now, not when the screen was last drawn: a message never goes to more than the field says.
@@ -2176,7 +2177,7 @@ struct PopoverView: View {
             state.peerDispatchError = nobodyGotIt
             return
         }
-        if raw == nil {
+        if spoken == nil {
             inlineChatDraft = ""
             mentionPickerForcedOpen = false
             mentionPickerSuppressed = false
@@ -2199,9 +2200,9 @@ struct PopoverView: View {
         state.peerDispatchError = nil
         state.setPeerDispatchReceipt(nil)
         let eventID = "room:steer:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
-        state.recordRoomMessage(id: eventID, role: "user", text: text, partial: false, modality: "typed")
+        state.recordRoomMessage(id: eventID, role: "user", text: text, partial: false, modality: spoken == nil ? "typed" : "voice")
         Task { @MainActor in
-            let res = await state.steerPeersWithReceipt(targetIDs: targetIDs, text: text)
+            let res = await state.steerPeersWithReceipt(targetIDs: targetIDs, text: text, spoken: spoken != nil)
             if !res.ok {
                 if targetIDs.count == 1,
                    let sole = visible.first(where: { $0.id == targetIDs[0] }) {
@@ -2215,7 +2216,7 @@ struct PopoverView: View {
                 let labelsByID = Dictionary(
                     uniqueKeysWithValues: visible.map { ($0.id, ActiveActors.shortName(for: $0.name)) }
                 )
-                let receipt = res.deliveryReceipt(requestedTargetIDs: targetIDs, labelsByID: labelsByID)
+                let receipt = res.deliveryReceipt(requestedTargetIDs: spoken == nil ? targetIDs : res.targets, labelsByID: labelsByID)
                 if receipt.allSucceeded && receipt.deliveredLabels.count > 3 {
                     state.setPeerDispatchReceipt("Sent to \(receipt.deliveredLabels.count) peers")
                 } else {

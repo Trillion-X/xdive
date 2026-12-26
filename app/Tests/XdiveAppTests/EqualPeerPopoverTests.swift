@@ -121,7 +121,9 @@ struct EqualPeerPopoverTests {
         var capturedOp: String?
         var capturedTargets: [String]?
         var capturedText: String?
+        var came: [String?] = []
         state.controlSocketSend = { _, payload, _ in
+            came.append(payload["modality"] as? String)
             capturedOp = payload["op"] as? String
             capturedTargets = payload["targeted_actor_ids"] as? [String]
             capturedText = payload["text"] as? String
@@ -133,6 +135,8 @@ struct EqualPeerPopoverTests {
         #expect(capturedOp == "actor_steer")
         #expect(capturedTargets == [installFresh.id])
         #expect(capturedText == "run tests right now")
+        _ = await state.steerPeersWithReceipt(targetIDs: targetIDs, text: "run them", spoken: true)
+        #expect(came == ["text", "voice"], "the service picks who answers something spoken")
 
         // 5. Disconnected target returns false immediately (no 35s wait)
         state.controlSocketSend = { _, _, _ in ["ok": false, "error": "peer disconnected"] }

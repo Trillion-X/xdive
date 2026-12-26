@@ -184,8 +184,10 @@ import Testing
 
         let two = desk(clicked: ["ada", "kai"])
         #expect(!two.state.live && !two.mic.isOpen && two.modes.isEmpty && !two.types.contains(EventType.liveStart))
+        #expect(!two.state.voiceOn)
         two.state.setLive(true)
         #expect(two.isListening && two.state.voiceCaptureMode == .turnTalk, "the Live button opens it for several")
+        #expect(two.state.voiceOn, "and whoever never said otherwise hears the answers")
 
         let both = desk()
         both.takes("live_duplex")
