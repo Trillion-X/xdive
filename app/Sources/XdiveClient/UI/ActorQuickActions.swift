@@ -524,6 +524,14 @@ public enum ActiveActors {
 
 // MARK: - Shared Open-In Popover (Menu Bar + Floating Cursor)
 
+private extension InstalledHarnessItem {
+    var appName: String {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty { return id }
+        return title.hasSuffix(" CLI") ? String(title.dropLast(4)) : title
+    }
+}
+
 /// The list of apps and terminals installed on this Mac that an AI's chat can open in, the one it is in now first.
 /// Only the list: the panel and its triangle around it are the shared hover popover's.
 public struct AgentOpenInPopover: View {
@@ -554,7 +562,7 @@ public struct AgentOpenInPopover: View {
         onSelect: @escaping (InstalledHarnessItem) -> Void
     ) {
         self.actorName = actorName
-        self.harnesses = harnesses
+        self.harnesses = Self.apps(harnesses)
         self.loading = loading
         self.staticRender = staticRender
         self.onToggleFavorite = onToggleFavorite
@@ -563,7 +571,21 @@ public struct AgentOpenInPopover: View {
         self.onSelect = onSelect
     }
 
-    /// Clean single-word precision badge derived from DATA `openPrecision` (with fallback to host/CLI).
+    /// Keep the supplied order. If two launch methods share a name, prefer the live chat.
+    public static func apps(_ items: [InstalledHarnessItem]) -> [InstalledHarnessItem] {
+        var positions: [String: Int] = [:], apps: [InstalledHarnessItem] = []
+        for item in items {
+            let key = item.appName.lowercased()
+            if let index = positions[key] {
+                if item.is_host { apps[index] = item }
+            } else {
+                positions[key] = apps.count
+                apps.append(item)
+            }
+        }
+        return apps
+    }
+
     public static func precisionBadge(for item: InstalledHarnessItem) -> (label: String, highlighted: Bool)? {
         if let raw = item.openPrecision?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            !raw.isEmpty {
@@ -573,7 +595,7 @@ public struct AgentOpenInPopover: View {
             case "workspace_window", "workspace_app", "workspace", "folder":
                 return ("Folder", item.is_host)
             case "terminal_resume", "terminal", "cli":
-                return ("CLI", item.is_host)
+                return item.is_host ? ("Live", true) : nil
             case "app_clipboard_fallback", "app":
                 return ("App", item.is_host)
             default:
@@ -582,9 +604,6 @@ public struct AgentOpenInPopover: View {
         }
         if item.is_host {
             return ("Live", true)
-        }
-        if item.launch_kind == "terminal" {
-            return ("CLI", false)
         }
         return nil
     }
@@ -800,7 +819,7 @@ private struct HarnessPickerRow: View {
                 HStack(spacing: 8) {
                     ProviderLogoView(harness: item, size: 15)
                         .frame(width: 16, height: 16)
-                    Text(item.name)
+                    Text(item.appName)
                         .font(.system(size: 12, weight: item.is_host ? .semibold : .medium))
                         .foregroundStyle(Theme.Palette.ink)
                         .lineLimit(1)
@@ -827,7 +846,7 @@ private struct HarnessPickerRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(TactilePressStyle())
-            .accessibilityLabel("Open in \(item.name)")
+            .accessibilityLabel("Open in \(item.appName)")
 
             if hovered && (canMoveUp || canMoveDown) {
                 HStack(spacing: ScreenLookControlMetrics.gap) {
@@ -835,7 +854,7 @@ private struct HarnessPickerRow: View {
                         ScreenLookTactileButton(
                             symbol: "chevron.up",
                             variant: .subtle,
-                            accessibilityLabelText: "Move \(item.name) up",
+                            accessibilityLabelText: "Move \(item.appName) up",
                             action: onMoveUp
                         )
                     }
@@ -843,7 +862,7 @@ private struct HarnessPickerRow: View {
                         ScreenLookTactileButton(
                             symbol: "chevron.down",
                             variant: .subtle,
-                            accessibilityLabelText: "Move \(item.name) down",
+                            accessibilityLabelText: "Move \(item.appName) down",
                             action: onMoveDown
                         )
                     }
@@ -855,7 +874,7 @@ private struct HarnessPickerRow: View {
                     symbol: item.isFavorite ? "star.fill" : "star",
                     variant: .subtle,
                     tint: item.isFavorite ? Theme.Palette.hold : nil,
-                    accessibilityLabelText: item.isFavorite ? "Unfavorite \(item.name)" : "Favorite \(item.name)",
+                    accessibilityLabelText: item.isFavorite ? "Unfavorite \(item.appName)" : "Favorite \(item.appName)",
                     action: onToggleFavorite
                 )
             }
