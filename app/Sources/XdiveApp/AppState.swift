@@ -896,6 +896,8 @@ final class AppState: ObservableObject {
     /// Crisp 1-line delivery receipt after steering peers (e.g. "Sent to 11 peers" / "Sent to Freya").
     @Published var peerDispatchReceipt: String? = nil
     private var peerDispatchReceiptResetTask: Task<Void, Never>?
+    /// The service is still loading what turns sound into words. What they say meanwhile arrives a little later.
+    @Published private(set) var getsReadyToHear = false
     /// "Ada got it: " and the words, until the next ones come.
     @Published private(set) var whoGotIt: String?
     /// Whether xdive listened already when a click on an AI opened the microphone. Nil: no click opened it.
@@ -2174,6 +2176,7 @@ final class AppState: ObservableObject {
         case "audio.mode.updated":
             guard live else { return true }
             let mode: VoiceCaptureMode = env.data["mode"]?.string == "live_duplex" ? .liveDuplex : .turnTalk
+            getsReadyToHear = env.data["ready"]?.bool == false
             if voiceCaptureMode != mode {
                 handsFreeEndpointTracker.reset()
                 voiceCaptureMode = mode

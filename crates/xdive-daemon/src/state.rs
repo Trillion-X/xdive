@@ -2138,6 +2138,7 @@ pub struct DaemonState {
     engines: NativeEngines,
     inner: RwLock<InnerState>,
     litert_coreai: Arc<crate::litert_coreai::LiteRtHandle>,
+    first_words: crate::voice::first_words::FirstWords,
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
     memory_store: Arc<crate::memory_store::MemoryStore>,
@@ -2318,6 +2319,7 @@ impl DaemonState {
                 byo_models_store: init_byo_store,
             }),
             litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
+            first_words: Default::default(),
             tts_echo: Arc::clone(&tts_echo),
             voice_runtime: Arc::new(crate::voice::VoiceRuntime::new_with_config_path(
                 roots,
@@ -2369,6 +2371,10 @@ impl DaemonState {
 
     pub fn tts_echo(&self) -> &Arc<crate::voice::own_voice_echo::TtsEchoTracker> {
         &self.tts_echo
+    }
+
+    pub fn first_words(&self) -> &crate::voice::first_words::FirstWords {
+        &self.first_words
     }
 
     pub fn computer_rpc(&self) -> &Arc<crate::computer_rpc::ComputerRpcHub> {

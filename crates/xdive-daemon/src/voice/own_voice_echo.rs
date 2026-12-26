@@ -283,10 +283,14 @@ impl TtsEchoTracker {
     /// Nobody talks over a person: whoever has something to say waits until their thought is over.
     pub fn wait_until_nobody_talks(&self) {
         let until = Instant::now() + Duration::from_secs(300);
-        let talks = || self.a_person_talked.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < Duration::from_millis(500));
-        while talks() && Instant::now() < until {
+        while self.somebody_talks() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Whether a person is in the middle of a thought.
+    pub fn somebody_talks(&self) -> bool {
+        self.a_person_talked.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < Duration::from_millis(500))
     }
 
     pub fn from_roots(roots: &[PathBuf]) -> Self {
@@ -439,6 +443,11 @@ impl TtsEchoTracker {
             .lock()
             .map(|g| g.tts_active_until_ms > 0 && now_ms <= g.tts_active_until_ms + grace)
             .unwrap_or(false)
+    }
+
+    /// Whether anybody has begun to say something since then.
+    pub fn somebody_spoke_since(&self, then_ms: i64) -> bool {
+        self.inner.lock().is_ok_and(|g| g.recent_spoken.iter().any(|line| line.started_ms >= then_ms))
     }
 
     /// True if TTS finished recently enough (within 15s) to still have acoustic/STT tail echo.

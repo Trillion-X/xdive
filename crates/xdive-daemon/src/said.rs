@@ -99,11 +99,14 @@ impl DaemonState {
         with(json!({ "ok": true, "dispatched": dispatched, "engine": "rust" }))
     }
 
+    /// What somebody who is here is called.
+    pub(crate) fn called(&self, who: &str) -> Option<String> {
+        crate::chats::who_is(self.list_actors(None)["actors"].as_array()?, who)?["name"].as_str().map(String::from)
+    }
+
     /// Why an AI can't get a line, in plain words.
     fn why_not(&self, told: &Value) -> String {
-        let here = self.list_actors(None);
-        let row = here["actors"].as_array().and_then(|rows| crate::chats::who_is(rows, told["actor_id"].as_str().unwrap_or("")));
-        let who = row.and_then(|row| row["name"].as_str()).unwrap_or("This AI");
+        let who = self.called(told["actor_id"].as_str().unwrap_or("")).unwrap_or_else(|| "This AI".to_string());
         // It is connected, and its words wait for it, whatever kept xDive from waking it.
         if told["mode"] == "inbox_only" {
             return format!("{who} didn't get this yet: xDive can't wake it. It hears it the next time it listens.");

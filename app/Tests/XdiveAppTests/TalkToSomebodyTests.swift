@@ -66,8 +66,8 @@ import Testing
         }
 
         // What the service says.
-        @MainActor func takes(_ row: String) {
-            state.handleRawSessionEnvelope(Envelope(type: "audio.mode.updated", ts: 0, data: ["mode": .string(row)]))
+        @MainActor func takes(_ row: String, ready: Bool = true) {
+            state.handleRawSessionEnvelope(Envelope(type: "audio.mode.updated", ts: 0, data: ["mode": .string(row), "ready": .bool(ready)]))
         }
         @MainActor func hears(_ words: String, isAll: Bool = false) {
             state.session?.handle(Envelope(type: EventType.liveTranscript, ts: 0, data: ["role": "user", "text": .string(words), "partial": .bool(!isAll), "final": .bool(isAll)]))
@@ -121,6 +121,15 @@ import Testing
         desk.state.setLive(false)
         desk.takes("live_duplex")
         #expect(desk.state.voiceCaptureMode == .idle && !desk.mic.isOpen, "Live is off, so it changes nothing")
+    }
+
+    @Test func itKnowsWhenTheServiceIsStillGettingReadyToHear() {
+        let desk = desk()
+        #expect(!desk.state.getsReadyToHear)
+        for ready in [false, true] {
+            desk.takes("turn_talk", ready: ready)
+            #expect(desk.state.getsReadyToHear == !ready && desk.isListening)
+        }
     }
 
     @Test func nobodyChosenClosesItAndSeveralChangeNothing() {

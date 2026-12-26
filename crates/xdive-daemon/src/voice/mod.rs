@@ -16,6 +16,7 @@
 pub mod audio_capture;
 pub mod clause_fsm;
 pub mod fast_reply;
+pub mod first_words;
 pub mod kaldi_fbank;
 pub mod model_files;
 pub mod own_voice;
@@ -784,6 +785,7 @@ impl VoiceRuntime {
             "active": {
                 "voice_engine_id": active_voice_engine_id,
                 "stt_engine_id": active_stt_id,
+                "stt_ready": reg.is_ready(),
                 "tts_engine_id": active_tts_id,
                 "tts_backend": active_tts_backend,
                 "tts_url": active_tts_url,
@@ -1459,9 +1461,12 @@ impl VoiceRuntime {
         reg.is_needed();
         let _ = reg.reload_if_changed();
         let Some(adapter) = reg.authoritative_adapter_for_transcribe() else {
+            reg.set_ready(true); // no use in waiting for it
             return Err("no authoritative tier-1 STT engine available in SttRegistry".to_string());
         };
-        match adapter.feed_chunk(pcm_16k, 0, false, true)? {
+        let heard = adapter.feed_chunk(pcm_16k, 0, false, true);
+        reg.set_ready(true);
+        match heard? {
             Some(hyp) => Ok(SttResult {
                 token_count: hyp.text.split_whitespace().count(),
                 text: hyp.text,

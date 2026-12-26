@@ -1513,6 +1513,7 @@ struct PopoverView: View {
         if let got = state.whoGotIt { return got }
         if state.isMicMuted { return "Nobody hears you while the microphone is muted…" }
         if state.listeningOff { return "Nobody hears you while xDive is paused…" }
+        if state.getsReadyToHear { return "One moment, getting ready to hear you…" }
         return aiList.nobodyHears ?? Self.whoHears(targetedActors.map(\.name))
     }
 
