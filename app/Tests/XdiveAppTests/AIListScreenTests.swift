@@ -504,7 +504,9 @@ extension ActorListScrollTests {
 
     @Test func aTitleOnTwoLinesTakesItsMeasuredHeight() {
         // On a call the status takes the place of the title.
-        let actor = Made.ai(1, onCall: false, title: "Write the invitation to the first show of the spring season")
+        var actor = Made.ai(1)
+        actor.on_call = false
+        actor.sessionTitle = "Write the invitation to the first show of the spring season"
         let boris = AIInList(key: key(1), actor: actor, face: actor.id)
         let row = AIRoomsRow(thing: .ai(boris), side: .line, measure: AIRoomsMeasure(width: 448))
         #expect(row.plate > AIRoomsMeasure.plate)
