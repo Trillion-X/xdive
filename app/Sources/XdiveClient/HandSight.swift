@@ -29,7 +29,7 @@ public struct HandThing: Equatable, Sendable {
     }
 
     /// Words from a screen can't pass for more than that: nothing hidden in them, and none of the signs that stand round them.
-    private static func plain(_ words: String) -> String {
+    static func plain(_ words: String) -> String {
         let shown = words.precomposedStringWithCanonicalMapping.unicodeScalars.filter { ![.control, .format].contains($0.properties.generalCategory) }
         return String(String(String.UnicodeScalarView(shown)).map { signs[$0] ?? $0 })
     }

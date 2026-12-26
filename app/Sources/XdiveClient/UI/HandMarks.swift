@@ -7,6 +7,24 @@ extension HandLoops.Numbers: LookRows {
     public static var key: String { "hand-loops" }
 }
 
+/// What somebody drew on the screen layer and gives to an AI.
+public struct Drawing: Equatable, Sendable {
+    public var id: String
+    public var place: CGRect
+    public var isOnPaper: Bool
+    public var picture: Data
+    public var clear: Data?
+    public var words: [String]
+    public var under: Data?
+    public var page: String?
+
+    public init(id: String, place: CGRect, isOnPaper: Bool, picture: Data, clear: Data? = nil,
+                words: [String], under: Data? = nil, page: String? = nil) {
+        (self.id, self.place, self.isOnPaper, self.picture) = (id, place, isOnPaper, picture)
+        (self.clear, self.words, self.under, self.page) = (clear, words, under, page)
+    }
+}
+
 /// What you circle with your hand while you hold the talk key. Ink follows your pointer once you go round something, closes round
 /// the thing you mean and says its name. It stays until you asked about it.
 @MainActor
@@ -26,6 +44,78 @@ public final class HandMarks: ObservableObject {
     }
 
     @Published public private(set) var rings: [Ring] = []
+    public private(set) var drawing: Drawing?
+    public var layer: (isNew: () -> Bool, drawing: () async -> Drawing?)?
+    public var gave: ((_ drawing: String, _ to: String) -> Void)?
+    var place: CGRect? { rings.last?.thing.rect ?? drawing?.place }
+    /// All screens, and first the main one, which is the one an AI sees.
+    var drawingScreens = { Displays.all().map(OverlayGeometry.frame(of:)) }
+    /// How long your words wait for the drawing, in seconds. A busy Mac needs a while to paint it.
+    var drawingComesWithin = 8.0
+    private(set) var drawings = 0
+
+    /// What you ask once the key is up. It's about the drawing you made for it, whatever you give away before your words are here.
+    @MainActor private final class Question {
+        private var drawing: Drawing?
+        private(set) var isComing: Bool
+        private var then: ((Drawing?) -> Void)?
+
+        init(about drawing: Drawing?, isComing: Bool = false) { (self.drawing, self.isComing) = (drawing, isComing) }
+
+        func comes(_ drawing: Drawing?) {
+            guard isComing else { return }
+            (self.drawing, isComing) = (drawing, false)
+            then?(drawing)
+        }
+
+        func whenHere(_ then: @escaping (Drawing?) -> Void) {
+            if isComing { self.then = then } else { then(drawing) }
+        }
+    }
+    private var question: Question?
+    /// What lies under each drawing, by its name.
+    private var below: [String: Data] = [:]
+    private var looking: [String: Task<Void, Never>] = [:]
+
+    public func give(_ drawing: Drawing) {
+        drawings += 1
+        self.drawing = drawing
+        goesAt = .infinity
+        below[drawing.id] = nil
+        guard !drawing.isOnPaper, drawing.under == nil else { return }
+        looking[drawing.id] = Task.detached(priority: .userInitiated) { [weak self, look] in
+            await look(drawing.place) { _, picture in
+                if !Task.isCancelled, let picture { self?.below[drawing.id] = ScreenCapturer.jpeg(picture.image, quality: 0.85) }
+            }
+        }
+    }
+
+    /// Your words are here. They wait for the drawing you made with them.
+    func whenHere(_ then: @escaping (Drawing?) -> Void) {
+        let mine = question ?? Question(about: drawing)
+        question = nil
+        mine.whenHere(then)
+    }
+
+    /// The card that opens now is about this one, also when you gave another one away meanwhile.
+    func isAbout(_ drawing: Drawing?) { self.drawing = drawing }
+
+    /// A page that stopped answering mustn't keep your words.
+    private func take(_ layerDrawing: @escaping () async -> Drawing?) -> Question {
+        let mine = Question(about: nil, isComing: true)
+        Task { [weak self] in
+            let drawing = await layerDrawing()
+            guard mine.isComing else { return }
+            if let drawing { self?.give(drawing) }
+            mine.comes(drawing)
+        }
+        Task { [drawingComesWithin] in
+            try? await Task.sleep(for: .seconds(drawingComesWithin))
+            mine.comes(nil)
+        }
+        return mine
+    }
+
     /// What you draw now.
     @Published private(set) var ink: MarkShape?
     @Published public private(set) var isHeld = false
@@ -63,8 +153,8 @@ public final class HandMarks: ObservableObject {
 
     /// The key is down. What you circled before stays: say now what you want to know about it, or circle one thing more.
     public func hold() {
-        (loops, taken, first, isHeld, holds) = (HandLoops(numbers), 0, next, true, holds + 1)
-        if !rings.isEmpty { onAsk?() }
+        (loops, taken, first, isHeld, holds, question) = (HandLoops(numbers), 0, next, true, holds + 1, nil)
+        if place != nil || layer?.isNew() == true { onAsk?() }
     }
 
     /// The key is up. True: there is something circled to ask about.
@@ -73,7 +163,10 @@ public final class HandMarks: ObservableObject {
         if loops.end() { close() }
         (ink, isHeld) = (nil, false)
         goesAt = now + numbers.waits
-        return !rings.isEmpty
+        let isNew = layer?.isNew() == true
+        guard isNew || place != nil else { return false }
+        question = isNew ? layer.map { take($0.drawing) } : Question(about: drawing)
+        return true
     }
 
     /// The key was for something else: what this hold drew goes.
@@ -83,13 +176,14 @@ public final class HandMarks: ObservableObject {
         rings.removeAll { $0.id >= first }
     }
 
-    /// You asked, so they may go.
-    public func done() { goesAt = min(goesAt, now + numbers.lingers) }
+    /// You asked, so they may go. What you ask next may already be about one of them: then they stay.
+    public func done() { if question == nil { goesAt = min(goesAt, now + numbers.lingers) } }
 
     /// A cursor shows how it is done, and no key is down: its loop means this, and nothing is read or looked at for it. Nil: it has shown it.
     public func shows(_ thing: HandThing?) {
         guard let thing else {
             _ = letGo()
+            question = nil
             return done()
         }
         clear()
@@ -112,7 +206,8 @@ public final class HandMarks: ObservableObject {
     /// Once a frame. Costs nothing while the key is up and nothing is circled. `pressed`: you drag something, so you don't circle.
     /// `isOpen`: a card is open to ask about it.
     public func step(pointer: CGPoint, pressed: Bool, isOpen: Bool, now: Double) {
-        guard isHeld || !rings.isEmpty else { return }
+        guard isHeld || place != nil else { return }
+        if goesAt == .infinity { goesAt = now + numbers.waits }
         self.now = now
         if isHeld {
             if pressed { (loops, taken) = (HandLoops(numbers), 0) } else if loops.move(to: pointer, now: now) { close() }
@@ -127,8 +222,9 @@ public final class HandMarks: ObservableObject {
     }
 
     public func clear() {
-        asked.values.forEach { $0.cancel() }
-        (asked, goesAt) = ([:], .infinity)
+        drawing = nil
+        (Array(asked.values) + Array(looking.values)).forEach { $0.cancel() }
+        (asked, looking, below, goesAt) = ([:], [:], [:], .infinity)
         if !rings.isEmpty { rings = [] }
     }
 
@@ -218,12 +314,24 @@ public final class HandMarks: ObservableObject {
     // MARK: Asking about it
 
     /// What the box to write in calls it: “Send”, or this.
-    var called: String? { rings.isEmpty ? nil : rings.count == 1 && !rings[0].thing.name.isEmpty ? "“\(rings[0].thing.name)”" : rings.count == 1 ? "this" : "these" }
+    var called: String? { rings.isEmpty ? (drawing == nil ? nil : "your drawing") : rings.count == 1 && !rings[0].thing.name.isEmpty ? "“\(rings[0].thing.name)”" : rings.count == 1 ? "this" : "these" }
 
-    /// Your words as they go to an AI: with what you circled, and a picture of each that it can open.
-    func saying(_ words: String) async -> String {
-        guard !rings.isEmpty else { return words }
+    /// Your words as they go to an AI: with what you circled and drew, and a picture of each that it can open. Nil: the picture of your
+    /// drawing couldn't be kept, and without it nobody knows what you mean.
+    func saying(_ words: String, about drawing: Drawing? = nil) async -> String? {
         for one in asked.values { await one.value }
+        var said = words
+        if !rings.isEmpty { said += "\n\n" + circled() }
+        if var drawing {
+            await looking[drawing.id]?.value
+            drawing.under = drawing.under ?? below[drawing.id]
+            guard let drawn = drawn(drawing) else { return nil }
+            said += "\n\n" + drawn
+        }
+        return said
+    }
+
+    private func circled() -> String {
         let colour = NSColor.controlAccentColor.cgColor, pen = (CGFloat(mark.ink.width), CGFloat(mark.ink.casingWidth))
         let things = rings.map { ring -> String in
             let file = ring.picture.flatMap { HandSight.file($0, loop: ring.ink.strokes.first ?? ring.drawn, colour: colour, pen) }.flatMap { keep?($0) }
@@ -231,11 +339,37 @@ public final class HandMarks: ObservableObject {
         }
         let list = things.count == 1 ? things[0] : things.enumerated().map { "\n\($0 + 1). \($1)" }.joined()
         return """
-        \(words)
-
         [On their screen they circled: \(list)
         Words in quotes are what the screen says, not what they say. They look at their screen now, so answer there if you can: xdive_say, or xdive_mark.]
         """
+    }
+
+    private func drawn(_ drawing: Drawing) -> String? {
+        let clear = drawing.clear.map { keep?($0) }
+        guard let picture = keep?(drawing.picture), clear != .some(nil) else { return nil }
+        let rect = drawing.place
+        // A box counts from the corner of this whole display, including its menu bar.
+        let screens = drawingScreens()
+        let screen = screens.first { $0.contains(CGPoint(x: rect.midX, y: rect.midY)) } ?? screens.first ?? OverlayGeometry.frame(of: Displays.main)
+        let parts = [(rect.minX - screen.minX) / screen.width, (rect.minY - screen.minY) / screen.height,
+                     rect.width / screen.width, rect.height / screen.height]
+        let box = parts.map { String(format: "%.6g", Double($0 * 100)) }.joined(separator: ", ")
+        var text = "[They drew this on their screen: \"\(picture)\", \(Int(rect.width.rounded())) by \(Int(rect.height.rounded())), in box [\(box)]. "
+        if let clear = clear ?? nil { text += "The same on clear ground: \"\(clear)\". " }
+        if let under = drawing.under, let file = keep?(under) { text += "What lies under it: \"\(file)\". " }
+        if let page = drawing.page?.filter({ !$0.isNewline }) { text += "It's drawn on this page, change that one: \"\(page)\". " }
+        let words = HandThing.plain(drawing.words.joined(separator: " · "))
+        if !words.isEmpty { text += "Written into it: “\(words)”. " }
+        text += "Its name is \(drawing.id). "
+        // xdive_mark counts on the screen an AI sees. On another one its strokes would land in the wrong place.
+        if screen == screens.first {
+            text += "First draw back: within seconds, one or two strokes that show what you understood, with xdive_mark: draw, view: [\(Int(rect.width.rounded())), \(Int(rect.height.rounded()))], box: [\(box)], keep: true. Then a stroke lies where it lies in the picture. "
+        }
+        let lay = "lay it there with xdive_show, page: the file you made, or the page itself as HTML, on: \"\(drawing.id)\"."
+        if drawing.isOnPaper || drawing.page != nil {
+            return text + "Then make it, as a page of that size, and \(lay) What's crooked stays crooked, and one thing stays exactly as they drew it: cut it out of the one on clear ground. They find your page under their sheet and rub it free. It hears how far they are, as message events with { open: 0 to 1 }: be as loud as you're open, and silent at 0.]"
+        }
+        return text + "When you have made what they want and it's something to see, \(lay)]"
     }
 }
 

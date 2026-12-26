@@ -447,7 +447,9 @@ struct OverlayRootView: View {
     let origin: CGPoint
     let size: CGSize
     /// Screen-local Quartz visible frame (excluding menu bar & Dock) for clamping the draggable pill.
-    let visibleFrame: CGRect
+    private let freeFrame: CGRect
+    /// While the pen is out its bar stands at the bottom, and nothing of xDive's lies on the colours.
+    private var visibleFrame: CGRect { freeFrame.divided(atDistance: model.isPenOut ? BuddyModel.drawingBarHeight : 0, from: .maxYEdge).remainder }
 
     @ViewState private var measuredPillSize: CGSize = CGSize(width: 124, height: 30)
     @ViewState private var dragStartOffset: CGSize?
@@ -474,7 +476,7 @@ struct OverlayRootView: View {
         self.displayID = displayID
         self.origin = origin
         self.size = size
-        self.visibleFrame = visibleFrame ?? CGRect(origin: .zero, size: size)
+        freeFrame = visibleFrame ?? CGRect(origin: .zero, size: size)
     }
 
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
@@ -963,6 +965,18 @@ public final class OverlayController {
         marks = LiveMarks()
         hand = HandMarks()
         things = WhoseThings(cursors: cursors, marks: marks, panel: screenLayer, stickers: .shared)
+        screenLayer.onGive = { [weak self] drawing in
+            self?.hand.give(drawing)
+            self?.askAboutCircled(about: drawing)
+        }
+        screenLayer.onReceiverNeeded = { [weak self] in self?.updateReceiver() }
+        hand.layer = ({ [weak screenLayer] in screenLayer?.hasNewDrawing == true },
+                      { [weak screenLayer] in await screenLayer?.drawing() })
+        hand.gave = { [weak self] id, to in
+            guard let self else { return }
+            let actor = cursors.actors.first { $0.id == to } ?? whoIsAsked?("")?.actor
+            screenLayer.given(id, to: receiver(to, name: actor?.id == to ? actor?.name ?? to : to))
+        }
         cursors.things = things
         marks.lead = { [cursors] in cursors.lead($0, to: $1) }
         marks.pen = { [cursors] in cursors.pen($0, at: $1) }
@@ -991,7 +1005,18 @@ public final class OverlayController {
             }
         }
         controller.onOpenIn = handlers.onOpenIn
-        controller.onSendMessage = handlers.onSendMessage.map { send in { [weak self] in await self?.send($1, to: $0, by: send) ?? false } }
+        controller.onSendMessage = handlers.onSendMessage.map { send in { [weak self] actor, words in
+            guard let self else { return false }
+            let drawing = hand.drawing
+            guard await self.send(words, about: drawing, to: actor, by: send) else { return false }
+            guard drawing != nil else { return true }
+            // It says that it went, and then it's out of the way of what you drew. While you write the next words, it stays.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(900))
+                if self?._actorHoverGlance?.state.actor?.id == actor.id, ActorHoverGlanceCard.drafts[actor.id] == nil { self?.dismissActorHoverGlance() }
+            }
+            return true
+        } }
         // Enable the full Voice + SFX mixer backed by `ActorAudioPreferencesStore.shared` on on-screen cursor cards.
         controller.onToggleMute = { _ in }
         controller.onInvite = { [weak controller] actor in
@@ -1036,30 +1061,58 @@ public final class OverlayController {
         )
     }
 
-    /// Asks about what you circled. Words you said go at once. Without any the card opens for you to write, and it holds them when
-    /// it isn't sure who gets them or when they don't arrive.
-    @MainActor
-    public func askAboutCircled(_ words: String = "") {
-        guard let thing = hand.rings.last?.thing.rect, let (actor, isSure) = whoIsAsked?(words) else { return hand.clear() }
-        let open = { [self] in
-            if !words.isEmpty { ActorHoverGlanceCard.drafts[actor.id] = words }
-            presentActorHoverGlance(for: actor, anchorRect: thing, expandMessage: true, openPanelWindow: opensWindows)
-        }
-        guard !words.isEmpty, isSure, let send = actorActions.onSendMessage else { return open() }
-        let holds = hand.holds
-        Task { @MainActor in
-            guard await self.send(words, to: actor, by: send) else { return open() }
-            guard hand.holds == holds else { return }
-            hand.done()
-            if ActorHoverGlanceCard.about != nil { dismissActorHoverGlance() }  // you were asked to write it, and said it
-        }
+    @MainActor private func receiver(_ id: String, name: String) -> [String: String] {
+        let short = ActiveActors.shortName(for: name)
+        return ["id": id, "name": short, "face": things.picture(of: short)]
     }
 
-    /// Your words go to an AI together with what you circled, and its cursor comes there.
+    @MainActor public func updateReceiver() {
+        guard screenLayer.isInteractive else { return }
+        screenLayer.setReceiver(whoIsAsked?("").map { receiver($0.actor.id, name: $0.actor.name) })
+    }
+
+    /// The button sends its drawing at once. A silent hold lets you write your own words.
     @MainActor
-    private func send(_ words: String, to actor: ActorSeen, by send: (ActorSeen, String) async -> Bool) async -> Bool {
-        let thing = hand.rings.last?.thing.rect
-        guard await send(actor, await hand.saying(words)) else { return false }
+    public func askAboutCircled(_ words: String = "", about given: Drawing? = nil) {
+        let ask: (Drawing?) -> Void = { [weak self] drawing in
+            guard let self, let (actor, isSure) = whoIsAsked?(words) else { return }
+            let thing = hand.rings.last?.thing.rect ?? drawing?.place
+            let beginning = words.isEmpty && drawing != nil ? "Make this." : nil
+            // Nobody has it yet. What you said is kept, and you say who gets it.
+            let isKept = {
+                ActorHoverGlanceCard.keep(words, for: actor.id)
+                if let drawing { self.screenLayer.notGiven(drawing.id) }
+            }
+            let open = {
+                self.hand.isAbout(drawing)
+                ActorHoverGlanceCard.beginning = beginning
+                self.presentActorHoverGlance(for: actor, anchorRect: thing ?? CGRect(origin: Displays.pointer, size: .zero),
+                                             expandMessage: true, openPanelWindow: self.opensWindows)
+            }
+            guard given != nil || !words.isEmpty, isSure, let send = actorActions.onSendMessage else {
+                isKept()
+                return open()
+            }
+            let holds = hand.holds, drawings = hand.drawings
+            Task { @MainActor in
+                let sent = await self.send(beginning ?? words, about: drawing, to: actor, by: send)
+                if !sent { isKept() }
+                // You may be at the next thing by now.
+                guard self.hand.holds == holds, self.hand.drawings == drawings else { return }
+                guard sent else { return open() }
+                self.hand.done()
+                if ActorHoverGlanceCard.about != nil { self.dismissActorHoverGlance() }
+            }
+        }
+        if let given { ask(given) } else { hand.whenHere(ask) }
+    }
+
+    /// Your words go to an AI together with what you drew, and its cursor comes there.
+    @MainActor
+    private func send(_ words: String, about drawing: Drawing?, to actor: ActorSeen, by send: (ActorSeen, String) async -> Bool) async -> Bool {
+        let thing = hand.rings.last?.thing.rect ?? drawing?.place
+        guard let said = await hand.saying(words, about: drawing), await send(actor, said) else { return false }
+        if let drawing { hand.gave?(drawing.id, actor.id) }
         if let thing { cursors.act(nil, at: CGPoint(x: thing.maxX, y: thing.maxY), by: actor.id) }
         return true
     }
@@ -1198,7 +1251,7 @@ public final class OverlayController {
                 NSHostingView(rootView: ScreenOpener.open("screen:xdive/screen-overlay") { root })
             }
             p.contentView = host
-            p.orderFrontRegardless()
+            if opensWindows { p.orderFrontRegardless() }
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
             return p
         }
@@ -1207,8 +1260,14 @@ public final class OverlayController {
 
     func step() {
         let pointer = Displays.pointer
+        // While the pen is out your sheet lies over all of this, so all of this goes on top of it, and the card on top of that.
+        let isPenOut = screenLayer.isInteractive
+        if model.isPenOut != isPenOut { model.isPenOut = isPenOut }
+        let level = isPenOut ? ScreenLayerPanel.onTheSheet : .screenSaver
+        for p in panels where p.level != level { p.level = level }
         model.advance(pointer: pointer)
         let cursor = MainActor.assumeIsolated {
+            _actorHoverGlance?.panelLevel = NSWindow.Level(rawValue: level.rawValue + 1)
             let pressed = NSEvent.pressedMouseButtons != 0
             cursors.step(pointer: pointer, pressed: pressed)
             marks.pointer = pointer
@@ -1217,7 +1276,8 @@ public final class OverlayController {
             if let glance = _actorHoverGlance, glance.isPresented {
                 glance.keepUp(level: model.micLevel, connected: cursors.connectedNames)
             }
-            return cursors.takesClicks
+            // A line may begin on an AI's cursor.
+            return isPenOut ? nil : cursors.takesClicks
         }
         // Safety guard: if the mouse button was released outside our panel, never stay stuck in drag mode.
         if model.isDraggingPill && NSEvent.pressedMouseButtons == 0 {

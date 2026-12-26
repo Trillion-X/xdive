@@ -119,7 +119,7 @@ pub fn is_valid_stylesheet_address(address: &str) -> bool {
     rel.split('/').all(is_valid_file_part)
 }
 
-fn content_type_for_path(path: &Path) -> Option<&'static str> {
+pub(crate) fn content_type_for_path(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
         "html" => Some("text/html; charset=utf-8"),

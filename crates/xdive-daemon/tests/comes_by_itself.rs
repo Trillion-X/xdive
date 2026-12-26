@@ -49,7 +49,7 @@ struct Service {
 fn allowed() -> String {
     let all: Value = serde_json::from_str(include_str!("../read-data/daemon-tools.json")).unwrap();
     let names: Vec<&str> = all["tools"].as_array().unwrap().iter().filter(|tool| tool["unasked"] == true).map(|tool| tool["id"].as_str().unwrap()).collect();
-    assert!(names.contains(&"xdive_say") && !names.iter().any(|name| name.starts_with("voice__")), "{names:?}");
+    assert!(names.contains(&"xdive_say") && names.contains(&"xdive_show") && !names.iter().any(|name| name.starts_with("voice__")), "{names:?}");
     format!("--allowedTools=mcp__xdive__{}", names.join(",mcp__xdive__"))
 }
 

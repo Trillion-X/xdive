@@ -67,17 +67,19 @@ impl Kept<Vec<Value>> {
 
 /// `Kept` whatever it holds.
 pub(crate) trait Keep {
-    /// It as it is now, if it changed since this was last asked.
-    fn news(&mut self) -> Option<String>;
+    /// A failed write needs the latest value even if nobody has changed it since.
+    fn news(&mut self, retry: bool) -> Option<String>;
     fn bring_back(&mut self, was: &str) -> serde_json::Result<()>;
 }
 
 impl<T: Serialize + DeserializeOwned> Keep for Kept<T> {
-    fn news(&mut self) -> Option<String> {
-        if !std::mem::take(&mut self.changed) {
+    fn news(&mut self, retry: bool) -> Option<String> {
+        if !self.changed && !retry {
             return None;
         }
-        serde_json::to_string(&self.value).ok()
+        let text = serde_json::to_string(&self.value).ok()?;
+        self.changed = false;
+        Some(text)
     }
 
     fn bring_back(&mut self, was: &str) -> serde_json::Result<()> {
@@ -100,13 +102,21 @@ impl Keeper {
         state.forget_what_is_over(now_epoch_ms() as f64 / 1000.0);
         let ends = Arc::new(AtomicBool::new(false));
         let is_over = Arc::clone(&ends);
+        let mut failed = HashSet::new();
         let thread = thread::Builder::new().name("xdive-on-your-screen".into()).spawn(move || loop {
             thread::park_timeout(SOON);
             let is_last = is_over.load(Ordering::Acquire);
             let mut news = Vec::new();
-            state.each_kept(&mut |name, part| news.extend(part.news().map(|text| (name, text))));
+            state.each_kept(&mut |name, part| news.extend(part.news(failed.contains(name)).map(|text| (name, text))));
             for (name, text) in news {
-                write(&folder, name, &text);
+                let path = folder.join(name).with_extension("json");
+                if let Err(e) = atomic_write_text(&path, &text, 0o600) {
+                    if failed.insert(name) {
+                        eprintln!("xdive-daemon: {} was not written ({e})", path.display());
+                    }
+                } else {
+                    failed.remove(name);
+                }
             }
             if is_last {
                 return;
@@ -130,13 +140,6 @@ fn read(folder: &Path, name: &str, part: &mut dyn Keep) {
         // It is put aside, not thrown away.
         eprintln!("xdive-daemon: {} can't be read ({e})", path.display());
         let _ = fs::rename(&path, path.with_extension("unreadable"));
-    }
-}
-
-fn write(folder: &Path, name: &str, text: &str) {
-    let path = folder.join(name).with_extension("json");
-    if let Err(e) = atomic_write_text(&path, text, 0o600) {
-        eprintln!("xdive-daemon: {} was not written ({e})", path.display());
     }
 }
 
@@ -181,7 +184,13 @@ pub(crate) fn forget_long_gone(lines: &mut Vec<Value>, now: f64) {
 /// done to other marks.
 fn drawn(line: &Value) -> Option<(String, Vec<String>)> {
     let (id, body) = (line["id"].as_str()?, &line["body"]);
-    let sets = body["coordinate_sets"].as_array().map_or(&[][..], Vec::as_slice);
+    let sets = ["coordinate_sets", "coordinateSets", "coordinate_set", "coordinateSet", "coordinates"]
+        .iter().map(|key| &body[*key]).find(|value| !value.is_null());
+    let sets = match sets {
+        Some(Value::Array(rows)) => rows.as_slice(),
+        Some(row) if row.is_object() => std::slice::from_ref(row),
+        _ => &[],
+    };
     if sets.is_empty() && !body["text"].is_object() && body.is_object() {
         return None;
     }
@@ -265,6 +274,67 @@ mod tests {
     }
 
     #[test]
+    fn every_way_the_page_reads_a_line_survives_a_restart() {
+        let dir = folder("sets");
+        let (state, keeper) = service(&dir);
+        let set = json!({ "points": [{ "values": [1, 2] }] });
+        for key in ["coordinate_sets", "coordinateSets", "coordinate_set", "coordinateSet", "coordinates"] {
+            for sets in [json!([set]), set.clone()] {
+                let line = json!({ "id": format!("{key}-{}", sets.is_array()), "made_by": "actor:human", "body": { (key): sets } });
+                assert_eq!(handle_post_marks(&state, line.to_string().as_bytes()).0, 200);
+            }
+        }
+        let before = state.http_state_snapshot()["operations"].clone();
+        assert_eq!(before.as_array().unwrap().len(), 10);
+        keeper.end();
+        let (state, keeper) = service(&dir);
+        assert_eq!(state.http_state_snapshot()["operations"], before);
+        keeper.end();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_write_is_tried_again_even_at_the_end() {
+        let dir = folder("retry");
+        let (state, keeper) = service(&dir);
+        let lines = dir.join("on-your-screen/lines.json");
+        let items = dir.join("on-your-screen/items.json");
+        for x in [1, 2, 3] {
+            fs::create_dir_all(&lines).unwrap();
+            let line = json!({ "id": "line", "made_by": "actor:human", "body": { "coordinate_sets": [{ "points": [{ "values": [x, 2] }] }] } });
+            assert_eq!(handle_post_marks(&state, line.to_string().as_bytes()).0, 200);
+            // Items are written after lines, so we know the write has already failed.
+            put(&state, json!({ "item_id": format!("note-{x}"), "space": "screen", "kind": "note", "made_by": "Juno", "text": "Hi" }));
+            wait_for(&items);
+            fs::remove_file(&items).unwrap();
+            if x == 1 {
+                continue; // The line changes while the disk is still refusing it.
+            }
+            fs::remove_dir(&lines).unwrap();
+            if x == 2 {
+                wait_for(&lines);
+                let saved: Value = serde_json::from_str(&fs::read_to_string(&lines).unwrap()).unwrap();
+                assert_eq!(saved, state.http_state_snapshot()["operations"]);
+                fs::remove_file(&lines).unwrap();
+            }
+        }
+        keeper.end();
+        let saved: Value = serde_json::from_str(&fs::read_to_string(lines).unwrap()).unwrap();
+        assert_eq!(saved, state.http_state_snapshot()["operations"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn wait_for(path: &Path) {
+        for _ in 0..200 {
+            if path.exists() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("{} was never written", path.display());
+    }
+
+    #[test]
     fn it_is_written_soon_after_it_changed_and_only_then() {
         let dir = folder("soon");
         let (state, keeper) = service(&dir);
@@ -272,12 +342,7 @@ mod tests {
         assert!(!dir.join("on-your-screen").exists(), "nothing changed");
         put(&state, json!({ "item_id": "note", "space": "screen", "kind": "note", "made_by": "Juno", "text": "Hi" }));
         let path = dir.join("on-your-screen/items.json");
-        for _ in 0..200 {
-            if path.exists() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
+        wait_for(&path);
         assert!(fs::read_to_string(&path).unwrap().contains("\"note\""), "without waiting for the end");
         keeper.end();
         let _ = fs::remove_dir_all(dir);

@@ -49,6 +49,8 @@ public struct MarkClear: Codable, Equatable, Sendable {
     public var cmd_id: String
     public var by: String
     public var ids: [String]?
+    /// Only those in this place: left, top, width and height in the points all screens share.
+    public var `in`: [Double]?
 }
 
 /// What the app observed: the outcome of each mark of a `mark.show`, or how many a `mark.clear` took away. It goes in the

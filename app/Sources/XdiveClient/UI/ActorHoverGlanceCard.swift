@@ -1302,6 +1302,7 @@ public struct ActorHoverGlanceCard: View {
     @MainActor static var drafts: [String: String] = [:]
     /// What you circled on the screen, when the card is open to ask about it.
     @MainActor static var about: String?
+    @MainActor static var beginning: String?
     /// Who has a cursor because of what they do now. Their card never says the opposite.
     @MainActor static var isAtWork: (ActorSeen) -> Bool = { _ in false }
     /// The AI you are saying a message to, and what ends that. What you said is kept.
@@ -1312,6 +1313,23 @@ public struct ActorHoverGlanceCard: View {
         hearing = nil
         let said = now.stop()
         if !said.isEmpty { drafts[now.id] = drafts[now.id].map { "\($0) \(said)" } ?? said }
+    }
+
+    /// What you said and nobody got. It comes back beside what you may have begun to write since, never over it.
+    @MainActor static func keep(_ said: String, for id: String) {
+        guard !said.isEmpty, drafts[id]?.contains(said) != true else { return }
+        drafts[id] = [said, drafts[id]].compactMap(\.self).joined(separator: "\n")
+        kept.send(id)
+    }
+    @MainActor private static let kept = PassthroughSubject<String, Never>()
+
+    /// What you sent leaves the box. What you wrote on meanwhile stays in it.
+    @MainActor static func went(_ said: String, to id: String) -> String {
+        var left = drafts[id] ?? ""
+        if let sent = left.range(of: said, options: .backwards) { left.removeSubrange(sent) }
+        left = left.trimmingCharacters(in: .whitespacesAndNewlines)
+        drafts[id] = left.isEmpty ? nil : left
+        return left
     }
     @ViewState private var sending = false
     @ViewState private var sentNotice = false
@@ -1945,12 +1963,13 @@ public struct ActorHoverGlanceCard: View {
                 let ok = await onSendMessage(target, trimmed)
                 sending = false
                 if ok {
-                    messageDraft = ""
-                    Self.drafts[target.id] = nil
-                    sentNotice = true
+                    messageDraft = Self.went(trimmed, to: target.id)
                     AccessibilityNotification.Announcement("Sent.").post()
+                    guard messageDraft.isEmpty else { return }
+                    sentNotice = true
                     try? await Task.sleep(for: .milliseconds(900))
                     sentNotice = false
+                    guard messageDraft.isEmpty else { return }
                     withAnimation(Theme.Motion.snappy) {
                         messageBinding.wrappedValue = false
                     }
@@ -2055,9 +2074,14 @@ public struct ActorHoverGlanceCard: View {
                 .padding(.top, 10)
                 .padding(.bottom, 4)
                 .onAppear {
-                    if messageDraft.isEmpty, let begun = Self.drafts[actor.id] { messageDraft = begun }
+                    if messageDraft.isEmpty, let begun = Self.drafts[actor.id] ?? Self.beginning { messageDraft = begun }
                 }
-                .onChange(of: messageDraft) { _, text in Self.drafts[actor.id] = text.isEmpty ? nil : text }
+                .onChange(of: messageDraft) { _, text in
+                    Self.drafts[actor.id] = text.isEmpty || text == Self.beginning ? nil : text
+                }
+                .onReceive(Self.kept) { id in
+                    if id == actor.id { messageDraft = Self.drafts[id] ?? messageDraft }
+                }
 
                 // Bottom action rail INSIDE the borderless Liquid Glass composer tray
                 HStack(spacing: ScreenLookControlMetrics.gap) {
@@ -2467,7 +2491,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     public let state = ActorHoverGlanceState()
     public let registry: ActorSurfaceProviderRegistry
     public let cursorVisibilityStore: CursorSettings
-    public var panelLevel: NSWindow.Level
+    public var panelLevel: NSWindow.Level { didSet { if panelLevel != oldValue { panel?.level = panelLevel } } }
     /// Light or dark. Nil: as this Mac is.
     public var appearance: NSAppearance?
     public var hoverDelayMs: Int
@@ -2825,6 +2849,8 @@ public final class ActorHoverGlanceController: ObservableObject {
     /// Immediately closes the hover card and cancels any pending dwell or capture tasks.
     public func dismissImmediately() {
         ActorHoverGlanceCard.stopHearing(state.actor?.id)
+        ActorHoverGlanceCard.about = nil
+        ActorHoverGlanceCard.beginning = nil
         pendingHoverActorID = nil
         isPointerInsideCard = false
         dwellTask?.cancel()

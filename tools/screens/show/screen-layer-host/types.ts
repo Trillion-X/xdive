@@ -394,6 +394,25 @@ export interface OwnScreen {
   all: Box[];
 }
 
+/** Who gets a drawing: an AI, its name and its picture. */
+export interface Receiver {
+  id: string;
+  name: string;
+  face: string;
+}
+
+/** A drawing on its way to an AI. `place` is in the points all screens share, the pictures are PNGs as links. */
+export interface Given {
+  id: string;
+  place: { x: number; y: number; width: number; height: number };
+  /** On a sheet nobody can see through, so what lies under it doesn't matter. */
+  paper: boolean;
+  picture: string;
+  /** The same on clear ground. */
+  clear: string;
+  words: string[];
+}
+
 /** Something on its way to the service: a line, a note, a layer. */
 export interface Saving {
   path: string;
@@ -416,6 +435,8 @@ export interface BridgeEvent {
 export type BridgeEventListener = (event: BridgeEvent) => void;
 
 export interface XdiveLayerBridge {
+  /** What the menu bar and the Dock take at each edge of this screen: top, right, bottom, left. The bar and the sheet stand beside them. */
+  setTaken(taken: [number, number, number, number]): void;
   setInteractive(interactive: boolean): void;
   getInteractive(): boolean;
   setState(partial: Record<string, unknown>): void;
@@ -434,9 +455,21 @@ export interface XdiveLayerBridge {
   setFilters(partial: Partial<ScreenLayerFilterState>): void;
   setMakers(makers: MakersShown): void;
   whose(): MadeThing[];
-  /** What the service doesn't have yet: the app gives it to the page that comes after this one. */
+  /** What you drew, for an AI. Asking for it gives it away. */
+  drawing(): Promise<Given | null>;
+  /** This AI has it now. */
+  given(id: string, who: Receiver): void;
+  /** Nobody has it: it's yours to give again. */
+  notGiven(id: string): void;
+  /** This page can be seen under the drawing, so that one is to change. */
+  drawnOn(id: string, page: string): void;
+  /** This version of a page stands in its window now. */
+  stands(id: string, version: number): void;
+  setReceiver(who: Receiver | null): void;
+  /** What the service doesn't have yet, with the words you were writing: the app gives it to the page that comes after this one. */
   unsaved(): Saving[];
-  save(more: Saving[]): void;
+  /** True once it's taken over. */
+  save(more: Saving[]): boolean;
   takeAway(makers: string[]): void;
   undo(): boolean;
   redo(): boolean;

@@ -258,14 +258,15 @@ impl ComputerRpcHub {
     /// why nothing was.
     pub fn op_mark(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let no = DaemonError::BadRequest;
-        self.is_open()?;
-        let who = who(req);
         if let Some(ids) = cleared(req.get("clear")) {
-            let gone = self.clear_marks(client(req), &shown_as(state, &who), &ids).map_err(no)?;
+            let gone = self.clear_marks(state, req, &ids, None)?;
             if ["at", "to", "box", "text", "draw", "marks"].iter().all(|field| req.get(*field).is_none_or(Value::is_null)) {
                 return Ok(Value::String(gone));
             }
+        } else {
+            self.is_open()?;
         }
+        let who = who(req);
         let asked = Asked::all(req).map_err(no)?;
         let policy = load_target_resolver_policy();
         // One look for everything it names. A note that goes beside nothing needs none.
@@ -325,12 +326,20 @@ impl ComputerRpcHub {
         Ok(Value::String(told.join("\n")))
     }
 
-    /// Takes away marks of this AI, all of them when no id is given.
-    fn clear_marks(&self, whose: &str, by: &str, ids: &[String]) -> Result<String, String> {
+    /// Takes away marks of this AI, all of them when no id is given. With a `place`, only those whose middle lies in it: a page that
+    /// comes takes away what the AI drew there, and leaves what it shows somebody elsewhere.
+    pub(crate) fn clear_marks(
+        &self, state: &DaemonState, req: &Map<String, Value>, ids: &[String], place: Option<[&Value; 4]>,
+    ) -> Result<String, DaemonError> {
+        self.is_open()?;
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
-        let answer = self.ask_app(whose, "mark.clear", &id, json!({ "cmd_id": id, "by": by, "ids": ids }), MAY_TAKE);
+        let mut data = json!({ "cmd_id": id, "by": shown_as(state, &who(req)), "ids": ids });
+        if let Some(place) = place {
+            data["in"] = json!(place);
+        }
+        let answer = self.ask_app(client(req), "mark.clear", &id, data, MAY_TAKE);
         if answer["ok"] != true {
-            return Err(format!("Nothing was cleared: {}.", error(answer["error"].as_str().unwrap_or("no_answer"))));
+            return Err(DaemonError::BadRequest(format!("Nothing was cleared: {}.", error(answer["error"].as_str().unwrap_or("no_answer")))));
         }
         Ok(match answer["observed"]["cleared"].as_u64().unwrap_or(0) {
             0 => "You had no such mark on the screen.".to_string(),

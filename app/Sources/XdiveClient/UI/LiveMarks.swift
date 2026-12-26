@@ -183,10 +183,14 @@ public final class LiveMarks: ObservableObject {
         layOutWords()
     }
 
-    /// Takes away one AI's marks: those named by `ids`, or all of them when `ids` is empty. Returns how many went.
+    /// Takes away one AI's marks: those named by `ids`, or all of them when `ids` is empty. With a place, only those whose middle lies in it.
+    /// Returns how many went.
     @discardableResult
-    public func clear(by: String, ids: [String]) -> Int {
-        let gone = shown.filter { $0.by == by && $0.leavingSince == nil && (ids.isEmpty || ids.contains($0.id)) }
+    public func clear(by: String, ids: [String], in place: CGRect? = nil) -> Int {
+        let gone = shown.filter { mark in
+            mark.by == by && mark.leavingSince == nil && (ids.isEmpty || ids.contains(mark.id))
+                && place.map { $0.contains(CGPoint(x: mark.ink.midX, y: mark.ink.midY)) } != false
+        }
         for mark in gone { leave(mark, now: lastNow) }
         layOutWords()
         return gone.count

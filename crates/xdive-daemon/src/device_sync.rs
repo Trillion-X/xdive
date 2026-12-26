@@ -824,7 +824,7 @@ fn qr_penalty_score(modules: &[bool], size: usize) -> u32 {
     penalty
 }
 
-fn percent_encode(input: &str) -> String {
+pub(crate) fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 16);
     for b in input.bytes() {
         let unreserved =

@@ -45,7 +45,11 @@ async function open({ screen, service = emptyService(), query = '' } = {}) {
   page.setDefaultTimeout(5000);
   const broken = [];
   page.on('pageerror', (error) => broken.push(error.message));
-  if (screen) await page.addInitScript((here) => { window.__xdiveScreen = here; }, screen);
+  if (screen) await page.addInitScript((here) => {
+    window.__xdiveScreen = here;
+    window.told = [];
+    window.webkit = { messageHandlers: { xdiveLayer: { postMessage: (what) => window.told.push(what) } } };
+  }, screen);
   await page.addInitScript(() => {
     window.sockets = [];
     window.sentToSocket = [];
@@ -65,6 +69,7 @@ async function open({ screen, service = emptyService(), query = '' } = {}) {
   await page.route(`${ADDRESS}**`, async (route) => {
     const { pathname } = new URL(route.request().url());
     if (pathname === '/api/state') return route.fulfill({ json: { operations: service.ops, items: service.items } });
+    if (pathname.startsWith('/shown/')) return route.fulfill({ contentType: 'text/html', body: service.shown });
     if (pathname.startsWith('/api/')) {
       if (service.away > 0) {
         service.away -= 1;
@@ -72,6 +77,8 @@ async function open({ screen, service = emptyService(), query = '' } = {}) {
       }
       const body = route.request().postDataJSON();
       service.posts.push([pathname, body]);
+      const status = service.statuses?.shift() ?? 200;
+      if (status >= 400) return route.fulfill({ status });
       if (pathname === '/api/marks') service.ops.push(body);
       return route.fulfill({ json: { ok: true } });
     }
@@ -90,6 +97,19 @@ async function open({ screen, service = emptyService(), query = '' } = {}) {
     },
     count: (what) => page.locator(what).count(),
     lines: () => page.locator('g[data-mark-ref]').count(),
+    /** Waits until there's paint around this spot, or until there's none. */
+    paint: (x, y, isThere = true) => page.waitForFunction(([x, y, isThere]) => {
+      const canvas = document.querySelector('.sl-ink canvas');
+      const box = canvas.getBoundingClientRect();
+      if (!canvas.width) return !isThere;
+      const scale = canvas.width / box.width;
+      const dots = canvas.getContext('2d').getImageData((x - box.left - 4) * scale, (y - box.top - 4) * scale, 8 * scale, 8 * scale).data;
+      const painted = dots.filter((dot, at) => at % 4 === 3 && dot > 60).length / (dots.length / 4);
+      return isThere ? painted > 0.5 : painted < 0.05;
+    }, [x, y, isThere]),
+    colour: (name) => page.click(`[data-style-id="style:paint:${name}"]`),
+    /** What the page told the app, of one kind. */
+    told: (type) => page.evaluate((type) => window.told.filter((one) => one.type === type).map((one) => one.payload), type),
     state: (read) => page.evaluate(read),
     async cards() {
       const all = await page.evaluate(() => [...document.querySelectorAll('.sl-item-card')].map(({ dataset, style }) =>
@@ -117,6 +137,38 @@ async function open({ screen, service = emptyService(), query = '' } = {}) {
   return panel;
 }
 
+async function inApp(service) {
+  const whole = [0, 0, SCREEN.width, SCREEN.height];
+  const panel = await open({ screen: { here: whole, main: true, all: [whole] }, service });
+  await panel.state(() => window.xdiveLayerBridge.setReceiver({ id: 'juno', name: 'Juno', face: '' }));
+  return panel;
+}
+
+async function give(panel) {
+  const before = (await panel.told('drawing:give')).length;
+  await panel.press('give-drawing');
+  await panel.page.waitForFunction((before) => window.told.filter((one) => one.type === 'drawing:give').length > before, before);
+  return (await panel.told('drawing:give')).at(-1);
+}
+
+/** The picture can be cropped and twice as big. Ask about the same places as on the screen. */
+function paintedIn(panel, { picture, place }, ...spots) {
+  return panel.page.evaluate(async ({ picture, place, spots }) => {
+    const image = new Image();
+    image.src = picture;
+    await image.decode();
+    const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
+    const draw = canvas.getContext('2d');
+    draw.drawImage(image, 0, 0);
+    const across = image.width / place.width;
+    const down = image.height / place.height;
+    return spots.map(([x, y, width = 8, height = 8]) => {
+      const dots = draw.getImageData((x - place.x) * across, (y - place.y) * down, width * across, height * down).data;
+      return dots.some((value, at) => at % 4 !== 3 && value < 220);
+    });
+  }, { picture, place, spots });
+}
+
 describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set XDIVE_PLAYWRIGHT_FROM to a package.json that resolves playwright-core' }, () => {
   before(async () => {
     browser = await chromium.launch();
@@ -125,6 +177,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
 
   it('takes a line back and puts it there again', async () => {
     const panel = await open();
+    await panel.take('draw');
     await panel.stroke([100, 100], [300, 100]);
     await panel.stroke([100, 200], [300, 200]);
     assert.equal(await panel.lines(), 2);
@@ -154,6 +207,567 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     assert.equal(new Set(ops.map((op) => op.id)).size, ops.length, 'each is kept once');
     assert.ok(ops.every((op, at) => at === 0 || op.sequence > ops[at - 1].sequence), 'and in order');
     assert.deepEqual(await panel.state(() => window.sentToSocket), [], 'the socket is not told a second time');
+    await panel.close();
+  });
+
+  it('paints with a brush, and keeps how your hand went', async () => {
+    const panel = await open();
+    await panel.stroke([100, 100], [300, 100]);
+    await panel.paint(200, 100);
+    await panel.paint(200, 140, false);
+    const [{ body }] = panel.service.ops;
+    assert.ok(body.brush.grain > 0, 'the brush goes with the line, so it looks the same everywhere');
+    const { points } = body.coordinate_sets[0];
+    assert.ok(points.length > 4 && points.every((point, at) => at === 0 || point.at >= points[at - 1].at), 'and when it was where');
+
+    await panel.press('mark-undo');
+    await panel.paint(200, 100, false);
+    await panel.keys('Meta+Shift+z');
+    await panel.paint(200, 100);
+    await panel.close();
+  });
+
+  it('a hand that hesitates leaves no edge in the line', async () => {
+    const { follow, readBrush } = await import('../show/screen-layer-host/brush.ts');
+    // Quick, then for a moment almost still, then quick again.
+    const hand = [[0, 0], [60, 12], [120, 24], [134, 150], [194, 162], [254, 174]].map(([x, at]) => ({ x, y: 0, at }));
+    const { dabs } = follow(hand, 22, readBrush({}), 'lifted');
+    const inside = dabs.filter(({ way }) => way > 25 && way < 225);
+    const jumps = inside.slice(1).map(({ touch, way }, at) => Math.abs(touch - inside[at].touch) / (way - inside[at].way));
+    assert.ok(Math.max(...jumps) < 1 / 80, 'light to firm takes a few widths of the brush');
+    assert.ok(Math.max(...inside.map(({ touch }) => touch)) - Math.min(...inside.map(({ touch }) => touch)) > 0.1, 'but it does get firmer');
+  });
+
+  it('lines that come all at once each stand in their own place', async () => {
+    const first = await open();
+    const { ops } = first.service;
+    for (const [at, y] of [100, 200, 300].entries()) {
+      const isKept = first.page.waitForResponse((answer) => answer.url().endsWith('/api/marks') && ops.length > at);
+      await first.stroke([100, y], [300, y]);
+      await isKept;
+    }
+    await first.close();
+    const panel = await open({ service: emptyService({ ops }) });
+    for (const y of [100, 200, 300]) await panel.paint(200, y);
+    for (const y of [150, 250, 350]) await panel.paint(200, y, false);
+    await panel.close();
+  });
+
+  it('rubs paint away only where you rub, and one step brings it back', async () => {
+    const panel = await open();
+    await panel.stroke([100, 100], [500, 100]);
+    await panel.paint(300, 100);
+    await panel.take('erase');
+    await panel.stroke([300, 60], [300, 140]);
+    await panel.paint(300, 100, false);
+    await panel.paint(140, 100);
+    await panel.paint(460, 100);
+    await panel.keys('Meta+z');
+    await panel.paint(300, 100);
+    await panel.close();
+  });
+
+  it('goes on with one finger when a second one comes', async () => {
+    const panel = await open();
+    await panel.state(() => {
+      const viewport = document.querySelector('.sl-viewport');
+      const finger = (type, pointerId, clientX, clientY) => viewport.dispatchEvent(new PointerEvent(type, {
+        pointerId, clientX, clientY, pointerType: 'touch', isPrimary: pointerId === 1, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, bubbles: true, cancelable: true,
+      }));
+      finger('pointerdown', 1, 100, 100);
+      finger('pointermove', 1, 200, 100);
+      finger('pointerdown', 2, 600, 600);
+      finger('pointermove', 2, 700, 700);
+      finger('pointermove', 1, 300, 100);
+      finger('pointerup', 2, 700, 700);
+      finger('pointerup', 1, 300, 100);
+    });
+    assert.equal(await panel.lines(), 1);
+    const ys = panel.service.ops[0].body.coordinate_sets[0].points.map((point) => point.values[1]);
+    assert.ok(ys.every((y) => y === 100), 'and the line stays where the first one draws');
+    await panel.close();
+  });
+
+  it('each pen keeps its colour and its width, also when you come back', async () => {
+    const panel = await open();
+    const hand = () => panel.state(() => {
+      const { selectedToolId, selectedStyleId, strokeWidth } = window.xdiveLayerBridge.getState();
+      return [selectedToolId, selectedStyleId, strokeWidth];
+    });
+    await panel.colour('leaf');
+    await panel.keys(']');
+    const brush = await hand();
+    assert.deepEqual(brush.slice(0, 2), ['tool:brush', 'style:paint:leaf']);
+    await panel.take('draw');
+    await panel.colour('brick');
+    const pen = await hand();
+    assert.ok(pen[2] < brush[2], 'a pen is thinner than a brush');
+    await panel.take('brush');
+    assert.deepEqual(await hand(), brush);
+    await panel.page.reload();
+    await panel.page.waitForFunction(() => window.xdiveLayerBridge);
+    assert.deepEqual(await hand(), brush);
+    await panel.close();
+  });
+
+  it('a sheet slides in under what you just drew, then a white one, then they lie aside with it', async () => {
+    const panel = await open();
+    await panel.stroke([200, 200], [400, 200]);
+    const sheets = async (count) => {
+      await panel.press('paper-button');
+      assert.equal(await panel.page.locator(byId('paper-button')).getAttribute('data-sheets'), String(count));
+      return panel.page.locator(byId('paper')).isVisible();
+    };
+    assert.ok(await sheets(1));
+    await panel.stroke([200, 300], [400, 300]);
+    assert.ok(await sheets(2));
+    for (const y of [200, 300]) await panel.paint(300, y);
+    assert.ok(!(await sheets(0)));
+    for (const y of [200, 300]) await panel.paint(300, y, false);
+    assert.ok(await sheets(1));
+    for (const y of [200, 300]) await panel.paint(300, y);
+
+    await panel.keys('Escape');
+    await panel.paint(300, 200, false);
+    assert.ok(!(await panel.page.locator(byId('paper')).isVisible()), 'while you work it is out of your way');
+    await panel.close();
+  });
+
+  it('the bar and the sheet stand beside the Dock, on whatever side it is', async () => {
+    const panel = await open();
+    // The sheet slides in, so it's measured once it lies still.
+    const at = () => panel.page.evaluate(async () => {
+      const both = ['mark-toolbar', 'paper'].map((id) => document.querySelector(`[data-testid="${id}"]`));
+      await Promise.allSettled(both.flatMap((one) => one.getAnimations()).map((move) => move.finished));
+      return both.map((one) => one.getBoundingClientRect().toJSON());
+    });
+    await panel.page.evaluate(() => window.xdiveLayerBridge.setTaken([24, 0, 90, 0]));
+    await panel.press('paper-button');
+    const [bar, sheet] = await at();
+    assert.ok(bar.bottom <= SCREEN.height - 90, `the bar ends at ${bar.bottom}`);
+    assert.ok(sheet.bottom < bar.top && sheet.top > 24, `the sheet goes from ${sheet.top} to ${sheet.bottom}`);
+    for (let i = 0; i < 2; i += 1) await panel.press('paper-button');
+    await panel.page.evaluate(() => window.xdiveLayerBridge.setTaken([24, 0, 0, 200]));
+    await panel.press('paper-button');
+    assert.ok((await at())[1].left > 200);
+    await panel.close();
+  });
+
+  it('nobody can mark the paper like text, in the app either', () => {
+    // WebKit only knows its own name for this. Without it the whole sheet turned blue under the first stroke, and no other browser showed it.
+    for (const file of ['screen-layer-host.css', 'sheet.html']) {
+      const css = fs.readFileSync(path.join(BUILT, file), 'utf8');
+      const [ours, webkit] = [/(?<!-)user-select:\s*\w+/g, /-webkit-user-select:\s*\w+/g].map((name) => css.match(name) ?? []);
+      assert.ok(ours.length > 0, file);
+      assert.deepEqual(webkit.map((one) => one.replace('-webkit-', '')), ours, file);
+    }
+  });
+
+  it('gives a drawing away once: its picture, its words, and where it is', async () => {
+    const whole = [0, 0, SCREEN.width, SCREEN.height];
+    const panel = await open({ screen: { here: whole, main: true, all: [whole] } });
+    assert.ok(await panel.page.isDisabled(byId('give-drawing')), 'nothing to give yet');
+    await panel.state(() => window.xdiveLayerBridge.setReceiver({ id: 'juno', name: 'Juno', face: '' }));
+    await panel.stroke([200, 200], [400, 200]);
+    await panel.take('text');
+    await panel.page.mouse.click(200, 300);
+    await panel.page.keyboard.type('open');
+    await panel.press('give-drawing');
+    await panel.page.waitForFunction(() => window.told.some((one) => one.type === 'drawing:give'));
+    assert.deepEqual((await panel.told('drawing:new')).map((one) => one.isNew), [true, false]);
+    const [{ id, place, paper, picture, clear, words }] = await panel.told('drawing:give');
+    assert.match(id, /^drawing:[a-z0-9]{8}$/);
+    assert.deepEqual([paper, words], [false, ['open']]);
+    assert.ok(place.x > 150 && place.x < 200 && place.y > 150 && place.y < 200 && place.width > 200, 'as big as what was drawn');
+    const corner = (link) => panel.page.evaluate(async (link) => {
+      const image = new Image();
+      image.src = link;
+      await image.decode();
+      const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
+      const draw = canvas.getContext('2d');
+      draw.drawImage(image, 0, 0);
+      return [...draw.getImageData(0, 0, 1, 1).data];
+    }, link);
+    assert.deepEqual([await corner(picture), (await corner(clear))[3]], [[255, 255, 255, 255], 0], 'once on white, once on nothing');
+
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.given(id, { id: 'juno', name: 'Juno', face: '' }), id);
+    assert.equal(await panel.page.textContent(byId('give-drawing')), 'Juno has it');
+    assert.equal(await panel.state(() => window.xdiveLayerBridge.getState().items[0].data.to_actor_id), 'juno');
+    await panel.take('brush');
+    await panel.stroke([500, 200], [700, 200]);
+    assert.equal(await panel.page.textContent(byId('give-drawing')), 'Make this', 'you drew on, so there is something new');
+    const next = await panel.state(() => window.xdiveLayerBridge.drawing());
+    assert.ok(next.id !== id && next.place.x > 450, 'and only that');
+    await panel.close();
+  });
+
+  it('leaves the words you hid out of both the picture and the words it gives away', async () => {
+    const panel = await inApp();
+    await panel.take('text');
+    await panel.page.mouse.click(300, 270);
+    await panel.page.keyboard.type('private');
+    await panel.keys('Enter');
+    await panel.take('brush');
+    // Keep the words inside the picture even when the line alone decides its size.
+    await panel.stroke([200, 200], [200, 400], [600, 400]);
+    const labels = panel.page.locator('g[data-mark-ref] text');
+    assert.deepEqual(await labels.allTextContents(), ['private']);
+    await panel.state(() => window.xdiveLayerBridge.setFilters({ kind: 'tool:brush' }));
+    assert.equal(await labels.count(), 0);
+    await panel.paint(400, 400);
+    const drawing = await give(panel);
+    const [label, line] = await paintedIn(panel, drawing, [290, 260, 200, 70], [396, 396]);
+    assert.deepEqual({ words: drawing.words, label, line }, { words: [], label: false, line: true }, 'only the brush line goes');
+    await panel.close();
+  });
+
+  it('an old rub across the screen leaves a small drawing small', async () => {
+    const panel = await inApp();
+    // A rub that misses all the paint leaves no trace to test.
+    await panel.stroke([450, 400], [750, 400]);
+    await panel.take('erase');
+    const saved = panel.page.waitForResponse((answer) => answer.url().endsWith('/api/marks') && answer.request().postDataJSON().body.rubs);
+    await panel.stroke([40, 60], [600, 400], [1160, 740]);
+    await saved;
+    await panel.press('toolbar-done');
+    await panel.state(() => window.xdiveLayerBridge.setInteractive(true));
+    await panel.take('brush');
+    await panel.stroke([550, 400], [650, 400]);
+    await panel.paint(600, 400);
+    const { place } = await give(panel);
+    assert.ok(place.width >= 100 && place.width < 200 && place.height < 100, `a short line took ${place.width} by ${place.height}`);
+    await panel.close();
+  });
+
+  it('changes the page underneath only when you can see it', async () => {
+    const old = { id: 'page:previous', kind: 'page', title: 'Old', made_by: 'juno', x: 108, y: 48, width: 984, height: 664, data: { url: '/shown/old/', version: 1 } };
+    const changes = (panel, id) => panel.page.waitForFunction(() => window.xdiveLayerBridge.unsaved().length === 0)
+      .then(() => panel.service.posts.findLast(([url, body]) => url === '/api/items' && body.action === 'put' && body.item.id === id)[1].item.data.page);
+    for (const sheets of [1, 2]) {
+      for (const isApp of [false, true]) {
+        const service = emptyService({ items: [old] });
+        const panel = isApp ? await inApp(service) : await open({ service });
+        if (isApp) await panel.page.waitForFunction(() => window.told.some((one) => one.type === 'page:there'));
+        else await panel.page.waitForSelector(byId('page-frame'));
+        for (let n = 0; n < sheets; n += 1) await panel.press('paper-button');
+        await panel.stroke([200, 200], [400, 200]);
+        const { id, paper } = await panel.state(() => window.xdiveLayerBridge.drawing());
+        assert.equal(paper, sheets === 2);
+        const isSeen = !paper && !isApp;
+        assert.equal(await changes(panel, id), isSeen ? old.id : undefined, paper ? 'white paper starts a new page' : isApp ? 'another window may hide it' : 'the old page shows through');
+        if (isApp && !paper) {
+          await panel.page.evaluate(([id, page]) => window.xdiveLayerBridge.drawnOn(id, page), [id, old.id]);
+          await panel.page.evaluate((id) => window.xdiveLayerBridge.given(id, { id: 'juno', name: 'Juno', face: '' }), id);
+          assert.equal(await changes(panel, id), old.id, 'the app looked, and you can see it');
+        }
+        await panel.close();
+      }
+    }
+  });
+
+  it('gives the same drawing again when nobody took it the first time', async () => {
+    const panel = await inApp();
+    await panel.take('text');
+    await panel.page.mouse.click(200, 200);
+    await panel.page.keyboard.type('earlier');
+    await panel.press('toolbar-done');
+    await panel.state(() => window.xdiveLayerBridge.setInteractive(true));
+    await panel.take('brush');
+    await panel.stroke([600, 400], [800, 400]);
+    await panel.page.clock.install();
+    const { id, place, words } = await give(panel);
+    assert.deepEqual(words, []);
+    assert.ok(place.x > 550 && await panel.page.isDisabled(byId('give-drawing')));
+    await panel.page.clock.fastForward(20_001);
+    const again = await give(panel);
+    assert.deepEqual([again.id, again.place, again.words], [id, place, []], 'a second press gives only the same line');
+    await panel.page.clock.fastForward(20_001);
+    await panel.press('toolbar-done');
+    await panel.state(() => window.xdiveLayerBridge.setInteractive(true));
+    const later = await give(panel);
+    assert.deepEqual([later.id, later.place, later.words], [id, place, []], 'also when the pen was away in between');
+    await panel.close();
+  });
+
+  it('what you rubbed out stays rubbed out in every picture of it', async () => {
+    const panel = await inApp();
+    await panel.stroke([200, 200], [500, 200]);
+    await panel.press('toolbar-done');
+    await panel.state(() => window.xdiveLayerBridge.setInteractive(true));
+    await panel.stroke([200, 300], [500, 300]);
+    await panel.take('erase');
+    await panel.stroke([350, 150], [350, 350]);
+    for (let n = 0; n < 3; n += 1) await panel.press('paper-button');
+    await panel.paint(250, 300, false);
+    await panel.paint(350, 200, false);
+    const loose = await give(panel);
+    assert.deepEqual(await paintedIn(panel, loose, [246, 196], [346, 196]), [true, false], 'the line that lay there without a sheet');
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.given(id, { id: 'juno', name: 'Juno', face: '' }), loose.id);
+    await panel.press('paper-button');
+    await panel.paint(250, 300);
+    await panel.paint(350, 300, false);
+    const onPaper = await give(panel);
+    assert.deepEqual(await paintedIn(panel, onPaper, [246, 296], [346, 296]), [true, false], 'and the one the sheet took along');
+    await panel.close();
+  });
+
+  it('what nobody took the second time stays yours when the page for the first time comes', async () => {
+    const panel = await inApp();
+    await panel.press('paper-button');
+    await panel.stroke([200, 200], [500, 200]);
+    const { id, place } = await give(panel);
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.given(id, { id: 'juno', name: 'Juno', face: '' }), id);
+    await panel.stroke([200, 350], [500, 350]);
+    assert.equal((await give(panel)).id, id, 'still the same sheet');
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.notGiven(id), id);
+    assert.ok(await panel.page.isEnabled(byId('give-drawing')), 'you can give it once more');
+    const item = { id: id.replace('drawing:', 'page:'), kind: 'page', title: 'New', made_by: 'juno', ...place, data: { url: '/shown/new/', version: 1, answers: [id] } };
+    await panel.page.evaluate((item) => window.xdiveLayerBridge.putItem(item, true), item);
+    const { sheet } = (await panel.told('page:there')).at(-1);
+    const dark = await panel.page.evaluate(async ({ lines, place, spots }) => {
+      const image = Object.assign(new Image(), { src: lines });
+      await image.decode();
+      const draw = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height }).getContext('2d');
+      draw.drawImage(image, 0, 0);
+      return spots.map(([x, y]) => draw.getImageData((x - place.x) * image.width / place.width, (y - place.y) * image.height / place.height, 6, 6).data.some((dot) => dot > 0));
+    }, { lines: sheet.lines, place, spots: [[346, 197], [346, 347]] });
+    assert.deepEqual(dark, [true, false], 'over the page lies what it was made from');
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.stands(id, 1), item.id);
+    await panel.paint(350, 200, false);
+    await panel.paint(350, 350);
+    const next = await give(panel);
+    assert.ok(next.id !== id && next.place.y > 300, 'the second line goes as a drawing of its own');
+    await panel.close();
+  });
+
+  it('a page takes only the drawings away that it answers', async () => {
+    const old = { id: 'page:previous', kind: 'page', title: 'Old', made_by: 'juno', x: 100, y: 100, width: 800, height: 500 };
+    const panel = await inApp(emptyService({ items: [{ ...old, data: { url: '/shown/old/', version: 1, answers: [] } }] }));
+    const ids = [];
+    for (const y of [200, 350]) {
+      await panel.stroke([200, y], [500, y]);
+      const { id } = await give(panel);
+      await panel.page.evaluate(([id, page]) => {
+        window.xdiveLayerBridge.drawnOn(id, page);
+        window.xdiveLayerBridge.given(id, { id: 'juno', name: 'Juno', face: '' });
+      }, [id, old.id]);
+      ids.push(id);
+    }
+    for (const [version, answers, second] of [[2, ids.slice(0, 1), true], [3, ids, false], [2, ids.slice(0, 1), true]]) {
+      await panel.page.evaluate((item) => window.xdiveLayerBridge.putItem(item, true), { ...old, data: { url: `/shown/old/?${version}`, version, answers } });
+      await panel.page.evaluate(([id, version]) => window.xdiveLayerBridge.stands(id, version), [old.id, version]);
+      await panel.paint(350, 200, false);
+      await panel.paint(350, 350, second);
+    }
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.stands(id, 0), old.id);
+    await panel.paint(350, 200);
+    await panel.close();
+  });
+
+  it('what you add while the page is being made stays under your pen', async () => {
+    for (const more of [false, true]) {
+      const panel = await inApp();
+      await panel.press('paper-button');
+      await panel.stroke([200, 200], [500, 200]);
+      const { id, place } = await give(panel);
+      await panel.page.evaluate((id) => window.xdiveLayerBridge.given(id, { id: 'juno', name: 'Juno', face: '' }), id);
+      if (more) {
+        await panel.stroke([200, 350], [500, 350]);
+        await panel.paint(350, 350);
+      }
+      const item = { id: id.replace('drawing:', 'page:'), kind: 'page', title: 'New', made_by: 'juno', ...place, data: { url: '/shown/new/', version: 1, answers: [id] } };
+      await panel.page.evaluate((item) => window.sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'item:put', item }) })), item);
+      await panel.page.waitForFunction((id) => window.told.some((one) => one.type === 'page:there' && one.payload.id === id), item.id);
+      assert.ok(await panel.page.isVisible(byId('paper')), 'your sheet lies there until the page stands in its window');
+      await panel.page.evaluate((id) => window.xdiveLayerBridge.stands(id, 1), item.id);
+      assert.ok(!await panel.page.isVisible(byId('paper')), 'it went with the page');
+      await panel.paint(350, 200, false);
+      await panel.paint(350, 350, more);
+      assert.equal(await panel.page.isEnabled(byId('give-drawing')), more);
+      if (more) {
+        const next = await give(panel);
+        assert.ok(next.id !== id && !next.paper && next.place.y > 300 && next.place.height < 100, 'only the new line goes, as a drawing of its own');
+      }
+      await panel.close();
+    }
+  });
+
+  it('a line that begins beside the sheet and runs onto it is on it', async () => {
+    const panel = await inApp();
+    await panel.press('paper-button');
+    await panel.stroke([40, 300], [400, 300]);
+    await panel.paint(80, 300);
+    await panel.paint(300, 300);
+    await panel.take('erase');
+    await panel.stroke([40, 420], [300, 420], [300, 200]);
+    await panel.paint(300, 300, false);
+    const drawing = await give(panel);
+    assert.deepEqual(await paintedIn(panel, drawing, [200, 296], [296, 296]), [true, false], 'the sheet has the line, and what was rubbed out of it is gone');
+    await panel.close();
+  });
+
+  it('keeps the gap in a line when paper slides under it', async () => {
+    const panel = await inApp();
+    await panel.stroke([200, 300], [800, 300]);
+    await panel.paint(500, 300);
+    await panel.take('erase');
+    await panel.stroke([500, 240], [500, 360]);
+    await panel.paint(500, 300, false);
+    await panel.press('paper-button');
+    await panel.page.locator(byId('paper')).evaluate((paper) => Promise.all(paper.getAnimations().map((move) => move.finished)));
+    await panel.paint(300, 300);
+    const screen = await panel.state(() => {
+      const canvas = document.querySelector('.sl-ink canvas');
+      const box = canvas.getBoundingClientRect();
+      const scale = canvas.width / box.width;
+      return [300, 500, 700].map((x) => {
+        const dots = canvas.getContext('2d').getImageData((x - box.left - 4) * scale, (300 - box.top - 4) * scale, 8 * scale, 8 * scale).data;
+        return dots.some((dot, at) => at % 4 === 3 && dot > 60);
+      });
+    });
+    const picture = await paintedIn(panel, await give(panel), [296, 296], [496, 296], [696, 296]);
+    const split = [true, false, true];
+    assert.deepEqual({ screen, picture }, { screen: split, picture: split }, 'the gap stays on the sheet and in the picture');
+    await panel.close();
+  });
+
+  it('leaves no hole when you put the eraser away in the middle of a rub', async () => {
+    const panel = await open();
+    await panel.stroke([100, 200], [500, 200]);
+    await panel.paint(300, 200);
+    await panel.take('erase');
+    await panel.page.mouse.move(300, 200);
+    await panel.page.mouse.down();
+    await panel.page.mouse.move(300, 260, { steps: 4 });
+    await panel.paint(300, 200, false);
+    await panel.keys('Escape');
+    await panel.page.mouse.up();
+    await panel.state(() => window.xdiveLayerBridge.setInteractive(true));
+    await assert.doesNotReject(panel.paint(300, 200), 'Escape brings the paint back');
+    await panel.close();
+  });
+
+  it('shows 2,000 brush lines again quickly after you gave them away', async () => {
+    const ops = Array.from({ length: 2000 }, (_, n) => {
+      const x = 50 + n % 50 * 22;
+      const y = 50 + Math.floor(n / 50) * 16;
+      return {
+        id: `line:${n}`, sequence: n + 1, tool_ref: 'tool:brush', made_by: 'actor:human', layer_path: '/workspace/default',
+        target: { address: 'screen:primary' }, created_at: '2026-12-22T16:36:10Z',
+        body: { brush: {}, style: { stroke_width: 8 }, coordinate_sets: [{ points: [{ values: [x, y] }, { values: [x + 16, y] }] }], effects: {} },
+      };
+    });
+    const drawing = { id: 'drawing:manymany', kind: 'drawing', made_by: 'actor:human', x: 40, y: 40, width: 1120, height: 660,
+      data: { paper: 0, given_at: '2026-12-22T16:37:10Z', refs: ops.map((op) => op.id) } };
+    const panel = await inApp(emptyService({ ops, items: [drawing] }));
+    await panel.page.waitForFunction(() => document.querySelectorAll('g[data-mark-ref]').length === 2000);
+    const times = await panel.state(() => Array.from({ length: 5 }, () => {
+      const start = performance.now();
+      window.xdiveLayerBridge.setFilters({});
+      return performance.now() - start;
+    }));
+    const middle = times.sort((a, b) => a - b)[2];
+    assert.ok(middle < 150, `showing 2,000 lines took ${middle.toFixed(1)} ms in the middle of five tries`);
+    await panel.close();
+  });
+
+  it('rubs right under the pointer after a partly open sheet gets taller', async () => {
+    const page = await browser.newPage({ viewport: SCREEN });
+    await page.setContent(fs.readFileSync(path.join(BUILT, 'sheet.html'), 'utf8'));
+    await page.evaluate(() => window.xdiveSheet.show({ lines: document.createElement('canvas').toDataURL(), first: null }));
+    const openAt = (x, y) => page.locator('.sheet canvas').evaluate((canvas, [x, y]) => {
+      const box = canvas.getBoundingClientRect();
+      const left = (x - box.left) * canvas.width / box.width;
+      const top = (y - box.top) * canvas.height / box.height;
+      const dots = canvas.getContext('2d').getImageData(left - 4, top - 4, 8, 8).data;
+      return dots.filter((dot, at) => at % 4 === 3 && dot < 120).length > 32;
+    }, [x, y]);
+    await page.mouse.click(200, 150);
+    assert.ok(await openAt(200, 150), 'the first rub opens the sheet');
+    await page.setViewportSize({ ...SCREEN, height: SCREEN.height * 1.5 });
+    await page.waitForFunction(() => document.querySelector('.sheet').clientHeight === 1200);
+    await page.mouse.click(700, 680);
+    assert.deepEqual([await openAt(700, 680), await openAt(700, 1020)], [true, false], 'open under the pointer, closed farther down');
+    await page.close();
+  });
+
+  it('the page that comes back lies under your sheet, and you rub it free', async () => {
+    const shown = '<!doctype html><body style="margin:0;background:#c33"><button onclick="this.textContent=\'pressed\'">Press</button><script>heard = []; addEventListener("message", (e) => heard.push(e.data.open));</script>';
+    const panel = await open({ service: emptyService({ shown }) });
+    await panel.press('paper-button');
+    await panel.press('paper-button');
+    await panel.stroke([200, 200], [600, 200]);
+    const drawing = await panel.state(async () => {
+      const { id } = await window.xdiveLayerBridge.drawing();
+      return window.xdiveLayerBridge.getState().items.find((item) => item.id === id);
+    });
+    const { x, y, width, height } = drawing;
+    const page = (version) => ({ id: drawing.id.replace('drawing', 'page'), kind: 'page', title: 'Page', made_by: 'juno', x, y, width, height, data: { url: `/shown/a/?${version}`, answers: [drawing.id], version } });
+    const put = (item) => panel.page.evaluate((item) => window.xdiveLayerBridge.putItem(item, true), item);
+    await put(page(1));
+    await panel.page.waitForSelector('.sl-page.is-covered');
+    await panel.page.waitForFunction(() => !window.xdiveLayerBridge.getInteractive(), undefined, { timeout: 2000 });
+    const inside = () => panel.page.frames().find((frame) => frame.url().includes('/shown/'));
+    const heard = () => inside().evaluate(() => window.heard);
+    await panel.page.waitForTimeout(100);
+    assert.ok((await heard()).every((open) => open === 0), 'silent as long as nobody rubs');
+
+    for (let rub = 0; rub < 14 && await panel.count('.sl-page.is-covered'); rub += 1) {
+      const at = y + 40 + rub * 50;
+      await panel.stroke([x + 10, at], [x + width - 10, at]);
+      await panel.page.waitForTimeout(40);
+      if (rub === 0) assert.ok((await heard()).at(-1) > 0.02);
+      if (rub > 5) await panel.page.waitForTimeout(500);
+    }
+    assert.equal(await panel.count('.sl-page.is-covered'), 0);
+    await inside().waitForFunction(() => window.heard.at(-1) === 1);
+    const all = await heard();
+    assert.deepEqual(all.filter((open, at) => open < all[at - 1]), [], 'louder with every rub, never quieter');
+    await inside().click('button');
+    assert.equal(await inside().textContent('button'), 'pressed');
+
+    await panel.page.hover('.sl-page');
+    await panel.press('cover-again');
+    assert.equal(await panel.count('.sl-page.is-covered'), 1);
+    await panel.keys('Enter');
+    await panel.page.waitForFunction(() => !document.querySelector('.sl-page.is-covered'));
+
+    await put(page(2));
+    await panel.page.waitForFunction(() => document.querySelector('.sl-page iframe').src.endsWith('?2'));
+    assert.equal(await panel.count('.sl-page.is-covered'), 0, 'the next version changes the page, and nothing covers it');
+    await panel.close();
+  });
+
+  it('in the app a page is a window: the page says when it comes and when it goes', async () => {
+    const whole = [0, 0, SCREEN.width, SCREEN.height];
+    const old = { id: 'page:old', kind: 'page', title: 'Old', made_by: 'juno', x: 10, y: 10, width: 300, height: 200, data: { url: '/shown/b/', version: 3 } };
+    const panel = await open({ screen: { here: whole, main: true, all: [whole] }, service: emptyService({ items: [old] }) });
+    await panel.page.waitForFunction(() => window.told.some((one) => one.type === 'page:there'));
+    const first = () => panel.told('page:there').then(([{ id, isNew, sheet }]) => [id, isNew, sheet]);
+    assert.deepEqual(await first(), ['page:old', true, null], 'it came while xDive was away');
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.stands(id, 3), old.id);
+    await panel.page.reload();
+    await panel.page.waitForFunction(() => window.told.some((one) => one.type === 'page:there'));
+    assert.deepEqual(await first(), ['page:old', false, null], 'now this Mac has seen it');
+    assert.equal(await panel.count('.sl-page'), 0, 'nothing of it stands on the layer');
+
+    await panel.stroke([200, 200], [600, 200]);
+    const { id, place } = await panel.state(() => window.xdiveLayerBridge.drawing());
+    const page = { id: id.replace('drawing', 'page'), kind: 'page', title: 'New', made_by: 'juno', ...place, data: { url: '/shown/a/', answers: [id], version: 1, source: 'a.html' } };
+    await panel.page.evaluate((page) => window.xdiveLayerBridge.putItem(page, true), page);
+    const there = (await panel.told('page:there')).at(-1);
+    assert.deepEqual([there.id, there.isNew, there.source, there.x], [page.id, true, 'a.html', place.x]);
+    assert.ok(there.sheet.lines.startsWith('data:image/png') && there.sheet.first.touches.length > 1);
+    assert.ok(there.sheet.first.touches.every(({ x, y }) => x >= 0 && x <= 1 && y >= 0 && y <= 1), 'your first line, in shares of the page');
+    await panel.page.waitForTimeout(100);
+    await panel.paint(400, 200);
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.stands(id, 1), page.id);
+    await panel.paint(400, 200, false);
+
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.moveItem(id, 50, 60), page.id);
+    assert.equal((await panel.told('page:there')).length, 2, 'a window that was moved is not told where it stands');
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.removeItem(id), page.id);
+    assert.deepEqual(await panel.told('page:gone'), [{ id: page.id }]);
     await panel.close();
   });
 
@@ -246,6 +860,16 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     assert.deepEqual(panel.service.ops.map((op) => op.body.coordinate_sets[0].points[0].values[1]), [100, 200], 'saved once each, in order');
     await panel.hear({ operations: [], items: [] });
     assert.equal(await panel.lines(), 0, 'from then on the service is right');
+    await panel.close();
+  });
+
+  it('retries temporary errors in order and lets the next line past a permanent refusal', async () => {
+    const panel = await open({ service: emptyService({ statuses: [503, 408, 429, 200, 422] }) });
+    for (const y of [100, 200, 300]) await panel.stroke([100, y], [300, y]);
+    await panel.page.waitForFunction(() => window.xdiveLayerBridge.unsaved().length === 0);
+    const height = (op) => op.body.coordinate_sets[0].points[0].values[1];
+    assert.deepEqual(panel.service.posts.map(([, op]) => height(op)), [100, 100, 100, 100, 200, 300]);
+    assert.deepEqual(panel.service.ops.map(height), [100, 300]);
     await panel.close();
   });
 

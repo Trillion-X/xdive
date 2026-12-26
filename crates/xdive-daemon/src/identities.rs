@@ -442,7 +442,7 @@ pub fn infer_sex_from_name(name: &str, favorites: &[FavoriteName]) -> Option<Str
     None
 }
 
-fn is_uuid_like(s: &str) -> bool {
+pub(crate) fn is_uuid_like(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 36 {
         return false;

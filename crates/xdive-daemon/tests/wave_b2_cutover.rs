@@ -1036,6 +1036,7 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         "xdive_observe",
         "xdive_act",
         "xdive_elements",
+        "xdive_show",
         "xdive_say",
         "xdive_listen",
         "xdive_actors",

@@ -325,7 +325,7 @@ final class GuideWindow: KeyablePanel {
             switch self {
             case .byDay: .floating
             case .overTheDark: NSWindow.Level(NSWindow.Level.screenSaver.rawValue - 1)
-            case .overThePens: NSWindow.Level(NSWindow.Level.screenSaver.rawValue + 2)
+            case .overThePens: NSWindow.Level(NSWindow.Level.screenSaver.rawValue + 4)
             }
         }
     }

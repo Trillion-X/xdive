@@ -226,11 +226,14 @@ public final class BuddyModel: ObservableObject {
     public static let floatingPillOffsetKey = "xdive.floatingPillOffset"
     public static let floatingPillEdgeMargin: CGFloat = 12
     public static let floatingPillDefaultBottomInset: CGFloat = 44
+    /// How much of the bottom of a screen the drawing bar takes while the pen is out. xDive's own pill stands above it.
+    static let drawingBarHeight: CGFloat = 58
 
     /// User-chosen screen offset from the floating listening pill's default anchor, persisted across launches.
     @Published public var floatingPillOffset: CGSize = .zero
     /// True while the user is actively dragging the floating pill so the overlay panel stays mouse-capturing.
     @Published public var isDraggingPill = false
+    @Published var isPenOut = false
     public var onFloatingPillOffsetChanged: ((CGSize) -> Void)?
 
     public var hasCustomFloatingPillOffset: Bool {

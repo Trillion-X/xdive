@@ -52,7 +52,8 @@ extension ClientSession {
         }
         DispatchQueue.main.async {
             MainActor.assumeIsolated { () -> Void in
-                let cleared = self.overlay?.marks.clear(by: c.by, ids: c.ids ?? []) ?? 0
+                let place = c.in.map { $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : .null }
+                let cleared = self.overlay?.marks.clear(by: c.by, ids: c.ids ?? [], in: place) ?? 0
                 self.answer(c.cmd_id, MarkResult(marks: nil, cleared: cleared))
             }
         }

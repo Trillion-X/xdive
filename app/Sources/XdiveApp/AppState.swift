@@ -1158,7 +1158,10 @@ final class AppState: ObservableObject {
     }
 
     private func syncOverlayActors() {
-        MainActor.assumeIsolated { overlay.cursors.know(actors, connected: connectedActorNames) }
+        MainActor.assumeIsolated {
+            overlay.cursors.know(actors, connected: connectedActorNames)
+            overlay.updateReceiver()
+        }
     }
     /// xdive's own planner speaks under this name (the brain's PLANNER_NAME), so it has a voice of its own too.
     static let ownAgentName = "xdive"
@@ -1548,7 +1551,9 @@ final class AppState: ObservableObject {
             overlay.cursors.ask = { [weak self] id in await self?.exactWork(of: id) ?? [] }
             overlay.things.yours = { [weak self] in self.map { ($0.activeProfileName, $0.yourID) } }
             overlay.hand.onAsk = { [weak self] in self?.hearQuestion() }
-            overlay.hand.keep = { [weak self] in self?.saveDroppedPhoto($0, mimeType: "image/jpeg") }
+            overlay.hand.keep = { [weak self] in
+                self?.saveDroppedPhoto($0, mimeType: $0.starts(with: [0x89, 0x50]) ? "image/png" : "image/jpeg")
+            }
             overlay.whoIsAsked = { [weak self] in self?.whoIsAsked($0) }
         }
         overlay.actorActions = FloatingActorActionHandlers(
@@ -2450,21 +2455,22 @@ final class AppState: ObservableObject {
     }
 
     /// Normal typed messages route straight to connected peers over `actor_steer` (never an internal LLM).
-    func ask(_ text: String) {
+    @discardableResult func ask(_ text: String) -> Task<Bool, Never>? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
-        if stoppedByPermission(.typed) { return }
+        guard !t.isEmpty, !stoppedByPermission(.typed) else { return nil }
         peerDispatchError = nil
         let eventID = "room:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
         recordCoordinatorMessage(id: eventID, role: "user", text: t, partial: false, modality: "typed")
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let ok = await self.steerPeers(targetIDs: [], text: t)
-            if !ok {
-                self.peerDispatchError = "No AI could be reached. Click + to add one."
-            }
-        }
         draft = ""
+        return Task { @MainActor [weak self] in
+            guard let self else { return false }
+            let receipt = await self.steerPeersWithReceipt(targetIDs: [], text: t)
+            if !receipt.ok || !receipt.delivered {
+                self.peerDispatchError = "No AI could be reached. Click + to add one."
+                return false
+            }
+            return true
+        }
     }
 
     // MARK: - Popover Visibility & Sound Cue Context Sync
@@ -4698,10 +4704,10 @@ final class AppState: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         if actor.id == Self.ownAgentName {
-            ask(trimmed)
-            return true
+            return await ask(trimmed)?.value ?? false
         }
         defaults.set(actor.id, forKey: Self.lastWrittenTo)  // at once: the next thing you ask may be quicker than their answer
+        await MainActor.run { overlay.updateReceiver() }
         let socketPath = controlSocketPath
         let payload: [String: Any] = [
             "op": "actor_steer",
@@ -4713,8 +4719,9 @@ final class AppState: ObservableObject {
             return false
         }
         let inner = Self.unwrapSocketPayload(reply), ok = (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
-        if ok { written = (1, written.times + 1) }
-        return ok
+        guard ok, inner?["delivered"] as? Bool != false else { return false }
+        written = (1, written.times + 1)
+        return true
     }
 
     /// Where a photo dropped on an AI is kept so the AI can open it.

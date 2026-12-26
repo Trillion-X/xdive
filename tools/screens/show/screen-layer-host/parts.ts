@@ -7,6 +7,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** One family: 24 by 24, one thin line. A pen's row of data names its own. */
 const ICONS: Record<string, string> = {
+  Brush: 'M9.06 11.9l8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02Z',
+  Paper: 'M6 3h12a1 1 0 0 1 1 1v11l-5 6H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM14 21v-5a1 1 0 0 1 1-1h4',
   Pencil: 'M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5ZM15 5l4 4',
   Minus: 'M5 19 19 5',
   ArrowUpRight: 'M6 18 18 6M9 6h9v9',
@@ -87,7 +89,7 @@ export function divider(): HTMLSpanElement {
 
 /** The pointer as the pen's own tip: as thick as the line it draws, in its colour, with an edge that shows on anything. */
 export function penPointer(colour: string, width: number): string {
-  const size = Math.max(6, Math.min(64, width));
+  const size = Math.max(6, Math.min(120, width));
   const canvas = el('canvas', '', { width: (size + 6) * 2, height: (size + 6) * 2 });
   const draw = canvas.getContext('2d');
   if (!draw) return 'crosshair';
@@ -95,6 +97,11 @@ export function penPointer(colour: string, width: number): string {
   for (const [radius, fill] of [[size / 2 + 2, 'rgba(0, 0, 0, 0.35)'], [size / 2 + 1.5, 'white'], [size / 2, colour]] as const) {
     draw.beginPath();
     draw.arc(middle, middle, radius * 2, 0, Math.PI * 2);
+    // Through a brush or an eraser you see what's under it.
+    draw.globalCompositeOperation = 'destination-out';
+    draw.fillStyle = 'black';
+    draw.fill();
+    draw.globalCompositeOperation = 'source-over';
     draw.fillStyle = fill;
     draw.fill();
   }

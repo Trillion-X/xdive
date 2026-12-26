@@ -127,7 +127,8 @@ fn parse_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, Strin
                 content_length = val_trim
                     .parse::<usize>()
                     .map_err(|_| (400, "invalid Content-Length".to_string()))?;
-                if content_length > MAX_BODY_BYTES {
+                let limit = if path == "/mcp" { crate::shown::MAX_PAGE_REQUEST } else { MAX_BODY_BYTES };
+                if content_length > limit {
                     return Err((413, "request body too large".to_string()));
                 }
             }
@@ -185,7 +186,7 @@ fn split_path_query(target: &str) -> (String, HashMap<String, String>) {
     (path.to_string(), query)
 }
 
-fn percent_decode(input: &str) -> String {
+pub(crate) fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -266,8 +267,8 @@ fn write_raw_response(stream: &mut TcpStream, status: u16, content_type: &str, b
 /// Who may talk to this service from a browser: only the pages it serves itself. Native apps and
 /// command-line clients send no `Origin`. Any other website is refused, for plain requests, `/mcp`
 /// and WebSockets alike, and so is a website that points its own name at this computer.
-/// Opaque pages send `Origin: null`, which any website can also produce, so that is refused too.
-fn is_allowed_caller(headers: &HashMap<String, String>, bound_host: &str) -> bool {
+/// A sandboxed page may read its own files. Its null origin gives it no other access.
+fn is_allowed_caller(headers: &HashMap<String, String>, bound_host: &str, shown_file: bool) -> bool {
     let Some(authority) = headers.get("host").map(|h| h.to_ascii_lowercase()) else {
         return !headers.contains_key("origin");
     };
@@ -281,6 +282,9 @@ fn is_allowed_caller(headers: &HashMap<String, String>, bound_host: &str) -> boo
         || name.parse::<std::net::IpAddr>().is_ok();
     known_host
         && headers.get("origin").is_none_or(|origin| {
+            if shown_file && origin == "null" {
+                return true;
+            }
             let origin = origin.to_ascii_lowercase();
             origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) == Some(authority.as_str())
         })
@@ -406,12 +410,20 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         }
     };
 
-    if !is_allowed_caller(&req.headers, &state.config().http_host) {
+    let shown = req.path.strip_prefix("/shown/").filter(|_| {
+        matches!(req.method.as_str(), "GET" | "HEAD") && !req.headers.contains_key("upgrade")
+    });
+    if !is_allowed_caller(&req.headers, &state.config().http_host, shown.is_some()) {
         write_json_response(
             &mut stream,
             403,
             &json!({ "ok": false, "error": "this service only answers its own pages and apps on this computer" }),
         );
+        return;
+    }
+
+    if let Some(path) = shown {
+        let _ = crate::shown::serve(&state, &mut stream, path, req.method == "HEAD", req.headers.get("range").map(String::as_str));
         return;
     }
 
@@ -2323,6 +2335,7 @@ mod context_http_tests {
             "xdive_observe",
             "xdive_act",
             "xdive_mark",
+            "xdive_show",
             "xdive_decide",
             "xdive_set_target",
             "xdive_actors",

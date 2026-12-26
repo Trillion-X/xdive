@@ -1630,3 +1630,6 @@ fn wave8_wake_seeds_hub_control_and_cli_doctor_native_socket_http_and_ffi() {
     }));
     assert_eq!(confirm_ok["approved"], true);
 }
+
+#[path = "integration/shown.rs"]
+mod shown;

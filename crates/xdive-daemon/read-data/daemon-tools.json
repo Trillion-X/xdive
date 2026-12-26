@@ -6,6 +6,7 @@
     "People can click your cursor to write to you. Their words reach you as a normal message, or through xdive_listen while you wait.",
     "To use the screen, call xdive_act with the words you see on it, like click \"Send\". xdive_observe gives you a picture of the screen, xdive_elements the names on it.",
     "To show the person something on their screen, call xdive_mark with the words on it, like at \"Send\". Your cursor circles it. Do this whenever you talk about something they can see.",
+    "When you make a page from a drawing the person sent you, call xdive_show to put it on their drawing.",
     "To say something out loud, call xdive_say with one or two short sentences. To ask the person to choose, call xdive_decisions with a title and choices. To see who else is here, call xdive_actors.",
     "The person can stop you at any time. A refusal says why, and what to do next."
   ],
@@ -314,6 +315,31 @@
       "inputSchema": {
         "type": "object",
         "properties": {}
+      }
+    },
+    {
+      "id": "xdive_show",
+      "daemon_op": "show",
+      "mcp_exposed": true,
+      "unasked": true,
+      "description": "Puts the page you made right on the person's drawing. They can use it there. What you drew on that spot goes away when it comes. Call again with a new version and it stays where they put it. Your pictures of the screen leave it out. Give a page and its files a folder of their own. If you can't write files, give the page itself as HTML, name the pictures you got in it by their full paths, and they come along.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["page"],
+        "properties": {
+          "page": {
+            "type": "string",
+            "description": "The full path to an HTML file or a folder with index.html, an address (https:// or http://localhost:3000), or the page itself as HTML."
+          },
+          "on": {
+            "type": "string",
+            "description": "The name of the drawing, like drawing:ab12cd34. Leave it out for the last drawing the person sent you."
+          },
+          "title": {
+            "type": "string",
+            "description": "A few words for the page."
+          }
+        }
       }
     },
     {

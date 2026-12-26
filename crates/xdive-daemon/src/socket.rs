@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-const MAX_CONTROL_LINE_BYTES: usize = 1024 * 1024;
+const MAX_CONTROL_LINE_BYTES: usize = crate::shown::MAX_PAGE_REQUEST;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// An AI that goes, or that the person removes, ends its connection at once. This is only for when xDive itself stops.
 const PRESENT_POLL_TIMEOUT: Duration = Duration::from_secs(1);
@@ -850,6 +850,19 @@ pub fn dispatch_op(
             .voice_runtime()
             .speaker_gate()
             .enroll_voice_sample(state, req),
+        "show" => {
+            if state.is_kicked_request(client, req) {
+                return Err(DaemonError::Forbidden(crate::hub_ops::KICKED_REFUSAL_ERROR.to_string()));
+            }
+            let who = client.filter(|s| !s.is_empty()).ok_or_else(|| DaemonError::BadRequest("Show the page from your own chat.".into()))?;
+            let shown = crate::shown::show(state, req, who)?;
+            let clear = Map::from_iter([("client".to_string(), json!(who))]);
+            let place = ["x", "y", "width", "height"].map(|key| &shown["place"][key]);
+            if let Ok(screen) = state.computer_rpc().screen_of(state, &clear) {
+                let _ = screen.clear_marks(state, &clear, &[], Some(place));
+            }
+            Ok(shown)
+        }
         "observe" | "find" | "elements" | "act" | "mark" | "cursor" => {
             // Whom the person sent away neither sees the screen nor touches it.
             if state.is_kicked_request(client, req) {

@@ -3,6 +3,7 @@
 // Compiles the composable Screen-Layer Host into a zero-external-CDN,
 // self-contained browser bundle under tools/screens/show/built/:
 //   - screen-layer-host.{js,css,html}
+//   - sheet.html: the sheet of paper the app lays over a page that an AI made from a drawing
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -18,15 +19,18 @@ const SRC_DIR = resolve(SCREENS_ROOT, 'show', 'screen-layer-host');
 const OUT_DIR = resolve(SCREENS_ROOT, 'show', 'built');
 /** The same page, for the app without its service and for the page a friend opens. */
 const COPIES = [
-  { folder: resolve(REPO_ROOT, 'app', 'Sources', 'XdiveClient', 'Resources', 'ScreenLayer'), kinds: ['js', 'css', 'html'] },
-  { folder: resolve(REPO_ROOT, 'tools', 'share-live-screens-and-surfaces', 'show'), kinds: ['js', 'css'] },
+  {
+    folder: resolve(REPO_ROOT, 'app', 'Sources', 'XdiveClient', 'Resources', 'ScreenLayer'),
+    files: ['screen-layer-host.js', 'screen-layer-host.css', 'screen-layer-host.html', 'sheet.html'],
+  },
+  { folder: resolve(REPO_ROOT, 'tools', 'share-live-screens-and-surfaces', 'show'), files: ['screen-layer-host.js', 'screen-layer-host.css'] },
 ];
 
 const ENTRY_TS = resolve(SRC_DIR, 'index.ts');
-const SRC_CSS = resolve(SRC_DIR, 'screen-layer-host.css');
 const OUT_JS = resolve(OUT_DIR, 'screen-layer-host.js');
 const OUT_CSS = resolve(OUT_DIR, 'screen-layer-host.css');
 const OUT_HTML = resolve(OUT_DIR, 'screen-layer-host.html');
+const OUT_SHEET = resolve(OUT_DIR, 'sheet.html');
 
 function candidateNodeModulesDirs() {
   const devRoot = process.env.XDIVE_DEV_ROOT ? resolve(process.env.XDIVE_DEV_ROOT) : null;
@@ -130,24 +134,39 @@ export async function buildScreenLayerHost() {
   const esbuild = loadEsbuildApi();
   const nodePaths = candidateNodeModulesDirs();
 
-  await esbuild.build({
-    entryPoints: [ENTRY_TS],
-    bundle: true,
-    format: 'iife',
-    platform: 'browser',
-    target: 'es2022',
-    jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"' },
-    minify: true,
-    outfile: OUT_JS,
-    nodePaths,
-    plugins: [makeScreenLayerPlugin()],
-  });
+  // The app shows this in WebKit, down to macOS 14, and that has names of its own for some of the styles.
+  const styles = async (files, first = '') =>
+    (await esbuild.transform([first, ...files.map((file) => readFileSync(resolve(SRC_DIR, file), 'utf8'))].join('\n'), { loader: 'css', target: 'safari17' })).code;
+
+  const bundled = { bundle: true, format: 'iife', platform: 'browser', target: 'es2022', minify: true };
+  const [, sheet] = await Promise.all([
+    esbuild.build({
+      ...bundled,
+      entryPoints: [ENTRY_TS],
+      jsx: 'automatic',
+      define: { 'process.env.NODE_ENV': '"production"' },
+      outfile: OUT_JS,
+      nodePaths,
+      plugins: [makeScreenLayerPlugin()],
+    }),
+    esbuild.build({ ...bundled, entryPoints: [resolve(SRC_DIR, 'sheet-page.ts')], write: false }),
+  ]);
+  writeFileSync(OUT_SHEET, `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Your drawing</title>
+  <style>html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+${await styles(['sheet.css'])}</style>
+</head>
+<body>
+<script>${sheet.outputFiles[0].text.replaceAll('</script', '<\\/script')}</script>
+</body>
+</html>
+`, 'utf8');
 
   // Compose built CSS directly from canonical tools/screen-look tokens + component stylesheet.
-  const tokenCss = buildOverlayThemeStylesheet();
-  const componentCss = readFileSync(SRC_CSS, 'utf8');
-  writeFileSync(OUT_CSS, `${tokenCss}\n${componentCss}`, 'utf8');
+  writeFileSync(OUT_CSS, await styles(['screen-layer-host.css', 'sheet.css'], buildOverlayThemeStylesheet()), 'utf8');
 
   const html = `<!doctype html>
 <html lang="en">
@@ -165,10 +184,10 @@ export async function buildScreenLayerHost() {
 `;
   writeFileSync(OUT_HTML, html, 'utf8');
 
-  for (const { folder, kinds } of COPIES) {
+  for (const { folder, files } of COPIES) {
     if (!existsSync(dirname(folder))) continue;
     mkdirSync(folder, { recursive: true });
-    for (const kind of kinds) copyFileSync(resolve(OUT_DIR, `screen-layer-host.${kind}`), resolve(folder, `screen-layer-host.${kind}`));
+    for (const file of files) copyFileSync(resolve(OUT_DIR, file), resolve(folder, file));
   }
 
   return {
@@ -176,6 +195,7 @@ export async function buildScreenLayerHost() {
     js: { path: OUT_JS, bytes: statSync(OUT_JS).size },
     css: { path: OUT_CSS, bytes: statSync(OUT_CSS).size },
     html: { path: OUT_HTML, bytes: statSync(OUT_HTML).size },
+    sheet: { path: OUT_SHEET, bytes: statSync(OUT_SHEET).size },
   };
 }
 

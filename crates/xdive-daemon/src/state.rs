@@ -2106,6 +2106,7 @@ struct InnerState {
     kicked_actors: Vec<Value>,
     active_presents: Vec<ActivePresentHandle>,
     placed_items: Kept<Vec<Value>>,
+    shown_folders: Kept<BTreeMap<String, PathBuf>>,
     decisions: BTreeMap<String, Decision>,
     desk_events: VecDeque<DeskEvent>,
     next_desk_seq: u64,
@@ -2279,6 +2280,7 @@ impl DaemonState {
                 kicked_actors: init_kicked_actors,
                 active_presents: Vec::new(),
                 placed_items: Kept::default(),
+                shown_folders: Kept::default(),
                 decisions: BTreeMap::new(),
                 desk_events: VecDeque::with_capacity(DESK_EVENTS_MAX),
                 next_desk_seq: 1,
@@ -8566,6 +8568,7 @@ impl DaemonState {
             visit("replays", &mut own.sessions);
         }
         let mut board = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        visit("shown-folders", &mut board.shown_folders);
         visit("items", &mut board.placed_items);
         visit("layers", &mut board.layers);
         visit("links", &mut board.links);
@@ -8582,6 +8585,56 @@ impl DaemonState {
         if !board.placed_items.is_empty() {
             board.placed_items.retain(|item| item["persistence"] != "ephemeral" && item["kind"] != "voice-line" && !is_question(item));
         }
+    }
+
+    /// A step back can still bring up yesterday's page. A page on the board never expires.
+    pub(crate) fn tidy_shown_pages(&self) {
+        let Ok(data) = self.data_dir_resolved().canonicalize() else { return };
+        let pages = data.join("shown-pages");
+        if !pages.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(pages) else { return };
+        let mut old = HashSet::new();
+        for entry in entries.flatten() {
+            let Ok(info) = entry.metadata() else { continue };
+            let age = info.modified().ok().and_then(|t| t.elapsed().ok());
+            if info.is_dir() && age.is_some_and(|d| d.as_secs() > 86400) {
+                old.insert(entry.path());
+            }
+        }
+        if old.is_empty() {
+            return;
+        }
+        let mut board = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        for item in board.placed_items.iter() {
+            let Some(url) = item["data"]["url"].as_str() else { continue };
+            let Some((_, rest)) = url.split_once("/shown/") else { continue };
+            if let Some(folder) = board.shown_folders.get(rest.split('/').next().unwrap_or("")) {
+                for dir in folder.ancestors() {
+                    old.remove(dir);
+                }
+            }
+        }
+        old.retain(|dir| fs::remove_dir_all(dir).is_ok());
+        if !old.is_empty() {
+            board.shown_folders.retain(|_, folder| !folder.ancestors().any(|dir| old.contains(dir)));
+        }
+    }
+
+    pub(crate) fn shown_folder(&self, key: &str) -> Option<PathBuf> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).shown_folders.get(key).cloned()
+    }
+
+    /// The name a folder is served under. Nobody can guess it, and it stays the same.
+    pub(crate) fn key_for_folder(&self, folder: PathBuf) -> String {
+        let mut board = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if let Some((key, _)) = board.shown_folders.iter().find(|(_, path)| **path == folder) {
+            return key.clone();
+        }
+        let key = crate::surfaces_party::random_hex(16);
+        board.shown_folders.insert(key.clone(), folder);
+        key
     }
 
     pub fn snapshot_placed_items(&self) -> Vec<Value> {
@@ -8604,28 +8657,29 @@ impl DaemonState {
             .cloned()
     }
 
-    pub fn upsert_board_item(&self, mut item: Value) -> Value {
-        let id = item
-            .get("id")
-            .or_else(|| item.get("item_id"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+    pub fn upsert_board_item(&self, item: Value) -> Value {
+        let id = item.get("id").or_else(|| item.get("item_id")).and_then(Value::as_str).unwrap_or("").to_owned();
+        self.upsert_board_item_with(&id, |_| item).1
+    }
+
+    /// Work from the last saved item under the same lock. Two answers arriving together get different versions.
+    pub(crate) fn upsert_board_item_with(
+        &self,
+        id: &str,
+        make: impl FnOnce(Option<&Value>) -> Value,
+    ) -> (Option<Value>, Value) {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if !id.is_empty() {
-            let is_it = |it: &Value| {
-                it.get("id").and_then(|v| v.as_str()) == Some(id.as_str())
-                    || it.get("item_id").and_then(|v| v.as_str()) == Some(id.as_str())
-            };
-            if let Some(before) = guard.placed_items.iter().find(|it| is_it(it)) {
-                keep_own(before, &mut item);
-            }
+        let is_it = |it: &Value| !id.is_empty() && (it["id"] == id || it["item_id"] == id);
+        let previous = guard.placed_items.iter().find(|it| is_it(it)).cloned();
+        let mut item = make(previous.as_ref());
+        if let Some(before) = &previous {
+            keep_own(before, &mut item);
             guard.placed_items.retain(|it| !is_it(it));
         }
         guard.placed_items.push(item.clone());
         drop(guard);
         self.tell_sticker(&item);
-        item
+        (previous, item)
     }
 
     pub fn mutate_board_item<F>(&self, item_id: &str, f: F) -> Option<Value>

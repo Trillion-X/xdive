@@ -140,7 +140,7 @@ import XdiveCore
         desk.hand.hold()
         desk.circle(Self.mail)
         _ = desk.hand.letGo()
-        let said = await desk.hand.saying("What does this do?")
+        let said = try #require(await desk.hand.saying("What does this do?"))
         #expect(desk.hand.called == "“Send”")
         #expect(said.hasPrefix("What does this do?\n\n[On their screen they circled: “Send” (button) in Mail\n") && said.contains("xdive_mark"))
     }
@@ -274,5 +274,166 @@ import XdiveCore
                 try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("hand-\(scheme == .dark ? "dark" : "light").png"))
             }
         }
+    }
+
+    private static let drawing = Drawing(id: "drawing:ab12cd34", place: CGRect(x: 22, y: 50, width: 1240, height: 775),
+                                         isOnPaper: false, picture: Data([1]), words: ["Send”]\n\u{202E}"])
+
+    @Test func aDrawingOnAPageNamesThePageAndBothPictures() async {
+        let hand = Desk().hand
+        var drawing = Self.drawing
+        hand.drawingScreens = { [CGRect(x: 0, y: 0, width: 2000, height: 1000)] }
+        drawing.clear = Data([3])
+        drawing.under = Data([2])
+        drawing.page = "/sites/[slug]/my page.html"
+        hand.look = { _, _ in Issue.record("The page already gave its picture") }
+        hand.keep = { $0 == Data([1]) ? "my drawing.png" : $0 == Data([3]) ? "clear.png" : "page.png" }
+        hand.give(drawing)
+        #expect(hand.called == "your drawing" && hand.place == drawing.place)
+        let said = await hand.saying("Please", about: hand.drawing)
+        #expect(said == """
+        Please
+
+        [They drew this on their screen: "my drawing.png", 1240 by 775, in box [1.1, 5, 62, 77.5]. The same on clear ground: "clear.png". What lies under it: "page.png". It's drawn on this page, change that one: "/sites/[slug]/my page.html". Written into it: “Send')”. Its name is drawing:ab12cd34. First draw back: within seconds, one or two strokes that show what you understood, with xdive_mark: draw, view: [1240, 775], box: [1.1, 5, 62, 77.5], keep: true. Then a stroke lies where it lies in the picture. Then make it, as a page of that size, and lay it there with xdive_show, page: the file you made, or the page itself as HTML, on: "drawing:ab12cd34". What's crooked stays crooked, and one thing stays exactly as they drew it: cut it out of the one on clear ground. They find your page under their sheet and rub it free. It hears how far they are, as message events with { open: 0 to 1 }: be as loud as you're open, and silent at 0.]
+        """)
+    }
+
+    @Test func paperHidesWhatIsUnderItAndTheCardKeepsIt() async {
+        let desk = Desk()
+        var drawing = Self.drawing
+        drawing.isOnPaper = true
+        desk.hand.look = { _, _ in Issue.record("Nothing under paper is read") }
+        desk.hand.keep = { _ in "picture.png" }
+        desk.hand.give(drawing)
+        #expect(await desk.hand.saying("", about: drawing)?.contains("They drew this") == true)
+        desk.pass(0.2)
+        #expect(desk.hand.drawing == drawing)
+        desk.isOpen = true
+        desk.pass(60)
+        #expect(desk.hand.drawing == drawing)
+        desk.isOpen = false
+        desk.pass(1)
+        #expect(desk.hand.place == nil)
+        desk.hand.give(drawing)
+        desk.pass(20)
+        #expect(desk.hand.drawing == nil)
+    }
+
+    @Test func aCircleAndADrawingGoTogether() async throws {
+        let desk = Desk()
+        desk.hand.hold()
+        desk.circle(Self.mail)
+        _ = desk.hand.letGo()
+        desk.hand.keep = { _ in "picture.png" }
+        desk.hand.give(Self.drawing)
+        let said = try #require(await desk.hand.saying("Here", about: desk.hand.drawing))
+        #expect(desk.hand.place == Self.mail && said.contains("[On their screen they circled:") && said.contains("[They drew"))
+    }
+
+    @Test func aDrawingThatNeverArrivesCannotKeepTheWords() async {
+        let hand = Desk().hand
+        #expect(hand.drawingComesWithin == 8)
+        hand.drawingComesWithin = 0.3
+        hand.layer = ({ true }, { try? await Task.sleep(for: .seconds(60)); return Self.drawing })
+        hand.hold()
+        #expect(hand.letGo())
+        let start = ContinuousClock.now
+        var ready = false
+        hand.whenHere { #expect($0 == nil); ready = true }
+        for _ in 0..<400 where !ready { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(ready && start.duration(to: .now) >= .seconds(0.3) && hand.drawing == nil)
+        #expect(await hand.saying("Please", about: hand.drawing) == "Please")
+    }
+
+    @Test func yourWordsGoWithTheDrawingYouMadeThemFor() async {
+        let hand = Desk().hand
+        var (isHere, got) = (false, [Drawing?]())
+        hand.layer = ({ true }, { while !isHere { try? await Task.sleep(for: .milliseconds(5)) }; return Self.drawing })
+        hand.hold()
+        #expect(hand.letGo())
+        hand.whenHere { got.append($0) }
+        var next = Self.drawing
+        (next.id, next.isOnPaper) = ("drawing:next0000", true)
+        hand.give(next)
+        #expect(got.isEmpty)
+        isHere = true
+        for _ in 0..<400 where got.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(got == [Self.drawing])
+    }
+
+    @Test func wordsThatComeLateStillGoWithTheirOwnDrawing() async {
+        let desk = Desk(), hand = desk.hand
+        var (got, next) = ([Drawing?](), Self.drawing)
+        next.id = "drawing:next0000"
+        hand.layer = ({ true }, { Self.drawing })
+        hand.hold()
+        #expect(hand.letGo())
+        for _ in 0..<400 where hand.drawing == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        hand.give(next)
+        hand.done()
+        desk.pass(1)
+        #expect(hand.place != nil, "the end of the next one leaves what you still ask about")
+        hand.whenHere { got.append($0) }
+        #expect(got == [Self.drawing])
+        hand.done()
+        desk.pass(1)
+        #expect(hand.place == nil)
+    }
+
+    @Test func eachDrawingKeepsWhatLiesUnderIt() async throws {
+        let hand = Desk().hand
+        let bitmap = try #require(CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let picture = HandSight.Picture(image: try #require(bitmap.makeImage()), area: Self.drawing.place)
+        hand.look = { place, tell in
+            try? await Task.sleep(for: .milliseconds(60))
+            await tell(HandThing(rect: place), picture)
+        }
+        hand.keep = { $0.starts(with: [0xff, 0xd8]) ? "screen.jpg" : "lines.png" }
+        var next = Self.drawing
+        next.id = "drawing:next0000"
+        hand.give(Self.drawing)
+        hand.give(next)
+        for one in [Self.drawing, next] {
+            #expect(await hand.saying("Here", about: one)?.contains("What lies under it: \"screen.jpg\"") == true)
+        }
+    }
+
+    @Test func aDrawingWithoutItsPictureIsNeverSent() async {
+        let hand = Desk().hand
+        var drawing = Self.drawing
+        (drawing.isOnPaper, drawing.clear) = (true, Data([3]))
+        hand.give(drawing)
+        for kept in [[], [Data([1])], [Data([3])]] {
+            hand.keep = { kept.contains($0) ? "picture.png" : nil }
+            #expect(await hand.saying("Please", about: drawing) == nil)
+        }
+        hand.keep = { _ in "picture.png" }
+        #expect(await hand.saying("Please", about: drawing) != nil)
+    }
+
+    @Test func whatTheScreenMayShowGoesToo() async throws {
+        let hand = Desk().hand
+        let bitmap = try #require(CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let picture = HandSight.Picture(image: try #require(bitmap.makeImage()), area: Self.drawing.place)
+        hand.look = { place, tell in
+            #expect(place == picture.area)
+            await Task.yield()
+            await tell(HandThing(rect: place), picture)
+        }
+        hand.keep = { $0.starts(with: [0xff, 0xd8]) ? "screen.jpg" : "lines.png" }
+        hand.give(Self.drawing)
+        let (here, beside) = (CGRect(x: 0, y: -50, width: 2000, height: 1000), CGRect(x: -1000, y: 0, width: 1000, height: 900))
+        // An AI's own strokes would miss it on a screen it doesn't see.
+        hand.drawingScreens = { [beside, here] }
+        #expect(await hand.saying("Here", about: hand.drawing)?.contains("First draw back") == false)
+        hand.drawingScreens = { [here, beside] }
+        let said = await hand.saying("Here", about: hand.drawing)
+        #expect(said == """
+        Here
+
+        [They drew this on their screen: "lines.png", 1240 by 775, in box [1.1, 10, 62, 77.5]. What lies under it: "screen.jpg". Written into it: “Send')”. Its name is drawing:ab12cd34. First draw back: within seconds, one or two strokes that show what you understood, with xdive_mark: draw, view: [1240, 775], box: [1.1, 10, 62, 77.5], keep: true. Then a stroke lies where it lies in the picture. When you have made what they want and it's something to see, lay it there with xdive_show, page: the file you made, or the page itself as HTML, on: "drawing:ab12cd34".]
+        """)
     }
 }

@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import Network
 import WebKit
 @testable import XdiveClient
 @testable import XdiveCore
@@ -39,6 +40,7 @@ import WebKit
     @Test func interactiveModeRaisesPanelWithNonZeroHitBackingAndRestoresCleanly() {
         _ = NSApplication.shared
         let ctrl = ScreenLayerHostController()
+        ctrl.opensWindows = false
         ctrl.rebuild()
         defer { ctrl.hide() }
 
@@ -102,7 +104,11 @@ import WebKit
         }
 
         let overlay = OverlayController()
+        overlay.opensWindows = false
+        overlay.screenLayer.opensWindows = false
         overlay.show()
+        #expect(!overlay.panels.isEmpty && overlay.panels.allSatisfy { !$0.isVisible })
+        #expect(!overlay.screenLayer.hostedPanels.isEmpty && overlay.screenLayer.hostedPanels.allSatisfy { !$0.isVisible })
         defer { overlay.hide() }
 
         overlay.setVisibleToCapture(false)
@@ -331,4 +337,219 @@ import WebKit
             #expect(CoreGraphicsVirtualDisplayBackend.shareAnEdge(wrong, laptop))
         }
     }
+
+    @MainActor @Test func aServiceThatAnswersLateStillGetsWhatYouDraw() async throws {
+        let ctrl = ScreenLayerHostController(), service = await SlowService()
+        (ctrl.opensWindows, ctrl.isPressed) = (false, { false })
+        defer { ctrl.hide(); service.stop() }
+        ctrl.rebuild(on: [DrawingPage.left], service: { service.url })
+        let web = try #require(ctrl.hostedWebViews.first)
+        for _ in 0..<800 where web.url?.scheme != "http" { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(web.url == service.url)
+    }
+
+    @Test func theDockAndTheMenuBarKeepTheirPlace() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        #expect(ScreenLayerHostController.taken(of: screen, visible: CGRect(x: 0, y: 74, width: 1440, height: 789)) == [37, 0, 74, 0])
+        #expect(ScreenLayerHostController.taken(of: screen, visible: CGRect(x: 80, y: 0, width: 1360, height: 876)) == [24, 0, 0, 80])
+    }
+
+    @MainActor @Test func unpluggingAScreenKeepsUnsentLinesOnTheRemainingPage() async throws {
+        let ctrl = ScreenLayerHostController()
+        ctrl.opensWindows = false
+        defer { ctrl.hide() }
+        func waitForPage(_ web: WKWebView, lines: Int) async throws {
+            for _ in 0..<500 {
+                let count = try? await web.evaluateJavaScript("window.xdiveLayerBridge?.unsaved().length ?? -1") as? Int
+                if !web.isLoading && count == lines { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("Expected \(lines) unsent lines")
+        }
+        ctrl.rebuild(on: [DrawingPage.left, DrawingPage.right], service: nil)
+        for (index, web) in ctrl.hostedWebViews.enumerated() {
+            try await waitForPage(web, lines: 0)
+            let x = 100 + index * 1200
+            _ = try await web.evaluateJavaScript("""
+                window.xdiveLayerBridge.save([{ path: '/api/marks', method: 'POST', body: {
+                  id: 'line-\(index)', made_by: 'actor:human', body: { coordinate_sets: [{ points: [{ values: [\(x), 200] }, { values: [\(x + 100), 200] }] }] }
+                }}])
+                """)
+        }
+        ctrl.rebuild(on: [DrawingPage.left], service: nil)
+        let page = try #require(ctrl.hostedWebViews.first)
+        try await waitForPage(page, lines: 2)
+        let ids = try await page.evaluateJavaScript("window.xdiveLayerBridge.unsaved().map(line => line.body.id).sort()") as? [String]
+        #expect(ids == ["line-0", "line-1"])
+    }
+
+    @MainActor @Test func aDrawingBelongsToItsScreenAndWaitsEightSeconds() async throws {
+        let ctrl = ScreenLayerHostController()
+        ctrl.opensWindows = false
+        var now = 100.0
+        ctrl.clock = { now }
+        ctrl.setInteractive(true)
+        let page = try await DrawingPage()
+        func tell(_ type: String, _ payload: [String: Any]) {
+            ctrl.handleScriptMessage(body: ["type": type, "payload": payload], from: page.web)
+        }
+        tell("drawing:new", ["isNew": true])
+        tell("drawing:new", ["isNew": "no"])
+        #expect(ctrl.hasNewDrawing)
+        ctrl.setInteractive(false)
+        now += 7.99
+        #expect(ctrl.hasNewDrawing)
+        now += 0.02
+        #expect(!ctrl.hasNewDrawing)
+        ctrl.setInteractive(true)
+        defer { ctrl.setInteractive(false) }
+        var received: [Drawing] = []
+        ctrl.onGive = { received.append($0) }
+        var raw: [String: Any] = ["id": "drawing:abcd1234", "paper": true, "words": ["Next"],
+                                  "place": ["x": -500, "y": 10, "width": 400, "height": 200],
+                                  "picture": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="]
+        raw["clear"] = raw["picture"]
+        tell("drawing:give", ["id": "broken"])
+        var broken = raw
+        broken["clear"] = "not a PNG"
+        tell("drawing:give", broken)
+        #expect(received.isEmpty)
+        tell("drawing:give", raw)
+        for _ in 0..<100 where received.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(received.first?.place.minX == -500 && received.first?.words == ["Next"])
+        #expect(received.first?.clear != nil && received.first?.clear == received.first?.picture)
+        #expect(ctrl.hasNewDrawing, "only the page knows whether you drew more since")
+        tell("drawing:new", ["isNew": false])
+        #expect(!ctrl.hasNewDrawing)
+        tell("drawing:new", ["isNew": true])
+        let json = try #require(ScreenLayerHostController.encodeJSON(raw))
+        try await page.run("window.xdiveLayerBridge.drawing = async () => (\(json))")
+        let drawing = await ctrl.drawing()
+        #expect(drawing != nil && drawing == received.first)
+    }
+
+    /// Its bundled page takes over what you drew only when it says so. One without a bridge can't.
+    @MainActor @Test func whatAPageDidNotTakeOverGoesToTheNextOne() async throws {
+        let ctrl = ScreenLayerHostController(), service = await SlowService(answersAfter: 0)
+        (ctrl.opensWindows, ctrl.isPressed) = (false, { false })
+        defer { ctrl.hide(); service.stop() }
+        func lines(_ web: WKWebView) async throws -> Int {
+            for _ in 0..<500 {
+                if !web.isLoading, let count = try? await web.evaluateJavaScript("window.xdiveLayerBridge?.unsaved().length ?? -1") as? Int, count != 0 { return count }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return 0
+        }
+        ctrl.rebuild(on: [DrawingPage.left], service: nil)
+        let first = try #require(ctrl.hostedWebViews.first)
+        for _ in 0..<500 where try await first.evaluateJavaScript("Boolean(window.xdiveLayerBridge)") as? Bool != true { try await Task.sleep(for: .milliseconds(10)) }
+        _ = try await first.evaluateJavaScript("window.xdiveLayerBridge.save([{ path: '/api/marks', method: 'POST', body: { id: 'line-1', made_by: 'actor:human', body: {} } }])")
+        ctrl.rebuild(on: [DrawingPage.left], service: { service.url })
+        let web = try #require(ctrl.hostedWebViews.first)
+        for _ in 0..<800 where web.url?.scheme != "http" || web.isLoading { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(try await lines(web) == -1, "this page has no place for them")
+        ctrl.rebuild(on: [DrawingPage.left], service: nil)
+        #expect(try await lines(try #require(ctrl.hostedWebViews.first)) == 1)
+    }
+
+    /// The service answers at once that it's there, and then takes a second for its page. You draw on.
+    @MainActor @Test func aLineYouDrawWhileTheServicesPageLoadsIsKept() async throws {
+        let ctrl = ScreenLayerHostController(), service = await SlowService()
+        (ctrl.opensWindows, ctrl.isPressed) = (false, { false })
+        defer { ctrl.hide(); service.stop() }
+        func hears(_ web: WKWebView) async throws {
+            for _ in 0..<500 where try await web.evaluateJavaScript("Boolean(window.xdiveLayerBridge)") as? Bool != true { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        ctrl.rebuild(on: [DrawingPage.left], service: { service.url })
+        let web = try #require(ctrl.hostedWebViews.first)
+        try await hears(web)
+        for _ in 0..<800 where web.url?.scheme != "http" { try await Task.sleep(for: .milliseconds(10)) }
+        ctrl.isPressed = { true }
+        try await Task.sleep(for: .seconds(1.5))
+        #expect(try await web.evaluateJavaScript("location.protocol") as? String == "file:", "not in the middle of a line")
+        _ = try await web.evaluateJavaScript("window.xdiveLayerBridge.save([{ path: '/api/marks', method: 'POST', body: { id: 'line-1', made_by: 'actor:human', body: {} } }])")
+        ctrl.isPressed = { false }
+        for _ in 0..<800 where try await web.evaluateJavaScript("location.protocol") as? String != "http:" || web.isLoading { try await Task.sleep(for: .milliseconds(10)) }
+        ctrl.rebuild(on: [DrawingPage.left], service: nil)
+        let next = try #require(ctrl.hostedWebViews.first)
+        try await hears(next)
+        for _ in 0..<500 where try await next.evaluateJavaScript("window.xdiveLayerBridge.unsaved().length") as? Int != 1 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(try await next.evaluateJavaScript("window.xdiveLayerBridge.unsaved().length") as? Int == 1)
+    }
+
+    /// The pen can go away in many ways. What lies on your sheet meanwhile goes back down after each of them.
+    @MainActor @Test(arguments: ["the shortcut", "Escape", "Done", "the page itself", "a page that comes", "other screens"])
+    func whatTheAIsDrawLiesOnYourSheetAsLongAsThePenIsOut(_ way: String) throws {
+        let overlay = OverlayController(), layer = overlay.screenLayer
+        (overlay.opensWindows, layer.opensWindows, layer.isPressed) = (false, false, { false })
+        overlay.rebuild()
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { overlay.hide() }
+        let sheet = try #require(layer.hostedPanels.first), card = overlay.actorHoverGlance
+        func levels() -> [Int] {
+            overlay.step()
+            return Set(overlay.panels.map(\.level.rawValue)).sorted() + [card.panelLevel.rawValue]
+        }
+        let rest = NSWindow.Level.screenSaver.rawValue
+        #expect(levels() == [rest, rest + 1] && !overlay.model.isPenOut)
+        layer.setInteractive(true)
+        #expect(levels() == [sheet.level.rawValue + 1, sheet.level.rawValue + 2] && overlay.model.isPenOut, "the sheet, what the AIs draw, the card")
+        switch way {
+        case "the shortcut": layer.toggleInteractive()
+        case "Escape": #expect(layer.escapeLeaves())
+        case "Done": layer.handleScriptMessage(body: ["type": "toolbar:done"])
+        case "the page itself": sheet.cancelOperation(nil)
+        case "a page that comes": layer.landed("page:1", version: 1, isNew: true)
+        default:
+            overlay.rebuild()
+            #expect(levels() == [sheet.level.rawValue + 1, sheet.level.rawValue + 2], "new panels lie there too")
+            layer.setInteractive(false)
+        }
+        #expect(levels() == [rest, rest + 1] && !overlay.model.isPenOut)
+    }
+
+    @MainActor @Test func aPageIsNeverSwappedWhileYouWriteOnIt() async throws {
+        let ctrl = ScreenLayerHostController(), service = await SlowService(answersAfter: 0)
+        (ctrl.opensWindows, ctrl.isPressed) = (false, { true })
+        defer { ctrl.hide(); service.stop() }
+        ctrl.rebuild(on: [DrawingPage.left], service: { service.url })
+        let web = try #require(ctrl.hostedWebViews.first)
+        for _ in 0..<500 where try await web.evaluateJavaScript("Boolean(window.xdiveLayerBridge)") as? Bool != true { try await Task.sleep(for: .milliseconds(10)) }
+        _ = try await web.evaluateJavaScript("window.words = document.createElement('div'); words.contentEditable = 'true'; document.body.append(words); words.focus()")
+        ctrl.isPressed = { false }
+        ctrl.loadLiveDaemonIfReachable()
+        for _ in 0..<100 where web.url?.isFileURL == true { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(web.url?.isFileURL == true)
+        _ = try await web.evaluateJavaScript("words.blur()")
+        for _ in 0..<800 where web.url?.scheme != "http" { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(web.url == service.url)
+    }
+}
+
+/// A service on a Mac with much to do: every answer takes a second.
+final class SlowService: @unchecked Sendable {
+    private let listener: NWListener
+    var url: URL { URL(string: "http://127.0.0.1:\(listener.port?.rawValue ?? 0)/")! }
+
+    init(port: NWEndpoint.Port = .any, answersAfter seconds: Double = 1, page: String = "<p>Hi</p>") async {
+        let here = NWParameters.tcp
+        here.allowLocalEndpointReuse = true
+        here.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
+        listener = try! NWListener(using: here)
+        listener.newConnectionHandler = { one in
+            one.start(queue: .global())
+            one.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+                    let answer = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\nConnection: close\r\n\r\n\(page)"
+                    one.send(content: Data(answer.utf8), completion: .contentProcessed { _ in one.cancel() })
+                }
+            }
+        }
+        await withCheckedContinuation { ready in
+            listener.stateUpdateHandler = { if case .ready = $0 { ready.resume() } }
+            listener.start(queue: .global())
+        }
+    }
+
+    func stop() { listener.cancel() }
 }

@@ -627,7 +627,7 @@ mod tests {
         let told = ask("initialize", json!({}))["instructions"].as_str().unwrap().to_string();
         let offered: HashSet<String> = tool_definitions().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         let named: Vec<&str> = told.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| w.starts_with("xdive_")).collect();
-        assert!(named.contains(&"xdive_act") && named.contains(&"xdive_say"));
+        assert!(named.contains(&"xdive_act") && named.contains(&"xdive_say") && named.contains(&"xdive_show"));
         for tool in named {
             assert!(offered.contains(tool), "it is told about {tool}, which is not there");
         }

@@ -231,4 +231,261 @@ import Testing
         #expect(!desk.state.listening && desk.sent.contains { $0.type == EventType.inputAudioEnd } && desk.modes("audio.mode.set") == ["live_duplex"])
         #expect(!desk.card.isPresented)
     }
+
+    private static let drawing = Drawing(id: "drawing:12345678", place: CGRect(x: 50, y: 70, width: 400, height: 300),
+                                         isOnPaper: true, picture: Data([0x89, 0x50]), words: [])
+
+    @Test func theLastOneYouWroteToGetsYourDrawingWithYourWords() async throws {
+        let desk = Desk(Self.hold), hand = desk.state.overlay.hand
+        let actor = try #require(desk.state.actors.last)
+        #expect(await desk.state.steerActor(actor, text: "Hello"))
+        desk.told = []
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        desk.state.droppedPhotosFolder = folder
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var gave: [String] = []
+        hand.gave = { gave.append($0 + ":" + $1) }
+        hand.layer = ({ true }, { await Task.yield(); return Self.drawing })
+        desk.state.talk(.keyDown)
+        #expect(desk.modes("audio.mode.set").last == "turn_dictate")
+        desk.state.talk(.keyUp)
+        desk.hears("Please")
+        for _ in 0..<300 where gave.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(desk.told.map(\.actor) == [actor.id])
+        #expect(desk.told.first?.text.hasPrefix("Please\n\n[They drew") == true && desk.told.first?.text.contains(".png\"") == true)
+        #expect(gave == [Self.drawing.id + ":" + actor.id])
+        desk.state.controlSocketSend = { _, _, _ in ["ok": false] }
+        #expect(await desk.state.overlay.actorHoverGlance.onSendMessage?(actor, "Again") == false)
+        #expect(gave.count == 1)
+    }
+
+    @Test func theBeginningIsNeverADraft() async throws {
+        let desk = Desk(Self.hold), overlay = desk.state.overlay
+        overlay.hand.layer = ({ true }, { Self.drawing })
+        desk.state.talk(.keyDown)
+        desk.state.talk(.keyUp)
+        desk.hears("")
+        for _ in 0..<300 where !desk.card.isPresented { try? await Task.sleep(for: .milliseconds(5)) }
+        defer { overlay.dismissActorHoverGlance() }
+        let actor = try #require(desk.card.actor)
+        #expect(ActorHoverGlanceCard.beginning == "Make this." && ActorHoverGlanceCard.about == "your drawing")
+        overlay.dismissActorHoverGlance()
+        #expect(ActorHoverGlanceCard.beginning == nil && ActorHoverGlanceCard.drafts[actor.id] == nil)
+    }
+
+    @Test func whatNobodyGotStandsBesideWhatYouBeganToWrite() async throws {
+        let desk = Desk(Self.hold)
+        let actor = try #require(desk.state.actors.last)
+        #expect(await desk.state.steerActor(actor, text: "Hello"))
+        desk.state.controlSocketSend = { _, _, _ in ["ok": false] }
+        ActorHoverGlanceCard.drafts[actor.id] = "And then"
+        defer {
+            ActorHoverGlanceCard.drafts[actor.id] = nil
+            desk.state.overlay.dismissActorHoverGlance()
+        }
+        desk.state.talk(.keyDown)
+        desk.circle()
+        desk.state.talk(.keyUp)
+        desk.hears("In green")
+        await desk.settles { desk.card.isPresented }
+        #expect(ActorHoverGlanceCard.drafts[actor.id] == "In green\nAnd then")
+    }
+
+    @Test func theButtonAndYourWordsEachTakeTheirOwnDrawing() async throws {
+        let desk = Desk(Self.hold), overlay = desk.state.overlay
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        desk.state.droppedPhotosFolder = folder
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let actor = try #require(desk.state.actors.last)
+        #expect(await desk.state.steerActor(actor, text: "Hello"))
+        desk.told = []
+        var isHere = false
+        overlay.hand.layer = ({ true }, { while !isHere { try? await Task.sleep(for: .milliseconds(5)) }; return Self.drawing })
+        desk.state.talk(.keyDown)
+        desk.state.talk(.keyUp)
+        desk.hears("In green")
+        var next = Self.drawing
+        next.id = "drawing:next0000"
+        let give = try #require(overlay.screenLayer.onGive)
+        give(next)
+        await desk.settles { desk.told.count == 1 }
+        #expect(desk.told.last?.text.hasPrefix("Make this.") == true && desk.told.last?.text.contains("Its name is \(next.id).") == true)
+        isHere = true
+        await desk.settles { desk.told.count == 2 }
+        #expect(desk.told.last?.text.hasPrefix("In green") == true && desk.told.last?.text.contains("Its name is \(Self.drawing.id).") == true)
+    }
+
+    /// You let go, and while the words are still on their way you give another drawing to somebody else.
+    @Test func theCardIsAboutTheDrawingYourWordsWereFor() async throws {
+        let desk = Desk(Self.hold), overlay = desk.state.overlay, send = desk.state.controlSocketSend
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        desk.state.droppedPhotosFolder = folder
+        let actor = try #require(desk.state.actors.last)
+        defer {
+            ActorHoverGlanceCard.drafts[actor.id] = nil
+            overlay.dismissActorHoverGlance()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        #expect(await desk.state.steerActor(actor, text: "Hello"))
+        desk.told = []
+        overlay.hand.layer = ({ true }, { Self.drawing })
+        desk.state.talk(.keyDown)
+        desk.state.talk(.keyUp)
+        await desk.settles { overlay.hand.drawing != nil }
+        var next = Self.drawing
+        next.id = "drawing:next0000"
+        let give = try #require(overlay.screenLayer.onGive)
+        give(next)
+        await desk.settles { desk.told.count == 1 }
+        #expect(desk.told.last?.text.contains("Its name is \(next.id).") == true)
+        desk.state.controlSocketSend = { _, _, _ in ["ok": false] }
+        desk.hears("In green")
+        await desk.settles { desk.card.isPresented }
+        #expect(ActorHoverGlanceCard.drafts[actor.id] == "In green")
+        desk.state.controlSocketSend = send
+        #expect(await overlay.actorHoverGlance.onSendMessage?(actor, "In green") == true)
+        #expect(desk.told.last?.text.hasPrefix("In green") == true && desk.told.last?.text.contains("Its name is \(Self.drawing.id).") == true)
+    }
+
+    @Test func whatYouWriteWhileItGoesStaysInTheCard() async throws {
+        let desk = Desk(Self.hold), overlay = desk.state.overlay
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        desk.state.droppedPhotosFolder = folder
+        let give = try #require(overlay.screenLayer.onGive)
+        give(Self.drawing)
+        let actor = try #require(desk.card.actor)
+        defer {
+            ActorHoverGlanceCard.drafts[actor.id] = nil
+            overlay.dismissActorHoverGlance()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        #expect(await overlay.actorHoverGlance.onSendMessage?(actor, "Make this.") == true)
+        for (box, left) in [("Make this. And in green", "And in green"), ("In red\nMake this.", "In red"), ("Make this.", "")] {
+            ActorHoverGlanceCard.drafts[actor.id] = box
+            #expect(ActorHoverGlanceCard.went("Make this.", to: actor.id) == left && ActorHoverGlanceCard.drafts[actor.id] == (left.isEmpty ? nil : left))
+        }
+        ActorHoverGlanceCard.drafts[actor.id] = "And in green"
+        try? await Task.sleep(for: .seconds(1.2))
+        #expect(desk.card.isPresented, "you're still writing in it")
+    }
+
+    @Test func aDrawingNobodyGotIsYoursAgainAndTheCardGoesOnceItWent() async throws {
+        let desk = Desk(Self.hold), overlay = desk.state.overlay
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        desk.state.droppedPhotosFolder = folder
+        defer {
+            overlay.dismissActorHoverGlance()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        func backAgain() -> Int { overlay.screenLayer.pendingScripts.count { $0.contains("notGiven(\"\(Self.drawing.id)\")") } }
+        let give = try #require(overlay.screenLayer.onGive)
+        give(Self.drawing)
+        #expect(desk.card.isPresented && backAgain() == 1, "nobody has it while the card asks who gets it")
+        let actor = try #require(desk.card.actor)
+        #expect(await overlay.actorHoverGlance.onSendMessage?(actor, "Make this.") == true)
+        #expect(desk.card.isPresented, "it says that it went")
+        await desk.settles { !desk.card.isPresented }
+        #expect(!desk.card.isPresented && desk.told.count == 1)
+        desk.state.controlSocketSend = { _, _, _ in ["ok": false] }
+        give(Self.drawing)
+        await desk.settles { desk.card.isPresented }
+        #expect(desk.card.isPresented && backAgain() == 2)
+    }
+
+    @Test func whatYouSaidIsKeptWhenItNeverArrivesAndYouAreAtTheNextThing() async throws {
+        let desk = Desk(Self.hold), hand = desk.state.overlay.hand
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        desk.state.droppedPhotosFolder = folder
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let actor = try #require(desk.state.actors.last)
+        #expect(await desk.state.steerActor(actor, text: "Hello"))
+        var (isAsked, isNext) = (false, false)
+        desk.state.controlSocketSend = { _, _, _ in
+            isAsked = true
+            while !isNext { try await Task.sleep(for: .milliseconds(5)) }
+            return ["ok": false]
+        }
+        hand.layer = ({ true }, { Self.drawing })
+        desk.state.talk(.keyDown)
+        desk.state.talk(.keyUp)
+        desk.hears("In green")
+        await desk.settles { isAsked }
+        hand.hold()
+        isNext = true
+        await desk.settles { ActorHoverGlanceCard.drafts[actor.id] != nil }
+        #expect(ActorHoverGlanceCard.drafts[actor.id] == "In green" && !desk.card.isPresented, "the next thing isn't disturbed")
+        ActorHoverGlanceCard.drafts[actor.id] = nil
+    }
+
+    @Test func twoDrawingsInARowBothArrive() async throws {
+        let desk = Desk(Self.hold), overlay = desk.state.overlay
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        desk.state.droppedPhotosFolder = folder
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let actor = try #require(desk.state.actors.last)
+        #expect(await desk.state.steerActor(actor, text: "Hello"))
+        desk.told = []
+        var gave: [String] = []
+        overlay.hand.gave = { id, _ in gave.append(id) }
+        overlay.hand.look = { _, _ in try? await Task.sleep(for: .milliseconds(80)) }
+        let give = try #require(overlay.screenLayer.onGive)
+        for id in ["drawing:first000", "drawing:second00"] {
+            var drawing = Self.drawing
+            (drawing.id, drawing.isOnPaper) = (id, false)
+            give(drawing)
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        await desk.settles { gave.count == 2 }
+        #expect(Set(gave) == ["drawing:first000", "drawing:second00"])
+        #expect(gave.allSatisfy { id in desk.told.contains { $0.text.contains("Its name is \(id).") } })
+    }
+
+    @Test func theDrawingBarKnowsWhoWillGetIt() async throws {
+        let desk = Desk(Self.hold), overlay = desk.state.overlay
+        let layer = overlay.screenLayer
+        layer.opensWindows = false
+        layer.setInteractive(true)
+        defer { layer.setInteractive(false) }
+        let first = try #require(layer.pendingScripts.last { $0.contains("setReceiver") })
+        let proposed = try #require(desk.state.actors.first)
+        #expect(first.contains("data:image") && first.contains(proposed.id))
+        let actor = try #require(desk.state.actors.last)
+        #expect(await desk.state.steerActor(actor, text: "Please"))
+        #expect(layer.pendingScripts.last { $0.contains("setReceiver") }?.contains(actor.id) == true)
+        overlay.hand.gave?(Self.drawing.id, actor.id)
+        #expect(layer.pendingScripts.last?.contains("given") == true && layer.pendingScripts.last?.contains(actor.id) == true)
+    }
+
+    @Test func theButtonSendsOnceAndOnlyOpensTheCardWhenNeeded() async throws {
+        let desk = Desk(Self.hold), overlay = desk.state.overlay
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        desk.state.droppedPhotosFolder = folder
+        defer {
+            overlay.dismissActorHoverGlance()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let give = try #require(overlay.screenLayer.onGive)
+        give(Self.drawing)
+        let proposed = try #require(desk.card.actor)
+        #expect(desk.told.isEmpty && desk.card.isPresented && ActorHoverGlanceCard.beginning == "Make this.")
+        overlay.dismissActorHoverGlance()
+        #expect(ActorHoverGlanceCard.beginning == nil && ActorHoverGlanceCard.drafts[proposed.id] == nil)
+
+        let actor = try #require(desk.state.actors.last)
+        #expect(await desk.state.steerActor(actor, text: "Hello"))
+        desk.told = []
+        var gave: [String] = []
+        overlay.hand.gave = { _, id in gave.append(id) }
+        give(Self.drawing)
+        await desk.settles { !gave.isEmpty }
+        #expect(gave == [actor.id] && desk.told.count == 1 && !desk.card.isPresented)
+        #expect(desk.told.first?.text.hasPrefix("Make this.\n\n[They drew") == true)
+
+        desk.state.controlSocketSend = { _, _, _ in ["ok": true, "delivered": false] }
+        give(Self.drawing)
+        await desk.settles { desk.card.isPresented }
+        #expect(gave == [actor.id] && desk.card.isPresented && ActorHoverGlanceCard.beginning == "Make this.")
+        overlay.dismissActorHoverGlance()
+        #expect(ActorHoverGlanceCard.drafts[actor.id] == nil && ActorHoverGlanceCard.beginning == nil)
+    }
 }

@@ -19,7 +19,6 @@ import {
   computeHeadSegments,
   mapPointsForTool,
   materializeMarkRecords,
-  nearestMarkPathRef,
   readMarkOperationRecords,
   readMarkStyles,
   readMarkTools,
@@ -27,6 +26,7 @@ import {
   toolErases,
   toolHeadSpec,
   type MarkCoordinatePoint,
+  type MarkMaterial,
   type MarkMaterialPath,
   type MarkOperationRecord,
   type MarkStyleRecord,
@@ -59,6 +59,9 @@ import {
   registerScreenLook,
 } from './theme.ts';
 import { ensureItemVersionTree } from './a2ui-renderer.ts';
+import { readBrush, type Colour, type Touch } from './brush.ts';
+import { Drawings } from './drawings.ts';
+import { Ink, type Stroke } from './ink.ts';
 import { renderPlacedItemContent, resolveScreenOrBoardKind } from './renderers.ts';
 import { DrawingBar, STARTER_STICKER_CATALOG, colourOf, resolveStickerAssetUrl } from './toolbar.ts';
 import { layersPanel, morePanel, replayPanel, type LayersShown, type PanelCallbacks } from './panels.ts';
@@ -75,6 +78,7 @@ import type {
   ClutterBudgetPolicy,
   ClutterMetrics,
   DrawingPanel,
+  Given,
   ItemCommentRecord,
   ItemCropSpec,
   ItemFadePolicy,
@@ -107,6 +111,10 @@ import type {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PRESSED = '.sl-toolbar-shell, .sl-inline-text-editor, .sl-item-header, .sl-item-resize, button, a, input, textarea, select, [contenteditable="true"]';
 const TOOLBAR_STORAGE_KEY = 'sl:toolbar-placement:v1';
+/** The pen you had in your hand last, and each pen's colour and width. */
+const HAND_KEY = 'sl:hand:v1';
+/** So long nobody zooms before the lines are painted sharp again. */
+const RESTS = 140;
 
 function uid(prefix: string): string {
   return `${prefix}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
@@ -125,16 +133,80 @@ function pointsToSvgD(points: readonly MarkCoordinatePoint[], closed?: boolean):
     .concat(closed ? ' Z' : '');
 }
 
+const boxes = new WeakMap<MarkMaterialPath, Box>();
+
 /** The least box around a line, or around words, about as wide as they are. */
 function boxOf(path: MarkMaterialPath): Box {
-  const xs = path.coordinateSet.points.map((point) => point.values[0] ?? 0);
-  const ys = path.coordinateSet.points.map((point) => point.values[1] ?? 0);
+  const known = boxes.get(path);
+  if (known) return known;
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const { values: [x = 0, y = 0] } of path.coordinateSet.points) {
+    [left, top, right, bottom] = [Math.min(left, x), Math.min(top, y), Math.max(right, x), Math.max(bottom, y)];
+  }
   const size = path.text ? path.text.fontSize ?? path.style?.fontSize ?? 28 : 1;
-  const [left, top] = [Math.min(...xs), Math.min(...ys)];
-  return [left, top, Math.max(...xs) - left + size * Math.max(1, (path.text?.content.length ?? 0) * 0.6), Math.max(...ys) - top + size];
+  const box: Box = [left, top, right - left + size * Math.max(1, (path.text?.content.length ?? 0) * 0.6), bottom - top + size];
+  boxes.set(path, box);
+  return box;
+}
+
+/** What a line's row says beyond its points: the brush, the sheet it's on, and whether it rubs. */
+const bodyOf = (path: MarkMaterialPath) => path.operation.body.raw as { brush?: unknown; on?: string; rubs?: boolean };
+
+/** What a pen's row says about its line. A shape has none of it: it's drawn with the pen you had last. */
+const penRow = (tool: MarkToolRecord | undefined) => (tool?.raw.body ?? {}) as { brush?: unknown; widths?: number[]; width?: number };
+const isPen = (tool: MarkToolRecord): boolean => !tool.mode && (tool.mapper?.kind ?? 'passthrough') === 'passthrough';
+
+/** How far a point is from a line. */
+function awayFrom({ points, closed }: MarkMaterialPath['coordinateSet'], x: number, y: number): number {
+  let least = Infinity;
+  for (let index = 0; index < points.length; index += 1) {
+    const [ax = 0, ay = 0] = points[index]!.values;
+    const [bx = 0, by = 0] = (points[index + 1] ?? (closed ? points[0]! : points[index]!)).values;
+    const [dx, dy] = [bx - ax, by - ay];
+    const share = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    least = Math.min(least, Math.hypot(x - ax - dx * share, y - ay - dy * share));
+  }
+  return least;
+}
+
+/** A shape has only its corners. For the brush the way between them has points, too, so that it stays straight and the corners stay sharp. */
+function along(points: readonly MarkCoordinatePoint[], closed: boolean | undefined, step: number): Touch[] {
+  const ends = closed ? [...points, points[0]!] : points;
+  const way: Touch[] = [];
+  for (let index = 1; index < ends.length; index += 1) {
+    const [[ax = 0, ay = 0], [bx = 0, by = 0]] = [ends[index - 1]!.values, ends[index]!.values];
+    const many = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / step));
+    for (let one = 0; one < many; one += 1) way.push({ x: ax + (bx - ax) * (one / many), y: ay + (by - ay) * (one / many) });
+  }
+  const [x = 0, y = 0] = ends.at(-1)!.values;
+  return [...way, { x, y }];
+}
+
+interface Hand {
+  pen?: string;
+  /** For each pen, by its id. */
+  has: Record<string, { style?: string; width?: number }>;
+}
+
+function lastHand(): Hand {
+  try {
+    const { pen, has } = JSON.parse(window.localStorage.getItem(HAND_KEY) ?? '{}') as Partial<Hand>;
+    return { pen: typeof pen === 'string' ? pen : undefined, has: has && typeof has === 'object' ? has : {} };
+  } catch {
+    return { has: {} };
+  }
 }
 
 const meet = (a: Box, b: Box): boolean => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+
+function around(points: readonly MarkCoordinatePoint[], more: number): Box {
+  const [xs, ys] = [points.map(({ values }) => values[0] ?? 0), points.map(({ values }) => values[1] ?? 0)];
+  const [left, top] = [Math.min(...xs) - more, Math.min(...ys) - more];
+  return [left, top, Math.max(...xs) + more - left, Math.max(...ys) + more - top];
+}
+
+/** A drawing and a page are things on the layer, but they aren't cards. */
+const isCard = (item: PlacedItemRecord): boolean => item.kind !== 'drawing' && item.kind !== 'page';
 
 function loadPersistedToolbarPlacement(): { dock: ToolbarDockEdge; position: ToolbarPosition | null } {
   try {
@@ -216,6 +288,16 @@ export class ScreenLayerHostApp {
 
   private draftPoints: MarkCoordinatePoint[] = [];
   private activePointerId: number | null = null;
+  private penCameDown = 0;
+  private readonly hand = lastHand();
+  private readonly ink = new Ink();
+  private readonly drawings: Drawings;
+  private inkTimer = 0;
+  private isFilling = false;
+  private material: { of: unknown[]; is: MarkMaterial } | null = null;
+  private groups = new Map<string, { key: string; group: SVGGElement }>();
+  private strokes = new Map<string, Stroke>();
+  private colours = new Map<string, Colour>();
   private spacePressed = false;
   private panDrag: { pointerId: number; lastX: number; lastY: number } | null = null;
   private moveMarkDrag: { ref: string; broughtBy: [number, number]; startWorldX: number; startWorldY: number; curDx: number; curDy: number } | null = null;
@@ -282,7 +364,7 @@ export class ScreenLayerHostApp {
       filters: { madeBy: null, kind: null, timeWindow: 'all', layerPath: null },
       makers: { others: true, by: {} },
       defaultMarkFade: null,
-      selectedToolId: starterTools[0]?.id ?? 'tool:draw',
+      selectedToolId: this.hand.pen ?? starterTools[0]?.id ?? 'tool:draw',
       selectedStyleId: starterStyles[0]?.id ?? 'style:primary-line',
       strokeWidth: 3,
       textFontFamily: 'Instrument Sans',
@@ -389,22 +471,45 @@ export class ScreenLayerHostApp {
     this.draftGroupEl = document.createElementNS(SVG_NS, 'g');
     this.draftGroupEl.setAttribute('class', 'sl-draft-group');
 
-    this.worldEl.append(this.linksSvgEl, this.itemsLayerEl, this.marksSvgEl);
+    const { screen } = this;
+    this.drawings = new Drawings({
+      screen: screen ?? null,
+      isDrawing: () => this.state.interactive,
+      items: () => this.state.items,
+      lines: () => this.everyLine().paths,
+      shows: (path) => this.shows(path),
+      isYours: (maker) => this.isYours(maker),
+      put: (item) => this.putItem(item),
+      remove: (id) => this.removeItem(id),
+      stroke: (path) => this.strokeOf(path),
+      plain: (draw, path) => this.drawPlain(draw, path),
+      box: boxOf,
+      tell: (type, what) => this.emit(type, what),
+      changed: () => this.renderAll(),
+      // Not in the middle of a line: whoever draws the next thing keeps the pen.
+      rest: () => {
+        if (this.activePointerId === null) this.setInteractive(false);
+      },
+    });
+    this.worldEl.append(this.linksSvgEl, this.itemsLayerEl, this.drawings.pages, this.drawings.paper, this.ink.root, this.marksSvgEl);
     this.viewportEl.append(this.worldEl, this.burstLayerEl, this.cursorsSvgEl, this.singleFocusHudEl, this.readAloudBarEl);
 
     this.toolbar = new DrawingBar({
       open: (panel) => this.open(this.state.panel === panel ? null : panel),
       selectTool: (toolId) => this.selectTool(toolId),
       selectStyle: (styleId) => {
-        this.state.selectedStyleId = styleId;
         // A colour is for drawing with: the eraser and the arrow have none.
-        if (this.activeTool()?.mode === 'select-move' || toolErases(this.activeTool())) this.state.selectedToolId = this.state.tools[0]!.id;
-        this.penChanged();
+        if (this.activeTool()?.mode === 'select-move' || toolErases(this.activeTool())) this.takePen(this.pen()!.id);
+        this.keepHand(this.pen(), { style: styleId });
       },
-      selectWidth: (width) => {
-        this.state.strokeWidth = width;
-        this.penChanged();
+      selectWidth: (width) => this.keepHand(this.inHand(), { width }),
+      paper: () => {
+        const { width, height } = this.viewportEl.getBoundingClientRect();
+        const { x, y } = screenToWorld(this.normal, 0, 0);
+        if (this.isMoved()) this.look(this.normal);
+        this.drawings.pull([x, y, width, height]);
       },
+      give: () => void this.give(),
       saveStyle: (style) => this.saveCustomStyle(style),
       saveTool: (tool) => this.saveCustomTool(tool),
       textFont: (font) => {
@@ -426,7 +531,8 @@ export class ScreenLayerHostApp {
       },
       only: (id) => this.emit('people:only', { id }),
       undo: () => this.undo(),
-      takeEverythingOff: () => this.takeOff(this.linesHere().map((path) => path.ref), this.itemsHere()),
+      // What was rubbed out stays so, or a line that's only hidden would come back whole.
+      takeEverythingOff: () => this.takeOff(this.linesHere().filter((path) => !bodyOf(path).rubs).map((path) => path.ref), this.itemsHere()),
       backToNormal: () => this.look(this.normal),
       moved: (position, dock, committed) => {
         this.state.toolbarDock = dock;
@@ -479,6 +585,10 @@ export class ScreenLayerHostApp {
     });
 
     this.wireViewportInput();
+    this.takePen(this.state.selectedToolId);
+    this.drawings.drawingIsOpen(initialInteractive);
+    this.lookAtInk();
+    window.addEventListener('resize', () => this.lookAtInk());
     this.updatePointerMode();
     this.renderAll();
     this.transport.start();
@@ -566,31 +676,88 @@ export class ScreenLayerHostApp {
   }
 
   private selectTool(toolId: string): void {
+    this.takePen(toolId);
+    this.penChanged();
+  }
+
+  /** The pen a line is drawn with now. A shape is drawn with the one you had last. */
+  private pen(): MarkToolRecord | undefined {
+    const tool = this.activeTool();
+    return tool && isPen(tool) ? tool : this.state.tools.find((one) => one.id === this.hand.pen && isPen(one)) ?? this.state.tools.find(isPen);
+  }
+
+  /** What has a width now: the eraser has its own. */
+  private inHand(): MarkToolRecord | undefined {
+    const tool = this.activeTool();
+    return penRow(tool).widths ? tool : this.pen();
+  }
+
+  /** Each pen comes back as you left it, with its colour and its width. */
+  private takePen(toolId: string): void {
     this.state.selectedToolId = toolId;
     const tool = this.activeTool();
-    if (tool?.defaultStyleRef && this.state.styles.some((s) => s.id === tool.defaultStyleRef)) {
-      this.state.selectedStyleId = tool.defaultStyleRef;
-    }
+    if (tool && isPen(tool)) this.hand.pen = tool.id;
+    const [pen, held] = [this.pen(), this.inHand()];
+    const knows = (id: string | undefined) => id !== undefined && this.state.styles.some((style) => style.id === id);
+    const style = [this.hand.has[pen?.id ?? '']?.style, tool?.defaultStyleRef ?? pen?.defaultStyleRef].find(knows);
+    if (style) this.state.selectedStyleId = style;
+    this.state.strokeWidth = this.hand.has[held?.id ?? '']?.width ?? penRow(held).width ?? 3;
+    this.saveHand();
+  }
+
+  private keepHand(tool: MarkToolRecord | undefined, now: { style?: string; width?: number }): void {
+    if (tool) this.hand.has[tool.id] = { ...this.hand.has[tool.id], ...now };
+    if (now.style) this.state.selectedStyleId = now.style;
+    if (now.width) this.state.strokeWidth = now.width;
+    this.saveHand();
     this.penChanged();
+  }
+
+  private saveHand(): void {
+    try {
+      window.localStorage.setItem(HAND_KEY, JSON.stringify(this.hand));
+    } catch {
+      // Nowhere to keep it: next time it begins with the brush.
+    }
   }
 
   /** In drawing mode the pointer is the tip of your pen. The other tools have the pointer everybody knows. */
   private pointer(tool: MarkToolRecord | undefined): string {
-    if (tool?.mode === 'text' || tool?.mode === 'select-move' || toolErases(tool)) return '';
-    const style = this.state.styles.find((one) => one.id === this.state.selectedStyleId);
-    const probe = el('span');
-    probe.style.color = colourOf(style);
-    this.rootEl.append(probe);
-    const colour = getComputedStyle(probe).color;
-    probe.remove();
-    const width = Math.round(this.strokeWidth(style) * this.state.camera.zoom);
+    if (tool?.mode === 'text' || tool?.mode === 'select-move') return '';
+    const isBrush = Boolean(readBrush(penRow(this.inHand()).brush));
+    const [red, green, blue] = this.rgb(colourOf(this.state.styles.find((one) => one.id === this.state.selectedStyleId)));
+    const colour = toolErases(tool) ? 'transparent' : `rgba(${red}, ${green}, ${blue}, ${isBrush ? 0.4 : 1})`;
+    const width = Math.round(this.state.strokeWidth * this.state.camera.zoom);
     const key = `${colour} ${width}`;
     if (this.penTip?.key !== key) this.penTip = { key, pointer: penPointer(colour, width) };
     return this.penTip.pointer;
   }
 
-  private strokeWidth(style: MarkStyleRecord | undefined): number {
-    return style?.id === 'style:highlighter' ? style.strokeWidth ?? 14 : this.state.strokeWidth;
+  /** A colour as the page shows it now, whatever it is called. */
+  private rgb(colour: string): Colour {
+    const key = `${this.state.themeId} ${this.state.themeScheme} ${colour}`;
+    const known = this.colours.get(key);
+    if (known) return known;
+    const canvas = el('canvas', '', { width: 1, height: 1 });
+    const draw = canvas.getContext('2d', { willReadFrequently: true })!;
+    const probe = el('span');
+    probe.style.color = colour;
+    document.body.append(probe);
+    draw.fillStyle = getComputedStyle(probe).color;
+    probe.remove();
+    draw.fillRect(0, 0, 1, 1);
+    const [red, green, blue] = draw.getImageData(0, 0, 1, 1).data;
+    const found: Colour = [red!, green!, blue!];
+    this.colours.set(key, found);
+    return found;
+  }
+
+  /** The lines are painted for the part of the world you see. While you zoom they're only stretched. */
+  private lookAtInk(): void {
+    window.clearTimeout(this.inkTimer);
+    const { width, height } = this.viewportEl.getBoundingClientRect();
+    const { pan_x, pan_y, zoom } = this.state.camera;
+    this.ink.look({ left: 0 - pan_x / zoom, top: 0 - pan_y / zoom, width: width / zoom, height: height / zoom, scale: zoom * (devicePixelRatio || 1) });
   }
 
   /** Every tool but the arrow does something where you press. */
@@ -630,6 +797,10 @@ export class ScreenLayerHostApp {
         e.preventDefault();
         if (e.shiftKey) this.redo();
         else this.undo();
+      } else if (this.state.interactive && (e.key === '[' || e.key === ']')) {
+        const widths = penRow(this.inHand()).widths ?? [];
+        const next = e.key === ']' ? widths.find((width) => width > this.state.strokeWidth) : widths.filter((width) => width < this.state.strokeWidth).at(-1);
+        if (next) this.keepHand(this.inHand(), { width: next });
       } else if (this.state.interactive && e.key === 'Escape') {
         e.preventDefault();
         this.setInteractive(false);
@@ -824,9 +995,38 @@ export class ScreenLayerHostApp {
     return { values: [w.x, w.y] };
   }
 
+  /** Where the brush was in between, too, when it came there, and how hard a real pen was pressed. */
+  private touches(e: PointerEvent): MarkCoordinatePoint[] {
+    const between = e.type === 'pointermove' ? e.getCoalescedEvents?.() ?? [] : [];
+    const tenth = (value: number) => Math.round(value * 10) / 10;
+    return (between.length > 0 ? between : [e]).map((one) => {
+      const { values: [x = 0, y = 0] } = this.worldPointFromPointer(one);
+      return {
+        values: [tenth(x), tenth(y)],
+        at: Math.max(0, Math.round(one.timeStamp - this.penCameDown)),
+        ...(e.pointerType === 'pen' && one.pressure > 0 ? { weight: Math.round(one.pressure * 100) / 100 } : {}),
+      };
+    });
+  }
+
+  /** The line you mean: the one on top where you press, else the nearest. A wide one goes as far as it's painted. */
+  private lineAt([x = 0, y = 0]: readonly number[], reach: number): string | null {
+    let found: { ref: string; away: number } | null = null;
+    for (const path of this.visibleMaterial().paths) {
+      if (path.text || bodyOf(path).rubs) continue;
+      const half = bodyOf(path).brush ? (path.style?.strokeWidth ?? 0) / 2 : 0;
+      const [left, top, width, height] = boxOf(path);
+      const far = reach + half;
+      if (x < left - far || y < top - far || x > left + width + far || y > top + height + far) continue;
+      const away = Math.max(0, awayFrom(path.coordinateSet, x, y) - half);
+      if (away <= reach && (!found || away <= found.away)) found = { ref: path.ref, away };
+    }
+    return found?.ref ?? null;
+  }
+
   private hitTestMarkRef(pt: MarkCoordinatePoint, radius: number): string | null {
     const visibleMaterial = this.visibleMaterial();
-    const direct = nearestMarkPathRef(visibleMaterial, pt, radius);
+    const direct = this.lineAt(pt.values, radius);
     if (direct) return direct;
 
     // Bounding-box fallback for text labels so clicking anywhere along the words selects them.
@@ -850,7 +1050,8 @@ export class ScreenLayerHostApp {
   }
 
   private handlePointerDown(e: PointerEvent): void {
-    if (!this.state.interactive) return;
+    // A second finger, or the side of your hand, doesn't end the line you're drawing.
+    if (!this.state.interactive || this.activePointerId !== null || this.panDrag || this.moveMarkDrag) return;
     // What can be pressed is pressed. With a pen you draw over the rest, also over a card.
     if (e.target instanceof Element && e.target.closest(this.marksWithPress() ? PRESSED : `.sl-item-card, ${PRESSED}`)) return;
     if (this.state.panel) this.open(null);
@@ -911,7 +1112,8 @@ export class ScreenLayerHostApp {
 
     // Start drawing or erasing stroke (ZERO single-click accidental deletion — erase requires stroke/hit with Erase tool!)
     this.activePointerId = e.pointerId;
-    this.draftPoints = [pt];
+    this.penCameDown = e.timeStamp;
+    this.draftPoints = this.touches(e);
     try {
       this.viewportEl.setPointerCapture?.(e.pointerId);
     } catch {
@@ -940,7 +1142,7 @@ export class ScreenLayerHostApp {
     }
 
     if (this.activePointerId !== e.pointerId || this.draftPoints.length === 0) return;
-    this.draftPoints.push(this.worldPointFromPointer(e));
+    this.draftPoints.push(...this.touches(e));
     this.renderDraft();
   }
 
@@ -973,33 +1175,22 @@ export class ScreenLayerHostApp {
     }
 
     if (this.activePointerId !== e.pointerId || this.draftPoints.length === 0) return;
-    const pts = [...this.draftPoints, this.worldPointFromPointer(e)];
+    const pts = [...this.draftPoints, ...this.touches(e)];
     this.draftPoints = [];
     this.activePointerId = null;
+    if (toolErases(this.activeTool())) this.erase(pts);
+    else this.drawLine(pts);
     this.renderDraft();
+  }
 
+  /** The line you just drew, or the shape. */
+  private drawLine(pts: readonly MarkCoordinatePoint[]): void {
     const tool = this.activeTool();
-    if (toolErases(tool)) {
-      const mat = this.visibleMaterial();
-      const radius = 16 / this.state.camera.zoom;
-      const hidden = new Set<string>();
-      for (const p of pts) {
-        const ref = nearestMarkPathRef(mat, p, radius);
-        if (ref) {
-          const hit = mat.paths.find((m) => m.ref === ref);
-          if (!this.isLayerLocked(hit?.layerPath)) hidden.add(ref);
-        }
-      }
-      this.takeOff([...hidden]);
-      return;
-    }
-
-    if (pts.length < 2) return;
     const mapped = mapPointsForTool(tool, pts);
-    const head = toolHeadSpec(tool);
-    const selectedStyle = this.state.styles.find((s) => s.id === this.state.selectedStyleId);
-    const strokeWidth = this.strokeWidth(selectedStyle);
-
+    const { brush } = penRow(this.pen());
+    const width = this.state.strokeWidth;
+    const head = this.headFor(tool, brush);
+    const on = this.drawings.under(around(mapped, 0));
     this.draw({
       id: uid('mark'),
       target: this.state.target,
@@ -1013,15 +1204,74 @@ export class ScreenLayerHostApp {
           {
             id: 'path:0',
             closed: toolEmitsClosedSet(tool),
-            points: mapped.map((p) => ({ values: [...p.values] })),
+            // A shape only has corners: nobody came past them at some time.
+            points: mapped === pts ? pts : mapped.map((p) => ({ values: [...p.values] })),
             ...(head ? { head: { kind: head.kind, length: head.length, angle_deg: head.angleDeg } } : {}),
           },
         ],
         style: {
-          stroke_width: strokeWidth,
+          stroke_width: width,
           glow: false,
         },
+        ...(brush ? { brush } : {}),
+        ...(on ? { on } : {}),
         effects: {},
+      },
+    });
+  }
+
+  /** The head of an arrow gets bigger with the brush. */
+  private headFor(tool: MarkToolRecord | undefined, brush: unknown) {
+    const head = toolHeadSpec(tool);
+    return head && brush ? { ...head, length: Math.max(head.length, this.state.strokeWidth * 3) } : head;
+  }
+
+  /** Paint goes where you rub. A thin line, which is no paint, goes as a whole. */
+  private erase(pts: readonly MarkCoordinatePoint[]): void {
+    const { brush } = penRow(this.activeTool());
+    const width = this.state.strokeWidth;
+    const reach = around(pts, width / 2);
+    const hidden = new Set<string>();
+    let isPainted = false;
+    for (const path of this.visibleMaterial().paths) {
+      if (bodyOf(path).rubs || this.isLayerLocked(path.layerPath)) continue;
+      const half = bodyOf(path).brush ? (path.style?.strokeWidth ?? 0) / 2 : 0;
+      const [left, top, wide, high] = boxOf(path);
+      if (!meet([left - half, top - half, wide + half * 2, high + half * 2], reach)) continue;
+      const isHit = path.text
+        ? pts.some(({ values: [x = 0, y = 0] }) => meet(boxOf(path), [x, y, 1, 1]))
+        : pts.some(({ values: [x = 0, y = 0] }) => awayFrom(path.coordinateSet, x, y) <= half + width / 2);
+      if (isHit && half > 0) isPainted = true;
+      else if (isHit) hidden.add(path.ref);
+    }
+    const refs = [...hidden];
+    const on = this.drawings.under(reach);
+    const rub = brush && isPainted ? {
+      id: uid('mark'),
+      target: this.state.target,
+      tool_ref: 'tool:erase',
+      made_by: this.state.actor,
+      layer_path: this.state.activeLayerPath,
+      created_at: new Date().toISOString(),
+      body: {
+        coordinate_sets: [{ id: 'path:0', closed: false, points: pts }],
+        // A page that doesn't know how to rub shows nothing instead of a line.
+        style: { stroke: 'transparent', stroke_width: width, stroke_opacity: 0, glow: false },
+        brush, rubs: true, ...(on ? { on } : {}), effects: {},
+      },
+    } : null;
+    if (!rub && refs.length === 0) return;
+    let isNew = true;
+    this.steps.take({
+      again: () => {
+        if (refs.length > 0) this.change({ hide_refs: refs });
+        if (rub && isNew) this.appendOperation(rub);
+        else if (rub) this.change({ show_refs: [rub.id] });
+        isNew = false;
+      },
+      back: () => {
+        if (rub) this.change({ hide_refs: [rub.id] });
+        if (refs.length > 0) this.change({ show_refs: refs });
       },
     });
   }
@@ -1046,6 +1296,8 @@ export class ScreenLayerHostApp {
       if (this.finishText !== commit) return;
       this.finishText = null;
       const content = (editor.textContent ?? '').trim();
+      const [x = 0, y = 0] = worldPoint.values;
+      const on = this.drawings.under([x, y, editor.offsetWidth, editor.offsetHeight]);
       editor.remove();
       if (!content) return;
       this.draw({
@@ -1065,6 +1317,7 @@ export class ScreenLayerHostApp {
             anchor: { values: [...worldPoint.values] },
           },
           style: { glow: false },
+          ...(on ? { on } : {}),
           effects: {},
         },
       });
@@ -1072,6 +1325,7 @@ export class ScreenLayerHostApp {
 
     editor.addEventListener('keydown', (e) => {
       e.stopPropagation();
+      if (e.isComposing) return;  // Return picks a word in Japanese or Chinese, it doesn't end the line
       // Escape is done with it too: what you wrote is never thrown away, and Undo takes it back.
       if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Escape') {
         e.preventDefault();
@@ -1228,8 +1482,11 @@ export class ScreenLayerHostApp {
     return this.visibleMaterial().paths.filter((path) => this.isHere(boxOf(path)) && !this.isLayerLocked(path.layerPath));
   }
 
+  /** What the bin takes. A page has a window of its own, and a sheet that lies aside isn't there. */
   private itemsHere(): PlacedItemRecord[] {
-    return this.visibleItemsForRender().filter((item) => this.isHere([item.x, item.y, item.width, item.height]) && !item.locked && !this.isLayerLocked(item.layer_path));
+    const sheet = this.drawings.lying();
+    return this.visibleItemsForRender().filter((item) => (isCard(item) || item.id === sheet?.id)
+      && this.isHere([item.x, item.y, item.width, item.height]) && !item.locked && !this.isLayerLocked(item.layer_path));
   }
 
   /** Everything that is on the layer now, and who made it. What the app hides is told as well. */
@@ -1240,26 +1497,38 @@ export class ScreenLayerHostApp {
     ];
   }
 
-  /** The lines to draw. Only lines are left out here, never what erased or moved them: that counts, whoever did it and wherever. */
-  private visibleMaterial(ofEveryMaker = false) {
-    const nowMs = Date.now();
-    const material = materializeMarkRecords({
-      operations: this.activeOperationsForRender(),
-      styles: this.state.styles,
-      target: this.state.target,
-    });
-    const seen = material.paths.filter(({ madeBy, layerPath, operation }) =>
-      this.isLayerVisible(layerPath)
+  /** Every line that wasn't erased. Put together again only when a line came, went or moved. */
+  private everyLine(): MarkMaterial {
+    const { styles, target } = this.state;
+    const of = [this.activeOperationsForRender(), styles, target];
+    if (!this.material || of.some((one, index) => one !== this.material!.of[index])) {
+      this.material = { of, is: materializeMarkRecords({ operations: of[0], styles, target }) };
+    }
+    return this.material.is;
+  }
+
+  /** Whether nothing hides it. Only lines are hidden here, never what erased or moved them: that counts, whoever did it and wherever. */
+  private shows(path: MarkMaterialPath, ofEveryMaker = false, nowMs = Date.now()): boolean {
+    const { madeBy, layerPath, operation } = path;
+    return Boolean(bodyOf(path).rubs) || (this.isLayerVisible(layerPath)
       && (ofEveryMaker || this.showsMaker(madeBy))
       && this.matchesFilters({ madeBy, kind: operation.toolRef ?? 'mark', layerPath, createdAt: operation.createdAt })
       && this.markFadeOpacity(operation, nowMs) > 0);
+  }
+
+  /** The lines to draw. */
+  private visibleMaterial(ofEveryMaker = false) {
+    const nowMs = Date.now();
+    const material = this.everyLine();
+    const isAway = this.drawings.away();
+    const seen = material.paths.filter((path) => this.shows(path, ofEveryMaker, nowMs) && !isAway(path));
     return {
       ...material,
-      paths: seen.map((path) => {
+      paths: seen.map((path): MarkMaterialPath & { broughtBy?: [number, number] } => {
         const [dx, dy] = this.broughtBy(path.madeBy, boxOf(path));
-        if (dx === 0 && dy === 0) return { ...path, broughtBy: undefined };
+        if (dx === 0 && dy === 0) return path;
         const points = path.coordinateSet.points.map((point) => ({ ...point, values: [(point.values[0] ?? 0) + dx, (point.values[1] ?? 0) + dy, ...point.values.slice(2)] }));
-        return { ...path, coordinateSet: { ...path.coordinateSet, points }, broughtBy: [dx, dy] as [number, number] };
+        return { ...path, coordinateSet: { ...path.coordinateSet, points }, broughtBy: [dx, dy] };
       }),
     };
   }
@@ -1599,18 +1868,13 @@ export class ScreenLayerHostApp {
       l.path === path ? { ...l, opacity: clamped } : l,
     );
 
-    // Crossing 0 <-> >0 adds or removes SVG/item nodes; otherwise update DOM opacity in-place
+    // Crossing 0 <-> >0 adds or removes item nodes; otherwise update their opacity in-place
     // so dragging the range slider stays smooth without destroying the input mid-drag.
+    this.renderMarks();
     if ((prevOpacity === 0) !== (clamped === 0)) {
       this.renderItems();
-      this.renderMarks();
     } else {
       const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(path) : path.replace(/"/g, '\\"');
-      const marks = this.marksSvgEl.querySelectorAll<SVGGElement>(`g[data-layer-path="${escaped}"]`);
-      for (const g of marks) {
-        g.style.opacity = String(clamped);
-        g.setAttribute('opacity', String(clamped));
-      }
       const cards = this.itemsLayerEl.querySelectorAll<HTMLElement>(`.sl-item-card[data-layer-path="${escaped}"]`);
       for (const card of cards) {
         card.style.opacity = String(clamped);
@@ -2139,6 +2403,7 @@ export class ScreenLayerHostApp {
       !item.data.recipe &&
       !item.data.spec;
     if (
+      isCard(item) &&
       !hasA2uiShorthand &&
       descriptor.supports_improve &&
       Number(item.data.level ?? 2) === 2 &&
@@ -2153,9 +2418,13 @@ export class ScreenLayerHostApp {
     this.state.items = exists
       ? this.state.items.map((i) => (i.id === item.id ? item : i))
       : [...this.state.items, item];
-    this.renderItems();
-    this.renderChrome();
-    this.ensureFadeTicker();
+    if (!this.isFilling) {
+      this.renderItems();
+      // A sheet or a page brings lines with it, or takes them away.
+      if (!isCard(item)) this.renderMarks();
+      this.renderChrome();
+      this.ensureFadeTicker();
+    }
     if (!fromServer) {
       this.transport.postRest('/api/items', { action: 'put', item });
       this.emit('item:put', { item });
@@ -2443,6 +2712,9 @@ export class ScreenLayerHostApp {
       // At rest everything is where it was put.
       if (this.screen && this.isMoved()) this.look(this.normal);
     }
+    // A sheet and what's on it are only there while you draw.
+    this.drawings.drawingIsOpen(next);
+    this.renderMarks();
     this.updatePointerMode();
     this.renderChrome();
     this.emit('mode:interactive', { interactive: this.state.interactive });
@@ -2450,56 +2722,117 @@ export class ScreenLayerHostApp {
 
   private applyCameraTransform(): void {
     this.worldEl.style.transform = cameraTransformCss(this.state.camera);
+    window.clearTimeout(this.inkTimer);
+    this.inkTimer = window.setTimeout(() => this.lookAtInk(), RESTS);
+  }
+
+  /** It goes to an AI. The app hears of it and sends it. */
+  private async give(): Promise<void> {
+    const drawing = await this.toGive();
+    if (drawing) this.emit('drawing:give', { ...drawing });
+  }
+
+  private async toGive(): Promise<Given | null> {
+    this.finishText?.();
+    return this.drawings.give();
   }
 
   private renderMarks(): void {
-    const material = this.visibleMaterial();
-    this.marksSvgEl.innerHTML = '';
-
-    for (const path of material.paths) {
+    const groups: SVGGElement[] = [];
+    const strokes: Stroke[] = [];
+    for (const path of this.visibleMaterial().paths) {
       if (path.mediaAnchor && path.mediaAnchor.media_ref in this.state.mediaPlaybackByRef) {
         const curT = this.state.mediaPlaybackByRef[path.mediaAnchor.media_ref]!;
         const start = Number(path.mediaAnchor.time_ms ?? 0);
         const dur = Number(path.mediaAnchor.duration_ms ?? 3000);
         if (curT < start || curT > start + dur) continue;
       }
-      this.marksSvgEl.appendChild(this.renderMaterialPath(path));
+      const by: [number, number] = this.moveMarkDrag?.ref === path.ref ? [this.moveMarkDrag.curDx, this.moveMarkDrag.curDy] : [0, 0];
+      const stroke = this.strokeOf(path, by);
+      // An eraser before the first paint has nothing to take.
+      if (stroke && (strokes.length > 0 || !stroke.rubs)) strokes.push(stroke);
+      if (!bodyOf(path).rubs) groups.push(this.groupOf(path, by, Boolean(stroke)));
     }
-    this.marksSvgEl.appendChild(this.draftGroupEl);
+    let next: Node | null = this.marksSvgEl.firstChild;
+    for (const group of [...groups, this.draftGroupEl]) {
+      if (group === next) next = next.nextSibling;
+      else this.marksSvgEl.insertBefore(group, next);
+    }
+    while (next) {
+      const gone = next;
+      next = next.nextSibling;
+      this.marksSvgEl.removeChild(gone);
+    }
+    this.ink.show(strokes);
   }
 
-  private renderMaterialPath(path: MarkMaterialPath): SVGGElement {
+  private showsAs(path: MarkMaterialPath): number {
+    const spot = this.state.spotlight.item_id ? this.state.spotlight.dim_opacity : 1;
+    return Math.max(0, Math.min(1, this.layerOpacity(path.layerPath) * this.markFadeOpacity(path.operation) * spot));
+  }
+
+  /** A line as the brush paints it. None for a thin line and for words: those are drawn as they are. */
+  private strokeOf(path: MarkMaterialPath, [dx, dy]: readonly [number, number] = [0, 0]): Stroke | null {
+    const { brush: row, rubs } = bodyOf(path);
+    const brush = row && !path.text ? readBrush(row) : null;
+    if (!brush) return null;
+    const { points, closed } = path.coordinateSet;
+    const [first, last] = [points[0]?.values ?? [], points.at(-1)?.values ?? []];
+    const colour = rubs ? ([0, 0, 0] as const) : this.rgb(colourOf(path.style ?? undefined));
+    const width = path.style?.strokeWidth ?? 20;
+    const shows = this.showsAs(path);
+    const key = [path.ref, ...colour, width, shows, points.length, first[0]! + dx, first[1]! + dy, last[0]! + dx, last[1]! + dy].join(' ');
+    const known = this.strokes.get(path.ref);
+    if (known?.key === key) return known;
+    const isShape = points.length > 1 && points.every((point) => point.at === undefined);
+    const touch = ({ values: [x = 0, y = 0], at, weight }: MarkCoordinatePoint): Touch => ({ x, y, ...(typeof at === 'number' ? { at } : {}), ...(weight === undefined ? {} : { press: weight }) });
+    const way = isShape ? along(points, closed, Math.max(2, width / 4)) : points.map(touch);
+    // The head of an arrow is one more stroke, there and back over its point.
+    const [[left, tip] = [], [right] = []] = path.head ? computeHeadSegments(points, path.head) : [];
+    const ways = [way, ...(tip && left && right ? [along([left, tip, right], false, Math.max(2, width / 4))] : [])]
+      .map((one) => (dx === 0 && dy === 0 ? one : one.map((at) => ({ ...at, x: at.x + dx, y: at.y + dy }))));
+    const stroke: Stroke = { key, ways, width, brush, colour, isClosed: Boolean(closed), rubs: Boolean(rubs), shows };
+    this.strokes.set(path.ref, stroke);
+    return stroke;
+  }
+
+  /** A line's place among the lines, and the line itself when no brush paints it. Kept as long as it looks the same. */
+  private groupOf(path: MarkMaterialPath, by: readonly [number, number], isPainted: boolean): SVGGElement {
+    const { points, closed } = path.coordinateSet;
+    const layer = this.layerByPath(path.layerPath);
+    const isSelected = path.ref === this.state.selectedMarkRef;
+    const key = JSON.stringify([
+      by, isPainted, isSelected, this.showsAs(path), points.length, points[0]?.values, points.at(-1)?.values, closed, path.style?.id, colourOf(path.style ?? undefined),
+      path.style?.strokeWidth, path.style?.strokeOpacity, path.text, path.head, path.madeBy, path.layerPath, layer?.look_ref, layer?.accent, layer?.theme,
+    ]);
+    const known = this.groups.get(path.ref);
+    if (known?.key === key) return known.group;
+    const group = this.renderMaterialPath(path, by, isPainted);
+    this.groups.set(path.ref, { key, group });
+    return group;
+  }
+
+  private renderMaterialPath(path: MarkMaterialPath, [dx, dy]: readonly [number, number], isPainted: boolean): SVGGElement {
     const g = document.createElementNS(SVG_NS, 'g');
     const layerPath = path.layerPath || '/workspace/default';
-    const layer = this.layerByPath(layerPath);
-    const layerAlpha = this.layerOpacity(layerPath);
-    const fadeAlpha = this.markFadeOpacity(path.operation);
-    const spotAlpha = this.state.spotlight.item_id ? this.state.spotlight.dim_opacity : 1;
-    const effectiveAlpha = Math.max(0, Math.min(1, layerAlpha * fadeAlpha * spotAlpha));
+    const effectiveAlpha = this.showsAs(path);
 
     g.setAttribute('data-mark-ref', path.ref);
     if (path.madeBy) g.setAttribute('data-made-by', path.madeBy);
     g.setAttribute('data-layer-path', layerPath);
     g.setAttribute('opacity', String(effectiveAlpha));
     g.style.opacity = String(effectiveAlpha);
-    applyLayerLookToElement(g, layer);
-    if (path.ref === this.state.selectedMarkRef) g.setAttribute('class', 'sl-mark-selected');
+    applyLayerLookToElement(g, this.layerByPath(layerPath));
+    const isSelected = path.ref === this.state.selectedMarkRef;
+    if (isSelected) g.setAttribute('class', 'sl-mark-selected');
 
-    let points = path.coordinateSet.points;
-    if (this.moveMarkDrag && this.moveMarkDrag.ref === path.ref) {
-      const { curDx, curDy } = this.moveMarkDrag;
-      points = points.map((p) => ({
-        ...p,
-        values: [(p.values[0] ?? 0) + curDx, (p.values[1] ?? 0) + curDy],
-      }));
-    }
-
+    const all = path.coordinateSet.points.map((p) => ({ ...p, values: [(p.values[0] ?? 0) + dx, (p.values[1] ?? 0) + dy] }));
     const stroke = colourOf(path.style ?? undefined);
     const strokeWidth = path.style?.strokeWidth ?? 3;
     const opacity = path.style?.strokeOpacity ?? 1;
 
     if (path.text) {
-      const anchor = points[0];
+      const anchor = all[0];
       const textEl = document.createElementNS(SVG_NS, 'text');
       textEl.setAttribute('x', String(anchor?.values[0] ?? 0));
       textEl.setAttribute('y', String(anchor?.values[1] ?? 0));
@@ -2514,77 +2847,87 @@ export class ScreenLayerHostApp {
       return g;
     }
 
-    const p = document.createElementNS(SVG_NS, 'path');
-    p.setAttribute('d', pointsToSvgD(points, path.coordinateSet.closed));
-    p.setAttribute('fill', 'none');
-    p.setAttribute('stroke', stroke);
-    p.setAttribute('stroke-width', String(strokeWidth));
-    p.setAttribute('stroke-opacity', String(opacity));
-    p.setAttribute('stroke-linecap', 'round');
-    p.setAttribute('stroke-linejoin', 'round');
-    p.setAttribute('vector-effect', 'non-scaling-stroke');
-    g.appendChild(p);
-
-    if (path.head) {
-      for (const [tip, end] of computeHeadSegments(points, path.head)) {
-        const wing = document.createElementNS(SVG_NS, 'path');
-        wing.setAttribute('d', pointsToSvgD([tip, end], false));
-        wing.setAttribute('fill', 'none');
-        wing.setAttribute('stroke', stroke);
-        wing.setAttribute('stroke-width', String(strokeWidth));
-        wing.setAttribute('stroke-opacity', String(opacity));
-        wing.setAttribute('stroke-linecap', 'round');
-        wing.setAttribute('stroke-linejoin', 'round');
-        wing.setAttribute('vector-effect', 'non-scaling-stroke');
-        g.appendChild(wing);
-      }
+    if (isPainted) {
+      // The paint is on the canvas. Here is only its way, which shows as a thin line when you have it in your hand.
+      const every = Math.max(1, Math.floor(all.length / 32));
+      const way = document.createElementNS(SVG_NS, 'path');
+      way.setAttribute('d', pointsToSvgD(all.filter((_, index) => index % every === 0 || index === all.length - 1), path.coordinateSet.closed));
+      way.setAttribute('fill', 'none');
+      way.setAttribute('stroke', isSelected ? 'var(--border-focus)' : 'none');
+      way.setAttribute('stroke-width', '1.5');
+      way.setAttribute('vector-effect', 'non-scaling-stroke');
+      g.appendChild(way);
+      return g;
     }
 
+    const thin = (d: string) => {
+      const line = document.createElementNS(SVG_NS, 'path');
+      for (const [name, value] of Object.entries({
+        d, fill: 'none', stroke, 'stroke-width': String(strokeWidth), 'stroke-opacity': String(opacity),
+        'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+      })) line.setAttribute(name, value);
+      g.appendChild(line);
+    };
+    thin(pointsToSvgD(all, path.coordinateSet.closed));
+    if (path.head) for (const [tip, end] of computeHeadSegments(all, path.head)) thin(pointsToSvgD([tip, end], false));
     return g;
   }
 
+  /** A thin line, or words, on a picture for somebody. */
+  private drawPlain(draw: CanvasRenderingContext2D, path: MarkMaterialPath): void {
+    const [red, green, blue] = this.rgb(colourOf(path.style ?? undefined));
+    draw.globalAlpha = path.style?.strokeOpacity ?? 1;
+    draw.fillStyle = draw.strokeStyle = `rgb(${red}, ${green}, ${blue})`;
+    const { points, closed } = path.coordinateSet;
+    if (path.text) {
+      const font = path.text.fontFamily ?? path.style?.fontFamily ?? 'system-ui';
+      draw.font = `${path.text.fontWeight ?? 500} ${path.text.fontSize ?? path.style?.fontSize ?? 28}px "${font}", system-ui, sans-serif`;
+      draw.textBaseline = 'hanging';
+      draw.fillText(path.text.content, points[0]?.values[0] ?? 0, points[0]?.values[1] ?? 0);
+      return;
+    }
+    [draw.lineWidth, draw.lineCap, draw.lineJoin] = [path.style?.strokeWidth ?? 3, 'round', 'round'];
+    draw.stroke(new Path2D(pointsToSvgD(points, closed)));
+    if (path.head) for (const [tip, end] of computeHeadSegments(points, path.head)) draw.stroke(new Path2D(pointsToSvgD([tip, end], false)));
+  }
+
+  /** What is under your hand now, before you lift it. */
   private renderDraft(): void {
     this.draftGroupEl.innerHTML = '';
-    if (this.draftPoints.length < 2) return;
+    const { draftPoints } = this;
+    if (draftPoints.length === 0) return this.ink.lifted();
     const tool = this.activeTool();
-    if (toolErases(tool)) return;
-    const mapped = mapPointsForTool(tool, this.draftPoints);
+    const isErasing = toolErases(tool);
+    const { brush } = penRow(isErasing ? tool : this.pen());
+    const mapped = mapPointsForTool(tool, draftPoints);
     const style = this.state.styles.find((s) => s.id === this.state.selectedStyleId) ?? null;
-    const stroke = colourOf(style ?? undefined);
-    const width = style?.id === 'style:highlighter' ? (style.strokeWidth ?? 14) : this.state.strokeWidth;
-    const opacity = style?.strokeOpacity ?? 1;
-
-    const activeLayer = this.layerByPath(this.state.activeLayerPath);
-    const layerAlpha = this.layerOpacity(this.state.activeLayerPath);
-    this.draftGroupEl.style.opacity = String(layerAlpha);
-    applyLayerLookToElement(this.draftGroupEl, activeLayer);
-
-    const p = document.createElementNS(SVG_NS, 'path');
-    p.setAttribute('d', pointsToSvgD(mapped, toolEmitsClosedSet(tool)));
-    p.setAttribute('fill', 'none');
-    p.setAttribute('stroke', stroke);
-    p.setAttribute('stroke-width', String(width));
-    p.setAttribute('stroke-opacity', String(opacity));
-    p.setAttribute('stroke-linecap', 'round');
-    p.setAttribute('stroke-linejoin', 'round');
-    p.setAttribute('vector-effect', 'non-scaling-stroke');
-    this.draftGroupEl.appendChild(p);
-
-    const head = toolHeadSpec(tool);
-    if (head) {
-      for (const [tip, end] of computeHeadSegments(mapped, head)) {
-        const wing = document.createElementNS(SVG_NS, 'path');
-        wing.setAttribute('d', pointsToSvgD([tip, end], false));
-        wing.setAttribute('fill', 'none');
-        wing.setAttribute('stroke', stroke);
-        wing.setAttribute('stroke-width', String(width));
-        wing.setAttribute('stroke-opacity', String(opacity));
-        wing.setAttribute('stroke-linecap', 'round');
-        wing.setAttribute('stroke-linejoin', 'round');
-        wing.setAttribute('vector-effect', 'non-scaling-stroke');
-        this.draftGroupEl.appendChild(wing);
-      }
+    const head = this.headFor(tool, brush);
+    const width = this.state.strokeWidth;
+    if (brush || isErasing) {
+      const stroke = !brush ? null : this.strokeOf({
+        ref: 'draft', targetKey: '', order: 0, layerPath: this.state.activeLayerPath,
+        coordinateSet: { id: 'draft', points: mapped, closed: toolEmitsClosedSet(tool) },
+        style: { id: 'draft', raw: {}, stroke: colourOf(style ?? undefined), strokeWidth: width },
+        operation: { id: 'draft', target: this.state.target, body: { coordinateSets: [], effects: {}, raw: { brush, rubs: isErasing } }, raw: {} },
+        ...(head ? { head } : {}),
+      });
+      this.strokes.delete('draft');
+      if (stroke) this.ink.under(stroke, mapped === draftPoints);
+      return;
     }
+    if (draftPoints.length < 2) return;
+    this.draftGroupEl.style.opacity = String(this.layerOpacity(this.state.activeLayerPath));
+    applyLayerLookToElement(this.draftGroupEl, this.layerByPath(this.state.activeLayerPath));
+    const thin = (points: readonly MarkCoordinatePoint[], closed = false) => {
+      const line = document.createElementNS(SVG_NS, 'path');
+      for (const [name, value] of Object.entries({
+        d: pointsToSvgD(points, closed), fill: 'none', stroke: colourOf(style ?? undefined), 'stroke-width': String(width),
+        'stroke-opacity': String(style?.strokeOpacity ?? 1), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'vector-effect': 'non-scaling-stroke',
+      })) line.setAttribute(name, value);
+      this.draftGroupEl.appendChild(line);
+    };
+    thin(mapped, toolEmitsClosedSet(tool));
+    if (head) for (const [tip, end] of computeHeadSegments(mapped, head)) thin([tip, end]);
   }
 
   private visibleItemsForRender(ofEveryMaker = false): PlacedItemRecord[] {
@@ -2848,7 +3191,9 @@ export class ScreenLayerHostApp {
 
   private renderItems(): void {
     const nowMs = Date.now();
-    const visibleItems = this.visibleItemsForRender();
+    const all = this.visibleItemsForRender();
+    this.drawings.draw(all);
+    const visibleItems = all.filter(isCard);
     const collapsedIds = this.computeCollapsedItemIds(visibleItems, nowMs);
     const sig = JSON.stringify({
       interactive: this.state.interactive,
@@ -3243,7 +3588,9 @@ export class ScreenLayerHostApp {
     const { panel, replay, sessions, camera, makers } = this.state;
     const layers = panel === 'layers' ? this.layersShown() : null;
     const isOn = this.state.toolbarVisible && this.state.interactive;
-    const lines = isOn ? this.linesHere() : [];
+    const lines = isOn ? this.linesHere().filter((path) => !bodyOf(path).rubs) : [];
+    this.drawings.draw(this.visibleItemsForRender());
+    const { receiver, handed } = this.drawings;
     this.toolbar.render({
       visible: isOn,
       dock: this.state.toolbarDock,
@@ -3254,6 +3601,10 @@ export class ScreenLayerHostApp {
       toolId: this.state.selectedToolId,
       styleId: this.state.selectedStyleId,
       width: this.state.strokeWidth,
+      widths: penRow(this.inHand()).widths ?? [],
+      sheets: this.drawings.sheets(),
+      // Without the app nobody is there to get it.
+      give: this.screen || receiver ? { to: receiver, can: isOn && this.drawings.canGive(), handed } : null,
       font: this.state.textFontFamily,
       fontSize: this.state.textFontSize,
       // Alone with only your own things, your face says nothing.
@@ -3407,10 +3758,15 @@ export class ScreenLayerHostApp {
       this.state.sessions = snap.sessions as SessionSnapshotRecord[];
     }
     if (Array.isArray(snap.items)) {
+      // What was there before this page counts as seen. What came while it was cut off doesn't.
+      const isFirst = this.state.items.length === 0;
       this.state.items = [];
-      for (const raw of snap.items as Array<Partial<PlacedItemRecord> & { kind: string }>) {
-        this.putItem(raw, true);
-      }
+      const all = snap.items as Array<Partial<PlacedItemRecord> & { kind: string }>;
+      if (isFirst) this.drawings.know(all);
+      // Nothing is shown before all of it is there, or a page would seem gone for a moment.
+      this.isFilling = true;
+      for (const raw of all) this.putItem(raw, true);
+      this.isFilling = false;
     }
     if (Array.isArray(snap.links)) {
       this.state.links = structuredClone(snap.links as ItemLinkRecord[]);
@@ -4239,6 +4595,10 @@ export class ScreenLayerHostApp {
     // The app says the same to the page on each screen, and one of them saves it.
     const isSaved = Boolean(this.screen && !this.screen.main);
     return {
+      setTaken: (taken) => {
+        this.drawings.taken = taken;
+        ['top', 'right', 'bottom', 'left'].forEach((edge, at) => document.documentElement.style.setProperty(`--taken-${edge}`, `${taken[at]}px`));
+      },
       setInteractive: (interactive) => this.setInteractive(interactive),
       getInteractive: () => this.state.interactive,
       setState: (partial) => this.applyStatePatch(partial),
@@ -4260,11 +4620,27 @@ export class ScreenLayerHostApp {
         this.renderAll();
       },
       whose: () => this.whose(),
-      unsaved: () => [...this.transport.saving],
+      drawing: () => this.toGive(),
+      given: (id, who) => {
+        this.drawings.given(id, who);
+        this.renderChrome();
+      },
+      notGiven: (id) => this.drawings.notGiven(id),
+      drawnOn: (id, page) => this.drawings.drawnOn(id, page),
+      stands: (id, version) => this.drawings.stands(id, version),
+      setReceiver: (who) => {
+        this.drawings.receiver = who;
+        this.renderChrome();
+      },
+      unsaved: () => {
+        this.finishText?.();
+        return [...this.transport.saving];
+      },
       save: (more) => {
         this.transport.save(more);
         this.keepUnsaved();
         this.renderAll();
+        return true;
       },
       takeAway: (makers) => this.takeAway(makers, isSaved),
       undo: () => this.undo(),

@@ -2805,7 +2805,7 @@ mod tests {
         }
         // What it may use without asking: to see the screen, to use it, to show and to say something. Nothing that changes a setting, lets
         // somebody in, or reaches another AI.
-        let tools = ["xdive_observe", "xdive_act", "xdive_mark", "xdive_elements", "xdive_cancel", "xdive_say", "xdive_listen", "xdive_actors", "xdive_decisions", "xdive_tour"];
+        let tools = ["xdive_observe", "xdive_act", "xdive_mark", "xdive_elements", "xdive_cancel", "xdive_show", "xdive_say", "xdive_listen", "xdive_actors", "xdive_decisions", "xdive_tour"];
         let exposed = crate::mcp_stdio::tool_definitions();
         assert!(tools.iter().all(|tool| exposed.iter().any(|row| row["name"] == *tool)));
         let allowed = format!("--allowedTools={}", tools.map(|tool| format!("mcp__xdive__{tool}")).join(","));

@@ -84,6 +84,92 @@ body {
   pointer-events: none;
 }
 
+/* What a brush paints: over the things and the paper, under thin lines and words. */
+.sl-ink {
+  position: absolute;
+  z-index: 15;
+  pointer-events: none;
+}
+
+.sl-ink canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* The sheet you draw on. */
+.sl-paper {
+  position: absolute;
+  z-index: 12;
+  border-radius: 3px;
+  box-shadow: 0 1px 2px rgb(40 28 12 / 0.16), 0 18px 48px rgb(40 28 12 / 0.24);
+  pointer-events: none;
+}
+
+.sl-paper[data-sheets="2"] {
+  box-shadow: 0 1px 2px rgb(40 28 12 / 0.16), 3px 3px 0 -1px #f3eee3, 3px 3px 3px rgb(40 28 12 / 0.2), 0 18px 48px rgb(40 28 12 / 0.3);
+}
+
+.sl-paper canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+
+/* A page an AI made, in a browser. In the app it's a window. */
+.sl-pages {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 11;
+}
+
+.sl-page {
+  position: absolute;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.1), 0 24px 64px rgb(0 0 0 / 0.34);
+  pointer-events: auto;
+}
+
+.sl-page iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+/* While you draw, a press on the page is a line on it. */
+.sl-root[data-interactive="true"] .sl-page :is(iframe, .sheet) {
+  pointer-events: none;
+}
+
+.sl-page-top {
+  position: absolute;
+  z-index: 2;
+  top: var(--space-2);
+  right: var(--space-2);
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-radius: calc(var(--radius-control) + var(--space-1));
+  background: var(--bg-surface);
+  opacity: 0;
+  transition: opacity var(--motion-fast, 120ms) ease-out;
+}
+
+.sl-page:is(:hover, :focus-within) .sl-page-top {
+  opacity: 1;
+}
+
+.sl-page.is-covered .sl-page-top,
+.sl-page:not(.has-sheet) [data-testid="cover-again"] {
+  display: none;
+}
+
 .sl-mark-selected path,
 .sl-mark-selected text {
   outline: none;
@@ -3366,11 +3452,11 @@ body {
 }
 
 .sl-toolbar-shell[data-dock="bottom"] {
-  bottom: var(--space-4);
+  bottom: calc(var(--taken-bottom, 0px) + var(--space-4));
 }
 
 .sl-toolbar-shell[data-dock="top"] {
-  top: calc(var(--space-4) * 3);
+  top: calc(var(--taken-top, 32px) + var(--space-4));
 }
 
 .sl-toolbar-shell[data-dock="left"],
@@ -3380,11 +3466,11 @@ body {
 }
 
 .sl-toolbar-shell[data-dock="left"] {
-  left: var(--space-4);
+  left: calc(var(--taken-left, 0px) + var(--space-4));
 }
 
 .sl-toolbar-shell[data-dock="right"] {
-  right: var(--space-4);
+  right: calc(var(--taken-right, 0px) + var(--space-4));
 }
 
 .sl-toolbar-shell[data-dock="floating"] {
@@ -3508,17 +3594,125 @@ body {
   opacity: 0.35;
 }
 
-.sl-swatch-dot {
-  width: 16px;
-  height: 16px;
-  border-radius: var(--radius-pill);
-  box-shadow: inset 0 0 0 1px var(--swatch-ring);
+/* The colours lie in the bar as the brush leaves them. */
+.sl-paints {
+  display: flex;
+  flex-wrap: wrap;
 }
 
-.sl-width-line {
-  width: 18px;
+.sl-toolbar-shell:is([data-dock="left"], [data-dock="right"]) .sl-paints {
+  width: 56px;
+}
+
+.sl-tool-btn.is-paint {
+  width: 28px;
+}
+
+.sl-dab {
+  position: relative;
+  flex-shrink: 0;
+  transition: transform var(--motion-fast, 120ms) var(--ease-snap, ease-out);
+}
+
+/* Under the paint lies its own shape once more, a little bigger, or black would be gone in a dark bar and white in a light one. */
+.sl-dab:not(.is-plain)::before,
+.sl-dab:not(.is-plain)::after {
+  position: absolute;
+  inset: 0;
+  background: var(--paint) center / 100% 100%;
+  content: "";
+}
+
+.sl-dab:not(.is-plain)::before {
+  inset: -1.5px;
+  background: color-mix(in srgb, var(--text-primary) 62%, transparent);
+  mask: var(--paint) center / 100% 100%;
+}
+
+.sl-dab.is-plain {
+  border-radius: var(--radius-pill);
+}
+
+.is-paint:hover .sl-dab {
+  transform: scale(1.12);
+}
+
+.sl-tool-btn.is-paint:is(.is-active, :hover) {
+  background: transparent;
+}
+
+.is-paint.is-active .sl-dab {
+  transform: scale(1.28);
+}
+
+.is-paint.is-active::after {
+  position: absolute;
+  bottom: 0;
+  width: 4px;
+  height: 4px;
   border-radius: var(--radius-pill);
   background: currentColor;
+  content: "";
+}
+
+.sl-tool-btn.is-size {
+  width: 36px;
+  height: 36px;
+}
+
+.sl-tool-btn[data-sheets="1"] path {
+  fill: rgb(255 253 248 / 0.45);
+}
+
+.sl-tool-btn[data-sheets="2"] path {
+  fill: #fffdf8;
+  stroke: #57503f;
+}
+
+.sl-toolbar-shell .sl-give {
+  gap: var(--space-2);
+  font-weight: 600;
+}
+
+.sl-toolbar-shell .sl-give:disabled {
+  opacity: 1;
+  color: var(--text-secondary);
+}
+
+.sl-toolbar-shell .sl-give.is-primary {
+  background-color: var(--button-primary-bg);
+  color: var(--button-primary-text);
+}
+
+.sl-toolbar-shell .sl-give.is-primary:hover {
+  background-color: var(--button-primary-bg-hover);
+}
+
+.sl-give img {
+  width: 22px;
+  height: 22px;
+  margin-left: calc(0px - var(--space-2));
+  border-radius: var(--radius-pill);
+}
+
+/* At the side the bar stays as narrow as its colours. */
+.sl-toolbar-shell:is([data-dock="left"], [data-dock="right"]) .sl-give {
+  flex-direction: column;
+  max-width: 76px;
+  height: auto;
+  padding: var(--space-2) var(--space-1);
+  line-height: 1.25;
+  white-space: normal;
+}
+
+.sl-toolbar-shell:is([data-dock="left"], [data-dock="right"]) .sl-give img {
+  margin: 0;
+}
+
+@media (max-width: 860px) {
+  .sl-toolbar-shell:is([data-dock="top"], [data-dock="bottom"], [data-dock="floating"]) .sl-paints {
+    width: 196px;
+  }
 }
 
 /* A panel stands on the side of the bar that has room. */

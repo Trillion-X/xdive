@@ -199,7 +199,8 @@ final class MarkCount: @unchecked Sendable {
         day.marks.lead = nil
         day.marks.show([MarkDay.circle("a", by: "chat-Ada", at: MarkDay.spot(100, 100)),
                         MarkDay.circle("b", by: "chat-Neon", at: MarkDay.spot(400, 100))], now: day.now)
-        #expect(day.marks.clear(by: "chat-Ada", ids: []) == 1)
+        #expect(day.marks.clear(by: "chat-Ada", ids: [], in: CGRect(x: 360, y: 60, width: 300, height: 200)) == 0, "hers lies somewhere else")
+        #expect(day.marks.clear(by: "chat-Ada", ids: [], in: CGRect(x: 60, y: 60, width: 300, height: 200)) == 1)
         day.pass(0.5)
         #expect(day.marks.shown.map { $0.id } == ["b"])
     }
@@ -331,7 +332,9 @@ final class MarkCount: @unchecked Sendable {
     @Test func theMarkClearExampleOfTheContractDecodes() throws {
         let text = #"{ "cmd_id": "c_1", "by": "chat-Ada", "ids": ["m12"] }"#
         let clear = try JSONDecoder().decode(MarkClear.self, from: Data(text.utf8))
-        #expect(clear.ids == ["m12"])
+        #expect(clear.ids == ["m12"] && clear.in == nil)
+        let page = #"{ "cmd_id": "c_2", "by": "chat-Ada", "ids": [], "in": [-125, 5.5, 400, 200] }"#
+        #expect(try JSONDecoder().decode(MarkClear.self, from: Data(page.utf8)).in == [-125, 5.5, 400, 200])
     }
 
     @Test func anUnknownKindIsNotAMark() {

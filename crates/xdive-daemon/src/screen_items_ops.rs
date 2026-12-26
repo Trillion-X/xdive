@@ -322,6 +322,22 @@ pub fn handle_handwriting_to_text(state: &DaemonState, body: &[u8]) -> (u16, Val
     )
 }
 
+/// Keep the earlier item for Undo and let every open screen know what stands there now.
+pub(crate) fn put_on_board(
+    state: &DaemonState,
+    made_by: &str,
+    id: &str,
+    make: impl FnOnce(Option<&Value>) -> Value,
+) -> Value {
+    let (prev, stored) = state.upsert_board_item_with(id, make);
+    {
+        let mut store = state.screen_items_store().write().unwrap_or_else(|e| e.into_inner());
+        store.record_actor_mutation(made_by, "item_put", id, prev, Some(stored.clone()));
+    }
+    state.broadcast_ws(&json!({ "type": "item:put", "item": stored }));
+    stored
+}
+
 /// Handle `GET/POST/DELETE /api/items`.
 pub fn handle_items_collection(
     state: &DaemonState,
@@ -412,13 +428,7 @@ pub fn handle_items_collection(
                     raw_item.entry("made_by".to_string()).or_insert_with(|| Value::String(made_by.clone()));
                     raw_item.entry("created_at".to_string()).or_insert_with(|| Value::String(now_iso_utc()));
                     raw_item.insert("updated_at".to_string(), Value::String(now_iso_utc()));
-                    let prev = state.get_placed_item(&id);
-                    let stored = state.upsert_board_item(Value::Object(raw_item));
-                    {
-                        let mut store = state.screen_items_store().write().unwrap_or_else(|e| e.into_inner());
-                        store.record_actor_mutation(&made_by, "item_put", &id, prev, Some(stored.clone()));
-                    }
-                    state.broadcast_ws(&json!({ "type": "item:put", "item": stored }));
+                    let stored = put_on_board(state, &made_by, &id, |_| Value::Object(raw_item));
                     (200, json!({ "ok": true, "id": id, "item": stored }))
                 }
             }

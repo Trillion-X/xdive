@@ -9,6 +9,8 @@ import XdiveCore
 public final class ScreenLayerPanel: NSPanel {
     public static let restingLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
     public static let interactiveLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+    /// What lies on your sheet while the pen is out: what the AIs draw for you, and xDive's questions.
+    static let onTheSheet = NSWindow.Level(rawValue: interactiveLevel.rawValue + 1)
     /// Visually invisible micro-alpha hit-test surface so macOS WindowServer delivers 100% of clicks and drags
     /// across transparent canvas pixels to WKWebView while interactive (alpha 0.0 passes mouse events through).
     public static let interactiveBackingColor = NSColor.black.withAlphaComponent(0.004)
@@ -150,6 +152,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else { return }
         delegate?.handleScriptMessage(name: message.name, body: message.body, from: message.webView)
     }
 }
@@ -170,11 +173,96 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         let webView: WKWebView
         var ready: Bool = false
         var loadedLiveDaemon: Bool = false
-        /// What was made on this screen before the service answered.
-        var unsaved: String?
+        /// The service's page is on its way, and until it's here you draw on the one before.
+        var isStillThere = false
     }
 
     private var hosts: [HostedPanel] = []
+    /// Where the service is. It may have moved by the time somebody asks.
+    private var service: (@Sendable () -> URL)?
+    private var asking: Task<Void, Never>?
+    /// The old page can answer before or after its replacement opens, even with no screens left.
+    private var unsaved: [UInt32: [Any]] = [:]
+    /// In tests even the transparent panels stay off the screen.
+    var opensWindows = true
+    var clock = { CACurrentMediaTime() }
+    var isPressed = { NSEvent.pressedMouseButtons != 0 }
+    public var onGive: ((Drawing) -> Void)?
+    var onReceiverNeeded: (() -> Void)?
+    private var receiverScript: String?
+    private var newOn: [WKWebView] = []
+    public var hasNewDrawing: Bool { !newOn.isEmpty && (isInteractive || clock() - leftAt < 8) }
+    @MainActor lazy var pages = ShownPages(layer: self)
+
+    @MainActor public func drawing() async -> Drawing? {
+        guard hasNewDrawing, let web = newOn.last,
+              let raw = try? await web.callAsyncJavaScript("return await window.xdiveLayerBridge.drawing()", contentWorld: .page),
+              let payload = raw as? [String: Any], let drawing = Self.readDrawing(payload) else { return nil }
+        return await lookingUnder(drawing)
+    }
+
+    /// The page you can see under it is the one to change.
+    @MainActor private func lookingUnder(_ drawing: Drawing) async -> Drawing {
+        guard !drawing.isOnPaper, let below = await pages.under(drawing.place) else { return drawing }
+        var drawing = drawing
+        (drawing.under, drawing.page) = (below.picture, below.page.source)
+        if let id = Self.encodeJSONString(drawing.id), let page = Self.encodeJSONString(below.id) {
+            evaluateInAll("window.xdiveLayerBridge?.drawnOn(\(id),\(page));")
+        }
+        return drawing
+    }
+
+    static func place(_ raw: [String: Any]) -> CGRect? {
+        let values = ["x", "y", "width", "height"].compactMap { raw[$0] as? NSNumber }
+        guard values.count == 4, values.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && abs($0.doubleValue) < 1_000_000 }),
+              values[2].doubleValue > 0, values[3].doubleValue > 0 else { return nil }
+        return CGRect(x: values[0].doubleValue, y: values[1].doubleValue, width: values[2].doubleValue, height: values[3].doubleValue)
+    }
+
+    private static func readDrawing(_ raw: [String: Any]) -> Drawing? {
+        func png(_ key: String) -> Data? {
+            let prefix = "data:image/png;base64,"
+            guard let link = raw[key] as? String, link.hasPrefix(prefix),
+                  let data = Data(base64Encoded: String(link.dropFirst(prefix.count))),
+                  data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else { return nil }
+            return data
+        }
+        guard let id = raw["id"] as? String, id.range(of: #"^drawing:[a-z0-9]{8}$"#, options: .regularExpression) != nil,
+              let box = raw["place"] as? [String: Any], let place = Self.place(box),
+              let paper = raw["paper"] as? Bool, let picture = png("picture"), let words = raw["words"] as? [String] else { return nil }
+        let clear = png("clear")
+        guard raw["clear"] == nil || clear != nil else { return nil }
+        return Drawing(id: id, place: place, isOnPaper: paper, picture: picture, clear: clear, words: words)
+    }
+
+    func setReceiver(_ who: [String: String]?) {
+        let script = "window.xdiveLayerBridge?.setReceiver(\(who.flatMap(Self.encodeJSON) ?? "null"));"
+        guard script != receiverScript else { return }
+        receiverScript = script
+        evaluateInAll(script)
+    }
+
+    func given(_ id: String, to who: [String: String]) {
+        guard let id = Self.encodeJSONString(id), let actor = Self.encodeJSON(who) else { return }
+        evaluateInAll("window.xdiveLayerBridge?.given(\(id),\(actor));")
+    }
+
+    /// Nobody has it yet, so the button is there for it again.
+    func notGiven(_ id: String) {
+        if let id = Self.encodeJSONString(id) { evaluateInAll("window.xdiveLayerBridge?.notGiven(\(id));") }
+    }
+
+    /// Which version of a page you see now. Nil: none, so your drawing stays there.
+    @MainActor func stands(_ id: String, version: Int?) {
+        if let id = Self.encodeJSONString(id) { evaluateInAll("window.xdiveLayerBridge?.stands(\(id),\(version ?? 0));") }
+    }
+
+    /// You see this page now. The pen goes away for a new one, unless you're drawing the next thing.
+    @MainActor func landed(_ id: String, version: Int, isNew: Bool) {
+        stands(id, version: version)
+        if isNew, isInteractive, !hasNewDrawing, !isPressed() { setInteractive(false) }
+    }
+
     private var displays: [DisplayGeometry] = []
     private var escapeMonitor: Any?
     /// The layer a placement lands on when none is named. The web host resolves it to the layer the person has active.
@@ -283,6 +371,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     public func hide() {
+        asking?.cancel()
         removeEscapeMonitor()
         for host in hosts {
             host.panel.orderOut(nil)
@@ -297,15 +386,21 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     public func rebuild() {
+        rebuild(on: Displays.all(), service: { Self.daemonURL() })
+    }
+
+    func rebuild(on screens: [DisplayGeometry], service: (@Sendable () -> URL)?) {
+        self.service = service
         for host in hosts {
+            if host.ready || host.isStillThere { handOver(host) }
             host.webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
             host.panel.orderOut(nil)
             OwnWindows.set(host.panel.windowNumber, ignoresMouseEvents: false)
         }
         hosts = []
-        displays = Displays.all()
+        newOn = []
+        displays = screens
         let mainH = CGDisplayBounds(CGMainDisplayID()).height
-        let targetDaemon = Self.daemonURL()
         let fallback = Self.bundledFallbackURL()
 
         let pointerAppKit = NSEvent.mouseLocation
@@ -318,12 +413,12 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             let webView = makeTransparentWebView(on: display, size: panel.frame.size)
             webView.autoresizingMask = [.width, .height]
             panel.contentView = webView
-            panel.orderFrontRegardless()
+            if opensWindows { panel.orderFrontRegardless() }
             OwnWindows.set(panel.windowNumber, ignoresMouseEvents: panel.ignoresMouseEvents)
 
             return HostedPanel(panel: panel, webView: webView, ready: false, loadedLiveDaemon: false)
         }
-        if isInteractive, let keyHost = hosts.first(where: { $0.panel.frame.contains(pointerAppKit) }) ?? hosts.first {
+        if opensWindows, isInteractive, let keyHost = hosts.first(where: { $0.panel.frame.contains(pointerAppKit) }) ?? hosts.first {
             keyHost.panel.makeKey()
             keyHost.panel.makeFirstResponder(keyHost.webView)
         }
@@ -332,48 +427,88 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         if let fallback {
             for host in hosts { host.webView.loadFileURL(fallback, allowingReadAccessTo: fallback.deletingLastPathComponent()) }
         }
-        probeAndUpgradeToLiveDaemon(targetDaemon)
+        loadLiveDaemonIfReachable()
         publishWindows()
     }
 
-    /// Probes the live screen-layer daemon (250ms timeout) and switches WebViews to it when reachable
-    /// so `/ws` + `/api/*` sync in real time with `AddressedMarksStore` and `SpaceBoardStore`.
-    public func loadLiveDaemonIfReachable(_ url: URL? = nil) {
-        probeAndUpgradeToLiveDaemon(url ?? Self.daemonURL())
-    }
-
-    private func probeAndUpgradeToLiveDaemon(_ url: URL) {
-        var req = URLRequest(url: url)
-        req.httpMethod = "HEAD"
-        req.timeoutInterval = 0.35
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 0.35
-        cfg.timeoutIntervalForResource = 0.5
-        cfg.connectionProxyDictionary = [:]
-        let session = URLSession(configuration: cfg)
-        let task = session.dataTask(with: req) { [weak self] _, response, error in
-            defer { session.finishTasksAndInvalidate() }
-            guard error == nil, let http = response as? HTTPURLResponse, (200..<500).contains(http.statusCode) else {
-                return
-            }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                for host in self.hosts where !host.loadedLiveDaemon { self.open(url, in: host.webView) }
+    /// The page that ships with the app is there at once, so nobody waits. The service's own takes its place as soon as the service
+    /// answers. On the first start, or on a Mac with much to do, that takes a while, and until then nothing you draw is kept.
+    public func loadLiveDaemonIfReachable() {
+        asking?.cancel()
+        guard let service else { return }
+        asking = Task { @MainActor [weak self] in
+            var wait = 0.25
+            while await self?.isLive(at: service()) == false, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(wait))
+                wait = min(wait * 2, 4)
             }
         }
-        task.resume()
     }
 
-    /// The service's page in place of the one that ships with the app. What was made meanwhile comes along.
-    private func open(_ url: URL, in webView: WKWebView) {
-        guard let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
-        hosts[idx].loadedLiveDaemon = true
-        webView.evaluateJavaScript("window.xdiveLayerBridge?.unsaved() ?? []") { [weak self] made, _ in
-            if let self, let idx = self.hosts.firstIndex(where: { $0.webView === webView }) {
-                self.hosts[idx].ready = false
-                self.hosts[idx].unsaved = (made as? [Any]).flatMap { $0.isEmpty ? nil : Self.encodeJSON($0) }
+    /// Whether every page is the service's now, or on its way.
+    @MainActor private func isLive(at url: URL) async -> Bool {
+        guard hosts.contains(where: { !$0.loadedLiveDaemon }) else { return true }
+        var ask = URLRequest(url: url, timeoutInterval: 4)
+        ask.httpMethod = "HEAD"
+        guard let http = try? await Self.direct.data(for: ask).1 as? HTTPURLResponse, (200..<500).contains(http.statusCode),
+              !Task.isCancelled else { return false }
+        for host in hosts where !host.loadedLiveDaemon { if await isBusy(host.webView) { return false } }
+        for idx in hosts.indices where !hosts[idx].loadedLiveDaemon {
+            (hosts[idx].loadedLiveDaemon, hosts[idx].isStillThere, hosts[idx].ready) = (true, hosts[idx].ready, false)
+            hosts[idx].webView.load(URLRequest(url: url))
+        }
+        return true
+    }
+
+    /// You're in the middle of a line or a word.
+    @MainActor private func isBusy(_ page: WKWebView) async -> Bool {
+        if isPressed() { return true }
+        return (try? await page.evaluateJavaScript("document.activeElement?.isContentEditable === true") as? Bool) == true
+    }
+
+    /// The service's page is at the door. It waits for your line or your word, and takes along all you made up to this moment.
+    @MainActor public func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        guard response.isForMainFrame, let host = hosts.first(where: { $0.webView === webView }), host.loadedLiveDaemon, host.isStillThere else { return .allow }
+        var made: [Any] = []
+        repeat {
+            while await isBusy(webView) { try? await Task.sleep(for: .milliseconds(100)) }
+            made = (try? await webView.evaluateJavaScript("window.xdiveLayerBridge?.unsaved() ?? []") as? [Any]) ?? []
+        } while isPressed()
+        guard hosts.contains(where: { $0.webView === webView }) else { return .cancel }
+        unsaved[host.panel.display.id, default: []] += made
+        return .allow
+    }
+
+    public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if let idx = hosts.firstIndex(where: { $0.webView === webView }) { hosts[idx].isStillThere = false }
+    }
+
+    private static let direct: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        return URLSession(configuration: config)
+    }()
+
+    private func handOver(_ host: HostedPanel) {
+        let display = host.panel.display.id, page = host.webView
+        page.evaluateJavaScript("window.xdiveLayerBridge?.unsaved() ?? []") { [weak self] made, _ in
+            withExtendedLifetime(page) {}  // its screen may be gone, and it still has to answer
+            guard let self else { return }
+            if let made = made as? [Any], !made.isEmpty { self.unsaved[display, default: []] += made }
+            self.restoreUnsaved()
+        }
+    }
+
+    private func restoreUnsaved() {
+        for (display, made) in unsaved {
+            // What was on a screen that went away belongs on the main screen now.
+            let next = hosts.first { $0.panel.display.id == display } ?? hosts.first { $0.panel.display.id == CGMainDisplayID() } ?? hosts.first
+            guard let next, next.ready, let json = Self.encodeJSON(made) else { continue }
+            unsaved[display] = nil
+            next.webView.evaluateJavaScript("window.xdiveLayerBridge?.save(\(json))") { [weak self] taken, _ in
+                // A page that broke off didn't take them. The next one gets them.
+                if taken as? Bool != true { self?.unsaved[display, default: []].insert(contentsOf: made, at: 0) }
             }
-            webView.load(URLRequest(url: url))
         }
     }
 
@@ -438,6 +573,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         let keyHost = hosts.first(where: { $0.panel.frame.contains(pointerAppKit) }) ?? hosts.first
         for host in hosts {
             host.panel.applyInteractiveMode(interactive)
+            guard opensWindows else { continue }
             if interactive {
                 host.panel.orderFrontRegardless()
                 if host.panel === keyHost?.panel {
@@ -449,6 +585,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
                     host.panel.resignKey()
                 }
                 host.panel.orderBack(nil)
+                host.webView.removeAllToolTips()  // nothing tells it that your pointer left
             }
         }
         if interactive {
@@ -459,18 +596,21 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             OwnWindows.setTakingClicks([], source: "screen-layer")
             removeEscapeMonitor()
         }
+        if interactive { hosts.forEach(tellTaken) }
         if notifyWebView {
             evaluateInAll(Self.scriptForSetInteractive(interactive))
         }
         if changed {
-            if !interactive { leftAt = CACurrentMediaTime() }
+            if !interactive { leftAt = clock() }
+            else { receiverScript = nil }
             onInteractiveChanged?(interactive)
+            if interactive { onReceiverNeeded?() }
         }
     }
 
     /// One Esc reaches both the panel and the input tap, in either order. True: this one was for the drawing.
     func escapeLeaves() -> Bool {
-        guard isInteractive else { return CACurrentMediaTime() - leftAt < 0.3 }
+        guard isInteractive else { return clock() - leftAt < 0.3 }
         setInteractive(false)
         return true
     }
@@ -649,6 +789,18 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         }
     }
 
+    /// What the menu bar and the Dock take at each edge of a screen: top, right, bottom, left.
+    static func taken(of frame: CGRect, visible: CGRect) -> [CGFloat] {
+        [frame.maxY - visible.maxY, frame.maxX - visible.maxX, visible.minY - frame.minY, visible.minX - frame.minX]
+    }
+
+    /// The drawing bar and the sheet stand beside the Dock, wherever it is by now.
+    private func tellTaken(_ host: HostedPanel) {
+        guard let screen = Displays.screen(for: host.panel.display.id) else { return }
+        let taken = Self.taken(of: screen.frame, visible: screen.visibleFrame)
+        host.webView.evaluateJavaScript("window.xdiveLayerBridge?.setTaken(\(taken))", completionHandler: nil)
+    }
+
     /// Keeps the newest `maxPendingQueued`, in the order they came. Each one dropped is counted and logged.
     private func queueScript(_ script: String) {
         pendingScripts.append(script)
@@ -662,7 +814,16 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
-        hosts[idx].ready = true
+        // A late finish from the bundled page must not take ink meant for the live page.
+        if hosts[idx].loadedLiveDaemon && webView.url?.isFileURL == true { return }
+        begin(idx)
+    }
+
+    /// The page can hear the app now.
+    private func begin(_ idx: Int) {
+        let webView = hosts[idx].webView
+        (hosts[idx].ready, hosts[idx].isStillThere) = (true, false)
+        tellTaken(hosts[idx])
         // Synchronize initial click-through/interactive state (overrides screen-layer-host boot default).
         webView.evaluateJavaScript(Self.scriptForSetInteractive(isInteractive), completionHandler: nil)
         if let theme = lastAppliedTheme, let script = Self.scriptForSetTheme(theme) {
@@ -676,10 +837,8 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         for script in pendingScripts {
             webView.evaluateJavaScript(script, completionHandler: nil)
         }
-        if let unsaved = hosts[idx].unsaved {
-            hosts[idx].unsaved = nil
-            webView.evaluateJavaScript("window.xdiveLayerBridge?.save(\(unsaved));", completionHandler: nil)
-        }
+        if let receiverScript { webView.evaluateJavaScript(receiverScript, completionHandler: nil) }
+        restoreUnsaved()
         if hosts.allSatisfy(\.ready) {
             pendingScripts.removeAll()
         }
@@ -700,8 +859,15 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             return
         }
         hosts[idx].loadedLiveDaemon = false
-        hosts[idx].ready = false
-        webView.loadFileURL(fallback, allowingReadAccessTo: fallback.deletingLastPathComponent())
+        if hosts[idx].isStillThere {
+            // The page before never went, and has all you made.
+            unsaved[hosts[idx].panel.display.id] = nil
+            begin(idx)
+        } else {
+            hosts[idx].ready = false
+            webView.loadFileURL(fallback, allowingReadAccessTo: fallback.deletingLastPathComponent())
+        }
+        loadLiveDaemonIfReachable()
     }
 
     /// macOS ended the page's process. The service still has everything that was on it.
@@ -713,7 +879,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     // MARK: - Incoming JS → Swift Messages
 
-    public func handleScriptMessage(
+    @MainActor public func handleScriptMessage(
         name: String = ScreenLayerHostController.messageHandlerName,
         body: Any,
         from webView: WKWebView? = nil
@@ -726,6 +892,21 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         let payload = dict["payload"] as? [String: Any] ?? [:]
 
         switch type {
+        case "drawing:new":
+            guard let webView, let isNew = payload["isNew"] as? Bool else { return }
+            newOn.removeAll { $0 === webView }
+            if isNew { newOn.append(webView) }
+        case "drawing:give":
+            guard let drawing = Self.readDrawing(payload) else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let ready = await lookingUnder(drawing)
+                onGive?(ready)
+            }
+        case "page:there":
+            pages.show(payload)
+        case "page:gone":
+            if let id = payload["id"] as? String { pages.remove(id) }
         case "mode:interactive":
             // Ignore any pre-ready boot emission before didFinish has synced Swift's click-through resting state.
             let senderReady: Bool

@@ -161,6 +161,42 @@ import WebKit
         #expect(try await after.seen().cards == 1)
     }
 
+    /// Safari's engine paints late. Lines that came in a row were once painted where another one stood.
+    @Test func linesThatComeAllAtOnceEachStandInTheirOwnPlace() async throws {
+        let before = try await DrawingPage(), after = try await DrawingPage()
+        try await before.run(App.scriptForSetInteractive(true))
+        for y in [200, 400, 600] {
+            try await before.run("""
+            (() => {
+              const on = document.elementFromPoint(300, \(y));
+              const hand = (type, x) => on.dispatchEvent(new PointerEvent(type, { pointerId: 7, isPrimary: true, pointerType: 'mouse', button: 0,
+                buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: \(y), bubbles: true, cancelable: true }));
+              hand('pointerdown', 200);
+              for (let x = 220; x <= 600; x += 20) hand('pointermove', x);
+              hand('pointerup', 600);
+            })()
+            """)
+        }
+        let made: [Any] = try await before.ask("window.xdiveLayerBridge.unsaved()")
+        #expect(made.count == 3)
+        try await after.run("window.xdiveLayerBridge.save(\(try #require(App.encodeJSON(made))))")
+        for (y, isThere) in [(200, true), (300, false), (400, true), (500, false), (600, true)] {
+            var painted = -1.0
+            for _ in 0..<200 where painted < 0 || (painted > 0.5) != isThere {
+                painted = try await after.ask("""
+                (() => {
+                  const canvas = document.querySelector('.sl-ink canvas'), box = canvas.getBoundingClientRect(), scale = canvas.width / box.width;
+                  if (!canvas.width) return 0;
+                  const { data } = canvas.getContext('2d').getImageData((400 - box.left) * scale, (\(y) - 4 - box.top) * scale, 8 * scale, 8 * scale);
+                  return data.filter((dot, at) => at % 4 === 3 && dot > 60).length / (data.length / 4);
+                })()
+                """)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect((painted > 0.5) == isThere, "at \(y): \(painted)")
+        }
+    }
+
     // MARK: What the app does with it
 
     private func session(_ overlay: OverlayController) -> ClientSession {

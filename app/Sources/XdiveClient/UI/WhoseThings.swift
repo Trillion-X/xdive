@@ -182,7 +182,7 @@ public final class WhoseThings: ObservableObject {
         } : nil
     }
 
-    private func picture(of name: String) -> String {
+    func picture(of name: String) -> String {
         if let known = faces[name] { return known }
         let picture = ImageRenderer(content: ActorIdentityStack(actorId: name, size: 28, showsLogos: false).environment(\.livingAvatarStatic, true))
         picture.scale = 2

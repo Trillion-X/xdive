@@ -51,6 +51,9 @@ end_a_stuck_run() {
 }
 if [ -n "${STUCK_AFTER:-}" ]; then end_a_stuck_run & fi
 
+# Keep the offscreen drawing tests in a throwaway home.
+export CFFIXED_USER_HOME="$PWD/.build/drawing-home"
+mkdir -p "$CFFIXED_USER_HOME/Library/Preferences"
 CLT_FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 CLT_LIB=/Library/Developer/CommandLineTools/Library/Developer/usr/lib
 if [ -d "$CLT_FW/Testing.framework" ] && ! xcrun --show-sdk-platform-path >/dev/null 2>&1; then

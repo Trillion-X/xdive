@@ -1,6 +1,114 @@
 {
-  "about": "The colours and tools every drawing starts with. A colour or tool the person saves joins these; one with the same id replaces it. Zero glow by default; text is direct raw text with no bubble/box unless a style asks for one.",
+  "about": "The colours and pens every drawing starts with. The first of each is in the hand. One the person or an AI saves joins these; one with the same id replaces it. A pen with a `brush` paints: cover, grain, edge, hairs, light and thin go from 0 to 1. A colour with `in_bar: false` is only there for lines from before. Zero glow by default; text is direct raw text with no bubble/box unless a style asks for one.",
   "styles": [
+    {
+      "id": "style:paint:clay",
+      "label": "Clay",
+      "stroke": "#c9642b",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -12
+    },
+    {
+      "id": "style:paint:ochre",
+      "label": "Ochre",
+      "stroke": "#dd9a2f",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -11
+    },
+    {
+      "id": "style:paint:sand",
+      "label": "Sand",
+      "stroke": "#c79a78",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -10
+    },
+    {
+      "id": "style:paint:pine",
+      "label": "Pine",
+      "stroke": "#2f5a3c",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -9
+    },
+    {
+      "id": "style:paint:sage",
+      "label": "Sage",
+      "stroke": "#93a898",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -8
+    },
+    {
+      "id": "style:paint:ink",
+      "label": "Black",
+      "stroke": "#24211f",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -7
+    },
+    {
+      "id": "style:paint:brick",
+      "label": "Brick",
+      "stroke": "#b8322a",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -6
+    },
+    {
+      "id": "style:paint:sun",
+      "label": "Sun",
+      "stroke": "#f0c33c",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -5
+    },
+    {
+      "id": "style:paint:rose",
+      "label": "Rose",
+      "stroke": "#dd7f86",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -4
+    },
+    {
+      "id": "style:paint:leaf",
+      "label": "Leaf",
+      "stroke": "#5c9a3f",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -3
+    },
+    {
+      "id": "style:paint:sea",
+      "label": "Sea",
+      "stroke": "#2e6f9e",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -2
+    },
+    {
+      "id": "style:paint:white",
+      "label": "White",
+      "stroke": "#ffffff",
+      "stroke_width": 22,
+      "fill": "none",
+      "glow": false,
+      "order": -1
+    },
     {
       "id": "style:primary-line",
       "label": "Ink",
@@ -8,7 +116,8 @@
       "stroke_width": 3,
       "fill": "none",
       "glow": false,
-      "order": 0
+      "order": 0,
+      "in_bar": false
     },
     {
       "id": "style:ink-accent",
@@ -17,7 +126,8 @@
       "stroke_width": 3,
       "fill": "none",
       "glow": false,
-      "order": 1
+      "order": 1,
+      "in_bar": false
     },
     {
       "id": "style:ink-success",
@@ -26,7 +136,8 @@
       "stroke_width": 3,
       "fill": "none",
       "glow": false,
-      "order": 2
+      "order": 2,
+      "in_bar": false
     },
     {
       "id": "style:ink-warning",
@@ -35,7 +146,8 @@
       "stroke_width": 3,
       "fill": "none",
       "glow": false,
-      "order": 3
+      "order": 3,
+      "in_bar": false
     },
     {
       "id": "style:ink-danger",
@@ -44,7 +156,8 @@
       "stroke_width": 3,
       "fill": "none",
       "glow": false,
-      "order": 4
+      "order": 4,
+      "in_bar": false
     },
     {
       "id": "style:ink-contrast",
@@ -53,7 +166,8 @@
       "stroke_width": 3,
       "fill": "none",
       "glow": false,
-      "order": 5
+      "order": 5,
+      "in_bar": false
     },
     {
       "id": "style:highlighter",
@@ -63,10 +177,40 @@
       "stroke_opacity": 0.35,
       "fill": "none",
       "glow": false,
-      "order": 6
+      "order": 6,
+      "in_bar": false
     }
   ],
   "tools": [
+    {
+      "id": "tool:brush",
+      "label": "Brush",
+      "icon": "Brush",
+      "order": -1,
+      "body": {
+        "coordinate_set": {
+          "closed": false
+        },
+        "mapper": {
+          "kind": "passthrough"
+        },
+        "brush": {
+          "cover": 0.95,
+          "grain": 0.6,
+          "edge": 0.36,
+          "hairs": 0.2,
+          "light": 0.62,
+          "thin": 0.12
+        },
+        "widths": [
+          6,
+          12,
+          22,
+          44
+        ],
+        "width": 22
+      }
+    },
     {
       "id": "tool:draw",
       "label": "Pen",
@@ -78,7 +222,14 @@
         },
         "mapper": {
           "kind": "passthrough"
-        }
+        },
+        "widths": [
+          2,
+          3,
+          6,
+          12
+        ],
+        "width": 3
       }
     },
     {
@@ -153,13 +304,28 @@
       "icon": "Highlighter",
       "order": 5,
       "body": {
-        "default_style_ref": "style:highlighter",
+        "default_style_ref": "style:paint:sun",
         "coordinate_set": {
           "closed": false
         },
         "mapper": {
           "kind": "passthrough"
-        }
+        },
+        "brush": {
+          "cover": 0.42,
+          "grain": 0.1,
+          "edge": 0.08,
+          "hairs": 0.05,
+          "light": 0,
+          "thin": 0
+        },
+        "widths": [
+          14,
+          22,
+          32,
+          48
+        ],
+        "width": 22
       }
     },
     {
@@ -193,7 +359,22 @@
       "icon": "Eraser",
       "order": 8,
       "body": {
-        "mode": "erase"
+        "mode": "erase",
+        "brush": {
+          "cover": 1,
+          "grain": 0.3,
+          "edge": 0.3,
+          "hairs": 0,
+          "light": 0,
+          "thin": 0
+        },
+        "widths": [
+          14,
+          28,
+          56,
+          112
+        ],
+        "width": 28
       }
     }
   ]

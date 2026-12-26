@@ -79,7 +79,7 @@ import XdiveCore
     // MARK: The house
 
     /// The film lies over everything. During the steps macOS and the real cursors of the AIs lie over the stage.
-    static let film = NSWindow.Level(NSWindow.Level.screenSaver.rawValue + 2), below = NSWindow.Level(NSWindow.Level.screenSaver.rawValue - 2)
+    static let film = NSWindow.Level(NSWindow.Level.screenSaver.rawValue + 4), below = NSWindow.Level(NSWindow.Level.screenSaver.rawValue - 2)
 
     private func raise() {
         for one in [screen] + NSScreen.screens.filter({ $0 != screen }) {

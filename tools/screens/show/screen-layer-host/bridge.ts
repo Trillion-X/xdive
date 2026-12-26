@@ -155,7 +155,9 @@ export class LiveBridgeTransport {
     this.isSaving = true;
     for (let wait = 250; this.saving.length > 0 && !this.closed;) {
       try {
-        await this.send(this.saving[0]!);
+        const { status } = await this.send(this.saving[0]!);
+        // A permanent refusal must not hold up the lines behind it.
+        if (status >= 500 || status === 408 || status === 429) throw new Error(String(status));
         this.saving.shift();
         wait = 250;
       } catch {

@@ -42,6 +42,17 @@ import Testing
         #expect(place.width > 200 && place.height >= 36 && CGRect(x: 0, y: 0, width: 1440, height: 900).contains(place), "\(place)")
     }
 
+    /// While the pen is out, the drawing bar stands where xDive's own pill stands else.
+    @Test func nothingLiesOnTheDrawingBar() throws {
+        let (model, _) = model(), bar = CGRect(x: 0, y: 900 - 58, width: 1440, height: 58)
+        (model.visible, model.state) = (true, .listening)
+        #expect(try #require(model.pillRect ?? taken(model).first).intersects(bar))
+        model.isPenOut = true
+        model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20, who: "Kai")
+        let places = taken(model)
+        #expect(places.count == 2 && places.allSatisfy { !$0.intersects(bar) && $0.minY > 0 }, "\(places)")
+    }
+
     @Test func twoAtOnceAreBothAnswered() {
         let (model, heard) = model()
         model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20)
