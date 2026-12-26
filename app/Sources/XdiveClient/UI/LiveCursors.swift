@@ -310,8 +310,9 @@ public final class LiveCursors: ObservableObject {
     private var says: [String: (words: String, since: Double)] = [:]
     /// Whom you are asked to click, so that one is there though it has nothing to do, and whether it holds still for that.
     private var kept: String?, isStill = false
-    /// AIs that did or said something here before the service told that they work, and who they are.
-    private var early: [String: (row: AIAtWork, by: String)] = [:]
+    /// AIs that did or said something here before the service told that they work, each by its chat: one that xdive starts anew for each
+    /// answer comes over another connection every time.
+    private var early: [String: AIAtWork] = [:]
     /// The cursors that come from friends' computers, and when each last changed.
     private var friends: [String: (cursor: SharedCursor, at: Double)] = [:]
     private lazy var hexes = MacLook.current.cursorHexes
@@ -444,7 +445,7 @@ public final class LiveCursors: ObservableObject {
         guard let actor = seen.first(where: { Self.goes($0, by: by) }) ?? actors.first(where: { Self.goes($0, by: by) }) else { return nil }
         if let row = rows.first(where: { $0.id == by || $0.session == by }) ?? rows.first(where: { $0.isWork(of: actor) }) { return (row.id, actor) }
         let id = actor.sessionId ?? (actor.id.hasPrefix(Self.byChat) ? String(actor.id.dropFirst(Self.byChat.count)) : actor.id)
-        if early[id] == nil { early[id] = (AIAtWork(id: id, kind: kind, say: say, since_ms: Date().timeIntervalSince1970 * 1000), actor.id) }
+        if early[id] == nil { early[id] = AIAtWork(id: id, kind: kind, say: say, since_ms: Date().timeIntervalSince1970 * 1000) }
         return (id, actor)
     }
 
@@ -668,9 +669,9 @@ public final class LiveCursors: ObservableObject {
         }
         // One whose program leaves no trace has a cursor while it does something on the screen, and while it speaks.
         early = early.filter { targets[$0.key] != nil || says[$0.key] != nil || $0.key == kept }
-        for (id, one) in early {
-            guard let actor = actors.first(where: { $0.id == one.by }), taken.insert(actor.id).inserted else { continue }
-            out.append(Working(row: one.row, actor: actor, since: targets[id]?.at ?? says[id]?.since ?? now))
+        for (id, row) in early {
+            guard let actor = actors.first(where: { Self.goes($0, by: id) }), taken.insert(actor.id).inserted else { continue }
+            out.append(Working(row: row, actor: actor, since: targets[id]?.at ?? says[id]?.since ?? now))
         }
         for actor in seen where actor.speaking && !taken.contains(actor.id) {
             let since = cursor(actor.id)?.wordSince ?? now

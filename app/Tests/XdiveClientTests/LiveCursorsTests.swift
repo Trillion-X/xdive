@@ -1254,6 +1254,26 @@ extension Trait where Self == HeldMotion {
         #expect(day["Neon"]?.here == true && day["Neon"]?.place.tip == CGPoint(x: 500, y: 300))
     }
 
+    /// An AI that xdive starts anew for each answer comes over another connection every time. It is the same chat, so it is the same
+    /// cursor, and what it says stands there. A program whose chats xdive can't read has no row of its work meanwhile.
+    @Test func whoComesBackOverANewConnectionKeepsTheirCursor() throws {
+        let day = try Day()
+        day.cursors.say("Hi Sam!", by: "present:Neon", now: day.now)
+        day.cursors.keep("present:Neon")
+        day.pass(2)
+        let neon = try #require(day["Neon"])
+        day.cursors.answered("present:Neon")
+        var again = Day.somebody("Neon")
+        again.id = "present:Neon-2"
+        day.cursors.know([Day.somebody("Ada"), again], connected: ["Neon"])
+        day.cursors.keep(again.id)
+        day.pass(3)
+        #expect(day["Neon"] === neon && neon.here && neon.actor.id == again.id)
+        #expect(day.cursors.say("What would you like to start with?", by: again.id, now: day.now), "else it goes to the corner")
+        day.pass(1)
+        #expect(day.cursors.shown.map(\.says) == ["What would you like to start with?"])
+    }
+
     /// The card of a tour stands beside it, and you are about to press that: it goes nowhere, though it needs you, and its words stay.
     @Test func whomSomethingStandsBesideHoldsStill() throws {
         let day = try Day()

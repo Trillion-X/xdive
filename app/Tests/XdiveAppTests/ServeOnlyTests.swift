@@ -219,6 +219,32 @@ import Testing
         #expect(cursors.shown.map(\.name) == [other] && cursors.shown[0].size == 1 && state.overlay.appearance == state.appearanceMode.nsAppearance)
     }
 
+    /// Once a session is open the list of who is here comes every few seconds, so xdive knows of the AI's next connection before its
+    /// answer comes, and the answer still goes by the connection it was asked over. It stands at the cursor on the stage all the same.
+    @Test func whatTheyAnswerIsSeenOnTheStageAlsoOverANewConnection() async throws {
+        let (state, _) = newPerson(), world = FirstMinuteInApp(state: state), cursors = state.overlay.cursors
+        state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
+        func juno(_ connection: String) -> ActorSeen { ActorSeen(id: connection, name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "gemini", on_call: true, lifecycle: "active", sessionId: "chat-1") }
+        func said(_ words: String, over connection: String) async throws -> String? {
+            state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": words, "mine": false, "speaker_id": connection, "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
+            for _ in 0..<40 {
+                world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
+                now += 0.05
+                cursors.step(pointer: CGPoint(x: 20, y: 900), now: now)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            return world.somebody?.says
+        }
+        var now = BuddyModel.now
+        let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: []), now: now)
+        state.actors = [juno("first")]
+        #expect(try await said("Hi Sam!", over: "first") == "Hi Sam!")
+        cursors.answered("first")
+        state.actors = [juno("second")]
+        #expect(try await said("What would you like to start with?", over: "first") == "What would you like to start with?")
+    }
+
     /// The service starts nobody for a kind of trigger it doesn't know (the kinds stand in `flow_dispatch.rs`), and one more for each
     /// name of somebody who is here. The one who comes stays in the room.
     @Test func oneAIIsStartedAndNobodyElse() throws {
