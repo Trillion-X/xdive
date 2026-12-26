@@ -92,7 +92,7 @@ public struct ScreenMark: ViewModifier {
     public func read(_ isOn: Bool) {
         guard isOn != isReading, !NSWorkspace.shared.isVoiceOverEnabled else { return }
         isReading = isOn
-        NSApp.accessibilitySetValue(isOn, forAttribute: Self.reading)
+        NSApplication.shared.accessibilitySetValue(isOn, forAttribute: Self.reading)
     }
 
     /// The control on this screen that is called so, or whose name begins so. `isField`: only one to write in.
