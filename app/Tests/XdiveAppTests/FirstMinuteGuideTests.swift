@@ -473,7 +473,7 @@ import XdiveCore
 
     @Test func whoCouldNotComeSaysWhyAndTheNextOneIsCalled() async throws {
         world.starts = world.here.prefix(2).map(\.id)
-        world.calls = { "\($0.name) is not signed in." }
+        world.calls = { "\($0.name) is not signed in. Sign in and try again." }
         let able = world.callable(look.call.apps), guide = guide(at: .call)
         try #require(able.count == 2)
         try await until { guide.card?.id == "call-next" }
@@ -483,7 +483,7 @@ import XdiveCore
         #expect(guide.card?.id == "call-comes")
         try await until { guide.card?.id == "call-failed" }
         #expect(guide.card?.words.title == "\(able[1].name) couldn’t come.")
-        #expect(guide.card?.words.text == "\(able[1].name) is not signed in.")
+        #expect(guide.card?.words.text == "\(able[1].name) is not signed in. Sign in and try again.")
         world.calls = { _ in nil }
         guide.press()  // it is signed in now
         try await until { world.did == ["call \(able[0].id)", "call \(able[1].id)", "call \(able[0].id)"] }
@@ -491,7 +491,11 @@ import XdiveCore
         // It said it was done, and nobody is to be seen.
         guide.look(now: 1)
         guide.look(now: 2 + look.seconds.stays)
-        #expect(guide.card?.words.text == "It started, but it didn’t show up here.")
+        #expect(guide.card?.id == "call-next" && guide.card?.words.press == "Call \(able[1].name)")
+        guide.press()
+        try await until { world.did.count == 4 }
+        guide.look(now: 4 + 2 * look.seconds.stays)
+        #expect(guide.card?.id == "call-failed" && guide.card?.words.text == "It started, but it didn’t show up here.")
     }
 
     /// What one program says to another isn't said to a person.
