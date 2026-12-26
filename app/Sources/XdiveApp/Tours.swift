@@ -164,7 +164,7 @@ struct ToursSection: View {
         if hadRings, !isCircled { circled += 1 }  // it was answered, and the ring went
         if isInRoom, !GuideCard.down(held).isEmpty { isVisit = false }  // they hold the keys now, so they are there themselves
         if !isInRoom { (rooms, isVisit) = (rooms + (wasInRoom && !isVisit ? 1 : 0), false) }
-        (hadRings, wasInRoom) = (isCircled, isInRoom)
+        (hadRings, wasInRoom) = (isCircled, isInRoom && (wasInRoom || isRoomThere))  // who lets go before it is there hasn't been in it
         let ais = cursors.filter { $0.whose == nil }, share = state.surfaceShare, mac = allowed.now
         return [
             "open": .screens(OwnControls.open.sorted()),
@@ -190,7 +190,7 @@ struct ToursSection: View {
     }
 
     var isCovered: Bool {
-        NSApp.windows.contains { $0.isVisible && $0.className.contains("Menu") && !$0.className.contains("Bar") } || state.overlay.screenLayer.isInteractive || room()?.isOpen == true
+        NSApp.windows.contains { $0.isVisible && $0.className.contains("Menu") && !$0.className.contains("Bar") } || state.overlay.screenLayer.isInteractive || room()?.isShown == true
             || NSWorkspace.shared.frontmostApplication.map { $0.processIdentifier != front && $0.processIdentifier != getpid() } ?? false
     }
     var isListening: Bool { NSWorkspace.shared.isVoiceOverEnabled }
@@ -269,6 +269,8 @@ struct ToursSection: View {
         if isOpen { isVisit = true }  // and it stays that until the room has closed: it flies home first
         if isOpen { room.open() } else { room.goHome() }
     }
+
+    var isRoomThere: Bool { room()?.place == .room }
 
     var held: NSEvent.ModifierFlags { flags() }
     func keys(_ shortcut: String) -> [String] {

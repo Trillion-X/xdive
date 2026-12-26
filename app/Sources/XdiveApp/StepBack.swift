@@ -83,7 +83,8 @@ final class StepBack: ObservableObject {
     private var key: StepBackKey
     private var pointerWas = CGPoint.zero
     private(set) var isOpen = false
-    private var isShown = false
+    /// Its picture lies over your screen.
+    private(set) var isShown = false
     private var flight = 0
     private var pullsNothing = false
     private var windows: (at: Double, all: [PlacedWindow]) = (0, [])
@@ -187,7 +188,8 @@ final class StepBack: ObservableObject {
         window?.stepAside()
         desktops.isRoom = true
         desktops.open(actors: [])
-        if here.isSeen { return appear() }
+        // An empty screen over yours looks broken, so it waits for the picture, on a busy Mac a little longer.
+        if here.isSeen || here.isBlank { return appear() }
         let number = flight
         later(look.waits) { if $0.flight == number { $0.appear() } }
     }
@@ -291,6 +293,9 @@ final class StepBack: ObservableObject {
         Theme.Motion.reduce ? .easeOut(duration: Theme.Motion.reducedDuration) : .spring(response: look.flight.response, dampingFraction: look.flight.damping)
     }
 
+    /// How a flight goes, and that it has arrived. Tests say themselves when that is.
+    var flies: (Animation, () -> Void, @escaping () -> Void) -> Void = { withAnimation($0, completionCriteria: .logicallyComplete, $1, completion: $2) }
+
     private func fly(to place: Place, then: @escaping () -> Void = {}) {
         flight += 1
         let number = flight
@@ -300,9 +305,7 @@ final class StepBack: ObservableObject {
             hasArrived = true
             then()
         }
-        guard Theme.Motion.reduce else {
-            return withAnimation(spring, completionCriteria: .logicallyComplete) { self.place = place } completion: { arrive() }
-        }
+        guard Theme.Motion.reduce else { return flies(spring, { self.place = place }, arrive) }
         withAnimation(spring) { isBetween = true } completion: { [weak self] in
             guard let self, flight == number else { return }
             self.place = place

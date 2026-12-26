@@ -20,11 +20,14 @@ import XdiveCore
         /// How often a screen of yours was asked for, and which pictures still run.
         private(set) var asked: [(id: CGDirectDisplayID, edge: Int)] = []
         private(set) var running = 0
+        /// Your screen's first picture, where it `isLate`.
+        private(set) var picture: (() -> Void)?
         var pointer = CGPoint(x: 900, y: 500)
         private let store: UserDefaults
         private let suite = "ai.xdive.step-back.\(UUID().uuidString)"
 
-        init(_ names: [String], screens frames: [CGRect] = [CGRect(x: 0, y: 0, width: 1728, height: 1117)], picture: CVPixelBuffer? = Day.screen(864, 558), haveDesktops: Bool = true) {
+        init(_ names: [String], screens frames: [CGRect] = [CGRect(x: 0, y: 0, width: 1728, height: 1117)], picture: CVPixelBuffer? = Day.screen(864, 558), isLate: Bool = false, mayLook: Bool = true,
+             waits: Double = 0.15, haveDesktops: Bool = true) {
             _ = NSApplication.shared
             store = UserDefaults(suiteName: suite)!
             state = AppState(store: store)
@@ -36,13 +39,14 @@ import XdiveCore
             screens = OwnScreens { id, care, show in
                 await MainActor.run {
                     me()?.asked.append((id, care.edge))
+                    guard mayLook else { return nil }
                     me()?.running += 1
-                    if let picture { show(picture) }
+                    if let picture { if isLate { me()?.picture = { show(picture) } } else { show(picture) } }
                     return ActorSurfaceStreamToken { Task { @MainActor in me()?.running -= 1 } }
                 }
             }
             var look: StepBackLook = MacLook.current.rows()
-            (look.keys.settles, look.keys.peeks, look.waits) = (0.05, 0.2, 0.15)
+            (look.keys.settles, look.keys.peeks, look.waits) = (0.05, 0.2, waits)
             mac.standing = [Self.notes, Self.mail]
             step = StepBack(window: nil, desktops: desktops, overlay: state.overlay, handOver: haveDesktops ? HandOver(viewer: desktops, places: mac, shelf: false) : nil, screens: screens,
                             places: mac, mover: mac, mine: { frames.enumerated().map { OwnScreen(id: CGDirectDisplayID($0.offset + 1), frame: $0.element) } },
@@ -155,19 +159,56 @@ import XdiveCore
         #expect(both == .number(1))
     }
 
-    /// A busy Mac is so late that the room is closed again before the camera has left your screen. Then it stays closed.
-    @Test func theRoomStaysClosedWhenTheCameraHadNotLeftYet() async throws {
+    /// A busy Mac is so late that you go home before the camera has left your screen. Then it doesn't leave any more.
+    @Test func whoGoesHomeBeforeTheCameraLeavesIsHome() async throws {
         let day = Day(["Nova"])
+        var arrives: [() -> Void] = []
+        day.step.flies = { _, moves, arrived in
+            moves()
+            arrives.append(arrived)
+        }
         day.step.open()
         let here = try #require(day.screens.all.first), appears = here.onSeen
         here.onSeen = {
             appears?()
-            #expect(day.state.overlay.away != nil && day.step.place == .home, "its picture lies over your screen, and nothing moves yet")
+            #expect(day.step.isShown && day.step.place == .home, "its picture lies over your screen, and nothing moves yet")
             day.step.goHome()
         }
-        await day.until("you are home") { day.asked.count == 1 && day.isHome }
+        await day.until("it flies home") { !arrives.isEmpty }
         try? await Task.sleep(for: .milliseconds(100))
-        #expect(day.isHome && day.state.overlay.away == nil, "and you stay there")
+        #expect(day.step.place == .home && arrives.count == 1, "it doesn't leave after that")
+        arrives.forEach { $0() }
+        await day.until("you are home") { day.isHome }
+    }
+
+    /// An empty screen over yours would look broken. So a busy Mac has time for the picture, and the tour's keys stay lit until it is there.
+    @Test func theRoomOpensWithThePictureOfYourScreen() async {
+        let day = Day(["Nova"], isLate: true, waits: 60), tour = TourInApp(state: day.state, icon: { nil }, click: {}, popover: { nil }, room: { day.step }, held: { [] }) {}
+        tour.begins()
+        tour.visit(true)
+        await day.until("the picture was asked for") { day.picture != nil }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(day.step.isOpen && !day.step.isShown && day.state.overlay.away == nil && tour.isVisit && !tour.isRoomThere && !tour.isCovered)
+        day.picture?()
+        await day.until("you are in the room") { day.room }
+        #expect(tour.isVisit && tour.isRoomThere && tour.isCovered)
+        tour.visit(false)
+        await day.until("you are home") { day.isHome }
+        #expect(tour.facts["was_in_the_room"] == .number(0) && !tour.isVisit)
+        // Who goes home before it is there hasn't been in it.
+        day.step.open()
+        #expect(tour.facts["was_in_the_room"] == .number(0) && day.step.isOpen && !day.step.isShown)
+        day.step.goHome()
+        #expect(tour.facts["was_in_the_room"] == .number(0) && !day.step.isOpen)
+        await day.until("you are home") { day.isHome }
+    }
+
+    @Test func whereNobodyMayLookTheRoomOpensAtOnce() async {
+        let day = Day([], mayLook: false, waits: 60)
+        day.step.open()
+        await day.until("you are in the room") { day.room }
+        day.step.goHome()
+        await day.until("you are home") { day.isHome }
     }
 
     @Test func aShortPressStaysUntilYouPressAgain() async {

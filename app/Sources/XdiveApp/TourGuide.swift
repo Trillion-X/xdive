@@ -91,6 +91,8 @@ enum TourFact: Equatable, Sendable {
     func visit(_ isOpen: Bool)
     /// It is open for that, or still flies home.
     var isVisit: Bool { get }
+    /// They see it: the camera has left their own screen.
+    var isRoomThere: Bool { get }
     /// The keycaps of a shortcut, and which modifiers are down now.
     func keys(_ shortcut: String) -> [String]
     var held: NSEvent.ModifierFlags { get }
@@ -247,6 +249,10 @@ enum TourFact: Equatable, Sendable {
                 pointer.draw(along: way, in: look.seconds.circles, now: now)
             }
         case .shows:
+            if step.keys == "room", world.isVisit, !world.isRoomThere {
+                self.example?.since = now  // a busy Mac opens it late, and only what they see of it counts
+                return
+            }
             guard step.keys == "room" ? passed > look.seconds.visits : !pointer.isDrawing else { return }
             if step.keys == "room" { world.visit(false) }
             self.example?.at = .done

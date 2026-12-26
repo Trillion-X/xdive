@@ -13,6 +13,9 @@ public final class OwnScreen: ObservableObject, Identifiable {
     public nonisolated let frame: CGRect
     /// There is something to see.
     @Published public private(set) var isSeen = false
+    /// There won't be: nobody may look, or this screen is gone.
+    public private(set) var isBlank = false
+    /// Once it is clear which of the two.
     public var onSeen: (() -> Void)?
     fileprivate let layer = CALayer()
     /// Ours until the next one is shown, so macOS never draws over what you look at.
@@ -32,6 +35,11 @@ public final class OwnScreen: ObservableObject, Identifiable {
         CATransaction.commit()
         guard !isSeen else { return }
         isSeen = true
+        onSeen?()
+    }
+
+    fileprivate func staysBlank() {
+        isBlank = true
         onSeen?()
     }
 
@@ -104,6 +112,7 @@ public final class OwnScreens: ObservableObject {
                     Task { @MainActor in screen.show(picture) }
                 }
                 if self.round == round, let token { running.append(token) } else { token?.stop() }
+                if token == nil { screen.staysBlank() }
             }
         }
     }

@@ -311,6 +311,21 @@ import XdiveCore
         #expect(run.pointer.card?.held.count == 1 && run.world.did.count == 2, "and it shows it once")
     }
 
+    /// A busy Mac opens the room late. The time they are to see it for begins once it is there.
+    @Test func aRoomThatComesLateIsSeenJustAsLong() async throws {
+        let run = Run([Self.room])
+        run.world.isLate = true
+        try await run.begin()
+        for _ in 0..<40 where run.world.did.isEmpty { await run.pass(0.1) }
+        await run.pass(look.seconds.visits * 3)
+        #expect(run.world.did == ["open the room"] && run.guide.stage.down.count == 3, "nobody has seen it yet, and the keys stay down")
+        run.world.isLate = false
+        await run.pass(look.seconds.visits - 0.3)
+        #expect(run.world.did == ["open the room"])
+        await run.pass(0.6)
+        #expect(run.world.did == ["open the room", "close the room"] && run.guide.stage.down.isEmpty)
+    }
+
     /// The step before ended by day, with its card at the cursor. The card goes with that step, the cursor comes to the big keys, and nothing
     /// is said while the room is open or still flies home.
     @Test func nothingIsSaidWhileItShowsThemTheRoom() async throws {

@@ -36,8 +36,9 @@ import XdiveCore
         return (thing, windows[name]?.frame ?? thing.frame)
     }
     func name(of target: Tour.Target?) -> String? { who }
-    /// The room is there at once, and gone at once unless it `flies`.
-    var isVisit = false, flies = false
+    /// The room is there at once unless it `isLate`, and gone at once unless it `flies`.
+    var isVisit = false, isLate = false, flies = false
+    var isRoomThere: Bool { isVisit && !isLate }
     func visit(_ isOpen: Bool) {
         did.append(isOpen ? "open the room" : "close the room")
         isVisit = isOpen || flies
