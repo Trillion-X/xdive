@@ -83,7 +83,7 @@ struct VoiceStackSettingsSectionTests {
     @MainActor @Test func enginesThatCannotRunSayWhyAndCannotBePicked() {
         let options = VoiceStackSettingsSection.engineOptions([
             ("cloud", "GPT Live", "Cloud, paid", "Needs a key (OPENAI_API_KEY)"),
-            ("local", "Local voice", "Ready on this Mac", nil),
+            ("local", "xdive", "Ready on this Mac", nil),
             ("big", "Omni", "Ready on this Mac", "Its server is not running"),
         ])
         #expect(options.map(\.value) == ["local", "cloud", "big"])

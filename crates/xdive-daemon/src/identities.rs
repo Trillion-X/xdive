@@ -1594,8 +1594,10 @@ impl IdentityStore {
         while let Ok(true) = stmt.step() {
             if let Ok(mut v) = serde_json::from_str::<Value>(&stmt.col_text(0)) {
                 // The name this Mac's own voice was saved under until Dec 2026.
-                if v["provider"] == "local" && v["name"] == "Cascaded Local" {
-                    v["name"] = "Local voice".into();
+                if matches!(v["provider"].as_str(), Some("local" | "xdive"))
+                    && matches!(v["name"].as_str(), Some("Cascaded Local" | "Local voice"))
+                {
+                    v["name"] = "xdive".into();
                 }
                 out.push(v);
             }
@@ -1829,7 +1831,8 @@ mod tests {
         let store = IdentityStore::open_in_memory().unwrap();
         store.save_spawned_peer("a", &json!({ "name": "Cascaded Local", "provider": "local" })).unwrap();
         store.save_spawned_peer("b", &json!({ "name": "Maya", "provider": "local" })).unwrap();
+        store.save_spawned_peer("c", &json!({ "name": "Local voice", "provider": "local" })).unwrap();
         let names: Vec<Value> = store.load_spawned_peers().iter().map(|p| p["name"].clone()).collect();
-        assert!(names.contains(&json!("Local voice")) && names.contains(&json!("Maya")), "{names:?}");
+        assert!(names.iter().filter(|name| **name == "xdive").count() == 2 && names.contains(&json!("Maya")), "{names:?}");
     }
 }

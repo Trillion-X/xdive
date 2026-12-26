@@ -1,0 +1,18 @@
+[
+  {
+    "package": "litert-lm-api-nightly",
+    "version": "0.21.0.dev20261217",
+    "url": "https://files.pythonhosted.org/packages/52/6d/2341e0fb16e79f9e7cd694ed283cd36585b295746e27b3a6275e50ee41cd/litert_lm_api_nightly-0.21.0.dev20261217-py3-none-macosx_12_0_arm64.whl",
+    "sha256": "7f857609007c86bdaa64dbf00c51f046297a26746ef905ed0e8e3cde076ac575",
+    "member": "litert_lm/liblitert-lm.dylib",
+    "library_sha256": "2cf700abd2b3ccce104a8728689c2e2e9ca2bdcbc530707f3ae6f132ad56c5a8"
+  },
+  {
+    "package": "ai-edge-litert-sdk-apple-coreai-nightly",
+    "version": "2.6.0.dev20261218",
+    "url": "https://storage.googleapis.com/litert/binaries/nightly/archive/litert_prebuilts_20261218.zip",
+    "sha256": "2ae9d6c9c7726b67fa868831fd42f17b5c69cf0133c18a71a7f67b53e69699f8",
+    "member": "macos_arm64/libLiteRtDispatch_AppleCoreAI.dylib",
+    "library_sha256": "cbc11f6b32e828cf7664760e52b01db5e51fd0e012e2a0dfea034b26bb388f91"
+  }
+]

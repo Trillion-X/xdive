@@ -143,6 +143,8 @@ step "Tool data the app reads at runtime"
 "$ROOT/scripts/stage-tool-data.sh" "$APP"
 fi
 
+# Re-stage from verified archives even for --from, before signing all nested code.
+"$HOST_PY" "$ROOT/scripts/stage_voice_runtime.py" "$APP"
 step "Signature (xdive.app)"
 LOCAL_FLAG=""
 [ "$MODE" = local ] && LOCAL_FLAG="--local"

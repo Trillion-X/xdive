@@ -48,7 +48,7 @@ use crate::voice::turn_pipeline::{
     AiInterruptionModePolicy, PotionTurnClassifier, TurnReleaseProfile,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -421,9 +421,27 @@ fn find_tts_engine_entry<'a>(manifest: &'a Value, engine_id: &str) -> Option<&'a
         })
 }
 
+fn speech_enabled(cfg: &Value) -> bool {
+    cfg["muted"] != true && cfg.get("speak_replies").or_else(|| cfg.get("tts_enabled")).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn should_prepare_thinker(cfg: &Value) -> bool {
+    speech_enabled(cfg) && cfg["thinks_with"].is_null()
+}
+
+#[test]
+fn only_the_chosen_thinker_gets_ready_while_speech_is_on() {
+    assert!(should_prepare_thinker(&json!({"speak_replies": true})));
+    for cfg in [json!({}), json!({"speak_replies": false}), json!({"speak_replies": true, "muted": true}),
+                json!({"speak_replies": true, "thinks_with": "other:one"})] {
+        assert!(!should_prepare_thinker(&cfg));
+    }
+}
+
 /// Shared voice runtime owned by `DaemonState`, lazily loading ONNX sessions on first use
 /// so daemon boot stays < 25 ms while keeping steady-state inference warm in-process.
 pub struct VoiceRuntime {
+    pub(crate) this_mac: Arc<crate::litert_coreai::LiteRtHandle>,
     discovery_roots: Vec<PathBuf>,
     config_path: PathBuf,
     tts_echo: Arc<TtsEchoTracker>,
@@ -438,6 +456,7 @@ pub struct VoiceRuntime {
     speaker_gate: OnceHere<SpeakerGateEngine>,
     active_sessions: Mutex<HashSet<String>>,
     heard: Mutex<HeardLines>,
+    spoken_problems: Mutex<HashMap<&'static str, Instant>>,
     /// Rings when a line comes, for those who listen.
     heard_bell: Condvar,
 }
@@ -536,7 +555,8 @@ impl VoiceRuntime {
             .filter(|s| !s.is_empty());
         let initial_mode = resolve_ai_interruption_mode(&discovery_roots, requested_mode);
         let fast_reply = Arc::new(FastReplyClient::new_with_echo(fr_cfg, Arc::clone(&tts_echo)));
-        Self {
+        let runtime = Self {
+            this_mac: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             discovery_roots,
             config_path,
             tts_echo,
@@ -551,8 +571,28 @@ impl VoiceRuntime {
             speaker_gate: OnceHere::default(),
             active_sessions: Mutex::new(HashSet::new()),
             heard: Mutex::default(),
+            spoken_problems: Mutex::default(),
             heard_bell: Condvar::new(),
+        };
+        runtime.prepare_thinker(&cfg_val);
+        runtime
+    }
+
+    fn prepare_thinker(&self, settings: &Value) {
+        if should_prepare_thinker(settings) {
+            self.this_mac.prepare();
         }
+    }
+
+    /// The visible record is unconditional. Reserve just the spoken reminder,
+    /// across all sessions and even if the voice is reconfigured in between.
+    fn first_reminder(&self, cause: &'static str, now: Instant) -> bool {
+        let mut spoken = self.spoken_problems.lock().unwrap_or_else(|e| e.into_inner());
+        if spoken.get(cause).is_some_and(|at| now.saturating_duration_since(*at) < Duration::from_secs(60)) {
+            return false;
+        }
+        spoken.insert(cause, now);
+        true
     }
 
     pub fn coordinator_config_path(&self) -> &Path {
@@ -619,12 +659,6 @@ impl VoiceRuntime {
         }
 
         let voice_manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
-        let default_voice_engine_id = voice_manifest
-            .get("default_selection_policy")
-            .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
-            .and_then(|v| v.as_str())
-            .unwrap_or("cascaded_local_splash_kokoro")
-            .to_string();
         let voice_engines: Vec<Value> = voice_manifest
             .get("engines")
             .and_then(|v| v.as_array())
@@ -830,12 +864,7 @@ impl VoiceRuntime {
             .filter(|s| !s.trim().is_empty() && ai_modes.iter().any(|m| m.id == s.trim()))
             .map(|s| s.trim().to_string())
             .unwrap_or(default_int_mode_id);
-        let active_voice_engine_id = cfg
-            .get("voice_engine_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .unwrap_or(default_voice_engine_id);
+        let live = Self::selected_voice(&voice_manifest, &cfg, None);
         json!({
             "ok": true,
             "generation": self.voice_stack_gen(),
@@ -845,7 +874,7 @@ impl VoiceRuntime {
             "tts_engines": tts_engines,
             "ai_interruption_modes": ai_modes,
             "active": {
-                "voice_engine_id": active_voice_engine_id,
+                "voice_engine_id": live.map(|engine| &engine["id"]),
                 "stt_engine_id": active_stt_id,
                 "stt_ready": reg.is_ready(),
                 "tts_engine_id": active_tts_id,
@@ -857,7 +886,7 @@ impl VoiceRuntime {
                 "ai_interruption_mode": active_int_mode,
                 "thinks_with": thinks_with::picked(&cfg, &custom_path),
             },
-            "goes_to": self.goes_to(),
+            "goes_to": self.goes_to_with(live),
         })
     }
 
@@ -868,39 +897,26 @@ impl VoiceRuntime {
         let custom_path = custom_voice_engines_path_for(&self.config_path);
         let manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
         let cfg = read_coordinator_config_at(&self.config_path);
-        let fallback_id = manifest
-            .get("default_selection_policy")
-            .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
-            .and_then(|v| v.as_str())
-            .unwrap_or("cascaded_local_splash_kokoro");
-        let chosen_id = preferred_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                cfg.get("voice_engine_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or(fallback_id);
-        let engines = manifest.get("engines")?.as_array()?;
-        engines
-            .iter()
-            .find(|e| {
-                e.get("id").and_then(|v| v.as_str()) == Some(chosen_id)
-                    || e.get("transport_adapter_id").and_then(|v| v.as_str()) == Some(chosen_id)
-            })
-            .or_else(|| {
-                engines
-                    .iter()
-                    .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(fallback_id))
-            })
-            .cloned()
+        Self::selected_voice(&manifest, &cfg, preferred_id).cloned()
+    }
+
+    fn selected_voice<'a>(manifest: &'a Value, cfg: &Value, preferred_id: Option<&str>) -> Option<&'a Value> {
+        let policy = &manifest["default_selection_policy"];
+        let default = policy["desktop_macos_arm64"].as_str().or(policy["fallback_engine_id"].as_str())?;
+        let chosen = preferred_id.or(cfg["voice_engine_id"].as_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default);
+        let engines = manifest["engines"].as_array()?;
+        engines.iter().find(|engine| engine["id"] == chosen)
+            .or_else(|| engines.iter().find(|engine| engine["transport_adapter_id"] == chosen))
+            .or_else(|| engines.iter().find(|engine| engine["id"] == default))
     }
 
     /// What xdive itself sends with what is picked now, and to whom, by the name a person knows: `{"words": "Anthropic"}`. Empty: it all
     /// stays on this Mac. What a connected AI sees isn't meant here; that goes to its own company.
     pub fn goes_to(&self) -> Value {
+        self.goes_to_with(self.resolve_voice_engine_entry(None).as_ref())
+    }
+
+    fn goes_to_with(&self, live: Option<&Value>) -> Value {
         let mut all = Map::new();
         let picked = thinks_with::picked(&read_coordinator_config_at(&self.config_path), &custom_voice_engines_path_for(&self.config_path));
         if picked["company"].is_string() {
@@ -914,7 +930,7 @@ impl VoiceRuntime {
         if let Some(server) = crate::endpoint_cfg::your_server_elsewhere(&speaks.config.kokoro_url).filter(|_| speaks.config.tts_backend != "native_macos_say") {
             all.insert("speech".to_string(), Value::String(server));
         }
-        if let Some(company) = self.resolve_voice_engine_entry(None).as_ref().and_then(who_gets_the_voice) {
+        if let Some(company) = live.and_then(who_gets_the_voice) {
             all.insert("voice".to_string(), Value::String(company));
         }
         Value::Object(all)
@@ -1267,6 +1283,9 @@ impl VoiceRuntime {
         }
 
         let merged = merge_coordinator_config_at(&self.config_path, &clean_patch)?;
+        if clean_patch.contains_key("thinks_with") {
+            self.prepare_thinker(&merged);
+        }
 
         // Hot-reload live FastReplyClient config immediately (NO restart!).
         if let Ok(mut fr_guard) = self.fast_reply.write() {
@@ -1467,7 +1486,7 @@ impl VoiceRuntime {
     /// The person's switch "Speak replies". The app shows it as off until somebody turns it on, so until then it is off here too.
     pub fn speaks_replies(&self) -> bool {
         let cfg = read_coordinator_config_at(&self.config_path);
-        cfg.get("speak_replies").or_else(|| cfg.get("tts_enabled")).and_then(Value::as_bool).unwrap_or(false)
+        speech_enabled(&cfg)
     }
 
     pub fn voice_settings_set(&self, patch: &Map<String, Value>) -> Result<Value, String> {
@@ -1497,7 +1516,10 @@ impl VoiceRuntime {
             clean.insert("muted".to_string(), Value::Bool(m));
         }
         if !clean.is_empty() {
-            let _ = merge_coordinator_config_at(&self.config_path, &clean)?;
+            let merged = merge_coordinator_config_at(&self.config_path, &clean)?;
+            if clean.contains_key("speak_replies") || clean.contains_key("muted") {
+                self.prepare_thinker(&merged);
+            }
             if let Some(v) = clean.get("tts_voice").and_then(|x| x.as_str()) {
                 let mut fr_guard = self.fast_reply.write().unwrap_or_else(|e| e.into_inner());
                 let mut next_cfg = fr_guard.config.clone();

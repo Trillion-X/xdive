@@ -44,12 +44,6 @@ impl DaemonState {
         doing.iter().filter(|ai| ai["state"] == "working").any(|ai| [&ai["id"], &ai["session"]].iter().any(|chat| chat.is_string() && chats.contains(chat)))
     }
 
-    /// Tells the person that nobody got this line, right where they would see who did.
-    pub fn nobody_got(&self, text: &str) {
-        let why = self.why_nobody_got_it();
-        self.broadcast_ws(&json!({ "type": "room:message_delivered", "text": text, "modality": "voice", "delivered": false, "targets": [], "target_count": 0, "error": why }));
-    }
-
     fn why_nobody_got_it(&self) -> String {
         let somebody_is_here = self.list_actors(None)["actors"].as_array().is_some_and(|rows| !rows.is_empty());
         format!("Nobody got that. {}", if somebody_is_here { "Click who you want to talk to." } else { "No AI is here yet." })
@@ -95,7 +89,11 @@ impl DaemonState {
             all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             all
         };
-        self.broadcast_ws(&with(json!({ "type": "room:message_delivered", "text": said.text, "modality": modality, "broadcast": said.for_all })));
+        // A reply from xdive has no peer recipients. A failed delivery receipt
+        // would tell the app to show "No AI is here yet" over the answer.
+        if !said.answered || !targets.is_empty() {
+            self.broadcast_ws(&with(json!({ "type": "room:message_delivered", "text": said.text, "modality": modality, "broadcast": said.for_all })));
+        }
         with(json!({ "ok": true, "dispatched": dispatched, "engine": "rust" }))
     }
 

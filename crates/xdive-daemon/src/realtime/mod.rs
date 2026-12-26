@@ -29,7 +29,7 @@ pub use ws_client::{
 };
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// The values the standard itself gives (RFC 4648, part 10).
@@ -86,7 +86,7 @@ mod tests {
         req
     }
 
-    fn server_read_client_frame(stream: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
+    pub(crate) fn server_read_client_frame(stream: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
         let mut hdr = [0u8; 2];
         stream.read_exact(&mut hdr)?;
         let opcode = hdr[0] & 0x0F;
@@ -124,7 +124,7 @@ mod tests {
         crate::ws::write_ws_frame(stream, 0x1, text.as_bytes())
     }
 
-    fn start_mock_ws<F>(handler: F) -> (String, thread::JoinHandle<()>)
+    pub(crate) fn start_mock_ws<F>(handler: F) -> (String, thread::JoinHandle<()>)
     where
         F: FnOnce(TcpStream, String) + Send + 'static,
     {

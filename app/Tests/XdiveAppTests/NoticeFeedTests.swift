@@ -43,6 +43,12 @@ import XdiveCore
                        hasImage: false, strokeCount: 0, deliveredChannel: "xdive", acked: false, createdAt: nil)
     }
 
+    @Test func aVoiceProblemStaysReadableWithoutSound() {
+        let f = feed()
+        f.voiceProblem("Please try again.")
+        #expect(record(f, "voice:problem")?.detail == "Please try again.")
+    }
+
     func records(_ feed: NoticeFeed) -> [NoticeRecord] { feed.center.rows.flatMap(\.members) }
 
     func record(_ feed: NoticeFeed, _ id: String) -> NoticeRecord? { records(feed).first { $0.id == id } }

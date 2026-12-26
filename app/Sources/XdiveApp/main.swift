@@ -1361,7 +1361,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let liveStatus: String = {
                 if state.listeningOff { return "Listening paused" }
                 if state.listening || state.live { return "Live voice active" }
-                if state.voiceStaysLocal { return "Local voice ready" }
                 return "Ready"
             }()
             b.toolTip = "xdive · \(liveStatus)\(speakerSuffix)"

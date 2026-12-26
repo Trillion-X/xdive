@@ -38,7 +38,7 @@ impl Default for VoiceTiersPolicy {
                 "paid:".to_string(),
             ],
             default_local_fallback: "record:voice:kokoro-af_alloy".to_string(),
-            refusal_message: "Paid voice '{voice}' is only allowed when explicitly picked by the person; falling back to local voice '{fallback}'.".to_string(),
+            refusal_message: "I’ll use '{fallback}' until you choose the paid voice '{voice}' yourself.".to_string(),
         }
     }
 }
