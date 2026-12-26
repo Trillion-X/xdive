@@ -5395,26 +5395,30 @@ enum HistoryStore {
     }
 }
 
-/// Permission checks; none of these prompt.
-final class PermissionsModel: ObservableObject {
-    @Published var screen = CGPreflightScreenCaptureAccess()
-    @Published var accessibility = AXIsProcessTrusted()
-    // Microphone state lives in MicrophonePermission (XdiveClient/Audio.swift).
-    private var timer: Timer?
+/// What macOS allows this app, for whoever looks again and again, as the steps and a tour do: its last answer, at once. The answer comes
+/// from another program, on a busy Mac after 50 ms and more, so it's asked beside the main thread, twice a second at most.
+@MainActor final class LivePermissions {
+    private let ask: () -> InputReadiness.Permissions
+    private var last: InputReadiness.Permissions
+    private var at = ProcessInfo.processInfo.systemUptime, isAsking = false
 
-    func poll() {
-        stopPolling()
-        refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+    init(_ ask: @escaping () -> InputReadiness.Permissions) { (self.ask, last) = (ask, ask()) }
+
+    var now: InputReadiness.Permissions {
+        if !isAsking, ProcessInfo.processInfo.systemUptime - at > 0.5 {
+            isAsking = true
+            let ask = ask
+            Task {
+                last = await Task.detached { ask() }.value
+                (at, isAsking) = (ProcessInfo.processInfo.systemUptime, false)
+            }
+        }
+        return last
     }
-    func stopPolling() {
-        timer?.invalidate()
-        timer = nil
-    }
-    func refresh() {
-        screen = CGPreflightScreenCaptureAccess()
-        accessibility = AXIsProcessTrusted()
-    }
+}
+
+/// Permission checks; none of these prompt.
+enum PermissionsModel {
     /// This app's grants as `InputReadiness` reads them (no prompt).
     static var current: InputReadiness.Permissions {
         let mic: InputReadiness.Microphone = switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -5425,11 +5429,6 @@ final class PermissionsModel: ObservableObject {
         }
         return InputReadiness.Permissions(screenRecording: CGPreflightScreenCaptureAccess(),
                                           accessibility: AXIsProcessTrusted(), microphone: mic)
-    }
-    /// Accessibility, Screen Recording and Microphone are all allowed (no prompt).
-    static var allGranted: Bool {
-        AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
-            && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
     static func open(_ pane: String) {
         // macOS lists an app under a privacy setting only after the app has asked for it.

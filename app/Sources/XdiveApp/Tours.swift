@@ -122,6 +122,7 @@ struct ToursSection: View {
     private let room: () -> StepBack?
     private let flags: () -> NSEvent.ModifierFlags
     private let controls = OwnControls()
+    private let allowed: LivePermissions
     private let cursorLook: CursorLook = MacLook.current.rows()
     private var found: (target: Tour.Target, control: OwnControls.Control)?
     /// The card of the cursor a step means.
@@ -136,6 +137,7 @@ struct ToursSection: View {
     init(state: AppState, icon: @escaping () -> CGRect?, click: @escaping () -> Void, popover: @escaping () -> NSWindow?, room: @escaping () -> StepBack?,
          held flags: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }, opens: @escaping () -> Void) {
         (self.state, self.click, self.room, self.flags, self.opens) = (state, click, room, flags, opens)
+        allowed = LivePermissions(state.readPermissions)
         super.init(icon: icon, popover: popover)
         controls.read(true)
     }
@@ -163,16 +165,16 @@ struct ToursSection: View {
         if isInRoom, !GuideCard.down(held).isEmpty { isVisit = false }  // they hold the keys now, so they are there themselves
         if !isInRoom { (rooms, isVisit) = (rooms + (wasInRoom && !isVisit ? 1 : 0), false) }
         (hadRings, wasInRoom) = (isCircled, isInRoom)
-        let ais = cursors.filter { $0.whose == nil }, share = state.surfaceShare
+        let ais = cursors.filter { $0.whose == nil }, share = state.surfaceShare, mac = allowed.now
         return [
             "open": .screens(OwnControls.open.sorted()),
             "ais_here": .number(Set(ais.map(\.actor.id) + inTheRoom.map(\.id)).count),
             "friends_here": .number(cursors.count - ais.count),
             "link_handed_out": .yes(share.isLive),
             "drawing": .yes(state.overlay.screenLayer.isInteractive),
-            "hands": .yes(AXIsProcessTrusted()),
-            "eyes": .yes(CGPreflightScreenCaptureAccess() && state.disclosureAccepted),
-            "ears": .yes([.authorized, .notDetermined].contains(MicStreamer.permission)),  // macOS asks at the first hold of the keys
+            "hands": .yes(mac.accessibility),
+            "eyes": .yes(mac.screenRecording && state.disclosureAccepted),
+            "ears": .yes([.allowed, .notAsked].contains(mac.microphone)),  // macOS asks at the first hold of the keys
             "wrote_to": .number(state.written.times > before.wrote ? state.written.to : 0),
             "answers": .number(ais.filter { one in one.says.map { $0 != before.says[one.id] } ?? false }.count),
             "drew": .number(state.itemsDrawn - before.drew),

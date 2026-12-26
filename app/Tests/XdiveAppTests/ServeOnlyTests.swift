@@ -194,6 +194,25 @@ import Testing
         #expect(started().count == 2 && state.firstMinuteBeat == nil)
     }
 
+    /// The steps and a tour look several times a second, and on a busy Mac the answer takes a while. Nobody waits for it, and what
+    /// somebody has just allowed still arrives.
+    @Test func nobodyWaitsForMacOSWhileTheyAreShownRound() async throws {
+        let (state, _) = newPerson(), mac = BusyMac()
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+        state.readPermissions = mac.answer
+        let steps = FirstMinuteInApp(state: state), tour = TourInApp(state: state, icon: { nil }, click: {}, popover: { nil }, room: { nil }) {}
+        #expect(mac.waitedFor == 2, "each asks once before it begins")
+        func shown() -> [Bool] {
+            let (first, then) = (steps.facts, tour.facts)
+            return [first.hands, first.eyes, then["hands"] == .yes(true), then["eyes"] == .yes(true), then["ears"] == .yes(true)]
+        }
+        #expect(shown() == Array(repeating: false, count: 5))
+        mac.allows()
+        for _ in 0..<1000 where shown().contains(false) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(shown() == Array(repeating: true, count: 5))
+        #expect(mac.waitedFor == 2 && mac.asked > 2)
+    }
+
     @Test func whoHasJustComeIsHeardOnlyWhileTheyHoldTheKeys() throws {
         let rows = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/talk-modes.json"), modes = TalkModes.load(shipped: rows, user: URL(fileURLWithPath: "/nonexistent/talk-modes.json"))
         let (state, _) = newPerson(), hold = try #require(modes.first { $0.stops.contains(.keyUp) })
@@ -338,5 +357,24 @@ private final class ServiceLine: @unchecked Sendable {
     func end() {
         door.cancel()
         lock.withLock { lines }.forEach { $0.forceCancel() }
+    }
+}
+
+/// macOS when much is going on: it says what is allowed after a while.
+private final class BusyMac: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isAllowed = false, times = (all: 0, onMain: 0)
+    /// How often it was asked, and how often everything stood still until the answer came.
+    var asked: Int { lock.withLock { times.all } }
+    var waitedFor: Int { lock.withLock { times.onMain } }
+
+    func allows() { lock.withLock { isAllowed = true } }
+
+    func answer() -> InputReadiness.Permissions {
+        Thread.sleep(forTimeInterval: 0.1)
+        return lock.withLock {
+            times = (times.all + 1, times.onMain + (Thread.isMainThread ? 1 : 0))
+            return .init(screenRecording: isAllowed, accessibility: isAllowed, microphone: isAllowed ? .allowed : .denied)
+        }
     }
 }

@@ -12,7 +12,8 @@ import XdiveCore
     private let look: CursorLook = MacLook.current.rows()
     /// The AI all this is about: whoever was at work first, as long as they are in the room.
     private var who: ActorSeen?
-    private var isLive = false, hadHands = AXIsProcessTrusted()
+    private let allowed: LivePermissions
+    private var isLive = false, hadHands: Bool
     /// The switch as Accessibility says it, looked for beside the main thread.
     private var switchAt: CGRect?
     private var finding: Task<Void, Never>?
@@ -28,7 +29,8 @@ import XdiveCore
     private var hadSettings = false
 
     init(state: AppState, icon: @escaping () -> CGRect? = { nil }, popover: @escaping () -> NSWindow? = { nil }, close: @escaping () -> Void = {}) {
-        (self.state, closePopover) = (state, close)
+        let allowed = LivePermissions(state.readPermissions)
+        (self.state, closePopover, self.allowed, hadHands) = (state, close, allowed, allowed.now.accessibility)
         send = state.overlay.actorActions.onSendMessage
         super.init(icon: icon, popover: popover)
         isLive = state.session != nil
@@ -62,10 +64,10 @@ import XdiveCore
     }
 
     var facts: FirstMinute.Facts {
-        let hands = AXIsProcessTrusted()
+        let mac = allowed.now, hands = mac.accessibility
         if hands, !hadHands { state.shortcutsChanged?() }  // its keys reach it in other apps from now on
         hadHands = hands
-        return .init(somebodyIsHere: whoIsHere != nil, agreed: state.disclosureAccepted, hands: hands, eyes: CGPreflightScreenCaptureAccess(), hasVoices: voice.available && voice.toCome[SpeechModels.voice] == 0)
+        return .init(somebodyIsHere: whoIsHere != nil, agreed: state.disclosureAccepted, hands: hands, eyes: mac.screenRecording, hasVoices: voice.available && voice.toCome[SpeechModels.voice] == 0)
     }
 
     // MARK: The person
@@ -247,7 +249,7 @@ import XdiveCore
     var macSwitch: CGRect? {
         guard let settings,
               let window = ScreenPlaces().windows().first(where: { $0.pid == settings.processIdentifier })?.frame else { return nil }
-        if finding == nil, AXIsProcessTrusted() {
+        if finding == nil, allowed.now.accessibility {
             let display = Displays.containing(CGPoint(x: window.midX, y: window.midY)) ?? Displays.main
             finding = Task { [weak self] in
                 let found = await Task.detached { AXSearch.toggle(beside: "xdive", of: settings, on: display) }.value
