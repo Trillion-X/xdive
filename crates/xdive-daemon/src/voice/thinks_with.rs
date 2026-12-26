@@ -656,6 +656,15 @@ mod tests {
 
     /// The words each company uses, from their documentation and from asking them with a made-up key.
     #[test]
+    fn an_empty_answer_gets_one_sentence_with_a_way_forward() {
+        let (one, _) = server(|_, _| says("<think>still thinking</think>"));
+        let config = settings("empty", &[("one", &one)]);
+        pick(&config, "one:a");
+        let why = ask(&config).unwrap_err();
+        assert!(why.contains("again") && why.matches('.').count() == 1, "{why}");
+    }
+
+    #[test]
     fn every_refusal_is_understood() {
         for (status, said, trouble) in [
             (401, "Incorrect API key provided: sk-ab***yz.", Trouble::BadKey),

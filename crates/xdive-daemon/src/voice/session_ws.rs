@@ -6015,6 +6015,25 @@ mod tests {
     }
 
     #[test]
+    fn live_and_disclosure_follow_the_same_pick() {
+        let mut talk = Talk::new("Hello");
+        let pick = |id: Value| json!({ "voice_engine_id": id }).as_object().unwrap().clone();
+        let voice = talk.state.voice_runtime();
+        voice.configure_voice_stack(&pick(json!("openai_realtime_gpt_live")), true).unwrap();
+        let said = greeting(&talk.state, None).into_iter().find(|row| row["type"] == "session.created").unwrap();
+        assert_eq!(said["data"]["goes_to"]["voice"], "OpenAI");
+        assert_eq!(said["data"]["voice_local"], false);
+        assert_eq!(said["voice_local"], false);
+        assert_eq!(said["data"]["live_adapter"], "gpt_live");
+        voice.configure_voice_stack(&pick(Value::Null), true).unwrap();
+        let said = greeting(&talk.state, None).into_iter().find(|row| row["type"] == "session.created").unwrap();
+        assert_eq!(said["data"]["voice_local"], true);
+        assert_eq!(said["data"]["live_adapter"], "cascaded_duplex");
+        talk.gets("live.start", json!({"provider": "gpt_live"}));
+        assert_eq!(talk.sent("live.state")[0]["on"], false);
+    }
+
+    #[test]
     fn while_what_hears_them_is_still_loading_the_app_says_so() {
         let mut talk = Talk::new("Is it done?");
         let emma = talk.comes("Emma", "turn");
@@ -6203,7 +6222,16 @@ mod tests {
         let thought = talk.is_over().pop().unwrap();
         assert!(talk.sent("input.audio.heard").is_empty(), "nobody is chosen, so nobody has it");
         let told = talk.hands_on(thought);
-        assert_eq!(told.last().unwrap()["error"], "Nobody got that. Click who you want to talk to.");
+        let heard = talk.out_loud.recv_timeout(Duration::from_secs(2)).expect("a reason aloud");
+        assert!(heard["input"].as_str().unwrap().contains("Settings"));
+        assert_eq!(talk.sent("live.transcript").last().unwrap()["text"], heard["input"]);
+        let events = talk.state.list_desk_events(None, None);
+        assert!(events["events"].as_array().unwrap().iter().any(|row| row["actor_name"] == "xdive" && row["text"] == heard["input"]), "{events}");
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        talk.hands_on(talk.is_over().pop().unwrap());
+        assert_eq!(talk.sent("live.transcript").last().unwrap()["text"], heard["input"]);
+        assert!(talk.out_loud.try_recv().is_err(), "spoken only once");
         assert!(told.iter().all(|said| said["delivered"] == false), "{told:?}");
         assert!(talk.got(0).is_empty());
     }

@@ -1829,7 +1829,8 @@ mod tests {
         let store = IdentityStore::open_in_memory().unwrap();
         store.save_spawned_peer("a", &json!({ "name": "Cascaded Local", "provider": "local" })).unwrap();
         store.save_spawned_peer("b", &json!({ "name": "Maya", "provider": "local" })).unwrap();
+        store.save_spawned_peer("c", &json!({ "name": "Local voice", "provider": "local" })).unwrap();
         let names: Vec<Value> = store.load_spawned_peers().iter().map(|p| p["name"].clone()).collect();
-        assert!(names.contains(&json!("Local voice")) && names.contains(&json!("Maya")), "{names:?}");
+        assert!(names.iter().filter(|name| **name == "xdive").count() == 2 && names.contains(&json!("Maya")), "{names:?}");
     }
 }
