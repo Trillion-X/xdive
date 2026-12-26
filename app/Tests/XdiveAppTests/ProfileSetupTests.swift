@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import ScreenLookMacChrome
 import CoreVideo
 import Foundation
@@ -350,6 +351,28 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
 
         await controller.createProfile(name: "Nadia")
         #expect(recorded.ops.contains { ($0["op"] as? String) == "profile_create" && ($0["name"] as? String) == "Nadia" })
+    }
+
+    @MainActor
+    @Test func permissionRestoresTheRecordButtonWithoutRecording() async throws {
+        let mic = FakeEnrollmentMic()
+        let controller = ProfileSetupController(makeMic: { mic })
+        controller.refreshMicrophoneAccess(.denied)
+        #expect(controller.enrollmentPhase == .needsMicrophone)
+        try await withAScreenReader {
+            let sheet = VoiceSignatureEnrollmentSheet(controller: controller).environment(\.profileShotStatic, true)
+            let window = hidden(sheet, size: CGSize(width: 430, height: 430))
+            try await settle(window)
+            #expect(labels(in: window.contentView).contains("Open System Settings"))
+            #expect(!labels(in: window.contentView).contains("Start recording"))
+            controller.refreshMicrophoneAccess(.authorized)
+            try await settle(window)
+            #expect(labels(in: window.contentView).contains("Start recording"))
+            #expect(!mic.started)
+        }
+        controller.enrollmentPhase = .failed("Not enough sound")
+        controller.refreshMicrophoneAccess(.authorized)
+        #expect(controller.enrollmentPhase == .failed("Not enough sound"))
     }
 
     @MainActor

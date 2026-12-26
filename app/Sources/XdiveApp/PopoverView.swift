@@ -2551,9 +2551,9 @@ struct PopoverView: View {
     /// The macOS privacy page a problem points at, named the way System Settings names it.
     static func permissionPrompt(for text: String) -> (label: String, pane: String)? {
         let lower = text.lowercased()
-        if lower.contains("screen recording") { return ("Screen Recording off", "Privacy_ScreenCapture") }
+        if lower.contains("screen recording") { return ("Your AIs can't see your screen.", "Privacy_ScreenCapture") }
         if lower.contains("accessibility") || lower.contains("protection override") {
-            return ("\(ControlPermission.name()) off", "Privacy_Accessibility")
+            return ("Your AIs can't click or type for you.", "Privacy_Accessibility")
         }
         if lower.contains("microphone is off") || lower.contains("microphone is blocked") {
             return ("Microphone off", "Privacy_Microphone")

@@ -915,7 +915,7 @@ struct EqualPeerPopoverTests {
     /// `PermissionsModel`, which first asks macOS to list xdive there.
     @Test func permissionNoticeUsesTheNameSystemSettingsShows() {
         let prompt = PopoverView.permissionPrompt(for: "Accessibility is off for xdive.")
-        #expect(prompt?.label == "\(ControlPermission.name()) off")
+        #expect(prompt?.label == "Your AIs can't click or type for you.")
         #expect(prompt?.pane == "Privacy_Accessibility")
         #expect(PopoverView.permissionPrompt(for: "The brain is offline.") == nil)
     }

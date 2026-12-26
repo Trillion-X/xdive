@@ -499,7 +499,7 @@ struct EveryScreenPictures {
         for (name, kind) in [("voice-signature-sheet", ProfileSetupKind.voiceSignature), ("face-recognition-sheet", .faceRecognition), ("silent-speech-sheet", .silentSpeech), ("custom-gestures-sheet", .customGestures)] {
             try await draw(name) { kind.setupSheet(controller: .previewSample()) }
         }
-        for (name, phase) in [("recording", VoiceEnrollmentPhase.recording(elapsed: 4, progress: 0.4)), ("done", .enrolled(samplesCount: 1, matchScore: 0.97)), ("failed", .failed("Could not open the microphone. Check Privacy & Security > Microphone."))] {
+        for (name, phase) in [("recording", VoiceEnrollmentPhase.recording(elapsed: 4, progress: 0.4)), ("done", .enrolled(samplesCount: 1, matchScore: 0.97)), ("failed", .needsMicrophone), ("unplugged", .failed("xdive couldn’t open your microphone. Check that it’s connected."))] {
             func controller() -> ProfileSetupController {
                 let controller = ProfileSetupController.previewSample()
                 controller.enrollmentPhase = phase

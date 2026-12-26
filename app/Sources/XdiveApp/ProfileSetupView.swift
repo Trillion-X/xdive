@@ -135,6 +135,7 @@ struct PersonProfileSummary: Identifiable, Equatable, Sendable {
 
 enum VoiceEnrollmentPhase: Equatable, Sendable {
     case idle
+    case needsMicrophone
     case recording(elapsed: Double, progress: Double)
     case saving
     case enrolled(samplesCount: Int, matchScore: Double)
@@ -593,6 +594,16 @@ final class ProfileSetupController: ObservableObject {
 
     // MARK: - Nuraphone Voice Signature Capture & Enrollment
 
+    func refreshMicrophoneAccess(_ status: AVAuthorizationStatus = MicStreamer.permission) {
+        switch enrollmentPhase {
+        case .needsMicrophone where status == .authorized:
+            enrollmentPhase = .idle
+        case .idle, .failed:
+            if status == .denied || status == .restricted { enrollmentPhase = .needsMicrophone }
+        default: break
+        }
+    }
+
     func startVoiceEnrollment() {
         stopCaptureResources()
         capturedPCM = Data()
@@ -633,7 +644,9 @@ final class ProfileSetupController: ObservableObject {
             try mic.start()
             activeMic = mic
         } catch {
-            enrollmentPhase = .failed("Could not open the microphone. Check Privacy & Security > Microphone.")
+            mic.stop()
+            enrollmentPhase = .failed("xdive couldn’t open your microphone. Check that it’s connected.")
+            refreshMicrophoneAccess()
             return
         }
 
@@ -1676,6 +1689,24 @@ private struct SetupSheetHeading: View {
 // MARK: - Nuraphone Voice Signature Capture Sheet
 
 struct VoiceSignatureEnrollmentSheet: View {
+    @Environment(\.profileShotStatic) private var isPicture
+    @StateObject private var microphone = MicrophonePermission()
+
+    private func record() {
+        microphone.refresh()
+        if microphone.status == .notDetermined {
+            Task {
+                await microphone.resolve(openSettings: {})
+                guard !Task.isCancelled else { return }
+                controller.refreshMicrophoneAccess(microphone.status)
+            }
+        } else if microphone.status == .authorized {
+            controller.startVoiceEnrollment()
+        } else {
+            controller.refreshMicrophoneAccess(microphone.status)
+        }
+    }
+
     @ObservedObject var controller: ProfileSetupController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1728,6 +1759,17 @@ struct VoiceSignatureEnrollmentSheet: View {
         .padding(Theme.Space.s20)
         .frame(width: 400)
         .background(P.surface)
+        .onAppear { if !isPicture { controller.refreshMicrophoneAccess() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if !isPicture { controller.refreshMicrophoneAccess() }
+        }
+        .task(id: controller.enrollmentPhase == .needsMicrophone) {
+            guard !isPicture else { return }
+            while controller.enrollmentPhase == .needsMicrophone {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                controller.refreshMicrophoneAccess()
+            }
+        }
         .onDisappear {
             if controller.enrollmentPhase.isRecording {
                 controller.cancelVoiceEnrollment()
@@ -1736,14 +1778,17 @@ struct VoiceSignatureEnrollmentSheet: View {
     }
 
     private var phaseIsError: Bool {
+        if controller.enrollmentPhase == .needsMicrophone { return true }
         if case .failed = controller.enrollmentPhase { return true }
         return false
     }
 
     private var phaseSubtitle: String {
         switch controller.enrollmentPhase {
+        case .needsMicrophone:
+            return "Allow xdive to use your microphone in Privacy & Security."
         case .idle:
-            return "Stays on this computer"
+            return "Your voice stays on this computer."
         case .recording(let elapsed, _):
             return String(format: "Listening… %.0f s", elapsed)
         case .saving:
@@ -1758,10 +1803,13 @@ struct VoiceSignatureEnrollmentSheet: View {
     @ViewBuilder private var actionRow: some View {
         HStack(spacing: ScreenLookControlMetrics.gap) {
             switch controller.enrollmentPhase {
-            case .idle, .failed:
-                ScreenLookTactileButton(title: "Start recording", variant: .primary) {
-                    controller.startVoiceEnrollment()
+            case .needsMicrophone:
+                ScreenLookTactileButton(title: "Open System Settings", variant: .primary) {
+                    PermissionsModel.open("Privacy_Microphone")
                 }
+            case .idle, .failed:
+                ScreenLookTactileButton(title: "Start recording", variant: .primary, action: record)
+                    .disabledWhen(microphone.requesting)
             case .recording(let elapsed, _):
                 ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     controller.cancelVoiceEnrollment()
@@ -1777,7 +1825,8 @@ struct VoiceSignatureEnrollmentSheet: View {
                     .foregroundStyle(P.ink2)
             case .enrolled:
                 ScreenLookTactileButton(title: "Record again", variant: .secondary) {
-                    controller.startVoiceEnrollment()
+                    controller.cancelVoiceEnrollment()
+                    record()
                 }
                 ScreenLookTactileButton(title: "Done", variant: .primary) {
                     controller.cancelVoiceEnrollment()
