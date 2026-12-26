@@ -5941,6 +5941,12 @@ impl DaemonState {
         modality: &str,
     ) -> Vec<Value> {
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+        self.dispatch_with_rules(targets, text, modality, rules, catalog)
+    }
+
+    pub(crate) fn dispatch_with_rules(
+        &self, targets: &[String], text: &str, modality: &str, rules: Value, catalog: Vec<Value>,
+    ) -> Vec<Value> {
         let run_limit = crate::wake::run_limit(&rules, false);
         let sp = crate::wake::search_path(None, &rules);
         let mut receipts: Vec<Value> = Vec::new();
@@ -6292,44 +6298,6 @@ impl DaemonState {
                 let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
                 guard.known_chats.insert(key_bg.clone());
             }
-            let mb = self.wake_mailbox_raw(&json!({
-                "op": "enqueue_or_dispatch",
-                "chat": scoped,
-                "words": words,
-                "argv": argv,
-                "now_ms": now_epoch_ms(),
-                "has_steer": steer_opt.is_some(),
-                "max_chars": 8000,
-                "include_monotonic_offsets": true,
-            }));
-            let action = mb
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("dispatch")
-                .to_string();
-
-            if action == "coalesced" {
-                receipts.push(json!({
-                    "actor_id": actor_id,
-                    "mode": "coalesced",
-                }));
-                continue;
-            }
-
-            let launch_argv = if action == "steer" {
-                steer_opt.clone().unwrap_or_else(|| argv.clone())
-            } else {
-                mb.get("argv")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                    .unwrap_or_else(|| argv.clone())
-            };
-            let launch_words = mb
-                .get("words")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&words)
-                .to_string();
-
             let wake_bg = self.engines.wake_hearing.clone();
             let voice_bg = Arc::clone(&self.voice_runtime);
             let app = route.as_ref().and_then(|route| crate::wake::name_of_app(route["harness_id"].as_str()?, &rules, &catalog));
@@ -6339,72 +6307,143 @@ impl DaemonState {
             let rules_bg = rules.clone();
             let scoped_bg = scoped.clone();
             let sp_bg = sp.clone();
-            let is_steer = action == "steer";
-            let argv_snap = launch_argv.clone();
-            let _ = std::thread::Builder::new()
-                .name(format!("xdive-wake-{}", actor_id.chars().take(16).collect::<String>()))
-                .spawn(move || {
-                    let mut todo_argv = launch_argv;
-                    let mut todo_words = Some(launch_words);
-                    let mut is_first = true;
-                    while let Some(w) = todo_words.take() {
-                        let sent_ms = now_epoch_ms();
-                        // What was said while it answered it may have heard by listening. Then there is nothing left to send it.
-                        let has_it = !std::mem::take(&mut is_first) && !voice_bg.is_news(&key_bg, &w);
-                        let (res, failed) = if has_it { (None, None) } else {
-                            voice_bg.send_as_message(&key_bg, &w, || {
-                                let (res, failed) = crate::wake::go_on(&todo_argv, anew.as_ref(), |argv| {
-                                    let res = crate::wake::run_subprocess_once(argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref());
-                                    let failed = res.why_not(&ok_codes, &rules_bg);
-                                    (res, failed)
-                                });
-                                let went_well = failed.is_none();
-                                ((Some(res), failed), went_well)
-                            })
-                        };
-                        if is_steer {
-                            break;
-                        }
-                        // A program that ends before its chat has answered has no answer. One that failed says why.
-                        let answer = match &failed {
-                            Some(why) => Some(says.replace("{why}", why)),
-                            None => route.as_ref().filter(|_| blocks_until_complete).and_then(|route| res.as_ref()?.answer(route)),
-                        };
-                        let step = wake_mailbox_call(
-                            &wake_bg,
-                            &json!({
-                                "op": "finish_dispatch_and_next",
-                                "chat": scoped_bg,
-                                "now_ms": now_epoch_ms(),
-                                "failed": failed,
-                                "blocks_until_turn_complete": blocks_until_complete,
-                                "include_monotonic_offsets": true,
-                            }),
-                        );
-                        if let (Some(answer), Some(state)) = (answer, service_bg.owner()) {
-                            state.say_its_answer(&actor_bg, &answer, sent_ms, &rules_bg);
-                        }
-                        if step.get("action").and_then(|v| v.as_str()) == Some("dispatch_next") {
-                            if let Some(next_w) = step.get("words").and_then(|v| v.as_str()) {
-                                todo_words = Some(next_w.to_string());
-                            }
-                            if let Some(next_a) = step.get("argv").and_then(|v| v.as_array()) {
-                                let parsed: Vec<String> = next_a
-                                    .iter()
-                                    .filter_map(|x| x.as_str().map(String::from))
-                                    .collect();
-                                if !parsed.is_empty() {
-                                    todo_argv = parsed;
+            let door = route.as_ref().and_then(|row| row.get("door"))
+                .filter(|_| modality != crate::wake::FROM_AN_AI).cloned();
+            let by_command = {
+                let (words, actor_id, key_bg) = (words.clone(), actor_id.clone(), key_bg.clone());
+                move || {
+                    let mb = wake_mailbox_call(&wake_bg, &json!({
+                        "op": "enqueue_or_dispatch",
+                        "chat": scoped,
+                        "words": words,
+                        "argv": argv,
+                        "now_ms": now_epoch_ms(),
+                        "has_steer": steer_opt.is_some(),
+                        "max_chars": 8000,
+                        "include_monotonic_offsets": true,
+                    }));
+                    let action = mb
+                        .get("action")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("dispatch")
+                        .to_string();
+
+                    if action == "coalesced" {
+                        return json!({ "actor_id": actor_id, "mode": "coalesced" });
+                    }
+
+                    let launch_argv = if action == "steer" {
+                        steer_opt.clone().unwrap_or_else(|| argv.clone())
+                    } else {
+                        mb.get("argv")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                            .unwrap_or_else(|| argv.clone())
+                    };
+                    let launch_words = mb
+                        .get("words")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&words)
+                        .to_string();
+
+                    let is_steer = action == "steer";
+                    let argv_snap = launch_argv.clone();
+                    let _ = std::thread::Builder::new()
+                        .name(format!("xdive-wake-{}", actor_id.chars().take(16).collect::<String>()))
+                        .spawn(move || {
+                            let mut todo_argv = launch_argv;
+                            let mut todo_words = Some(launch_words);
+                            let mut is_first = true;
+                            while let Some(w) = todo_words.take() {
+                                let sent_ms = now_epoch_ms();
+                                // What was said while it answered it may have heard by listening. Then there is nothing left to send it.
+                                let has_it = !std::mem::take(&mut is_first) && !voice_bg.is_news(&key_bg, &w);
+                                let (res, failed) = if has_it { (None, None) } else {
+                                    voice_bg.send_as_message(&key_bg, &w, || {
+                                        let (res, failed) = crate::wake::go_on(&todo_argv, anew.as_ref(), |argv| {
+                                            let res = crate::wake::run_subprocess_once(argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref());
+                                            let failed = res.why_not(&ok_codes, &rules_bg);
+                                            (res, failed)
+                                        });
+                                        let went_well = failed.is_none();
+                                        ((Some(res), failed), went_well)
+                                    })
+                                };
+                                if is_steer {
+                                    break;
+                                }
+                                // A program that ends before its chat has answered has no answer. One that failed says why.
+                                let answer = match &failed {
+                                    Some(why) => Some(says.replace("{why}", why)),
+                                    None => route.as_ref().filter(|_| blocks_until_complete).and_then(|route| res.as_ref()?.answer(route)),
+                                };
+                                let step = wake_mailbox_call(
+                                    &wake_bg,
+                                    &json!({
+                                        "op": "finish_dispatch_and_next",
+                                        "chat": scoped_bg,
+                                        "now_ms": now_epoch_ms(),
+                                        "failed": failed,
+                                        "blocks_until_turn_complete": blocks_until_complete,
+                                        "include_monotonic_offsets": true,
+                                    }),
+                                );
+                                if let (Some(answer), Some(state)) = (answer, service_bg.owner()) {
+                                    state.say_its_answer(&actor_bg, &answer, sent_ms, &rules_bg);
+                                }
+                                if step.get("action").and_then(|v| v.as_str()) == Some("dispatch_next") {
+                                    if let Some(next_w) = step.get("words").and_then(|v| v.as_str()) {
+                                        todo_words = Some(next_w.to_string());
+                                    }
+                                    if let Some(next_a) = step.get("argv").and_then(|v| v.as_array()) {
+                                        let parsed: Vec<String> = next_a
+                                            .iter()
+                                            .filter_map(|x| x.as_str().map(String::from))
+                                            .collect();
+                                        if !parsed.is_empty() {
+                                            todo_argv = parsed;
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
-                });
+                        });
 
+                    json!({
+                        "actor_id": actor_id,
+                        "mode": if is_steer { "steer" } else { "wake" },
+                        "argv": argv_snap,
+                    })
+                }
+            };
+            let Some(door) = door else {
+                receipts.push(by_command());
+                continue;
+            };
+            let service = Arc::clone(&self.surfaces_party);
+            let voice = Arc::clone(&self.voice_runtime);
+            let rules = rules.clone();
+            let actor = actor_id.clone();
+            let was_news = voice.is_news(&key_bg, &words);
+            let started = std::thread::Builder::new().name("xdive-door".into()).spawn(move || {
+                let still_new = || !was_news || voice.is_news(&key_bg, &words);
+                if !still_new() {
+                    return;
+                }
+                let sent = voice.send_as_message(&key_bg, &words, || {
+                    let sent = crate::doors::go_in(&door, &where_map, &words, |answer| {
+                        if let Some(state) = service.owner() {
+                            state.say_its_answer(&actor, &answer.text, answer.woken_ms, &rules);
+                        }
+                    }).is_ok();
+                    (sent, sent)
+                });
+                if !sent && still_new() {
+                    by_command();
+                }
+            });
             receipts.push(json!({
                 "actor_id": actor_id,
-                "mode": if is_steer { "steer" } else { "wake" },
-                "argv": argv_snap,
+                "mode": if started.is_ok() { "door" } else { "inbox_only" },
             }));
         }
         receipts

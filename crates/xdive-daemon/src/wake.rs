@@ -42,7 +42,7 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
+pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
     if raw == "~" {
         return home_dir();
     }
@@ -383,7 +383,7 @@ fn harness_lookup_map(catalog: &[Value]) -> HashMap<String, Value> {
     by_key
 }
 
-fn string_list(val: Option<&Value>, trimmed: bool) -> Vec<String> {
+pub(crate) fn string_list(val: Option<&Value>, trimmed: bool) -> Vec<String> {
     let Some(arr) = val.and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -1500,7 +1500,7 @@ fn extract_tools_roots(req: &Value) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn load_default_rules() -> Value {
+pub(crate) fn load_default_rules() -> Value {
     if let Ok(override_path) = env::var("XDIVE_WAKE_RULES") {
         let p = PathBuf::from(override_path.trim());
         if let Ok(raw) = fs::read_to_string(&p) {

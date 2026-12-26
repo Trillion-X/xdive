@@ -15,6 +15,7 @@ pub mod context_pointer;
 pub mod decision_exec;
 pub mod device_sync;
 pub mod doctor;
+mod doors;
 pub mod element_store;
 pub mod endpoint_cfg;
 pub mod flow_dispatch;

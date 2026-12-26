@@ -1,9 +1,14 @@
 {
-  "about": "How the brain wakes an agent's chat when the person speaks to it and it is not inside xdive_listen. Each route names the environment variables its chat's MCP server inherits (needs), the command that hands that chat a new turn (words on stdin), and its DATA-driven wait/busy contract (`supports_wait_flag`, `wait_args`, `busy_probe`, `steer`). `anew` begins a chat again under its own name when its app has thrown it away, as Claude Code does after a month; an app that still has the chat has to refuse that. Unified with canonical `tools/route-model-calls/read-data/agent-harnesses.json` so all 22+ CLI/MCP/ACP harnesses resolve from ONE DATA catalog. What a route's command writes is its answer; one that writes JSON names the places its words are at (`answer_at`), the first that is there. Spoken and typed lines share the chat: the message never asks the agent to wait in xdive_listen, which held the chat and kept the person from typing (sources[0]).",
+  "about": "How the brain wakes an agent's chat when the person speaks to it and it is not inside xdive_listen. A door hands the person's words straight to a running chat through its program. Each route names the environment variables its chat's MCP server inherits (needs), the command that hands that chat a new turn (words on stdin), and its DATA-driven wait/busy contract (`supports_wait_flag`, `wait_args`, `busy_probe`, `steer`). `anew` begins a chat again under its own name when its app has thrown it away, as Claude Code does after a month; an app that still has the chat has to refuse that. Unified with canonical `tools/route-model-calls/read-data/agent-harnesses.json` so all 22+ CLI/MCP/ACP harnesses resolve from ONE DATA catalog. What a route's command writes is its answer; one that writes JSON names the places its words are at (`answer_at`), the first that is there. Spoken and typed lines share the chat: the message never asks the agent to wait in xdive_listen, which held the chat and kept the person from typing (sources[0]).",
   "harness_catalog": "route-model-calls/read-data/agent-harnesses.json",
   "routes": [
     {
       "id": "t3-thread",
+      "door": {
+        "speaks": "t3-orchestration-2",
+        "address": { "file": "~/.t3/userdata/server-runtime.json", "at": "origin" },
+        "key": ["t3", "auth", "session", "issue", "--token-only", "--ttl", "12h", "--label", "xDive", "--scope", "orchestration:read", "--scope", "orchestration:operate"]
+      },
       "harness_id": "t3-code",
       "needs": [
         "T3CODE_THREAD_ID"
