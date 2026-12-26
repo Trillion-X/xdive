@@ -71,6 +71,7 @@ import XdiveCore
         guide.stage = CGRect(origin: corner, size: stage.size)
         guide.onDone = { [weak self] in self?.happened($0, $1) }
         guide.onAllow = { [weak self] in self?.allowed($0) }
+        guide.onSign = { [weak self] in self?.sign(of: $0, $1) }
         guide.onReady = { [weak self] in self?.rise() }
         raise()
     }
@@ -82,7 +83,7 @@ import XdiveCore
 
     private func raise() {
         darks = ([screen] + NSScreen.screens.filter { $0 != screen }).map { DarkScreen($0, light, level: Self.film) }
-        darks[0].floor.front = NSHostingView(rootView: ShowFront(show: show, faces: .shipped, model: model, guide: guide, places: places, press: { [weak self] in self?.press() }, listen: { [weak self] in self?.listen() }))
+        darks[0].floor.front = NSHostingView(rootView: ShowFront(show: show, faces: .shipped, model: model, guide: guide, places: places, press: { [weak self] in self?.press() }, listen: { [weak self] in self?.listen() }, pointer: { [weak self] in self.map { Self.pointer(on: $0.screen) } }))
         darks[0].panel.onPress = { [weak self] in self?.press() }
         darks.dropFirst().forEach { $0.panel.ignoresMouseEvents = true }
     }
@@ -259,19 +260,50 @@ import XdiveCore
 
     /// They said yes, and macOS takes a moment. The light comes in from where the AI looks, or what it wrote is sent.
     private func allowed(_ beat: FirstMinute.Beat) {
-        guard beat == .eyes else { return sound.ring(ShowSound.Bell.key.rawValue, after: isCalm ? 0 : StepsHands.quick) }
+        guard beat == .eyes else {
+            let bell = bells % (ShowSound.Bell.last.rawValue + 1)
+            return Self.answer(on: guide, sound: sound, bell: bell, isCalm: isCalm)
+        }
         sound.ring(.lamp)
         if let at = steps?.light.on { steps?.ring(from: at, far: 1500 * stage.unit, strong: 0.6, at: CACurrentMediaTime()) }
     }
 
-    /// A step is done, or an app is in: a bell higher than the last, and a ring of light from where it was.
+    /// Wait here so going on can still silence either bell.
+    static func answer(on guide: FirstMinuteGuide, sound: ShowSound, bell: Int, isCalm: Bool) {
+        let began = ContinuousClock.now
+        guide.duringStep {
+            let sent: Double = isCalm ? 0 : StepsHands.quick
+            let glad: Double = isCalm ? 0.3 : StepsHands.glad
+            try? await Task.sleep(until: began + .seconds(sent), clock: .continuous)
+            guard !Task.isCancelled else { return }
+            sound.ring(.key)
+            try? await Task.sleep(until: began + .seconds(glad), clock: .continuous)
+            if !Task.isCancelled { sound.ring(bell, level: 0.7) }
+        }
+    }
+
+    /// A step is done: a bell higher than the last, and a ring of light from where it was. An app that is in has a tone of its own.
     private func happened(_ beat: FirstMinute.Beat, _ app: String?) {
-        let now = CACurrentMediaTime(), all = places.apps(guide.apps.map(\.name)).tips
+        if let app { return tone(of: app, far: 420, strong: 0.5) }
         sound.ring(bells % (ShowSound.Bell.last.rawValue + 1))
         bells += 1
-        if let app, let at = guide.apps.firstIndex(where: { $0.id == app }) { steps?.ring(from: all[at], far: 420 * stage.unit, strong: 0.5, at: now) } else {
-            steps?.ring(from: guide.somebody.map(onStage).map { CGPoint(x: $0.midX, y: $0.midY) } ?? places.middle, far: 1500 * stage.unit, strong: 0.75, at: now)
+        steps?.ring(from: guide.somebody.map(onStage).map { CGPoint(x: $0.midX, y: $0.midY) } ?? places.middle, far: 1500 * stage.unit, strong: 0.75, at: CACurrentMediaTime())
+    }
+
+    /// The sign of an app lands, is touched, or lies down.
+    private func sign(of app: String, _ what: FirstMinuteGuide.Sign) {
+        switch what {
+        case .lands: tone(of: app, far: 240, strong: 0.3, level: 0.5)
+        case .touched: tone(of: app, level: 0.35)
+        case .pressed: sound.ring(.key)
         }
+    }
+
+    private func tone(of app: String, far: Double = 0, strong: Double = 0, level: Float = 1) {
+        guard let at = guide.apps.firstIndex(where: { $0.id == app }) else { return }
+        sound.ring(at % (ShowSound.Bell.last.rawValue + 1), level: level)
+        bells = max(bells, at + 1)
+        if strong > 0 { steps?.ring(from: places.signs(guide.apps.map(\.name))[at].at, far: far * stage.unit, strong: strong, at: CACurrentMediaTime()) }
     }
 
     /// The lights go up like daybreak.
@@ -400,6 +432,7 @@ private struct ShowFront: View {
     let places: StepsPlaces
     let press: () -> Void
     let listen: () -> Void
+    let pointer: () -> CGPoint?
 
     var body: some View {
         let now = model.now, isFilm = model.part != .isOver
@@ -410,7 +443,7 @@ private struct ShowFront: View {
                 ShowPicture(show: show, now: now, faces: faces).opacity(1 - now.veil)
                 ShowButton(button: show.button, now: now, press: press)
             } else {
-                StepsView(guide: guide, places: places)
+                StepsView(guide: guide, places: places, pointer: pointer)
             }
             HStack(spacing: 14) {
                 IconButton(name: model.hasSound ? "Turn the sound off" : "Turn the sound on", symbol: model.hasSound ? "speaker.wave.2.fill" : "speaker.slash.fill", variant: .subtle, action: listen)

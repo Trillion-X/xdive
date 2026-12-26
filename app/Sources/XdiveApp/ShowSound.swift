@@ -99,12 +99,13 @@ import QuartzCore
     }
 
     /// Rings a bell: a step of the scale, or one of the others.
-    func ring(_ bell: Int, after seconds: Double = 0) {
+    func ring(_ bell: Int, after seconds: Double = 0, level: Float = 1) {
         isHeard(until: CACurrentMediaTime() + seconds + Self.space)
         guard let file = files[.bells], !ringers.isEmpty, run() else { return }
         let ringer = ringers[rings % ringers.count], rate = file.processingFormat.sampleRate
         rings += 1
         ringer.stop()
+        ringer.volume = level
         ringer.scheduleSegment(file, startingFrame: AVAudioFramePosition(Double(bell) * Self.space * rate), frameCount: AVAudioFrameCount((Self.space - 0.05) * rate), at: nil)
         ringer.play(at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: CACurrentMediaTime() + seconds)))
     }

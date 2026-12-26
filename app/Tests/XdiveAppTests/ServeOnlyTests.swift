@@ -328,9 +328,19 @@ import Testing
         cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: []), now: BuddyModel.now)
         state.actors = [juno(["first"])]
         #expect(try await says("Hi Sam!", over: "first") == "Hi Sam!")
+        let key = try #require(world.somebody?.actorId)
         cursors.answered("first")
         state.actors = [juno(["second", "first"])]
         #expect(try await says("What would you like to start with?", over: over) == "What would you like to start with?" && corner.isEmpty)
+        // For the guide it is the one they wrote to, and what they write next goes to the connection there is now.
+        #expect(world.somebody?.actorId == key)
+        var sent: [String] = []
+        state.overlay.actorActions.onSendMessage = { actor, words in
+            sent.append("\(actor.id): \(words)")
+            return true
+        }
+        #expect(await world.write("Let's go.", to: key))
+        #expect(sent == ["second: Let's go."])
     }
 
     /// The service starts nobody for a kind of trigger it doesn't know (the kinds stand in `flow_dispatch.rs`), and one more for each

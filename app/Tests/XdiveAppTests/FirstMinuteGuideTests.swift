@@ -22,12 +22,12 @@ import XdiveCore
     }
 
     private func somebodyComes(at place: CGRect = CGRect(x: 420, y: 330, width: 190, height: 60)) {
-        world.somebody = AIHere(name: "Juno", app: "Claude Code", says: "Hi Sam!", at: place)
+        world.somebody = AIHere(actorId: "juno", appId: "claude-code", name: "Juno", app: "Claude Code", says: "Hi Sam!", at: place)
         world.facts.somebodyIsHere = true
     }
 
     private func until(_ isTrue: () -> Bool) async throws {
-        for _ in 0..<400 where !isTrue() { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<1000 where !isTrue() { try await Task.sleep(for: .milliseconds(5)) }
         try #require(isTrue())
     }
 
@@ -101,7 +101,10 @@ import XdiveCore
         let guide = guide(at: .hello), apps = guide.apps
         try #require(apps.count == 3)
         #expect(guide.card?.shows == .apps)
+        var heard: [String] = []
+        guide.onSign = { heard.append("\($0) \($1)") }
         guide.leave(apps[1])
+        #expect(guide.leftOut == [apps[1].id] && heard == ["\(apps[1].id) pressed"])
         guide.press()
         try await until { guide.minute.beat != .hello }
         #expect(world.did == ["voice", "join \(apps[0].id)", "join \(apps[2].id)", "remember call"])
@@ -138,13 +141,25 @@ import XdiveCore
     }
 
     /// Esc while they come in is one step on, not two, and whoever they wanted here still comes.
-    @Test func laterWhileTheyComeInIsOneStepOn() async throws {
+    @Test(arguments: [false, true]) func laterWhileTheyComeInIsOneStepOn(lastPause: Bool) async throws {
         let guide = guide(at: .hello, onStage: true)
         guide.press()
-        try await until { !guide.joined.isEmpty }
+        if lastPause {
+            try await until { guide.joined.count == guide.apps.count }
+            try await Task.sleep(for: .seconds(look.seconds.comes + look.seconds.all / 2))
+        } else {
+            try await until { !guide.joined.isEmpty }
+        }
+        try #require(guide.minute.beat == .hello && guide.isBusy)
         guide.goOn()
-        #expect(guide.isBusy && guide.minute.beat == .call)
-        try await until { !guide.isBusy }
+        #expect(guide.minute.beat == .call && guide.isBusy == !lastPause)
+        if lastPause {
+            guide.press()
+            #expect(world.did.last == "copy")
+            try await Task.sleep(for: .seconds(look.seconds.all))
+        } else {
+            try await until { !guide.isBusy }
+        }
         #expect(guide.minute.beat == .call && guide.joined.count == 3)
     }
 
@@ -175,7 +190,7 @@ import XdiveCore
 
     @Test func itSaysWhereTheLineCanBePasted() {
         func text(_ apps: [String], _ knowMe: Bool = true) -> String {
-            world.chats = (apps, knowMe)
+            world.chats = (apps.map { AIApp(HarnessDefinition(id: $0, name: $0, category: "app")) }, knowMe)
             return guide(at: .call).card?.words.text ?? ""
         }
         #expect(text(["Claude Code"]).hasPrefix("Paste one line into a chat in Claude Code, and"))
@@ -220,7 +235,7 @@ import XdiveCore
         (world.somebody, world.facts.somebodyIsHere) = (nil, false)
         guide.look(now: 60)
         #expect(guide.minute.beat == .hi)
-        guide.said(to: "Juno")
+        guide.said(to: "Juno", id: "juno")
         world.isWriting = false
         guide.look(now: 60)
         #expect(guide.card?.words.title == "Juno got your message.")
@@ -231,7 +246,7 @@ import XdiveCore
     @Test func theirAnswerIsWhatItIsAboutAndItGoesOnWhenYouSaySo() {
         somebodyComes()
         let guide = guide(at: .hi)
-        guide.said(to: "Juno")
+        guide.said(to: "Juno", id: "juno")
         guide.look(now: 5)
         #expect(guide.card?.id == "hi-done", "what stood there before is no answer")
         world.somebody?.says = "Nice to meet you."
@@ -243,7 +258,7 @@ import XdiveCore
         world.isWriting = true
         guide.look(now: 91)
         #expect(guide.card == nil, "you write once more")
-        guide.said(to: "Juno")
+        guide.said(to: "Juno", id: "juno")
         world.isWriting = false
         guide.look(now: 92)
         #expect(guide.card?.id == "hi-done")
@@ -251,10 +266,87 @@ import XdiveCore
         #expect(guide.minute.beat == .hands)
     }
 
+    /// On the stage they write on their own card. It flies over, and what didn't go out stands there again.
+    @Test func whatTheyWriteOnTheirCardFliesOverToThem() async throws {
+        somebodyComes()
+        let guide = guide(at: .hi, onStage: true)
+        #expect(guide.card?.shows == .talk && guide.card?.words.text == nil && guide.face(size: 2.4) != nil)
+        guide.draft = "   "
+        guide.write()
+        #expect(guide.flies == nil && !guide.hasDraft, "nothing is written yet")
+        world.goesOut = false
+        guide.draft = " Hi! What are we doing today? "
+        guide.write()
+        #expect(guide.flies == "Hi! What are we doing today?")
+        try await until { guide.flies == nil }
+        #expect(guide.hasDraft && guide.card?.id == "hi" && world.did.contains("write Hi! What are we doing today?"))
+        world.goesOut = true
+        guide.write()
+        try await until { guide.flies == nil }
+        #expect(guide.draft.isEmpty)
+        guide.said(to: "Juno", id: "juno")
+        world.somebody?.says = "Whatever you like."
+        guide.look(now: 1)
+        #expect(guide.card?.id == "hi-answered" && guide.card?.shows == .talk, "and they can write back")
+    }
+
+    @Test(arguments: [false, true]) func onlyTheAIThereAtReturnCanGetTheMessage(stays: Bool) async throws {
+        somebodyComes()
+        let guide = guide(at: .hi, onStage: true)
+        let words = " Hi! "
+        guide.draft = words
+        guide.press(returnKey: true)
+        try #require(guide.flies == "Hi!")
+        // Another AI with the same name takes its place while the words are on their way.
+        world.somebody?.actorId = "other"
+        if stays { world.others = ["juno"] }
+        guide.look(now: 1)
+        try await until { guide.flies == nil }
+        if stays {
+            #expect(world.recipient == "juno" && guide.draft.isEmpty)
+        } else {
+            #expect(world.recipient == nil && world.did.isEmpty && guide.draft == words)
+        }
+    }
+
+    @Test func aDraftOnlyTakesReturnOnItsOwnCard() async throws {
+        somebodyComes()
+        let guide = guide(at: .hi, onStage: true)
+        guide.draft = "Hi!"
+        try #require(guide.hasDraft)
+        guide.write()
+        guide.goOn()
+        #expect(guide.minute.beat == .hands && guide.draft.isEmpty && guide.flies == nil)
+        guide.draft = "Hi!"  // Even a late edit from the old field cannot take Return.
+        #expect(!guide.hasDraft)
+        guide.press(returnKey: true)
+        #expect(world.did.last == "ask hands")
+        try await Task.sleep(for: .seconds(look.seconds.flies + look.seconds.looks))
+        #expect(world.recipient == nil)
+    }
+
+    /// Another AI can come and say something while they wait. That isn't the answer to what they wrote.
+    @Test func onlyWhoTheyWroteToCanAnswer() {
+        somebodyComes()
+        let guide = guide(at: .hi, onStage: true)
+        guide.said(to: "Juno", id: "juno")
+        func somebody(_ id: String, _ name: String, says words: String) {
+            world.somebody?.actorId = id
+            world.somebody?.name = name
+            world.somebody?.says = words
+        }
+        somebody("other", "Codex", says: "Hello from me, too!")
+        guide.look(now: 1)
+        #expect(guide.card?.id == "hi-done")
+        somebody("juno", "Juno", says: "Let's go!")
+        guide.look(now: 2)
+        #expect(guide.card?.id == "hi-answered")
+    }
+
     @Test func youNeedNotWaitForTheAnswer() {
         somebodyComes()
         let guide = guide(at: .hi)
-        guide.said(to: "Juno")
+        guide.said(to: "Juno", id: "juno")
         guide.press()
         #expect(guide.minute.beat == .hands)
     }
@@ -345,6 +437,15 @@ import XdiveCore
         #expect(covers == world.somebody?.at && abs(covers.midX - 735) < 1 && covers.maxY < 956 * 0.645, "all of it is in the light, over the words")
     }
 
+    /// However much they say, your own card stands below it, and the words below that.
+    @Test(arguments: [CGSize(width: 1024, height: 768), CGSize(width: 1470, height: 956), CGSize(width: 2560, height: 1440), CGSize(width: 1080, height: 1920)]) func yourCardStandsBelowWhatTheySay(size: CGSize) throws {
+        let stage = ShowStage(size: size, pointer: .zero), places = StepsPlaces(stage: stage), ai = try #require(look.lights["hi"]?.ai), cursor: CursorLook = MacLook.current.rows()
+        let theirs = cursor.sized(ai.size * stage.unit).card, most = theirs.y + theirs.height + Double(theirs.saysLines) * theirs.says.size * 1.25 + theirs.lineBottom
+        let mine = cursor.sized(StepsTalk.size * stage.unit).card
+        #expect(ai.y * size.height - most / 2 > size.height * StepsPlaces.lamp && ai.y * size.height + most / 2 < places.talk.y, "\(most)")
+        #expect(places.talk.y + mine.y + mine.height < places.words && places.talk.x + mine.x + 310 * StepsTalk.size * stage.unit < size.width)
+    }
+
     /// The stage is for one thing at a time: whoever the step is about, else nobody, and in the end everybody where they live.
     @Test func nobodyWalksAboutOnTheStage() {
         #expect(guide(at: .hello, onStage: true).minute.beat == .hello && world.stands == .nobody)
@@ -377,11 +478,36 @@ import XdiveCore
         somebodyComes()
         let guide = guide(at: .voice, onStage: true)
         #expect(guide.card?.words.title == "How should Juno sound?" && guide.card?.shows == .voices)
+        #expect(guide.card?.words.text == look.cards["voice"]?.text)
         guide.hear(voice: look.voices[2].id)
+        #expect(guide.card?.words.text == "“Hi Sam. How do I sound?”", "it is there to read, too")
         try await until { guide.speaks == nil }
         #expect(world.did.contains("say Hi Sam. How do I sound? in \(look.voices[2].id)") && guide.voice == look.voices[2].id)
         guide.press()
         #expect(world.did.contains("keep \(look.voices[2].id)") && guide.minute.beat == .you)
+    }
+
+    @Test func theBellsAndTheVoiceBelongToTheirStep() async throws {
+        let silent = ShowSound { _ in nil }
+        let keyOnly = ShowSound { _ in nil }
+        let first = guide(at: .hands, onStage: true)
+        ShowTheatre.answer(on: first, sound: silent, bell: 0, isCalm: false)
+        first.goOn()
+        let second = guide(at: .hands, onStage: true)
+        ShowTheatre.answer(on: second, sound: keyOnly, bell: 0, isCalm: false)
+        try await until { keyOnly.heardUntil > 0 }
+        let key = keyOnly.heardUntil
+        second.goOn()
+        try await Task.sleep(for: .seconds(StepsHands.glad))
+        #expect(silent.heardUntil == 0 && keyOnly.heardUntil == key)
+
+        world.facts = .init(agreed: true, hands: true, eyes: true, hasVoices: true)
+        world.sample = { [look] in try? await Task.sleep(for: .seconds(look.seconds.stays)) }
+        let voice = guide(at: .voice, onStage: true)
+        voice.hear(voice: look.voices[0].id)
+        try await until { world.did.last?.hasPrefix("say ") == true }
+        voice.goOn()
+        #expect(voice.speaks == nil && world.did.suffix(2) == ["stop sample", "remember you"])
     }
 
     @Test func theyCallYouWhatYouWrote() {
@@ -525,30 +651,134 @@ import XdiveCore
         #expect(Set(seen([]).map(\.frame.minX)).count == 4)
     }
 
-    @Test(arguments: [1, 2, 3, 5, 7, 11]) func everyAppHasItsPlaceOnTheStage(count: Int) {
-        let cursor: CursorLook = MacLook.current.rows(), names = (0..<count).map { ["Claude Code", "Codex", "GitHub Copilot CLI", "pi", "Antigravity"][$0 % 5] }
-        for size in [CGSize(width: 1470, height: 956), CGSize(width: 1280, height: 800), CGSize(width: 2560, height: 1440), CGSize(width: 1080, height: 1920)] {
-            let places = StepsPlaces(stage: ShowStage(size: size, pointer: .zero)), (tips, big) = places.apps(names), look = cursor.sized(big)
-            let all = zip(tips, names).map { CGRect(origin: $0, size: CGSize(width: ShowPicture.wide($1, cursor, size: big), height: look.card.y + look.card.height)) }
-            for (at, one) in all.enumerated() {
-                #expect(CGRect(x: 0, y: size.height * 0.08, width: size.width, height: places.words - size.height * 0.08).contains(one), "\(count) on \(size): \(one)")
-                for other in all.dropFirst(at + 1) { #expect(!one.intersects(other), "\(count) on \(size): \(one) and \(other)") }
+    /// Any one sign may wake up while its neighbours sleep. Reserve room for both poses at once.
+    @Test(arguments: 1...12) func everyAppHasItsPlaceOnTheStage(count: Int) {
+        let cursor: CursorLook = MacLook.current.rows()
+        let apps = ["Claude Code", "Codex", "GitHub Copilot CLI", "pi", "Antigravity"]
+        let names = (0..<count).map { apps[$0 % apps.count] }
+        let sizes = [CGSize(width: 1280, height: 800), CGSize(width: 1470, height: 956), CGSize(width: 1728, height: 1117),
+                     CGSize(width: 2560, height: 1440), CGSize(width: 1080, height: 1920)]
+        for size in sizes {
+            let stage = ShowStage(size: size, pointer: .zero), places = StepsPlaces(stage: stage)
+            let free = CGRect(x: 0, y: size.height * 0.08, width: size.width, height: places.words - size.height * 0.08)
+            let unit = Double(stage.unit)
+            let you = CGRect(x: places.middle.x - 150 * unit, y: places.middle.y - 40 * unit, width: 300 * unit, height: 80 * unit)
+            func check(_ tips: [CGPoint], _ big: Double, _ signs: [CGRect], round: Bool) {
+                let card = cursor.sized(big).card
+                #expect(tips.count == count && signs.count == count)
+                var taken: [CGRect] = []
+                for (name, pair) in zip(names, zip(tips, signs)) {
+                    let wide = ShowPicture.wide(name, cursor, size: big)
+                    let out = CGRect(origin: pair.0, size: CGSize(width: wide, height: card.y + card.height))
+                    let one = pair.1.union(out)
+                    #expect(free.contains(one) && (!round || !one.intersects(you)), "\(count) on \(size): \(one)")
+                    for other in taken { #expect(!one.intersects(other), "\(count) on \(size): \(one) and \(other)") }
+                    taken.append(one)
+                }
             }
+            let first = places.apps(names)
+            let signs = places.signs(names).map { pose in
+                CGRect(x: pose.at.x - pose.side / 2, y: pose.at.y - pose.side / 2, width: pose.side, height: pose.side + 32 * pose.size)
+            }
+            check(first.tips, first.size, signs, round: false)
+            let last = places.round(names)
+            let beds = zip(names, last.tips).map { name, tip in
+                let pose = places.asleep(name, at: tip, size: last.size)
+                let sign = CGRect(x: pose.at.x - pose.side / 2, y: pose.at.y - pose.side / 2, width: pose.side, height: pose.side)
+                return places.bed(name, at: tip, size: last.size).union(sign)
+            }
+            check(last.tips, last.size, beds, round: true)
         }
     }
 
-    /// At the end they stand in the middle, and nobody stands on them or on another one.
-    @Test(arguments: [1, 2, 3, 4, 5, 6, 8]) func everybodyStandsRoundThem(count: Int) {
-        let cursor: CursorLook = MacLook.current.rows(), names = (0..<count).map { ["Juno", "Codex", "Cursor", "Gemini CLI", "Copilot"][$0 % 5] }
-        for size in [CGSize(width: 1470, height: 956), CGSize(width: 1280, height: 800), CGSize(width: 2560, height: 1440)] {
-            let stage = ShowStage(size: size, pointer: .zero), places = StepsPlaces(stage: stage), (tips, big) = places.round(names), look = cursor.sized(big)
-            let you = CGRect(x: places.middle.x - 150 * stage.unit, y: places.middle.y - 40 * stage.unit, width: 300 * stage.unit, height: 80 * stage.unit)
-            let all = zip(tips, names).map { CGRect(origin: $0, size: CGSize(width: ShowPicture.wide($1, cursor, size: big), height: look.card.y + look.card.height)) }
-            for (at, one) in all.enumerated() {
-                #expect(CGRect(x: 0, y: size.height * 0.08, width: size.width, height: places.words - size.height * 0.08).contains(one) && !one.intersects(you), "\(count) on \(size): \(one)")
-                for other in all.dropFirst(at + 1) { #expect(!one.intersects(other), "\(count) on \(size): \(one) and \(other)") }
-            }
+    /// A sign falls out of the lamp and gives way where it lands, in the moment it is heard. In time its cursor comes out from behind it.
+    @Test func aSignLandsWhenItIsHeardAndItsCursorComesOutOfIt() throws {
+        let places = StepsPlaces(stage: ShowStage(size: CGSize(width: 1470, height: 956), pointer: .zero)), (tips, size) = places.apps(["Codex"])
+        let lamp = SignPose(at: CGPoint(x: 735, y: 48), side: 16, size: 1, seen: 0), sign = places.signs(["Codex"])[0], cursor = SignPose.cursor(at: tips[0], size: size)
+        func moves(_ from: SignPose?, _ to: SignPose, isCalm: Bool = false) -> [SignMove] { StepsApps.moves(from: from, to: to, at: 100, place: 2, .apps, lamp: lamp, isCalm: isCalm) }
+        func pose(_ moves: [SignMove], _ time: Double) throws -> SignPose { try #require(StepsApps.pose(moves, at: time)) }
+        let falls = moves(nil, sign), lands = 100 + StepsApps.starts + 2 * StepsApps.each + SignMove.air, there = try pose(falls, lands + 0.0001)
+        #expect(try pose(falls, 100).seen == 0)
+        #expect(abs(there.at.x - sign.at.x) < 0.5 && abs(there.at.y - sign.at.y) < 0.5 && there.flat > 1.2 && there.seen == 1)
+        #expect(try pose(falls, lands + 1) == sign)
+        let comes = moves(sign, cursor), out = try pose(comes, 101)
+        #expect(try pose(comes, 100.1).out == 0 && pose(comes, 100.4).out > 0.5)
+        #expect(out == cursor && abs(out.tip.x - tips[0].x) < 0.01 && abs(out.tip.y - tips[0].y) < 0.01)
+        // One that was in before does both by itself.
+        let both = moves(nil, cursor)
+        #expect(try pose(both, lands + 0.4).out == 0 && pose(both, lands + 2) == cursor)
+        // With Reduce Motion nothing moves: it is there, or it isn't.
+        for time in stride(from: 100.0, to: 101, by: 0.1) { #expect(try pose(moves(nil, sign, isCalm: true), time).at == sign.at && pose(moves(sign, cursor, isCalm: true), time) == cursor) }
+    }
+
+    @Test func withReduceMotionSignsAppearAndDisappearInPlace() {
+        let lamp = SignPose(at: CGPoint(x: 735, y: 48), side: 16, size: 1, seen: 0)
+        let sign = SignPose(at: CGPoint(x: 500, y: 300), side: 150, size: 2)
+        let cursor = SignPose.cursor(at: CGPoint(x: 300, y: 250), size: 1)
+        for (from, to) in [(lamp, sign), (sign, cursor), (cursor, lamp)] {
+            let moves = StepsApps.moves(from: from, to: to, at: 0, place: 2, .apps, lamp: lamp, isCalm: true)
+            for time in [0.0, 0.1, 0.5, 1.0] { #expect(StepsApps.pose(moves, at: time) == to) }
         }
+    }
+
+    @Test func theyLookAtYourPointer() {
+        let sign = SignPose(at: CGPoint(x: 500, y: 300), side: 150, size: 2)
+        let right = StepsApps.turns(from: sign, to: CGPoint(x: 900, y: 300)).sign, below = StepsApps.turns(from: sign, to: CGPoint(x: 500, y: 700)).sign
+        #expect(right.axis.y > 0.99 && right.far > 10 && below.axis.x < -0.99 && below.far > 10)
+        #expect(StepsApps.turns(from: sign, to: sign.at).sign.far < 0.1 && StepsApps.turns(from: sign, to: nil).sign.far == 0)
+    }
+
+    /// Whoever isn't needed at the end is awake as it comes, and nods off. Touched, it wakes up at once, and its cursor comes out.
+    @Test func whoIsNotNeededSleepsUntilItIsTouched() throws {
+        let places = StepsPlaces(stage: ShowStage(size: CGSize(width: 1470, height: 956), pointer: .zero)), (tips, size) = places.round(["Juno", "Codex"])
+        let lamp = SignPose(at: CGPoint(x: 735, y: 48), side: 16, size: 1, seen: 0), asleep = places.asleep("Codex", at: tips[1], size: size), out = SignPose.cursor(at: tips[1], size: size)
+        func moves(_ from: SignPose?, _ to: SignPose, isCalm: Bool = false) -> [SignMove] { StepsApps.moves(from: from, to: to, at: 100, place: 1, .everybody, lamp: lamp, isCalm: isCalm) }
+        func pose(_ moves: [SignMove], _ time: Double) throws -> SignPose { try #require(StepsApps.pose(moves, at: time)) }
+        let comes = moves(nil, asleep), rests = try stride(from: 100.0, to: 107, by: 0.05).map { try pose(comes, $0).rest }
+        #expect(try pose(comes, 101.4).rest == 0 && pose(comes, 101.4).seen == 1 && pose(comes, 101.4).out == 0)
+        #expect(zip(rests, rests.dropFirst()).contains { $1 < $0 - 0.01 } && rests.last == 1, "it catches itself once before it sleeps")
+        let wakes = moves(asleep, out)
+        #expect(try pose(wakes, 100.45).out > 0.5 && pose(wakes, 101) == out)
+        let leaves = moves(out, asleep), behind = try pose(leaves, 100.6)
+        #expect(behind.out == 0 && behind.rest == 0 && behind.at == asleep.at, "first it goes back behind its sign")
+        #expect(try pose(leaves, 107) == asleep)
+        #expect(try pose(moves(nil, asleep, isCalm: true), 101) == asleep && pose(moves(asleep, out, isCalm: true), 100) == out, "with Reduce Motion nothing moves")
+    }
+
+    private func wakeButton(in guide: FirstMinuteGuide, for app: AIApp) async throws -> [String] {
+        let size = try #require(guide.stage?.size)
+        let places = StepsPlaces(stage: ShowStage(size: size, pointer: .zero))
+        let view = StepsApps(guide: guide, places: places, shows: .everybody, still: 10)
+        let window = hidden(view, size: size)
+        defer { window.close() }
+        var heard: [String] = []
+        guide.onSign = { heard.append("\($0) \($1)") }
+        try await withAScreenReader {
+            try await settle(window)
+            let wake = look.sign.wake.replacingOccurrences(of: "{app}", with: app.name)
+            #expect(labels(in: window.contentView).filter { $0 == wake }.count == 1)
+            try press(wake, in: window.contentView)
+            try await settle(window)
+        }
+        return heard
+    }
+
+    @Test func aScreenReaderCanWakeASignWithoutHovering() async throws {
+        let app = try #require(world.here.first)
+        world.here[0].isIn = true
+        let guide = guide(at: .ready, onStage: true)
+        let heard = try await wakeButton(in: guide, for: app)
+        #expect(heard == ["\(app.id) touched", "\(app.id) pressed"])
+    }
+
+    @Test func onlyTheAppTheyMetIsAwakeWhenTwoHaveTheSameName() async throws {
+        somebodyComes()
+        world.here = ["other", "claude-code"].map { id in
+            AIApp(HarnessDefinition(id: id, name: "Claude Code", category: "app"), isIn: true)
+        }
+        let guide = guide(at: .ready, onStage: true)
+        let heard = try await wakeButton(in: guide, for: world.here[0])
+        #expect(heard == ["other touched", "other pressed"])
     }
 
     // MARK: What macOS is asked
@@ -573,6 +803,22 @@ import XdiveCore
         world.macWindows = []
         guide.look(now: look.seconds.stays + 3)
         #expect(guide.card?.id == beat.rawValue && guide.card?.isAllowed == false, "they closed it without a yes")
+    }
+
+    /// Where macOS has allowed it before, only their yes is missing. No settings open for nothing, and they see all the same what they allowed.
+    @Test func whatMacOSAllowsAlreadyIsNotAskedAgain() {
+        world.facts = .init(hands: true, eyes: true)
+        world.macWindows = [CGRect(x: 500, y: 200, width: 480, height: 400)]
+        let guide = guide(at: .eyes, onStage: true)
+        var allowed: [FirstMinute.Beat] = []
+        guide.onAllow = { allowed.append($0) }
+        guide.press()
+        #expect(world.did == ["agree"] && allowed == [.eyes] && guide.card?.isAllowed == true)
+        guide.look(now: look.seconds.opens - 0.1)
+        #expect(guide.card?.id == "eyes" && guide.card?.isAllowed == true)
+        guide.look(now: look.seconds.opens + 0.1)
+        #expect(guide.minute.beat == .you && guide.card?.id == "you", "and on it goes by itself")
+        #expect(!world.did.contains("tidy"), "the Settings window was theirs")
     }
 
     /// Wherever it is in its round when they allow it: the message is on its way half a second later, and stays.

@@ -653,6 +653,26 @@
       "part_of": "screen:xdive/first-minute"
     },
     {
+      "symbol": "AppSign",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsTalk",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsFlight",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsPaste",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsAlone",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
       "symbol": "StepsApps",
       "part_of": "screen:xdive/first-minute"
     },

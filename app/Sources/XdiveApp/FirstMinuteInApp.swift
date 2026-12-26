@@ -11,7 +11,7 @@ import XdiveCore
     var window: () -> GuideWindow? = { nil }
     private let look: CursorLook = MacLook.current.rows()
     /// The AI all this is about: whoever was at work first, as long as they are in the room.
-    private var who: ActorSeen?
+    private var who: ActorSeen?, whoKey = ""
     private let allowed: LivePermissions
     private var isLive = false, hadHands: Bool
     /// The switch as Accessibility says it, looked for beside the main thread.
@@ -27,6 +27,7 @@ import XdiveCore
     /// The windows there were before macOS was asked, those of macOS there are now, and when that was looked at.
     private var before: Set<CGWindowID>?, macOnes: (frames: [CGRect], at: Double) = ([], 0)
     private var hadSettings = false
+    private var sampling = false
 
     init(state: AppState, icon: @escaping () -> CGRect? = { nil }, popover: @escaping () -> NSWindow? = { nil }, close: @escaping () -> Void = {}) {
         let allowed = LivePermissions(state.readPermissions)
@@ -42,10 +43,10 @@ import XdiveCore
 
     /// Tells the guide when a message of the person went out.
     func tell(_ guide: FirstMinuteGuide) {
-        state.overlay.actorActions.onSendMessage = { [weak guide, send, overlay = state.overlay] actor, text in
+        state.overlay.actorActions.onSendMessage = { [weak self, weak guide, send, overlay = state.overlay] actor, text in
             let went = await send?(actor, text) ?? false
             if went {
-                guide?.said(to: ActiveActors.shortName(for: actor.name))
+                guide?.said(to: ActiveActors.shortName(for: actor.name), id: self?.key(of: actor) ?? actor.id)
                 overlay.cursors.answered(actor.id)
                 // The stage says that it went, and the answer comes up where the box is.
                 if guide?.stage != nil { overlay.actorHoverGlance.dismissImmediately() }
@@ -110,9 +111,13 @@ import XdiveCore
     private var cursors: LiveCursors { state.overlay.cursors }
 
     private var whoIsHere: ActorSeen? {
-        who = who.flatMap { who in cursors.actors.first { isThem($0, who) } } ?? cursors.shown.first { $0.whose == nil && $0.here }?.actor
+        let same = who.flatMap { who in cursors.actors.first { isThem($0, who) } }
+        who = same ?? cursors.shown.first { $0.whose == nil && $0.here }?.actor
+        if same == nil { whoKey = who?.lastingKey ?? "" }
         return who
     }
+    /// One name for the guide for as long as they are here, over however many connections.
+    private func key(of one: ActorSeen) -> String { whoIsHere.map { isThem(one, $0) } == true ? whoKey : one.lastingKey }
     private var cursor: LiveCursor? { whoIsHere.flatMap { who in cursors.shown.first { $0.whose == nil && $0.here && isThem($0.actor, who) } } }
     /// It stays the same one when it comes back over another connection, as it does for each answer when xdive started it.
     private func isThem(_ one: ActorSeen, _ who: ActorSeen) -> Bool { one.lastingKey == who.lastingKey || one.sessionId != nil && one.sessionId == who.sessionId }
@@ -120,7 +125,8 @@ import XdiveCore
     var somebody: AIHere? {
         guard let one = cursor else { return nil }
         let card = one.cardFrame(look), tip = one.place.tip
-        return AIHere(name: one.name, app: allApps.first { $0.id == one.actor.harnessId }?.name, says: one.says,
+        let app = allApps.first { $0.id == one.actor.harnessId }
+        return AIHere(actorId: whoKey, appId: app?.id, name: one.name, app: app?.name, says: one.says,
                       at: card.isNull ? look.arrow.offsetBy(dx: tip.x, dy: tip.y) : card.union(CGRect(origin: tip, size: .zero)), isSpeaking: cursors.isSaying(one), colour: cursors.hex(of: one.id))
     }
 
@@ -166,11 +172,17 @@ import XdiveCore
     private static let stage = "first-minute"
 
     /// An AI with a shell can come at once (`crates/xdive-daemon/src/by_hand.rs`). The others get their tools when they start.
-    var chats: (apps: [String], knowMe: Bool) {
+    var chats: (apps: [AIApp], knowMe: Bool) {
         let withShell = allApps.filter(\.hasShell)
-        return withShell.isEmpty ? (allApps.map(\.name), allApps.isEmpty) : (withShell.map(\.name), true)
+        let choices = withShell.isEmpty ? allApps : withShell
+        return (choices.map { AIApp($0) }, !withShell.isEmpty || choices.isEmpty)
     }
-    func copyTheCall() { _ = XdiveDataRegistry.callPrompt().map(state.pasteboard.write) }
+    var line: String { XdiveDataRegistry.callPrompt() ?? "" }
+    func copyTheCall() { _ = state.pasteboard.write(line) }
+    func write(_ words: String, to actorId: String) async -> Bool {
+        guard let one = cursors.actors.first(where: { key(of: $0) == actorId }), let send = state.overlay.actorActions.onSendMessage else { return false }
+        return await send(one, words)
+    }
     func bringTheVoice() {
         voice.bring(SpeechModels.voice)
         hearsThem()
@@ -182,7 +194,15 @@ import XdiveCore
     func say(_ words: String, in voice: String) async {
         var ask: [String: Any] = ["op": "say", "text": words, "voice": voice]
         if let one = whoIsHere { (ask["actor_id"], ask["speaker_name"]) = (one.id, ActiveActors.shortName(for: one.name)) }
+        sampling = true
         _ = try? await state.controlSocketSend(state.controlSocketPath, ask, 30)
+        if !Task.isCancelled { sampling = false }
+    }
+
+    func stopSample() {
+        guard sampling else { return }
+        sampling = false
+        state.stopSpeakingNow()
     }
 
     /// The one who is here has it from now on, and who comes later without a voice of their own, too.

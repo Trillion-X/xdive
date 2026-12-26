@@ -16,7 +16,7 @@ import XdiveCore
     var starts: [String] = []
     var calls: (AIApp) async -> String? = { _ in nil }
     var somebody: AIHere?
-    var chats: (apps: [String], knowMe: Bool) = (["Claude Code", "Codex"], true)
+    var chats: (apps: [AIApp], knowMe: Bool) = ([], true)
     var isWriting = false
     /// What ends the tour that shows them round, while there is one.
     private(set) var showsRound: (@MainActor () -> Void)?
@@ -34,6 +34,7 @@ import XdiveCore
 
     init(apps: Int = 3) {
         here = Array(HarnessCatalog.loadOrDefault().filter { HarnessMCPInstaller.spec(for: $0.id) != nil }.map { AIApp($0) }.prefix(apps))
+        chats.apps = here.filter { ["claude-code", "codex"].contains($0.id) }
     }
 
     func apps() -> [AIApp] { here }
@@ -55,10 +56,26 @@ import XdiveCore
         let high = (look.card.y + look.card.height + (one.says == nil ? 0 : look.card.says.size * 1.4)) * size
         somebody?.at = CGRect(x: at.x - wide / 2, y: at.y - high / 2, width: wide, height: high)
     }
-    func say(_ words: String, in voice: String) async { did.append("say \(words) in \(voice)") }
+    var sample: () async -> Void = {}
+    func say(_ words: String, in voice: String) async {
+        did.append("say \(words) in \(voice)")
+        await sample()
+    }
+    func stopSample() { did.append("stop sample") }
     func keep(voice: String) { did.append("keep \(voice)") }
     func tidy() { did.append("tidy") }
     func copyTheCall() { did.append("copy") }
+    let line = "Say hi to me on my screen with xdive, in your own words, and wait for my answer."
+    /// Whether what they write goes out.
+    var goesOut = true
+    var others: [String] = []
+    private(set) var recipient: String?
+    func write(_ words: String, to actorId: String) async -> Bool {
+        guard somebody?.actorId == actorId || others.contains(actorId) else { return false }
+        recipient = actorId
+        did.append("write \(words)")
+        return goesOut
+    }
     func bringTheVoice() { did.append("voice") }
     func agree() {
         did.append("agree")
@@ -76,12 +93,13 @@ import XdiveCore
     static func guide(showing card: String, apps: Int = 3, stage: CGSize = CGSize(width: 1470, height: 956)) -> FirstMinuteGuide {
         let beat = String(card.prefix { $0 != "-" }), then = card.dropFirst(beat.count + 1)
         let world = SampleFirstMinute(apps: then == "none" ? 0 : apps)
-        if then == "ready" || beat == "ready" { world.here = world.here.map { var app = $0; app.isIn = true; return app } }
-        if then == "anew" { world.chats = (["Claude Desktop"], false) }
+        if then == "ready" || ["hands", "eyes", "voice", "ready"].contains(beat) { world.here = world.here.map { var app = $0; app.isIn = true; return app } }
+        if then == "anew" { world.chats = ([AIApp(HarnessDefinition(id: "claude-desktop", name: "Claude Desktop", category: "app"))], false) }
         if ["comes", "next", "failed"].contains(then) { world.starts = world.here.prefix(then == "next" ? 2 : 1).map(\.id) }
         if ["voice", "you", "ready", "bye"].contains(beat) { world.facts = .init(agreed: true, hands: true, eyes: true, hasVoices: true) }
         if ["hi", "voice", "ready"].contains(beat) {
-            world.somebody = AIHere(name: "Juno", app: "Claude Code", says: beat == "hi" ? "Hi Sam! Nice to see you." : nil, at: CGRect(x: 640, y: 350, width: 190, height: 60))
+            world.somebody = AIHere(actorId: "juno", appId: "claude-code", name: "Juno", app: "Claude Code",
+                                    says: beat == "hi" ? "Hi Sam! Nice to see you." : nil, at: CGRect(x: 640, y: 350, width: 190, height: 60))
             world.facts.somebodyIsHere = true
         }
         let guide = FirstMinuteGuide(world: world, saved: beat)
@@ -95,7 +113,7 @@ import XdiveCore
             guide.press()
         case "yes": guide.press()
         case "done", "answered":
-            guide.said(to: "Juno")
+            guide.said(to: "Juno", id: "juno")
             if then == "answered" { world.somebody?.says = "Let’s start small: what’s on your list today?" }
             guide.look(now: 0)
         case "next", "failed": guide.couldNot("It says: Not logged in. Open it, sign in, and try again.")
@@ -106,7 +124,7 @@ import XdiveCore
     }
 
     /// A step as a person sees it: their desktop, the light over it, and what stands there. Nothing opens for it. `passed`: so long after
-    /// they pressed "Allow" in it.
+    /// it began, or after they pressed "Allow" in it.
     static func picture(showing card: String, after passed: Double? = nil, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
         guard let sheet = Sheet(size, desk: desk, isDark: isDark, scale: scale) else { return nil }
         let (show, stage) = (sheet.show, sheet.stage), guide = guide(showing: card, stage: size), places = StepsPlaces(stage: stage)
@@ -128,7 +146,7 @@ import XdiveCore
             if let world = guide.world as? SampleFirstMinute, let somebody = world.somebody {
                 if case .them(_, let size) = world.stands { cursor(of: somebody, size: size).environment(\.colorScheme, .dark) } else if world.stands == nil { cursor(of: somebody) }
             }
-            StepsView(guide: guide, places: places, isStill: true, allowed: passed ?? 10)
+            StepsView(guide: guide, places: places, isStill: true, passed: passed ?? 10)
             GuideView.placed(guide.pointer).environment(\.colorScheme, isDark ? .dark : .light)
         })
     }
