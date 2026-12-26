@@ -6015,10 +6015,36 @@ mod tests {
         assert_eq!(thought_of.try_iter().filter(|(_, asked)| !asked.is_empty()).count(), 2, "it tried another way");
         assert_eq!(says(&[&emma, &max], "Let me see.", |_| {}, 700), None, "several got it, and nobody speaks for all");
         assert_eq!(thought_of.try_iter().count(), 0);
-        assert_eq!(says(&[&emma], "Let me see.", |state| state.tts_echo().mark_tts_started("Yes, since noon.", 1), 700), None, "it has answered already");
+        let has_answered = |state: &DaemonState| {
+            state.tts_echo().mark_tts_started("Yes, since noon.", 1);
+            state.tts_echo().mark_tts_stopped();
+        };
+        assert_eq!(says(&[&emma], "Let me see.", has_answered, 700), None, "it has answered already");
         assert_eq!(says(&[&emma], "Let me see.", |state| state.tts_echo().a_person_talks(true), 700), None, "they talk on");
         assert_eq!(says(&[&emma], "Let me see.", |state| drop(state.first_words().too_late()), 700), None, "they wanted it quiet");
         assert_eq!(says(&[&emma], "Let me see.", |_| {}, 5_000), said("Let me see."));
+    }
+
+    /// After a rest its voice needed 3.5 seconds for the first sentence, and the first words came far too late.
+    #[test]
+    fn the_voice_of_whom_they_choose_is_awake_before_it_has_to_speak() {
+        let mut talk = Talk::new("Is it done?");
+        let both = [("Emma", "bf_emma"), ("Max", "am_michael")].map(|(name, voice)| {
+            let id = talk.comes(name, "turn");
+            talk.state.rename_peer_identity(&id, json!({ "name": name, "voice": voice }).as_object().unwrap()).unwrap();
+            id
+        });
+        talk.chooses(&[&both[0], &both[1]]);
+        talk.wants("live");
+        talk.chooses(&[&both[0]]);
+        talk.hears(20, 0.0);
+        let woken = |talk: &Talk| talk.wakes.recv_timeout(Duration::from_secs(5)).map(|line| line["voice"].clone());
+        assert_eq!(woken(&talk), Ok(json!("bf_emma")), "two were chosen, then one alone, and nobody has said a word yet");
+        talk.chooses(&[&both[1]]);
+        talk.hears(20, 0.0);
+        assert_eq!(woken(&talk), Ok(json!("am_michael")));
+        talk.hears(1_000, LOUD);
+        assert!(talk.wakes.recv_timeout(Duration::from_millis(300)).is_err(), "it is awake already");
     }
 
     impl Drop for Talk {

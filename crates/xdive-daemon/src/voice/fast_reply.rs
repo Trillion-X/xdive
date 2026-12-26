@@ -616,9 +616,7 @@ impl FastReplyClient {
         let chosen_voice = voice
             .filter(|v| !v.trim().is_empty())
             .unwrap_or(self.config.default_voice.as_str());
-        if let Some(echo) = self.tts_echo.as_ref().filter(|_| !synthesize_only) {
-            echo.wait_until_nobody_talks();
-        }
+        let _turn = self.tts_echo.as_ref().filter(|_| !synthesize_only).map(|echo| echo.takes_its_turn());
         if self.config.tts_backend == "native_macos_say" {
             return self.speak_native_macos_say(
                 trimmed,
@@ -1343,6 +1341,42 @@ mod tests {
         });
         assert!(mouth.speak_kokoro("Two.", Some("a"), 1.0, false).0, "heard a little later");
         back.join().unwrap();
+    }
+
+    /// Two had something to say. When the first was done, the second counted as quiet, and talking over it didn't stop it.
+    #[test]
+    fn whoever_speaks_second_waits_and_can_be_stopped_too() {
+        use std::io::{Read, Write};
+        let voice = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = FastReplyConfig { kokoro_url: format!("http://{}/v1", voice.local_addr().unwrap()), play_audio_on_kokoro: true, tts_backend: "openai_tts_http".to_string(), ..FastReplyConfig::default() };
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[]));
+        let mouth = Arc::new(FastReplyClient::new_with_echo(config, Arc::clone(&echo)));
+        let (asked, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut line in voice.incoming().flatten() {
+                let (mut body, mut piece) = (Vec::new(), [0u8; 4096]);
+                while !body.ends_with(b"}") {
+                    let read = line.read(&mut piece).unwrap();
+                    body.extend_from_slice(&piece[..read]);
+                }
+                asked.send(line).unwrap();
+            }
+        });
+        let is_over = |mut line: std::net::TcpStream| line.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+        let both = ["One.", "3,776."].map(|words| {
+            let mouth = Arc::clone(&mouth);
+            std::thread::spawn(move || mouth.speak_kokoro(words, Some("a"), 1.0, false).0)
+        });
+        let first = lines.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(lines.recv_timeout(Duration::from_millis(200)).is_err(), "two spoke at once");
+        is_over(first);
+        let second = lines.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert!(echo.is_playing_or_grace(), "a number takes longer to say than to write");
+        is_over(second);
+        assert!(both.into_iter().all(|one| one.join().unwrap()));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!echo.is_playing_or_grace(), "both are done");
     }
 
     #[test]

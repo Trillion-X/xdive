@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::voice::speaker_gate::STICKY_OWNER_CACHE_SCORE;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const EMBEDDED_ECHO_SUPPRESSION_JSON: &str = include_str!(
@@ -273,11 +273,21 @@ pub struct TtsEchoTracker {
     inner: Mutex<TtsEchoInner>,
     /// When a person was last heard in the middle of a thought.
     a_person_talked: Mutex<Option<Instant>>,
+    /// Whoever has it speaks.
+    mouth: Mutex<()>,
 }
 
 impl TtsEchoTracker {
     pub fn a_person_talks(&self, talks: bool) {
         *self.a_person_talked.lock().unwrap_or_else(|e| e.into_inner()) = talks.then(Instant::now);
+    }
+
+    /// One voice at a time: whoever has something to say waits for the line before it. Two at once, and when the first was over, talking
+    /// over the second didn't stop it.
+    pub fn takes_its_turn(&self) -> MutexGuard<'_, ()> {
+        let turn = self.mouth.lock().unwrap_or_else(|e| e.into_inner());
+        self.wait_until_nobody_talks();
+        turn
     }
 
     /// Nobody talks over a person: whoever has something to say waits until their thought is over.
@@ -309,6 +319,7 @@ impl TtsEchoTracker {
         Self {
             policy,
             a_person_talked: Mutex::default(),
+            mouth: Mutex::default(),
             inner: Mutex::new(TtsEchoInner {
                 tts_started_ms: 0,
                 tts_active_until_ms: 0,
@@ -434,7 +445,8 @@ impl TtsEchoTracker {
 
     /// True while TTS is actively playing or within `playback_overlap_grace_ms` from `echo-suppression.json`.
     pub fn is_playing_or_grace(&self) -> bool {
-        self.is_playing_or_grace_at(now_epoch_ms())
+        // "3,776" is four letters and takes two seconds, so a line can last longer than its letters say.
+        self.inner.lock().is_ok_and(|g| g.lines_playing > 0) || self.is_playing_or_grace_at(now_epoch_ms())
     }
 
     pub fn is_playing_or_grace_at(&self, now_ms: i64) -> bool {
