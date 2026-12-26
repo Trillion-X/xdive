@@ -333,14 +333,14 @@ struct SettingsView: View {
             case .screen: return "scribble.variable"
             case .sharing: return "rectangle.on.rectangle"
             case .history: return "clock.arrow.circlepath"
-            case .profiles: return "person.crop.circle.fill"
+            case .profiles: return "person.fill"
             case .voice: return "mic.fill"
             case .harnesses: return "square.stack.3d.up"
             case .models: return "cpu"
             case .safety: return "shield.fill"
             case .shortcuts: return "command"
             case .privacy: return "lock.fill"
-            case .about: return "info.circle.fill"
+            case .about: return "info"
             }
         }
 
@@ -2173,7 +2173,7 @@ private struct ScreenLookOptionCard: View {
                         .lineLimit(1)
                     Spacer(minLength: 2)
                     if selected {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: "checkmark")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(P.canopy)
                             .accessibilityHidden(true)
@@ -2332,11 +2332,9 @@ private struct AvatarStyleOptionCard: View {
             Group { if let definition { previewTrio(definition) } else { oneOfEach } }
                 .frame(height: 48)
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, Theme.Space.s12)
-            .padding(.vertical, Theme.Space.s12)
-            .frame(maxWidth: .infinity)
-            .background(GlassSurfaceBackground(elevated: selected, hovered: hovered, cornerRadius: Theme.Radius.card))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+                .padding(Theme.Space.s12)
+                .background(GlassSurfaceBackground(elevated: selected, hovered: hovered, cornerRadius: Theme.Radius.card))
+                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }

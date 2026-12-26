@@ -1555,7 +1555,7 @@ struct InlineHarnessSetupDrawer: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if hasSavedKey {
-                    Label("Saved", systemImage: "checkmark.circle.fill")
+                    Label("Saved", systemImage: "checkmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(P.landed)
                 }
@@ -1699,7 +1699,7 @@ struct InlineHarnessSetupDrawer: View {
                 }
                 Spacer(minLength: 4)
                 if mcpConnectedLocal {
-                    Label("Connected", systemImage: "checkmark.circle.fill")
+                    Label("Connected", systemImage: "checkmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(P.landed)
                 } else {

@@ -2422,7 +2422,7 @@ struct FaceRecognitionSetupSheet: View {
                     .frame(width: 146, height: 146)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
             } else if isCompleted {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: "checkmark")
                     .font(.system(size: 52, weight: .medium))
                     .foregroundStyle(P.landed)
             } else if isFailed {
@@ -2446,7 +2446,7 @@ struct FaceRecognitionSetupSheet: View {
             if isCapturing {
                 let poseID = session.currentPose.id
                 if poseID == "turn_left" || poseID == "turn_right" {
-                    Image(systemName: poseID == "turn_left" ? "chevron.left.circle.fill" : "chevron.right.circle.fill")
+                    Image(systemName: poseID == "turn_left" ? "chevron.left" : "chevron.right")
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(.white, P.canopy)
                         .offset(x: poseID == "turn_left" ? -64 : 64)

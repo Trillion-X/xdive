@@ -26,7 +26,7 @@ import XdiveCore
         #expect(!Theme.Radius.isConcentric(outer: 14, inner: 12, insetX: 10, insetY: 10))
     }
 
-    @Test func settingsSidebarAndTahoeWindowFormTripleConcentricLadder() {
+    @Test func settingsSidebarRowsFitTheWindowCorners() {
         // Level 1: macOS 26 Tahoe unified window (26pt) -> 8pt symmetric inset -> floating sidebar (18pt).
         #expect(Theme.Radius.tahoeWindow == 26)
         #expect(Theme.Radius.tahoeSidebarInset == 8)
