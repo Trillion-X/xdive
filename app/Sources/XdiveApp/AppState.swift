@@ -1265,10 +1265,10 @@ final class AppState: ObservableObject {
     @Published var demo: DemoState = .idle
     /// The first minute, until the person agreed to what is sent: only the service runs (`serveOnly`).
     private(set) var servesOnly = false { didSet { if !servesOnly { answersAlone = false } } }
-    /// It runs, and answered.
+    /// It is there: it answered, and its line to this app holds.
     @Published private(set) var answersAlone = false
     /// An AI can come: the service is there. That says nothing about what may be seen or sent, which takes a session.
-    var letsAIsIn: Bool { status == .connected || status == .off && (answersAlone || brainIsRunning()) }
+    var letsAIsIn: Bool { status == .connected || status == .off && (servesOnly ? answersAlone : brainIsRunning()) }
 
     enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
@@ -1717,7 +1717,7 @@ final class AppState: ObservableObject {
             if listening || live {
                 return "Listening"
             }
-            return letsAIsIn || !actors.isEmpty ? "Ready" : "Offline"
+            return letsAIsIn || !servesOnly && !actors.isEmpty ? "Ready" : "Offline"
         }()
         return SixSurfaceCoordinatorSnapshot(
             menuBarLabel: mba.displayLabel,
@@ -2832,6 +2832,9 @@ final class AppState: ObservableObject {
         daemonActivityWSSession = nil
     }
 
+    /// With a session open that one says how it is. While the service runs alone, this line does.
+    private func serviceIs(there: Bool) { if servesOnly, answersAlone != there { answersAlone = there } }
+
     private func receiveNextDaemonActivityFrame(_ wsTask: URLSessionWebSocketTask) {
         wsTask.receive { [weak self, weak wsTask] result in
             guard let self, let wsTask, self.daemonActivityWSTask === wsTask else { return }
@@ -2847,6 +2850,7 @@ final class AppState: ObservableObject {
                    let obj = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
                    let type = obj["type"] as? String {
                     DispatchQueue.main.async { [weak self] in
+                        self?.serviceIs(there: true)
                         self?.handleCoordinatorActivityEvent(type: type, payload: obj)
                     }
                 }
@@ -2855,6 +2859,7 @@ final class AppState: ObservableObject {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.daemonActivityWSTask === wsTask else { return }
                     self.stopDaemonActivityWebSocket()
+                    self.serviceIs(there: false)
                     MainActor.assumeIsolated { self.overlay.cursors.hear([], now: BuddyModel.now) }  // nobody says any more what they do
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.startDaemonActivityWebSocketIfNeeded() }
                 }
@@ -2999,7 +3004,7 @@ final class AppState: ObservableObject {
     /// One quick question to the service on this computer. Nil when it does not answer, and always in tests.
     private func askDaemon(_ path: String, _ query: [URLQueryItem] = []) async -> Data? {
         guard decisionsTransport == nil else { return nil }
-        var url = ScreenLayerHostController.daemonURL().appendingPathComponent(path)
+        var url = coordinatorDecisionsBaseURL.appendingPathComponent(path)
         if !query.isEmpty { url.append(queryItems: query) }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 1.2

@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import Testing
 @testable import XdiveApp
 @testable import XdiveClient
@@ -119,6 +120,25 @@ import Testing
         service = .failed("Its port is taken.")
         state.connect()
         #expect(PopoverView(state: state).statusText.word == "Offline" && !state.letsAIsIn)
+    }
+
+    /// The service can end while it is alone. Then no AI can come, and xdive says so until the service is back.
+    @Test func itIsReadyOnlyWhileTheServiceIsThere() async throws {
+        let (state, _) = newPerson(), service = try await ServiceLine()
+        state.ensureBrain = { _, done in done(.started) }
+        state.decisionsBaseURLOverride = URL(string: "http://127.0.0.1:\(service.port)/")
+        func comes(_ word: String) async throws -> Bool {
+            for _ in 0..<1500 where PopoverView(state: state).statusText.word != word { try await Task.sleep(for: .milliseconds(10)) }
+            return PopoverView(state: state).statusText.word == word && state.sixSurfaceSnapshot.settingsStatusText == word && state.letsAIsIn == (word == "Ready")
+        }
+        state.connect()
+        #expect(try await comes("Ready"))
+        for _ in 0..<500 where !service.isHeard { try await Task.sleep(for: .milliseconds(10)) }
+        service.end()
+        #expect(try await comes("Offline"))
+        let next = try await ServiceLine(port: service.port)
+        #expect(try await comes("Ready"))
+        next.end()
     }
 
     @Test func afterItTheServiceGetsWhatThePersonChose() {
@@ -281,5 +301,42 @@ import Testing
         state.pasteboard = kept
         FirstMinuteInApp(state: state).copyTheCall()
         #expect(kept.text.hasSuffix("/Contents/MacOS/xdive-daemon say \"Hi\" --wait_s 60") && !kept.text.contains("{"), "\(kept.text)")
+    }
+}
+
+/// The service's line to the app, made up here: it says that nobody is here, and it can end.
+private final class ServiceLine: @unchecked Sendable {
+    let port: UInt16
+    private let door: NWListener
+    private let lock = NSLock()
+    private var lines: [NWConnection] = []
+
+    init(port: UInt16 = 0) async throws {
+        let how = NWParameters.tcp
+        how.requiredInterfaceType = .loopback
+        how.allowLocalEndpointReuse = true
+        how.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        let door = try NWListener(using: how, on: NWEndpoint.Port(rawValue: port) ?? .any)
+        self.door = door
+        self.port = await withCheckedContinuation { next in
+            door.stateUpdateHandler = { if case .ready = $0 { door.stateUpdateHandler = nil; next.resume(returning: door.port!.rawValue) } }
+            door.newConnectionHandler = { _ in }
+            door.start(queue: .global())
+        }
+        door.newConnectionHandler = { [weak self] line in
+            line.start(queue: .global())
+            let said = NWConnection.ContentContext(identifier: "state", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+            line.send(content: Data(#"{"type": "state", "actors": []}"#.utf8), contentContext: said, completion: .contentProcessed { [weak self] why in
+                guard why == nil else { return }
+                self?.lock.withLock { self?.lines.append(line) }
+            })
+        }
+    }
+
+    var isHeard: Bool { lock.withLock { !lines.isEmpty } }
+
+    func end() {
+        door.cancel()
+        lock.withLock { lines }.forEach { $0.forceCancel() }
     }
 }

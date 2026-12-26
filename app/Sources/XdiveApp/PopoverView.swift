@@ -1229,7 +1229,7 @@ struct PopoverView: View {
         switch state.status {
         case .off:
             // Before the yes to "May your AIs see your screen?" there is no session, and AIs can come all the same.
-            return hasConnectedLiveAgents || state.letsAIsIn ? ("Ready", P.landed, false) : ("Offline", P.ink3, false)
+            return state.letsAIsIn || !state.servesOnly && hasConnectedLiveAgents ? ("Ready", P.landed, false) : ("Offline", P.ink3, false)
         case .connecting:
             return hasConnectedLiveAgents ? ("Ready", P.landed, false) : ("Connecting", P.ink2, true)
         case .unreachable:
