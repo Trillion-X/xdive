@@ -107,6 +107,28 @@ pub fn adapter_payload(platform: Option<&str>) -> Value {
     })
 }
 
+/// The full name of whoever is signed in on this computer.
+#[cfg(unix)]
+pub fn who_is_signed_in() -> Option<String> {
+    let mut texts = [0 as libc::c_char; 4096];
+    let mut found = std::ptr::null_mut();
+    // SAFETY: every pointer is to something that lives in here, and what `row` points to lies in `texts` until the name is copied.
+    let name = unsafe {
+        let mut row: libc::passwd = std::mem::zeroed();
+        if libc::getpwuid_r(libc::getuid(), &mut row, texts.as_mut_ptr(), texts.len(), &mut found) != 0 || found.is_null() || row.pw_gecos.is_null() {
+            return None;
+        }
+        std::ffi::CStr::from_ptr(row.pw_gecos).to_string_lossy().into_owned()
+    };
+    // On Linux their office and phone number may follow after a comma.
+    name.split(',').next().map(|name| name.trim().to_string()).filter(|name| !name.is_empty())
+}
+
+#[cfg(not(unix))]
+pub fn who_is_signed_in() -> Option<String> {
+    None
+}
+
 pub fn dispatch_platform_op(op: &str, req: &Value) -> Option<Value> {
     match op {
         "cli_platform_adapter" => {

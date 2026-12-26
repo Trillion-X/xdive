@@ -5279,12 +5279,20 @@ impl DaemonState {
         !cfg!(test) && std::env::var("XDIVE_DISABLE_HOST_DISCOVERY").as_deref() != Ok("1")
     }
 
-    /// The names the person likes best for AIs (`~/.xdive/seat-names.json`), and the voices there are.
-    pub(crate) fn names_and_voices(&self) -> crate::chats::NamesAndVoices {
+    /// The names the person likes best for AIs (`~/.xdive/seat-names.json`), the voices there are, and what the people here are called.
+    pub(crate) fn names_and_voices(&self) -> Arc<crate::chats::NamesAndVoices> {
         self.chats.names_and_voices(|| self.look_up_names_and_voices())
     }
 
-    fn look_up_names_and_voices(&self) -> (Vec<crate::identities::FavoriteName>, Vec<crate::identities::VoiceChoice>) {
+    /// Whoever has a profile on this computer, and the one who is signed in on it: somebody new has no profile with their name yet.
+    fn people_here(&self) -> Vec<String> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let own = guard.profiles.values().filter(|one| one["actor_kind"] == "human").filter_map(|one| one["display_name"].as_str());
+        let signed_in = if Self::may_look_at_this_computer() { crate::platform::who_is_signed_in() } else { None };
+        own.map(String::from).chain(signed_in).collect()
+    }
+
+    fn look_up_names_and_voices(&self) -> crate::chats::NamesAndVoices {
         let favorite_names: Vec<crate::identities::FavoriteName> = fs::read_to_string(self.data_dir_resolved().join("seat-names.json"))
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -5331,7 +5339,7 @@ impl DaemonState {
                 })
             })
             .collect();
-        (favorite_names, voice_choices)
+        (favorite_names, voice_choices, self.people_here())
     }
 
     /// Who is on this computer, as far as it's known. When it's time xDive looks again on a thread of its own: on a busy computer that
@@ -5517,6 +5525,7 @@ impl DaemonState {
                     session_title: resolved_title.clone(),
                     favorites: likes.0.clone(),
                     voices: likes.1.clone(),
+                    people: likes.2.clone(),
                     live_keys: live_keys.clone(),
                     ..Default::default()
                 },

@@ -265,7 +265,8 @@ impl Seat {
     }
 }
 
-pub type NamesAndVoices = Arc<(Vec<FavoriteName>, Vec<VoiceChoice>)>;
+/// The names the person likes best for AIs, the voices there are, and what the people here are called.
+pub type NamesAndVoices = (Vec<FavoriteName>, Vec<VoiceChoice>, Vec<String>);
 
 pub struct Chats {
     seats: Mutex<HashMap<String, Seat>>,
@@ -275,7 +276,7 @@ pub struct Chats {
     /// Held while a chat without a name gets its seat, or two that come at once would share one.
     choosing: Mutex<()>,
     quiet_until: Mutex<Instant>,
-    names_and_voices: Mutex<Option<(Instant, NamesAndVoices)>>,
+    names_and_voices: Mutex<Option<(Instant, Arc<NamesAndVoices>)>>,
 }
 
 pub struct Coming<'a> {
@@ -470,17 +471,17 @@ impl Chats {
         }
     }
 
-    /// `ask` looks up the names the person likes best and the voices there are. It is asked about twice a minute.
-    pub fn names_and_voices(&self, ask: impl FnOnce() -> (Vec<FavoriteName>, Vec<VoiceChoice>)) -> NamesAndVoices {
+    /// `ask` looks them up. It is asked about twice a minute.
+    pub fn names_and_voices(&self, ask: impl FnOnce() -> NamesAndVoices) -> Arc<NamesAndVoices> {
         let before = held(&self.names_and_voices).clone();
         if let Some((_, known)) = before.as_ref().filter(|(asked, known)| asked.elapsed() < Duration::from_secs(if known.1.is_empty() { 5 } else { 30 })) {
             return Arc::clone(known);
         }
-        let (names, mut voices) = ask();
-        if let Some((_, known)) = before.filter(|_| voices.is_empty()) {
-            voices = known.1.clone(); // the voices are only busy
+        let mut now = ask();
+        if let Some((_, known)) = before.filter(|_| now.1.is_empty()) {
+            now.1 = known.1.clone(); // the voices are only busy
         }
-        let known = Arc::new((names, voices));
+        let known = Arc::new(now);
         *held(&self.names_and_voices) = Some((Instant::now(), Arc::clone(&known)));
         known
     }
@@ -597,6 +598,7 @@ impl DaemonState {
                 session_title: titles.lookup_title(None, None, Some(&place.names)).map(|title| title.title),
                 favorites: known.0.clone(),
                 voices: known.1.clone(),
+                people: known.2.clone(),
                 live_keys: here.iter().filter_map(|id| self.chats().key_of(id)).chain(self.all_who_stay()).collect(),
                 ..Default::default()
             },
@@ -904,6 +906,21 @@ mod tests {
         assert!(names.len() == 2 && names.iter().all(|n| !n.is_empty() && !n.contains('_')), "{names:?}");
         assert_eq!(state.whoami("mcp_rust_1a_900501")["name"], rows[0]["name"], "it can tell the person its own name");
         assert_eq!(state.resolve_actor_where("mcp_rust_1a_900501").0, "mcp_rust_1b_900502", "either connection finds it");
+    }
+
+    #[test]
+    fn an_ai_that_comes_is_not_called_like_the_person() {
+        let first = |person: Option<&str>| {
+            let state = state(person.unwrap_or("nobody-yet"));
+            if let Some(name) = person {
+                state.profile_stateful_op("create", json!({ "name": format!("{name} Rivera") }).as_object().unwrap(), Some("human")).unwrap();
+            }
+            connect(&state, "mcp_rust_1a_900501", t3("thread-1", "s1"));
+            list(&state)[0]["name"].as_str().unwrap().to_string()
+        };
+        let name = first(None);
+        assert_eq!(first(None), name, "a new computer gives the same chat the same name");
+        assert_ne!(first(Some(&name)), name);
     }
 
     #[test]

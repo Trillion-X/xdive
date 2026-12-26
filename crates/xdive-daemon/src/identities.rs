@@ -359,6 +359,8 @@ pub struct ResolveIdentityReq {
     pub favorites: Vec<FavoriteName>,
     pub voices: Vec<VoiceChoice>,
     pub live_keys: Vec<String>,
+    /// What the people here are called. No AI gets the first name of one of them.
+    pub people: Vec<String>,
     pub now_ms: Option<i64>,
 }
 
@@ -1062,6 +1064,10 @@ impl IdentityStore {
             if let Some(who) = Self::resolve_key_locked(conn, key)?.map(|key| Self::read_identity_locked(conn, &key)).transpose()?.flatten() {
                 last_used.insert(who.call_name.to_lowercase(), i64::MAX);
             }
+        }
+        // "That's Sam" is about one of them, and the person may well be the other.
+        for name in req.people.iter().filter_map(|name| name.split_whitespace().next()) {
+            last_used.insert(name.to_ascii_lowercase(), i64::MAX);
         }
         let used = |name: &FavoriteName| last_used.get(&name.name.trim().to_ascii_lowercase()).copied();
         let rested = |name: &FavoriteName, ms: i64| !name.name.trim().is_empty() && used(name).is_none_or(|at| at < now - ms);
@@ -1789,6 +1795,21 @@ mod tests {
         };
         assert_ne!(new("t3:new", &["t3:old"]), "Zelda", "it connected long ago and is still here");
         assert_eq!(new("t3:newer", &[]), "Zelda", "nobody by that name is here any more");
+    }
+
+    #[test]
+    fn no_ai_is_called_like_the_person() {
+        let new = |people: &[&str], liked: &[&str]| {
+            let people = people.iter().map(|name| name.to_string()).collect();
+            let favorites = liked.iter().map(|name| FavoriteName { name: name.to_string(), sex: None }).collect();
+            let store = IdentityStore::open_in_memory().unwrap();
+            store.resolve_or_assign(ResolveIdentityReq { canonical_key: "t3:new".into(), people, favorites, ..Default::default() }).unwrap().call_name
+        };
+        let name = new(&[], &[]);
+        let next = new(&[&format!("{} Rivera", name.to_uppercase()), "  "], &[]);
+        assert_ne!(next, name);
+        assert!(embedded_human_names().iter().any(|one| one.name == next), "{next}");
+        assert_eq!(new(&["Sam Rivera"], &["Sam", "Zelda"]), "Zelda");
     }
 
     #[test]
