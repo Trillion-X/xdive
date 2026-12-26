@@ -9,7 +9,9 @@ import Foundation
 /// and xdive "does not take input". Each problem says it is xdive that
 /// needs the switch, where the switch is, and what to do after.
 public enum InputReadiness {
-    public enum Input: Sendable { case typed, spoken }
+    /// `typed` and `spoken` are for xDive's own AI, which works on the screen. `heard` is for your AIs or for the message box, and takes a
+    /// microphone and nothing else.
+    public enum Input: Sendable { case typed, spoken, heard }
 
     public enum Microphone: String, Codable, Sendable {
         case allowed
@@ -108,13 +110,14 @@ public enum InputReadiness {
         }
     }
 
-    /// Every problem for this input, most basic first. Screen Recording and
+    /// Every problem for this input, most basic first. For xDive's own AI, Screen Recording and
     /// Accessibility matter in every mode: without Accessibility, frames are
     /// held (password fields cannot be hidden), so the model sees nothing.
     public static func problems(_ p: Permissions, for input: Input,
                                 controlName: String = ControlPermission.name()) -> [Problem] {
         var out: [Problem] = []
-        if input == .spoken, let mic = microphone(p.microphone) { out.append(mic) }
+        if input != .typed, let mic = microphone(p.microphone) { out.append(mic) }
+        guard input != .heard else { return out }
         if !p.screenRecordingWorks { out.append(screenRecording()) }
         if !p.accessibility { out.append(accessibility(controlName: controlName)) }
         return out

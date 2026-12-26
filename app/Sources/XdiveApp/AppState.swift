@@ -1917,6 +1917,9 @@ final class AppState: ObservableObject {
         return problem != nil
     }
 
+    /// To xDive's own AI only when the voice goes to the cloud and nobody is chosen.
+    private var howTheyTalk: InputReadiness.Input { voiceKeptLocal || voiceStaysLocal || whoHears != .everybody ? .heard : .spoken }
+
     /// Shows `problem` in the card and starts checking it. Nil takes down a
     /// permission card that no longer holds, and nothing else.
     private func showPermission(_ problem: InputReadiness.Problem?, for input: InputReadiness.Input) {
@@ -4118,7 +4121,7 @@ final class AppState: ObservableObject {
                 return
             }
         }
-        if stoppedByPermission(.spoken) { return sayWhichPermission() }
+        if stoppedByPermission(howTheyTalk) { return sayWhichPermission() }
         listeningOff = false
         if listening { stopListening(sounds: false) }  // nothing was sent, another way of listening begins
         somethingWasSaid = false
@@ -4180,7 +4183,7 @@ final class AppState: ObservableObject {
         if listening && voiceCaptureMode != .turnDictate {
             cancelListening()
         }
-        if stoppedByPermission(.spoken) { return }
+        if stoppedByPermission(.heard) { return }
         let off = listeningOff
         listeningOff = false
         if session?.micPaused == true {
@@ -4435,7 +4438,7 @@ final class AppState: ObservableObject {
         // The first time they hold the keys, macOS asks whether xdive may hear them. To answer they let go, so nothing is said yet.
         if !handsFree, mic.isUnasked { return mic.ask() }
         // A denied microphone records silence: say so instead of showing Listening.
-        if stoppedByPermission(.spoken) { return }
+        if stoppedByPermission(howTheyTalk) { return }
         listeningOff = false
         if session == nil || status != .connected { connect() }
         if session?.micPaused == true {

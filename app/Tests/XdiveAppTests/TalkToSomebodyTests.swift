@@ -27,7 +27,7 @@ import Testing
         var sent: [Envelope] = []
         var cues: [SoundCueEvent] = []
         var now = 100.0
-        var microphone = InputReadiness.Microphone.allowed
+        var microphone = InputReadiness.Microphone.allowed, screen = true
         private let suite = "ai.xdive.test.talk-to-somebody.\(UUID().uuidString)"
         private let store: UserDefaults
 
@@ -42,7 +42,9 @@ import Testing
             state.startAudioWatch = { _ in {} }
             state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
             state.controlSocketSend = { _, _, _ in ["ok": true] }
-            state.readPermissions = { [weak self] in .init(screenRecording: true, accessibility: true, microphone: self?.microphone ?? .allowed) }
+            state.readPermissions = { [weak self] in
+                .init(screenRecording: self?.screen ?? true, accessibility: self?.screen ?? true, microphone: self?.microphone ?? .allowed)
+            }
             state.recordReadiness = { _ in }
             state.schedulePermissionCheck = { _ in }
             state.overlay.opensWindows = false
@@ -121,6 +123,26 @@ import Testing
         desk.state.setLive(false)
         desk.takes("live_duplex")
         #expect(desk.state.voiceCaptureMode == .idle && !desk.mic.isOpen, "Live is off, so it changes nothing")
+    }
+
+    /// "xDive can't listen until you turn on Screen Recording", it told somebody who only wanted to say hello to one of their AIs.
+    @Test func talkingToAnAITakesAMicrophoneAndNothingElse() {
+        let ways: [(String, (AppState) -> Void)] = [
+            ("a face", { $0.talk(with: ["ada"]) }), ("Live", { $0.setLive(true) }), ("the keys", { $0.startListening() }), ("the message box", { $0.startTurnDictation() }),
+        ]
+        for (way, talks) in ways {
+            for staysHere in [true, false] {
+                let desk = desk(clicked: [])
+                desk.screen = false
+                if staysHere { desk.state.voiceLocal = true } else { desk.state.aiList.press(ai: "ai:ada") }
+                talks(desk.state)
+                #expect(desk.mic.isOpen && desk.state.peerDispatchError == nil && !desk.state.answerIsProblem, "\(way), the voice stays here: \(staysHere)")
+            }
+        }
+        let own = desk(clicked: [])
+        own.screen = false
+        own.state.setLive(true)
+        #expect(!own.mic.isOpen && own.state.peerDispatchError?.contains("Screen Recording") == true, "xDive's own AI works on the screen")
     }
 
     @Test func itKnowsWhenTheServiceIsStillGettingReadyToHear() {
