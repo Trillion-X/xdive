@@ -1363,16 +1363,17 @@ impl LiteRtHandle {
     /// discovery, so a model downloaded after launch works on the next turn.
     pub fn is_available(&self) -> bool {
         self.probe_at(Instant::now(), || {
-            let paths = if self.rediscover { LiteRtPaths::discover() } else { self.fixed.clone() };
-            let Some(paths) = paths else { return Ok(None) };
+            if !self.rediscover && self.fixed.is_none() { return Ok(None); }
             // Both binaries weak-link the framework. The loader alone can accept
             // them on an older Mac, even though calling into them would fail.
             #[cfg(target_os = "macos")]
             {
-                let data: Value = serde_json::from_str(crate::check_verifier::DEFAULT_MULTIMODAL_ENDPOINTS_JSON).unwrap();
-                let framework = data["providers"]["local_coreai_npu"]["required_framework"].as_str().unwrap();
+                let data: Value = serde_json::from_str(crate::check_verifier::DEFAULT_MULTIMODAL_ENDPOINTS_JSON).map_err(|e| e.to_string())?;
+                let framework = data["providers"]["local_coreai_npu"]["required_framework"].as_str().ok_or("missing framework path")?;
                 check_loadable(Path::new(framework)).map_err(|_| "only supported on a Mac with the required framework".to_string())?;
             }
+            let paths = if self.rediscover { LiteRtPaths::discover() } else { self.fixed.clone() };
+            let Some(paths) = paths else { return Ok(None) };
             check_loadable(&paths.dispatch_dir.join(LITERT_DISPATCH_FILENAME))?;
             LitertLib::open(&paths.lib_path).map(std::mem::forget)?;
             Ok(Some(paths))
