@@ -451,6 +451,7 @@ fn free_id(servers: &[Value]) -> String {
 /// page, which stood among its engines, and the one that could be set in voice-config.json. Whoever answered until now still does.
 /// One that can't be used comes too, so that Settings says why.
 pub fn bring_earlier_servers(config: &Path) {
+    let _guard = super::CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let own = custom_voice_engines_path_for(config);
     let file = own.with_file_name("byo-models.json");
     let listed = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());

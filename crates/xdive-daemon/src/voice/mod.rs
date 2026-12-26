@@ -249,14 +249,12 @@ fn read_custom_voice_engines_overlay(path: &Path) -> Value {
         .unwrap_or_else(|| json!({ "stt_engines": [], "tts_engines": [], "voice_engines": [] }))
 }
 
+// The overlay belongs to all runtimes, including the startup migration.
+static CUSTOM_ENGINES_WRITE: Mutex<()> = Mutex::new(());
+
 fn write_custom_voice_engines_overlay(path: &Path, doc: &Value) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create custom registry dir: {e}"))?;
-    }
     let encoded = serde_json::to_string_pretty(doc).map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
-    let tmp_path = path.with_extension("json.tmp");
-    fs::write(&tmp_path, format!("{encoded}\n")).map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
-    fs::rename(&tmp_path, path).map_err(|e| format!("rename {}: {e}", path.display()))
+    crate::harness_attach::atomic_write_text(path, &format!("{encoded}\n"), 0o600)
 }
 
 fn merge_engine_array_by_id(base: &mut Vec<Value>, extras: &[Value]) {
@@ -1030,6 +1028,7 @@ impl VoiceRuntime {
                 .or_insert_with(|| Value::String(spdx));
         }
 
+        let guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let mut doc = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path));
         if let Some(obj) = doc.as_object_mut() {
             let arr = obj
@@ -1053,6 +1052,7 @@ impl VoiceRuntime {
             }
         }
         self.save_own(&doc)?;
+        drop(guard);
 
         let should_select = payload
             .get("select")
@@ -1092,11 +1092,13 @@ impl VoiceRuntime {
             return Err("Only the person can take away what they added. Ask them to do it in Settings.".to_string());
         }
         let id = payload.get("id").and_then(Value::as_str).unwrap_or_default();
+        let guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let mut own = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path));
         if let Some(rows) = own.get_mut(list).and_then(Value::as_array_mut) {
             rows.retain(|row| row["id"] != id);
         }
         self.save_own(&own)?;
+        drop(guard);
         let pick = read_coordinator_config_at(&self.config_path)["thinks_with"].as_str().and_then(|pick| pick.split(':').next().map(String::from));
         if list == "makers" && pick.as_deref() == Some(id) {
             let nothing = Map::from_iter([("thinks_with".to_string(), Value::Null)]);
@@ -1715,6 +1717,33 @@ pub fn discover_wespeaker_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod voice_stack_tests {
     use super::*;
+
+    fn test_runtime(case: &str) -> VoiceRuntime {
+        let dir = std::env::temp_dir().join(format!("xdive-{case}-{}-{}", std::process::id(), crate::state::now_epoch_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let echo = Arc::new(TtsEchoTracker::from_roots(std::slice::from_ref(&dir)));
+        VoiceRuntime::new_with_config_path(vec![dir.clone()], echo, dir.join("voice-config.json"))
+    }
+
+    #[test]
+    fn concurrent_server_edits_preserve_each_other_and_unrelated_files() {
+        let rt = &test_runtime("edits");
+        let own = custom_voice_engines_path_for(&rt.config_path);
+        let unrelated = own.with_extension("json.tmp");
+        fs::write(&unrelated, "untouched").unwrap();
+        let start = &std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                scope.spawn(move || {
+                    let change = json!({ "kind": "maker", "id": format!("mine-{i}"), "base_url": "http://127.0.0.1:9/v1" });
+                    start.wait();
+                    rt.register_custom_voice_engine(change.as_object().unwrap(), true).unwrap();
+                });
+            }
+        });
+        assert_eq!(read_custom_voice_engines_overlay(&own)["makers"].as_array().unwrap().len(), 8);
+        assert_eq!(fs::read_to_string(unrelated).unwrap(), "untouched");
+    }
 
     #[test]
     fn what_is_not_here_yet_is_looked_for_now_and_then() {
