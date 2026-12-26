@@ -111,6 +111,8 @@ import type {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PRESSED = '.sl-toolbar-shell, .sl-inline-text-editor, .sl-item-header, .sl-item-resize, button, a, input, textarea, select, [contenteditable="true"]';
+const WAITING_MIN_WIDTH = 280;
+const WAITING_MIN_HEIGHT = 200;
 const TOOLBAR_STORAGE_KEY = 'sl:toolbar-placement:v1';
 /** The pen you had in your hand last, and each pen's colour and width. */
 const HAND_KEY = 'sl:hand:v1';
@@ -2456,13 +2458,14 @@ export class ScreenLayerHostApp {
 
   private resizeItem(id: string, width: number, height: number, fromServer = false): void {
     const existing = this.state.items.find((i) => i.id === id);
-    const minW = existing?.kind === 'sticker' ? 48 : 160;
-    const minH = existing?.kind === 'sticker' ? 48 : 96;
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"');
+    const el = this.itemsLayerEl.querySelector<HTMLElement>(`[data-item-id="${escaped}"]`);
+    const waiting = Boolean(el?.dataset.waiting);
+    const minW = existing?.kind === 'sticker' ? 48 : waiting ? WAITING_MIN_WIDTH : 160;
+    const minH = existing?.kind === 'sticker' ? 48 : waiting ? WAITING_MIN_HEIGHT : 96;
     const w = Math.max(minW, width);
     const h = Math.max(minH, height);
     this.state.items = this.state.items.map((i) => (i.id === id ? { ...i, width: w, height: h } : i));
-    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"');
-    const el = this.itemsLayerEl.querySelector<HTMLElement>(`[data-item-id="${escaped}"]`);
     if (el) {
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
@@ -3486,7 +3489,9 @@ export class ScreenLayerHostApp {
       resizeHandle.dataset.testid = 'item-resize-handle';
       resizeHandle.title = 'Resize';
       onDrag(resizeHandle, () => this.state.interactive && !this.isLayerLocked(item.layer_path) && canMutateItem, (dx, dy, isDone) => {
-        const [width, height] = [item.width + dx / this.state.camera.zoom, item.height + dy / this.state.camera.zoom];
+        const baseW = card.dataset.waiting ? Math.max(item.width, WAITING_MIN_WIDTH) : item.width;
+        const baseH = card.dataset.waiting ? Math.max(item.height, WAITING_MIN_HEIGHT) : item.height;
+        const [width, height] = [baseW + dx / this.state.camera.zoom, baseH + dy / this.state.camera.zoom];
         if (!isDone) return this.resizeItem(item.id, width, height, true);
         if (dx === 0 && dy === 0) return;
         this.steps.take({ again: () => this.resizeItem(item.id, width, height), back: () => this.resizeItem(item.id, item.width, item.height) });

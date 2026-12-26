@@ -6890,16 +6890,18 @@ impl DaemonState {
             .or_else(|| placed.get("y"))
             .and_then(|v| v.as_f64())
             .unwrap_or(140.0);
+        // A question has to show its answers. 160 by 160 is a sticker's size.
+        let (usual_width, usual_height) = if kind.eq_ignore_ascii_case("decision") { (360.0, 240.0) } else { (160.0, 160.0) };
         let width = payload
             .get("width")
             .or_else(|| placed.get("width"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(160.0);
+            .unwrap_or(usual_width);
         let height = payload
             .get("height")
             .or_else(|| placed.get("height"))
             .and_then(|v| v.as_f64())
-            .unwrap_or(160.0);
+            .unwrap_or(usual_height);
         let rotation_deg = payload
             .get("rotation_deg")
             .or_else(|| placed.get("rotation_deg"))
@@ -9776,6 +9778,38 @@ mod unit_tests {
         assert_eq!((shown["layer_path"].as_str(), shown["x"].as_f64(), shown["y"].as_f64()), (Some("layer:mine"), Some(410.0), Some(95.0)));
         let layer = page["layers"].as_array().unwrap().iter().find(|l| l["path"] == "layer:mine").expect("the layer keeps its name");
         assert_eq!(layer["visible"], false);
+    }
+
+    #[test]
+    fn placed_decision_defaults_to_card_size_while_stickers_and_given_sizes_stay() {
+        let decision = DaemonState::placed_item_to_board_event(&json!({
+            "item_id": "ask:1",
+            "kind": "decision",
+            "payload": { "title": "Tea or coffee?", "choices": ["Tea", "Coffee"] }
+        }));
+        assert_eq!((decision["width"].as_f64(), decision["height"].as_f64()), (Some(360.0), Some(240.0)));
+
+        let sticker = DaemonState::placed_item_to_board_event(&json!({
+            "item_id": "sticker:1",
+            "kind": "sticker",
+            "payload": { "title": "Hi" }
+        }));
+        assert_eq!((sticker["width"].as_f64(), sticker["height"].as_f64()), (Some(160.0), Some(160.0)));
+
+        let sized = DaemonState::placed_item_to_board_event(&json!({
+            "item_id": "ask:2",
+            "kind": "decision",
+            "payload": { "title": "Sized", "width": 420.0, "height": 310.0 }
+        }));
+        assert_eq!((sized["width"].as_f64(), sized["height"].as_f64()), (Some(420.0), Some(310.0)));
+
+        let top_sized = DaemonState::placed_item_to_board_event(&json!({
+            "item_id": "ask:3",
+            "kind": "decision",
+            "width": 500.0,
+            "height": 280.0
+        }));
+        assert_eq!((top_sized["width"].as_f64(), top_sized["height"].as_f64()), (Some(500.0), Some(280.0)));
     }
 
     #[test]

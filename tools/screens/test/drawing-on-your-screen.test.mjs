@@ -277,6 +277,104 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     await panel.close();
   });
 
+  it('keeps a waiting question\'s answers in sight and clickable at any size, text length or choice count', async () => {
+    const inspect = (panel) => panel.page.evaluate(() => {
+      const cardEl = document.querySelector('.sl-item-card[data-item-id="ask"]');
+      const bodyEl = cardEl.querySelector('.sl-a2ui-body');
+      const choicesEl = cardEl.querySelector('.sl-a2ui-decision-choices');
+      const button = cardEl.querySelector('[data-decision-choice]');
+      const card = cardEl.getBoundingClientRect().toJSON();
+      const body = bodyEl.getBoundingClientRect().toJSON();
+      const choices = choicesEl.getBoundingClientRect().toJSON();
+      const btn = button.getBoundingClientRect().toJSON();
+      const hit = document.elementFromPoint(btn.left + btn.width / 2, btn.top + btn.height / 2);
+      return {
+        card, body, choices, btn,
+        hitIsButton: Boolean(hit && (hit === button || button.contains(hit))),
+        choicesScrolls: choicesEl.scrollHeight > choicesEl.clientHeight,
+        choicesBg: getComputedStyle(choicesEl).backgroundColor,
+        cardBg: getComputedStyle(cardEl).backgroundColor,
+      };
+    });
+    const assertReachable = ({ card, btn, hitIsButton }, label) => {
+      assert.ok(btn.left >= card.left && btn.right <= card.right && btn.top >= card.top && btn.bottom <= card.bottom, `${label}: button lies inside the card`);
+      assert.ok(btn.left >= 0 && btn.right <= SCREEN.width && btn.top >= 0 && btn.bottom <= SCREEN.height, `${label}: button lies inside the page`);
+      assert.ok(hitIsButton, `${label}: elementFromPoint at the button middle hits the button`);
+    };
+
+    // 1. A tiny 160x160 question grows to at least 280x200 and reports its drawn size.
+    {
+      const tiny = { ...question({ summary: 'Tea or coffee?' }), width: 160, height: 160 };
+      const panel = await inApp(emptyService({ items: [tiny, note('small-note', 500, 60, { width: 160, height: 160 })] }), false);
+      await panel.page.locator(card('ask', '[data-decision-choice="Tea"]')).waitFor();
+      const seen = await inspect(panel);
+      assert.ok(seen.card.width >= 280 && seen.card.height >= 200, `drawn at ${seen.card.width}x${seen.card.height}`);
+      assert.deepEqual((await panel.told('decision:places')).at(-1), {
+        cards: [{ id: 'ask', x: seen.card.x, y: seen.card.y, width: seen.card.width, height: seen.card.height }],
+      });
+      assertReachable(seen, '160x160');
+      await panel.page.mouse.click(seen.btn.left + seen.btn.width / 2, seen.btn.top + seen.btn.height / 2);
+      assert.deepEqual(await panel.told('decision:respond'), [{ item_id: 'ask', choice_id: 'Tea', modality: 'click' }]);
+      // Other kinds keep their given size.
+      const noteBox = await panel.page.locator(card('small-note')).boundingBox();
+      assert.deepEqual([Math.round(noteBox.width), Math.round(noteBox.height)], [160, 160]);
+      // Answered questions are no longer forced to the waiting minimum.
+      await panel.state(() => {
+        const decision = { item_id: 'ask', status: 'Tea', chosen_id: 'Tea' };
+        window.sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'decision:resolved', decision }) }));
+      });
+      await panel.page.locator('.sl-a2ui-decision.is-resolved').waitFor();
+      const resolvedBox = await panel.page.locator(card('ask')).boundingBox();
+      assert.deepEqual([Math.round(resolvedBox.width), Math.round(resolvedBox.height)], [160, 160]);
+      await panel.close();
+    }
+
+    // 2. A question with very long text keeps its answers pinned at the bottom with the card's background.
+    {
+      const summary = 'This question has many details that scroll behind the answers row. '.repeat(40);
+      const longOne = { ...question({ summary }), width: 360, height: 240 };
+      const panel = await inApp(emptyService({ items: [longOne] }), false);
+      await panel.page.locator(card('ask', '[data-decision-choice="Tea"]')).waitFor();
+      const beforeScroll = await inspect(panel);
+      assertReachable(beforeScroll, 'long text before scroll');
+      assert.equal(beforeScroll.choicesBg, beforeScroll.cardBg, 'answers row uses the card background');
+      assert.ok(Math.abs(beforeScroll.choices.bottom - beforeScroll.body.bottom) <= 1, `answers row sits at lower edge: choices=${beforeScroll.choices.bottom} body=${beforeScroll.body.bottom}`);
+      await panel.page.locator(card('ask', '.sl-a2ui-body')).evaluate((el) => { el.scrollTop = 120; });
+      const afterScroll = await inspect(panel);
+      assertReachable(afterScroll, 'long text after scroll');
+      assert.ok(Math.abs(afterScroll.choices.bottom - afterScroll.body.bottom) <= 1, `answers row stays at lower edge: choices=${afterScroll.choices.bottom} body=${afterScroll.body.bottom}`);
+      await panel.close();
+    }
+
+    // 3. A question with 20 answers scrolls the answers row itself and caps it at half the scrolling part.
+    {
+      const choices = Array.from({ length: 20 }, (_, i) => `Option ${i + 1}`);
+      const many = { ...question({ summary: 'Pick one of these options.', choices }), width: 360, height: 240 };
+      const panel = await inApp(emptyService({ items: [many] }), false);
+      await panel.page.locator(card('ask', '[data-decision-choice="Option 1"]')).waitFor();
+      const seen = await inspect(panel);
+      assertReachable(seen, '20 answers');
+      assert.ok(seen.choicesScrolls, 'choices row itself scrolls');
+      assert.ok(seen.choices.height <= seen.body.height / 2 + 1, `choices height ${seen.choices.height} > half of body ${seen.body.height}`);
+      await panel.close();
+    }
+
+    // 4. Resizing a waiting question by hand while drawing starts from its drawn size and updates reported places.
+    {
+      const tiny = { ...question({ summary: 'Tea or coffee?' }), width: 160, height: 160 };
+      const panel = await inApp(emptyService({ items: [tiny] }), true);
+      await panel.page.locator(card('ask', '[data-decision-choice="Tea"]')).waitFor();
+      const corner = await panel.page.locator(card('ask', '.sl-item-resize')).boundingBox();
+      await panel.stroke([corner.x + 5, corner.y + 5], [corner.x + 45, corner.y + 35]);
+      const resized = await panel.page.locator(card('ask')).boundingBox();
+      assert.deepEqual([Math.round(resized.width), Math.round(resized.height)], [320, 230]);
+      assert.deepEqual((await panel.told('decision:places')).at(-1), {
+        cards: [{ id: 'ask', x: 80, y: 60, width: 320, height: 230 }],
+      });
+      await panel.close();
+    }
+  });
+
   it('takes a line back and puts it there again', async () => {
     const panel = await open();
     await panel.take('draw');
