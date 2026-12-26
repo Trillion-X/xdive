@@ -268,7 +268,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     /// The service took this answer. Its own word to the page may not get there: the page of the app itself has no line to the service.
-    func answered(_ decision: [String: Any]) {
+    public func answered(_ decision: [String: Any]) {
         guard let decision = Self.encodeJSON(decision) else { return }
         evaluateInAll("window.xdiveLayerBridge?.answered(\(decision));")
     }
