@@ -6094,6 +6094,12 @@ mod tests {
             let (_, frame) = realtime::tests::server_read_client_frame(&mut socket).unwrap();
             let setup: Value = serde_json::from_slice(&frame).unwrap();
             connected.send(setup["type"].clone()).unwrap();
+            for event in [
+                json!({"type":"conversation.item.input_audio_transcription.completed", "transcript":"Hello"}),
+                json!({"type":"response.done"}),
+            ] {
+                crate::ws::write_ws_frame(&mut socket, 1, event.to_string().as_bytes()).unwrap();
+            }
             let _ = realtime::tests::server_read_client_frame(&mut socket);
         });
         let mut talk = Talk::new("Hello");
@@ -6108,6 +6114,10 @@ mod tests {
         let started = talk.sent("live.state");
         assert_eq!(started[0]["adapter_id"], "chosen", "{started:?}");
         assert_eq!(proof.recv_timeout(Duration::from_secs(2)).unwrap(), "session.update");
+        let spoken = talk.out_loud.recv_timeout(Duration::from_secs(2)).expect("an empty Live turn gets an explanation");
+        assert_eq!(spoken["input"], crate::voice::thinks_with::line("empty"));
+        let events = talk.state.list_desk_events(None, None);
+        assert!(events["events"].as_array().unwrap().iter().any(|row| row["text"] == spoken["input"]));
         talk.gets("live.stop", json!({}));
         server.join().unwrap();
     }
@@ -6330,7 +6340,7 @@ mod tests {
         talk.hands_on(talk.is_over().pop().unwrap());
         assert_eq!(talk.sent("live.transcript").last().unwrap()["text"], heard["input"]);
         assert!(talk.out_loud.try_recv().is_err(), "spoken only once");
-        assert!(told.iter().all(|said| said["delivered"] == false), "{told:?}");
+        assert!(told.is_empty(), "no peer delivery receipt when xdive answers: {told:?}");
         assert!(talk.got(0).is_empty());
     }
 

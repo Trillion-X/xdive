@@ -31,3 +31,18 @@ def test_offline_and_corrupt_cache(tmp_path):
     archive.write_bytes(b"bad")
     with pytest.raises(ValueError):
         stage(row, tmp_path, dest)
+
+
+def test_voice_labels_and_spoken_identity():
+    import json
+    tools = ROOT / "tools"
+    engines = json.loads((tools / "talk-to-my-ais-by-voice/read-data/voice-engines.json").read_text())
+    for engine in engines["engines"]:
+        if "system_prompt" in engine:
+            assert "{name}" in engine["system_prompt"]
+    for path in [ROOT / "crates/xdive-daemon/src/profiles.rs",
+                 tools / "person-profile/read-data/profile-schema.json",
+                 tools / "route-model-calls/do-work/rust/src/errors.rs"]:
+        assert "local voice" not in path.read_text().lower()
+    tiers = json.loads((tools / "give-each-ai-a-name-and-voice/read-data/voice-tiers.json").read_text())
+    assert "local voice" not in tiers["refusal_message"].lower()
