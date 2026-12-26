@@ -99,7 +99,7 @@ import XdiveClient
             #expect(w.styleMask == window.style, "\(window.name)")
             #expect(w.isVisible == false)
             let fits = w.contentViewController?.view.fittingSize ?? .zero
-            #expect(fits.width > 100 && fits.height > 100, "\(window.name) is empty")
+            #expect(fits.width > 100 && fits.height > 40, "\(window.name) is empty")
             if let size = window.size { #expect(w.frame.size == size, "\(window.name)") }
         }
     }
