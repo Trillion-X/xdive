@@ -1411,7 +1411,7 @@ struct LiveSurfaceShareView: View {
         shareYourScreenSection
         everyoneWithLinkSection
         customAccessSection
-        crossDeviceContinuitySection
+        spokenRepliesSection
         joinSharedScreenSection
         advancedConnectionRouteSection
     }
@@ -1755,10 +1755,10 @@ struct LiveSurfaceShareView: View {
 
     // MARK: - Section 4: Cross-Device Continuity (Mac / Phone / Watch attention handoff)
 
-    private var crossDeviceContinuitySection: some View {
-        SettingsSection(title: "Cross-device continuity") {
+    private var spokenRepliesSection: some View {
+        SettingsSection(title: "Spoken replies") {
             SettingsRow(
-                title: "Active device"
+                title: "Preferred device"
             ) {
                 ScreenLookSegmentedControl(
                     selection: Binding(
@@ -1772,7 +1772,7 @@ struct LiveSurfaceShareView: View {
                         ("phone", "Phone"),
                         ("watch", "Watch"),
                     ],
-                    accessibilityLabel: "Active continuity device"
+                    accessibilityLabel: "Preferred device for spoken replies"
                 )
                 .frame(width: 224)
             }
