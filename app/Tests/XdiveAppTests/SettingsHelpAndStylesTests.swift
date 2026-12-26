@@ -9,6 +9,15 @@ import XdiveCore
 @testable import XdiveApp
 
 @Suite(.serialized) struct SettingsHelpAndStylesTests {
+    @MainActor @Test func shortcutWordsOnlyChangeTheWidth() {
+        func size(_ key: String) -> CGSize { NSHostingView(rootView: ShortcutKeys([key])).fittingSize }
+        let command = size("⌘")
+        for key in ["A", "Esc", "Space", "Return"] {
+            #expect(size(key).height == command.height)
+        }
+        #expect(size("Return").width > command.width)
+    }
+
     @MainActor @Test func iconsHaveNoTileBehindThem() throws {
         for scheme in [ColorScheme.light, .dark] {
             let view = SettingsIcon(symbol: "minus", selected: true).environment(\.colorScheme, scheme)

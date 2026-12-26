@@ -2,6 +2,9 @@
   "keycap": {
     "fontWeight": "regular",
     "height": 20,
+    "raised": {
+      "word": { "minHeight": 32, "cornerRadius": 6 }
+    },
     "lit": {
       "text": "ink_2",
       "fill": "glass_well",
