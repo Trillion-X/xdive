@@ -511,7 +511,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let screenMaxHeight = CommandBox.maxHeight(visibleFrame: screen.visibleFrame)
         let savedWidth = state.popoverCustomWidth ?? PopoverView.fixedWidth
         let initialWidth = PopoverView.clampedWidth(savedWidth)
-        let expandedSectionOpen = state.coordinatorChatExpanded || state.addPeerLauncherOpen
         let maxCeiling = PopoverView.ceiling(for: state, screenMaxHeight: screenMaxHeight)
 
         let hostView = PopoverPanelHostView(
@@ -540,14 +539,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         host.view.layer?.backgroundColor = NSColor.clear.cgColor
         popoverHostController = host
 
-        let initialHeight: CGFloat
-        if expandedSectionOpen, let savedHeight = state.popoverCustomHeight {
-            initialHeight = PopoverView.clampedHeight(savedHeight, screenLimit: screenMaxHeight)
-        } else {
-            let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: maxCeiling))
-            initialHeight = min(max(ceil(fitted.height), 120), maxCeiling)
-        }
-        let initialBubbleSize = CGSize(width: initialWidth, height: initialHeight)
+        let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: maxCeiling))
+        let initialBubbleSize = PopoverView.panelSize(fitted, ceiling: maxCeiling)
+        let minimum = PopoverView.panelMinimum(for: initialBubbleSize)
         popoverLastBubbleSize = initialBubbleSize
 
         let initialFrame: CGRect
@@ -566,7 +560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 buttonFrame: nil,
                 visibleFrame: screen.visibleFrame,
                 isFloating: true,
-                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                minSize: minimum,
                 maxWidth: PopoverView.maxWidth
             )
             popoverAnchor.arrowOffsetX = nil
@@ -578,7 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 buttonFrame: buttonFrame,
                 visibleFrame: screen.visibleFrame,
                 isFloating: false,
-                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                minSize: minimum,
                 maxWidth: PopoverView.maxWidth
             )
             popoverAnchor.arrowOffsetX = pinned.arrowOffsetX.map {
@@ -597,7 +591,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer: false
         )
         panel.reDispatchesFirstClickWhenInactive = false
-        panel.minSize = NSSize(width: PopoverView.minWidth, height: 120)
+        panel.minSize = minimum
         panel.maxSize = NSSize(width: PopoverView.maxWidth, height: max(PopoverView.minHeight, screenMaxHeight))
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -623,7 +617,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 buttonFrame: btnFrame,
                 visibleFrame: visible,
                 isFloating: self.popoverAnchor.isFloating,
-                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                minSize: panel?.minSize ?? minimum,
                 maxWidth: PopoverView.maxWidth
             ).frame
         }
@@ -1110,10 +1104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? popoverScreen ?? panel.screen ?? NSScreen.main
         let screenMaxHeight = screen.map { CommandBox.maxHeight(visibleFrame: $0.visibleFrame) } ?? PopoverView.maxHeight
         let maxCeiling = PopoverView.ceiling(for: state, screenMaxHeight: screenMaxHeight)
-        let clamped = CGSize(
-            width: PopoverView.clampedWidth(bubbleSize.width),
-            height: min(max(ceil(bubbleSize.height), 120), maxCeiling)
-        )
+        let clamped = PopoverView.panelSize(bubbleSize, ceiling: maxCeiling)
+        let minimum = PopoverView.panelMinimum(for: clamped)
+        if panel.minSize != minimum { panel.minSize = minimum }
         let sizeChanged = abs(clamped.width - popoverLastBubbleSize.width) > 0.5
             || abs(clamped.height - popoverLastBubbleSize.height) > 0.5
         let topDrifted: Bool = {
@@ -1137,7 +1130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 buttonFrame: nil,
                 visibleFrame: visible,
                 isFloating: true,
-                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                minSize: panel.minSize,
                 maxWidth: PopoverView.maxWidth
             )
             panel.setFrame(pinned.frame, display: true)
@@ -1159,7 +1152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             buttonFrame: buttonFrame,
             visibleFrame: screen.visibleFrame,
             isFloating: false,
-            minSize: CGSize(width: PopoverView.minWidth, height: 120),
+            minSize: panel.minSize,
             maxWidth: PopoverView.maxWidth
         )
         if let rawArrow = pinned.arrowOffsetX {

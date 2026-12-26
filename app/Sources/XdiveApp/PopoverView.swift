@@ -342,6 +342,16 @@ struct PopoverView: View {
         min(maxWidth, max(minWidth, width.rounded()))
     }
 
+    /// A connection notice has no resize handles. Its clear window must not catch clicks beside the card.
+    static func panelMinimum(for measured: CGSize) -> CGSize {
+        measured.width < minWidth ? CGSize(width: ceil(measured.width), height: ceil(measured.height)) : CGSize(width: minWidth, height: 120)
+    }
+
+    static func panelSize(_ measured: CGSize, ceiling: CGFloat) -> CGSize {
+        let minimum = panelMinimum(for: measured)
+        return CGSize(width: min(maxWidth, ceil(measured.width)), height: min(ceiling, max(minimum.height, ceil(measured.height))))
+    }
+
     static func clampedHeight(_ height: CGFloat, screenLimit: CGFloat? = nil) -> CGFloat {
         let ceiling = min(maxHeight, screenLimit ?? maxHeight)
         return min(ceiling, max(minHeight, height.rounded()))
@@ -574,6 +584,15 @@ struct PopoverView: View {
 
     /// No AI is here and none can come. Before the yes to being seen there is no session, and AIs can come all the same.
     var isCutOff: Bool { !state.letsAIsIn && (state.servesOnly || !hasConnectedLiveAgents) }
+
+    var connectionAlone: Bool {
+        guard isCutOff, !hasConnectedLiveAgents, !hasActivity, state.pendingDecisions.isEmpty,
+              state.peerDispatchError == nil, state.talkMovedNote == nil, state.shortcutNote == nil, state.updateNote == nil else { return false }
+        switch state.status {
+        case .connecting, .unreachable: return true
+        default: return false
+        }
+    }
 
     private var hasActivity: Bool {
         (state.answerIsProblem && state.answer != nil) || state.current != nil
@@ -820,8 +839,8 @@ struct PopoverView: View {
 
     var body: some View {
         let _ = state.screenLookRevision
-        let width = activeWidth
-        let customHeight = activeCustomHeight
+        let width: CGFloat? = connectionAlone ? nil : activeWidth
+        let customHeight = connectionAlone ? nil : activeCustomHeight
         let activeArrowHeight: CGFloat = showArrow ? Self.arrowHeight : 0
         let bubbleShape = PopoverBubbleShape(
             cornerRadius: Self.cornerRadius,
@@ -832,7 +851,7 @@ struct PopoverView: View {
 
         let cardBody = VStack(spacing: 0) {
             VStack(spacing: 10) {
-                header
+                if !connectionAlone { header }
 
                 if !isCutOff { roomToolbarRow }
 
@@ -873,10 +892,12 @@ struct PopoverView: View {
             // Continuous optical prism refraction flowing smoothly from the triangle
             // tip (y = 0) down through the header and softly fading to 0 around y = 140pt.
             // Never clipped internally — the outer PopoverBubbleShape is the single clip.
-            prismaticEdgeRefraction(width: width)
-                .frame(width: width)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            if let width {
+                prismaticEdgeRefraction(width: width)
+                    .frame(width: width)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         } beneath: {
             if !shotStatic && onHeaderDragChanged != nil {
                 ScreenLookPopoverDragHandle(
@@ -917,7 +938,7 @@ struct PopoverView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if onResizeChanged != nil || customHeight != nil || width != Self.fixedWidth {
+            if !connectionAlone, onResizeChanged != nil || customHeight != nil || width != Self.fixedWidth {
                 PopoverResizeCornerGlyph(
                     hovered: resizeGripHovered,
                     restingColor: P.ink3.opacity(0.45),
@@ -930,7 +951,7 @@ struct PopoverView: View {
             }
         }
         .overlay {
-            if !shotStatic, let onResizeChanged {
+            if !shotStatic, !connectionAlone, let onResizeChanged {
                 PopoverResizeHandlesOverlay(
                     topInset: activeArrowHeight + 14,
                     onResizeChanged: onResizeChanged,
@@ -2542,13 +2563,26 @@ struct PopoverView: View {
 
     // MARK: - Conditional Notices
 
-    @ViewBuilder
+    var connectionWords: String {
+        state.brainNote ?? (state.status == .connecting ? "Starting xdive" : "xdive isn't running")
+    }
+
+    var connectionButton: String? {
+        if state.status == .connecting { return nil }
+        return connectionWords == "xdive isn't running" ? "Start xdive" : "Try again"
+    }
+
     var brainProblem: some View {
-        if state.status == .connecting {
-            EmptyPlace(state.brainNote ?? "Starting xdive", isSmall: true) { WaitRing() }
-        } else {
-            EmptyPlace(state.brainNote ?? "xdive isn't running", symbol: "moon.zzz", press: "Try again", isSmall: true) { state.connect() }
+        HStack(spacing: Theme.Space.s12) {
+            XdiveMark(size: 24)
+            Text(verbatim: connectionWords).font(T.headline).foregroundStyle(P.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if let title = connectionButton {
+                ScreenLookTactileButton(title: title) { state.connect() }.fixedSize()
+            }
         }
+        .frame(maxWidth: 390)
+        .fixedSize(horizontal: true, vertical: true)
     }
 
     func shortcutNotice(_ note: String) -> some View {

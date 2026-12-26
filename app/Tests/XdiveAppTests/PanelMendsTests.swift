@@ -74,3 +74,24 @@ extension PanelMendsTests {
         #expect(panel.hearingProblem != nil)
     }
 }
+
+extension PanelMendsTests {
+    @Test func onlyAStoppedServiceGetsAStartButton() {
+        let state = onboardingState()
+        let panel = PopoverView(state: state)
+        state.status = .connecting
+        #expect(panel.connectionAlone && panel.connectionButton == nil)
+        let size = panel.makeController().preferredContentSize
+        let window = PopoverView.panelSize(size, ceiling: 800)
+        #expect(window.width == ceil(size.width) && window.width < PopoverView.minWidth)
+        #expect(window.height == ceil(size.height) && window.height < 120)
+        #expect(PopoverView.panelMinimum(for: window) == window)
+        #expect(PopoverView.panelMinimum(for: CGSize(width: 548, height: 340)) == CGSize(width: 480, height: 120))
+        state.status = .unreachable("offline")
+        #expect(panel.connectionAlone && panel.connectionButton == "Start xdive")
+        state.brainNote = BrainLaunch.foreignListenerNote()
+        #expect(panel.connectionButton == "Try again")
+        state.status = .connected
+        #expect(!panel.connectionAlone)
+    }
+}
