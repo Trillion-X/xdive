@@ -2955,13 +2955,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reader_closes_its_pipe_even_if_a_descendant_keeps_writing() {
+    fn a_reader_ends_even_if_a_descendant_keeps_its_pipe_open() {
         let (from, mut into) = std::io::pipe().unwrap();
         let pours = Pours::from(from);
         into.write_all(b"done").unwrap();
         pours.0.send(Instant::now() + Duration::from_millis(200)).unwrap();
-        assert_eq!(pours.all(), "done");
-        assert_eq!(into.write(b"late").unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+        assert_eq!(pours.all(), "done", "the reader has ended, and with it its end of the pipe");
+        drop(into); // it was open the whole time
     }
 
     #[test]

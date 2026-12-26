@@ -3076,17 +3076,6 @@ fn can_execute_speculatively_live(side_effect_class: SideEffectClass) -> bool {
     )
 }
 
-/// Truncate an AI interjection strictly to `max_words` words while preserving clean punctuation.
-fn cap_interjection_words(raw: &str, max_words: usize) -> String {
-    if max_words == 0 {
-        return String::new();
-    }
-    raw.split_whitespace()
-        .take(max_words)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// Resolve the text to send to the Coordinator on `FinalCommit` after reconciling speculative clauses.
 /// - Returns `None` when the ENTIRE utterance was already dispatched speculatively (zero double-exec!).
 /// - Returns `Some(delta_with_context)` when a prefix ran speculatively and a continuation tail remains.
@@ -4553,18 +4542,6 @@ pub(crate) fn handle_memory_set(state: &DaemonState, data: &Map<String, Value>) 
     false
 }
 
-/// Filter empty, `SKIP`, and step-ceiling probe fallback strings so `spawn_ai_interjection_turn`
-/// never pollutes chat history, TTS, or WS broadcasts with ceiling errors.
-pub(crate) fn should_drop_interjection_text(trimmed: &str) -> bool {
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("SKIP") {
-        return true;
-    }
-    let low = trimmed.to_ascii_lowercase();
-    low.contains("turn ceiling")
-        || low.starts_with("reached the ")
-        || (low.starts_with("completed ") && low.contains("verified tool step"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4954,12 +4931,6 @@ mod tests {
                 &["highlight the header".to_string()],
             ),
             Some("(already started: highlight the header) and search Greg".to_string())
-        );
-
-        // 4. Word-cap helper enforces max_interjection_words cleanly.
-        assert_eq!(
-            cap_interjection_words("one two three four five six", 4),
-            "one two three four"
         );
     }
 
@@ -5733,20 +5704,6 @@ mod tests {
         assert!(handle_memory_set(&state, &clear_req));
         assert!(fs::read_to_string(&saved_path).unwrap().contains(r#""memory": """#));
         let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn interjection_drop_filter_rejects_ceiling_garbage_and_skip() {
-        assert!(should_drop_interjection_text(""));
-        assert!(should_drop_interjection_text("SKIP"));
-        assert!(should_drop_interjection_text("skip"));
-        assert!(should_drop_interjection_text(
-            "Reached the 1-step turn ceiling without completing additional actions."
-        ));
-        assert!(should_drop_interjection_text(
-            "Completed 1 verified tool step(s) and reached the 1-step turn ceiling."
-        ));
-        assert!(!should_drop_interjection_text("Watch out — that deletes main."));
     }
 
     #[test]

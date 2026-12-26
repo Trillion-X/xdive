@@ -40,22 +40,6 @@ pub fn cancel_active_voice_turns() -> u64 {
 /// Clear shared conversation history hook (no-op now that external peers own memory).
 pub fn clear_voice_history() {}
 
-const DEFAULT_TTS_SAY_URL: &str = "http://127.0.0.1:8179/v1/audio/say";
-
-pub(crate) fn normalize_tts_say_url(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return DEFAULT_TTS_SAY_URL.to_string();
-    }
-    if trimmed.to_ascii_lowercase().contains("/audio/") {
-        return trimmed.to_string();
-    }
-    if trimmed.to_ascii_lowercase().ends_with("/v1") {
-        return format!("{trimmed}/audio/say");
-    }
-    trimmed.to_string()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FastReplyConfig {
     pub kokoro_url: String,
@@ -724,18 +708,6 @@ fn instructions(state: &DaemonState, engine: &Value, name: &str) -> String {
     format!("{}{}", how.replace("{name}", name), state.app_notes_block())
 }
 
-fn is_clause_ready(buf: &str) -> bool {
-    let trimmed = buf.trim();
-    if trimmed.len() < 10 {
-        return false;
-    }
-    if trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') {
-        return true;
-    }
-    let words = trimmed.split_whitespace().count();
-    words >= 9 && (trimmed.ends_with(',') || trimmed.ends_with(';') || trimmed.ends_with(':'))
-}
-
 fn http_request_bytes(
     parsed: &ParsedLoopbackUrl,
     method: &str,
@@ -1066,34 +1038,6 @@ mod tests {
         assert!(ok, "short voice id should resolve to offered record:voice:kokoro-af_heart");
         assert!(bytes > 0);
         let _ = server.join();
-    }
-
-    #[test]
-    fn clause_boundary_splitter_detects_sentences_and_long_clauses() {
-        assert!(!is_clause_ready("Hi."));
-        assert!(is_clause_ready("Sure, I can help with that."));
-        assert!(is_clause_ready("One two three four five six seven eight nine,"));
-        assert!(!is_clause_ready("One two three,"));
-    }
-
-    #[test]
-    fn normalize_tts_say_url_handles_v1_base_and_preserves_audio_paths() {
-        assert_eq!(
-            normalize_tts_say_url("http://127.0.0.1:8183/v1"),
-            "http://127.0.0.1:8183/v1/audio/say"
-        );
-        assert_eq!(
-            normalize_tts_say_url("http://127.0.0.1:8183/v1/"),
-            "http://127.0.0.1:8183/v1/audio/say"
-        );
-        assert_eq!(
-            normalize_tts_say_url("http://127.0.0.1:8179/v1/audio/say"),
-            "http://127.0.0.1:8179/v1/audio/say"
-        );
-        assert_eq!(
-            normalize_tts_say_url("http://127.0.0.1:8179/v1/audio/speech"),
-            "http://127.0.0.1:8179/v1/audio/speech"
-        );
     }
 
     #[test]

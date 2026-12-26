@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 pub const DEFAULT_REQUIRED_TAKES: usize = 3;
 pub const SOUND_GESTURE_SAMPLE_RATE: u32 = 16_000;
@@ -1791,7 +1791,7 @@ mod tests {
         cfg.socket_path = tmp.join("control.sock");
         cfg.auto_approve_rules_path = tmp.join("auto-approve-rules.json");
         cfg.enable_native_engines = false;
-        let state = Arc::new(DaemonState::new(cfg));
+        let state = std::sync::Arc::new(DaemonState::new(cfg));
         let (ws_id, ws_rx) = state.subscribe_ws();
 
         let drain_ws = || -> Vec<Value> {
