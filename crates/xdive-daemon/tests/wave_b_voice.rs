@@ -754,7 +754,7 @@ fn l101_short_kokoro_echo_and_tts_overlap_rejected_by_tracker_and_speaker_gate()
     if gate.has_wespeaker_onnx() && gate.enrolled_count() > 0 {
         // 0.25s clip (< 300ms) overlapping TTS -> MUST be rejected (never short_bypass!)
         let tiny_tts_clip = vec![1200_i16; 4000];
-        let tiny_dec = gate.gate_utterance_16k_ex(&state, &tiny_tts_clip, true);
+        let tiny_dec = gate.gate_utterance_16k_ex(&state, &tiny_tts_clip, true, None);
         assert!(
             !tiny_dec.admitted && !tiny_dec.is_me,
             "0.25s clip overlapping TTS must NEVER be short_bypassed as is_me=true: {tiny_dec:?}"
@@ -773,7 +773,7 @@ fn l101_short_kokoro_echo_and_tts_overlap_rejected_by_tracker_and_speaker_gate()
                 .map(|i| ((2.0 * std::f64::consts::PI * 330.0 * (i as f64) / 16000.0).sin() * 8000.0) as i16)
                 .collect()
         };
-        let short_tts_dec = gate.gate_utterance_16k_ex(&state, &short_clip_16k, true);
+        let short_tts_dec = gate.gate_utterance_16k_ex(&state, &short_clip_16k, true, None);
         assert!(
             !short_tts_dec.admitted && !short_tts_dec.is_me,
             "0.4s Kokoro/non-owner clip during TTS must NEVER pass as is_me=true: {short_tts_dec:?}"
@@ -790,7 +790,7 @@ fn l101_short_kokoro_echo_and_tts_overlap_rejected_by_tracker_and_speaker_gate()
                 .map(|i| ((2.0 * std::f64::consts::PI * 310.0 * (i as f64) / 16000.0).sin() * 9000.0) as i16)
                 .collect()
         };
-        let outside_dec = gate.gate_utterance_16k_ex(&state, &non_owner_800ms, false);
+        let outside_dec = gate.gate_utterance_16k_ex(&state, &non_owner_800ms, false, None);
         assert_ne!(
             outside_dec.engine, "short_bypass",
             "0.8s clip outside TTS must run WeSpeaker, not short_bypass: {outside_dec:?}"
