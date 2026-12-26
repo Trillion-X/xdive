@@ -3867,6 +3867,10 @@
         "error": {
           "type": "string"
         },
+        "reason": {
+          "type": "string",
+          "description": "Why the service stopped Live by itself. \"quiet\": nobody has said anything for a while."
+        },
         "transport": {
           "type": [
             "string",
