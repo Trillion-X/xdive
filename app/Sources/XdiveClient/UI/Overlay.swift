@@ -1269,6 +1269,7 @@ public final class OverlayController {
         let cursor = MainActor.assumeIsolated {
             _actorHoverGlance?.panelLevel = NSWindow.Level(rawValue: level.rawValue + 1)
             let pressed = NSEvent.pressedMouseButtons != 0
+            screenLayer.step(pointer: pointer, pressed: pressed)
             cursors.step(pointer: pointer, pressed: pressed)
             marks.pointer = pointer
             marks.step(now: BuddyModel.now)

@@ -31,6 +31,10 @@ const SourceRefSchema = z.object({
   line: z.union([z.number(), z.string()]).optional(),
 });
 
+export function waitingForAnswer(status: unknown, chosenId: unknown): boolean {
+  return !chosenId && ['', 'pending', 'open'].includes(String(status ?? '').trim().toLowerCase());
+}
+
 const DecisionChoiceSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -3215,7 +3219,7 @@ const xdiveBuiltinCatalogRenderers = {
     DecisionCard: ({ props, children, dispatch }) => {
       const decisionId = props.decisionId || 'decision:inline';
       const status = toText(props.status ?? 'pending');
-      const isResolved = status !== 'pending' && status !== 'open';
+      const isResolved = !waitingForAnswer(status, props.chosenId);
       const choices = Array.isArray(props.choices) ? props.choices : [];
       const sourceRefs = Array.isArray(props.sourceRefs) ? props.sourceRefs : [];
 

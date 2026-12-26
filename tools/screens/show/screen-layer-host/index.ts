@@ -58,6 +58,7 @@ import {
   getCurrentOverlayTheme,
   registerScreenLook,
 } from './theme.ts';
+import { waitingForAnswer } from './a2ui-catalog.tsx';
 import { ensureItemVersionTree } from './a2ui-renderer.ts';
 import { readBrush, type Colour, type Touch } from './brush.ts';
 import { Drawings } from './drawings.ts';
@@ -304,6 +305,9 @@ export class ScreenLayerHostApp {
   private replayTimer: number | null = null;
   private fadeTimer: number | null = null;
   private lastItemsRenderSig = '';
+  private answers = new Map<string, { status: string; chosenId?: string }>();
+  private questions: HTMLElement[] = [];
+  private lastPlaces = '[]';
   /** What is open at a card: one thing, at one card. */
   private openAt: { id: string; what: 'more' | 'why' | 'comments' } | null = null;
   private whyTextByItem = new Map<string, string>();
@@ -2440,6 +2444,7 @@ export class ScreenLayerHostApp {
       el.style.left = `${x}px`;
       el.style.top = `${y}px`;
     }
+    this.reportQuestions();
     this.renderLinks();
     if (!fromServer) {
       this.transport.postRest('/api/items', { action: 'move', id, x, y });
@@ -2460,6 +2465,7 @@ export class ScreenLayerHostApp {
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
     }
+    this.reportQuestions();
     this.renderLinks();
     if (!fromServer) {
       this.transport.postRest('/api/items', { action: 'resize', id, width: w, height: h });
@@ -2722,6 +2728,7 @@ export class ScreenLayerHostApp {
 
   private applyCameraTransform(): void {
     this.worldEl.style.transform = cameraTransformCss(this.state.camera);
+    this.reportQuestions();
     window.clearTimeout(this.inkTimer);
     this.inkTimer = window.setTimeout(() => this.lookAtInk(), RESTS);
   }
@@ -3191,6 +3198,20 @@ export class ScreenLayerHostApp {
     return movedCount;
   }
 
+  /** The app adds this display's origin. Never send the same places twice. */
+  private reportQuestions(): void {
+    if (!this.screen || (!this.questions.length && this.lastPlaces === '[]')) return;
+    const cards = this.questions.flatMap((card) => {
+      const { x, y, width, height } = card.getBoundingClientRect();
+      if (!width || !height || !meet([0, 0, innerWidth, innerHeight], [x, y, width, height])) return [];
+      return [{ id: card.dataset.itemId, x, y, width, height }];
+    });
+    const places = JSON.stringify(cards);
+    if (places === this.lastPlaces) return;
+    this.lastPlaces = places;
+    this.emit('decision:places', { cards });
+  }
+
   private renderItems(): void {
     const nowMs = Date.now();
     const all = this.visibleItemsForRender();
@@ -3220,6 +3241,7 @@ export class ScreenLayerHostApp {
         head: it.version_tree?.headId ?? '',
         cc: (this.state.commentsByItem[it.id] ?? []).length,
         data: it.data,
+        answer: this.answers.get(it.id),
       })),
     });
     if (sig === this.lastItemsRenderSig) {
@@ -3235,6 +3257,7 @@ export class ScreenLayerHostApp {
       }
     }
     this.itemCleanups = [];
+    this.questions = [];
     this.itemsLayerEl.innerHTML = '';
 
     for (const item of visibleItems) {
@@ -3405,6 +3428,7 @@ export class ScreenLayerHostApp {
       } else {
         const { rendererOwner, cleanup } = renderPlacedItemContent(body, item, {
           actor: this.state.actor,
+          answer: this.answers.get(item.id),
           onPatchScreen: (id, ops, actor, note) => this.patchScreenItem(id, ops, actor, note),
           onRevertScreen: (id, targetId, actor) => this.revertScreenItem(id, targetId, actor),
           onImproveRequested: (id, prompt, headId) => {
@@ -3433,6 +3457,10 @@ export class ScreenLayerHostApp {
           },
         });
         if (cleanup) this.itemCleanups.push(cleanup);
+        if (body.dataset.waiting && !isSingleFocusHidden && effectiveAlpha > 0) {
+          card.dataset.waiting = 'true';
+          this.questions.push(card);
+        }
         body.classList.add('sl-item-body');
         card.dataset.rendererOwner = rendererOwner;
       }
@@ -3578,6 +3606,7 @@ export class ScreenLayerHostApp {
       }
       this.itemsLayerEl.appendChild(card);
     }
+    this.reportQuestions();
     this.renderLinks();
   }
 
@@ -3658,6 +3687,8 @@ export class ScreenLayerHostApp {
       this.viewportEl.style.zoom = '';
     }
 
+    this.reportQuestions();
+
     // ADHD Single-Focus HUD (ledger:use:076)
     const sf = this.state.singleFocus;
     if (sf?.enabled && sf.focused_item_id) {
@@ -3719,7 +3750,19 @@ export class ScreenLayerHostApp {
     this.renderAccessibilityOverlays();
   }
 
+  private readDecision(decision: Record<string, unknown>): void {
+    const id = decision.item_id ?? decision.decision_id;
+    if (typeof id !== 'string') return;
+    const chosenId = typeof decision.chosen_id === 'string' ? decision.chosen_id : undefined;
+    if (waitingForAnswer(decision.status, chosenId)) this.answers.delete(id);
+    else this.answers.set(id, { status: String(decision.status || chosenId), chosenId });
+  }
+
   private applyStatePatch(snap: Record<string, unknown>, fromServer = false): void {
+    if (Array.isArray(snap.decisions)) {
+      this.answers.clear();
+      for (const decision of snap.decisions) this.readDecision(decision);
+    }
     if (Array.isArray(snap.styles)) {
       const merged = new Map<string, MarkStyleRecord>();
       for (const s of readMarkStyles(startingMarks.styles)) merged.set(s.id, s);
@@ -3915,6 +3958,9 @@ export class ScreenLayerHostApp {
     const type = String(msg.type ?? '');
     if (type === 'state' && msg.state && typeof msg.state === 'object') {
       this.applyStatePatch(msg.state as Record<string, unknown>, true);
+    } else if ((type === 'decision:resolved' || type === 'decision:updated') && msg.decision && typeof msg.decision === 'object') {
+      this.readDecision(msg.decision as Record<string, unknown>);
+      this.renderItems();
     } else if (type === 'mark:operation' && msg.operation && typeof msg.operation === 'object') {
       this.appendOperation(msg.operation as Record<string, unknown>, true);
     } else if (type === 'mark:style' && msg.style && typeof msg.style === 'object') {

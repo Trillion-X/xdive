@@ -16,10 +16,11 @@ import {
 } from '../../../graph-canvas/show/camera-math.ts';
 import type { CanvasCamera } from '../../../graph-canvas/show/types.ts';
 import { classifyFileContent } from '../../../show-any-file-as-itself/show/classify-file-content.ts';
-import { XDIVE_A2UI_CATALOG_ID, renderA2uiWidget } from './a2ui-renderer.ts';
+import { XDIVE_A2UI_CATALOG_ID, renderA2uiWidget, type RenderA2uiWidgetOptions } from './a2ui-renderer.ts';
 import type { PlacedItemRecord, RecipeVersionNode } from './types.ts';
 
 export interface ItemRendererContext {
+  answer?: RenderA2uiWidgetOptions['answer'];
   actor: string;
   onPatchScreen: (itemId: string, ops: unknown[], actor: string, note: string) => RecipeVersionNode;
   onRevertScreen: (itemId: string, targetVersionId: string, actor: string) => RecipeVersionNode;
@@ -484,6 +485,7 @@ const RENDERER_TABLE: Record<string, RendererFn> = {
     return renderA2uiWidget(body, {
       item,
       actor: ctx.actor,
+      answer: ctx.answer,
       onPatch: ctx.onPatchScreen,
       onRevert: ctx.onRevertScreen,
       onImproveRequested: ctx.onImproveRequested,

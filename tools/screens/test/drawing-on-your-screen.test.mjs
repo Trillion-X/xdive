@@ -175,6 +175,71 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
   });
   after(() => browser?.close());
 
+  const question = (data = {}) => ({
+    id: 'ask', kind: 'decision', made_by: 'mcp_rust_01_23', title: 'Which drink?',
+    x: 80, y: 60, width: 360, height: 270, data: { choices: ['Tea', 'Coffee'], ...data },
+  });
+
+  it('takes one press on a waiting question with the pen away, and frees the place when answered', async () => {
+    const panel = await inApp(emptyService({ items: [question(), note('other', 500, 60)] }));
+    const places = () => panel.told('decision:places');
+    const tea = panel.page.locator('[data-decision-choice="Tea"]');
+    await tea.waitFor();
+    await panel.state(() => window.xdiveLayerBridge.setInteractive(false));
+    assert.deepEqual((await places()).at(-1), { cards: [{ id: 'ask', x: 80, y: 60, width: 360, height: 270 }] });
+    const controls = panel.page.locator(card('ask')).locator('.sl-improve-bar:visible, .sl-item-resize:visible, .sl-item-actions:visible');
+    assert.equal(await controls.count(), 0);
+    await tea.click();
+    assert.deepEqual(await panel.told('decision:respond'), [{ item_id: 'ask', choice_id: 'Tea', modality: 'click' }]);
+    await panel.state(() => {
+      const decision = { item_id: 'ask', status: 'Tea', chosen_id: 'Tea' };
+      window.sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'decision:resolved', decision }) }));
+    });
+    assert.deepEqual((await places()).at(-1), { cards: [] });
+    await panel.page.locator('.sl-a2ui-decision.is-resolved').waitFor();
+    assert.equal(await panel.count('[data-decision-choice]:visible'), 0);
+    assert.equal(await panel.state(() => window.xdiveLayerBridge.getInteractive()), false);
+    await panel.state(() => window.xdiveLayerBridge.setInteractive(true));
+    assert.ok(await panel.page.locator(card('ask', '.sl-improve-bar')).isVisible());
+    await panel.close();
+  });
+
+  it('reports only waiting decisions, in the points of this page, when they move, hide or go', async () => {
+    const here = [-1200, -800, 1200, 800];
+    const panel = await open({ screen: { here, main: false, all: [here, [0, 0, 1200, 800]] } });
+    const places = () => panel.told('decision:places');
+    await panel.page.evaluate((items) => {
+      window.xdiveLayerBridge.setInteractive(false);
+      window.xdiveLayerBridge.setState({ items, decisions: [{ item_id: 'answered', chosen_id: 'Tea', status: 'Tea' }] });
+    }, [
+      { ...question(), x: -1100, y: -720 },
+      { ...question(), x: -650, y: -720, id: 'answered' },
+      { ...question({ status: 'dismissed' }), x: -650, y: -400, id: 'done' },
+      { ...question(), x: -1100, y: -400, kind: 'screen', id: 'screen' },
+      { ...question(), id: 'elsewhere' },
+      { ...question({ choices: [{ id: 'tea', label: 'Tea', disabled: true }] }), x: -350, y: -400, id: 'disabled' },
+    ]);
+    await panel.page.locator(card('ask', '[data-decision-choice="Coffee"]')).waitFor();
+    assert.deepEqual(await places(), [{ cards: [{ id: 'ask', x: 100, y: 80, width: 360, height: 270 }] }]);
+    await panel.state(() => {
+      const page = window.xdiveLayerBridge;
+      page.moveItem('ask', -1000, -700);
+      page.resizeItem('ask', 320, 280);
+      page.setSingleFocus({ itemId: 'screen' });
+    });
+    assert.deepEqual((await places()).slice(1), [
+      { cards: [{ id: 'ask', x: 200, y: 100, width: 360, height: 270 }] },
+      { cards: [{ id: 'ask', x: 200, y: 100, width: 320, height: 280 }] },
+      { cards: [] },
+    ]);
+    await panel.state(() => window.xdiveLayerBridge.setSingleFocus({ enabled: false }));
+    await panel.page.locator(card('ask', '[data-decision-choice="Coffee"]')).waitFor();
+    assert.equal((await places()).at(-1).cards.length, 1);
+    await panel.state(() => window.xdiveLayerBridge.removeItem('ask'));
+    assert.deepEqual((await places()).at(-1), { cards: [] });
+    await panel.close();
+  });
+
   it('takes a line back and puts it there again', async () => {
     const panel = await open();
     await panel.take('draw');

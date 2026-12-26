@@ -22,6 +22,7 @@ import {
   XDIVE_A2UI_CATALOG_ID,
   resolveCatalogComponentName,
   xdiveA2UICatalog,
+  waitingForAnswer,
 } from './a2ui-catalog.tsx';
 import type { PlacedItemRecord, RecipeVersionNode, RecipeVersionTree } from './types.ts';
 
@@ -420,6 +421,7 @@ export function buildLocalImprovePatch(recipe: unknown, prompt: string): unknown
 }
 
 export interface RenderA2uiWidgetOptions {
+  answer?: { status: string; chosenId?: string };
   item: PlacedItemRecord;
   actor: string;
   onPatch: (itemId: string, ops: unknown[], actor: string, note: string) => RecipeVersionNode;
@@ -565,6 +567,19 @@ export function renderA2uiWidget(container: HTMLElement, opts: RenderA2uiWidgetO
   const tree = ensureItemVersionTree(item);
   const head = getHead(tree) as RecipeVersionNode | null;
   const messages = recipeToA2uiMessages(head?.recipe, item);
+  // The service keeps the answer separately from the recipe that asked the question.
+  if (item.kind === 'decision') {
+    for (const message of messages) {
+      const update = message.updateComponents as { components?: Record<string, unknown>[] } | undefined;
+      for (const part of update?.components ?? []) {
+        if (part.component !== 'DecisionCard') continue;
+        Object.assign(part, opts.answer);
+        if (waitingForAnswer(part.status, part.chosenId) && Array.isArray(part.choices) && part.choices.some((one) => one?.id && !one.disabled)) {
+          container.dataset.waiting = 'true';
+        }
+      }
+    }
+  }
 
   container.innerHTML = '';
   container.className = 'sl-a2ui-wrap';
@@ -594,6 +609,7 @@ export function renderA2uiWidget(container: HTMLElement, opts: RenderA2uiWidgetO
   } catch (err) {
     const errBox = document.createElement('div');
     errBox.className = 'sl-a2ui-alert is-tone-error';
+    delete container.dataset.waiting;
     errBox.textContent = `A2UI render error: ${err instanceof Error ? err.message : String(err)}`;
     bodyEl.appendChild(errBox);
   }

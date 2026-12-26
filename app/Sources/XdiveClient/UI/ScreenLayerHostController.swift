@@ -4,8 +4,7 @@ import WebKit
 import XdiveCore
 
 /// Transparent, borderless, non-activating `NSPanel` per display hosting the canonical Screen Layer `WKWebView`.
-/// Click-through at rest (`ignoresMouseEvents = true`); switches to interactive only when explicitly toggled
-/// (`⌘⇧D`, Settings > On your screen, or the menu-bar item). Never activates xdive or steals focus from desktop apps.
+/// At rest only a waiting question takes a press. Only drawing mode can take the keyboard.
 public final class ScreenLayerPanel: NSPanel {
     public static let restingLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
     public static let interactiveLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
@@ -63,6 +62,11 @@ public final class ScreenLayerPanel: NSPanel {
 
     public override var ignoresMouseEvents: Bool {
         didSet { OwnWindows.set(windowNumber, ignoresMouseEvents: ignoresMouseEvents) }
+    }
+
+    public override func sendEvent(_ event: NSEvent) {
+        if !allowKeyFocus && OverlayPanel.dropsInjected(event.type, event.cgEvent) { return }
+        super.sendEvent(event)
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -168,7 +172,14 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     /// Message handler name registered on `window.webkit.messageHandlers`.
     public static let messageHandlerName = "xdiveLayer"
 
+    struct Question: Equatable {
+        let place: CGRect
+        var since: Double
+    }
+
     struct HostedPanel {
+        var questions: [String: Question] = [:]
+        var onDesktop = false
         let panel: ScreenLayerPanel
         let webView: WKWebView
         var ready: Bool = false
@@ -178,6 +189,9 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     private var hosts: [HostedPanel] = []
+    private var hidden = false
+    private var hasQuestions = false
+    var isOnDesktop: (ScreenLayerPanel) -> Bool = { $0.isVisible && $0.isOnActiveSpace }
     /// Where the service is. It may have moved by the time somebody asks.
     private var service: (@Sendable () -> URL)?
     private var asking: Task<Void, Never>?
@@ -277,7 +291,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     private var leftAt = -Double.infinity
 
     /// True when the Screen Layer is accepting mouse/keyboard input for drawing, panning, zooming,
-    /// managing layers, and interacting with placed items & A2UI widgets. False at rest (100% click-through).
+    /// managing layers, and interacting with placed items & A2UI widgets. False while the pen is away.
     public private(set) var isInteractive: Bool = false { didSet { if !isInteractive { places = [:] } } }
     private var places: [String: CGRect] = [:]
     /// Nobody but the person draws: they turned it off for the AIs in Settings. What is there already stays.
@@ -373,10 +387,13 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public func hide() {
         asking?.cancel()
         removeEscapeMonitor()
-        for host in hosts {
-            host.panel.orderOut(nil)
+        hidden = true
+        for idx in hosts.indices {
+            hosts[idx].questions = [:]
+            hosts[idx].panel.ignoresMouseEvents = true
+            hosts[idx].panel.orderOut(nil)
         }
-        OwnWindows.setTakingClicks([], source: "screen-layer")
+        publishPlaces()
     }
 
     /// macOS says so for the Dock too: only for other screens the pages are made anew, and what you are writing stays.
@@ -398,6 +415,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             OwnWindows.set(host.panel.windowNumber, ignoresMouseEvents: false)
         }
         hosts = []
+        hidden = false
         newOn = []
         displays = screens
         let mainH = CGDisplayBounds(CGMainDisplayID()).height
@@ -423,6 +441,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             keyHost.panel.makeFirstResponder(keyHost.webView)
         }
 
+        publishPlaces()
         // Load bundled local fallback immediately so zero latency occurs, then upgrade to live daemon if reachable.
         if let fallback {
             for host in hosts { host.webView.loadFileURL(fallback, allowingReadAccessTo: fallback.deletingLastPathComponent()) }
@@ -480,7 +499,10 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if let idx = hosts.firstIndex(where: { $0.webView === webView }) { hosts[idx].isStillThere = false }
+        if let idx = hosts.firstIndex(where: { $0.webView === webView }) {
+            hosts[idx].isStillThere = false
+            questions([], on: idx)
+        }
     }
 
     private static let direct: URLSession = {
@@ -557,9 +579,64 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         return webView
     }
 
+    // MARK: - Questions while the pen is away
+
+    /// The page reports points from the top left of its display, also on a Retina screen.
+    private func questions(_ cards: [[String: Any]], on idx: Int) {
+        let host = hosts[idx], frame = OverlayGeometry.frame(of: host.panel.display)
+        var next: [String: Question] = [:]
+        let now = clock()
+        for card in cards {
+            guard let id = card["id"] as? String, !id.isEmpty, let local = Self.place(card) else { continue }
+            let place = local.offsetBy(dx: frame.minX, dy: frame.minY).intersection(frame)
+            guard !place.isEmpty else { continue }
+            if let old = host.questions[id], old.place == place { next[id] = old }
+            else { next[id] = Question(place: place, since: now) }
+        }
+        guard next != host.questions else { return }
+        hosts[idx].questions = next
+        hosts[idx].onDesktop = isOnDesktop(host.panel)
+        if !isInteractive && !host.panel.ignoresMouseEvents { host.panel.ignoresMouseEvents = true }
+        publishPlaces()
+    }
+
+    /// A drive click must be refused even before the pointer reaches the question.
+    private func publishPlaces() {
+        hasQuestions = hosts.contains { !$0.questions.isEmpty }
+        let places = isInteractive ? displays.map(OverlayGeometry.frame(of:))
+            : hosts.filter(\.onDesktop).flatMap { $0.questions.values.map(\.place) }
+        OwnWindows.setTakingClicks(hidden ? [] : places, source: "screen-layer")
+    }
+
+    /// Shares the overlay's pointer and clock tick. Never take over a press that began elsewhere.
+    func step(pointer: CGPoint, pressed: Bool) {
+        guard hasQuestions, !isInteractive else { return }
+        let now = clock()
+        for idx in hosts.indices where !hosts[idx].questions.isEmpty {
+            let panel = hosts[idx].panel
+            let here = isOnDesktop(panel)
+            if hosts[idx].onDesktop != here {
+                hosts[idx].onDesktop = here
+                if here {
+                    for id in hosts[idx].questions.keys { hosts[idx].questions[id]?.since = now }
+                }
+                publishPlaces()
+            }
+            var take = false
+            if here && (!pressed || !panel.ignoresMouseEvents) {
+                for question in hosts[idx].questions.values where question.place.contains(pointer) {
+                    // A new question can lie over an older one.
+                    take = now - question.since >= 0.5
+                    if !take { break }
+                }
+            }
+            if panel.ignoresMouseEvents == take { panel.ignoresMouseEvents = !take }
+        }
+    }
+
     // MARK: - Interactive Mode (Click-Through ↔ Drawing/Editing)
 
-    /// Toggles between click-through at rest (`false`) and live interactive mode (`true`).
+    /// Takes the pen out or puts it away.
     public func toggleInteractive() {
         setInteractive(!isInteractive)
     }
@@ -588,14 +665,8 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
                 host.webView.removeAllToolTips()  // nothing tells it that your pointer left
             }
         }
-        if interactive {
-            let rects = displays.map(OverlayGeometry.frame(of:))
-            OwnWindows.setTakingClicks(rects, source: "screen-layer")
-            installEscapeMonitor()
-        } else {
-            OwnWindows.setTakingClicks([], source: "screen-layer")
-            removeEscapeMonitor()
-        }
+        publishPlaces()
+        if interactive { installEscapeMonitor() } else { removeEscapeMonitor() }
         if interactive { hosts.forEach(tellTaken) }
         if notifyWebView {
             evaluateInAll(Self.scriptForSetInteractive(interactive))
@@ -874,6 +945,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
         hosts[idx].ready = false
+        questions([], on: idx)
         webView.reload()
     }
 
@@ -892,6 +964,9 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         let payload = dict["payload"] as? [String: Any] ?? [:]
 
         switch type {
+        case "decision:places":
+            guard !hidden, let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
+            questions(payload["cards"] as? [[String: Any]] ?? [], on: idx)
         case "drawing:new":
             guard let webView, let isNew = payload["isNew"] as? Bool else { return }
             newOn.removeAll { $0 === webView }

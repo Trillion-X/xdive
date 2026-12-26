@@ -86,6 +86,102 @@ import WebKit
         }
     }
 
+    @MainActor @Test func onlyThePersonCanPressAQuestionAndOnlyOnceItHasSettled() throws {
+        let layer = ScreenLayerHostController()
+        var now = 1.0, here = true
+        layer.opensWindows = false
+        layer.clock = { now }
+        layer.isOnDesktop = { _ in here }
+        let other = DisplayGeometry(id: 7, x: -1200, y: -800, widthPt: 1200, heightPt: 800, scale: 2)
+        layer.rebuild(on: [DrawingPage.left, other], service: nil)
+        defer { layer.hide() }
+        let panel = try #require(layer.hostedPanels.last), web = try #require(layer.hostedWebViews.last)
+        let point = CGPoint(x: -1050, y: -700)
+        func show(_ x: Int, id: String = "ask") {
+            let card: [String: Any] = ["id": id, "x": x, "y": 80, "width": 360, "height": 270]
+            layer.handleScriptMessage(body: ["type": "decision:places", "payload": ["cards": [card]]], from: web)
+        }
+        func refused(_ p: CGPoint) -> Bool {
+            let own = OwnWindows.snapshot()
+            let target: [String: Any] = [kCGWindowOwnerPID as String: NSNumber(value: 500),
+                kCGWindowBounds as String: ["X": -1200, "Y": -800, "Width": 1200, "Height": 800] as [String: CGFloat]]
+            let stack = Executor.clickStack([target], target: 500, own: 700, ownClickThrough: own.clickThrough, ownTakingClicks: own.takingClicks)
+            return CaptureSource.offWindow([OSEvent(.mouseDown, x: p.x, y: p.y)], stack: stack, pointer: (0, 0)) != nil
+        }
+
+        #expect(!refused(point))
+        show(100)
+        #expect(panel.ignoresMouseEvents && refused(point), "even before the pointer gets there")
+        #expect(!refused(CGPoint(x: -1101, y: -700)))
+        now += 0.49
+        layer.step(pointer: point, pressed: false)
+        #expect(panel.ignoresMouseEvents)
+        show(100)
+        now += 0.02
+        layer.step(pointer: point, pressed: true)
+        #expect(panel.ignoresMouseEvents, "a press in progress belongs to the window underneath")
+        layer.step(pointer: point, pressed: false)
+        #expect(!panel.ignoresMouseEvents && layer.hostedPanels[0].ignoresMouseEvents)
+        #expect(!panel.canBecomeKey && !panel.canBecomeMain && panel.becomesKeyOnlyIfNeeded && web.acceptsFirstMouse(for: nil))
+        layer.step(pointer: .zero, pressed: false)
+        #expect(panel.ignoresMouseEvents && refused(point))
+        show(110)
+        layer.step(pointer: point, pressed: false)
+        #expect(panel.ignoresMouseEvents, "a new place gets its own half second")
+        now += 1
+        show(110, id: "next")
+        layer.step(pointer: point, pressed: false)
+        #expect(panel.ignoresMouseEvents, "a new question in the same place waits too")
+        now += 1
+        layer.step(pointer: point, pressed: false)
+        #expect(!panel.ignoresMouseEvents)
+        here = false
+        layer.step(pointer: point, pressed: false)
+        #expect(panel.ignoresMouseEvents && !refused(point))
+        here = true
+        layer.step(pointer: point, pressed: false)
+        #expect(panel.ignoresMouseEvents && refused(point))
+        now += 1
+        layer.step(pointer: point, pressed: false)
+        #expect(!panel.ignoresMouseEvents)
+        layer.handleScriptMessage(body: ["type": "decision:places", "payload": ["cards": []]], from: web)
+        #expect(panel.ignoresMouseEvents && !refused(point))
+        show(100)
+        layer.setInteractive(true)
+        layer.step(pointer: .zero, pressed: false)
+        #expect(!panel.ignoresMouseEvents && panel.canBecomeKey && refused(CGPoint(x: -1180, y: -790)))
+        layer.setInteractive(false)
+        #expect(refused(point) && !refused(CGPoint(x: -1180, y: -790)))
+        layer.webView(web, didCommit: nil)
+        #expect(!refused(point))
+        show(100)
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        show(100)
+        #expect(!refused(point), "a page from an unplugged screen cannot take a press")
+    }
+
+    @MainActor @Test func theBundledPageProtectsTheVisiblePartOfAQuestionUntilHidden() async throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.isOnDesktop = { _ in true }
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        let web = try #require(layer.hostedWebViews.first)
+        let place = CGRect(x: 1000, y: 210, width: 200, height: 240)
+        func protected() -> Bool { OwnWindows.snapshot().takingClicks.contains(place) }
+        let card: [String: Any] = ["id": "ask", "kind": "decision", "x": 1000, "y": 210, "width": 360, "height": 240,
+                                   "data": ["recipe": ["title": "Which drink?", "choices": ["Tea", "Coffee"]]]]
+        for _ in 0..<500 where try await web.evaluateJavaScript("Boolean(window.xdiveLayerBridge)") as? Bool != true { try await Task.sleep(for: .milliseconds(10)) }
+        let put = try #require(ScreenLayerHostController.scriptForPutItem(card))
+        _ = try await web.evaluateJavaScript(put + "0")
+        for _ in 0..<100 where !protected() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(protected() && !layer.isInteractive)
+        layer.hide()
+        #expect(!protected())
+        layer.handleScriptMessage(body: ["type": "decision:places", "payload": ["cards": [card]]], from: web)
+        #expect(!protected(), "a late message cannot bring a hidden panel back")
+    }
+
     @MainActor
     @Test func allOverlayPanelsDefaultToReadOnlySharingWhileCaptureFilterControlsModelVisibility() {
         _ = NSApplication.shared

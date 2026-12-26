@@ -286,6 +286,23 @@ body {
 .sl-root[data-interactive=false] .sl-item-card {
   pointer-events: none !important;
 }
+.sl-root[data-interactive=false] .sl-item-card[data-waiting] .sl-a2ui-body {
+  pointer-events: auto;
+  cursor: default;
+}
+.sl-root[data-interactive=false] .sl-item-card[data-waiting] .sl-a2ui-body > * {
+  pointer-events: none;
+}
+.sl-root[data-interactive=false] .sl-item-card[data-waiting] .sl-a2ui-decision:not(.is-resolved) [data-decision-choice]:enabled {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.sl-root[data-interactive=false] .sl-item-card[data-item-kind=decision] [data-decision-choice]:disabled {
+  opacity: 0.45;
+}
+.sl-root[data-interactive=false] .sl-item-card[data-item-kind=decision] :is(.sl-item-actions, .sl-item-more, .sl-item-comments-popover, .sl-item-why-tooltip, .sl-item-resize, .sl-improve-bar, .sl-a2ui-citations, .sl-reactions-bar, .sl-a2ui-kbd, .is-resolved .sl-a2ui-decision-choices, .sl-a2ui-field, input, textarea, select, .sl-a2ui-body button:not([data-decision-choice])) {
+  display: none;
+}
 .sl-viewport {
   position: absolute;
   inset: 0;
