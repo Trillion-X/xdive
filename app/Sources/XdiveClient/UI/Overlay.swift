@@ -700,7 +700,7 @@ struct OverlayRootView: View {
     @ViewBuilder
     private func card(time: Double) -> some View {
         if let c = model.confirm, !model.isAskedOnStage {
-            ConfirmPill(summary: c.words, exactly: c.exactly, remaining: c.remaining(at: time),
+            ConfirmPill(c, remaining: c.remaining(at: time),
                         onApprove: { model.answerConfirm(true, source: $0, to: c.id) }, onCancel: { model.answerConfirm(false, to: c.id) })
                 .id(c.id)  // a press that began on another question says nothing to this one
         } else if let notice = model.notice {

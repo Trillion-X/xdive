@@ -402,7 +402,7 @@ struct EveryScreenPictures {
         for (name, model) in [("waiting", asks), ("unknown", asks), ("mail", mail), ("purchase", purchase), ("delete", deletion), ("notice", tells)] {
             try await draw("screen-overlay--\(name)", .none, size: CGSize(width: 560, height: 220)) {
                 Group {
-                    if let c = model.confirm { ConfirmPill(summary: c.words, exactly: c.exactly, remaining: 13, onApprove: { _ in }, onCancel: {}) }
+                    if let c = model.confirm { ConfirmPill(c, remaining: 13, onApprove: { _ in }, onCancel: {}) }
                     if let notice = model.notice { NoticePill(notice: notice) { _ in } }
                 }
                 .frame(width: 560, height: 220).background(desk)

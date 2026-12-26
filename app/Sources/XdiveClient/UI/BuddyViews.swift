@@ -241,6 +241,18 @@ public struct FloatingListeningWaveView: View {
 }
 
 /// Floating Liquid Glass status capsule under the companion:
+private struct PillFace: View {
+    let id: String?
+
+    var body: some View {
+        if let id {
+            LivingActorAvatar(actorId: id, size: 20)
+        } else {
+            XdiveLogoShape().fill(Theme.Palette.ink).frame(width: 17, height: 17).accessibilityHidden(true)
+        }
+    }
+}
+
 /// Shows a compact living wave when listening (zero redundant "Listening" text),
 /// a clean resume-talking waveform action when paused, or calm state text + quiet stop control while working/thinking.
 public struct LabelPill: View {
@@ -308,11 +320,7 @@ public struct LabelPill: View {
         }()
 
         HStack(spacing: 8) {
-            if let actor {
-                LivingActorAvatar(actorId: actor.id, size: 20)
-            } else {
-                XdiveLogoShape().fill(Theme.Palette.ink).frame(width: 17, height: 17)
-            }
+            PillFace(id: actor?.id)
             if state == .listening {
                 if speakerVerified {
                     Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.Palette.landed)
@@ -390,7 +398,22 @@ public struct LabelPill: View {
 /// What would happen, word for word. Whoever says yes could read all of it: more than eight lines scroll.
 public struct WordForWord: View {
     let words: String
-    public init(_ words: String) { self.words = words }
+    let action: String
+    public init(_ words: String, action: String = "") {
+        self.words = words
+        self.action = action
+    }
+
+    /// Only a button press can carry fields read from its window. A shell line may also contain a colon.
+    var fields: [(String, String)]? {
+        guard action.hasPrefix("Press \"") || action.hasPrefix("Double-click \"") else { return nil }
+        let lines = words.components(separatedBy: "\n")
+        let fields = lines.compactMap { line -> (String, String)? in
+            guard let split = line.range(of: ": "), !line[..<split.lowerBound].isEmpty else { return nil }
+            return (String(line[..<split.upperBound]), String(line[split.upperBound...]))
+        }
+        return fields.count == lines.count ? fields : nil
+    }
 
     /// How many there are, with 60 letters on each.
     static func lines(_ words: String) -> Int {
@@ -399,7 +422,16 @@ public struct WordForWord: View {
 
     public var body: some View {
         let all = Text(verbatim: words).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.Palette.ink2)
-        if Self.lines(words) > 8 {
+        if let fields {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(fields.indices, id: \.self) { i in
+                    (Text(verbatim: fields[i].0).foregroundColor(Theme.Palette.ink2)
+                     + Text(verbatim: fields[i].1).foregroundColor(Theme.Palette.ink))
+                        .font(Theme.Typography.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else if Self.lines(words) > 8 {
             // Eight and a half of them are to be seen: the half one says that it goes on.
             ScrollView { all }.frame(height: 119)
         } else {
@@ -411,15 +443,26 @@ public struct WordForWord: View {
 /// What an AI wants to do, Cancel with the time that is left, and Allow. Only the person answers it.
 public struct ConfirmPill: View {
     public let summary: String
+    let faceID: String?
+    let action: String
     /// What would happen, word for word. Whoever says yes to a command has read it.
     public var exactly: String?
     public let remaining: Double
     public var onApprove: (BuddyModel.ConfirmSource) -> Void
     public var onCancel: () -> Void
 
-    public init(summary: String, exactly: String? = nil, remaining: Double,
+    public init(_ question: BuddyModel.Confirm, remaining: Double,
+                onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void) {
+        self.init(summary: question.words, exactly: question.exactly, remaining: remaining,
+                  who: question.who, action: question.summary, onApprove: onApprove, onCancel: onCancel)
+    }
+
+    public init(summary: String, exactly: String? = nil, remaining: Double, who: String? = nil, action: String = "",
                 onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void)
     {
+        let name = who?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        faceID = name.isEmpty || name.lowercased() == "xdive" ? nil : BuddyModel.Confirm.name(name)
+        self.action = action
         self.summary = summary
         self.exactly = exactly
         self.remaining = remaining
@@ -430,10 +473,11 @@ public struct ConfirmPill: View {
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
         HStack(spacing: 8) {
+            PillFace(id: faceID)
             CappedWidthLayout(maxWidth: 420) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).fixedSize(horizontal: false, vertical: true)
-                    if let exactly { WordForWord(exactly) }
+                    if let exactly { WordForWord(exactly, action: action) }
                     Text(BuddyModel.Confirm.noAnswer).font(Theme.Typography.callout).foregroundStyle(Theme.Palette.ink2)
                 }
             }

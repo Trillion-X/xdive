@@ -2739,7 +2739,7 @@ struct PopoverView: View {
                     }
                 }
                 .padding(.top, 12)
-                if let exactly = asks?.exactly { WordForWord(exactly).padding(.top, 8) }
+                if let asks, let exactly = asks.exactly { WordForWord(exactly, action: asks.summary).padding(.top, 8) }
 
                 // Spacious, zero-duplication action row: pure "Allow" beside subtle "Stop".
                 if needsApproval {

@@ -161,7 +161,7 @@ enum Shots {
             let long = (1...24).map { "rm ~/Downloads/holiday-\($0).zip" }.joined(separator: "\n")
             w = NSWindow(contentViewController: NSHostingController(rootView: ConfirmPill(
                 summary: name.hasSuffix("long") ? "Juno wants to tidy up Downloads." : "Juno wants to list files in Downloads.", exactly: name.hasSuffix("long") ? long : "ls -lt ~/Downloads",
-                remaining: 104, onApprove: { _ in }, onCancel: {}
+                remaining: 104, who: "Juno", onApprove: { _ in }, onCancel: {}
             ).padding(40).background(isDark ? srgb(0x1B1D22) : srgb(0xC9D3DE)).environment(\.colorScheme, scheme)))
             w.styleMask = [.borderless]
             w.appearance = appearance

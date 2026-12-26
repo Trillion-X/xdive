@@ -110,6 +110,35 @@ import XdiveCore
         #expect(abs(hundred - eight) < 30, "a hundred lines take no more room than eight: \(eight), \(hundred)")
     }
 
+    @Test func confirmationAndWorkShareTheSameBareMark() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/XdiveClient/UI/BuddyViews.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let pill = try #require(source.components(separatedBy: "public struct ConfirmPill: View {").last)
+        #expect(pill.contains("PillFace("))
+        #expect(source.components(separatedBy: "PillFace(").count >= 3)
+    }
+
+    @Test func theFaceBelongsToTheQuestion() {
+        func face(_ who: String?) -> String? {
+            let c = BuddyModel.Confirm(id: "check", summary: "Send", total: 9, start: 0, who: who)
+            return ConfirmPill(c, remaining: 9, onApprove: { _ in }, onCancel: {}).faceID
+        }
+        #expect(face("Ada") == "Ada" && face("codex-mcp-client") == "Codex")
+        #expect(face("xdive") == nil && face(nil) == nil)
+    }
+
+    @Test func onlyCommandsKeepFixedWidthLetters() {
+        func width(_ summary: String, _ text: String) -> CGFloat {
+            let question = BuddyModel.Confirm(id: "check", summary: summary, exactly: text, total: 9, start: 0, who: "Ada")
+            return NSHostingView(rootView: ConfirmPill(question, remaining: 9, onApprove: { _ in }, onCancel: {})).fittingSize.width
+        }
+        let narrow = "Item: " + String(repeating: "i", count: 32)
+        let wide = "Item: " + String(repeating: "W", count: 32)
+        #expect(width("Press \"Delete\"", wide) > width("Press \"Delete\"", narrow) + 40)
+        #expect(width("Run a command", wide) == width("Run a command", narrow))
+    }
+
     /// Return still on its way from the agent's typed line must not press Allow:
     /// the pill has Esc for Cancel and no default action. (Read from the
     /// source: SwiftUI does not expose a view's shortcuts.)
