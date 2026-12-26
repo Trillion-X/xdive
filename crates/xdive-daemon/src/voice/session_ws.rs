@@ -2247,6 +2247,15 @@ fn handle_text_frame(
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let catalog = TransportCatalog::load_from_roots(&state.discovery_roots_list()).unwrap_or_else(TransportCatalog::fallback_default);
+            let registry = default_transport_registry(catalog);
+            // Every other kind connects to an address of its own, most of them a company's. Only the person's app may do that.
+            let connects_elsewhere = registry.resolve_descriptor(requested).is_ok_and(|it| it.kind != "cascaded_duplex");
+            if connects_elsewhere && !sess.is_owner && state.owner_token().is_some() {
+                let why = "Only the person picks who hears them live. Ask them to do it in Settings.";
+                send_envelope(tx, "live.state", Some(&sess.session_id), started, json!({ "on": false, "error": "E_ONLY_THE_PERSON", "message": why, "permanent": true }));
+                return;
+            }
             if let Some(speak) = data.get("speak").and_then(|v| v.as_bool()) {
                 let mut patch = Map::new();
                 patch.insert("speak_replies".to_string(), Value::Bool(speak));
@@ -2257,9 +2266,6 @@ fn handle_text_frame(
             if let Some(prev) = prev_transport {
                 prev.close(1000, "restarted");
             }
-            let catalog = TransportCatalog::load_from_roots(&state.discovery_roots_list())
-                .unwrap_or_else(TransportCatalog::fallback_default);
-            let registry = default_transport_registry(catalog);
             let live_cancel = TurnCancelToken::new();
             let creds = Arc::new(EnvCredentialProvider);
             let live_tools = declared_live_tools();

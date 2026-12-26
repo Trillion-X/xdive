@@ -1030,6 +1030,10 @@ struct SettingsPrivacyPane: View {
     private var memorySection: some View {
         let totalCount = memoryContents.preferences.count + memoryContents.tasks.count
         return SettingsSection(title: "Local memory") {
+            if let problem = capabilities.problem {
+                NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true) { capabilities.problem = nil }
+                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+            }
             SettingsToggleRow(
                 title: "Remember recent tasks and preferences",
                 help: SettingsHelpCatalog.localMemory,
@@ -1176,6 +1180,7 @@ struct SettingsShortcutsPane: View {
                     help: SettingsHelpCatalog.shortcuts
                 ) {
                     ShortcutRecorder(
+                        spokenName: "Push to talk",
                         current: state.companion.talk,
                         others: [state.companion.stop, state.companion.open],
                         clearable: false
@@ -1190,6 +1195,7 @@ struct SettingsShortcutsPane: View {
                     subtitleColor: P.cutaway
                 ) {
                     ShortcutRecorder(
+                        spokenName: "Open command box",
                         current: state.companion.open,
                         others: [state.companion.talk, state.companion.stop],
                         clearable: true
@@ -1208,6 +1214,7 @@ struct SettingsShortcutsPane: View {
                     subtitleColor: P.cutaway
                 ) {
                     ShortcutRecorder(
+                        spokenName: "Extra stop shortcut",
                         current: state.companion.stop,
                         others: [state.companion.talk, state.companion.open],
                         clearable: true
@@ -1239,7 +1246,6 @@ struct SettingsVoicePane: View {
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
     @ViewState private var microphoneList: [AudioInputDevice] = []
-    @ViewState private var serverVoices: [VoiceChoice] = []
 
     var body: some View {
         let micOptions: [ScreenLookDropdownOption<String>] = {
@@ -1252,22 +1258,6 @@ struct SettingsVoicePane: View {
             if let uid = state.companion.microphoneUID,
                MicrophoneChoice.resolve(uid: uid, in: microphoneList) == nil {
                 list.append(ScreenLookDropdownOption(value: uid, label: "Not connected (system default)", symbol: "mic.slash"))
-            }
-            return list
-        }()
-
-        let voiceOptions: [ScreenLookDropdownOption<String>] = {
-            var list: [ScreenLookDropdownOption<String>] = [
-                ScreenLookDropdownOption(value: "", label: "Built-in voice", symbol: "waveform")
-            ]
-            if state.voiceEngine == .voiceServer {
-                list.append(contentsOf: serverVoices.map {
-                    ScreenLookDropdownOption(value: $0.id, label: ScreenLookLabels.cleanVoiceLabel($0.label), symbol: "waveform")
-                })
-            } else {
-                list.append(contentsOf: SpeechSettings.cloudVoices.map {
-                    ScreenLookDropdownOption(value: $0, label: $0.capitalized, symbol: "waveform")
-                })
             }
             return list
         }()
@@ -1298,9 +1288,12 @@ struct SettingsVoicePane: View {
                 }
             }
 
+            if let problem = state.voiceProblem ?? capabilities.problem {
+                NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true) { (state.voiceProblem, capabilities.problem) = (nil, nil) }
+            }
             VoiceStackSettingsSection(state: state)
 
-            VoiceSpeechPrivacyAndModelsSection(state: state)
+            SpeechModelsOnThisMac()
 
             SettingsSection(title: "Voice & Audio") {
                 SettingsToggleRow(
@@ -1319,39 +1312,22 @@ struct SettingsVoicePane: View {
                     isOn: Binding(
                         get: { state.voiceOn },
                         set: { enabled in
+                            let before = state.voiceOn
                             state.voiceOn = enabled
-                            state.syncVoiceSettings(speakReplies: enabled)
+                            state.syncVoiceSettings(speakReplies: enabled) { state.voiceOn = before }
                         }
                     )
                 )
-
-                SettingsRow(title: "Voice") {
-                    ScreenLookDropdown(
-                        selection: Binding(
-                            get: { state.voiceName },
-                            set: { picked in
-                                state.voiceName = picked
-                                state.syncVoiceSettings(ttsVoice: picked)
-                            }
-                        ),
-                        options: voiceOptions,
-                        placeholder: "Built-in voice",
-                        minWidth: 160,
-                        maxWidth: 224,
-                        accessibilityLabel: "Voice"
-                    )
-                    .disabled(!state.voiceOn)
-                    .task { serverVoices = await VoiceServerSpeech.voices() }
-                }
 
                 SettingsRow(title: "Speech rate") {
                     ScreenLookSliderRow(
                         value: Binding(
                             get: { state.voiceRate },
                             set: { rate in
+                                let before = state.voiceRate
                                 state.voiceRate = rate
                                 // Map 0...1 UI slider to 0.75...1.35 Kokoro speed
-                                state.syncVoiceSettings(speechRate: 0.75 + (rate * 0.60))
+                                state.syncVoiceSettings(speechRate: 0.75 + (rate * 0.60)) { state.voiceRate = before }
                             }
                         ),
                         minLabel: "Slow",
@@ -1395,6 +1371,7 @@ struct SettingsVoicePane: View {
         .refreshesWhenSeen {
             let microphones = state.microphones
             microphoneList = await Task.detached { microphones.inputDevices() }.value
+            await state.refreshVoiceSettings()
         }
     }
 }
@@ -1452,63 +1429,30 @@ struct SettingsAboutPane: View {
     }
 }
 
-// MARK: - Voice Privacy & Local Models (avoids duplicating VoiceStackSettingsSection STT picker)
+// MARK: - Speech models on this Mac
 
-private struct VoiceSpeechPrivacyAndModelsSection: View {
-    @ObservedWhileSeen var state: AppState
+private struct SpeechModelsOnThisMac: View {
     @StateObject private var models = SpeechModels()
 
     var body: some View {
-        let languageOptions = BrainLaunch.Voice.languages.map {
-            ScreenLookDropdownOption(value: $0.code, label: $0.name, symbol: "globe")
-        }
-
-        VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            SettingsSection(title: "Speech privacy") {
-                SettingsToggleRow(
-                    title: "Voice stays on this computer",
-                    subtitle: LocalSpeechModel.named(state.speechModel).map { "Using \($0.name) on this computer" },
-                    help: SettingsHelpCatalog.voiceLocal,
-                    isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })
-                )
-
-                SettingsRow(
-                    title: "Recognition language",
-                    help: SettingsHelpCatalog.voiceLanguage
-                ) {
-                    ScreenLookDropdown(
-                        selection: Binding(get: { state.voiceLanguage }, set: { code in
-                            state.voiceLanguage = code
-                            state.brainSettingsChanged()
-                        }),
-                        options: languageOptions,
-                        placeholder: "English",
-                        minWidth: 150,
-                        maxWidth: 220,
-                        accessibilityLabel: "Recognition language"
-                    )
+        // The engines above are the models on this Mac; this list needs a downloader to offer.
+        if models.available {
+            SettingsSection(title: "Models on this computer") {
+                if models.needsRuntime {
+                    SettingsRow(
+                        title: "On-device speech runtime",
+                        subtitle: "Reinstall xdive to add it"
+                    ) {
+                        Text("Unavailable")
+                            .font(T.caption)
+                            .foregroundStyle(P.ink3)
+                    }
+                }
+                ForEach(LocalSpeechModel.all) { m in
+                    modelRow(m)
                 }
             }
             .onAppear { models.refresh() }
-
-            // The engines above are the models on this Mac; this list needs a downloader to offer.
-            if models.available {
-                SettingsSection(title: "Models on this computer") {
-                    if models.needsRuntime {
-                        SettingsRow(
-                            title: "On-device speech runtime",
-                            subtitle: "Reinstall xdive to add it"
-                        ) {
-                            Text("Unavailable")
-                                .font(T.caption)
-                                .foregroundStyle(P.ink3)
-                        }
-                    }
-                    ForEach(LocalSpeechModel.all) { m in
-                        modelRow(m)
-                    }
-                }
-            }
         }
     }
 
@@ -1535,7 +1479,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
                     WaitRing()
                 case .missing, .failed:
                     ScreenLookTactileButton(title: "Download", variant: .secondary) {
-                        models.install(m.id) { state.speechModel = m.id }
+                        models.install(m.id) {}
                     }
                     .disabled(models.working != nil || models.needsRuntime)
                 case .downloading(let p):
@@ -1547,12 +1491,11 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
                         models.cancel()
                     }
                 case .ready:
-                    if state.speechModel == m.id {
-                        StatusPill("In use", tone: P.landed)
-                    }
                     ScreenLookTactileButton(title: "Remove", variant: .destructive) {
-                        if state.speechModel == m.id { state.speechModel = "" }
-                        models.remove(m.id)
+                        Task {
+                            let words = BigQuestionWords("Remove \(m.name)?", text: "You can download it again.", press: "Remove", later: "Keep it", takesAway: true)
+                            if await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("waveform") }).answer == .press { models.remove(m.id) }
+                        }
                     }
                     .disabled(models.working != nil)
                 }
@@ -2706,10 +2649,6 @@ struct SettingsHarnessesPane: View {
     @ObservedWhileSeen var navigation: SettingsNavigationState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
-    @ViewState private var selectedIDs: Set<String> = []
-    @ViewState private var selectedPayload: SelectedHarnessesPayload = SelectedHarnessesPayload()
-    @ViewState private var wasNotSaved = false
-
     @ViewState private var activeKindFilter: String? = nil
     @ViewState private var searchQuery: String = ""
     @ViewState private var expandedItemID: String? = nil
@@ -2782,9 +2721,6 @@ struct SettingsHarnessesPane: View {
     var body: some View {
         SettingsPaneScroll(pane: .harnesses, onCompactTitleChange: onCompactTitleChange) {
             finder
-            if wasNotSaved {
-                NoticeLine("That wasn't saved", symbol: "exclamationmark.triangle", isProblem: true, press: "Try again", act: persistSelectedHarnesses)
-            }
             let here = filteredItems.filter(isItemReady), others = filteredItems.filter { !isItemReady($0) }
             if !here.isEmpty { list(here, title: "On this computer") }
             if !others.isEmpty { list(others, title: "More") }
@@ -2818,25 +2754,7 @@ struct SettingsHarnessesPane: View {
         if state.peerCatalog?.groups.isEmpty ?? true {
             localCatalogGroups = AppState.fallbackPeerCatalogFromLocalFiles().groups
         }
-        Task { await reloadAll() }
-    }
-
-    @MainActor
-    private func reloadAll() async {
-        await state.refreshPeerCatalog()
-        let saved = await state.fetchSelectedHarnesses()
-        selectedPayload = saved
-        let savedSet = saved.allSelectedIDs
-        if savedSet.isEmpty {
-            let catalogMarked = Set(allItems.filter { $0.selected == true }.map(\.id))
-            if !catalogMarked.isEmpty {
-                selectedIDs = catalogMarked
-            } else {
-                selectedIDs = Set(allItems.filter { isItemReady($0) }.map(\.id))
-            }
-        } else {
-            selectedIDs = savedSet
-        }
+        Task { await state.refreshPeerCatalog() }
     }
 
     // MARK: - The list: each AI once
@@ -2866,13 +2784,9 @@ struct SettingsHarnessesPane: View {
     private func row(_ item: PeerCatalogItem) -> some View {
         let isReady = isItemReady(item), isOpen = expandedItemID == item.id
         SettingsRow(title: item.name, leading: AnyView(ProviderLogoView(provider: item.id, maker: item.provider, size: 20).frame(width: 24, height: 24))) {
-            HStack(spacing: Theme.Space.s12) {
+            Group {
                 if isReady {
                     ScreenLookTactileButton(symbol: "slider.horizontal.3", variant: .subtle, isOpen: isOpen, tooltip: "Set up", accessibilityLabelText: "Set up \(item.name)") { toggle(item) }
-                    ScreenLookSwitchButton(isOn: Binding(get: { selectedIDs.contains(item.id) }, set: { isOn in
-                        if isOn { selectedIDs.insert(item.id) } else { selectedIDs.remove(item.id) }
-                        persistSelectedHarnesses()
-                    }), accessibilityLabel: item.name)
                 } else {
                     ScreenLookTactileButton(title: isOpen ? "Done" : "Set up", variant: .secondary, isOpen: isOpen) { toggle(item) }
                 }
@@ -2898,41 +2812,6 @@ struct SettingsHarnessesPane: View {
         withAnimation(Theme.Motion.snappy) {
             expandedItemID = expandedItemID == item.id ? nil : item.id
             if expandedItemID != nil { loadContextEditor(for: item) }
-        }
-    }
-
-    private func persistSelectedHarnesses() {
-        var turnIDs: [String] = []
-        var streamIDs: [String] = []
-        var otherIDs: [String] = []
-        for item in allItems where selectedIDs.contains(item.id) {
-            let k = item.harnessKind.lowercased()
-            if k == "stream" || k.contains("stream") || k.contains("realtime") || k.contains("duplex") {
-                streamIDs.append(item.id)
-            } else if k == "turn" || k.isEmpty {
-                turnIDs.append(item.id)
-            } else {
-                otherIDs.append(item.id)
-            }
-        }
-        // Preserve any IDs not currently in catalog
-        let known = Set(allItems.map(\.id))
-        for id in selectedIDs where !known.contains(id) {
-            otherIDs.append(id)
-        }
-        let hidden = allItems.map(\.id).filter { !selectedIDs.contains($0) }
-        let payload = SelectedHarnessesPayload(
-            schemaVersion: 1,
-            completedOnboardingMultiselect: true,
-            selectedTurnIDs: turnIDs.sorted(),
-            selectedStreamIDs: streamIDs.sorted(),
-            selectedIDs: Array(selectedIDs).sorted(),
-            hiddenIDs: hidden,
-            importedCatalogPacks: selectedPayload.importedCatalogPacks
-        )
-        selectedPayload = payload
-        Task { @MainActor in
-            wasNotSaved = await !state.saveSelectedHarnesses(payload)
         }
     }
 
@@ -3125,17 +3004,7 @@ struct SettingsHarnessesPane: View {
         let envVar = customAPIKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines)
         let secret = customAPIKeySecret.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if !secret.isEmpty {
-            let account = envVar.isEmpty
-                ? (customName.uppercased().replacingOccurrences(of: " ", with: "_") + "_API_KEY")
-                : envVar
-            guard KeychainStore.save(secret, account: account) else {
-                customProblem = "Your Keychain didn't take the key."
-                return
-            }
-            state.keySaved()
-            customAPIKeyEnv = account
-        }
+        let account = envVar.isEmpty && !secret.isEmpty ? customName.uppercased().replacingOccurrences(of: " ", with: "_") + "_API_KEY" : envVar
 
         let req = CustomAdapterRegistrationRequest(
             name: customName,
@@ -3144,16 +3013,16 @@ struct SettingsHarnessesPane: View {
             endpointURL: isURL ? trimmedTarget : nil,
             command: isURL || trimmedTarget.isEmpty ? nil : trimmedTarget,
             defaultModel: customDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : customDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines),
-            apiKeyEnv: customAPIKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : customAPIKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines)
+            apiKeyEnv: account.isEmpty ? nil : account
         )
 
         customSubmitting = true
         customProblem = nil
         Task { @MainActor in
-            let result = await state.registerCustomAdapter(req)
+            let problem = await state.add(req, key: secret)
             customSubmitting = false
-            customProblem = result.ok ? nil : result.message
-            if result.ok {
+            customProblem = problem
+            if problem == nil {
                 adding = nil
                 customName = ""
                 customDialect = ""

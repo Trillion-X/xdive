@@ -132,7 +132,7 @@ import Testing
             for staysHere in [true, false] {
                 let desk = desk(clicked: [])
                 desk.screen = false
-                if staysHere { desk.state.voiceLocal = true } else { desk.state.aiList.press(ai: "ai:ada") }
+                if staysHere { desk.state.brainReportsVoiceLocal = true } else { desk.state.aiList.press(ai: "ai:ada") }
                 talks(desk.state)
                 #expect(desk.mic.isOpen && desk.state.peerDispatchError == nil && !desk.state.answerIsProblem, "\(way), the voice stays here: \(staysHere)")
             }

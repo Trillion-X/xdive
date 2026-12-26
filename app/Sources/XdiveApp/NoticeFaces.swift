@@ -24,5 +24,6 @@ extension NoticeFaces {
 /// What a big question of xDive is about, as it stands in the light.
 @MainActor enum BigQuestionThing {
     static func face(_ id: String) -> some View { LivingActorAvatar(actorId: id, size: 92, showCornerBadge: false) }
+    static func symbol(_ name: String) -> some View { Image(systemName: name).font(.system(size: 52, weight: .light)).foregroundStyle(Theme.Palette.ink2).frame(width: 92, height: 92) }
     static func icon(_ picture: NSImage) -> some View { Image(nsImage: picture).resizable().frame(width: 92, height: 92) }
 }

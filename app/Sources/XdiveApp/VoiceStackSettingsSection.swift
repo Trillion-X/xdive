@@ -259,7 +259,8 @@ final class VoiceStackStore: ObservableObject {
     }
     @Published private(set) var thinkers: ThinksWith?
     @Published private(set) var isLoading = false
-    @Published private(set) var errorMessage: String?
+    @Published var errorMessage: String?
+    private var lastPick: Task<Bool, Never>?
 
     /// Shows the service that it is the person's own app that asks.
     var authToken: () -> String? = { nil }
@@ -315,9 +316,16 @@ final class VoiceStackStore: ObservableObject {
     /// Nil goes back to what the service does by itself. False: nothing changed, and `errorMessage` says why.
     @discardableResult
     func update(_ patch: [String: String?]) async -> Bool {
-        guard let now: VoiceStackSnapshot = await ask("", patch) else { return false }
-        snapshot = now
-        return true
+        // One after the other, so the pick they made last is the one that counts.
+        let before = lastPick
+        let pick = Task { () -> Bool in
+            _ = await before?.value
+            guard let now: VoiceStackSnapshot = await ask("", patch) else { return false }
+            snapshot = now
+            return true
+        }
+        lastPick = pick
+        return await pick.value
     }
 
     func registerCustomEngine(kind: String, id: String, label: String, baseURL: String, model: String) async -> Bool {
@@ -325,12 +333,19 @@ final class VoiceStackStore: ObservableObject {
         return await register(["kind": kind, "id": id, "label": label, "select": true].merging(said) { $1 })
     }
 
-    /// Its id, or nil when the service doesn't take it. `hasKey`: a key goes with it, so the way there has to be safe.
-    func addServer(name: String, address: String, hasKey: Bool) async -> String? {
+    /// Its id, or nil when the service or the Keychain doesn't take it, and `errorMessage` says which.
+    func addServer(name: String, address: String, key: String = "", keep: (String, String) -> Bool = { KeychainStore.save($0, account: $1) }) async -> String? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines), address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         // Its key goes by the id, so no two servers ever have the same one, also when they share a name.
         let id = "own-" + name.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined() + "-" + UUID().uuidString.prefix(8).lowercased()
-        guard await register(["kind": "maker", "id": id, "label": name, "base_url": address, "has_key": hasKey]) else { return nil }
+        guard await register(["kind": "maker", "id": id, "label": name, "base_url": address, "has_key": !key.isEmpty]) else { return nil }
+        // Without its key it would never answer, so it goes again. When it can't, it stands in the list, and there it can be removed.
+        guard key.isEmpty || keep(key, BrainLaunch.keyAccount(ofServer: id)) else {
+            let isGone = await removeServer(id)
+            await refreshThinkers()
+            errorMessage = isGone ? "Your Keychain didn't take the key. Try again." : "Your Keychain didn't take the key of \(name). Remove it below, then add it again."
+            return nil
+        }
         await refreshThinkers()
         return id
     }
@@ -429,6 +444,10 @@ struct VoiceStackSettingsSection: View {
     var body: some View {
         SettingsSection(title: "Voice & Ears Stack") {
             if let snap = activeSnapshot {
+                if let problem = store.errorMessage, !isAdding {
+                    NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true) { store.errorMessage = nil }
+                        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                }
                 let voiceEngineOptions = Self.engineOptions(snap.voiceEngines.map {
                     ($0.id, $0.pickerLabel, $0.billingTier == "paid" ? "Cloud, paid" : "Ready on this Mac", $0.missing)
                 })
@@ -512,8 +531,7 @@ struct VoiceStackSettingsSection: View {
                             get: { snap.active.ttsEngineId ?? snap.ttsEngines.first?.id ?? "" },
                             set: { picked in
                                 Task {
-                                    await store.update(["tts_engine_id": picked])
-                                    if let nextVoice = store.snapshot?.active.ttsVoice {
+                                    if await store.update(["tts_engine_id": picked]), let nextVoice = store.snapshot?.active.ttsVoice {
                                         state.voiceName = nextVoice
                                     }
                                 }
@@ -539,8 +557,7 @@ struct VoiceStackSettingsSection: View {
                                 return voiceOptions.first?.value ?? "default"
                             },
                             set: { picked in
-                                state.voiceName = picked
-                                Task { await store.update(["tts_voice": picked]) }
+                                Task { if await store.update(["tts_voice": picked]) { state.voiceName = picked } }
                             }
                         ),
                         options: voiceOptions,

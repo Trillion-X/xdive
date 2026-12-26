@@ -4034,55 +4034,6 @@ impl DaemonState {
         }))
     }
 
-    pub fn get_selected_harnesses(&self) -> Value {
-        let path = self.data_dir_resolved().join("selected-harnesses.json");
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                if val.is_object() {
-                    return val;
-                }
-            }
-        }
-        json!({
-            "schema_version": 1,
-            "completed_onboarding_multiselect": false,
-            "selected_turn_ids": [],
-            "selected_stream_ids": [],
-            "hidden_ids": [],
-            "imported_catalog_packs": [],
-        })
-    }
-
-    pub fn set_selected_harnesses(&self, body: &Value) -> Result<Value, DaemonError> {
-        if let Some(bad) = contains_forbidden_secret_key(body) {
-            return Err(DaemonError::BadRequest(format!(
-                "selected harnesses contains forbidden key '{bad}'"
-            )));
-        }
-        let mut doc = self.get_selected_harnesses();
-        if let (Some(dst), Some(src)) = (doc.as_object_mut(), body.as_object()) {
-            dst.insert("schema_version".into(), json!(1));
-            for k in [
-                "completed_onboarding_multiselect",
-                "selected_turn_ids",
-                "selected_stream_ids",
-                "hidden_ids",
-                "imported_catalog_packs",
-                "default_streaming_id",
-                "default_turn_id",
-            ] {
-                if let Some(v) = src.get(k) {
-                    dst.insert(k.to_string(), v.clone());
-                }
-            }
-        }
-        let path = self.data_dir_resolved().join("selected-harnesses.json");
-        let serialized = serde_json::to_string_pretty(&doc).map_err(|e| DaemonError::Internal(e.to_string()))? + "\n";
-        crate::harness_attach::atomic_write_text(&path, &serialized, 0o600)
-            .map_err(DaemonError::Internal)?;
-        Ok(json!({ "ok": true, "selected": doc }))
-    }
-
     pub fn add_custom_adapter(&self, body: &Value) -> Result<Value, DaemonError> {
         if let Some(bad) = contains_forbidden_secret_key(body) {
             return Err(DaemonError::BadRequest(format!(

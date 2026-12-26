@@ -21,7 +21,8 @@ import Testing
             state.consent = Disclosure.Consent(accepted: agreed)
             state.autoStartBrain = true
             state.brainURL = "ws://127.0.0.1:8765/v1/session"
-            state.ensureBrain = { [unowned self] _, _ in started.append(state.servesOnly ? "serves" : "runs") }  // never answers: no real service
+            // It never answers: there is no real service. The state still starts it again when this person is long gone.
+            state.ensureBrain = { [weak self] _, _ in self.map { $0.started.append($0.state.servesOnly ? "serves" : "runs") } }
             question = AskToSee(state: state, isOnStage: { [unowned self] in isOnStage }, comes: { [unowned self] in madeRoom += 1 })
             question.raise = { [unowned self] in raised.append($0) }
             question.clock = { [unowned self] in now }

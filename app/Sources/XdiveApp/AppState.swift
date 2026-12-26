@@ -1249,6 +1249,10 @@ final class AppState: ObservableObject {
             brainSettingsChanged()
         }
     }
+    /// A voice setting the service didn't take.
+    @Published var voiceProblem: String?
+    static let notSaved = "That wasn't saved. Make sure xdive is running."
+    private let (speakSaves, rateSaves) = (SavesInOrder(), SavesInOrder())
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
@@ -1561,9 +1565,6 @@ final class AppState: ObservableObject {
     }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
-    /// The voice is set to stay on this Mac: the Whisper server or a speech
-    /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
-    var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
     var brainArguments: [String] {
         BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel,
                           answerRoutes: BrainLaunch.bundledAnswerRoutesFile(
@@ -1727,8 +1728,8 @@ final class AppState: ObservableObject {
         askForDisclosure()
     }
 
-    /// Until then the service runs alone. One that runs already stays as it is.
-    private func serveUntilTheYes() { if servesOnly || !brainIsRunning() { serveOnly() } }
+    /// Until then the service runs alone. One that has keys already ends, and one without any starts.
+    private func serveUntilTheYes() { serveOnly() }
 
     /// Shown with the question when it comes back: the companies added
     /// since the user last agreed (nil on the first run).
@@ -2151,7 +2152,7 @@ final class AppState: ObservableObject {
             }
             // A reconnect keeps Live on across both cloud realtime_native and local cascaded_duplex transports.
             if self.live {
-                let localCascaded = self.voiceKeptLocal || self.voiceStaysLocal
+                let localCascaded = self.voiceStaysLocal
                 s.startLive(provider: localCascaded ? nil : LiveProviders.forApp(self.liveProvider))
             }
             Task { @MainActor [weak self] in
@@ -3297,20 +3298,18 @@ final class AppState: ObservableObject {
         return true
     }
 
-    /// Syncs pure voice I/O settings to `POST /api/voice/settings` (`tts_voice`, `speech_rate`, `speak_replies`, `muted`).
+    /// Syncs pure voice I/O settings to `POST /api/voice/settings` (`speech_rate`, `speak_replies`).
     /// Zero `base_url`, zero `model`, zero `/api/coordinator`.
+    /// When the service doesn't take it the person hears it, and `back` puts the old value back.
     func syncVoiceSettings(
         speakReplies: Bool? = nil,
-        ttsVoice: String? = nil,
         speechRate: Double? = nil,
-        muted: Bool? = nil
+        back: (@MainActor () -> Void)? = nil
     ) {
         var payload: [String: Any] = [:]
         if let speakReplies { payload["speak_replies"] = speakReplies }
-        if let ttsVoice, !ttsVoice.isEmpty { payload["tts_voice"] = ttsVoice }
         if let speechRate { payload["speech_rate"] = speechRate }
-        if let muted { payload["muted"] = muted }
-        guard reachesDaemon, !payload.isEmpty,
+        guard reachesDaemon || peerTransport != nil, !payload.isEmpty,
               let body = try? JSONSerialization.data(withJSONObject: payload, options: [])
         else { return }
         let endpoint = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/voice/settings")
@@ -3319,47 +3318,43 @@ final class AppState: ObservableObject {
         req.timeoutInterval = 2.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = body
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.connectionProxyDictionary = [:]
-        let urlSession = URLSession(configuration: cfg)
-        let task = urlSession.dataTask(with: req) { _, _, _ in
-            urlSession.finishTasksAndInvalidate()
+        let saves = speechRate == nil ? speakSaves : rateSaves
+        Task { @MainActor [req] in
+            saves.save(back: { back?() }) { [weak self] in
+                guard let self else { return true }
+                let answer = try? await performPeerHTTPRequest(req).1 as? HTTPURLResponse
+                let isKept = answer.map { (200..<300).contains($0.statusCode) } == true
+                voiceProblem = isKept ? nil : Self.notSaved
+                return isKept
+            }
         }
-        task.resume()
     }
 
     /// Reads pure voice I/O settings from `GET /api/voice/settings`.
     @MainActor
     func refreshVoiceSettings() async {
+        guard reachesDaemon || peerTransport != nil else { return }
         let endpoint = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/voice/settings")
         var req = URLRequest(url: endpoint)
-        req.httpMethod = "GET"
         req.timeoutInterval = 1.5
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 1.5
-        cfg.timeoutIntervalForResource = 2.0
-        cfg.connectionProxyDictionary = [:]
-        let urlSession = URLSession(configuration: cfg)
-        defer { urlSession.finishTasksAndInvalidate() }
-        guard let (data, resp) = try? await urlSession.data(for: req),
+        guard let (data, resp) = try? await performPeerHTTPRequest(req),
               let http = resp as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return
         }
-        if let speak = obj["speak_replies"] as? Bool, voiceOn != speak {
+        // For what nobody has touched yet the service names a value of its own. Reading it turns nothing on here.
+        let isTouched = { self.defaults.object(forKey: $0) != nil }
+        if isTouched("voiceOn"), let speak = obj["speak_replies"] as? Bool, voiceOn != speak {
             voiceOn = speak
         }
         if let voice = obj["tts_voice"] as? String, !voice.isEmpty, voiceName != voice {
             voiceName = voice
         }
-        if let rate = obj["speech_rate"] as? Double {
+        if isTouched("voiceRate"), let rate = obj["speech_rate"] as? Double {
             let clampedUI = min(1.0, max(0.0, (rate - 0.75) / 0.60))
             voiceRate = clampedUI
-        }
-        if let muted = obj["muted"] as? Bool, voiceMuted != muted {
-            voiceMuted = muted
         }
     }
 
@@ -3883,13 +3878,10 @@ final class AppState: ObservableObject {
         }
         // Decoupled transport: when local STT is active (e.g. parakeet:v3), Live runs local
         // `cascaded_duplex` (EarlybirdStream + hands-free silence_vad) without streaming mic audio to cloud.
-        let localCascaded = voiceKeptLocal || voiceStaysLocal
-        // Cloud realtime Live requires consent for the live provider; local cascaded_duplex streams no voice to cloud.
-        if !localCascaded {
-            guard disclosureAccepted else {
-                wantsLive = true
-                return askForDisclosure()
-            }
+        let localCascaded = voiceStaysLocal
+        guard disclosureAccepted else {
+            wantsLive = true
+            return askForDisclosure()
         }
         if stoppedByPermission(howTheyTalk) { return sayWhichPermission() }
         listeningOff = false
@@ -3946,6 +3938,7 @@ final class AppState: ObservableObject {
     /// Starts lossless single-turn dictation (`VoiceCaptureMode.turnDictate`) from the composer Mic button.
     /// Disables silence auto-endpointing so the user can pause freely and finishes only on explicit Done or Send.
     func startTurnDictation() {
+        guard disclosureAccepted else { return askForDisclosure() }  // first, so nothing is heard without the yes
         session?.stopSpeaking()
         if live {
             endLive(notify: true, keepsLastWords: false)
@@ -4059,7 +4052,7 @@ final class AppState: ObservableObject {
             overlay.model.set(state: .listening)
             return
         }
-        if voiceKeptLocal || voiceStaysLocal {
+        if voiceStaysLocal {
             setLive(true)
         } else if !handsFree {
             setHandsFree(true)
@@ -5038,19 +5031,17 @@ final class AppState: ObservableObject {
     }
 
     /// Persists a peer identity rename canonically through daemon `POST /api/peers/{canonicalKey}/identity`
-    /// (`name_locked: true`), falling back cleanly to `seats.set` if the HTTP endpoint is unavailable.
+    /// (`name_locked: true`). False: it wasn't kept.
     @MainActor
-    func persistPeerIdentityRename(canonicalKey: String, name: String, fallbackSeatKey: String? = nil) async {
+    @discardableResult
+    func persistPeerIdentityRename(canonicalKey: String, name: String) async -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 40 else { return }
-        let kept = await postPeerIdentity(canonicalKey, [
+        guard !trimmed.isEmpty, trimmed.count <= 40 else { return false }
+        return await postPeerIdentity(canonicalKey, [
             "call_name": trimmed,
             "name": trimmed,
             "name_locked": true,
         ])
-        if !kept {
-            session?.setSeat(fallbackSeatKey ?? canonicalKey, name: trimmed)
-        }
     }
 
     /// Gives an AI its picture, "set/name", or with no words takes it back. The same way as a rename.
@@ -5104,20 +5095,14 @@ final class AppState: ObservableObject {
     func renameActor(_ actor: ActorSeen, to rawName: String) -> Bool {
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 40 else { return false }
-        let seatKey: String = {
-            if let seat = seatsByAgent[actor.name] { return seat.key }
-            if let seat = seatsByAgent[ActiveActors.shortName(for: actor.name)] { return seat.key }
-            if let seat = seatsByAgent.values.first(where: { $0.name == actor.name || $0.key == actor.id }) {
-                return seat.key
-            }
-            return actor.id
-        }()
         let canonical = actor.canonicalKey ?? actor.id
         if let idx = actors.firstIndex(where: { $0.id == actor.id }) {
             actors[idx].name = trimmed
         }
         Task { @MainActor [weak self] in
-            await self?.persistPeerIdentityRename(canonicalKey: canonical, name: trimmed, fallbackSeatKey: seatKey)
+            guard let self, await !self.persistPeerIdentityRename(canonicalKey: canonical, name: trimmed) else { return }
+            if let i = self.actors.firstIndex(where: { $0.id == actor.id && $0.name == trimmed }) { self.actors[i].name = actor.name }
+            self.peerDispatchError = "That name wasn't saved. Make sure xdive is running."
         }
         return true
     }

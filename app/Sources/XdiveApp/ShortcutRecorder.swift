@@ -30,6 +30,8 @@ struct ShortcutKeys: View {
 /// Esc cancels. A shortcut macOS already uses is refused with the reason;
 /// a soft conflict (input source switching) is kept with a warning.
 struct ShortcutRecorder: View {
+    /// What it is for, said with each button, because "Change" alone stands on the page three times.
+    var spokenName: String?
     var current: Shortcut?
     /// The other xdive shortcuts: a new one must differ from each.
     var others: [Shortcut?]
@@ -62,7 +64,7 @@ struct ShortcutRecorder: View {
                 if recording || current != nil {
                     ShortcutKeys(recording && heldModifiers.isEmpty ? ["Press keys"] : ShortcutKeys.apart(displayedText), lit: recording)
                 }
-                ScreenLookTactileButton(title: recording ? "Cancel" : current == nil ? "Add" : "Change", variant: .secondary) { recording ? stop() : start() }
+                ScreenLookTactileButton(title: recording ? "Cancel" : current == nil ? "Add" : "Change", variant: .secondary, accessibilityLabelText: spokenName.map { "\(recording ? "Cancel" : current == nil ? "Add" : "Change") \($0)" }) { recording ? stop() : start() }
                 if clearable, current != nil, !recording {
                     ScreenLookTactileButton(title: "Remove", variant: .secondary) {
                         problem = nil

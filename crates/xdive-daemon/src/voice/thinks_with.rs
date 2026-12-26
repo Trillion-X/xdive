@@ -314,6 +314,11 @@ fn ask_this_mac(model: &LiteRtHandle, instructions: &str, said: &str) -> Result<
     Err("The model on this Mac gave me no answer. Ask me again.".to_string())
 }
 
+/// Nothing is picked, and there is no model on this Mac either.
+pub fn is_nobody(config: &Path, this_mac: &LiteRtHandle) -> bool {
+    Pick::of(&read_coordinator_config_at(config)).is_none() && !this_mac.is_available()
+}
+
 /// The answer and the model it came from, or plain words about why there is none.
 pub fn answer(config: &Path, this_mac: &LiteRtHandle, instructions: &str, said: &str) -> Result<(String, String), String> {
     match Pick::of(&read_coordinator_config_at(config)) {
@@ -387,17 +392,20 @@ fn offers(makers: Vec<Maker>, pick: Option<&str>) -> Vec<Value> {
         .collect()
 }
 
-/// The plain name of a model that somebody wants to pick, or why it can't be picked. Only the person decides that their words
-/// go to somebody else, so an AI can't.
-pub fn check(spec: &str, own: &Path, by_person: bool) -> Result<String, String> {
+/// What people call the company behind one of our makers. None for one we have no row of.
+pub fn company(id: &str) -> Option<String> {
+    let known: Value = serde_json::from_str(MAKERS).unwrap_or_default();
+    let row = &known["vendors"][id];
+    row["company"].as_str().or(row["label"].as_str()).map(String::from)
+}
+
+/// The plain name of a model that the person wants to pick, or why it can't be picked.
+pub fn check(spec: &str, own: &Path) -> Result<String, String> {
     let (id, model) = spec.split_once(':').filter(|(id, model)| !id.is_empty() && !model.is_empty()).ok_or("thinks_with is written maker:model")?;
     let all = Maker::all(own);
     let maker = all.iter().find(|m| m.id == id).ok_or_else(|| {
         format!("Nobody is called {id}. There is {}.", all.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "))
     })?;
-    if maker.company.is_some() && !by_person {
-        return Err("Only the person can pick this one, because what they say then leaves this Mac. Ask them to pick it in Settings.".to_string());
-    }
     let models = maker.models().map_err(|trouble| trouble.aloud(maker, model))?;
     models.into_iter().find(|m| m.id == model).map(|m| m.name).ok_or_else(|| format!("{} has no model called {model} that can talk.", maker.name))
 }
@@ -634,7 +642,6 @@ mod tests {
         pick(&config, "far:a");
         assert_eq!(ask(&config), Ok(("I am far away.".to_string(), "a".to_string())));
         assert_eq!(picked(&read_coordinator_config_at(&config), &own)["company"], format!("your server at {host}"));
-        assert!(check("far:a", &own, false).is_err(), "an AI can't send the words there");
         pick(&config, "off:a");
         assert_eq!(ask(&config), Err("I can't reach OFF, your server at 192.0.2.1, so a can't answer. Is it on?".to_string()));
 
@@ -868,17 +875,14 @@ mod tests {
         assert!(there().is_empty(), "a server the person took away doesn't come back");
     }
 
-    /// An AI can switch between what runs on this Mac. Who else gets the person's words, only the person decides.
+    /// Who gets the person's words, only the person decides.
     #[test]
     fn an_ai_cannot_send_the_persons_words_away() {
         let (url, _) = server(|_, _| has(&["a", "b"]));
         let config = settings("ai", &[("one", &url), ("anthropic", &url), ("away", "https://models.example.com/v1")]);
         let own = custom_voice_engines_path_for(&config);
-        assert_eq!(check("one:a", &own, false), Ok("a".to_string()));
-        assert_eq!(check("one:c", &own, true), Err("ONE has no model called c that can talk.".to_string()));
-        for spec in ["anthropic:claude-haiku-5-5", "away:a"] {
-            assert!(check(spec, &own, false).unwrap_err().starts_with("Only the person can pick this one"), "{spec}");
-        }
+        assert_eq!(check("one:a", &own), Ok("a".to_string()));
+        assert_eq!(check("one:c", &own), Err("ONE has no model called c that can talk.".to_string()));
         assert!(Maker::all(&own).iter().any(|m| m.id == "anthropic" && m.chat.contains("api.anthropic.com")), "nobody stands in for a company");
 
         let server = |id: &str, url: &str| json!({ "id": id, "label": "Mine", "base_url": url, "key_env": ["OPENAI_API_KEY"] }).as_object().unwrap().clone();

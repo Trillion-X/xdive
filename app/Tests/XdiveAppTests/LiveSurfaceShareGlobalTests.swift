@@ -708,6 +708,36 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(mockBackend.stoppedCalls == 1)
     }
 
+    /// Stop counts while the share is still starting, and nobody says it stopped while its link is open.
+    @MainActor
+    @Test func stopAlwaysStopsAndSaysWhenALinkStaysOpen() async throws {
+        let screen = MockCaptureBackend()
+        var stops = 0, closes = false
+        let share = LiveSurfaceShareController(
+            videoSender: RoomVideoSender(captureBackend: screen, room: QuietRoom()),
+            transport: { payload in
+                switch payload["op"] as? String {
+                case "surface_share": try await Task.sleep(for: .milliseconds(200))
+                case "surface_stop":
+                    stops += 1
+                    if !closes { return ["ok": false, "error": "The server didn't answer."] }
+                default: break
+                }
+                return ["ok": true, "room_id": "room-1", "signal_url": "https://join.example", "host_token": "h", "stopped": true, "revoked": true,
+                        "public_url": "https://join.example/r/room-1#t=p", "reach_scope": "global", "e2ee_key": roomKey]
+            }
+        )
+        let start = Task { await share.startSharing() }
+        while !share.isBusy { await Task.yield() }
+        #expect(await share.stopSharing() == false && stops == 1, "it waited for the start, then asked")
+        _ = await start.value
+        for _ in 0..<20 { await Task.yield() }
+        #expect(share.isSharing && !share.isStreamingMedia && screen.startedDisplayCalls == 0, "so Stop is still there to press")
+        #expect(share.statusNote == "Nothing is being sent, but the link could not be closed. Press Stop sharing.")
+        closes = true
+        #expect(await share.stopSharing() && !share.isSharing && share.shareLink == nil)
+    }
+
     /// Choosing one window never sends anything else: not when it is gone, and not when it closes.
     @MainActor
     @Test func sharingOneWindowNeverSendsTheWholeScreen() async throws {

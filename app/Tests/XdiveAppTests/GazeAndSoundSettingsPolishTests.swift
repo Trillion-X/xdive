@@ -232,9 +232,8 @@ import XdiveClient
             #expect(!profileControlsSrc.contains(forbidden), "Forbidden copy '\(forbidden)' leaked in ProfileControlsSettingsViews.swift")
         }
 
-        // SettingsView shortcuts & voice dropdown labels
+        // SettingsView shortcuts
         #expect(settingsSrc.contains("title: \"Push-to-talk shortcut\""))
-        #expect(settingsSrc.contains("label: \"Built-in voice\""))
         #expect(!settingsSrc.contains("Default talk shortcut"))
         #expect(!settingsSrc.contains("label: \"Default\""))
         #expect(!settingsSrc.contains("Default (Local Kokoro)"))

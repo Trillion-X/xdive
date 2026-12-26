@@ -395,64 +395,6 @@ struct TeamDefinition: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-struct SelectedHarnessesPayload: Codable, Equatable, Sendable {
-    var schemaVersion: Int
-    var completedOnboardingMultiselect: Bool
-    var selectedTurnIDs: [String]
-    var selectedStreamIDs: [String]
-    var selectedIDs: [String]?
-    var hiddenIDs: [String]
-    var importedCatalogPacks: [String]
-
-    enum CodingKeys: String, CodingKey {
-        case schemaVersion = "schema_version"
-        case completedOnboardingMultiselect = "completed_onboarding_multiselect"
-        case selectedTurnIDs = "selected_turn_ids"
-        case selectedStreamIDs = "selected_stream_ids"
-        case selectedIDs = "selected_ids"
-        case hiddenIDs = "hidden_ids"
-        case importedCatalogPacks = "imported_catalog_packs"
-    }
-
-    init(
-        schemaVersion: Int = 1,
-        completedOnboardingMultiselect: Bool = true,
-        selectedTurnIDs: [String] = [],
-        selectedStreamIDs: [String] = [],
-        selectedIDs: [String]? = nil,
-        hiddenIDs: [String] = [],
-        importedCatalogPacks: [String] = []
-    ) {
-        self.schemaVersion = schemaVersion
-        self.completedOnboardingMultiselect = completedOnboardingMultiselect
-        self.selectedTurnIDs = selectedTurnIDs
-        self.selectedStreamIDs = selectedStreamIDs
-        self.selectedIDs = selectedIDs
-        self.hiddenIDs = hiddenIDs
-        self.importedCatalogPacks = importedCatalogPacks
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
-        self.completedOnboardingMultiselect = try c.decodeIfPresent(Bool.self, forKey: .completedOnboardingMultiselect) ?? false
-        self.selectedTurnIDs = try c.decodeIfPresent([String].self, forKey: .selectedTurnIDs) ?? []
-        self.selectedStreamIDs = try c.decodeIfPresent([String].self, forKey: .selectedStreamIDs) ?? []
-        self.selectedIDs = try c.decodeIfPresent([String].self, forKey: .selectedIDs)
-        self.hiddenIDs = try c.decodeIfPresent([String].self, forKey: .hiddenIDs) ?? []
-        self.importedCatalogPacks = try c.decodeIfPresent([String].self, forKey: .importedCatalogPacks) ?? []
-    }
-
-    var allSelectedIDs: Set<String> {
-        var set = Set(selectedTurnIDs)
-        set.formUnion(selectedStreamIDs)
-        if let selectedIDs {
-            set.formUnion(selectedIDs)
-        }
-        return set
-    }
-}
-
 struct CustomAdapterRegistrationRequest: Codable, Equatable, Sendable {
     var id: String?
     var name: String
@@ -601,7 +543,6 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
     var billingTier: String?
     var setup: PeerSetupSpec?
     var contextSlots: [String]?
-    var selected: Bool?
     var apiKeyEnv: String?
     var endpointEnv: String?
     var connectHint: String?
@@ -621,7 +562,6 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
         case billingTier = "billing_tier"
         case setup
         case contextSlots = "context_slots"
-        case selected
         case apiKeyEnv = "api_key_env"
         case endpointEnv = "endpoint_env"
         case connectHint = "connect_hint"
@@ -642,7 +582,6 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
         billingTier: String? = nil,
         setup: PeerSetupSpec? = nil,
         contextSlots: [String]? = nil,
-        selected: Bool? = nil,
         apiKeyEnv: String? = nil,
         endpointEnv: String? = nil,
         connectHint: String? = nil
@@ -661,7 +600,6 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
         self.billingTier = billingTier
         self.setup = setup
         self.contextSlots = contextSlots
-        self.selected = selected
         self.apiKeyEnv = apiKeyEnv
         self.endpointEnv = endpointEnv
         self.connectHint = connectHint
@@ -684,7 +622,6 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
         self.billingTier = try c.decodeIfPresent(String.self, forKey: .billingTier)
         self.setup = try c.decodeIfPresent(PeerSetupSpec.self, forKey: .setup)
         self.contextSlots = try c.decodeIfPresent([String].self, forKey: .contextSlots)
-        self.selected = try c.decodeIfPresent(Bool.self, forKey: .selected)
         self.apiKeyEnv = try c.decodeIfPresent(String.self, forKey: .apiKeyEnv)
         self.endpointEnv = try c.decodeIfPresent(String.self, forKey: .endpointEnv)
         self.connectHint = try c.decodeIfPresent(String.self, forKey: .connectHint)
@@ -770,10 +707,9 @@ extension PeerCatalogItem {
 }
 
 extension PeerCatalogPayload {
-    /// Whom one press can bring in: AIs this Mac has, no protocols and no live voices. The ones the person picked in Settings come first.
+    /// Whom one press can bring in: AIs this Mac has, no protocols and no live voices.
     var readyToJoin: [PeerCatalogItem] {
-        let ready = groups.flatMap(\.items).filter { $0.installed && $0.category != "protocol" && !($0.modalities ?? []).contains("duplex_audio") }
-        return ready.filter { $0.selected == true } + ready.filter { $0.selected != true }
+        groups.flatMap(\.items).filter { $0.installed && $0.category != "protocol" && !($0.modalities ?? []).contains("duplex_audio") }
     }
 }
 
@@ -992,7 +928,7 @@ extension AppState {
         coordinatorDecisionsBaseURL
     }
 
-    private func performPeerHTTPRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    func performPeerHTTPRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
         if let transport = peerTransport {
             return try await transport(request)
         }
@@ -1326,72 +1262,15 @@ extension AppState {
         return nil
     }
 
-    static func selectedHarnessesFileURL(home: String = NSHomeDirectory()) -> URL {
-        URL(fileURLWithPath: home, isDirectory: true)
-            .appendingPathComponent(".xdive/selected-harnesses.json")
-    }
-
-    /// Reads selected harnesses via `GET /api/selected-harnesses` with local `~/.xdive/selected-harnesses.json` fallback.
+    /// Adds an AI and keeps its key. Nil: both are there. Otherwise what is missing, in words for the person.
     @MainActor
-    func fetchSelectedHarnesses() async -> SelectedHarnessesPayload {
-        var req = URLRequest(url: makePeerURL(path: "api/selected-harnesses"))
-        req.httpMethod = "GET"
-        req.timeoutInterval = 2.0
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let (data, resp) = try? await performPeerHTTPRequest(req),
-           let http = resp as? HTTPURLResponse,
-           (200..<300).contains(http.statusCode),
-           let decoded = try? JSONDecoder().decode(SelectedHarnessesPayload.self, from: data) {
-            return decoded
-        }
-        let localURL = Self.selectedHarnessesFileURL()
-        if let data = try? Data(contentsOf: localURL),
-           let decoded = try? JSONDecoder().decode(SelectedHarnessesPayload.self, from: data) {
-            return decoded
-        }
-        return SelectedHarnessesPayload(completedOnboardingMultiselect: false)
-    }
-
-    /// Persists selected harnesses via `PUT /api/selected-harnesses` and local `~/.xdive/selected-harnesses.json`.
-    @MainActor
-    @discardableResult
-    func saveSelectedHarnesses(_ payload: SelectedHarnessesPayload) async -> Bool {
-        var req = URLRequest(url: makePeerURL(path: "api/selected-harnesses"))
-        req.httpMethod = "PUT"
-        req.timeoutInterval = 3.0
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let encoded = try? encoder.encode(payload) else { return false }
-        req.httpBody = encoded
-
-        var remoteOK = false
-        if let (_, resp) = try? await performPeerHTTPRequest(req),
-           let http = resp as? HTTPURLResponse,
-           (200..<300).contains(http.statusCode) {
-            remoteOK = true
-        }
-
-        var localOK = false
-        if peerTransport == nil && decisionsTransport == nil {
-            let localURL = Self.selectedHarnessesFileURL()
-            do {
-                try FileManager.default.createDirectory(
-                    at: localURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                try encoded.write(to: localURL, options: .atomic)
-                localOK = true
-            } catch {
-                localOK = false
-            }
-        }
-        if remoteOK || localOK {
-            await refreshPeerCatalog()
-        }
-        return remoteOK || localOK
+    func add(_ adapter: CustomAdapterRegistrationRequest, key: String, keep: (String, String) -> Bool = { KeychainStore.save($0, account: $1) }) async -> String? {
+        let added = await registerCustomAdapter(adapter)
+        guard added.ok else { return added.message }
+        guard !key.isEmpty, let account = adapter.apiKeyEnv else { return nil }
+        guard keep(key, account) else { return "Your Keychain didn't take the key. Try again." }
+        keySaved()
+        return nil
     }
 
     /// Registers an open-DATA custom harness/engine adapter via `POST /api/custom-adapters`

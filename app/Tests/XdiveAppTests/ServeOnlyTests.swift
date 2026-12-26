@@ -149,6 +149,15 @@ import Testing
         #expect(told == [true, false])
     }
 
+    /// The service that ran with the person's keys ends with their yes, and one without any takes its place.
+    @Test func takingTheYesBackTakesTheKeysAway() {
+        let (state, started) = newPerson()
+        state.letAIsSee(true)
+        state.brainIsRunning = { true }
+        state.letAIsSee(false)
+        #expect(started() == ["runs", "serves"] && state.servesOnly && state.brainAccounts.isEmpty)
+    }
+
     /// Settings > Privacy. Off ends what looks at the screen at once. Nothing but the person turns it on again.
     @Test func theYesCanBeTakenBack() {
         let (state, started) = newPerson()
@@ -437,10 +446,10 @@ import Testing
         world.agree()
         world.remember(.voice)
         _ = world.facts
-        #expect(started() == ["fake:demo"], "Juno is still writing")
+        #expect(started() == ["serves"], "Juno is still writing")
         if comes { #expect(try await says("Your photos?", over: "one", state, world) == "Your photos?") } else { world.remember(.round) }
         _ = world.facts
-        #expect(started() == ["fake:demo", "openai:gpt-6-luna"])
+        #expect(started() == ["serves", "runs"])
     }
 
     /// The service starts nobody for a kind of trigger it doesn't know (the kinds stand in `flow_dispatch.rs`), and one more for each

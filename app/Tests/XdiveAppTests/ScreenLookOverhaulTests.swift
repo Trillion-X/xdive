@@ -42,7 +42,6 @@ import XdiveCore
         #expect(ScreenLookLabels.schedulePosture("lock") == "Locked")
         #expect(ScreenLookLabels.scheduleDays(["mon", "tue", "wed", "thu", "fri"]) == "Weekdays")
         #expect(ScreenLookLabels.scheduleDays(["mon", "tue", "wed", "thu", "fri", "sat", "sun"]) == "Every day")
-        #expect(ScreenLookLabels.cleanVoiceLabel("Clive (Ming)") == "Clive")
         #expect(SoundFeedbackEngine.shared.chimeURI(forSavedName: "tink_clear") == "chime:gentle-bell")
         #expect(SoundFeedbackEngine.shared.chimeURI(forSavedName: "wood_knock") == "chime:wood-knock")
         #expect(SoundFeedbackEngine.shared.chimeURI(forSavedName: "drop_ping") == "chime:water-drop")

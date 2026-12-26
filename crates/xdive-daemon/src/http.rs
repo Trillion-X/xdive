@@ -789,19 +789,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
-        ("GET", "/api/selected-harnesses") | ("GET", "/v1/selected-harnesses") => {
-            (200, state.get_selected_harnesses())
-        }
-        ("PUT", "/api/selected-harnesses") | ("PUT", "/v1/selected-harnesses")
-        | ("POST", "/api/selected-harnesses") | ("POST", "/v1/selected-harnesses") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            match state.set_selected_harnesses(&val) {
-                Ok(resp) => (200, resp),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
         ("GET", "/api/harnesses/open-prefs") | ("GET", "/v1/harnesses/open-prefs") => {
             let resp = crate::harness_attach::dispatch_harness_op("harness_open_prefs_get", &json!({}))
                 .unwrap_or_else(|| json!({ "ok": false, "error": "harness_open_prefs_get failed" }));
@@ -1704,8 +1691,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/v1/peer-presets")
         | (_, "/api/teams")
         | (_, "/v1/teams")
-        | (_, "/api/selected-harnesses")
-        | (_, "/v1/selected-harnesses")
         | (_, "/api/harnesses/open-prefs")
         | (_, "/v1/harnesses/open-prefs")
         | (_, "/api/peers/spawn")
@@ -2783,24 +2768,6 @@ mod context_http_tests {
         assert_eq!(c3d, 200);
         let (c2d, _, _) = raw_http_call(addr, "DELETE", "/api/peer-presets/peer-preset%3Atest-emma", &[], "");
         assert_eq!(c2d, 200);
-
-        // 4. PUT / GET /api/selected-harnesses
-        let (c4, _, b4) = raw_http_call(
-            addr,
-            "PUT",
-            "/api/selected-harnesses",
-            &[],
-            &json!({
-                "completed_onboarding_multiselect": true,
-                "selected_turn_ids": ["claude-code", "codex"],
-                "selected_stream_ids": ["openai_gpt_live_1_2"]
-            })
-            .to_string(),
-        );
-        assert_eq!(c4, 200, "body={b4}");
-        let (c4g, _, b4g) = raw_http_call(addr, "GET", "/api/selected-harnesses", &[], "");
-        assert_eq!(c4g, 200);
-        assert_eq!(serde_json::from_str::<Value>(&b4g).unwrap()["completed_onboarding_multiselect"], true);
 
         // 5. POST /api/custom-adapters + POST /api/peer-catalog/import (and FORBIDDEN_SECRET_KEYS reject)
         let (c5bad, _, _) = raw_http_call(

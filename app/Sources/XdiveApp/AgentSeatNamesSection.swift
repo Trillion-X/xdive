@@ -83,13 +83,10 @@ enum AgentSeatNamesStore {
     }
 
     /// Routes seat renames canonically through the daemon `POST /api/peers/{canonicalKey}/identity`
-    /// endpoint (with fallback to `seats.set`), never overwriting `~/.xdive/seats.json` from Swift.
-    static func renameSavedSeat(id: String, to newName: String) {
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        Task { @MainActor in
-            await AppState.shared.persistPeerIdentityRename(canonicalKey: id, name: trimmed, fallbackSeatKey: id)
-        }
+    /// endpoint, never overwriting `~/.xdive/seats.json` from Swift.
+    @MainActor
+    static func renameSavedSeat(id: String, to newName: String) async -> Bool {
+        await AppState.shared.persistPeerIdentityRename(canonicalKey: id, name: newName)
     }
 }
 
@@ -103,6 +100,7 @@ struct AgentSeatNamesSection: View {
     @ViewState private var newSexDraft = "female"
     @ViewState private var editingSeatID: String?
     @ViewState private var editingSeatName = ""
+    @ViewState private var isNotSaved = false
 
     private static let helpContent = SettingHelpContent(
         id: "settings.agent-names",
@@ -148,6 +146,7 @@ struct AgentSeatNamesSection: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(savedSeats) { seat in
                     if editingSeatID == seat.id {
+                        if isNotSaved { NoticeLine("That name wasn't saved", symbol: "exclamationmark.triangle", isProblem: true) { isNotSaved = false } }
                         HStack(spacing: Theme.Space.s8) {
                             TextField("Agent call-name", text: $editingSeatName)
                                 .textFieldStyle(.roundedBorder)
@@ -164,8 +163,7 @@ struct AgentSeatNamesSection: View {
                             subtitle: seatVoiceSummary(seat.voice)
                         ) {
                             ScreenLookTactileButton(title: "Rename", variant: .secondary) {
-                                editingSeatID = seat.id
-                                editingSeatName = seat.name
+                                (editingSeatID, editingSeatName, isNotSaved) = (seat.id, seat.name, false)
                             }
                         }
                     }
@@ -218,11 +216,12 @@ struct AgentSeatNamesSection: View {
     private func commitSeatRename(_ id: String) {
         let trimmed = editingSeatName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        AgentSeatNamesStore.renameSavedSeat(id: id, to: trimmed)
-        if let idx = savedSeats.firstIndex(where: { $0.id == id }) {
-            savedSeats[idx].name = trimmed
+        Task {
+            isNotSaved = await !AgentSeatNamesStore.renameSavedSeat(id: id, to: trimmed)
+            guard !isNotSaved else { return }
+            if let idx = savedSeats.firstIndex(where: { $0.id == id }) { savedSeats[idx].name = trimmed }
+            editingSeatID = nil
         }
-        editingSeatID = nil
     }
 
     private func seatVoiceSummary(_ voice: String) -> String {

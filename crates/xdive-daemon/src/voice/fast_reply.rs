@@ -802,7 +802,12 @@ impl FastReplyClient {
             speaks_with_it.and_then(|told| told["actor_id"].as_str()).map_or((None, None, None), |who| resolve_local_cascade_peer(state, who));
         let its_voice = speaker_peer_id.as_deref().and_then(|id| state.who(id)).map(|who| who.voice_id).filter(|voice| !voice.is_empty());
         let voice_override = its_voice.as_deref().or(voice_override);
-        let engine_entry = if speaks_with_it.is_some() { own_voice(preferred_adapter_id.as_deref()) } else { itself };
+        let mut engine_entry = if speaks_with_it.is_some() { own_voice(preferred_adapter_id.as_deref()) } else { itself };
+        // Nothing here can think and nothing was picked: then it was meant for one of the AIs, and the person sees that nobody has it.
+        if engine_entry.is_some() && speaks_with_it.is_none() && thinks_with::is_nobody(state.voice_runtime().coordinator_config_path(), state.litert_coreai()) {
+            state.nobody_got(trimmed_user_text);
+            engine_entry = None;
+        }
 
         if !cancel_flag.load(Ordering::Acquire) {
             if let Some(entry) = engine_entry {

@@ -111,7 +111,6 @@ struct ThinksWithSection: View {
     @ViewState private var name = ""
     @ViewState private var address = ""
     @ViewState private var key = ""
-    @ViewState private var keyIsLost = false
     /// What they had picked on the page before this one.
     @ViewState private var earlier: String?
 
@@ -155,7 +154,9 @@ struct ThinksWithSection: View {
                         }
                         ScreenLookTactileButton(symbol: "trash", variant: .destructive, tooltip: "Remove \(server.label)") {
                             change {
-                                guard await $0.removeServer(server.id) else { return }
+                                let words = BigQuestionWords("Remove \(server.label)?", text: server.has_key == true ? "Its key goes from your Keychain, too." : nil, press: "Remove", later: "Keep it", takesAway: true)
+                                guard await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("server.rack") }).answer == .press,
+                                      await $0.removeServer(server.id) else { return }
                                 KeychainStore.delete(account: BrainLaunch.keyAccount(ofServer: server.id))
                             }
                         }
@@ -163,7 +164,7 @@ struct ThinksWithSection: View {
                 }
             }
             if isAdding {
-                SettingsAddForm(canAdd: canAdd, problem: keyIsLost ? "Could not save the key to Keychain. Try again." : store.errorMessage,
+                SettingsAddForm(canAdd: canAdd, problem: store.errorMessage,
                                 cancel: { isAdding = false }, add: addServer) {
                     HStack(spacing: 8) {
                         ScreenLookTextField(placeholder: "Name (e.g. Studio Mac)", text: $name).frame(width: 176)
@@ -235,9 +236,7 @@ struct ThinksWithSection: View {
         guard canAdd else { return }
         change {
             let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let id = await $0.addServer(name: name, address: address, hasKey: !key.isEmpty) else { return }
-            keyIsLost = !key.isEmpty && !KeychainStore.save(key, account: BrainLaunch.keyAccount(ofServer: id))
-            guard !keyIsLost else { return _ = await $0.removeServer(id) }  // without its key it would never answer
+            guard await $0.addServer(name: name, address: address, key: key) != nil else { return }
             if !key.isEmpty { state.keySaved() }
             (isAdding, name, address, self.key) = (false, "", "", "")
         }
@@ -261,6 +260,8 @@ struct APIKeysSection: View {
     @ViewState private var draft = KeychainDraft()
     @ViewState private var problem: String?
     @ViewState private var isChecking = false
+    /// A key nobody could check. Pressed once more, it is saved as it is.
+    @ViewState private var unchecked: String?
 
     var body: some View {
         SettingsSection(title: "API keys") {
@@ -274,10 +275,10 @@ struct APIKeysSection: View {
                     maxWidth: 236,
                     accessibilityLabel: "Company"
                 )
-                .onChange(of: account) { (draft, problem) = (KeychainDraft(), nil) }
+                .onChange(of: account) { (draft, problem, unchecked) = (KeychainDraft(), nil, nil) }
             }
             if saved.contains(account), !draft.replacing {
-                SettingsRow(title: "Key") {
+                SettingsRow(title: "Key", subtitle: problem, subtitleColor: P.hold) {
                     HStack(spacing: 8) {
                         Text("Saved").font(T.caption).foregroundStyle(P.landed)
                         ScreenLookTactileButton(title: "Replace", variant: .secondary) { draft.beginReplacement() }
@@ -289,7 +290,7 @@ struct APIKeysSection: View {
                         ScreenLookTextField(placeholder: "Paste API key", text: $draft.value, isSecure: true) { save() }
                             .frame(minWidth: 96, maxWidth: 190)
                             .accessibilityLabel("Key")
-                        ScreenLookTactileButton(title: isChecking ? "Checking…" : "Save", variant: .primary) { save() }
+                        ScreenLookTactileButton(title: isChecking ? "Checking…" : unchecked == draft.value ? "Save anyway" : "Save", variant: .primary) { save() }
                             .disabled(!draft.canSave || isChecking)
                     }
                 }
@@ -300,18 +301,22 @@ struct APIKeysSection: View {
 
     private func save() {
         guard draft.canSave, !isChecking else { return }
+        // Somebody can pick another company or type on while this one is asked, so both are held fast here.
+        let (account, pressed) = (account, draft), isAnyway = unchecked == draft.value
         isChecking = true
         Task {
-            let question = KeyCheck.request(account: account, key: draft.value)
-            let verdict = if let question { await KeyCheck.check(question) } else { KeyCheck.Verdict.unreachable }
+            var key = pressed
+            let question = isAnyway ? nil : KeyCheck.request(account: account, key: key.value)
+            let verdict = if let question { await KeyCheck.check(question) } else { isAnyway ? KeyCheck.Verdict.valid : .unreachable }
             isChecking = false
-            if verdict == .refused {
-                problem = verdict.message
-            } else if draft.save(using: { KeychainStore.save($0, account: account) }) {
-                problem = nil
+            let isStillHere = account == self.account
+            if !verdict.saves {
+                if isStillHere { (problem, unchecked) = (verdict.message, verdict == .unreachable ? key.value : nil) }
+            } else if key.save(using: { KeychainStore.save($0, account: account) }) {
                 saved.insert(account)
+                if isStillHere { (draft, unchecked, problem) = (KeychainDraft(), nil, verdict == .limited ? verdict.message : nil) }
                 state.keySaved()
-            } else {
+            } else if isStillHere {
                 problem = "Could not save to Keychain. Try again."
             }
         }

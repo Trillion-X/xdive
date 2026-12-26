@@ -399,6 +399,75 @@ struct EqualPeerPopoverTests {
         #expect(path.removingPercentEncoding == "/api/peers/\(key)/identity", "\(path)")
     }
 
+    /// What the service refuses isn't shown as kept: the old value comes back, and the person reads why.
+    @Test func whatIsNotKeptGoesBackAndIsSaid() async throws {
+        let (state, store, suite) = try makeIsolatedState()
+        defer { store.removePersistentDomain(forName: suite) }
+        var code = 500, keyIsKept = false, kept: [String] = []
+        state.peerTransport = { req in (Data(#"{"ok": true}"#.utf8), HTTPURLResponse(url: req.url!, statusCode: code, httpVersion: nil, headerFields: nil)!) }
+        var isBack = false
+        state.syncVoiceSettings(speakReplies: false) { isBack = true }
+        for _ in 0..<500 where !isBack { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(isBack && state.voiceProblem == "That wasn't saved. Make sure xdive is running.")
+        #expect(await state.persistPeerIdentityRename(canonicalKey: "t3:1", name: "Ada") == false)
+
+        let adapter = CustomAdapterRegistrationRequest(name: "Mine", harnessKind: "turn", protocolDialect: nil, endpointURL: "https://a.example.com", command: nil, defaultModel: nil, apiKeyEnv: "MINE_API_KEY")
+        let keep: (String, String) -> Bool = { _, account in kept.append(account); return keyIsKept }
+        #expect(await state.add(adapter, key: "k", keep: keep) != nil && kept.isEmpty, "no key for somebody who isn't there")
+        code = 200
+        #expect(await state.add(adapter, key: "k", keep: keep) == "Your Keychain didn't take the key. Try again." && kept.count == 1)
+        keyIsKept = true
+        #expect(await state.add(adapter, key: "k", keep: keep) == nil && kept == ["MINE_API_KEY", "MINE_API_KEY"])
+        state.syncVoiceSettings(speakReplies: false)
+        for _ in 0..<500 where state.voiceProblem != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(state.voiceProblem == nil)
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("capabilities-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let switches = CapabilitiesSettingsStore(fileURL: file) { _ in ["ok": false] }
+        let looksFar = switches.longHorizonFTS5Enabled
+        switches.setRememberQuietTurns(true)
+        switches.setLongHorizonFTS5(!looksFar)
+        for _ in 0..<500 where switches.problem == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!switches.rememberQuietTurns && switches.longHorizonFTS5Enabled == looksFar && switches.problem == "That wasn't saved. Make sure xdive is running.")
+        #expect(!CapabilitiesSettingsStore(fileURL: file).rememberQuietTurns, "and the next start says the same")
+    }
+
+    /// For what nobody has touched yet the service names a value of its own. Opening the page turns nothing on by that.
+    @Test func openingTheVoicePageTurnsNothingOn() async throws {
+        let (state, store, suite) = try makeIsolatedState()
+        defer { store.removePersistentDomain(forName: suite) }
+        let says = Data(#"{"ok": true, "speak_replies": true, "speech_rate": 1.35, "muted": false}"#.utf8)
+        state.peerTransport = { req in (says, HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!) }
+        state.voiceMuted = true
+        await state.refreshVoiceSettings()
+        #expect(!state.voiceOn && state.voiceRate == 0.5 && state.voiceMuted)
+        (state.voiceOn, state.voiceRate) = (false, 0.5)
+        await state.refreshVoiceSettings()
+        #expect(state.voiceOn && state.voiceRate == 1 && state.voiceMuted, "once they are the person's own, the page shows what counts")
+    }
+
+    /// A slider moves faster than it's saved. Only the newest value is sent on, and what isn't kept goes back to the last one that was.
+    @Test func theNewestValueIsSavedLastAndGoesBackToTheLastOneKept() async throws {
+        let saves = SavesInOrder()
+        var value = 0, sent: [Int] = []
+        func move(to new: Int, isKept: Bool) {
+            let before = value
+            value = new
+            saves.save(back: { value = before }) {
+                sent.append(new)
+                try? await Task.sleep(for: .milliseconds(20))
+                return isKept
+            }
+        }
+        move(to: 1, isKept: true)
+        while sent.isEmpty { await Task.yield() }
+        for new in 2...5 { move(to: new, isKept: false) }
+        #expect(value == 5)
+        for _ in 0..<500 where value == 5 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(sent == [1, 5] && value == 1)
+    }
+
     @Test func peerCatalogAndRoomWireContracts() async throws {
         let (state, store, suite) = try makeIsolatedState(suiteSuffix: "wire-contract")
         defer { store.removePersistentDomain(forName: suite) }

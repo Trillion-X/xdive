@@ -196,13 +196,6 @@ enum ScreenLookLabels {
         }
     }
 
-    /// Strips internal parenthetical model/engine suffixes like `"Clive (Ming)"` → `"Clive"`.
-    static func cleanVoiceLabel(_ raw: String) -> String {
-        let stripped = raw.replacingOccurrences(of: #"\s*\([^)]*\)\s*"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return stripped.isEmpty ? raw : stripped
-    }
-
     private static func humanizeSlug(_ raw: String) -> String {
         let cleaned = raw
             .replacingOccurrences(of: ":", with: " · ")

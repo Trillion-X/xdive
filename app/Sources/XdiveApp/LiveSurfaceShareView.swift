@@ -713,9 +713,14 @@ final class LiveSurfaceShareController: ObservableObject {
         }
     }
 
+    private var isStopping = false
+
     @discardableResult
     func stopSharing() async -> Bool {
-        guard !isBusy else { return false }
+        isStopping = true  // from here on nothing begins to be sent, whatever is still on its way
+        defer { isStopping = false }
+        videoSender.stop()
+        while isBusy { try? await Task.sleep(for: .milliseconds(20)) }
         isBusy = true
         defer { isBusy = false }
 
@@ -739,7 +744,8 @@ final class LiveSurfaceShareController: ObservableObject {
         activeE2EEKey = nil
 
         do {
-            _ = try await send(["op": "surface_stop"])
+            let reply = try await send(["op": "surface_stop"])
+            guard reply["ok"] as? Bool != false else { throw CancellationError() }
             isSharing = false
             isLinkOnly = false
             roomID = nil
@@ -756,13 +762,13 @@ final class LiveSurfaceShareController: ObservableObject {
             statusNote = "Sharing stopped."
             return true
         } catch {
-            statusNote = "Could not stop sharing."
+            statusNote = Self.stillOpen
             return false
         }
     }
 
     private func startMediaProducerIfReady() async {
-        guard isSharing,
+        guard isSharing, !isStopping,
               let roomID, !roomID.isEmpty,
               let originStr = activeSignalOrigin,
               let signalOrigin = URL(string: originStr),
@@ -898,12 +904,13 @@ final class LiveSurfaceShareController: ObservableObject {
     private var saidYes: Bool { appState.map { $0.consent.accepted != nil } ?? true }
 
     private static let notYet = "Nothing was shared yet. Say yes first, then share again."
+    private static let stillOpen = "Nothing is being sent, but the link could not be closed. Press Stop sharing."
     private static let nobodySees = "Sharing stopped, because nobody can see your screen now."
 
     /// Stops a share the person did not stop, and says why.
     private func endSharing(_ why: String) async {
         guard isSharing else { return }
-        statusNote = await stopSharing() ? why : "Nothing is being sent, but the link could not be closed. Press Stop sharing."
+        statusNote = await stopSharing() ? why : Self.stillOpen
     }
 
     /// The relay's passes run out at this time; stop here too, so the screen says so.
@@ -1457,7 +1464,6 @@ struct LiveSurfaceShareView: View {
                         ) {
                             Task { await controller.stopSharing() }
                         }
-                        .disabled(controller.isBusy)
                     }
                 } else {
                     ScreenLookTactileButton(

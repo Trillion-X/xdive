@@ -1283,7 +1283,7 @@
           },
           "thinks_with": {
             "type": "string",
-            "description": "Which language model answers, like ollama:qwen3:8b. Only the person can pick one outside this Mac."
+            "description": "Which language model answers, like ollama:qwen3:8b. Only the person can pick it, so ask them to do it in Settings."
           }
         }
       }

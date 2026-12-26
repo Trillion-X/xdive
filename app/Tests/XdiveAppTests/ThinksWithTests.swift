@@ -98,7 +98,7 @@ import Testing
     @Test func aServerOfOnesOwnComesAndGoes() async throws {
         let service = try MadeUpService { $0.line.hasPrefix("GET") ? (200, Self.everybody) : (200, Self.snapshot("null")) }
         let store = VoiceStackStore(daemonBaseURL: service.url)
-        let id = try #require(await store.addServer(name: " Studio Mac ", address: " http://192.168.1.20:8080/v1 ", hasKey: false))
+        let id = try #require(await store.addServer(name: " Studio Mac ", address: " http://192.168.1.20:8080/v1 "))
         #expect(id.hasPrefix("own-studio-mac-"))
         #expect(store.thinkers?.own.map(\.label) == ["Studio Mac"], "the new list is there")
         #expect(await store.removeServer("own-studio-mac"))
@@ -113,9 +113,24 @@ import Testing
     @Test func twoServersWithOneNameNeverShareAKey() async throws {
         let service = try MadeUpService { $0.line.hasPrefix("GET") ? (200, Self.everybody) : (200, Self.snapshot("null")) }
         let store = VoiceStackStore(daemonBaseURL: service.url)
-        let first = await store.addServer(name: "Studio Mac", address: "https://one.example.com/v1", hasKey: true)
-        let second = await store.addServer(name: "Studio Mac", address: "https://two.example.com/v1", hasKey: true)
+        let first = await store.addServer(name: "Studio Mac", address: "https://one.example.com/v1", key: "k", keep: { _, _ in true })
+        let second = await store.addServer(name: "Studio Mac", address: "https://two.example.com/v1", key: "k", keep: { _, _ in true })
         #expect(try BrainLaunch.keyAccount(ofServer: #require(first)) != BrainLaunch.keyAccount(ofServer: #require(second)))
+    }
+
+    @Test func aServerWhoseKeyCannotBeKeptGoesAgain() async throws {
+        var goes = true
+        let service = try MadeUpService { question in
+            if question.line.hasPrefix("GET") { return (200, Self.everybody) }
+            return question.body["remove"] as? Bool == true && !goes ? (400, #"{"ok": false, "error": "No."}"#) : (200, Self.snapshot("null"))
+        }
+        let store = VoiceStackStore(daemonBaseURL: service.url)
+        #expect(await store.addServer(name: "Studio Mac", address: "https://one.example.com/v1", key: "k", keep: { _, _ in false }) == nil)
+        #expect(service.questions.last { $0.line.hasPrefix("POST") }?.body["remove"] as? Bool == true)
+        #expect(store.errorMessage == "Your Keychain didn't take the key. Try again.")
+        goes = false
+        #expect(await store.addServer(name: "Studio Mac", address: "https://one.example.com/v1", key: "k", keep: { _, _ in false }) == nil)
+        #expect(store.errorMessage == "Your Keychain didn't take the key of Studio Mac. Remove it below, then add it again.")
     }
 
     /// One from an earlier version says what keeps xdive from asking it. One that was turned off can be turned on.
