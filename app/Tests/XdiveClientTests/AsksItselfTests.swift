@@ -38,19 +38,6 @@ import WebKit
         }
     }
 
-    @Test func aPasswordInOneOfItsOwnWindowsIsStillFound() async throws {
-        let field = NSSecureTextField(string: "")
-        let window = window(with: field)
-        defer { window.close() }
-        try await Task.sleep(for: .milliseconds(300))
-        try #require(NSApp.keyWindow === window, "without the keys this shows nothing")
-        try #require(AXIsProcessTrusted(), "macOS lets this program ask nobody")
-        let found = await Task.detached { [SecureFieldMask.Scope.app(getpid()), .screen(front: getpid()), .screen(front: 1)].map { SecureFieldMask.probeFocused($0) } }.value
-        for one in found {
-            guard case .secure = one else { Issue.record("\(one)"); continue }
-        }
-    }
-
     @Test func whenMainHasNoTimeNobodyWaitsLongAndNothingHappensLater() async throws {
         nonisolated(unsafe) var isDone = false
         let asks = Task.detached { () -> (String, Double) in

@@ -19,25 +19,23 @@ enum AsksItself {
     }
 
     /// Asks this element something, on main when xdive itself answers. `otherwise`: main had no time.
-    static func ask<T>(_ element: AXUIElement, otherwise: T, _ question: () -> T) -> T {
+    static func ask<T>(_ element: AXUIElement, otherwise: T, _ question: @escaping () -> T) -> T {
         guard !Thread.isMainThread, answer(for: element) else { return question() }
         return onMain(within: longest, otherwise: otherwise, question)
     }
 
     /// Does this on main, now or not at all: once the time is up it isn't begun any more. What has begun is waited for, so nothing of it is left when this returns.
-    static func onMain<T>(within limit: Double, otherwise: T, _ work: () -> T) -> T {
+    static func onMain<T>(within limit: Double, otherwise: T, _ work: @escaping () -> T) -> T {
         if Thread.isMainThread { return work() }
         let turn = Turn()
         nonisolated(unsafe) var result = otherwise
-        withoutActuallyEscaping(work) { work in
-            nonisolated(unsafe) let work = work
-            DispatchQueue.main.async {
-                guard turn.begins() else { return }
-                result = work()
-                turn.done.signal()
-            }
-            if turn.done.wait(timeout: .now() + limit) == .timedOut, !turn.isCalledOff() { turn.done.wait() }
+        nonisolated(unsafe) let work = work
+        DispatchQueue.main.async {
+            guard turn.begins() else { return }
+            result = work()
+            turn.done.signal()
         }
+        if turn.done.wait(timeout: .now() + limit) == .timedOut, !turn.isCalledOff() { turn.done.wait() }
         return result
     }
 
