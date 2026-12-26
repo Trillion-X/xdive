@@ -41,6 +41,13 @@ final class PopoverPanel: ScreenLookTopPinnedPanel {
     }
     private var movedDuringCurrentDrag = false
 
+    /// macOS takes the shadow and its thin line from what is drawn in the panel. Asked only right after opening or changing the
+    /// size, it takes them from the empty window, and a square stands around the round corners. So it is asked again once it's drawn.
+    func drawsItsEdgeAnew() {
+        invalidateShadow()
+        DispatchQueue.main.async { [weak self] in self?.invalidateShadow() }
+    }
+
     func beginUserResize() {
         isUserResizing = true
     }
@@ -612,6 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.setPopoverOpen(true)
         installPopoverDismissMonitors(panel: panel)
         panel.orderFrontRegardless()
+        panel.drawsItsEdgeAnew()
         panel.makeKey()
         if !startFloating {
             keepPopoverOnScreen()
@@ -701,7 +709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.setFrame(frame, display: true, animate: true)
         }
         state.surfacePlacementStore.undock(at: frame)
-        panel.invalidateShadow()
+        panel.drawsItsEdgeAnew()
     }
 
     func dockPopover() {
@@ -711,7 +719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let panel = popoverPanel else { return }
         panel.applyFloatingMode(false)
         keepPopoverOnScreen()
-        panel.invalidateShadow()
+        panel.drawsItsEdgeAnew()
     }
 
     private func handlePopoverHeaderDragChanged(mouseLocation: CGPoint) {
@@ -821,7 +829,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 nextFrame = CommandBox.clamped(nextFrame, to: visible)
             }
             panel.setFrame(nextFrame, display: true)
-            panel.invalidateShadow()
+            panel.drawsItsEdgeAnew()
         } else {
             keepPopoverOnScreen()
         }
@@ -883,7 +891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.setFrame(frame, display: true)
         }
         state.surfacePlacementStore.undock(at: panel.frame)
-        panel.invalidateShadow()
+        panel.drawsItsEdgeAnew()
     }
 
     private func updateRedockZoneState(for panelFrame: CGRect, mouseLocation: CGPoint) {
@@ -916,7 +924,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             primaryDisplayID: primaryID
         )
         panel.setFrame(resolved.frame, display: true)
-        panel.invalidateShadow()
+        panel.drawsItsEdgeAnew()
     }
 
     @MainActor private var surfaceViewer: SurfaceViewerWindowController {
@@ -1118,7 +1126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 maxWidth: PopoverView.maxWidth
             )
             panel.setFrame(pinned.frame, display: true)
-            panel.invalidateShadow()
+            panel.drawsItsEdgeAnew()
             return
         }
         keepPopoverOnScreen()
@@ -1150,7 +1158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             || abs(panel.frame.width - pinned.frame.width) > 0.5
             || abs(panel.frame.height - pinned.frame.height) > 0.5 {
             panel.setFrame(pinned.frame, display: true)
-            panel.invalidateShadow()
+            panel.drawsItsEdgeAnew()
         }
         if CommandBox.fits(pinned.frame, in: screen.visibleFrame, tolerance: 16) { return }
         closePopover()

@@ -104,10 +104,13 @@ impl DaemonState {
         let here = self.list_actors(None);
         let row = here["actors"].as_array().and_then(|rows| crate::chats::who_is(rows, told["actor_id"].as_str().unwrap_or("")));
         let who = row.and_then(|row| row["name"].as_str()).unwrap_or("This AI");
+        // It is connected, and its words wait for it, whatever kept xDive from waking it.
+        if told["mode"] == "inbox_only" {
+            return format!("{who} didn't get this yet: xDive can't wake it. It hears it the next time it listens.");
+        }
         match told["reason"].as_str() {
             Some("binary_not_found") => format!("{who} didn't get this: its command isn't on this computer."),
             Some("no_command") => format!("{who} didn't get this: it has no command to run."),
-            Some("no_where_route") => format!("{who} didn't get this yet: xdive can't wake it. It hears it the next time it listens."),
             _ => format!("{who} didn't get this: its voice server isn't connected."),
         }
     }
@@ -159,7 +162,11 @@ mod tests {
         // Somebody is chosen and here, and nothing can wake them: their words wait, and that is said.
         let said = Said { text: "What did you find?", modality: "voice", from: None, event_id: None, for_all: false, wakes: true, answered: false };
         let told = state.hand_over(&said, &["bot-two".to_string()]);
-        assert_eq!((&told["delivered"], &told["error"]), (&json!(false), &json!("Two didn't get this yet: xdive can't wake it. It hears it the next time it listens.")));
+        assert_eq!((&told["delivered"], &told["error"]), (&json!(false), &json!("Two didn't get this yet: xDive can't wake it. It hears it the next time it listens.")));
+        // An AI app whose own command isn't on this computer hears it then, too. An AI that is only a command never does.
+        let why = |mode: &str| state.why_not(&json!({ "actor_id": "bot-two", "mode": mode, "reason": "binary_not_found" }));
+        assert_eq!(json!(why("inbox_only")), told["error"]);
+        assert_eq!(why("setup_required"), "Two didn't get this: its command isn't on this computer.");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
