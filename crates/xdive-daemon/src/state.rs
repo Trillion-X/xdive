@@ -7764,6 +7764,9 @@ impl DaemonState {
             choice.id.trim().to_lowercase()
         };
 
+        // The page inside the app sends an answer over more than one line. The same one counts once, until it is asked anew.
+        let again = decision.chosen_id.as_deref() == Some(choice.id.as_str());
+        let before = decision.clone();
         let mut worker_jump = Value::Null;
         match choice_kind.as_str() {
             "always_auto_run" | "approve" | "approved" => {
@@ -7804,27 +7807,33 @@ impl DaemonState {
             at: now_iso_utc(),
             metadata: metadata.unwrap_or_else(|| Value::Object(Map::new())),
         };
-        decision.responses.push(response_record.clone());
+        if !again {
+            decision.responses.push(response_record.clone());
+        }
         let decision_snapshot = decision.clone();
         drop(guard);
 
-        let auto_rule = if choice_kind == "always_auto_run" {
-            Some(self.record_auto_approve_rule(
-                &decision_snapshot,
-                &choice,
-                &norm_actor,
-                &norm_modality,
-            )?)
-        } else {
+        let auto_rule = if choice_kind != "always_auto_run" {
             None
+        } else if again {
+            self.list_auto_approve_rules().into_iter().find(|rule| rule.source_decision_id == resolved_id)
+        } else {
+            let kept = self.record_auto_approve_rule(&decision_snapshot, &choice, &norm_actor, &norm_modality);
+            if kept.is_err() {
+                // Nothing was done, so the question is open as before, and the next press counts.
+                let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(now) = guard.decisions.get_mut(&resolved_id).filter(|now| now.chosen_id == decision_snapshot.chosen_id) {
+                    *now = before;
+                }
+            }
+            Some(kept?)
         };
 
-        let execution = crate::decision_exec::execute_decision_action(
-            self,
-            &decision_snapshot,
-            &choice,
-            &choice_kind,
-        );
+        let execution = if again {
+            json!({ "executed": false, "ok": true, "kind": "recorded", "summary": "Answered already" })
+        } else {
+            crate::decision_exec::execute_decision_action(self, &decision_snapshot, &choice, &choice_kind)
+        };
 
         let result = json!({
             "ok": true,
@@ -7840,6 +7849,9 @@ impl DaemonState {
             "worker_jump": worker_jump,
             "execution": execution,
         });
+        if again {
+            return Ok(result);
+        }
         self.broadcast_ws(&json!({
             "type": "decision:resolved",
             "decision_id": result["decision_id"],

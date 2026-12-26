@@ -631,6 +631,40 @@ mod tests {
         assert_eq!((hears("mcp_2"), hears("mcp_1").as_deref()), (None, Some("Answer to \"Which day?\": Friday")));
     }
 
+    /// The page inside the app sends each answer over the web address and its own line, and the app over the socket.
+    #[test]
+    fn an_answer_that_arrives_three_times_counts_once() {
+        let state = make_isolated_test_state();
+        let asked = json!({ "decision_id": "dec:day", "question": "Which day?", "options": ["Friday", "Saturday"], "made_by": "mcp_1", "worker_id": "mcp_1" });
+        let hears = || state.hear_line(None, Some("mcp_1"), std::time::Duration::ZERO, || false).map(|line| line.text);
+        for time in ["the first time", "asked anew"] {
+            state.put_decision(asked.as_object().unwrap()).unwrap();
+            for _ in 0..3 {
+                assert_eq!(state.decision_respond("dec:day", "Friday", None, Some("user"), None).unwrap()["ok"], true);
+            }
+            assert_eq!((hears().as_deref(), hears()), (Some("Answer to \"Which day?\": Friday"), None), "{time}");
+        }
+        state.decision_respond("dec:day", "Saturday", None, Some("user"), None).unwrap();
+        assert_eq!(hears().as_deref(), Some("Answer to \"Which day?\": Saturday"), "they changed their mind");
+    }
+
+    #[test]
+    fn an_answer_that_could_not_be_kept_counts_the_next_time() {
+        let mut config = isolated_config();
+        let in_the_way = config.auto_approve_rules_path.with_file_name("in-the-way");
+        fs::write(&in_the_way, "a file where the folder should be").unwrap();
+        config.auto_approve_rules_path = in_the_way.join("rules.json");
+        let state = DaemonState::new(config);
+        state.put_decision(json!({ "decision_id": "dec:always", "title": "Run the tests?" }).as_object().unwrap()).unwrap();
+        let always = || state.decision_respond("dec:always", "always_auto_run", None, Some("user"), None);
+        assert!(always().is_err());
+        assert_eq!(state.list_decisions(Some("pending"))["decisions"].as_array().unwrap().len(), 1, "it is still open");
+        fs::remove_file(&in_the_way).unwrap();
+        let (kept, again) = (always().unwrap(), always().unwrap());
+        assert_ne!(kept["execution"]["summary"], "Answered already");
+        assert_eq!((&again["execution"]["summary"], &again["auto_rule"]), (&json!("Answered already"), &kept["auto_rule"]), "the rule stays as it was");
+    }
+
     /// Guests in a shared room and AIs place cards. The person sees their words, so words are all an answer can carry.
     #[test]
     fn a_card_somebody_placed_never_hides_a_command_behind_its_answer() {
