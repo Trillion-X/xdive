@@ -381,6 +381,10 @@ import XdiveCore
         #expect(flipped.flippedAbove == true)
         #expect(flipped.cardFrameQuartz.maxY <= bottomAnchor.minY)
 
+        // The window takes every press inside it, so none of it lies over the chip: a press there picks the AI.
+        #expect(below.panelFrameAppKit.maxY <= 900 - topAnchor.maxY)
+        #expect(flipped.panelFrameAppKit.minY >= 900 - bottomAnchor.minY)
+
         // A taller card keeps the edge next to its chip: its top below the chip, its bottom above it.
         let taller = CGSize(width: cardSize.width, height: cardSize.height + 76)
         let grownDown = ActorHoverGlancePlacement.compute(cardSize: taller, anchorQuartzRect: topAnchor, visibleFrameQuartz: visible, mainDisplayHeight: 900)

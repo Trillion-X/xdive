@@ -42,7 +42,7 @@ struct HoverCardFullSizeTests {
         let height: CGFloat
         var screenTop: CGFloat { panel.maxY - inset }
         /// All of the card is inside its panel, with the room for its shadow below.
-        var isWhole: Bool { abs(panel.height - height - ActorHoverGlancePlacement.shadowTop - ActorHoverGlancePlacement.shadowBottom) <= 1.5 }
+        var isWhole: Bool { abs(panel.height - height) <= 1.5 }
     }
 
     static func cardPanel(of glance: ActorHoverGlanceController) throws -> NSPanel {
@@ -199,7 +199,7 @@ struct HoverCardFullSizeTests {
         let after = try #require(steps.last)
         print("MEASURED reduce=\(reduceMotion) growth \(before.height) -> \(after.height), tops \(Set(steps.map(\.screenTop)).sorted()), middles \(before.panel.midX) -> \(after.panel.midX)")
         #expect(after.height > before.height + 100)
-        #expect(after.panel.width >= ActorHoverGlanceCard.maxWidth + ActorHoverGlancePlacement.shadowHorizontal * 2 - 1,
+        #expect(after.panel.width >= ActorHoverGlanceCard.maxWidth - 1,
                 "the picture is cut off at the sides: the panel is \(after.panel.width) wide")
         #expect(steps.allSatisfy { abs($0.screenTop - before.screenTop) <= 1 }, "the top edge moved")
         #expect(abs(after.panel.midX - anchor.midX) <= 1, "the card grew off its AI")
