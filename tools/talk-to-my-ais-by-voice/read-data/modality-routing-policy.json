@@ -132,6 +132,7 @@
       "incomplete_hold_ms": 4000,
       "closes_after_quiet_s": 300,
       "closes_without_a_word_s": 60,
+      "voice_is_theirs_at": 0.36,
       "filler_only_drop_list": ["um", "uh", "hmm", "hm"]
     }
   },

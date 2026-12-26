@@ -662,13 +662,25 @@ impl FastReplyClient {
         } else {
             self.config.timeout_ms
         });
-        if plays_aloud {
-            if let Some(ref echo) = self.tts_echo {
-                let est_ms = TtsEchoTracker::estimate_duration_ms(trimmed, speed);
-                echo.mark_tts_started_in_voice(chosen_voice, trimmed, est_ms);
+        // A voice that has answered before starts again now and then, for a new version of itself, and takes a while to load. What is said
+        // then is heard a little later, and not never.
+        static WAS_THERE: AtomicBool = AtomicBool::new(false);
+        let until = Instant::now() + Duration::from_secs(25);
+        let mut resp = loop {
+            if let Some(echo) = self.tts_echo.as_ref().filter(|_| plays_aloud) {
+                echo.mark_tts_started_in_voice(chosen_voice, trimmed, TtsEchoTracker::estimate_duration_ms(trimmed, speed));
             }
-        }
-        let mut resp = http_request_bytes(&parsed, "POST", &body, req_timeout);
+            let resp = http_request_bytes(&parsed, "POST", &body, req_timeout);
+            let is_away = resp.as_ref().is_err_and(|why| why.starts_with("connect "));
+            if !is_away || !plays_aloud || !WAS_THERE.load(Ordering::Acquire) || Instant::now() >= until {
+                WAS_THERE.fetch_or(resp.is_ok(), Ordering::AcqRel);
+                break resp;
+            }
+            if let Some(echo) = self.tts_echo.as_ref() {
+                echo.mark_tts_stopped();
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
         // If the TTS server rejects a short/stale voice ID (e.g. `af_heart` when it offers
         // `record:voice:kokoro-af_heart`), resolve against live offered voices and retry once.
         if let Ok((400, _)) = &resp {
@@ -1296,6 +1308,33 @@ pub fn resolve_offered_voice(requested: &str, offered: &[Value]) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_waits_for_a_voice_that_is_starting_again() {
+        use std::io::{Read, Write};
+        // Answers one line and is gone.
+        let answers_once = |listener: std::net::TcpListener| {
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0u8; 4096]);
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+            })
+        };
+        let voice = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = voice.local_addr().unwrap();
+        let config = FastReplyConfig { kokoro_url: format!("http://{at}/v1"), play_audio_on_kokoro: true, tts_backend: "openai_tts_http".to_string(), ..FastReplyConfig::default() };
+        let mouth = FastReplyClient::new(config);
+        let first = answers_once(voice);
+        assert!(mouth.speak_kokoro("One.", Some("a"), 1.0, false).0);
+        first.join().unwrap();
+        // Half a second later it is there again, at the same address.
+        let back = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            answers_once(std::net::TcpListener::bind(at).unwrap()).join().unwrap();
+        });
+        assert!(mouth.speak_kokoro("Two.", Some("a"), 1.0, false).0, "heard a little later");
+        back.join().unwrap();
+    }
 
     #[test]
     fn speak_kokoro_resolves_short_voice_id_on_http_400() {

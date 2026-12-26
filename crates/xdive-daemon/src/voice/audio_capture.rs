@@ -518,7 +518,7 @@ impl AudioCapturePipeline {
     /// From now on the row of this mode counts. A thought that is open goes on whole.
     pub fn set_capture_mode(&mut self, mode: &str) {
         let mode = mode.trim().to_ascii_lowercase();
-        self.capture_mode = if self.modes.contains_key(&mode) { mode } else { LIVE_DUPLEX.to_string() };
+        self.capture_mode = if self.has_mode(&mode) { mode } else { LIVE_DUPLEX.to_string() };
         if self.rules().vad_auto_endpoint && !self.active {
             self.thought_pcm.clear();
         }
@@ -596,6 +596,18 @@ impl AudioCapturePipeline {
     /// Whether the person has stopped for a moment, longer than between two sounds of a word.
     pub fn is_in_a_pause(&self) -> bool {
         self.silent_samples >= 120 * SILERO_RATE as usize / 1000
+    }
+
+    /// What was said in the open thought from one sample to another.
+    pub fn said_between(&self, from: u64, until: u64) -> Vec<i16> {
+        let start = self.ring.write_cursor().saturating_sub(self.thought_pcm.len() as u64);
+        let [from, until] = [from, until].map(|at| (at.saturating_sub(start) as usize).min(self.thought_pcm.len()));
+        self.thought_pcm[from..until].to_vec()
+    }
+
+    /// Whether the table has a row for this mode.
+    pub fn has_mode(&self, mode: &str) -> bool {
+        self.modes.contains_key(&mode.trim().to_ascii_lowercase())
     }
 
     /// Non-destructive snapshot of the currently buffered utterance PCM (for `dictation.preview`).

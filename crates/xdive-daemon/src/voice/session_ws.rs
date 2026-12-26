@@ -91,10 +91,19 @@ impl<T> SessionTurnQueue<T> {
     }
 
     fn reserve(self: &Arc<Self>) -> SeqTicket<T> {
+        self.take_a_place(None)
+    }
+
+    /// For what a person said to an AI. It is no answer that has become old, so no interruption takes it out of the line.
+    fn reserve_to_stay(self: &Arc<Self>) -> SeqTicket<T> {
+        self.take_a_place(Some(u64::MAX))
+    }
+
+    fn take_a_place(self: &Arc<Self>, epoch: Option<u64>) -> SeqTicket<T> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let seq = g.next_seq;
         g.next_seq += 1;
-        let epoch = g.cancel_epoch;
+        let epoch = epoch.unwrap_or(g.cancel_epoch);
         g.slots.insert(seq, SlotState::Pending { epoch });
         SeqTicket {
             queue: Arc::clone(self),
@@ -1016,6 +1025,8 @@ struct HandsFree {
     spoken: bool,
     /// After how much quiet it closes: before the first thought, and later. Never, where the row of the mode has no number.
     closes: [Option<Duration>; 2],
+    /// They have switched it off in the middle of a thought, and its end is still on its way.
+    lets_go: bool,
 }
 
 struct SessionRuntimeState {
@@ -1440,6 +1451,21 @@ fn listen_hands_free(state: &DaemonState, sess: &mut SessionRuntimeState, audio_
     is_another
 }
 
+/// Whether a voice that didn't quite match passes all the same: they pressed before they talked, or it is closer to theirs than a stranger's
+/// ever was. The row of the mode has that number, from the measurements in voice-rules.json. Turned away, they would hear that they don't
+/// sound like themselves.
+fn may_be_theirs(voice: &crate::voice::speaker_gate::SpeakerGateDecision, pressed_to_talk: bool, theirs_at: Option<f64>) -> bool {
+    pressed_to_talk || theirs_at.zip(voice.score).is_some_and(|(least, score)| score >= least)
+}
+
+/// They had switched it off, and now the last thought is over, too.
+fn let_go(sess: &mut SessionRuntimeState, audio_cap: &mut AudioCapturePipeline) {
+    if sess.hands_free.as_ref().is_some_and(|hands| hands.lets_go) {
+        sess.hands_free = None;
+        audio_cap.set_capture_mode("idle");
+    }
+}
+
 /// Before each piece of sound from somebody who talks hands free: have they clicked somebody else, or left?
 fn follow_the_person(
     state: &Arc<DaemonState>,
@@ -1453,7 +1479,8 @@ fn follow_the_person(
     let chosen = state.targeted_actor_ids_snapshot();
     if chosen != hands.chosen {
         // What they had been saying is for whom they had chosen until now. A word that comes together with the click is for the new one.
-        if audio_cap.is_active() && crate::hub_ops::is_somebody(&hands.chosen) && (audio_cap.is_in_a_pause() || audio_cap.buffered_samples() > WITH_THE_CLICK_SAMPLES) {
+        let is_with_the_click = crate::hub_ops::is_somebody(&chosen) && !audio_cap.is_in_a_pause() && audio_cap.buffered_samples() <= WITH_THE_CLICK_SAMPLES;
+        if audio_cap.is_active() && crate::hub_ops::is_somebody(&hands.chosen) && !is_with_the_click {
             hands.said.get_or_insert(hands.looked);
         }
         hands.chosen = chosen;
@@ -1536,8 +1563,10 @@ fn thought_is_over(
         send_envelope(tx, "input.audio.ended", Some(&sess.session_id), started, json!({ "mode": audio_cap.capture_mode() }));
         send_envelope(tx, "live.activity", Some(&sess.session_id), started, json!({ "who": "user", "active": false }));
     }
+    // They opened the microphone themselves, so the first thing they say to an AI that takes turns counts as said with the key held.
+    let mut pressed_to_talk = sess.pressed_to_talk;
     let said = sess.hands_free.as_mut().and_then(|hands| {
-        hands.spoken = true;
+        pressed_to_talk |= !std::mem::replace(&mut hands.spoken, true) && !audio_cap.is_heard_live();
         hands.said.take()
     });
     spawn_audio_turn_worker(
@@ -1553,10 +1582,10 @@ fn thought_is_over(
         clip_rms,
         words,
         told,
-        sess.pressed_to_talk,
+        pressed_to_talk,
         utt_epoch,
         Arc::clone(&sess.spec_ledger),
-        turn_queue.reserve(),
+        if audio_cap.is_heard_live() { turn_queue.reserve() } else { turn_queue.reserve_to_stay() },
         tx.clone(),
         started,
     );
@@ -1840,7 +1869,9 @@ fn handle_binary_frame(
         let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
         let ring = audio_cap.ring_buffer();
         for tick in early_pause_ticks {
-            let pcm_16k = ring.copy_range_vec(tick.utterance_start, tick.current_sample);
+            // The ring holds the last 16 seconds. Who takes turns gets the whole thought, so all of it is looked at.
+            let pcm_16k =
+                if tick.speculation { ring.copy_range_vec(tick.utterance_start, tick.current_sample) } else { audio_cap.said_between(tick.utterance_start, tick.current_sample) };
             let smart_turn_start = tick
                 .current_sample
                 .saturating_sub(SMART_TURN_WINDOW_SAMPLES as u64);
@@ -2405,16 +2436,25 @@ fn handle_text_frame(
                 .and_then(|v| v.as_str())
                 .unwrap_or("live_duplex");
             // `live` is somebody who talks hands free. Which row that is, they never have to know.
+            let is_live = mode.eq_ignore_ascii_case("live");
+            // Whoever switches it off in the middle of a thought sends its end right after this. It goes out the way it began, to whom they
+            // had chosen then.
+            if let Some(hands) = sess.hands_free.as_mut().filter(|_| !is_live && audio_cap.is_active() && !audio_cap.has_mode(mode)) {
+                hands.said.get_or_insert(hands.looked);
+                hands.lets_go = true;
+                return;
+            }
             let now = Instant::now();
             crate::doors::prepare();
             get_ready_to_hear(state);
-            sess.hands_free = mode.eq_ignore_ascii_case("live").then(|| HandsFree {
+            sess.hands_free = is_live.then(|| HandsFree {
                 chosen: state.targeted_actor_ids_snapshot(),
                 looked: now,
                 said: None,
                 quiet: now,
                 spoken: false,
                 closes: [None; 2],
+                lets_go: false,
             });
             audio_cap.set_capture_mode(mode);
             sess.pressed_to_talk = data.get("pressed_to_talk").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2432,6 +2472,7 @@ fn handle_text_frame(
 
         "input.audio.cancel" => {
             audio_cap.cancel();
+            let_go(sess, audio_cap);
             sess.last_dictation_preview_at = None;
             sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
             if let Ok(mut fsm) = sess.clause_fsm.lock() {
@@ -2479,6 +2520,7 @@ fn handle_text_frame(
                     }
                 }
             }
+            let_go(sess, audio_cap);
         }
 
         "input.text.append" => {
@@ -3471,7 +3513,8 @@ fn spawn_audio_turn_worker(
             });
             let stt_res = known.map_or_else(|| voice_rt.transcribe_16k(&pcm_16k), Ok);
             let mut gate_res = gate_handle.join().ok();
-            if let Some(g) = gate_res.as_mut().filter(|g| pressed_to_talk && !g.admitted) {
+            let theirs_at = state.capture_mode(&capture_mode)["voice_is_theirs_at"].as_f64().filter(|_| !during_tts);
+            if let Some(g) = gate_res.as_mut().filter(|g| !g.admitted && may_be_theirs(g, pressed_to_talk, theirs_at)) {
                 g.admitted = true;
                 g.reason = "pressed_to_talk".to_string();
             }
@@ -5806,11 +5849,16 @@ mod tests {
             self.state.set_targeted_actors(json!({ "actor_ids": who }).as_object().unwrap()).unwrap();
         }
 
-        /// The app says how they want to be heard. Back comes how they are.
-        fn wants(&mut self, mode: &str) -> Vec<Value> {
-            let asked = json!({ "type": "audio.mode.set", "data": { "mode": mode } });
+        /// One message from the app.
+        fn gets(&mut self, kind: &str, data: Value) {
+            let asked = json!({ "type": kind, "data": data });
             let [tts_playing, barge_in_cancel, mic_paused] = &self.flags;
             handle_text_frame(&asked, &self.state, &mut self.sess, &mut self.cap, tts_playing, barge_in_cancel, mic_paused, &self.queue, &self.tx, &mpsc::channel().0, Instant::now());
+        }
+
+        /// The app says how they want to be heard. Back comes how they are.
+        fn wants(&mut self, mode: &str) -> Vec<Value> {
+            self.gets("audio.mode.set", json!({ "mode": mode }));
             self.sent("audio.mode.updated").iter().map(|said| said["mode"].clone()).collect()
         }
 
@@ -5966,6 +6014,70 @@ mod tests {
         assert_eq!(told.last().unwrap()["error"], "Nobody got that. Click who you want to talk to.");
         assert!(told.iter().all(|said| said["delivered"] == false), "{told:?}");
         assert!(talk.got(0).is_empty());
+    }
+
+    #[test]
+    fn who_lets_go_in_the_middle_of_a_thought_has_said_it_all_the_same() {
+        let mut talk = Talk::new("Is it done?");
+        let emma = talk.comes("Emma", "turn");
+        // That nobody is chosen any more and that the microphone is off come over two ways, so either can be first. Also after a short word.
+        for (ms, choice_is_first) in [(2_000, true), (2_000, false), (500, true), (500, false)] {
+            talk.chooses(&[&emma]);
+            assert_eq!(talk.wants("live"), ["turn_talk"]);
+            talk.hears(ms, LOUD);
+            talk.chooses(&[]);
+            if choice_is_first {
+                talk.hears(40, LOUD);
+            }
+            talk.gets("audio.mode.set", json!({ "mode": "idle" }));
+            talk.gets("input.audio.end", json!({}));
+            let over: Vec<_> = talk.is_over().iter().map(|thought| (thought.capture_mode.clone(), talk.state.chosen_at(thought.t_pipeline).join(" "))).collect();
+            assert_eq!(over, [("turn_talk".to_string(), emma.clone())], "{ms} {choice_is_first}");
+            assert!(talk.sess.hands_free.is_none() && talk.cap.capture_mode() == "live_duplex", "it is off");
+        }
+        // Whoever begins to write instead wanted to say nothing.
+        talk.chooses(&[&emma]);
+        talk.wants("live");
+        talk.hears(500, LOUD);
+        talk.gets("audio.mode.set", json!({ "mode": "idle" }));
+        talk.gets("input.audio.cancel", json!({}));
+        assert!(talk.sess.hands_free.is_none() && !talk.cap.is_active() && talk.thoughts.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn whoever_opened_the_microphone_themselves_is_not_told_that_it_was_somebody_else() {
+        let state = DaemonState::new(DaemonConfig { enable_native_engines: false, ..DaemonConfig::default() });
+        let passes = |mode: &str, pressed: bool, score: f64| {
+            let voice = crate::voice::speaker_gate::SpeakerGateDecision::reject("other", "", Some(score), 0.0, "test");
+            may_be_theirs(&voice, pressed, state.capture_mode(mode)["voice_is_theirs_at"].as_f64())
+        };
+        assert!(passes("turn_talk", true, 0.1), "the first thing they say after their click");
+        assert_eq!([0.35, 0.36, 0.44].map(|score| passes("turn_talk", false, score)), [false, true, true], "a stranger was never closer than 0.352");
+        assert!(!passes("live_duplex", false, 0.44), "what listens all the time stays as strict as it was");
+        // The first thing counts as pressed, the next ones don't. Turned off and on again, it is the first one once more.
+        let mut talk = Talk::new("Is it done?");
+        let emma = talk.comes("Emma", "turn");
+        talk.chooses(&[&emma]);
+        talk.wants("live");
+        assert!(!talk.sess.hands_free.as_ref().unwrap().spoken);
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        assert!(talk.sess.hands_free.as_ref().unwrap().spoken);
+        talk.wants("live");
+        assert!(!talk.sess.hands_free.as_ref().unwrap().spoken);
+    }
+
+    #[test]
+    fn what_a_person_said_to_an_ai_stays_in_the_line_when_a_voice_is_interrupted() {
+        let line = Arc::new(SessionTurnQueue::<&'static str>::new());
+        let (question, said, ready) = (line.reserve(), line.reserve_to_stay(), line.reserve_to_stay());
+        ready.resolve("and this");
+        line.interrupt_older_turns_and_cancel(&AtomicBool::new(false));
+        question.resolve("what xdive would have answered");
+        said.resolve("to Emma");
+        line.close();
+        assert_eq!([line.pop_next_ready(), line.pop_next_ready(), line.pop_next_ready()], [Some("to Emma"), Some("and this"), None]);
+        assert!(line.clear_cancel_if_current(u64::MAX, &AtomicBool::new(true)), "it is handed over");
     }
 
     #[test]
