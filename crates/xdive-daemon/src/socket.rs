@@ -1866,7 +1866,11 @@ mod tests {
             "session_id": "chat-9", "cwd": "/workspace/site", "status": "working", "lifecycle": "active", "on_call": true });
         let is_listed = || state.list_actors(None)["actors"].as_array().unwrap().iter().any(|a| a["id"] == "session:chat-9");
         state.saw_actors_before(vec![nova.clone()]);
-        assert!(is_listed(), "what was known is told");
+        let one_look = state.discovering.lock().unwrap();
+        assert!(is_listed() && is_listed(), "what was known is told");
+        assert!(state.is_time_to_look(), "one look at a time: the next is due when this one is through");
+        drop(one_look);
+        assert!(is_listed() && !state.is_time_to_look());
 
         // What a look found that began before something here changed doesn't count any more.
         state.invalidate_discovered_actors_cache();

@@ -12,7 +12,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::raw::{c_char, c_int};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -195,6 +195,12 @@ pub struct ResolvedTitle {
 
 /// How often xdive looks who is here and what their chats are called while no connection comes or goes.
 pub const SLOW_BEAT: Duration = Duration::from_secs(15);
+
+/// Whether a look that holds this is still under way. On a very busy computer one takes longer than the time to the next: then nobody
+/// begins another beside it, and the first who asks after it does.
+pub fn is_under_way<T>(look: &Mutex<T>) -> bool {
+    matches!(look.try_lock(), Err(TryLockError::WouldBlock))
+}
 
 /// A connection came or went: look again soon, and once for all that come together.
 pub fn look_soon(good_until: &mut Option<Instant>) {
@@ -394,7 +400,7 @@ impl TitleResolver {
             let Ok(mut known) = self.cache.lock() else { return };
             let now = Instant::now();
             match known.good_until {
-                Some(until) if now < until => return,
+                Some(until) if now < until || is_under_way(&self.tails) => return,
                 // Said before the look, so that a connection that comes meanwhile can still ask for the next one soon.
                 Some(_) => known.good_until = Some(now + SLOW_BEAT),
                 None => {
@@ -787,13 +793,18 @@ mod tests {
         assert_eq!(title(), "First");
         write("The second");
         let one_look = resolver.tails.lock().unwrap(); // somebody looks, and it takes long
-        resolver.cache.lock().unwrap().good_until = Some(Instant::now());
-        assert_eq!(title(), "First");
+        let due = Some(Instant::now());
+        resolver.cache.lock().unwrap().good_until = due;
+        for _ in 0..3 {
+            assert_eq!(title(), "First");
+        }
+        assert_eq!(resolver.cache.lock().unwrap().good_until, due, "nobody begins another look beside it, and the next one is still due");
+        drop(one_look);
+        title(); // begins it
         // A connection that comes meanwhile is looked for soon, not only at the next beat.
         resolver.look_soon();
         let soon = resolver.cache.lock().unwrap().good_until;
         assert!(soon.unwrap() <= Instant::now() + Duration::from_secs(2));
-        drop(one_look);
         let known = || resolver.cache.lock().unwrap().titles_by_key["chat-1"].title.clone();
         let until = Instant::now() + Duration::from_secs(60);
         while known() != "The second" && Instant::now() < until {

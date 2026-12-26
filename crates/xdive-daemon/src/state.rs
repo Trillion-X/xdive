@@ -2160,6 +2160,8 @@ pub struct DaemonState {
     discovered_actors_cache: Mutex<(Option<Instant>, Vec<Value>)>,
     /// How often everything that was found before stopped counting.
     discovered_anew: AtomicU64,
+    /// Held by the look on a thread of its own, so that there is one at a time and an older one never writes over a newer one.
+    pub(crate) discovering: Mutex<()>,
     voice_line_actor: Mutex<Option<String>>,
     is_told_that_nobody_checks: AtomicBool,
 }
@@ -2339,6 +2341,7 @@ impl DaemonState {
             screen_audio: RwLock::new(crate::screen_audio_share::AudioShareStore::default()),
             discovered_actors_cache: Mutex::new((None, Vec::new())),
             discovered_anew: AtomicU64::new(0),
+            discovering: Mutex::default(),
             voice_line_actor: Mutex::new(None),
             is_told_that_nobody_checks: AtomicBool::new(false),
         };
@@ -4857,6 +4860,11 @@ impl DaemonState {
         *self.discovered_actors_cache.lock().unwrap() = (Some(Instant::now() + std::time::Duration::from_secs(600)), rows);
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_time_to_look(&self) -> bool {
+        self.discovered_actors_cache.lock().unwrap().0.is_some_and(|until| until <= Instant::now())
+    }
+
     /// The same, but it's time to look again.
     #[cfg(test)]
     pub(crate) fn saw_actors_before(&self, rows: Vec<Value>) {
@@ -5333,14 +5341,17 @@ impl DaemonState {
             let mut cache = self.discovered_actors_cache.lock().unwrap_or_else(|e| e.into_inner());
             let (now, anew) = (Instant::now(), self.discovered_anew.load(Ordering::Acquire));
             match cache.0 {
-                Some(until) if now < until => return cache.1.clone(),
+                Some(until) if now < until || crate::title_resolver::is_under_way(&self.discovering) => return cache.1.clone(),
                 Some(_) => {
                     // Said before the look, so that a connection that comes meanwhile can still ask for the next one soon.
                     cache.0 = Some(now + crate::title_resolver::SLOW_BEAT);
                     let known = cache.1.clone();
                     drop(cache);
                     if let Some(state) = self.surfaces_party.owner() {
-                        let _ = std::thread::Builder::new().name("xdive-who-is-here".into()).spawn(move || state.discover_local_actors(anew));
+                        let _ = std::thread::Builder::new().name("xdive-who-is-here".into()).spawn(move || {
+                            let _one = state.discovering.lock();
+                            state.discover_local_actors(anew);
+                        });
                         return known;
                     }
                 }
