@@ -210,7 +210,7 @@ import Testing
         return points
     }()
 
-    private func check(_ pixels: [UInt8], against raw: CutOutPicture, longest: CGFloat) throws -> (tested: Int, wrong: Int) {
+    private func check(_ pixels: [UInt8], against raw: CutOutPicture, longest: CGFloat, asking: Bool = false) throws -> (tested: Int, wrong: Int) {
         let paper = try #require(CGContext(data: nil, width: 80, height: 80, bitsPerComponent: 8, bytesPerRow: 80,
                                            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue))
         let side = 2 * longest / max(raw.box.width, raw.box.height)
@@ -219,6 +219,14 @@ import Testing
         if raw.shapeBox != raw.box {
             let box = raw.shapeBox
             paper.draw(raw.shape, in: CGRect(x: x + box.minX * side, y: 80 - y - box.maxY * side, width: box.width * side, height: box.height * side))
+        }
+        if asking {
+            // Only the glyph and its contrasting rim may extend beyond the cut-out.
+            paper.translateBy(x: 0, y: 80)
+            paper.scaleBy(x: 2, y: -2)
+            paper.addPath(LivingActorAvatar.questionMark(longest: longest, size: 40).cgPath)
+            paper.setLineWidth(max(2, longest * 0.08))
+            paper.drawPath(using: .fillStroke)
         }
         let alpha = try #require(paper.data?.assumingMemoryBound(to: UInt8.self))
         guard pixels.count == 80 * 80 * 4 else { throw CocoaError(.fileReadCorruptFile) }
@@ -249,7 +257,7 @@ import Testing
                                                      styleOverride: set.preference, definitionOverride: set)
                         let calls = status == .needsYou || status == .speaking
                         #expect((face.cutOut.edge > 0) == calls)
-                        let edge: CGFloat = calls ? 1.75 / 32 : 0
+                        let edge = face.cutOut.edge / 32
                         let source: CutOutPicture
                         if set.kind == .imagePack {
                             let file = try #require(ImagePackAvatarRenderer.resolve(actorId: name, definition: set))
@@ -262,13 +270,13 @@ import Testing
                         let visible = !calls && source.needsEdge(dark: scheme == .dark)
                             ? try #require(CutOutPicture(source.picture, edge: 1.0 / 32)) : source
                         let pixels = try Self.pixels(face.padding(4), scheme)
-                        let result = try check(pixels, against: visible, longest: 32)
+                        let result = try check(pixels, against: visible, longest: 32, asking: status == .needsYou)
                         #expect(result.wrong == 0, "\(batch) \(name) \(scheme) \(String(describing: status)) — \(result.wrong) of \(result.tested)")
                         if result.tested < 40 {
                             // Expose even a disc entirely hidden by a ball at normal size.
                             let small = LivingActorAvatar(actorId: name, size: 32, status: status, lookOverride: .zero, mouthOverride: 0,
                                 styleOverride: set.preference, definitionOverride: set, cutOut: FaceCutOut(longest: 22, edge: edge * 22))
-                            let more = try check(Self.pixels(small.padding(4), scheme), against: visible, longest: 22)
+                            let more = try check(Self.pixels(small.padding(4), scheme), against: visible, longest: 22, asking: status == .needsYou)
                             #expect(more.tested > 100 && more.wrong == 0)
                         }
                         #expect(stride(from: 0, to: pixels.count, by: 4).contains { pixels[$0] < 195 || pixels[$0+1] > 60 || pixels[$0+2] < 195 })
