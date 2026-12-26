@@ -320,6 +320,8 @@ public final class LiveCursors: ObservableObject {
     private let looker = DispatchQueue(label: "xdive.cursor-desk", qos: .userInitiated)
 
     private var rows: [AIAtWork] = []
+    // Outlives the cursor, including a change of window or a trip off screen.
+    private var lastQuestion: [String: MotionCall] = [:]
     /// When each one's step began, on this app's own clock.
     private var began: [String: Double] = [:]
     private var desk = CursorDesk()
@@ -391,6 +393,8 @@ public final class LiveCursors: ObservableObject {
     public init(settings: CursorSettings = .shared, look: CursorLook = MacLook.current.rows(),
                 see: (@Sendable ([CursorDesk.Screen], [CGPoint]) -> CursorDesk)? = CursorDesk.now) {
         self.settings = settings
+        var look = look
+        look.moves["needs-you"]?.move = QuestionMotion.name
         self.look = look
         self.see = see
         numbers = CursorPlaces.Numbers(look)
@@ -832,8 +836,14 @@ public final class LiveCursors: ObservableObject {
         // A person's name is always there: that is how you know who points.
         let held = !one.row.isWorking || !others.isEmpty || cursor.isPerson
         let isLooked = [resting, menuOf, visitor, grabbed.flatMap { $0.isCarried ? $0.id : nil }].contains(cursor.id)
-        if cursor.settle(one.row, held: held, resting: isLooked, isSeen: untouched() < Self.awayAfter, now: now, look.seconds) {
-            // A new kind of work, a question or an end: the face shows it with the word.
+        let changed = cursor.settle(one.row, held: held, resting: isLooked, isSeen: untouched() < Self.awayAfter, now: now, look.seconds)
+        if cursor.status == .needsYou, one.friend == nil {
+            // A new cursor must be on the screen before the first keyframe.
+            guard cursor.here, let ask = QuestionMotion.call(id: one.actor.questionID, work: one.row),
+                  lastQuestion[cursor.id] != ask else { return }
+            lastQuestion[cursor.id] = ask
+            if !Theme.Motion.reduce { play("needs-you", on: cursor) }
+        } else if changed {
             play(one.row.isWorking ? one.row.kind : one.row.state, on: cursor)
         }
     }

@@ -818,7 +818,7 @@ extension Trait where Self == HeldMotion {
         day.pass(2)
         let ada = try #require(day["Ada"])
         #expect(ada.place.tip == CGPoint(x: 556, y: 528) && ada.open && ada.status == .needsYou)
-        #expect(ada.awake && ada.face?.motion == "wave")
+        #expect(ada.awake && ada.face?.motion == "bounce")
         day.pass(6)
         #expect(ada.place.tip.x == 1008 && ada.open, "back at its window, still saying so")
         #expect(!ada.awake, "its face rests, however long you let it wait")
@@ -1331,6 +1331,29 @@ extension Trait where Self == HeldMotion {
         #expect(day.cursors.say("What would you like to start with?", by: again.id, now: day.now), "else it goes to the corner")
         day.pass(1)
         #expect(day.cursors.shown.map(\.says) == ["What would you like to start with?"])
+    }
+
+    @Test(.motion(reduced: true)) func aQuietQuestionHasNoMotion() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada", "Needs you", state: "needs-you"))
+        day.pass(1)
+        #expect(day["Ada"]?.status == .needsYou && day["Ada"]?.face == nil)
+    }
+
+    @Test func eachQuestionHopsOnceEvenWhenTheWordsStayTheSame() throws {
+        let day = try Day()
+        let first = Day.row("Ada", "Needs you", state: "needs-you")
+        day.hear(first)
+        day.pass(2)
+        let ada = try #require(day["Ada"])
+        let hop = try #require(ada.face)
+        #expect(hop.motion == "bounce")
+        day.hear(first)
+        day.pass(3)
+        #expect(ada.face == hop)
+        day.hear(Day.row("Ada", "Needs you", state: "needs-you", step: 6000))
+        day.pass(1)
+        #expect(ada.face?.motion == "bounce" && ada.face?.run != hop.run)
     }
 
     /// The card of a tour stands beside it, and you are about to press that: it goes nowhere, though it needs you, and its words stay.

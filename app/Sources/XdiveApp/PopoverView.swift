@@ -2286,7 +2286,6 @@ struct PopoverView: View {
                             actorId: option.avatarKey,
                             size: 20,
                             status: option.status,
-                            speechLevel: 0,
                             provider: option.provider
                         )
 
@@ -2678,7 +2677,6 @@ struct PopoverView: View {
                         actorId: activeTaskAvatarKey,
                         size: 26,
                         status: needsApproval ? .needsYou : ((activeTaskActor?.speaking ?? false) ? .speaking : .working),
-                        speechLevel: 0,
                         provider: activeTaskActor.flatMap { ActiveActors.provider(for: $0, fallback: nil) }
                     )
                     Text(activeTaskActorName)

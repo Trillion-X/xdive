@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import ScreenLookMacChrome
 import Testing
 @testable import XdiveClient
 
@@ -37,6 +38,20 @@ import Testing
             }
             #expect(lit > side / 4, "lit columns: \(lit) at \(size)")
         }
+    }
+
+    @Test func speechChangesTheOutlineEvenWhenTheMouthStaysStill() throws {
+        func area(_ status: ActorAvatarStatus, _ level: Double, reduced: Bool = false) throws -> Int {
+            let face = LivingActorAvatar(actorId: "character-1-pose", size: 28, speechLevel: level, status: status,
+                                         lookOverride: .zero, mouthOverride: 0, styleOverride: .illustratedCharacter)
+            let rgba = try Theme.Motion.$reduceInTest.withValue(reduced) { try Self.pixels(face.padding(5), .dark) }
+            return stride(from: 0, to: rgba.count, by: 4).filter { rgba[$0+2] < 210 }.count
+        }
+        let quiet = try area(.speaking, 0), loud = try area(.speaking, 1)
+        #expect(loud > quiet + 160)
+        #expect(try area(.needsYou, 0) == area(.needsYou, 1))
+        #expect(try area(.speaking, 0, reduced: true) == area(.speaking, 1, reduced: true))
+        #expect(try abs(area(.needsYou, 1, reduced: true) - area(.speaking, 1, reduced: true)) > 60)
     }
 
     @Test func theEdgeRunsAlongTheOutline() throws {
@@ -298,11 +313,45 @@ extension AvatarCutOutTests {
                 .environment(\.colorScheme, scheme)
             }
         }.environment(\.livingAvatarStatic, true)
+        try save(sheet, in: folder, as: "character-sets")
+    }
+
+    @Test(.motion(reduced: false)) func motionStrips() throws {
+        guard let folder = ProcessInfo.processInfo.environment["XDIVE_SHOTS"] else { return }
+        let levels = [0.0, 0.35, 0.8, 1, 0.5, 0.15, 0.7, 0]
+        let times = [0.0, 110, 205, 320, 450, 570, 620, 870]
+        for scheme in [ColorScheme.light, .dark] {
+            let dark = scheme == .dark
+            for size: CGFloat in [28, 56] {
+                for speaks in [true, false] {
+                    let row = HStack(spacing: 0) {
+                        ForEach(0..<8, id: \.self) { i in
+                            let level = levels[i]
+                            LivingActorAvatar(actorId: "character-1-pose", size: size, speechLevel: level,
+                                status: speaks ? .speaking : .needsYou, lookOverride: .zero, blinkOverride: 0,
+                                mouthOverride: speaks ? level : 0, styleOverride: .illustratedCharacter)
+                                .plays(speaks ? nil : QuestionMotion.call(id: "ask", work: nil))
+                                .environment(\.motionMoment, times[i])
+                                .frame(width: size * 1.6, height: size * 2.2, alignment: .bottom)
+                                .padding(.bottom, size * 0.3)
+                        }
+                    }
+                    .background(Color(white: dark ? 0.10 : 0.97))
+                    .environment(\.livingAvatarStatic, true)
+                    .environment(\.colorScheme, scheme)
+                    let name = (speaks ? "speaking" : "asking") + "-\(Int(size))-" + (dark ? "dark" : "light")
+                    try save(row, in: folder, as: name, scale: 1)
+                }
+            }
+        }
+    }
+
+    private func save(_ sheet: some View, in folder: String, as name: String, scale: CGFloat = 2) throws {
         let renderer = ImageRenderer(content: sheet)
-        renderer.scale = 2
+        renderer.scale = scale
         let image = try #require(renderer.cgImage)
         let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-        try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("character-sets.png"))
+        try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
     }
 }

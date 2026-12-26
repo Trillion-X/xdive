@@ -2,6 +2,7 @@ import AppKit
 import QuartzCore
 import ScreenLookMacChrome
 import SwiftUI
+import XdiveCore
 
 private struct AvatarStyleOverrideKey: EnvironmentKey { static let defaultValue: AvatarStylePreference? = nil }
 
@@ -291,12 +292,23 @@ public enum ActorAvatarStatus: String, CaseIterable, Sendable, Equatable {
     }
 }
 
+/// A decision has its own ID. A question asked in a chat has the time that step began.
+public enum QuestionMotion {
+    static let name = "bounce"
+
+    public static func call(id: String?, work: AIAtWork?) -> MotionCall? {
+        if let id { return MotionCall(name, run: id.hashValue) }
+        guard let work, work.needsYou else { return nil }
+        return MotionCall(name, run: work.since_ms.hashValue)
+    }
+}
+
 /// A character and its live expression. Only speech and calls for attention colour its outline.
 public struct LivingActorAvatar: View {
     public let actorId: String
     public let size: CGFloat
     public let speaking: Bool
-    public let speechLevel: Double
+    public let speechLevel: Double?
     public let status: ActorAvatarStatus?
     public let lookOverride: CGPoint?
     public let blinkOverride: Double?
@@ -321,7 +333,7 @@ public struct LivingActorAvatar: View {
         actorId: String,
         size: CGFloat = 20,
         speaking: Bool = false,
-        speechLevel: Double = 0,
+        speechLevel: Double? = nil,
         status: ActorAvatarStatus? = nil,
         lookOverride: CGPoint? = nil,
         blinkOverride: Double? = nil,
@@ -433,22 +445,31 @@ public struct LivingActorAvatar: View {
         func pose(_ width: CGFloat) -> CutOutPicture? {
             portrait.flatMap { ImagePackAvatarCache.shared.cutOut($0, edge: width) } ?? art?.outline(dark: dark, edge: width)
         }
+        let still = reduceMotion || Theme.Motion.reduce
         let resting = pose(edge)
         let lift = edge == 0 && resting?.needsEdge(dark: dark) == true
         // Keep a point of light along dark hair even on the smallest faces.
-        let rim = 1 / min(32, max(20, cutOut.longest))
+        let rim = max(1.0 / 32, (dark ? 1.15 : 1) / max(20, cutOut.longest))
         let picture = lift ? pose(rim) : resting
         let colour = lift ? (dark ? Color.white.opacity(0.74) : Color.black.opacity(0.40)) : cutOut.colour
         let traits = LivingCharacterTraits.forActor(name)
         let side = cutOut.longest * 1.16 + cutOut.edge * 2
+        func frame(_ m: Moment, _ picture: CutOutPicture) -> some View {
+            // Five cached widths share the mouth's clock. A measured zero means silence.
+            let level = speechLevel ?? ((m.mouth - 0.14) / 0.42)
+            let step = (LivingSignalMath.clamp01(level) * 4).rounded()
+            let width = edge * (0.32 + 0.17 * step)
+            let outline = status == .speaking && !still && step < 4 ? pose(width) ?? picture : picture
+            return avatarCanvas(m, outline, portrait, art, dark: dark, kind: definition.kind, colour: colour)
+        }
         return Group {
             if let picture {
-                if reduceMotion || staticShot {
-                    avatarCanvas(moment(traits, definition.kind, now: nil), picture, portrait, art, dark: dark, kind: definition.kind, colour: colour)
+                if still || staticShot {
+                    frame(moment(traits, definition.kind, now: nil), picture)
                 } else {
                     TimelineWhileSeen(framesPerSecond: speaking ? 30 : 15, look: {
                         moment(traits, definition.kind, now: $0.timeIntervalSinceReferenceDate)
-                    }) { avatarCanvas($0, picture, portrait, art, dark: dark, kind: definition.kind, colour: colour) }
+                    }) { frame($0, picture) }
                 }
             } else if let url = portrait?.imageURL {
                 Color.clear.task(id: url) {
@@ -491,20 +512,20 @@ public struct LivingActorAvatar: View {
 
     private func avatarCanvas(_ m: Moment, _ picture: CutOutPicture, _ portrait: ResolvedImagePackAvatar?,
                               _ art: Drawing?, dark: Bool, kind: AvatarStyleKind, colour: Color) -> some View {
-        let face = cutOut
+        let face = cutOut, broken = status == .needsYou
         return Canvas(opaque: false, colorMode: Self.colours(for: kind), rendersAsynchronously: false) { context, size in
             #if DEBUG
             let began = CACurrentMediaTime()
             defer { probe?.faces += 1; probe?.faceSeconds += CACurrentMediaTime() - began }
             #endif
             if let portrait {
-                let place = picture.draw(in: &context, size: size, longest: face.longest, colour: colour, look: m.gaze, mouthOpen: m.mouth)
+                let place = picture.draw(in: &context, size: size, longest: face.longest, colour: colour, broken: broken, look: m.gaze, mouthOpen: m.mouth)
                 ImagePackAvatarRenderer.drawEyelids(of: portrait, in: &context, imageRect: place, blink: m.blink)
             } else if let art {
                 if case .glob(let t, _) = art {
                     GlobsAvatarView.move(&context, size: size, longest: face.longest, traits: t, look: m.gaze, mouth: m.mouth, time: m.time)
                 }
-                _ = picture.draw(in: &context, size: size, longest: face.longest, colour: colour) { layer, grid in
+                _ = picture.draw(in: &context, size: size, longest: face.longest, colour: colour, broken: broken) { layer, grid in
                     art.draw(&layer, grid, dark: dark, at: m)
                 }
             }
@@ -553,7 +574,7 @@ public struct LivingActorAvatar: View {
         if staticShot { return 0.56 }
         return LivingCharacterMotion.mouthAperture(
             speaking: speaking,
-            speechLevel: speechLevel,
+            speechLevel: speechLevel ?? 0,
             time: paused ? 0 : now,
             seed: traits.hash,
             reduceMotion: reduceMotion
@@ -937,7 +958,7 @@ public struct ActorIdentityStack: View {
     public let actorId: String
     public let size: CGFloat
     public let status: ActorAvatarStatus
-    public let speechLevel: Double
+    public let speechLevel: Double?
     public let provider: String?
     public let harness: String?
     public let model: String?
@@ -952,7 +973,7 @@ public struct ActorIdentityStack: View {
         actorId: String,
         size: CGFloat = 22,
         status: ActorAvatarStatus = .idle,
-        speechLevel: Double = 0,
+        speechLevel: Double? = nil,
         provider: String? = nil,
         harness: String? = nil,
         model: String? = nil,

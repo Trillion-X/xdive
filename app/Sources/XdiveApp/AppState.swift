@@ -1170,6 +1170,7 @@ final class AppState: ObservableObject {
             var shown = actor
             shown.activity = currentWork.first { $0.isWork(of: actor) }
             shown.question = questions[actor.id]?.displayQuestion
+            shown.questionID = questions[actor.id]?.id
             return shown
         }
         if next != displayedActors { displayedActors = next }

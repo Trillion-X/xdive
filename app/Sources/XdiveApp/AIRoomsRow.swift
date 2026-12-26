@@ -413,6 +413,7 @@ struct AIFace: View {
     /// The next one stands so near that an edge has to keep the two apart.
     var isClose = false
     @Environment(\.livingAvatarStatic) private var isStill
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let status = ActiveActors.status(for: ai.actor, needsAttention: ai.needs)
@@ -421,6 +422,8 @@ struct AIFace: View {
             actorId: ai.face, size: size, status: status, speechLevel: ai.speechLevel, showsLogos: false,
             cutOut: FaceCutOut(longest: size, edge: calls ? 2.5 : isClose ? 1.5 : 0, colour: calls ? status.ringColor : P.popoverGlassBacking)
         )
+        // A mounted face moves on a change of question. A newly mounted face starts at rest.
+        .plays(isStill || reduceMotion || Theme.Motion.reduce ? nil : QuestionMotion.call(id: ai.question?.id ?? ai.actor.questionID, work: ai.actor.activity))
         .environment(\.livingAvatarStatic, isStill || ai.rests)
         .saturation(ai.rests ? 0.4 : 1)
         .opacity(ai.isDeaf ? 0.42 : ai.rests ? 0.62 : 1)
