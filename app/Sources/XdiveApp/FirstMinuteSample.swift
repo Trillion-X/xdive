@@ -174,7 +174,7 @@ import XdiveCore
         let now = ShowNow(sheet.show, at: time, on: sheet.stage, name: "Sam")
         if now.hall != nil { sheet.light.hang(ShowDesks.pictures(sheet.show, stage: sheet.stage, wallpaper: desk, windows: [], isDark: isDark)) }
         return sheet.picture(now, soft: LightOnNow(share: now.light.soft), atLeast: 0, shade: 0, ZStack {
-            ShowPicture(show: sheet.show, now: now, faces: .shipped, isStill: true)
+            ShowPicture(show: sheet.show, now: now, isStill: true)
             ShowButton(button: sheet.show.button, now: now) {}
         }.environment(\.macLook, .stage).environment(\.colorScheme, .dark))
     }

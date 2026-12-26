@@ -83,7 +83,7 @@ import XdiveCore
 
     private func raise() {
         darks = ([screen] + NSScreen.screens.filter { $0 != screen }).map { DarkScreen($0, light, level: Self.film) }
-        darks[0].floor.front = NSHostingView(rootView: ShowFront(show: show, faces: .shipped, model: model, guide: guide, places: places, press: { [weak self] in self?.press() }, listen: { [weak self] in self?.listen() }, pointer: { [weak self] in self.map { Self.pointer(on: $0.screen) } }))
+        darks[0].floor.front = NSHostingView(rootView: ShowFront(show: show, model: model, guide: guide, places: places, press: { [weak self] in self?.press() }, listen: { [weak self] in self?.listen() }, pointer: { [weak self] in self.map { Self.pointer(on: $0.screen) } }))
         darks[0].panel.onPress = { [weak self] in self?.press() }
         darks.dropFirst().forEach { $0.panel.ignoresMouseEvents = true }
     }
@@ -426,7 +426,6 @@ final class ShowPanel: KeyablePanel {
 /// The picture, and what the person can press.
 private struct ShowFront: View {
     let show: Show
-    let faces: ShowFaces
     @ObservedObject var model: ShowModel
     let guide: FirstMinuteGuide
     let places: StepsPlaces
@@ -440,7 +439,7 @@ private struct ShowFront: View {
             if isFilm {
                 // Everywhere is the button.
                 Color.clear.contentShape(Rectangle()).onTapGesture(perform: press).accessibilityHidden(true)
-                ShowPicture(show: show, now: now, faces: faces).opacity(1 - now.veil)
+                ShowPicture(show: show, now: now).opacity(1 - now.veil)
                 ShowButton(button: show.button, now: now, press: press)
             } else {
                 StepsView(guide: guide, places: places, pointer: pointer)
