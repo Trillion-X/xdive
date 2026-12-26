@@ -1000,6 +1000,11 @@ fn all_live_peer_transports(streams: &PeerStreamsMap) -> Vec<Arc<dyn RealtimeTra
         .collect()
 }
 
+fn live_adapter(engine: &Value) -> Option<&str> {
+    engine["transport_adapter_id"].as_str().filter(|id| !id.trim().is_empty())
+        .or_else(|| (engine["wire_dialect"] == "local_cascade_inproc").then_some("cascaded_duplex"))
+}
+
 fn stream_key_from_data(data: &Value) -> String {
     data.get("peer_id")
         .or_else(|| data.get("target_peer_id"))
@@ -1044,6 +1049,7 @@ struct SessionRuntimeState {
     input_sample_rate: u32,
     /// The person pressed the talk key for this: they mean it, so it is never dropped as someone else's voice.
     pressed_to_talk: bool,
+    disclosed_voice: Option<Value>,
     live_provider: Option<String>,
     live_adapter_id: Option<String>,
     peer_streams: PeerStreamsMap,
@@ -1236,6 +1242,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         mic_state: "open".to_string(),
         input_sample_rate: 24_000,
         pressed_to_talk: false,
+        disclosed_voice: None,
         live_provider: None,
         live_adapter_id: None,
         peer_streams: Arc::clone(&peer_streams),
@@ -2095,14 +2102,20 @@ fn handle_text_frame(
             let native_engines = state.status_payload()["native_engines"].clone();
 
             let active_stt_id = resolve_active_stt_engine_id(&state.discovery_roots_list());
+            // One snapshot supplies both the consent text and the transport.
+            sess.disclosed_voice = voice_rt.resolve_voice_engine_entry(None);
+            let live = sess.disclosed_voice.as_ref();
+            let goes_to = voice_rt.goes_to_with(live);
+            let voice_local = goes_to["voice"].is_null();
             let mut created_data = json!({
                 "session": sess.session_id,
                 "session_id": sess.session_id,
                 "live_picture": state.socket_path(),
                 "brain": format!("{DAEMON_NAME}/{DAEMON_VERSION}"),
-                "goes_to": voice_rt.goes_to(),
+                "goes_to": goes_to,
+                "live_adapter": live.and_then(live_adapter),
                 "stt": if readiness["parakeet_stt_ready"].as_bool().unwrap_or(false) { active_stt_id } else { "local".to_string() },
-                "voice_local": true,
+                "voice_local": voice_local,
                 "speaks": speaks,
                 "voices": voices,
                 "routines": true,
@@ -2128,7 +2141,7 @@ fn handle_text_frame(
                 obj.insert("session_id".to_string(), Value::String(sess.session_id.clone()));
                 obj.insert("engine".to_string(), Value::String("rust".to_string()));
                 obj.insert("owner".to_string(), Value::Bool(sess.is_owner));
-                obj.insert("voice_local".to_string(), Value::Bool(true));
+                obj.insert("voice_local".to_string(), Value::Bool(voice_local));
                 obj.insert("native_engines".to_string(), native_engines);
                 if let Some(bp) = created_data.get("owner_proof").cloned() {
                     obj.insert("owner_proof".to_string(), bp);
@@ -2247,15 +2260,56 @@ fn handle_text_frame(
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let catalog = TransportCatalog::load_from_roots(&state.discovery_roots_list()).unwrap_or_else(TransportCatalog::fallback_default);
-            let registry = default_transport_registry(catalog);
-            // Every other kind connects to an address of its own, most of them a company's. Only the person's app may do that.
-            let connects_elsewhere = registry.resolve_descriptor(requested).is_ok_and(|it| it.kind != "cascaded_duplex");
-            if connects_elsewhere && !sess.is_owner && state.owner_token().is_some() {
-                let why = "Only the person picks who hears them live. Ask them to do it in Settings.";
-                send_envelope(tx, "live.state", Some(&sess.session_id), started, json!({ "on": false, "error": "E_ONLY_THE_PERSON", "message": why, "permanent": true }));
-                return;
+            let mut catalog = TransportCatalog::load_from_roots(&state.discovery_roots_list()).unwrap_or_else(TransportCatalog::fallback_default);
+            let selected = state.voice_runtime().resolve_voice_engine_entry(None);
+            let chosen = selected.as_ref().and_then(live_adapter);
+            let refuse = |code: &str, why: &str| {
+                send_envelope(tx, "live.state", Some(&sess.session_id), started,
+                    json!({ "on": false, "error": code, "message": why, "permanent": true }));
+            };
+            let remote = requested.or(chosen).and_then(|id| catalog.adapters.get(id)).is_none_or(|desc| desc.kind != "cascaded_duplex");
+            if remote && !sess.is_owner && state.owner_token().is_some() {
+                return refuse("E_ONLY_THE_PERSON", "Only the person picks who hears them live. Ask them to do it in Settings.");
             }
+            // A stale client or a setting changed mid-session must not send speech to
+            // someone other than the recipient named when this session opened.
+            let changed = "The voice changed. Please start Live again.";
+            if selected != sess.disclosed_voice || requested.is_some_and(|id| Some(id) != chosen) {
+                return refuse("E_VOICE_CHANGED", changed);
+            }
+            let unavailable = "I can’t use that voice right now. Choose another in Settings.";
+            let (Some(engine), Some(adapter)) = (selected.as_ref(), chosen) else {
+                return refuse("E_VOICE_UNAVAILABLE", unavailable);
+            };
+            let Some(desc) = catalog.adapters.get_mut(adapter) else {
+                return refuse("E_VOICE_UNAVAILABLE", unavailable);
+            };
+            if engine["enabled"] == false || engine["wire_dialect"] != desc.effective_dialect() {
+                return refuse("E_VOICE_UNAVAILABLE", unavailable);
+            }
+            if desc.kind != "cascaded_duplex" {
+                if desc.endpoint.url_template.is_empty() {
+                    if let Some(url) = engine["default_endpoint"].as_str().or(engine["base_url"].as_str()) {
+                        desc.endpoint.url_template = url.to_string();
+                        if let Some(at) = super::parse_address(url) { desc.endpoint.default_host = at.host; }
+                    }
+                }
+                // A remote override of a local server or a different company is
+                // not covered by consent to the selected engine.
+                let host = desc.resolve_ws_url().ok().and_then(|url| super::parse_address(&url)).map(|at| at.host);
+                let local = super::who_gets_the_voice(engine).is_none();
+                if !host.is_some_and(|host| if local {
+                    crate::endpoint_cfg::is_loopback_host(&host)
+                } else {
+                    host == desc.endpoint.default_host && !desc.local_voice
+                }) {
+                    return refuse("E_VOICE_UNAVAILABLE", unavailable);
+                }
+            }
+            // An explicit Live selection may never fail over to another speaker.
+            desc.fallback_adapter = None;
+            desc.fallback_kind = None;
+            let registry = default_transport_registry(catalog);
             if let Some(speak) = data.get("speak").and_then(|v| v.as_bool()) {
                 let mut patch = Map::new();
                 patch.insert("speak_replies".to_string(), Value::Bool(speak));
@@ -2270,7 +2324,7 @@ fn handle_text_frame(
             let creds = Arc::new(EnvCredentialProvider);
             let live_tools = declared_live_tools();
             match registry.connect_with_failover(
-                requested,
+                Some(adapter),
                 "You are xdive, a helpful real-time multimodal voice and screen assistant.",
                 &live_tools,
                 creds,
@@ -2423,7 +2477,7 @@ fn handle_text_frame(
                         json!({
                             "on": false,
                             "error": err.code,
-                            "message": err.message,
+                            "message": unavailable,
                             "permanent": err.permanent,
                         }),
                     );
@@ -5916,6 +5970,7 @@ mod tests {
                 mic_state: "open".into(),
                 input_sample_rate: 16_000,
                 pressed_to_talk: false,
+                disclosed_voice: None,
                 live_provider: None,
                 live_adapter_id: None,
                 peer_streams: Arc::default(),

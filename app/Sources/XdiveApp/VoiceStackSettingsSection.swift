@@ -495,7 +495,11 @@ struct VoiceStackSettingsSection: View {
                             selection: Binding(
                                 get: { snap.active.voiceEngineId ?? snap.voiceEngines.first?.id ?? "" },
                                 set: { picked in
-                                    Task { await store.update(["voice_engine_id": picked]) }
+                                    Task {
+                                        if await store.update(["voice_engine_id": picked]), let recipients = store.snapshot?.goesTo {
+                                            state.liveVoiceChanged(goesTo: recipients)
+                                        }
+                                    }
                                 }
                             ),
                             options: voiceEngineOptions,

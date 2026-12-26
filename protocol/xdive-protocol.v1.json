@@ -2501,9 +2501,13 @@
           "type": "boolean",
           "description": "The brain accepts routines.set from this client."
         },
+        "live_adapter": {
+          "type": ["string", "null"],
+          "description": "Live adapter selected in Settings for the recipient in goes_to."
+        },
         "voice_local": {
           "type": "boolean",
-          "description": "speech-to-text runs on this Mac (native on-device Parakeet / route-row hearing, or optional local STT server); Live is refused"
+          "description": "Live keeps microphone audio on this Mac."
         },
         "speaks": {
           "type": "boolean",
@@ -3878,6 +3882,9 @@
           "type": "integer"
         },
         "error": {
+          "type": "string"
+        },
+        "message": {
           "type": "string"
         },
         "reason": {

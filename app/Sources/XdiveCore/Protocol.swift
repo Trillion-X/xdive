@@ -348,6 +348,7 @@ public struct LiveState: Codable, Equatable, Sendable {
     public var provider: String?
     public var fps: Double?
     public var error: String?
+    public var message: String? = nil
     /// Why the service stopped by itself. "quiet": nobody has said anything for a while.
     public var reason: String?
 }
@@ -636,7 +637,9 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var brain: String?
     /// What the brain itself sends with the models picked now, and to whom ("words": "Anthropic").
     public var goes_to: Disclosure.GoesTo? = nil
-    /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
+    /// The Live adapter for the same choice as goes_to. Older services omit it.
+    public var live_adapter: String? = nil
+    /// Whether Live keeps the microphone audio on this Mac.
     public var voice_local: Bool?
     /// The brain speaks every `say` on this Mac (its voice server): the client never speaks them a second time.
     public var speaks: Bool? = nil

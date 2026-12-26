@@ -1273,7 +1273,7 @@ final class AppState: ObservableObject {
     @Published var voiceProblem: String?
     static let notSaved = "That wasn't saved. Make sure xdive is running."
     private let (speakSaves, rateSaves) = (SavesInOrder(), SavesInOrder())
-    @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    private var liveAdapter: String?
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// The beat the first minute stopped at (`FirstMinute.Beat`), so it goes on there: macOS closes the app for Screen Recording.
@@ -1418,7 +1418,6 @@ final class AppState: ObservableObject {
         consent = Disclosure.Consent()
         letScreenBeSeen = d === AppState.store ? ScreenConsent.set : { _ in }
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
-        liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
@@ -1594,7 +1593,7 @@ final class AppState: ObservableObject {
                               exists: { FileManager.default.fileExists(atPath: $0) }) ?? "").serveArguments
     }
 
-    /// What the connected brain says about its speech-to-text
+    /// Whether Live sends microphone audio to another computer
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
     @Published var brainReportsVoiceLocal: Bool?
     /// What the connected brain sends with the models picked now, and to whom (`session.created.goes_to`).
@@ -1728,6 +1727,19 @@ final class AppState: ObservableObject {
         } else if wasHeld, disclosureAccepted {
             brainSettingsChanged()  // after a "Later" they picked somebody they had agreed to
         }
+    }
+
+    /// Re-open with the service's new selection. No speech from the old
+    /// conversation is replayed to the next recipient.
+    func liveVoiceChanged(goesTo: Disclosure.GoesTo) {
+        let wasLive = live
+        if live { endLive(notify: true, keepsLastWords: false) }
+        hear(goesTo: goesTo)
+        guard disclosureAccepted, session != nil else { return }
+        if listening { cancelTurnDictation() }
+        recovery.finish()
+        connect()
+        if wasLive { setLive(true) }
     }
 
     /// Somebody would get something whom the person hasn't agreed to: it ends here, and they are asked.
@@ -2151,6 +2163,7 @@ final class AppState: ObservableObject {
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.brainSession = created.session
+            self.liveAdapter = created.live_adapter
             self.brainReportsVoiceLocal = created.voice_local
             self.brainGoesTo = created.goes_to ?? [:]
             // The brain sends something to somebody the user has not accepted
@@ -2185,8 +2198,7 @@ final class AppState: ObservableObject {
             }
             // A reconnect keeps Live on across both cloud realtime_native and local cascaded_duplex transports.
             if self.live {
-                let localCascaded = self.voiceStaysLocal
-                s.startLive(provider: localCascaded ? nil : LiveProviders.forApp(self.liveProvider))
+                s.startLive(provider: self.liveAdapter)
             }
             Task { @MainActor [weak self] in
                 await self?.refreshPendingDecisions()
@@ -2217,10 +2229,10 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            self.liveDetail = l.message ?? l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             guard !l.on, self.live || self.voiceCaptureMode.isLive else { return }
             self.endLive(notify: l.reason == "quiet", keepsLastWords: false)  // nobody has said anything, so what else is on for Live stops, too
-            if l.reason == "quiet" || l.error != nil { self.sayLiveStopped(l.error) }
+            if l.reason == "quiet" || l.error != nil { self.sayLiveStopped(l.message ?? l.error) }
         }
         s.events.liveTranscript = { [weak self, weak s] t in
             guard let self, let s, self.session === s else { return }
@@ -3943,10 +3955,9 @@ final class AppState: ObservableObject {
         voiceCaptureMode = .turnTalk  // until the service says which kind it is
         liveDetail = localCascaded ? "Cascaded Duplex" : "Starting"
         overlay.model.set(state: .listening)
-        let provider: String? = localCascaded ? nil : LiveProviders.forApp(liveProvider)
         if let session, status == .connected {
             sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live")]))
-            session.startLive(provider: provider)
+            session.startLive(provider: liveAdapter)
         } else if status != .connecting {
             connect()
         }

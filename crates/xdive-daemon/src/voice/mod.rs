@@ -901,6 +901,10 @@ impl VoiceRuntime {
     /// What xdive itself sends with what is picked now, and to whom, by the name a person knows: `{"words": "Anthropic"}`. Empty: it all
     /// stays on this Mac. What a connected AI sees isn't meant here; that goes to its own company.
     pub fn goes_to(&self) -> Value {
+        self.goes_to_with(self.resolve_voice_engine_entry(None).as_ref())
+    }
+
+    fn goes_to_with(&self, live: Option<&Value>) -> Value {
         let mut all = Map::new();
         let picked = thinks_with::picked(&read_coordinator_config_at(&self.config_path), &custom_voice_engines_path_for(&self.config_path));
         if picked["company"].is_string() {
@@ -914,7 +918,7 @@ impl VoiceRuntime {
         if let Some(server) = crate::endpoint_cfg::your_server_elsewhere(&speaks.config.kokoro_url).filter(|_| speaks.config.tts_backend != "native_macos_say") {
             all.insert("speech".to_string(), Value::String(server));
         }
-        if let Some(company) = self.resolve_voice_engine_entry(None).as_ref().and_then(who_gets_the_voice) {
+        if let Some(company) = live.and_then(who_gets_the_voice) {
             all.insert("voice".to_string(), Value::String(company));
         }
         Value::Object(all)
