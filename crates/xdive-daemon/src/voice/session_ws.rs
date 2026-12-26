@@ -1451,13 +1451,6 @@ fn listen_hands_free(state: &DaemonState, sess: &mut SessionRuntimeState, audio_
     is_another
 }
 
-/// Whether a voice that didn't quite match passes all the same: they pressed before they talked, or it is closer to theirs than a stranger's
-/// ever was. The row of the mode has that number, from the measurements in voice-rules.json. Turned away, they would hear that they don't
-/// sound like themselves.
-fn may_be_theirs(voice: &crate::voice::speaker_gate::SpeakerGateDecision, pressed_to_talk: bool, theirs_at: Option<f64>) -> bool {
-    pressed_to_talk || theirs_at.zip(voice.score).is_some_and(|(least, score)| score >= least)
-}
-
 /// They had switched it off, and now the last thought is over, too.
 fn let_go(sess: &mut SessionRuntimeState, audio_cap: &mut AudioCapturePipeline) {
     if sess.hands_free.as_ref().is_some_and(|hands| hands.lets_go) {
@@ -1505,10 +1498,11 @@ fn follow_the_person(
     }
 }
 
-/// The first sentence is heard as fast as the next ones: what turns sound into words is loaded while the person begins to speak.
+/// The first sentence is heard as fast as the next ones: what turns sound into words is loaded when a microphone opens, and when somebody
+/// begins to speak after a long quiet. A test never loads the models of the computer it runs on.
 pub fn get_ready_to_hear(state: &Arc<DaemonState>) {
-    if cfg!(test) {
-        return; // a test never loads the models of the computer it runs on
+    if cfg!(test) || !state.voice_runtime().stt_registry().is_needed() {
+        return;
     }
     let state = Arc::clone(state);
     let _ = thread::Builder::new().name("xdive-ready-to-hear".to_string()).spawn(move || {
@@ -1650,6 +1644,9 @@ fn handle_binary_frame(
     let events = audio_cap.feed_pcm16_bytes(state, &pcm_payload);
     let early_pause_ticks = audio_cap.drain_early_pause_ticks();
     state.tts_echo().a_person_talks(audio_cap.a_person_talks());
+    if audio_cap.is_active() {
+        get_ready_to_hear(state);
+    }
     // In `turn_dictate`, emit periodic read-only `dictation.preview` (~600ms) without waking any peer
     if audio_cap.is_turn_dictate() && audio_cap.is_active() {
         let should_preview = sess
@@ -2445,8 +2442,10 @@ fn handle_text_frame(
                 return;
             }
             let now = Instant::now();
-            crate::doors::prepare();
-            get_ready_to_hear(state);
+            if is_live || state.capture_mode(mode).is_object() {
+                crate::doors::prepare();
+                get_ready_to_hear(state);
+            }
             sess.hands_free = is_live.then(|| HandsFree {
                 chosen: state.targeted_actor_ids_snapshot(),
                 looked: now,
@@ -3496,12 +3495,13 @@ fn spawn_audio_turn_worker(
 
             // Run speaker gate & Parakeet ONNX STT concurrently!
             let state_gate = Arc::clone(&state);
+            let theirs_at = state.capture_mode(&capture_mode)["voice_is_theirs_at"].as_f64();
             let voice_from = pcm_16k.len().saturating_sub(RING_CAPACITY_SAMPLES);
             let pcm_gate = pcm_16k[voice_from..].to_vec();
             let gate_handle = thread::spawn(move || {
                 state_gate
                     .voice_runtime()
-                    .gate_speaker_16k_ex(&state_gate, &pcm_gate, during_tts)
+                    .gate_speaker_16k_ex(&state_gate, &pcm_gate, during_tts, theirs_at)
             });
 
             let known = words.map(|text| crate::voice::parakeet_stt::SttResult {
@@ -3513,8 +3513,7 @@ fn spawn_audio_turn_worker(
             });
             let stt_res = known.map_or_else(|| voice_rt.transcribe_16k(&pcm_16k), Ok);
             let mut gate_res = gate_handle.join().ok();
-            let theirs_at = state.capture_mode(&capture_mode)["voice_is_theirs_at"].as_f64().filter(|_| !during_tts);
-            if let Some(g) = gate_res.as_mut().filter(|g| !g.admitted && may_be_theirs(g, pressed_to_talk, theirs_at)) {
+            if let Some(g) = gate_res.as_mut().filter(|g| !g.admitted && pressed_to_talk) {
                 g.admitted = true;
                 g.reason = "pressed_to_talk".to_string();
             }
@@ -6045,16 +6044,8 @@ mod tests {
     }
 
     #[test]
-    fn whoever_opened_the_microphone_themselves_is_not_told_that_it_was_somebody_else() {
-        let state = DaemonState::new(DaemonConfig { enable_native_engines: false, ..DaemonConfig::default() });
-        let passes = |mode: &str, pressed: bool, score: f64| {
-            let voice = crate::voice::speaker_gate::SpeakerGateDecision::reject("other", "", Some(score), 0.0, "test");
-            may_be_theirs(&voice, pressed, state.capture_mode(mode)["voice_is_theirs_at"].as_f64())
-        };
-        assert!(passes("turn_talk", true, 0.1), "the first thing they say after their click");
-        assert_eq!([0.35, 0.36, 0.44].map(|score| passes("turn_talk", false, score)), [false, true, true], "a stranger was never closer than 0.352");
-        assert!(!passes("live_duplex", false, 0.44), "what listens all the time stays as strict as it was");
-        // The first thing counts as pressed, the next ones don't. Turned off and on again, it is the first one once more.
+    fn the_first_thing_somebody_says_after_their_click_counts_as_said_with_the_key_held() {
+        // The next ones don't. Turned off and on again, it is the first one once more.
         let mut talk = Talk::new("Is it done?");
         let emma = talk.comes("Emma", "turn");
         talk.chooses(&[&emma]);

@@ -1456,6 +1456,7 @@ impl VoiceRuntime {
 
     pub fn transcribe_16k(&self, pcm_16k: &[i16]) -> Result<SttResult, String> {
         let reg = self.stt_registry();
+        reg.is_needed();
         let _ = reg.reload_if_changed();
         let Some(adapter) = reg.authoritative_adapter_for_transcribe() else {
             return Err("no authoritative tier-1 STT engine available in SttRegistry".to_string());
@@ -1487,9 +1488,10 @@ impl VoiceRuntime {
         state: &DaemonState,
         pcm_16k: &[i16],
         captured_during_tts: bool,
+        theirs_at: Option<f64>,
     ) -> SpeakerGateDecision {
         self.speaker_gate()
-            .gate_utterance_16k_ex(state, pcm_16k, captured_during_tts)
+            .gate_utterance_16k_ex(state, pcm_16k, captured_during_tts, theirs_at)
     }
 
     pub fn readiness_summary(&self) -> Value {

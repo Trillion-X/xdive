@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Default static CoreML encoder duration buckets (ms) avoiding dynamic-shape recompilation.
 pub const DEFAULT_STATIC_SHAPE_BUCKETS_MS: [u32; 4] = [2000, 4000, 8000, 12000];
@@ -86,6 +86,8 @@ pub trait SttAdapter: Send + Sync {
     fn is_installed(&self) -> bool {
         false
     }
+    /// Gives back the memory it can load again.
+    fn rest(&self) {}
 }
 
 /// Fail-closed SPDX commercial-clean license gate parsed from `voice-engines.json`.
@@ -872,6 +874,14 @@ impl SttAdapter for FluidAudioCoreMlAdapter {
             .map(is_valid_fluidaudio_coreml_dir)
             .unwrap_or(false)
     }
+    fn rest(&self) {
+        if let Ok(mut slot) = self.ane_state.lock() {
+            *slot = AneBridgeSlot::Uninitialized;
+        }
+        if let Some(ref fb) = self.fallback {
+            fb.rest();
+        }
+    }
 }
 
 /// ONNX Runtime TDT adapter preferring `parakeet-tdt-0.6b-v3-int8` (636 MB) over FP32 (2.37 GB).
@@ -989,6 +999,11 @@ impl SttAdapter for OnnxTdtAdapter {
         }))
     }
     fn reset_utterance(&self) {}
+    fn rest(&self) {
+        if let Ok(mut engine) = self.engine.write() {
+            *engine = None;
+        }
+    }
 }
 
 /// Descriptor-backed adapter for windowed seq2seq engines (`cohere-transcribe-2.0[-nano]`).
@@ -1187,6 +1202,8 @@ struct RegistryState {
     earlybird_sidecar: Option<Arc<EarlybirdSidecarAdapter>>,
     source_path: Option<PathBuf>,
     source_mtime: Option<SystemTime>,
+    /// None: it stays, because this computer has plenty of memory.
+    rest_after: Option<Duration>,
 }
 
 /// Engine-agnostic Open-DATA registry of local STT engines with fail-closed SPDX policy
@@ -1194,6 +1211,8 @@ struct RegistryState {
 pub struct SttRegistry {
     inner: RwLock<RegistryState>,
     lexicon: Arc<PersonalLexicon>,
+    /// When somebody needed it last. None while it rests.
+    needed: Mutex<Option<Instant>>,
 }
 
 /// Hot-reloaded personal vocabulary lexicon (`~/.xdive/personal-lexicon.json`).
@@ -1695,7 +1714,41 @@ impl SttRegistry {
         Ok(Self {
             inner: RwLock::new(state),
             lexicon: Arc::new(PersonalLexicon::new(PersonalLexicon::default_path())),
+            needed: Mutex::new(None),
         })
+    }
+
+    /// Whether it is kept ready all the time.
+    pub fn stays_ready(&self) -> bool {
+        self.inner.read().is_ok_and(|all| all.rest_after.is_none())
+    }
+
+    /// Whoever turns sound into words now, or soon will, says so. What does it takes more than a gigabyte of memory. Where that is a lot, it
+    /// gives it back when nobody has needed it for a while (`rest_after_s`, `stays_from_gb`). True when it rested until now.
+    pub fn is_needed(self: &Arc<Self>) -> bool {
+        let mut needed = self.needed.lock().unwrap_or_else(|held| held.into_inner());
+        let rested = needed.replace(Instant::now()).is_none();
+        if rested {
+            let me = Arc::clone(self);
+            let _ = std::thread::Builder::new().name("xdive-stt-rest".into()).spawn(move || me.rest_when_nobody_needs_it());
+        }
+        rested
+    }
+
+    fn rest_when_nobody_needs_it(&self) {
+        loop {
+            let mut needed = self.needed.lock().unwrap_or_else(|held| held.into_inner());
+            let Ok(all) = self.inner.read() else { return };
+            let Some(after) = all.rest_after else { return };
+            let left = after.saturating_sub(needed.map_or(after, |at| at.elapsed()));
+            if left.is_zero() {
+                all.adapters.values().for_each(|adapter| adapter.rest());
+                *needed = None;
+                return;
+            }
+            drop((needed, all));
+            std::thread::sleep(left);
+        }
     }
 
     pub fn lexicon(&self) -> &Arc<PersonalLexicon> {
@@ -2279,7 +2332,15 @@ fn build_registry_state(
         earlybird_sidecar,
         source_path,
         source_mtime,
+        rest_after: (memory_gb() < val["stt_selection_policy"]["stays_from_gb"].as_f64().unwrap_or(f64::MAX))
+            .then(|| Duration::from_secs_f64(val["stt_selection_policy"]["rest_after_s"].as_f64().unwrap_or(600.0))),
     })
+}
+
+/// How much memory this computer has.
+fn memory_gb() -> f64 {
+    let [pages, size] = [libc::_SC_PHYS_PAGES, libc::_SC_PAGESIZE].map(|what| unsafe { libc::sysconf(what) }.max(0) as f64);
+    pages * size / f64::from(1 << 30)
 }
 
 fn pick_preferred_variant<'a>(
@@ -2355,6 +2416,47 @@ fn home_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Counts how often it was sent to rest.
+    struct Rests(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl SttAdapter for Rests {
+        fn engine_id(&self) -> &str { "rests" }
+        fn variant_id(&self) -> &str { "test" }
+        fn backend(&self) -> &str { "test" }
+        fn compute_unit(&self) -> &str { "cpu" }
+        fn authoritative_for_commit(&self) -> bool { true }
+        fn mode(&self) -> SttMode { StreamingCapability::default().to_stt_mode() }
+        fn feed_chunk(&self, _: &[i16], _: u64, _: bool, _: bool) -> Result<Option<SttHypothesis>, String> { Ok(None) }
+        fn reset_utterance(&self) {}
+        fn rest(&self) { self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+    }
+
+    #[test]
+    fn what_hears_gives_its_memory_back_when_nobody_has_spoken_for_a_while() {
+        let mut rows: Value = serde_json::from_str(SttRegistry::embedded_default_json()).unwrap();
+        assert_eq!(rows["stt_selection_policy"]["rest_after_s"], 600);
+        rows["stt_selection_policy"]["rest_after_s"] = json!(2);
+        rows["stt_selection_policy"]["stays_from_gb"] = json!(0.5);
+        assert!(SttRegistry::load_from_json_str(&rows.to_string()).unwrap().stays_ready(), "with plenty of memory it is ready all the time");
+        rows["stt_selection_policy"]["stays_from_gb"] = json!(1e9);
+        let ears = Arc::new(SttRegistry::load_from_json_str(&rows.to_string()).unwrap());
+        let rests = Arc::<std::sync::atomic::AtomicUsize>::default();
+        let count = || rests.load(std::sync::atomic::Ordering::Relaxed);
+        ears.use_adapter(Arc::new(Rests(Arc::clone(&rests))));
+        assert!(ears.is_needed(), "it has to load first");
+        for _ in 0..15 {
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!ears.is_needed(), "it stays while somebody speaks");
+        }
+        assert_eq!(count(), 0);
+        let quiet = Instant::now();
+        while count() == 0 && quiet.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!((count(), quiet.elapsed() >= Duration::from_millis(1_800)), (1, true));
+        assert!(ears.is_needed(), "and it comes back");
+    }
 
     #[test]
     fn loads_voice_engines_json_and_blocks_nc_gpl_fsl_and_fritter_fail_closed() {

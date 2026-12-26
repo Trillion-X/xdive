@@ -1438,7 +1438,7 @@ struct PopoverView: View {
                         isActive: state.isMicMuted,
                         tint: state.isMicMuted ? P.cutaway : nil
                     ) {
-                        state.toggleMicMute()
+                        if !state.pressedByAnAI() { state.toggleMicMute() }
                     }
                     .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
                     .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
@@ -1544,13 +1544,13 @@ struct PopoverView: View {
     }
 
     /// Whoever writes already meant to write, and the click only says to whom.
-    private func talk(with ids: [String]) {
+    private func talk(with ids: [String], pressedAFace: Bool = true) {
         guard !state.pressedByAnAI() else { return }  // an AI may choose somebody, and the microphone stays as it is
         // The card of an AI chooses it, too, on the way to "Message" and "Open in". Those take this back in the same moment.
         pressed?.cancel()
         pressed = Task { @MainActor in
             guard !Task.isCancelled, ids.count != 1 || inlineChatDraft.isEmpty else { return }
-            state.talk(with: ids)
+            state.talk(with: ids, pressedAFace: pressedAFace)
         }
     }
 
@@ -1936,7 +1936,7 @@ struct PopoverView: View {
             // The right-hand controls keep their full words; a long room or filter name truncates first.
             Group {
                 ScreenLookTactileButton(title: "Live", symbol: "waveform", variant: .subtle, isActive: isLiveOn) {
-                    state.setLive(!isLiveOn)
+                    if !state.pressedByAnAI() { state.setLive(!isLiveOn) }
                 }
                 .xdiveTooltip(Self.liveButtonTooltip(isLiveOn: isLiveOn), visibleTriggerLabel: "Live")
 
@@ -2626,7 +2626,7 @@ struct PopoverView: View {
                             Spacer(minLength: 6)
 
                             ScreenLookTactileButton(symbol: "mic.fill", variant: .subtle) {
-                                state.startTurnDictation()
+                                if !state.pressedByAnAI() { state.startTurnDictation() }
                             }
                             .accessibilityLabel("Dictate message")
                             .xdiveTooltip("Dictate a single message (won't send until Done or Send)")

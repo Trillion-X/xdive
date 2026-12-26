@@ -454,6 +454,20 @@ extension ActorListScrollTests {
             #expect(stage.mic.isOpen == isOpen)
         }
         #expect(stage.targets.count == 5, "each press chose, or took the choice back")
+        try await withAScreenReader {
+            func presses(_ button: String) async throws {
+                try await XdiveAppTests.press(button, in: stage.window.contentView)
+                try await stage.wait(300)
+            }
+            try await presses("Live")
+            try await presses(PopoverView.micMuteTooltip(isMicMuted: false))
+            #expect(stage.mic.isOpen && stage.state.live && !stage.state.isMicMuted)
+            stage.state.setLive(false)
+            try await stage.wait(300)
+            try await presses("Live")
+            try await presses("Dictate message")
+            #expect(!stage.mic.isOpen && stage.state.voiceCaptureMode == .idle)
+        }
     }
 
     @Test func oneButtonTurnsAMutedMicrophoneOnAgain() async throws {

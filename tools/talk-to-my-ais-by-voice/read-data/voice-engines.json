@@ -55,6 +55,8 @@
     ]
   },
   "stt_selection_policy": {
+    "rest_after_s": 600,
+    "stays_from_gb": 64,
     "role_defaults": {
       "live_verbatim": [
         "parakeet-ultra",

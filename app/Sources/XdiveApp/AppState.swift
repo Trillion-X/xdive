@@ -2326,7 +2326,7 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             guard !l.on, self.live || self.voiceCaptureMode.isLive else { return }
-            self.endLive(notify: false)
+            self.endLive(notify: l.reason == "quiet", keepsLastWords: false)  // nobody has said anything, so what else is on for Live stops, too
             if l.reason == "quiet" || l.error != nil { self.sayLiveStopped(l.error) }
         }
         s.events.liveTranscript = { [weak self, weak s] t in
@@ -3934,12 +3934,12 @@ final class AppState: ObservableObject {
     private var audioTransitionGeneration: UInt64 = 0
 
     /// The person pressed on somebody in the list, and these are chosen now. One AI: the microphone opens, and they can talk.
-    /// Nobody: it closes. Several: nothing changes.
-    func talk(with ids: [String]) {
+    /// Nobody: it closes. Several, or a group, however many are in it: nothing changes.
+    func talk(with ids: [String], pressedAFace: Bool = true) {
         whoGotIt = nil
         guard voiceCaptureMode != .turnDictate else { return }  // a message being dictated goes on
         if ids.isEmpty, voiceCaptureMode == .turnTalk { return stopTalking(keepsLastWords: true) }
-        guard ids.count == 1 else { return }
+        guard ids.count == 1, pressedAFace else { return }
         // Whoever turned it off turns it on again. A click on an AI doesn't.
         guard !isMicMuted, !listeningOff else { return peerDispatchError = Self.turnedOff }
         peerDispatchError = nil

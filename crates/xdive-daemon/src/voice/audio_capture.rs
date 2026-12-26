@@ -714,7 +714,8 @@ impl AudioCapturePipeline {
         } else {
             samples_in
         };
-        self.feed_16k_samples(&samples_16k)
+        // What they said while the connection wasn't there yet comes in one piece. It is listened to like the rest, a moment at a time.
+        samples_16k.chunks(SILERO_RATE as usize / 10).flat_map(|moment| self.feed_16k_samples(moment)).collect()
     }
 
     /// Feed 16 kHz mono `i16` samples directly through zero-copy `AudioRingBuffer` + energy/Silero VAD + barge-in.
@@ -1515,6 +1516,16 @@ mod tests {
         // In the middle of a sentence nobody is told anything.
         told(&mut cap, &speech(1_000), PauseVerdict::GoesOn);
         assert_eq!(told(&mut cap, &quiet(5_000), PauseVerdict::GoesOn), ["4000 over, Is it done? new"]);
+    }
+
+    #[test]
+    fn what_was_said_before_the_connection_was_there_is_heard_whole() {
+        let state = DaemonState::new(crate::state::DaemonConfig { enable_native_engines: false, ..Default::default() });
+        let mut cap = listening("turn_talk");
+        // It comes in one piece, and it ends quiet, the way people do.
+        let waited: Vec<u8> = [quiet(300), speech(3_000), quiet(400)].concat().iter().flat_map(|s| s.to_le_bytes()).collect();
+        assert!(cap.feed_pcm16_bytes(&state, &waited).iter().any(|event| matches!(event, VadEvent::Start { .. })));
+        assert!(matches!(cap.flush(), Some(VadEvent::End { ref pcm_16k, .. }) if pcm_16k.len() >= 3_000 * 16));
     }
 
     #[test]

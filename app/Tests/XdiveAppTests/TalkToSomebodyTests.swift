@@ -127,6 +127,9 @@ import Testing
         let one = desk()
         one.state.talk(with: ["ada", "kai"])
         #expect(one.isListening && one.modes == ["live"])
+        let group = desk(clicked: [])
+        group.state.talk(with: ["kai"], pressedAFace: false)
+        #expect(!group.isListening && group.modes.isEmpty, "a group only chooses, also when just one AI is in it")
         one.state.talk(with: ["kai"])
         #expect(one.isListening && one.modes == ["live"], "it is on already")
         one.state.talk(with: [])
@@ -343,7 +346,7 @@ import Testing
         let desk = desk()
         desk.stops(["on": false, "reason": "quiet"])
         #expect(!desk.state.live && !desk.mic.isOpen && desk.state.voiceCaptureMode == .idle && desk.cues == [.agentError])
-        #expect(desk.state.peerDispatchError == nil)
+        #expect(desk.state.peerDispatchError == nil && desk.types.contains(EventType.liveStop), "a voice from outside stops, too, and sees nothing more")
 
         let yourself = self.desk()
         yourself.state.setLive(false)

@@ -397,7 +397,7 @@ impl SpeakerGateEngine {
 
     /// Gate a 16 kHz utterance outside TTS overlap. Respects `voice_gate_enabled` on `DaemonState`.
     pub fn gate_utterance_16k(&self, state: &DaemonState, pcm_16k: &[i16]) -> SpeakerGateDecision {
-        self.gate_utterance_16k_ex(state, pcm_16k, false)
+        self.gate_utterance_16k_ex(state, pcm_16k, false, None)
     }
 
     /// Gate a 16 kHz utterance with explicit awareness of whether the clip overlapped TTS playback.
@@ -405,11 +405,13 @@ impl SpeakerGateEngine {
     /// - NEVER blindly allows `< 1.4s` clips as `short_bypass(is_me: true)` when `captured_during_tts` is true!
     /// - Runs WeSpeaker down to `0.3s` (`4800` samples) on TTS-overlapping clips and down to `0.5s` (`8000` samples)
     ///   outside TTS whenever `enrolled_count() > 0` and `wespeaker_resnet34.onnx` is loaded.
+    /// - `theirs_at` is how close is close enough here, where the way they are heard says so itself (`voice_is_theirs_at`).
     pub fn gate_utterance_16k_ex(
         &self,
         state: &DaemonState,
         pcm_16k: &[i16],
         captured_during_tts: bool,
+        theirs_at: Option<f64>,
     ) -> SpeakerGateDecision {
         let t0 = Instant::now();
         let enabled = state
@@ -510,13 +512,10 @@ impl SpeakerGateEngine {
                 let mut dec = self.attribute_vector(state, &vec, "owner_only", None);
                 // A new microphone or room lowers the score. Strangers stay under 0.36, so a voice this close to
                 // the owner's, and clearly closer to it than to anyone else's, is the owner's.
-                if !dec.admitted && dec.decision == "unsure" {
-                    let (mine, others) = self.closest(&vec);
-                    if mine >= 0.44 && mine - others >= 0.05 {
-                        dec.admitted = true;
-                        dec.is_me = true;
-                        dec.reason = "matched_owner_on_a_new_microphone".to_string();
-                    }
+                if !dec.admitted && self.is_the_owners(&vec, theirs_at.unwrap_or(0.44)) {
+                    dec.admitted = true;
+                    dec.is_me = true;
+                    dec.reason = "matched_owner_on_a_new_microphone".to_string();
                 }
                 dec
             }
@@ -526,6 +525,12 @@ impl SpeakerGateEngine {
                 "gate_unavailable",
             ),
         }
+    }
+
+    /// Whether it is that close to the owner's, and clearly closer to it than to anyone else's.
+    fn is_the_owners(&self, voice: &[f64], close_enough: f64) -> bool {
+        let (mine, others) = self.closest(voice);
+        mine >= close_enough && mine - others >= 0.05
     }
 
     /// How close this voice is to the owner's saved samples, and to anyone else's.
@@ -1033,6 +1038,30 @@ mod tests {
         };
         let r4 = evaluate_barge_in_owner_decision(guest, 0.32, &owners);
         assert!(!r4.admitted && !r4.is_me);
+    }
+
+    #[test]
+    fn somebody_else_who_is_known_is_never_taken_for_the_owner() {
+        let rows: Value = serde_json::from_str(include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/modality-routing-policy.json")).unwrap();
+        let theirs_at = |mode: &str| rows["capture_modes"][mode]["voice_is_theirs_at"].as_f64();
+        let saved = |person: &str, me: bool, sample: [f64; 3]| EnrolledVoicePrint {
+            person: person.into(), name: person.into(), me, samples: vec![sample.to_vec()], enrolled_samples_count: None,
+        };
+        let engine = SpeakerGateEngine {
+            wespeaker_session: None,
+            wespeaker_path: None,
+            prints_path: PathBuf::from("/nonexistent"),
+            prints_cache: Mutex::new(vec![saved("owner", true, [1.0, 0.0, 0.0]), saved("guest", false, [0.0, 1.0, 0.0])]),
+            epoch_owner_cache: Mutex::new(None),
+        };
+        // A voice this close to the owner's, and this close to the guest's.
+        let is_the_owners = |mine: f64, guests: f64| {
+            engine.is_the_owners(&[mine, guests, (1.0 - mine * mine - guests * guests).sqrt()], theirs_at("turn_talk").unwrap())
+        };
+        assert_eq!([0.35, 0.361, 0.44].map(|mine| is_the_owners(mine, 0.1)), [false, true, true], "a stranger was never closer than 0.352");
+        assert!(!is_the_owners(0.4, 0.8), "the guest");
+        assert!(!is_the_owners(0.4, 0.38), "either of them");
+        assert_eq!(theirs_at("live_duplex"), None, "what listens all the time stays as strict as it was");
     }
 
     #[test]

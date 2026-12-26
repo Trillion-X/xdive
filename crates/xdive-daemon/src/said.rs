@@ -76,7 +76,7 @@ impl DaemonState {
         }
         let _ = self.append_or_update_desk_event(&event);
         let dispatched = if targets.is_empty() { Vec::new() } else { self.tell(&words, targets, said.wakes.then_some(modality)) };
-        let unreachable: Vec<&Value> = dispatched.iter().filter(|told| told["mode"] == "setup_required").collect();
+        let unreachable: Vec<&Value> = dispatched.iter().filter(|told| told["mode"] == "setup_required" || told["mode"] == "inbox_only").collect();
         let problem = match unreachable.first() {
             Some(told) => Some(self.why_not(told)),
             None => (targets.is_empty() && !said.answered).then(|| self.why_nobody_got_it()),
@@ -107,6 +107,7 @@ impl DaemonState {
         match told["reason"].as_str() {
             Some("binary_not_found") => format!("{who} didn't get this: its command isn't on this computer."),
             Some("no_command") => format!("{who} didn't get this: it has no command to run."),
+            Some("no_where_route") => format!("{who} didn't get this yet: xdive can't wake it. It hears it the next time it listens."),
             _ => format!("{who} didn't get this: its voice server isn't connected."),
         }
     }
@@ -155,6 +156,10 @@ mod tests {
             assert_eq!(choose(gone), json!([NOBODY]));
             assert!(reaches_nobody());
         }
+        // Somebody is chosen and here, and nothing can wake them: their words wait, and that is said.
+        let said = Said { text: "What did you find?", modality: "voice", from: None, event_id: None, for_all: false, wakes: true, answered: false };
+        let told = state.hand_over(&said, &["bot-two".to_string()]);
+        assert_eq!((&told["delivered"], &told["error"]), (&json!(false), &json!("Two didn't get this yet: xdive can't wake it. It hears it the next time it listens.")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
