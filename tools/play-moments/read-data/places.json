@@ -1,0 +1,158 @@
+{
+ "what": "Where on a screen",
+ "rows": {
+  "screen": {
+   "words": "The whole screen",
+   "box": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "ground": "edge"
+  },
+  "corner": {
+   "words": "The quiet corner",
+   "box": [
+    0.72,
+    0.62,
+    0.26,
+    0.34
+   ],
+   "ground": "none"
+  },
+  "bottom-edge": {
+   "words": "Along the bottom",
+   "box": [
+    0,
+    0.7,
+    1,
+    0.3
+   ],
+   "ground": "edge"
+  },
+  "top-edge": {
+   "words": "Along the top",
+   "box": [
+    0,
+    0,
+    1,
+    0.3
+   ],
+   "ground": "none"
+  },
+  "left-edge": {
+   "words": "Along the left",
+   "box": [
+    0,
+    0,
+    0.25,
+    1
+   ],
+   "ground": "edge"
+  },
+  "right-edge": {
+   "words": "Along the right",
+   "box": [
+    0.75,
+    0,
+    0.25,
+    1
+   ],
+   "ground": "edge"
+  },
+  "windows": {
+   "words": "On top of the open windows",
+   "box": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "ground": "windows"
+  },
+  "cursor": {
+   "words": "On a cursor",
+   "at": "pointer",
+   "beside": [
+    8,
+    14
+   ],
+   "ground": "none"
+  },
+  "icon": {
+   "words": "On an app icon",
+   "at": "icon",
+   "else": [
+    0.5,
+    0.94
+   ],
+   "ground": "none"
+  },
+  "it": {
+   "words": "On the thing it is about",
+   "at": "it",
+   "ground": "none"
+  },
+  "menu-bar": {
+   "words": "In the menu bar",
+   "box": [
+    0.3,
+    0,
+    0.4,
+    0.035
+   ],
+   "ground": "none"
+  },
+  "our-screens": {
+   "words": "Across everybody’s screens, side by side",
+   "box": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "ground": "edge",
+   "shared": true
+  },
+  "show": {
+   "words": "In the live show",
+   "box": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "ground": "edge"
+  },
+  "phone": {
+   "words": "On a phone",
+   "box": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "ground": "edge"
+  },
+  "watch": {
+   "words": "On a watch",
+   "box": [
+    0,
+    0,
+    1,
+    1
+   ],
+   "ground": "edge"
+  },
+  "front-window": {
+   "words": "Over the window in front",
+   "at": "front-window",
+   "else": [
+    0.5,
+    0.5
+   ],
+   "ground": "none"
+  }
+ }
+}

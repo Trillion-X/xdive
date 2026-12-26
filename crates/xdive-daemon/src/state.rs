@@ -2124,6 +2124,7 @@ pub struct DaemonState {
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
     memory_store: Arc<crate::memory_store::MemoryStore>,
+    moments: crate::moments::Moments,
     identities: Arc<crate::identities::IdentityStore>,
     chats: crate::chats::Chats,
     title_resolver: Arc<crate::title_resolver::TitleResolver>,
@@ -2302,6 +2303,7 @@ impl DaemonState {
                 resolved_data_dir.join("voice-config.json"),
             )),
             memory_store,
+            moments: crate::moments::Moments::open(&resolved_data_dir),
             identities,
             chats: crate::chats::Chats::new(),
             title_resolver,
@@ -2340,6 +2342,10 @@ impl DaemonState {
 
     pub fn memory_store(&self) -> &Arc<crate::memory_store::MemoryStore> {
         &self.memory_store
+    }
+
+    pub(crate) fn moments(&self) -> &crate::moments::Moments {
+        &self.moments
     }
 
     pub fn tts_echo(&self) -> &Arc<crate::voice::own_voice_echo::TtsEchoTracker> {
@@ -3113,6 +3119,7 @@ impl DaemonState {
             self.chats.left(client);
             // Reading titles can take a moment, and nobody else should wait for that.
             drop(guard);
+            self.moments().look(crate::chats::LEFT);
             self.look_soon();
         }
     }
@@ -7782,6 +7789,7 @@ impl DaemonState {
     }
 
     pub fn broadcast_ws(&self, message: &Value) {
+        self.moments.message(message);
         let Ok(serialized) = serde_json::to_string(message) else {
             return;
         };

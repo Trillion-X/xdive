@@ -1,0 +1,653 @@
+{
+ "what": "Moments for when something went well: sales, goals, a shipped thing, a birthday",
+ "name": "Wins",
+ "colour": "#D9A441",
+ "rows": {
+  "cha-ching": {
+   "name": "Cha-ching",
+   "icon": "symbol:banknote.fill",
+   "colour": "#2E7D5B",
+   "words": "{name} bought something. {shown}.",
+   "when": [{"on": "sale", "if": {"amount": [0.01, null]}}],
+   "who": "stream",
+   "where": "show",
+   "do": [
+    {"play": "sound:cash-register"},
+    {"play": "picture:banknote", "at": 250, "for": 4200, "with": {"many": 7, "force": "fall", "speed": 0.35, "size": 0.06, "depth": -0.8, "material": "paper"}},
+    {"play": "{coin}", "at": 160, "leave": "shrink", "for": 4600, "with": {"many": "{amount}", "force": "pile", "size": 0.032, "place": [0.5, 0.5], "material": "gold"}},
+    {"play": "sound:coin-pour", "at": 700, "with": {"loud": 0.45}},
+    {"play": "{coin}", "at": 380, "for": 2600, "with": {"many": 3, "force": "fall", "speed": 1.7, "size": 0.085, "depth": 0.95, "material": "gold"}},
+    {"text": "+{shown}", "at": 300, "move": "pop", "leave": "fade", "for": 3000, "with": {"look": "banner", "colour": "#2E7D5B", "place": [0.5, 0.34], "size": 0.34}},
+    {"text": "{name} bought {what}. Thank you!", "at": 650, "move": "unroll", "leave": "tear", "for": 3300, "as": "receipt", "with": {"look": "receipt", "place": [0.86, 0.24], "size": 0.14}},
+    {"play": "sound:typewriter", "at": 650, "with": {"loud": 0.3}},
+    {"play": "sound:paper-rip", "at": 3900, "with": {"loud": 0.3}},
+    {"play": "{coin}", "at": 2500, "move": "drop", "leave": "glint", "for": 2000, "as": "last", "with": {"size": 0.065, "place": [0.5, 0.63], "material": "gold", "depth": 0.4}},
+    {"change": "last", "at": 3200, "move": "spin"},
+    {"play": "sound:coin-spin", "at": 3200, "with": {"loud": 0.7}},
+    {"pick": [{"name": "A big one", "if": {"amount": [100, null]}, "do": [{"play": "sound:crowd-cheer", "at": 600}, {"play": "picture:✨", "at": 300, "for": 2400, "with": {"many": 24, "force": "burst", "size": 0.024, "place": [0.5, 0.34], "depth": -0.4}}, {"text": "Thank you, {name}", "at": 1500, "move": "rise", "for": 2500, "with": {"look": "neon-sign", "place": [0.5, 0.52], "size": 0.3, "colour": "#FFC23A", "voice": "warm"}}]}]},
+    {"tell": "clip.mark"}
+   ],
+   "blanks": {"coin": {"label": "What falls?", "kind": "picture", "start": "picture:gold-coin"}},
+   "how": {"loud": 0.6, "gather": 3000, "quiet": "play"},
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "coin-pile": {
+   "name": "Coin pile",
+   "icon": "picture:gold-coin",
+   "colour": "#D9A441",
+   "words": "{coins} coins are piled along the bottom of your screen.",
+   "when": [{"on": "sale"}],
+   "where": "bottom-edge",
+   "do": [
+    {"count": {"coins": "+{amount}"}},
+    {"play": "{coin}", "for": "stay", "as": "pile", "with": {"many": "{amount}", "force": "pile", "size": 0.03, "place": [0.5, 0.5], "material": "gold"}},
+    {"play": "sound:coin-pour", "with": {"loud": 0.35}},
+    {"at": 30, "pick": [{"if": {"dragon": 0, "coins": [25, null]}, "do": [{"play": "picture:🐉", "at": 1600, "move": "fly-in", "leave": "fly-off", "for": "stay", "as": "dragon", "with": {"size": 0.13, "place": [0.72, 0.72], "depth": 0.5}}, {"count": {"dragon": 1}, "at": 1600}, {"text": "💤", "at": 3000, "move": "rise", "for": "stay", "as": "zzz", "with": {"place": [0.79, 0.4], "size": 0.08}}, {"change": "dragon", "at": 3000, "every": 6200, "for": "stay", "move": "breathe"}, {"play": "sound:cat-purr", "at": 3000, "with": {"loud": 0.25}}]}]},
+    {"change": "dragon", "at": 900, "move": "look-around"}
+   ],
+   "while": [
+    {"when": [{"on": "sale", "nth": 10}], "do": [
+     {"play": "picture:gold-bar", "for": "stay", "as": "pile", "with": {"force": "pile", "size": 0.055, "material": "gold"}},
+     {"play": "sound:thud", "with": {"loud": 0.5}}
+    ]},
+    {"when": [{"on": "tap", "if": {"thing": "dragon"}}], "do": [
+     {"change": "dragon", "move": "sneeze"},
+     {"play": "sound:sneeze", "at": 300, "with": {"loud": 0.4}},
+     {"play": "picture:gold-coin", "at": 650, "for": 1600, "with": {"many": 12, "force": "burst", "size": 0.022, "place": "dragon", "material": "gold"}}
+    ]},
+    {"when": [{"on": "tap", "if": {"thing": "pile"}}, {"on": "count", "if": {"coins": [400, null]}}], "do": [
+     {"change": "pile", "with": {"force": "tip"}},
+     {"play": "sound:coin-pour"},
+     {"stop": "zzz"},
+     {"stop": "dragon", "at": 500},
+     {"count": {"coins": 0, "dragon": 0}}
+    ]}
+   ],
+   "count": {"coins": {"most": 400, "keep": true}, "dragon": {"most": 1}},
+   "blanks": {"coin": {"label": "What piles up?", "kind": "picture", "start": "picture:gold-coin"}},
+   "how": {"again": "join", "gather": 3000},
+   "still": "picture:gold-coin",
+   "from": {"by": "xDive", "licence": "ours", "based_on": ["cha-ching"]}
+  },
+  "sale-scale": {
+   "name": "Sale scale",
+   "colour": "#D9A441",
+   "words": "A sale plays the next note up. Eight in a row finish the tune.",
+   "when": [{"on": "sale"}],
+   "do": [
+    {"count": {"n": "+1"}},
+    {"at": 40, "pick": [{"name": "Note 1", "if": {"n": 1}, "do": [{"play": "sound:glockenspiel", "with": {"speed": 1}}, {"play": "picture:🎵", "move": "drop", "leave": "fade", "for": 600000, "as": "note", "with": {"size": 0.058, "place": [0.66, 0.84], "material": "gold"}}, {"play": "picture:✨", "at": 150, "for": 900, "with": {"many": 5, "force": "burst", "size": 0.016, "place": [0.66, 0.84], "depth": -0.3}}, {"text": "+{shown}", "at": 150, "move": "rise", "leave": "fade", "for": 1600, "with": {"place": [0.66, 0.755], "size": 0.13, "colour": "#5C3B00"}}]}, {"name": "Note 2", "if": {"n": 2}, "do": [{"play": "sound:glockenspiel", "with": {"speed": 1.122}}, {"play": "picture:🎶", "move": "drop", "leave": "fade", "for": 600000, "as": "note", "with": {"size": 0.058, "place": [0.7, 0.788], "material": "gold"}}, {"play": "picture:✨", "at": 150, "for": 900, "with": {"many": 5, "force": "burst", "size": 0.016, "place": [0.7, 0.788], "depth": -0.3}}, {"text": "+{shown}", "at": 150, "move": "rise", "leave": "fade", "for": 1600, "with": {"place": [0.7, 0.703], "size": 0.13, "colour": "#5C3B00"}}]}, {"name": "Note 3", "if": {"n": 3}, "do": [{"play": "sound:glockenspiel", "with": {"speed": 1.26}}, {"play": "picture:🎵", "move": "drop", "leave": "fade", "for": 600000, "as": "note", "with": {"size": 0.058, "place": [0.74, 0.736], "material": "gold"}}, {"play": "picture:✨", "at": 150, "for": 900, "with": {"many": 5, "force": "burst", "size": 0.016, "place": [0.74, 0.736], "depth": -0.3}}, {"text": "+{shown}", "at": 150, "move": "rise", "leave": "fade", "for": 1600, "with": {"place": [0.74, 0.651], "size": 0.13, "colour": "#5C3B00"}}]}, {"name": "Note 4", "if": {"n": 4}, "do": [{"play": "sound:glockenspiel", "with": {"speed": 1.498}}, {"play": "picture:🎶", "move": "drop", "leave": "fade", "for": 600000, "as": "note", "with": {"size": 0.058, "place": [0.78, 0.684], "material": "gold"}}, {"play": "picture:✨", "at": 150, "for": 900, "with": {"many": 5, "force": "burst", "size": 0.016, "place": [0.78, 0.684], "depth": -0.3}}, {"text": "+{shown}", "at": 150, "move": "rise", "leave": "fade", "for": 1600, "with": {"place": [0.78, 0.599], "size": 0.13, "colour": "#5C3B00"}}]}, {"name": "Note 5", "if": {"n": 5}, "do": [{"play": "sound:glockenspiel", "with": {"speed": 1.682}}, {"play": "picture:🎵", "move": "drop", "leave": "fade", "for": 600000, "as": "note", "with": {"size": 0.058, "place": [0.82, 0.632], "material": "gold"}}, {"play": "picture:✨", "at": 150, "for": 900, "with": {"many": 5, "force": "burst", "size": 0.016, "place": [0.82, 0.632], "depth": -0.3}}, {"text": "+{shown}", "at": 150, "move": "rise", "leave": "fade", "for": 1600, "with": {"place": [0.82, 0.547], "size": 0.13, "colour": "#5C3B00"}}]}, {"name": "Note 6", "if": {"n": 6}, "do": [{"play": "sound:glockenspiel", "with": {"speed": 2}}, {"play": "picture:🎶", "move": "drop", "leave": "fade", "for": 600000, "as": "note", "with": {"size": 0.058, "place": [0.86, 0.58], "material": "gold"}}, {"play": "picture:✨", "at": 150, "for": 900, "with": {"many": 5, "force": "burst", "size": 0.016, "place": [0.86, 0.58], "depth": -0.3}}, {"text": "+{shown}", "at": 150, "move": "rise", "leave": "fade", "for": 1600, "with": {"place": [0.86, 0.495], "size": 0.13, "colour": "#5C3B00"}}]}, {"name": "Note 7", "if": {"n": 7}, "do": [{"play": "sound:glockenspiel", "with": {"speed": 2.245}}, {"play": "picture:🎵", "move": "drop", "leave": "fade", "for": 600000, "as": "note", "with": {"size": 0.058, "place": [0.9, 0.528], "material": "gold"}}, {"play": "picture:✨", "at": 150, "for": 900, "with": {"many": 5, "force": "burst", "size": 0.016, "place": [0.9, 0.528], "depth": -0.3}}, {"text": "+{shown}", "at": 150, "move": "rise", "leave": "fade", "for": 1600, "with": {"place": [0.9, 0.443], "size": 0.13, "colour": "#5C3B00"}}]}, {"name": "Note 8", "if": {"n": 8}, "do": [{"play": "sound:glockenspiel", "with": {"speed": 2.52}}, {"play": "picture:🎶", "move": "drop", "leave": "fade", "for": 600000, "as": "note", "with": {"size": 0.058, "place": [0.94, 0.476], "material": "gold"}}, {"play": "picture:✨", "at": 150, "for": 900, "with": {"many": 5, "force": "burst", "size": 0.016, "place": [0.94, 0.476], "depth": -0.3}}, {"text": "+{shown}", "at": 150, "move": "rise", "leave": "fade", "for": 1600, "with": {"place": [0.94, 0.391], "size": 0.13, "colour": "#5C3B00"}}, {"change": "note", "at": 500, "move": "hop"}, {"play": "sound:piano-chord", "at": 500}, {"play": "sound:harp", "at": 700, "with": {"loud": 0.6}}, {"play": "picture:✨", "at": 500, "for": 1800, "with": {"many": 18, "force": "burst", "size": 0.022, "place": [0.8, 0.66], "depth": 0.5}}, {"play": "picture:🐦", "at": 900, "move": "fly-in", "leave": "fly-off", "for": 3200, "as": "bird", "with": {"size": 0.055, "place": [0.94, 0.4], "depth": 0.6}}, {"play": "sound:bird", "at": 1800}, {"change": "bird", "at": 1800, "move": "dance"}, {"stop": "note", "at": 2000}, {"count": {"n": 0}, "at": 80}]}]}
+   ],
+   "count": {"n": {"most": 8}},
+   "how": {"again": "join", "rest": 0, "gather": 400, "most": {"times": 1000, "per": "hour"}, "loud": 0.5, "quiet": "play"},
+   "still": "picture:🎵",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "jackpot": {
+   "name": "Jackpot",
+   "colour": "#B3121B",
+   "words": "Pull the lever. Three reels spin, stop one by one and pay out.",
+   "do": [
+    {"play": "sound:lever"},
+    {"play": "effect:spotlight", "for": 6800, "with": {"pool": 240}},
+    {"play": "sound:wheel-tick", "at": 250, "every": 260, "for": 2900, "with": {"loud": 0.35}},
+    {"play": "sound:reel-stop", "at": 2300},
+    {"play": "sound:reel-stop", "at": 3130, "with": {"speed": 1.12}},
+    {"play": "sound:drum-roll", "at": 3200, "with": {"loud": 0.5}},
+    {"play": "sound:reel-stop", "at": 4450, "with": {"speed": 1.26}},
+    {"pick": [{"name": "🍒", "chance": 5, "do": [{"play": "sound:machine-win"}, {"play": "picture:gold-coin", "at": 100, "leave": "fade", "for": 5000, "with": {"many": 12, "force": "roll", "size": 0.028, "place": [0.5, 0.66], "material": "gold"}}, {"play": "sound:coin-pour", "at": 200}, {"text": "Three cherries", "at": 200, "move": "pop", "for": 2600, "with": {"look": "banner", "place": [0.5, 0.2], "size": 0.22}}]}, {"name": "🔔", "chance": 3, "do": [{"play": "sound:bell"}, {"play": "sound:bell", "at": 260, "with": {"speed": 1.26}}, {"play": "sound:bell", "at": 520, "with": {"speed": 1.5}}, {"play": "picture:🔔", "move": "appear", "for": 2600, "as": "left-bell", "with": {"many": 1, "size": 0.1, "place": [0.26, 0.42]}}, {"play": "picture:🔔", "move": "appear", "for": 2600, "as": "right-bell", "with": {"many": 1, "size": 0.1, "place": [0.74, 0.22]}}, {"play": "picture:gold-coin", "at": 300, "leave": "fade", "for": 5000, "with": {"many": 20, "force": "roll", "size": 0.028, "place": [0.5, 0.66], "material": "gold"}}, {"play": "sound:coin-pour", "at": 300}]}, {"name": "💎", "chance": 1, "do": [{"play": "sound:machine-win"}, {"play": "sound:crowd-cheer", "at": 200}, {"play": "effect:fireworks", "at": 300, "for": 5000}, {"text": "JACKPOT", "at": 100, "move": "appear", "for": 4200, "with": {"look": "neon-sign", "place": [0.5, 0.17], "size": 0.32, "colour": "#FF2E88"}}, {"play": "picture:gold-coin", "at": 200, "leave": "fade", "for": 5000, "with": {"many": 55, "force": "roll", "size": 0.028, "place": [0.5, 0.66], "material": "gold"}}, {"play": "picture:💎", "at": 250, "for": 2800, "with": {"many": 7, "force": "burst", "size": 0.05, "place": [0.5, 0.42], "material": "glass"}}, {"play": "picture:gold-coin", "at": 500, "for": 3200, "with": {"many": 2, "force": "fall", "speed": 1.6, "size": 0.1, "depth": 0.95, "material": "gold"}}, {"play": "sound:coin-pour", "at": 500}]}, {"name": "🍋", "chance": 3, "do": [{"play": "sound:sad-trombone"}, {"play": "picture:gold-coin", "at": 900, "leave": "fade", "for": 4200, "with": {"force": "roll", "speed": 0.5, "size": 0.036, "place": [0.5, 0.66], "material": "gold"}}, {"play": "sound:coin-spin", "at": 900}, {"text": "Three lemons. Have a coin anyway.", "at": 900, "move": "land", "for": 2800, "with": {"look": "sticky-note", "place": [0.5, 0.78], "size": 0.14}}]}], "with": {"look": "reels", "size": 0.36, "place": [0.5, 0.42], "colour": "#B3121B"}}
+   ],
+   "how": {"again": "ignore", "rest": 3000, "quiet": "words"},
+   "still": "picture:🎰",
+   "icon": "picture:🎰",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "band-builds": {
+   "name": "Band builds",
+   "colour": "#6B3FA0",
+   "words": "A band gathers along the bottom, one player for each quarter of the goal.",
+   "when": [{"on": "goal.started"}],
+   "do": [
+    {"set": {"beat": 100, "music": "pause"}},
+    {"play": "picture:🐭", "move": "peek", "leave": "bow-out", "for": "stay", "as": "conductor", "with": {"size": 0.06, "place": [0.5, 0.9]}},
+    {"play": "sound:tick", "at": 1200, "every": 600, "for": 2400, "with": {"loud": 0.4}},
+    {"change": "conductor", "at": 1200, "every": 1200, "for": "stay", "move": "nod"},
+    {"text": "{what}", "at": 600, "move": "unroll", "for": 3500, "with": {"look": "ticket", "place": [0.5, 0.52], "size": 0.22}}
+   ],
+   "while": [
+    {"when": [{"on": "goal.part", "if": {"percent": [25, 49]}}], "do": [
+     {"play": "picture:✨", "at": 500, "for": 1200, "with": {"many": 10, "force": "burst", "size": 0.02, "place": [0.36, 0.84]}},
+     {"play": "picture:🥁", "at": 200, "move": "drop", "leave": "bow-out", "for": "stay", "as": "drums", "with": {"size": 0.1, "place": [0.36, 0.87]}},
+     {"play": "sound:kick", "at": 600, "every": 1200, "for": "stay", "as": "kick", "with": {"loud": 0.45}},
+     {"play": "sound:hat", "at": 900, "every": 600, "for": "stay", "as": "hat", "with": {"loud": 0.3}},
+     {"change": "drums", "at": 600, "every": 1200, "for": "stay", "move": "squash"},
+     {"text": "25%", "move": "pop", "for": 2200, "with": {"look": "scoreboard", "place": [0.36, 0.71], "size": 0.11}}
+    ]},
+    {"when": [{"on": "goal.part", "if": {"percent": [50, 74]}}], "do": [
+     {"play": "picture:✨", "at": 500, "for": 1200, "with": {"many": 10, "force": "burst", "size": 0.02, "place": [0.64, 0.84]}},
+     {"play": "picture:🎸", "at": 200, "move": "walk-in", "leave": "bow-out", "for": "stay", "as": "guitar", "with": {"size": 0.1, "place": [0.64, 0.87]}},
+     {"play": "sound:bass-note", "at": 900, "every": 1200, "for": "stay", "as": "bass", "with": {"loud": 0.45}},
+     {"change": "guitar", "at": 900, "every": 1200, "for": "stay", "move": "strum"},
+     {"text": "50%", "move": "pop", "for": 2200, "with": {"look": "scoreboard", "place": [0.64, 0.71], "size": 0.11}}
+    ]},
+    {"when": [{"on": "goal.part", "if": {"percent": [75, 99]}}], "do": [
+     {"play": "picture:✨", "at": 500, "for": 1200, "with": {"many": 10, "force": "burst", "size": 0.02, "place": [0.76, 0.84]}},
+     {"play": "picture:🎺", "at": 200, "move": "walk-in", "leave": "bow-out", "for": "stay", "as": "horn", "with": {"size": 0.1, "place": [0.76, 0.87]}},
+     {"play": "sound:fanfare", "at": 600, "every": 4800, "for": "stay", "as": "brass", "with": {"loud": 0.35}},
+     {"change": "horn", "at": 600, "every": 4800, "for": "stay", "move": "cheer"},
+     {"text": "75%", "move": "pop", "for": 2200, "with": {"look": "scoreboard", "place": [0.76, 0.71], "size": 0.11}}
+    ]},
+    {"when": [{"on": "goal.hit"}], "do": [
+     {"stop": "brass"},
+     {"stop": "bass"},
+     {"stop": "kick"},
+     {"stop": "hat"},
+     {"play": "song:victory", "for": 7000},
+     {"play": "sound:crowd-cheer", "at": 300},
+     {"change": "conductor", "at": 300, "every": 1300, "for": 5200, "move": "jump"},
+     {"stop": "done"},
+     {"text": "{what}. Done.", "at": 300, "move": "stomp", "for": 6000, "with": {"look": "banner", "place": [0.5, 0.6], "size": 0.42}, "as": "done"},
+     {"play": "picture:confetti", "at": 300, "for": 4000, "with": {"many": 90, "force": "burst", "size": 0.016, "place": [0.5, 0.8], "speed": 1.35}},
+     {"count": {"done": 1}, "at": 6200}
+    ]}
+   ],
+   "count": {"done": {"most": 1}},
+   "ends": [{"on": "count", "if": {"done": 1}}],
+   "how": {"again": "ignore", "quiet": "words", "loud": 0.5},
+   "still": "picture:🥁",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "raid-bus": {
+   "name": "Raid bus",
+   "colour": "#E8A33D",
+   "words": "A party bus pulls up. {name} and {people} friends get off.",
+   "when": [{"on": "raid"}],
+   "who": "stream",
+   "do": [
+    {"play": "sound:car-horn"},
+    {"play": "sound:engine-start", "at": 150, "with": {"loud": 0.5}},
+    {"play": "picture:party-bus", "at": 200, "move": "slide-in", "leave": "slide-out", "for": 6200, "as": "bus", "with": {"size": 0.27, "place": [0.74, 0.8], "style": "cel"}},
+    {"text": "{name} brought {people} friends", "at": 500, "move": "appear", "leave": "fall-off", "for": 5200, "with": {"look": "ticket", "place": [0.5, 0.28], "size": 0.3}},
+    {"play": "sound:door-creak", "at": 1100, "with": {"loud": 0.7}},
+    {"play": "face:{name}", "at": 1500, "move": "appear", "leave": "walk-off", "for": 5400, "as": "leader", "with": {"size": 0.085, "place": [0.55, 0.86], "depth": 0.5}},
+    {"play": "{rider}", "at": 1800, "leave": "walk-off", "for": 6000, "as": "crew", "with": {"many": "{people}", "force": "walk", "size": 0.042, "place": [0.66, 0.9]}},
+    {"play": "sound:crowd-cheer", "at": 1900},
+    {"play": "picture:🎈", "at": 1600, "for": 5000, "with": {"many": 6, "force": "float", "size": 0.06, "place": [0.74, 0.62], "material": "balloon", "depth": 0.8}},
+    {"play": "picture:😴", "at": 6700, "move": "pop", "leave": "slide-out", "for": 2500, "as": "late", "with": {"size": 0.07, "place": [0.55, 0.84]}},
+    {"play": "sound:gasp", "at": 7100, "with": {"loud": 0.6}},
+    {"change": "late", "at": 7700, "for": 1100, "with": {"place": [0.98, 0.84]}, "move": "run"},
+    {"play": "sound:footstep", "at": 7700, "every": 250, "for": 1200}
+   ],
+   "blanks": {"rider": {"label": "Who is on the bus?", "kind": "picture", "start": "picture:🥳"}},
+   "how": {"gather": 2000, "quiet": "later", "most": {"times": 20, "per": "hour"}},
+   "still": "picture:party-bus",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "paper-crowd": {
+   "name": "Paper crowd",
+   "colour": "#E4572E",
+   "words": "A paper crowd stands up along the bottom and does the wave.",
+   "when": [{"on": "goal.hit"}],
+   "do": [
+    {"play": "sound:crowd-ooh", "with": {"loud": 0.5}},
+    {"play": "picture:cut-out-fan", "at": 100, "move": "rise", "leave": "sink", "for": 5200, "with": {"many": 11, "force": "grid", "size": 0.066, "place": [0.5, 0.8], "material": "cardboard", "style": "puppet"}},
+    {"play": "picture:cut-out-fan", "at": 300, "move": "rise", "leave": "fold", "for": 5000, "as": "fan1", "with": {"size": 0.105, "place": [0.1, 0.87], "colour": "#E4572E", "material": "cardboard", "style": "puppet"}},
+    {"play": "picture:cut-out-fan", "at": 410, "move": "rise", "leave": "fold", "for": 4890, "as": "fan2", "with": {"size": 0.105, "place": [0.26, 0.87], "colour": "#17BEBB", "material": "cardboard", "style": "puppet"}},
+    {"play": "picture:cut-out-fan", "at": 520, "move": "rise", "leave": "fold", "for": 4780, "as": "fan3", "with": {"size": 0.105, "place": [0.42, 0.87], "colour": "#FFC914", "material": "cardboard", "style": "puppet"}},
+    {"play": "picture:cut-out-fan", "at": 630, "move": "rise", "leave": "fold", "for": 4670, "as": "fan4", "with": {"size": 0.105, "place": [0.58, 0.87], "colour": "#76B041", "material": "cardboard", "style": "puppet"}},
+    {"play": "picture:cut-out-fan", "at": 740, "move": "rise", "leave": "fold", "for": 4560, "as": "fan5", "with": {"size": 0.105, "place": [0.74, 0.87], "colour": "#8E6CC8", "material": "cardboard", "style": "puppet"}},
+    {"play": "picture:cut-out-fan", "at": 850, "move": "rise", "leave": "fold", "for": 4450, "as": "fan6", "with": {"size": 0.105, "place": [0.9, 0.87], "colour": "#EF709D", "material": "cardboard", "style": "puppet"}},
+    {"change": "fan1", "at": 1600, "every": 1400, "for": 2400, "move": "jump"},
+    {"change": "fan2", "at": 1750, "every": 1400, "for": 2400, "move": "jump"},
+    {"change": "fan3", "at": 1900, "every": 1400, "for": 2400, "move": "jump"},
+    {"change": "fan4", "at": 2050, "every": 1400, "for": 2400, "move": "jump"},
+    {"change": "fan5", "at": 2200, "every": 1400, "for": 2400, "move": "jump"},
+    {"change": "fan6", "at": 2350, "every": 1400, "for": 2400, "move": "jump"},
+    {"play": "sound:stadium-roar", "at": 1600},
+    {"play": "picture:foam-finger", "at": 1900, "move": "rise", "leave": "sink", "for": 3200, "as": "finger", "with": {"size": 0.1, "place": [0.5, 0.86], "depth": 0.9}},
+    {"change": "finger", "at": 2500, "every": 1100, "for": 2000, "move": "wave"},
+    {"play": "sound:paper-crumple", "at": 5000, "with": {"loud": 0.6}},
+    {"play": "picture:cut-out-fan", "at": 5900, "move": "rise", "leave": "sink", "for": 2100, "as": "late", "with": {"size": 0.105, "place": [0.66, 0.87], "colour": "#3A86FF", "material": "cardboard", "style": "puppet"}},
+    {"change": "late", "at": 6300, "move": "look-around"},
+    {"play": "sound:squeak", "at": 6800, "with": {"loud": 0.6}}
+   ],
+   "how": {"again": "ignore", "quiet": "words"},
+   "still": "picture:cut-out-fan",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "big-buzzer": {
+   "name": "The big buzzer",
+   "colour": "#D7263D",
+   "words": "One giant button. The first to hit it wins.",
+   "who": "together",
+   "people": [1, 32],
+   "do": [
+    {"play": "sound:drum-roll", "with": {"loud": 0.6}},
+    {"play": "effect:spotlight", "for": "stay", "as": "light", "with": {"pool": 230}},
+    {"play": "picture:big-button", "at": 700, "move": "stomp", "leave": "shrink", "for": "stay", "as": "button", "with": {"size": 0.22, "place": [0.5, 0.56]}},
+    {"play": "sound:thud", "at": 1100},
+    {"text": "HIT IT", "at": 1200, "move": "flicker-on", "for": "stay", "as": "sign", "with": {"look": "neon-sign", "place": [0.5, 0.22], "size": 0.26, "colour": "#FFC23A"}},
+    {"change": "button", "at": 2000, "every": 3200, "for": "stay", "move": "breathe"}
+   ],
+   "while": [
+    {"when": [{"on": "tap", "if": {"thing": "button", "hit": 0}}], "do": [
+     {"count": {"hit": 1}},
+     {"stop": "button"},
+     {"stop": "sign"},
+     {"stop": "light", "at": 900},
+     {"play": "picture:big-button-down", "leave": "shrink", "for": 4000, "as": "down", "with": {"size": 0.22, "place": [0.5, 0.56]}},
+     {"change": "down", "at": 30, "move": "jiggle"},
+     {"play": "sound:air-horn"},
+     {"play": "effect:ripple", "for": 1200, "with": {"colour": "#FFC23A"}},
+     {"play": "picture:confetti", "for": 3000, "with": {"many": 70, "force": "burst", "size": 0.016, "place": [0.5, 0.5], "speed": 1.35}},
+     {"text": "{name}", "at": 100, "move": "stomp", "for": 3800, "with": {"look": "scoreboard", "place": [0.5, 0.3], "size": 0.34}},
+     {"play": "picture:👑", "at": 300, "move": "drop", "for": 3600, "as": "crown", "with": {"size": 0.09, "place": [0.5, 0.13], "depth": 0.6, "material": "gold"}},
+     {"play": "sound:crowd-cheer", "at": 300},
+     {"play": "picture:🐢", "at": 1400, "move": "walk-in", "leave": "fade", "for": 3000, "as": "slow", "with": {"size": 0.1, "place": [0.74, 0.62]}},
+     {"change": "slow", "at": 2700, "move": "nudge"},
+     {"play": "sound:squeak", "at": 2900, "with": {"loud": 0.5}}
+    ]}
+   ],
+   "count": {"hit": {"most": 1}},
+   "ends": [{"on": "count", "if": {"hit": 1}}, {"on": "unused", "if": {"minutes": [2, null]}}],
+   "how": {"again": "ignore", "quiet": "skip"},
+   "still": "picture:big-button",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "gifted-trophy": {
+   "name": "Gifted trophy",
+   "colour": "#D9A441",
+   "words": "{from} made you a trophy: {title}. It stays on your shelf.",
+   "who": "picked",
+   "where": "corner",
+   "do": [
+    {"play": "picture:paddle", "move": "slide-in", "leave": "fall-off", "for": "stay", "as": "shelf", "with": {"size": 0.13, "place": [0.57, 0.72], "material": "wood"}},
+    {"play": "sound:knock", "at": 400},
+    {"play": "{prize}", "at": 700, "move": "drop", "leave": "fall-off", "for": "stay", "as": "trophy", "with": {"size": 0.1, "place": [0.55, 0.45], "material": "gold"}},
+    {"play": "sound:fanfare", "at": 1150},
+    {"play": "picture:✨", "at": 1300, "for": 1800, "with": {"many": 12, "force": "burst", "size": 0.022, "place": "trophy", "depth": 0.7}},
+    {"text": "{title}", "at": 1500, "move": "stamp", "leave": "fade", "for": "stay", "as": "plate", "with": {"look": "sticky-note", "colour": "#F2D58A", "place": [0.16, 0.66], "size": 0.11}},
+    {"play": "sound:stamp", "at": 1900, "with": {"loud": 0.6}},
+    {"text": "From {from}", "at": 2400, "move": "rise", "for": 4500, "with": {"look": "bubble", "place": [0.2, 0.32], "size": 0.12}},
+    {"change": "trophy", "at": 20000, "every": 20000, "for": "stay", "move": "glow"}
+   ],
+   "while": [
+    {"when": [{"on": "tap", "if": {"thing": "trophy"}}], "do": [
+     {"change": "trophy", "move": "flip"},
+     {"play": "sound:ding"},
+     {"play": "picture:✨", "at": 200, "for": 1200, "with": {"many": 8, "force": "burst", "size": 0.018, "place": "trophy"}}
+    ]}
+   ],
+   "ends": [{"on": "hold", "if": {"thing": "trophy"}}],
+   "blanks": {"title": {"label": "The trophy is for…", "kind": "words", "start": "Bravest Email"}, "prize": {"label": "Which trophy?", "kind": "picture", "start": "picture:trophy"}},
+   "how": {"again": "again", "quiet": "later", "keep": true},
+   "still": "picture:trophy",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "stop-press": {
+   "name": "Stop press",
+   "colour": "#8C1C13",
+   "words": "Stop press. {headline}.",
+   "when": [{"on": "goal.hit"}, {"on": "likes", "if": {"total": [1000, null]}}, {"on": "follow", "nth": 100}],
+   "do": [
+    {"play": "sound:whoosh"},
+    {"play": "picture:🗞️", "for": 1400, "with": {"force": "path", "speed": 2.2, "size": 0.12, "place": [0.02, 0.92], "depth": 0.95, "style": "smear"}},
+    {"play": "sound:swish", "at": 200},
+    {"text": "{headline}", "at": 250, "move": "appear", "leave": "fade", "for": 4600, "as": "paper", "with": {"look": "newspaper", "place": [0.5, 0.46], "size": 0.4}},
+    {"play": "sound:thud", "at": 1150},
+    {"play": "picture:🧒", "at": 900, "move": "walk-in", "leave": "fade", "for": 3800, "as": "boy", "with": {"size": 0.085, "place": [0.09, 0.86]}},
+    {"text": "Extra! Extra!", "at": 2100, "move": "pop", "leave": "shrink", "for": 2400, "with": {"look": "bubble", "place": [0.17, 0.66], "size": 0.14, "voice": "warm"}},
+    {"change": "boy", "at": 2100, "move": "cheer"},
+    {"play": "picture:paper-boat", "at": 5300, "move": "splash", "leave": "fade", "for": 3600, "as": "boat", "with": {"size": 0.09, "place": [0.5, 0.84], "material": "paper"}},
+    {"play": "sound:plop", "at": 5500},
+    {"change": "boat", "at": 6200, "move": "sway"},
+    {"change": "boat", "at": 6200, "with": {"place": [0.86, 0.84]}}
+   ],
+   "blanks": {"headline": {"label": "The headline", "kind": "words", "start": "You did it"}},
+   "how": {"quiet": "later", "line": 4},
+   "still": "picture:🗞️",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "money-dance": {
+   "name": "Money dance",
+   "colour": "#2E7D5B",
+   "words": "Money dance. {name} paid {shown}.",
+   "when": [{"on": "sale", "if": {"amount": [100, null]}}],
+   "do": [
+    {"set": {"beat": 112, "music": "pause"}, "for": 7000},
+    {"play": "sound:record-scratch"},
+    {"play": "song:money-dance", "at": 500, "for": 6800},
+    {"play": "effect:disco-light", "at": 500, "for": 6600},
+    {"play": "picture:banknote", "at": 500, "for": 5200, "with": {"many": 26, "force": "fall", "speed": 0.45, "size": 0.05, "depth": -0.6, "material": "paper"}},
+    {"play": "{face}", "at": 300, "move": "pop", "leave": "bow-out", "for": 7000, "as": "face", "with": {"size": 0.17, "place": [0.5, 0.64]}},
+    {"change": "face", "at": 1070, "every": 2140, "for": 5300, "move": "dance"},
+    {"play": "picture:sunglasses", "at": 1610, "move": "drop", "leave": "fall-off", "for": 5700, "as": "shades", "with": {"size": 0.11, "place": [0.5, 0.615], "depth": 0.3}},
+    {"play": "sound:cowbell", "at": 1610},
+    {"change": "shades", "at": 2680, "every": 1070, "for": 4000, "move": "wobble"},
+    {"text": "{shown}", "at": 2140, "move": "flicker-on", "for": 4600, "with": {"look": "neon-sign", "place": [0.5, 0.24], "size": 0.3, "colour": "#3DDC97"}},
+    {"play": "picture:banknote", "at": 2680, "for": 3600, "with": {"many": 3, "force": "fall", "speed": 1.1, "size": 0.15, "depth": 0.95, "material": "paper"}},
+    {"play": "sound:note-riffle", "at": 2680},
+    {"play": "picture:💸", "at": 6000, "move": "land", "leave": "blow-away", "for": 2000, "with": {"size": 0.09, "place": [0.53, 0.5], "depth": 0.5}}
+   ],
+   "blanks": {"face": {"label": "Who dances?", "kind": "face", "start": "face:me"}},
+   "how": {"gather": 3000, "quiet": "later", "rest": 60000, "line": 3},
+   "still": "picture:💸",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "victory-lap": {
+   "name": "Victory lap",
+   "colour": "#38B6FF",
+   "words": "{name} shipped. A victory lap round your screen.",
+   "who": "room",
+   "when": [{"on": "said", "if": {"words": "shipped it"}}, {"on": "typed", "if": {"words": "shipped it"}}],
+   "do": [
+    {"play": "sound:whistle"},
+    {"play": "face:{name}", "move": "pop", "leave": "bow-out", "for": 7000, "as": "runner", "with": {"size": 0.085, "place": [0.05, 0.9], "depth": 0.6}},
+    {"change": "cursor", "at": 200, "move": "cheer"},
+    {"play": "sound:engine-start", "at": 300, "with": {"loud": 0.4}},
+    {"play": "picture:streamer", "at": 100, "leave": "blow-away", "for": 6400, "as": "tail1", "with": {"force": "train", "speed": 4, "size": 0.08, "place": "runner", "colour": "#FF4D6D", "material": "foil"}},
+    {"play": "picture:streamer", "at": 160, "leave": "blow-away", "for": 6400, "as": "tail2", "with": {"force": "train", "speed": 4, "size": 0.072, "place": "tail1", "colour": "#FFC23A", "material": "foil"}},
+    {"play": "picture:⭐", "at": 220, "leave": "blow-away", "for": 6400, "as": "tail3", "with": {"force": "train", "speed": 4, "size": 0.064, "place": "tail2", "colour": "#3DDC97", "material": "foil"}},
+    {"play": "picture:streamer", "at": 280, "leave": "blow-away", "for": 6400, "as": "tail4", "with": {"force": "train", "speed": 4, "size": 0.056, "place": "tail3", "colour": "#38B6FF", "material": "foil"}},
+    {"play": "picture:streamer", "at": 340, "leave": "blow-away", "for": 6400, "as": "tail5", "with": {"force": "train", "speed": 4, "size": 0.048, "place": "tail4", "colour": "#A06BFF", "material": "foil"}},
+    {"change": "runner", "at": 600, "for": 1100, "with": {"place": [0.95, 0.9]}, "move": "run"},
+    {"play": "sound:whoosh", "at": 700, "with": {"speed": 1.0}},
+    {"change": "runner", "at": 1700, "for": 1100, "with": {"place": [0.95, 0.1]}, "move": "run"},
+    {"play": "sound:whoosh", "at": 1800, "with": {"speed": 1.12}},
+    {"change": "runner", "at": 2800, "for": 1100, "with": {"place": [0.05, 0.1]}, "move": "run"},
+    {"play": "sound:whoosh", "at": 2900, "with": {"speed": 1.24}},
+    {"change": "runner", "at": 3900, "for": 1100, "with": {"place": [0.05, 0.9]}, "move": "run"},
+    {"play": "sound:whoosh", "at": 4000, "with": {"speed": 1.3599999999999999}},
+    {"text": "{name} shipped it", "at": 5000, "move": "rise", "for": 2600, "with": {"look": "banner", "place": [0.5, 0.5], "size": 0.36}},
+    {"change": "runner", "at": 5100, "every": 1300, "for": 1300, "move": "jump"},
+    {"play": "sound:crowd-cheer", "at": 5000},
+    {"play": "picture:confetti", "at": 5000, "for": 2600, "with": {"many": 60, "force": "burst", "size": 0.015, "place": [0.06, 0.84], "speed": 1.35}}
+   ],
+   "how": {"quiet": "later", "rest": 30000},
+   "still": "picture:⭐",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "golden-horns": {
+   "name": "Golden horn",
+   "colour": "#D9A441",
+   "words": "A giant golden horn. You only get three a day.",
+   "who": "room",
+   "do": [
+    {"play": "picture:party-horn", "move": "rise", "leave": "sink", "for": 4200, "as": "horn", "with": {"size": 0.3, "place": [0.22, 0.74], "material": "gold"}},
+    {"change": "horn", "at": 350, "move": "stretch"},
+    {"play": "sound:gasp", "at": 350, "with": {"loud": 0.3}},
+    {"at": 1500, "pick": [{"name": "Trumpets", "do": [{"play": "sound:fanfare"}]}, {"name": "A ship", "do": [{"play": "sound:boat-horn"}]}, {"name": "The stadium", "do": [{"play": "sound:vuvuzela"}]}]},
+    {"change": "horn", "at": 1500, "every": 800, "for": 1600, "move": "pulse"},
+    {"play": "picture:🎵", "at": 1500, "for": 1800, "with": {"many": 3, "force": "burst", "size": 0.05, "place": [0.4, 0.64], "depth": 0.4, "material": "gold"}},
+    {"play": "picture:🎶", "at": 1900, "for": 1800, "with": {"many": 2, "force": "float", "size": 0.055, "place": [0.5, 0.58], "depth": -0.4, "material": "gold"}},
+    {"play": "picture:✨", "at": 1550, "for": 1700, "with": {"many": 15, "force": "burst", "size": 0.022, "place": [0.37, 0.66], "material": "gold", "depth": 0.6}},
+    {"play": "picture:🐚", "at": 1700, "move": "drop", "leave": "shrink", "for": 30000, "as": "shell", "with": {"size": 0.075, "place": [0.42, 0.82]}},
+    {"play": "sound:pop", "at": 1700}
+   ],
+   "while": [
+    {"when": [{"on": "tap", "if": {"thing": "shell"}}], "do": [
+     {"change": "shell", "move": "wobble"},
+     {"play": "sound:wave"},
+     {"stop": "sea"},
+     {"text": "You can hear the sea.", "move": "rise", "for": 2600, "with": {"look": "bubble", "place": "shell", "size": 0.14}, "as": "sea"}
+    ]}
+   ],
+   "how": {"most": {"times": 3, "per": "day"}, "quiet": "skip", "rest": 10000},
+   "still": "picture:party-horn",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "first-framed": {
+   "name": "First one, framed",
+   "colour": "#1F7A8C",
+   "words": "The very first one, framed. Pin it or bin it.",
+   "when": [{"on": "sale"}, {"on": "tip"}, {"on": "subscribe"}, {"on": "follow"}],
+   "do": [
+    {"play": "sound:camera-shutter"},
+    {"play": "effect:sun-rays", "at": 100, "for": 6000},
+    {"text": "{snap}", "at": 200, "move": "land", "leave": "crumple", "for": "stay", "as": "photo", "with": {"look": "polaroid", "colour": "#1F7A8C", "size": 0.22, "place": [0.5, 0.46]}},
+    {"text": "The first one ever: {name}. {date}", "at": 900, "move": "slap", "leave": "crumple", "for": "stay", "as": "note", "with": {"look": "sticky-note", "place": [0.68, 0.6], "size": 0.15}},
+    {"play": "sound:tape", "at": 900},
+    {"play": "picture:📌", "at": 1500, "move": "drop", "for": "stay", "as": "pin", "with": {"size": 0.07, "place": [0.32, 0.8]}},
+    {"play": "picture:🗑️", "at": 1650, "move": "drop", "for": "stay", "as": "bin", "with": {"size": 0.08, "place": [0.68, 0.82]}},
+    {"play": "sound:ding", "at": 1900, "with": {"loud": 0.5}},
+    {"change": "pin", "at": 3200, "every": 4000, "for": "stay", "move": "hop"}
+   ],
+   "while": [
+    {"when": [{"on": "tap", "if": {"thing": "pin", "done": 0}}], "do": [
+     {"count": {"done": 1}},
+     {"stop": "bin"},
+     {"change": "pin", "for": 260, "with": {"place": [0.5, 0.2]}, "move": "squash"},
+     {"play": "sound:stamp", "at": 250},
+     {"change": "photo", "at": 250, "move": "wobble"}
+    ]},
+    {"when": [{"on": "tap", "if": {"thing": "bin", "done": 0}}], "do": [
+     {"count": {"done": 1}},
+     {"stop": "pin"},
+     {"change": "bin", "move": "squash"},
+     {"stop": "photo"},
+     {"stop": "note", "at": 200},
+     {"play": "sound:paper-crumple"},
+     {"stop": "bin", "at": 1200}
+    ]}
+   ],
+   "count": {"done": {"most": 1}},
+   "ends": [{"on": "hold", "if": {"thing": "photo"}}],
+   "blanks": {"snap": {"label": "What is in the picture?", "kind": "words", "start": "🥇"}},
+   "how": {"most": {"times": 1, "per": "ever"}, "quiet": "later", "line": 5},
+   "still": "picture:🌟",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "growing-applause": {
+   "name": "Growing applause",
+   "colour": "#FFC23A",
+   "words": "Hold the hands to clap. Every friend who joins makes it louder.",
+   "who": "together",
+   "people": [1, 32],
+   "do": [
+    {"play": "picture:👏", "move": "pop", "leave": "shrink", "for": "stay", "as": "hands", "with": {"size": 0.12, "place": [0.5, 0.72]}},
+    {"play": "sound:clap"},
+    {"change": "hands", "at": 300, "move": "nudge"},
+    {"play": "sound:clap", "at": 300, "with": {"speed": 0.94}}
+   ],
+   "while": [
+    {"when": [{"on": "hold", "if": {"thing": "hands"}}], "do": [
+     {"count": {"clappers": "+1"}},
+     {"at": 30, "pick": [{"if": {"clappers": 1}, "do": [{"play": "picture:👏", "move": "rise", "leave": "sink", "for": "stay", "as": "{name}", "with": {"size": 0.09, "place": [0.3, 0.9], "depth": 0}}, {"change": "{name}", "at": 300, "every": 520, "for": "stay", "move": "nudge"}, {"play": "sound:clap", "every": 520, "for": "stay", "as": "{name}", "with": {"speed": 1, "loud": 0.5}}]}, {"if": {"clappers": 2}, "do": [{"play": "picture:👏", "move": "rise", "leave": "sink", "for": "stay", "as": "{name}", "with": {"size": 0.09, "place": [0.7, 0.9], "depth": 0}}, {"change": "{name}", "at": 300, "every": 520, "for": "stay", "move": "nudge"}, {"play": "sound:clap", "every": 460, "for": "stay", "as": "{name}", "with": {"speed": 1.12, "loud": 0.5}}]}, {"if": {"clappers": 3}, "do": [{"play": "picture:👏", "move": "rise", "leave": "sink", "for": "stay", "as": "{name}", "with": {"size": 0.075, "place": [0.16, 0.9], "depth": -0.5}}, {"change": "{name}", "at": 300, "every": 520, "for": "stay", "move": "nudge"}, {"play": "sound:clap", "every": 580, "for": "stay", "as": "{name}", "with": {"speed": 0.9, "loud": 0.5}}, {"play": "picture:🌹", "at": 300, "move": "fly-in", "leave": "fade", "for": 6000, "with": {"size": 0.07, "place": [0.58, 0.86], "depth": 0.7}}, {"play": "sound:crowd-aww", "at": 300, "with": {"loud": 0.6}}]}, {"if": {"clappers": 4}, "do": [{"play": "picture:👏", "move": "rise", "leave": "sink", "for": "stay", "as": "{name}", "with": {"size": 0.075, "place": [0.84, 0.9], "depth": -0.5}}, {"change": "{name}", "at": 300, "every": 520, "for": "stay", "move": "nudge"}, {"play": "sound:clap", "every": 490, "for": "stay", "as": "{name}", "with": {"speed": 1.06, "loud": 0.5}}, {"play": "sound:applause", "every": 2800, "for": "stay", "as": "room"}]}, {"if": {"clappers": [5, null]}, "do": [{"play": "picture:👏", "move": "rise", "leave": "sink", "for": "stay", "as": "{name}", "with": {"size": 0.14, "place": [0.08, 0.9], "depth": 0.8}}, {"change": "{name}", "at": 300, "every": 520, "for": "stay", "move": "nudge"}, {"play": "sound:clap", "every": 630, "for": "stay", "as": "{name}", "with": {"speed": 0.82, "loud": 0.5}}, {"play": "sound:crowd-cheer"}, {"play": "picture:💐", "move": "fly-in", "for": 5000, "with": {"size": 0.09, "place": [0.4, 0.84], "depth": 0.7}}]}]},
+     {"change": "hands", "move": "pulse"}
+    ]},
+    {"when": [{"on": "let-go", "if": {"thing": "hands"}}], "do": [
+     {"stop": "{name}"},
+     {"count": {"clappers": "-1"}}
+    ]}
+   ],
+   "count": {"clappers": {"most": 32}},
+   "ends": [{"on": "unused", "if": {"minutes": [1, null]}}],
+   "how": {"again": "ignore", "quiet": "skip"},
+   "still": "picture:👏",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "team-scarves": {
+   "name": "Team scarves",
+   "colour": "#C8102E",
+   "words": "Your side's scarves rise on the left, theirs on the right.",
+   "who": "together",
+   "people": [1, 32],
+   "do": [
+    {"play": "song:stadium", "for": "stay", "with": {"loud": 0.35}},
+    {"play": "sound:stadium-roar", "at": 200},
+    {"play": "picture:scarf", "at": 200, "move": "rise", "leave": "sink", "for": "stay", "as": "ours", "with": {"size": 0.064, "place": [0.04, 0.66], "colour": "{mine}", "material": "wool"}},
+    {"play": "picture:scarf", "at": 340, "move": "rise", "leave": "sink", "for": "stay", "as": "ours", "with": {"size": 0.064, "place": [0.11, 0.7100000000000001], "colour": "{mine}", "material": "wool"}},
+    {"play": "picture:scarf", "at": 480, "move": "rise", "leave": "sink", "for": "stay", "as": "ours", "with": {"size": 0.064, "place": [0.18, 0.66], "colour": "{mine}", "material": "wool"}},
+    {"play": "picture:scarf", "at": 620, "move": "rise", "leave": "sink", "for": "stay", "as": "ours", "with": {"size": 0.064, "place": [0.25, 0.7100000000000001], "colour": "{mine}", "material": "wool"}},
+    {"change": "ours", "at": 1600, "every": 3600, "for": "stay", "move": "sway"},
+    {"play": "picture:scarf", "at": 500, "move": "rise", "leave": "sink", "for": "stay", "as": "theirs", "with": {"size": 0.064, "place": [0.75, 0.66], "colour": "{theirs}", "material": "wool"}},
+    {"play": "picture:scarf", "at": 640, "move": "rise", "leave": "sink", "for": "stay", "as": "theirs", "with": {"size": 0.064, "place": [0.82, 0.7100000000000001], "colour": "{theirs}", "material": "wool"}},
+    {"play": "picture:scarf", "at": 780, "move": "rise", "leave": "sink", "for": "stay", "as": "theirs", "with": {"size": 0.064, "place": [0.89, 0.66], "colour": "{theirs}", "material": "wool"}},
+    {"play": "picture:scarf", "at": 920, "move": "rise", "leave": "sink", "for": "stay", "as": "theirs", "with": {"size": 0.064, "place": [0.96, 0.7100000000000001], "colour": "{theirs}", "material": "wool"}},
+    {"change": "theirs", "at": 1900, "every": 3600, "for": "stay", "move": "sway"},
+    {"play": "picture:📣", "at": 1200, "move": "pop", "leave": "shrink", "for": "stay", "as": "whistle", "with": {"size": 0.06, "place": [0.5, 0.1]}},
+    {"play": "picture:scarf", "at": 2600, "move": "rise", "leave": "sink", "for": 2200, "as": "lost", "with": {"size": 0.064, "place": [0.68, 0.73], "colour": "{mine}", "material": "wool"}},
+    {"change": "lost", "at": 3200, "move": "look-around"},
+    {"play": "sound:crowd-laugh", "at": 3600, "with": {"loud": 0.45}}
+   ],
+   "while": [
+    {"when": [{"on": "tap", "if": {"thing": "ours"}}], "do": [
+     {"change": "ours", "move": "hop"},
+     {"play": "sound:clap-beat"},
+     {"play": "sound:clap-beat", "at": 300},
+     {"play": "sound:stadium-roar", "at": 600, "with": {"loud": 0.6}},
+     {"stop": "our-board"},
+     {"text": "{us}", "at": 100, "move": "stamp", "for": 2000, "with": {"look": "chalkboard", "place": [0.14, 0.4], "size": 0.18}, "as": "our-board"}
+    ]},
+    {"when": [{"on": "tap", "if": {"thing": "theirs"}}], "do": [
+     {"change": "theirs", "move": "hop"},
+     {"play": "sound:clap-beat"},
+     {"play": "sound:clap-beat", "at": 300},
+     {"play": "sound:stadium-roar", "at": 600, "with": {"loud": 0.6}},
+     {"stop": "their-board"},
+     {"text": "{them}", "at": 100, "move": "stamp", "for": 2000, "with": {"look": "chalkboard", "place": [0.86, 0.4], "size": 0.18}, "as": "their-board"}
+    ]},
+    {"when": [{"on": "tap", "if": {"thing": "whistle"}}, {"on": "said", "if": {"words": "full time"}}], "do": [
+     {"play": "sound:whistle"},
+     {"play": "sound:whistle", "at": 350},
+     {"play": "sound:whistle", "at": 700, "with": {"speed": 0.9}},
+     {"text": "Full time", "move": "stomp", "for": 3000, "with": {"look": "scoreboard", "place": [0.5, 0.34], "size": 0.3}},
+     {"count": {"over": 1}, "at": 1600}
+    ]}
+   ],
+   "count": {"over": {"most": 1}},
+   "ends": [{"on": "count", "if": {"over": 1}}],
+   "blanks": {"us": {"label": "Your side", "kind": "words", "start": "Come on you reds"}, "them": {"label": "Their side", "kind": "words", "start": "Up the blues"}, "mine": {"label": "Your color", "kind": "colour", "start": "#C8102E"}, "theirs": {"label": "Their color", "kind": "colour", "start": "#1F5FBF"}},
+   "how": {"again": "ignore", "quiet": "skip"},
+   "still": "picture:scarf",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "icon-choir": {
+   "name": "Icon choir",
+   "colour": "#7C4DFF",
+   "words": "Your apps hop up and sing together.",
+   "when": [{"on": "goal.hit"}],
+   "do": [
+    {"pick": [{"do": [{"play": "{app1}", "move": "rise", "leave": "sink", "for": 5600, "as": "singer1", "with": {"size": 0.07, "place": [0.3, 0.84], "material": "candy"}}, {"play": "{app2}", "at": 130, "move": "rise", "leave": "sink", "for": 5470, "as": "singer2", "with": {"size": 0.07, "place": [0.4, 0.84], "material": "candy"}}, {"play": "{app3}", "at": 260, "move": "rise", "leave": "sink", "for": 5340, "as": "singer3", "with": {"size": 0.07, "place": [0.5, 0.84], "material": "candy"}}, {"play": "{app4}", "at": 390, "move": "rise", "leave": "sink", "for": 5210, "as": "singer4", "with": {"size": 0.07, "place": [0.6, 0.84], "material": "candy"}}, {"play": "{app5}", "at": 520, "move": "rise", "leave": "sink", "for": 5080, "as": "singer5", "with": {"size": 0.07, "place": [0.7, 0.84], "material": "candy"}}, {"change": "singer1", "at": 1000, "move": "nod"}, {"play": "sound:glockenspiel", "at": 1100, "with": {"speed": 1}}, {"play": "picture:🎵", "at": 1100, "move": "rise", "leave": "fade", "for": 900, "with": {"size": 0.045, "place": [0.3, 0.72], "material": "gold"}}, {"change": "singer2", "at": 1330, "move": "nod"}, {"play": "sound:glockenspiel", "at": 1430, "with": {"speed": 1.26}}, {"play": "picture:🎵", "at": 1430, "move": "rise", "leave": "fade", "for": 900, "with": {"size": 0.045, "place": [0.4, 0.72], "material": "gold"}}, {"change": "singer3", "at": 1660, "move": "nod"}, {"play": "sound:glockenspiel", "at": 1760, "with": {"speed": 1.498}}, {"play": "picture:🎵", "at": 1760, "move": "rise", "leave": "fade", "for": 900, "with": {"size": 0.045, "place": [0.5, 0.72], "material": "gold"}}, {"change": "singer4", "at": 1990, "move": "nod"}, {"play": "sound:glockenspiel", "at": 2090, "with": {"speed": 2}}, {"play": "picture:🎵", "at": 2090, "move": "rise", "leave": "fade", "for": 900, "with": {"size": 0.045, "place": [0.6, 0.72], "material": "gold"}}, {"change": "singer5", "at": 2420, "move": "nod"}, {"play": "sound:squeak", "at": 2440, "with": {"speed": 0.8}}, {"change": "singer4", "at": 2850, "move": "tilt"}, {"change": "singer3", "at": 2950, "move": "tilt"}, {"play": "picture:😳", "at": 2850, "move": "pop", "leave": "shrink", "for": 800, "with": {"size": 0.035, "place": [0.74, 0.75], "depth": 0.7}}]}]},
+    {"change": "singer5", "at": 3500, "move": "nod"},
+    {"play": "sound:glockenspiel", "at": 4100, "with": {"speed": 2.52}},
+    {"change": "singer5", "at": 4000, "move": "nod"},
+    {"at": 4600, "pick": [{"do": [{"change": "singer1", "move": "nod"}, {"change": "singer2", "move": "nod"}, {"change": "singer3", "move": "nod"}, {"change": "singer4", "move": "nod"}, {"change": "singer5", "move": "nod"}, {"play": "sound:piano-chord"}, {"play": "sound:harp", "at": 150}, {"play": "picture:🎵", "for": 1600, "with": {"many": 9, "force": "burst", "size": 0.045, "place": [0.5, 0.72], "depth": 0.6, "material": "gold"}}, {"play": "picture:🎶", "at": 150, "for": 1500, "with": {"many": 4, "force": "float", "size": 0.06, "place": [0.5, 0.64], "depth": -0.4, "material": "gold"}}]}]}
+   ],
+   "blanks": {"app1": {"label": "Singer 1", "kind": "picture", "start": "picture:📮"}, "app2": {"label": "Singer 2", "kind": "picture", "start": "picture:📅"}, "app3": {"label": "Singer 3", "kind": "picture", "start": "picture:💬"}, "app4": {"label": "Singer 4", "kind": "picture", "start": "picture:🧭"}, "app5": {"label": "Singer 5", "kind": "picture", "start": "picture:🎧"}},
+   "how": {"again": "ignore", "quiet": "words"},
+   "still": "picture:🎵",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "curtain-call": {
+   "name": "Curtain call",
+   "colour": "#8E1020",
+   "words": "Curtain call. Thank you, {crew}.",
+   "when": [{"on": "off-air"}],
+   "do": [
+    {"set": {"light": "dusk", "music": "pause"}, "for": 13500},
+    {"play": "sound:swish", "with": {"speed": 0.6}},
+    {"play": "effect:curtain", "for": 14000, "with": {"colour": "#8E1020"}},
+    {"play": "song:soft-piano", "at": 1000, "for": 12500},
+    {"play": "sound:applause", "at": 1700},
+    {"play": "effect:spotlight", "at": 1900, "for": 10500, "with": {"pool": 330}},
+    {"text": "Thank you for tonight", "at": 2200, "move": "rise", "leave": "fade", "for": 3200, "with": {"look": "title-card", "place": [0.5, 0.42], "size": 0.4}},
+    {"text": "{crew}", "at": 5200, "for": 7600, "with": {"look": "credits", "place": [0.5, 0.52], "size": 0.34}},
+    {"play": "picture:🌹", "at": 6400, "move": "fly-in", "leave": "fade", "for": 6000, "with": {"size": 0.08, "place": [0.34, 0.86], "depth": 0.7}},
+    {"play": "picture:💐", "at": 7600, "move": "fly-in", "leave": "fade", "for": 4800, "with": {"size": 0.09, "place": [0.66, 0.85], "depth": 0.7}},
+    {"play": "sound:applause", "at": 11200},
+    {"play": "picture:👋", "at": 12000, "move": "peek", "leave": "slide-out", "for": 2000, "as": "hand", "with": {"size": 0.1, "place": [0.93, 0.6], "depth": 0.9}},
+    {"change": "hand", "at": 12900, "move": "wave"}
+   ],
+   "blanks": {"crew": {"label": "Who helped?", "kind": "words", "start": "Juno, Pax, Sam and you"}},
+   "how": {"again": "ignore", "quiet": "skip", "most": {"times": 3, "per": "day"}},
+   "still": "picture:🌹",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "felt-badge": {
+   "name": "Felt badge",
+   "colour": "#E8743B",
+   "words": "{name} finished a hard one. A felt badge is sewn on for a week.",
+   "when": [{"on": "work.done", "if": {"minutes": [30, null]}}],
+   "where": "corner",
+   "do": [
+    {"play": "picture:🟠", "move": "stitch", "leave": "unstitch", "for": "stay", "as": "patch", "with": {"size": 0.12, "place": [0.62, 0.5], "material": "felt", "colour": "{felt}"}},
+    {"play": "picture:🪡", "move": "drop", "leave": "fly-off", "for": 2900, "as": "needle", "with": {"size": 0.07, "place": [0.62, 0.22], "depth": 0.8, "material": "metal"}},
+    {"change": "needle", "at": 100, "with": {"place": [0.84, 0.5]}, "move": "nudge"},
+    {"change": "needle", "at": 240, "with": {"place": [0.62, 0.78]}, "move": "nudge"},
+    {"change": "needle", "at": 380, "with": {"place": [0.4, 0.5]}, "move": "nudge"},
+    {"change": "needle", "at": 520, "with": {"place": [0.62, 0.22]}, "move": "nudge"},
+    {"change": "needle", "at": 660, "with": {"place": [0.84, 0.5]}, "move": "nudge"},
+    {"change": "needle", "at": 800, "with": {"place": [0.62, 0.78]}, "move": "nudge"},
+    {"change": "needle", "at": 940, "with": {"place": [0.4, 0.5]}, "move": "nudge"},
+    {"change": "needle", "at": 1080, "with": {"place": [0.62, 0.22]}, "move": "nudge"},
+    {"play": "sound:tick", "at": 100, "every": 280, "for": 1100, "with": {"speed": 1.6, "loud": 0.6}},
+    {"play": "sound:swish", "at": 100, "with": {"speed": 1.8, "loud": 0.4}},
+    {"play": "sound:swish", "at": 660, "with": {"speed": 2, "loud": 0.4}},
+    {"play": "{emblem}", "at": 1300, "move": "stitch", "leave": "unstitch", "for": "stay", "as": "emblem", "with": {"size": 0.066, "place": [0.62, 0.5], "material": "felt", "depth": 0.2}},
+    {"play": "sound:zip", "at": 1300, "with": {"loud": 0.5}},
+    {"change": "needle", "at": 2450, "with": {"place": [0.86, 0.24]}, "move": "spin"},
+    {"play": "sound:lock-click", "at": 2500},
+    {"change": "patch", "at": 2600, "move": "jiggle"},
+    {"play": "sound:success", "at": 2650, "with": {"loud": 0.6}},
+    {"text": "{name}, the hard one", "at": 2800, "move": "slap", "leave": "peel", "for": 5000, "with": {"look": "sticky-note", "place": [0.18, 0.62], "size": 0.12}}
+   ],
+   "while": [
+    {"when": [{"on": "tap", "if": {"thing": ["patch", "emblem"]}}], "do": [
+     {"change": "patch", "move": "wobble"},
+     {"change": "emblem", "move": "wobble"},
+     {"play": "sound:footstep", "with": {"loud": 0.4}}
+    ]},
+    {"when": [{"on": "time", "if": {"at": "09:00"}}], "do": [
+     {"count": {"days": "+1"}}
+    ]}
+   ],
+   "count": {"days": {"most": 7, "keep": true}},
+   "ends": [{"on": "count", "if": {"days": 7}}, {"on": "hold", "if": {"thing": ["patch", "emblem"]}}],
+   "blanks": {"emblem": {"label": "What is on it?", "kind": "picture", "start": "picture:⛰️"}, "felt": {"label": "Which felt?", "kind": "colour", "start": "#2F6F73"}},
+   "how": {"again": "again", "quiet": "words", "keep": true},
+   "still": "picture:🏅",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
+  "birthday-candles": {
+   "name": "Birthday candles",
+   "colour": "#EF709D",
+   "words": "A birthday cake for {name}. Blow out your candle.",
+   "when": [{"on": "birthday", "if": {"name": "{whose}", "date": "{birthday}"}}],
+   "blanks": {"whose": {"label": "Whose birthday?", "kind": "person"}, "birthday": {"label": "When is it?", "kind": "date"}},
+   "who": "together",
+   "people": [1, 32],
+   "do": [
+    {"set": {"light": "candle", "music": "pause"}},
+    {"play": "song:birthday", "for": "stay", "as": "song"},
+    {"play": "picture:🎂", "move": "appear", "leave": "shrink", "for": "stay", "as": "cake", "with": {"size": 0.27, "place": [0.5, 0.76]}},
+    {"text": "Happy birthday, {name}", "at": 900, "move": "unroll", "leave": "fade", "for": "stay", "as": "title", "with": {"look": "letters", "place": [0.5, 0.18], "size": 0.56}},
+    {"play": "picture:candle", "at": 600, "move": "appear", "for": "stay", "as": "{name}-candle", "with": {"size": 0.048, "place": [0.78, 0.8]}},
+    {"play": "sound:fire-whoosh", "at": 600, "with": {"loud": 0.4}},
+    {"count": {"left": "+1"}, "as": "{name}"},
+    {"play": "picture:🎈", "at": 1400, "for": 20000, "with": {"many": 5, "force": "float", "size": 0.08, "place": [0.17, 0.5], "material": "balloon", "depth": -0.5}},
+    {"play": "picture:🎈", "at": 1700, "for": 20000, "with": {"many": 4, "force": "float", "size": 0.09, "place": [0.83, 0.45], "material": "balloon", "depth": 0.6}}
+   ],
+   "while": [
+    {"when": [{"on": "tap", "if": {"thing": "{name}-candle"}}, {"on": "shake"}], "do": [
+     {"pick": [{"name": "Out", "chance": 5, "do": [{"play": "picture:candle-out", "for": "stay", "as": "{name}-out", "with": {"size": 0.048, "place": "{name}-candle"}}, {"stop": "{name}-candle"}, {"play": "sound:wind-gust", "with": {"loud": 0.6}}, {"play": "picture:💨", "move": "pop", "leave": "evaporate", "for": 900, "with": {"size": 0.05, "place": "{name}-out", "depth": 0.5}}, {"count": {"left": "-1"}}]}, {"name": "A trick candle", "chance": 1, "do": [{"change": "{name}-candle", "move": "squash"}, {"play": "sound:wind-gust", "with": {"loud": 0.6}}, {"play": "sound:giggle", "at": 700}, {"change": "{name}-candle", "at": 700, "move": "jiggle"}]}]}
+    ]},
+    {"when": [{"on": "count", "if": {"left": 0}}], "do": [
+     {"stop": "song"},
+     {"count": {"over": 1}},
+     {"play": "sound:crowd-cheer"},
+     {"play": "sound:kazoo", "at": 200},
+     {"play": "picture:confetti", "for": 4000, "with": {"many": 140, "force": "burst", "size": 0.016, "place": [0.5, 0.56], "speed": 1.35}},
+     {"play": "effect:fireworks", "for": 5000},
+     {"change": "cake", "at": 300, "move": "jump"},
+     {"text": "Make a wish", "at": 700, "move": "bloom", "for": 3500, "with": {"look": "neon-sign", "place": [0.5, 0.36], "size": 0.28}}
+    ]}
+   ],
+   "count": {"left": {"most": 32}, "over": {"most": 1}},
+   "ends": [{"on": "count", "if": {"over": 1}}, {"on": "unused", "if": {"minutes": [10, null]}}],
+   "how": {"again": "ignore", "quiet": "later", "line": 8, "most": {"times": 5, "per": "day"}},
+   "still": "picture:🎂",
+   "from": {"by": "xDive", "licence": "ours"}
+  }
+ }
+}

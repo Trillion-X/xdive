@@ -1,0 +1,40 @@
+{
+  "_about": "The light that lives behind everything (LivingLight in TrillionSurfaceUI): a soft mesh of the look's own prism colours over its ground. `lights` are pairs of palette keys, one list for each scheme, as long as each other. A place keeps one pair, picked by its id, so the same place always has the same light. Over black, a pair's colours are neighbours, and a warm one is always second: laid on thin, a warm colour turns brown, and the thin points all show the first. `points` go left to right, then top to bottom: where each sits (0 to 1), how far it drifts, how many seconds one drift takes, which colour of the pair it shows (0 or 1) and how much of it lies over the ground (0 to 1). `strength` turns the whole mesh up or down by scheme. `follow` is how many seconds the colours take to go most of the way to a new pair. `rest_fps` is how often it is drawn while only drifting; while it follows it is drawn on every frame.",
+  "columns": 3,
+  "rows": 4,
+  "follow": 0.22,
+  "rest_fps": 30,
+  "strength": { "light": 0.62, "dark": 0.74 },
+  "lights": {
+    "light": [
+      ["prism_violet", "prism_cobalt"],
+      ["prism_coral", "prism_warm"],
+      ["prism_cobalt", "prism_warm"],
+      ["prism_coral", "prism_violet"],
+      ["prism_warm", "prism_violet"],
+      ["prism_cobalt", "prism_coral"]
+    ],
+    "dark": [
+      ["prism_violet", "prism_cobalt"],
+      ["prism_violet", "cutaway"],
+      ["prism_cobalt", "landed"],
+      ["sky", "prism_violet"],
+      ["prism_cobalt", "sky"],
+      ["landed", "prism_cobalt"]
+    ]
+  },
+  "points": [
+    { "x": 0.0, "y": 0.0, "dx": 0.0, "dy": 0.0, "seconds": 11, "colour": 0, "amount": 0.70 },
+    { "x": 0.5, "y": 0.0, "dx": 0.14, "dy": 0.0, "seconds": 13, "colour": 1, "amount": 0.42 },
+    { "x": 1.0, "y": 0.0, "dx": 0.0, "dy": 0.0, "seconds": 17, "colour": 1, "amount": 0.82 },
+    { "x": 0.0, "y": 0.3, "dx": 0.0, "dy": 0.08, "seconds": 12, "colour": 0, "amount": 0.34 },
+    { "x": 0.46, "y": 0.32, "dx": 0.16, "dy": 0.09, "seconds": 9, "colour": 0, "amount": 0.20 },
+    { "x": 1.0, "y": 0.28, "dx": 0.0, "dy": 0.1, "seconds": 15, "colour": 1, "amount": 0.50 },
+    { "x": 0.0, "y": 0.66, "dx": 0.0, "dy": 0.07, "seconds": 14, "colour": 0, "amount": 0.08 },
+    { "x": 0.54, "y": 0.68, "dx": 0.15, "dy": 0.08, "seconds": 10, "colour": 0, "amount": 0.03 },
+    { "x": 1.0, "y": 0.66, "dx": 0.0, "dy": 0.07, "seconds": 16, "colour": 0, "amount": 0.12 },
+    { "x": 0.0, "y": 1.0, "dx": 0.0, "dy": 0.0, "seconds": 12, "colour": 1, "amount": 0.20 },
+    { "x": 0.5, "y": 1.0, "dx": 0.16, "dy": 0.0, "seconds": 11, "colour": 0, "amount": 0.06 },
+    { "x": 1.0, "y": 1.0, "dx": 0.0, "dy": 0.0, "seconds": 13, "colour": 0, "amount": 0.30 }
+  ]
+}

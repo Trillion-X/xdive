@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const JOINED: &str = "actor:joined";
+pub const LEFT: &str = "actor:left";
 /// A chat that comes back within this time never left, and nobody is told it joined.
 const NEVER_LEFT: Duration = Duration::from_secs(90);
 /// Right after xdive starts, everybody connects again. They were here already.
@@ -252,6 +253,8 @@ struct Seat {
     we_run_it: bool,
     /// When it last said something out loud itself.
     spoke_ms: i64,
+    /// Whoever asks was told that it left.
+    is_told: bool,
 }
 
 impl Seat {
@@ -454,7 +457,37 @@ impl Chats {
     /// Called when a connection says it is there.
     pub fn came(&self, client: &str) {
         if let Some(seat) = held(&self.seats).get_mut(connection(client)) {
-            seat.left = None;
+            (seat.left, seat.is_told) = (None, false);
+        }
+    }
+
+    /// Its chat was closed. It stays in the list a while longer, but it is not here.
+    pub(crate) fn has_left(&self, client: &str) -> bool {
+        held(&self.seats).get(connection(client)).is_some_and(|seat| !seat.is_here())
+    }
+
+    /// The chats that have left since the last look, each once, and how long until the next one has been gone long enough.
+    pub(crate) fn who_left(&self) -> (Vec<String>, Option<Duration>) {
+        let mut seats = held(&self.seats);
+        let here: HashSet<String> = seats.values().filter(|seat| seat.is_here()).map(|seat| seat.who.canonical_key.clone()).collect();
+        let mut left: Vec<String> = Vec::new();
+        for seat in seats.values_mut().filter(|seat| !seat.is_here() && !seat.is_told) {
+            seat.is_told = true;
+            // Nobody asked for a long time: that one is no news any more.
+            let is_news = seat.left.is_some_and(|at| at.elapsed() < NEVER_LEFT * 2);
+            let key = &seat.who.canonical_key;
+            if is_news && !seat.waits && !here.contains(key) && !left.contains(key) {
+                left.push(key.clone());
+            }
+        }
+        let next = seats.values().filter_map(|seat| NEVER_LEFT.checked_sub(seat.left?.elapsed())).min();
+        (left, next)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gone_for(&self, client: &str, ago: Duration) {
+        if let Some(seat) = held(&self.seats).get_mut(connection(client)) {
+            seat.left = Instant::now().checked_sub(ago);
         }
     }
 
@@ -634,7 +667,7 @@ impl DaemonState {
             let was_nobody = before.as_ref().is_none_or(|seat| seat.waits);
             let is_new = was_nobody && !waits && here.contains(client) && !seats.values().any(|seat| seat.who.canonical_key == key && !seat.waits && seat.is_here());
             seats.retain(|_, seat| seat.left.is_none_or(|at| at.elapsed() < FORGOTTEN));
-            seats.insert(client.to_string(), Seat { who: who.clone(), own, said, holder, shows, waits, left, we_run_it, spoke_ms });
+            seats.insert(client.to_string(), Seat { who: who.clone(), own, said, holder, shows, waits, left, we_run_it, spoke_ms, is_told: false });
             is_new
         };
         drop(choosing);
@@ -1425,5 +1458,30 @@ mod tests {
         state.release_present("mcp_rust_1d_900504");
         connect(&state, "mcp_rust_1e_900505", t3("thread-2", "s3"));
         assert!(joined().is_empty(), "it came straight back");
+    }
+
+    #[test]
+    fn one_that_left_is_told_once_and_not_too_soon() {
+        let state = state("left");
+        for (client, thread) in [("mcp_rust_1a_900501", "thread-1"), ("mcp_rust_1b_900502", "thread-1"), ("mcp_rust_1c_900503", "thread-2")] {
+            connect(&state, client, t3(thread, client));
+        }
+        let gone = |client: &str, ago: Duration| {
+            state.release_present(client);
+            state.chats().gone_for(client, ago);
+        };
+        let left = || state.chats().who_left().0;
+        gone("mcp_rust_1a_900501", NEVER_LEFT);
+        assert!(left().is_empty(), "its chat has another connection");
+        gone("mcp_rust_1b_900502", NEVER_LEFT / 2);
+        let (nobody, next) = state.chats().who_left();
+        assert!(nobody.is_empty() && next.is_some_and(|next| next <= NEVER_LEFT / 2), "it may come back: {next:?}");
+        gone("mcp_rust_1b_900502", NEVER_LEFT);
+        gone("mcp_rust_1c_900503", NEVER_LEFT * 3);
+        assert_eq!(left(), ["t3:thread-1"], "and what was long ago is no news");
+        assert!(left().is_empty(), "once");
+        connect(&state, "mcp_rust_1d_900504", t3("thread-1", "s4"));
+        gone("mcp_rust_1d_900504", NEVER_LEFT);
+        assert_eq!(left(), ["t3:thread-1"], "it was here again");
     }
 }

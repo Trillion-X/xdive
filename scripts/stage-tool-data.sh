@@ -2,7 +2,7 @@
 # The one list of tool data the packaged app reads at runtime, copied from tools/ into
 # APP/Contents/Resources/brain/tools. The local install and the release DMG both run it,
 # and check_dmg.sh compares a DMG against it. A missing source stops the build, and so does a file
-# the app or daemon names at runtime that is not in the list.
+# the app or daemon names at runtime, or a packed page loads, that is not in the list.
 #   scripts/stage-tool-data.sh APP
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,6 +13,10 @@ cd "$ROOT/tools"
 for item in \
   screens/what-this-tool-does-and-how-to-run-it.json \
   screens/read-data/provider-icons.json \
+  play-moments/show \
+  play-moments/do-work/{moments,takes}.mjs \
+  play-moments/built-stored-bytes \
+  play-moments/pieces \
   screens/read-data/device-mirrors-and-sync.json \
   screens/read-data/screen-flows/*.json \
   screens/show/*.mjs \
@@ -23,7 +27,7 @@ for item in \
   talk-to-my-ais-by-voice/read-data/tts-engines.json \
   talk-to-my-ais-by-voice/read-data/standing-rule-triggers.json \
   talk-to-my-ais-by-voice/read-data/transport-adapters.json \
-  talk-to-my-ais-by-voice/read-data/models/* \
+  talk-to-my-ais-by-voice/read-data/models/potion32m_pure_turn.{onnx,meta.json} \
   route-model-calls/read-data/action-execution-ladder.json \
   route-model-calls/read-data/target-resolver-policy.json \
   route-model-calls/read-data/check-verifier-policy.json \
@@ -61,9 +65,20 @@ do
 done
 
 # Compiled libraries ship in Contents/Frameworks, so build outputs are left out here.
-unlisted="$(grep -rhoE '"(Contents/Resources/brain/)?tools/[A-Za-z0-9_./-]+"' "$ROOT/crates/xdive-daemon/src" "$ROOT/app/Sources" \
+named() {
+  grep -rhoE '"(Contents/Resources/brain/)?tools/[A-Za-z0-9_./-]+"' "$ROOT/crates/xdive-daemon/src" "$ROOT/app/Sources" \
     --include='*.rs' --include='*.swift' | sed -E 's#"##g; s#^(Contents/Resources/brain/)?tools/##' | grep -vE '\.dylib$' | sort -u |
   while read -r path; do
     if [ -e "$path" ] && [ ! -e "$DEST/$path" ]; then echo "tools/$path"; fi
-  done)"
+  done
+}
+# The app's tests read tools/ itself, so only this one notices what a page loads and the app doesn't have.
+loaded() {
+  (cd "$DEST" && grep -roE "(from|import)[[:space:]]*\(?[[:space:]]*['\"]\.{1,2}/[^'\"]+['\"]" --include='*.mjs' --include='*.js' --include='*.html' .) |
+    sed -E "s#^\./([^:]+):.*['\"]([^'\"]+)['\"]\$#\1 \2#" | sort -u |
+  while read -r page wanted; do
+    if [ ! -e "$DEST/$(dirname "$page")/${wanted%%\?*}" ]; then echo "tools/$page loads $wanted"; fi
+  done
+}
+unlisted="$(named; loaded)"
 [ -z "$unlisted" ] || { printf 'FATAL: read at runtime but not packaged:\n%s\n' "$unlisted" >&2; exit 1; }

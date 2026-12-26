@@ -32,6 +32,7 @@ pub mod mcp_ops;
 pub mod mcp_stdio;
 pub mod mcp_web;
 pub mod memory_store;
+pub mod moments;
 pub mod on_your_screen;
 pub mod owner_rules;
 pub mod platform;
@@ -110,6 +111,7 @@ impl DaemonHandle {
             .spawn(move || http_server.run(st_http, sd_http))?;
 
         crate::at_work::start(Arc::clone(&state), Arc::clone(&shutdown))?;
+        crate::moments::start(&state, Arc::clone(&shutdown))?;
 
         let mut written_url = None;
         if let Some(ref uf) = url_file {
@@ -162,6 +164,7 @@ impl DaemonHandle {
             }
         }
         self.shutdown.store(true, Ordering::Release);
+        self.state.moments().save();
         // Unblock blocking accept() calls immediately on shutdown
         let _ = std::os::unix::net::UnixStream::connect(&self.socket_path);
         let _ = std::net::TcpStream::connect(self.http_addr);

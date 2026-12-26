@@ -22,7 +22,8 @@ pub fn start(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) -> io::Result<J
         while !shutdown.load(Ordering::Acquire) {
             thread::sleep(EVERY);
             let listeners = state.ws_subscriber_count();
-            if listeners == 0 {
+            // A moment can wait for a finished job with no app there.
+            if listeners == 0 && !state.moments().waits_for(EVENT) {
                 told = None;
                 continue;
             }

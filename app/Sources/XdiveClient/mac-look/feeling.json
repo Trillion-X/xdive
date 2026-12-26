@@ -1,0 +1,86 @@
+{
+  "_about": "How things feel, in one place for the web, the Mac and the phone. `arrive`: how something big comes: it rises by a part of its own height, out of a blur that is a part of its height too, from a little smaller (`scale`), and its pieces follow one another by `each` seconds. `leave`: how it goes. The light on one thing has its own rows (light-on.json). `press`: how far a button gives way, one with words (`text`) and one that is only a symbol (`icon`). `durations` (milliseconds), `curves` and `spring` are the web's, and the apps use the same number where they use the same name; `app_durations`, `app_springs` and `app_scales` (how small a surface is before it opens) are names only the apps have. `placeholder`: a part that waits. `glass`: how much a floating surface blurs what is under it. `button`: how deep a button stands. `elevations`: how deep a card, a menu, a dialog and a modal stand on a dark and on a light ground; each drop is x, y, blur, spread, opacity. `scenes`: what play-feel.ts plays. The web reads this file; scripts/make-device-looks.mjs writes the numbers into screen-look-palette.json and press.json for the apps.",
+  "arrive": {
+    "motion": { "curve": { "x1": 0.22, "y1": 1, "x2": 0.36, "y2": 1, "seconds": 0.7 } },
+    "each": 0.06, "rise": 0.32, "blur": 0.12, "scale": 0.96
+  },
+  "leave": {
+    "motion": { "curve": { "x1": 0.4, "y1": 0, "x2": 1, "y2": 1, "seconds": 0.22 } },
+    "scale": 0.97
+  },
+  "press": { "text": 0.97, "icon": 0.95 },
+  "durations": { "instant": 60, "fast": 120, "base": 200, "sheet": 300, "slow": 450 },
+  "app_durations": {
+    "micro": 120, "hover_in": 120, "hover_out": 200, "press": 80, "release": 150, "overlay_enter": 250, "overlay_exit": 150,
+    "sheet_enter": 400, "sheet_exit": 250, "toast_enter": 350, "toast_exit": 250, "tooltip_enter": 150, "tooltip_exit": 0,
+    "stagger": 40, "reduced": 150
+  },
+  "curves": {
+    "enter": [0.19, 1, 0.22, 1], "exit": [0.22, 1, 0.36, 1], "move": [0.65, 0, 0.35, 1], "snap": [0.32, 0.72, 0, 1],
+    "overshoot": [0.34, 1.3, 0.64, 1]
+  },
+  "spring": { "stiffness": 400, "damping": 28, "mass": 1, "samples": 24 },
+  "app_springs": {
+    "snappy": { "response": 0.28, "damping": 0.82 }, "buddy": { "response": 0.42, "damping": 0.72 },
+    "soft": { "response": 0.55, "damping": 0.9 }, "pop": { "response": 0.32, "damping": 0.6 }
+  },
+  "app_scales": { "dialog": 0.96, "dropdown": 0.97, "dropdown_exit": 0.99, "tooltip": 0.98 },
+  "placeholder": { "reveal_delay": 300, "breathe": 1600, "breathe_low": 0.6, "shimmer": 1900 },
+  "glass": { "blur": 20, "saturate": 1.8 },
+  "button": {
+    "sheen": { "top": "rgba(255, 255, 255, 0.16)", "bottom": "rgba(0, 0, 0, 0.1)" },
+    "edge": "rgba(0, 0, 0, 0.22)",
+    "highlight": { "offset_y": 2, "blur": 0, "color": "rgba(255, 255, 255, 0.3)" },
+    "contact": { "offset_y": 1, "blur": 1, "color": "rgba(25, 25, 25, 0.16)" },
+    "shadow": { "offset_y": 3, "blur": 8, "color": "rgba(25, 25, 25, 0.14)" },
+    "pressed_highlight": { "offset_y": 2, "blur": 0, "color": "rgba(0, 0, 0, 0.12)" }
+  },
+  "elevations": {
+    "dark": [
+      { "edge": 0.06, "drops": [[0, 1, 2, 0, 0.4]] }, { "edge": 0.08, "drops": [[0, 4, 16, 0, 0.5]] },
+      { "edge": 0.08, "drops": [[0, 8, 32, 0, 0.6]] }, { "edge": 0.1, "drops": [[0, 24, 64, 0, 0.7]] }
+    ],
+    "light": [
+      { "drops": [[0, 1, 2, 0, 0.05], [0, 4, 12, -2, 0.05]] }, { "drops": [[0, 2, 6, 0, 0.05], [0, 8, 16, -4, 0.07]] },
+      { "drops": [[0, 8, 32, 0, 0.07], [0, 24, 72, -24, 0.18]] }, { "drops": [[0, 16, 48, 0, 0.1], [0, 40, 100, -20, 0.28]] }
+    ]
+  },
+  "scenes": {
+    "enter-scene": {
+      "label": "Materialize into scene", "bezier": [0.16, 1, 0.3, 1],
+      "keyframes": [
+        { "opacity": 0, "transform": "scale(0.94) translateY(8px)", "filter": "blur(8px) saturate(1.18)" },
+        { "opacity": 0.92, "transform": "scale(1.006) translateY(-1px)", "filter": "blur(1.5px) saturate(1.06)", "offset": 0.72 },
+        { "opacity": 1, "transform": "scale(1) translateY(0)", "filter": "blur(0px) saturate(1)" }
+      ],
+      "options": { "duration": 380, "fill": "both" },
+      "reduced": { "keyframes": [{ "opacity": 0 }, { "opacity": 1 }], "options": { "duration": 150, "easing": "ease-out", "fill": "both" } }
+    },
+    "leave-scene": {
+      "label": "Dissolve from scene", "bezier": [0.4, 0, 1, 1],
+      "keyframes": [
+        { "opacity": 1, "transform": "scale(1) translateY(0)", "filter": "blur(0px)" },
+        { "opacity": 0, "transform": "scale(0.96) translateY(-4px)", "filter": "blur(6px)" }
+      ],
+      "options": { "duration": 240, "fill": "both" },
+      "reduced": { "keyframes": [{ "opacity": 1 }, { "opacity": 0 }], "options": { "duration": 120, "easing": "ease-in", "fill": "both" } }
+    },
+    "target-lock": {
+      "label": "Corner-bracket target lock", "bezier": [0.16, 1, 0.3, 1],
+      "keyframes": [{ "opacity": 0, "transform": "scale(1.12)" }, { "opacity": 1, "transform": "scale(0.985)", "offset": 0.7 }, { "opacity": 1, "transform": "scale(1)" }],
+      "options": { "duration": 300, "fill": "both" },
+      "reduced": { "keyframes": [{ "opacity": 0 }, { "opacity": 1 }], "options": { "duration": 120, "easing": "ease-out", "fill": "both" } }
+    },
+    "edge-arrival": {
+      "label": "Edge light arrival pulse", "bezier": [0.16, 1, 0.3, 1],
+      "keyframes": [
+        { "opacity": 0, "filter": "brightness(1.35)" },
+        { "opacity": 1, "filter": "brightness(1.18)", "offset": 0.45 },
+        { "opacity": 0.88, "filter": "brightness(1.05)", "offset": 0.78 },
+        { "opacity": 1, "filter": "brightness(1)" }
+      ],
+      "options": { "duration": 420, "fill": "both" },
+      "reduced": { "keyframes": [{ "opacity": 0.65 }, { "opacity": 1 }], "options": { "duration": 150, "easing": "ease-out", "fill": "both" } }
+    }
+  }
+}

@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><title>pages</title>
+<!-- The real page of an app, twice, with a road between them: what `show/moments.html` says goes to the other one.
+     node test/film.mjs 'test/pages.html?row=sea-pong' --ms 16500 --every 250 --sheet 16 --size 1600x520 -->
+<style>body{margin:0;height:100vh;background:#14161c;display:flex;gap:24px;align-items:center;justify-content:center}iframe{border:0;border-radius:12px}</style>
+<iframe id="Juno" style="width:768px;height:480px;background:linear-gradient(160deg,#dbe9f4,#8fb3d1)"></iframe><iframe id="Maya" style="width:768px;height:432px;background:linear-gradient(160deg,#f3dfd0,#c98f7c)"></iframe>
+<script type="module">
+import { openLine } from './line.mjs';
+const id = new URLSearchParams(location.search).get('row') ?? 'sea-pong';
+const people = ['Juno', 'Maya'];
+const line = openLine({ late: 80, uneven: 30, lost: 0.05 });
+const page = Object.fromEntries(people.map((name) => [name, document.getElementById(name)]));
+const names = {}, at = {};
+window.said = { says: {} };
+const read = (m) => { let last = {}; for (const c of m.out ?? []) { if (c.c === 'show') { last = { ...last, ...c }; names[last.piece] = last.thing; at[last.thing] = last.at; } } let p = 0; for (let i = 0; i < (m.p?.length ?? 0); i += 6) { p += m.p[i]; at[names[p]] = [m.p[i + 1] / 1e4, m.p[i + 2] / 1e4]; } };
+const ready = {};
+addEventListener('message', ({ data, source }) => {
+  const name = people.find((one) => page[one].contentWindow === source);
+  if (!name) return;
+  window.said.says[`${name} ${data.c}`] = (window.said.says[`${name} ${data.c}`] ?? 0) + 1;
+  if (data.c === 'ready') ready[name]();
+  if (data.c === 'wants') window.said[`${name} wants`] = data;
+  if (data.c !== 'send') return;
+  const other = people.find((one) => one !== name);
+  if (name === 'Juno') read(data.message);
+  line.send(data.message, data.lane, name, (message) => page[other].contentWindow.moments.heard(message, name));
+});
+window.ready = (async () => {
+  await Promise.all(people.map((name) => new Promise((done) => { ready[name] = done; page[name].src = `../show/moments.html?hand&me=${name}`; })));
+  // The worst id another computer could choose: the name of the page's own stage.
+  for (const name of people) await page[name].contentWindow.moments.game(id, { id: 'own', me: name, from: 'Juno', people, scale: name === 'Juno' ? 768 / 1440 : 768 / 2560 });
+})();
+window.step = async (ms) => {
+  for (let left = ms; left > 0.01; left -= 1000 / 60) {
+    const now = Math.min(left, 1000 / 60);
+    line.go(now);
+    for (const [nth, name] of people.entries()) {
+      const { moments, innerWidth: w, innerHeight: h } = page[name].contentWindow;
+      const y = nth && line.now > 7000 ? 0.5 + 0.4 * Math.sin(line.now / 500) : at.ball?.[1] ?? 0.5;
+      moments.pointer({ x: w * 0.5, y: h * y, down: false });
+      if (line.now > 13000 && !window.said.stopped && nth) { window.said.stopped = line.now; moments.stop(); }
+      await moments.step(now);
+    }
+  }
+};
+</script>

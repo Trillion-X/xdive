@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>The painter, to look at</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { font: 11px/1.2 -apple-system, sans-serif; }
+  canvas { position: absolute; left: 0; top: 0; }
+  .word { position: absolute; transform: translateX(-50%); padding: 1px 4px; border-radius: 3px; background: #fffc; color: #111; }
+  .white { background: #fff; } .black { background: #000; } .grey { background: #8d8d92; }
+</style>
+<body>
+<script>window.ready = new Promise((done, wrong) => { window.isReady = done; addEventListener('unhandledrejection', (e) => wrong(e.reason)); });</script>
+<script type="module">
+// ?show=materials (default), styles, lights, one, many, shapes, parts
+//  &picture=coin,heart,🌮,star,letter  &material=gold  &style=cel  &light=day  &on=white,black,desk  &size=120  &words=0
+import { openPainter } from '../show/paint/painter.mjs';
+
+const ask = new URLSearchParams(location.search);
+const list = (name, otherwise) => (ask.get(name) ?? otherwise).split(',').filter(Boolean);
+const number = (name, otherwise) => Number(ask.get(name) ?? otherwise);
+const [materials, styles, lights] = await Promise.all(['materials', 'styles', 'lights'].map(async (file) => (await fetch(`../read-data/${file}.json`)).json()));
+
+// ---- five pictures, drawn here so that this page needs nobody ----
+const S = number('from_size', 512);
+if (ask.get('row')) materials.rows.test = JSON.parse(ask.get('row'));      // try a row without saving it
+function make(paint) { const c = Object.assign(document.createElement('canvas'), { width: S, height: S }); const g = c.getContext('2d'); g.scale(S / 512, S / 512); paint(g); return c; }
+const DRAWN = {
+  coin: (g) => {
+    const face = g.createRadialGradient(200, 170, 20, 256, 256, 250);
+    face.addColorStop(0, '#ffe58a'); face.addColorStop(1, '#eda522');
+    g.fillStyle = '#c97f12'; g.beginPath(); g.arc(256, 256, 250, 0, 7); g.fill();
+    g.fillStyle = face; g.beginPath(); g.arc(256, 256, 224, 0, 7); g.fill();
+    g.strokeStyle = '#c97f12'; g.lineWidth = 12; g.beginPath(); g.arc(256, 256, 186, 0, 7); g.stroke();
+    star(g, 256, 262, 128, 58, '#c97f12');
+  },
+  heart: (g) => {
+    g.fillStyle = '#ee3350'; g.beginPath(); g.moveTo(256, 480);
+    g.bezierCurveTo(60, 340, 12, 250, 12, 160); g.bezierCurveTo(12, 30, 190, 0, 256, 120); g.bezierCurveTo(322, 0, 500, 30, 500, 160); g.bezierCurveTo(500, 250, 452, 340, 256, 480); g.fill();
+  },
+  square: (g) => { g.fillStyle = '#d8d8d8'; g.fillRect(0, 0, 512, 512); },
+  star: (g) => star(g, 256, 276, 260, 118, '#ffc62e'),
+  letter: (g) => { g.fillStyle = '#2f6df0'; g.font = '900 620px "Arial Black", Arial'; g.textAlign = 'center'; g.fillText('B', 256, 478); },
+};
+function star(g, x, y, out, inner, colour) {
+  g.fillStyle = colour; g.beginPath();
+  for (let i = 0; i < 10; i += 1) { const r = i % 2 ? inner : out, a = -Math.PI / 2 + (i * Math.PI) / 5; g.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); }
+  g.closePath(); g.fill();
+}
+const emoji = (text) => (g) => { g.font = '420px "Apple Color Emoji"'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 256, 276); };
+async function pictureOf(name) {
+  if (DRAWN[name]) return make(DRAWN[name]);
+  if (/^[a-z]/.test(name)) { const image = new Image(); image.src = `../pieces/pictures/${name}.svg`; await image.decode(); return image; }
+  return make(emoji(name));
+}
+
+// ---- what is behind: a desktop somebody works on ----
+function desk(g, x, y, w, h) {
+  g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip();
+  const back = g.createLinearGradient(x, y, x + w, y + h);
+  back.addColorStop(0, '#26456e'); back.addColorStop(0.5, '#7a5aa0'); back.addColorStop(1, '#e08a5b');
+  g.fillStyle = back; g.fillRect(x, y, w, h);
+  let n = 7;
+  const next = () => { n = (n * 16807) % 2147483647; return n / 2147483647; };
+  for (let i = 0; i < 5; i += 1) {
+    const wx = x + next() * w * 0.75 - 40, wy = y + next() * h * 0.75 - 20, ww = 240 + next() * 240, wh = 150 + next() * 160, dark = i % 2;
+    g.shadowColor = '#0006'; g.shadowBlur = 24; g.shadowOffsetY = 10;
+    g.fillStyle = dark ? '#1e1f24' : '#f7f7f8'; g.fillRect(wx, wy, ww, wh); g.shadowColor = 'transparent';
+    ['#ff5f57', '#febc2e', '#28c840'].forEach((c, k) => { g.fillStyle = c; g.beginPath(); g.arc(wx + 14 + k * 16, wy + 13, 5, 0, 7); g.fill(); });
+    for (let line = 0; line * 12 + 34 < wh - 10; line += 1) {
+      g.fillStyle = dark ? ['#7aa2f7', '#9ece6a', '#c0caf5', '#f7768e'][Math.floor(next() * 4)] : '#3c3c43b0';
+      g.fillRect(wx + 14 + (dark ? Math.floor(next() * 4) * 12 : 0), wy + 32 + line * 12, (0.3 + next() * 0.45) * (ww - 60), 5);
+    }
+  }
+  g.restore();
+}
+
+const W = innerWidth, H = innerHeight, back = document.createElement('canvas'), canvas = document.createElement('canvas');
+back.width = W; back.height = H; document.body.append(back, canvas);
+const ground = back.getContext('2d');
+const behind = (kind, x, y, w, h) => { if (kind === 'desk') desk(ground, x, y, w, h); else { ground.fillStyle = kind === 'white' ? '#fff' : kind === 'black' ? '#000' : kind; ground.fillRect(x, y, w, h); } };
+const word = (text, x, y) => { if (ask.get('words') === '0') return; const el = Object.assign(document.createElement('div'), { className: 'word', textContent: text }); el.style.left = `${x}px`; el.style.top = `${y}px`; document.body.append(el); };
+
+const painter = await openPainter(canvas, { materials, styles, lights, seed: number('seed', 1), film: !ask.get('live') });
+painter.size(W, H, number('density', devicePixelRatio));
+painter.light(ask.get('light') ?? 'as-is', 0);
+if (ask.get('calm')) painter.calm(true);
+const took = {};
+async function need(name) { if (painter.has(name)) return; const image = await pictureOf(name), from = performance.now(); painter.picture(name, image); took[name] = Math.round(performance.now() - from); }
+
+const things = [];
+let move = () => {};
+const base = (more) => ({ wide: 100, tall: 100, turn: 0, see: 1, blur: 0, glow: 0, depth: 0, speed: [0, 0], seed: things.length + 1, born: 0, ...more });
+
+const SHOWS = {
+  // Every material on five pictures over three grounds
+  async materials() {
+    const pictures = list('picture', 'coin,heart,🌮,star,letter'), names = list('material', Object.keys(materials.rows).join(',')), grounds = list('on', 'white,black,desk');
+    for (const p of pictures) await need(p);
+    const columns = number('columns', Math.min(names.length, 6)), rows = Math.ceil(names.length / columns), w = W / columns, h = H / rows;
+    const cell = Math.min(w / pictures.length, (h - 14) / grounds.length);
+    names.forEach((material, i) => {
+      const left = (i % columns) * w, top = Math.floor(i / columns) * h;
+      grounds.forEach((on, k) => {
+        behind(on, left, top + (k * h) / grounds.length, w - 2, h / grounds.length);
+        pictures.forEach((picture, j) => things.push(base({ picture, material, style: ask.get('style') ?? 'smooth', x: left + (j + 0.5) * (w / pictures.length), y: top + (k + 0.5) * (h / grounds.length), wide: cell * 0.76, tall: cell * 0.76, colour: ask.get('colour') ?? undefined })));
+      });
+      word(material, left + w / 2, top + 1);
+    });
+  },
+  // Every style, moving: one swings fast from side to side, one turns where it is
+  async styles() {
+    const pictures = list('picture', '🌮,star'), names = list('style', Object.keys(styles.rows).join(','));
+    for (const p of pictures) await need(p);
+    const columns = number('columns', 6), rows = Math.ceil(names.length / columns), w = W / columns, h = H / rows, size = number('size', Math.min(w, h) * 0.42);
+    names.forEach((style, i) => {
+      const left = (i % columns) * w, top = Math.floor(i / columns) * h, on = list('on', 'white,desk,black')[(i + Math.floor(i / columns)) % list('on', 'white,desk,black').length];
+      behind(on, left, top, w - 2, h - 2);
+      word(style, left + w / 2, top + h - 18);
+      pictures.forEach((picture, j) => things.push(base({ picture, style, material: ask.get('material') ?? undefined, wide: size, tall: size, left, top, w, h, j })));
+    });
+    move = (ms) => {
+      for (const t of things) {
+        const row = styles.rows[t.style], rate = row.rate ?? 1, hold = (hz) => (hz ? Math.floor((ms * hz) / 1000 + 0.001) / hz : ms / 1000);
+        const at = hold(row.move_hz) * rate, pose = hold(row.pose_hz) * rate, turn = 2 * Math.PI / 1.6;
+        if (t.j === 0) { t.x = t.left + t.w / 2 + Math.sin(at * turn) * t.w * 0.3; t.y = t.top + t.h * 0.3; t.speed = [Math.cos(ms / 1000 * rate * turn) * t.w * 0.3 * turn * rate * number('fast', 1.6), 0]; t.turn = Math.sin(pose * turn + 0.6) * 14; }
+        else { t.x = t.left + t.w / 2; t.y = t.top + t.h * 0.7; t.turn = pose * 60; }
+      }
+    };
+  },
+  async lights() {
+    const names = list('light', Object.keys(lights.rows).join(',')), at = number('n', 0), set = [['coin', 'gold'], ['heart', 'clay'], ['🌮', undefined], ['star', 'metal'], ['letter', 'jelly'], ['heart', 'torn-paper'], ['star', 'felt'], ['coin', 'glass']];
+    for (const [p] of set) await need(p);
+    behind('white', 0, 0, W / 3, H); behind('black', W / 3, 0, W / 3, H); behind('desk', (W / 3) * 2, 0, W / 3, H);
+    word('', 0, -40);
+    set.forEach(([picture, material], i) => [0, 1, 2].forEach((k) => things.push(base({ picture, material, x: (W / 3) * k + W / 12 + (i % 2) * (W / 6), y: H * (0.14 + 0.24 * Math.floor(i / 2)), wide: H * 0.19, tall: H * 0.19, depth: 0.3 }))));
+    let now = -1;
+    const label = document.body.lastElementChild; label.style.left = `${W / 2}px`; label.style.top = '4px';
+    move = (ms) => { const which = (at + Math.floor(ms / 100)) % names.length; if (which === now) return; now = which; painter.light(names[now], 0); label.textContent = names[now]; };
+  },
+  // One thing, as big as it gets
+  async one() {
+    const grounds = list('on', 'white,black,desk'), pictures = list('picture', 'coin'), names = list('material', 'none'), style = ask.get('style') ?? 'smooth';
+    for (const p of pictures) await need(p);
+    const cells = grounds.flatMap((on) => names.flatMap((material) => pictures.map((picture) => ({ on, material, picture }))));
+    const columns = number('columns', Math.min(cells.length, 3)), rows = Math.ceil(cells.length / columns), w = W / columns, h = H / rows, size = number('size', Math.min(w, h) * 0.7);
+    cells.forEach(({ on, material, picture }, i) => {
+      const x = (i % columns) * w, y = Math.floor(i / columns) * h;
+      behind(on, x, y, w, h);
+      things.push(base({ picture, material, style, x: x + w / 2, y: y + h / 2, wide: size, tall: size, turn: number('turn', 0), depth: number('depth', 0), blur: number('blur', 0), glow: number('glow', 0), speed: list('speed', '0,0').map(Number), colour: ask.get('colour') ?? undefined,
+        bend: { wide: number('bend', 1), tall: 1 }, shape: ask.get('shape') ? { name: ask.get('shape'), cut: number('cut', 0.4), seed: 3 } : undefined }));
+    });
+    if (ask.get('sway')) move = (ms) => things.forEach((t) => { t.turn = Math.sin(ms / 700) * 12; t.bend = { wide: Math.cos(ms / 900), tall: 1 }; });
+  },
+  // Everything a shape does, from whole to gone
+  async shapes() {
+    const names = list('shape', 'draw,type,stitch,roll,peel,burn,melt,drain,mist,crumple'), picture = list('picture', 'heart')[0], material = ask.get('material') ?? undefined, steps = number('steps', 8);
+    await need(picture);
+    behind(list('on', 'white')[0], 0, 0, W, H);
+    const h = H / names.length, w = W / steps;
+    names.forEach((name, i) => { word(name, 40, i * h + 4); for (let k = 0; k < steps; k += 1) things.push(base({ picture, material, x: (k + 0.5) * w, y: (i + 0.5) * h, wide: Math.min(w, h) * 0.8, tall: Math.min(w, h) * 0.8, shape: { name, cut: (k + 0.4) / steps, seed: 4 } })); });
+  },
+  // Torn into two: each half is only a part, and gets its own edge
+  async parts() {
+    const names = list('material', 'none,torn-paper,cardboard,glass,gold,clay'), picture = list('picture', '🌮')[0];
+    await need(picture); behind(list('on', 'white')[0], 0, 0, W, H);
+    const line = Array.from({ length: 11 }, (_, i) => [0.5 + Math.sin(i * 2.4) * 0.06, i / 10]), w = W / names.length;
+    names.forEach((material, i) => { word(material, (i + 0.5) * w, 8); for (const side of [0, 1]) things.push(base({ picture, material, x: (i + 0.5) * w + (side ? 24 : -24), y: H / 2, wide: w * 0.7, tall: w * 0.7, turn: side ? 9 : -9, part: side ? [...line, [1, 1], [1, 0]] : [[0, 0], ...line, [0, 1]] })); });
+  },
+  // The card forgets everything, pictures come and go, and it still draws the same
+  async trouble() {
+    const names = ['coin', 'heart', 'star', 'letter'];
+    for (const p of names) await need(p);
+    for (let i = 0; i < 30; i += 1) painter.picture(`more-${i}`, make(DRAWN[names[i % 4]]));       // more than there was room for
+    painter.forget('more-3'); painter.picture('again', make(DRAWN.heart));
+    behind('white', 0, 0, W, H);
+    [...names, 'more-29', 'again'].forEach((picture, i) => things.push(base({ picture, material: 'gold', x: (i + 0.5) * (W / 6), y: H / 2, wide: W / 8, tall: W / 8 })));
+    const lose = painter.gl.getExtension('WEBGL_lose_context');
+    window.lose = async () => { lose.loseContext(); await new Promise((r) => setTimeout(r, 100)); painter.draw(things, 0); lose.restoreContext(); await new Promise((r) => setTimeout(r, 1500)); };
+  },
+  // Four hundred at once, to measure
+  async many() {
+    const pictures = list('picture', 'coin,heart,🌮,star,letter'), names = Object.keys(materials.rows), count = number('many', 400), size = number('size', 60);
+    for (const p of pictures) await need(p);
+    behind('desk', 0, 0, W, H);
+    for (let i = 0; i < count; i += 1) things.push(base({ picture: pictures[i % pictures.length], material: ask.get('material') ?? names[i % names.length], style: ask.get('style') ?? 'smooth', wide: size, tall: size, a: (i * 137.5) % 360, b: ((i * 61) % 100) / 100, depth: ((i * 37) % 100) / 50 - 1 }));
+    move = (ms) => things.forEach((t, i) => { t.x = ((t.b * W * 7.3 + i * 91) % W); t.y = ((ms * (0.1 + t.b * 0.2) + i * 53) % (H + 100)) - 50; t.speed = [0, 100 + t.b * 200]; t.turn = t.a + ms * 0.05; });
+  },
+};
+await SHOWS[ask.get('show') ?? 'materials']();
+
+let time = number('from', 0);
+const cost = [];
+/** How long the graphics card worked on one picture, when this browser can say so. The best of ten: others use it too. */
+async function timed() {
+  const gl = painter.gl, clock = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+  if (!clock) return null;
+  let best = Infinity;
+  for (let turn = 0; turn < 400; turn += 1) { if (painter.draw(things, time) !== 33 && turn > 5) break; gl.finish(); await new Promise((r) => setTimeout(r, 20)); }       // until every program is ready
+  for (let turn = 0; turn < 10; turn += 1) {
+    const query = gl.createQuery();
+    gl.beginQuery(clock.TIME_ELAPSED_EXT, query); painter.draw(things, time); gl.endQuery(clock.TIME_ELAPSED_EXT); gl.flush();
+    for (let i = 0; i < 200 && !gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE); i += 1) await new Promise((r) => setTimeout(r, 2));
+    best = Math.min(best, gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6);
+  }
+  return best;
+}
+window.step = async (ms) => {
+  time += ms; move(time);
+  if (ask.get('measure')) { const card = await timed(), from = performance.now(); painter.draw(things, time); cost.push(performance.now() - from); window.said = { things: things.length, js_ms: cost.at(-1).toFixed(2), card_ms: card?.toFixed(2), glass: [canvas.width, canvas.height], shape_ms: took }; } else window.said = { next: painter.draw(things, time), shape_ms: took, glass: [canvas.width, canvas.height] };
+};
+window.isReady(await window.step(0));
+if (ask.get('live')) { let last; const go = (now) => { window.step(last === undefined ? 0 : now - last); last = now; requestAnimationFrame(go); }; requestAnimationFrame(go); }
+</script>
+</body>
+</html>

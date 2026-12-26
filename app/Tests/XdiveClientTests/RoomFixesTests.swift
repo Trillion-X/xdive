@@ -42,6 +42,14 @@ private let main = CGRect(x: 0, y: 0, width: 1440, height: 900)
     #expect(RoomPeerRules.failureGrace == 8)
 }
 
+@Test func onTheCursorLaneOneTypeNeverThrowsAnotherOneAway() {
+    var lane = RoomCursorLane()
+    lane.record(actor: "maya", type: "moment", payload: "game 1", now: 0)
+    lane.record(actor: "maya", payload: "cursor 1", now: 0)
+    lane.record(actor: "maya", type: "moment", payload: "game 2", now: 0)
+    #expect(Set(lane.due(now: 0)) == ["game 2", "cursor 1"])
+}
+
 @Test func theCursorLaneKeepsTheNewestPositionPerPerson() {
     var lane = RoomCursorLane()
     lane.record(actor: "maya", payload: "m1", now: 0)

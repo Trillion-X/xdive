@@ -1,0 +1,7 @@
+{
+  "public": [
+    "do-work/moments.mjs",
+    "do-work/on-a-server.mjs",
+    "do-work/own-files.mjs"
+  ]
+}

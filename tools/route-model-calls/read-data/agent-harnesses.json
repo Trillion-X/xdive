@@ -340,6 +340,7 @@
         "--output-format",
         "json"
       ],
+      "answer_cmd": ["claude", "--print", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--model", "sonnet", "--output-format", "text"],
       "steer_cmd": null,
       "supports_wait_flag": false,
       "wait_args": [],
@@ -582,6 +583,7 @@
         "--json",
         "-"
       ],
+      "answer_cmd": ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--ignore-user-config", "--color", "never", "-"],
       "steer_cmd": null,
       "supports_wait_flag": false,
       "wait_args": [],

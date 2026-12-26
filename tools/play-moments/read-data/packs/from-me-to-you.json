@@ -1,0 +1,691 @@
+{"what":"Moments one person sends another, or two or more do together: notes, knocks, pranks and small kindnesses.",
+ "name":"From me to you","colour":"#7C4DFF","rows":{
+ "paper-plane":{
+  "name":"Paper plane",
+  "icon":"picture:paper-plane",
+  "colour":"#3D8BFF",
+  "words":"{name} folded you a note into a paper plane. Catch it to read it.",
+  "who":"picked",
+  "do":[
+   {"text":"{line}","as":"note","for":1200,"move":"unfold","leave":"fold","with":{"look":"sticky-note","place":"my-edge","size":0.2}},
+   {"play":"sound:paper-crumple","at":850,"with":{"loud":0.5}},
+   {"play":"picture:paper-plane","as":"plane","at":1500,"for":30000,"move":"zoom","leave":"fall-off","with":{"force":"orbit","place":"pointer","size":0.09,"material":"paper","depth":0.5,"colour":"{paint}"}},
+   {"play":"sound:swish","at":1500,"every":3200,"for":28000,"with":{"loud":0.25}},
+   {"play":"picture:✨","as":"trail","at":1900,"every":350,"for":27000,"move":"appear","leave":"fade","with":{"force":"float","place":"plane","size":0.016,"depth":0.3,"speed":0.15}},
+   {"count":{"laps":"+1"},"at":4700,"every":3200,"for":24000}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"thing":"plane"}}],"do":[{"stop":"plane"},{"stop":"trail"},{"play":"sound:pop"},{"play":"tap:light"},{"play":"sound:page-turn","at":150},{"text":"{line}","at":150,"for":7000,"move":"unfold","leave":"fold","with":{"look":"postcard","place":"middle","size":0.25}},{"pick":[{"name":"First lap","if":{"laps":0},"do":[{"text":"Caught on the first lap","at":900,"for":3000,"move":"stamp","with":{"look":"stamp","place":[0.64,0.7],"size":0.16,"colour":"#D23B3B"}},{"play":"sound:stamp","at":900}]},{"name":"One lap","if":{"laps":1},"do":[{"text":"Caught after one lap","at":900,"for":3000,"move":"stamp","with":{"look":"stamp","place":[0.66,0.72],"size":0.14,"colour":"#2E6BD6"}},{"play":"sound:stamp","at":900}]},{"name":"Laps","do":[{"text":"Caught after {laps} laps","at":900,"for":3000,"move":"stamp","with":{"look":"stamp","place":[0.64,0.7],"size":0.16,"colour":"#2E6BD6"}},{"play":"sound:stamp","at":900}]}]},{"count":{"caught":1},"at":1200}]}
+  ],
+  "count":{"laps":{"most":99},"caught":{"most":1}},
+  "ends":[{"on":"count","if":{"caught":1}}],
+  "blanks":{"line":{"label":"What does it say?","kind":"words","start":"Thinking of you"},"paint":{"label":"What color is the paper?","kind":"colour","start":"#FFD166"}},
+  "how":{"again":"again","rest":3000,"quiet":"later"},
+  "still":"picture:paper-plane",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "bottle-post":{
+  "name":"Bottle post",
+  "icon":"picture:letter-bottle",
+  "colour":"#1389C4",
+  "words":"A bottle from {name} is bobbing along the bottom. Pull the cork to hear it.",
+  "who":"picked",
+  "where":"bottom-edge",
+  "do":[
+   {"play":"effect:water","for":9000,"with":{"level":0.45,"depth":-0.4}},
+   {"play":"song:sea","for":6000,"with":{"loud":0.2}},
+   {"play":"sound:splash","at":900,"with":{"loud":0.4}},
+   {"play":"picture:letter-bottle","as":"bottle","at":900,"for":"stay","move":"splash","with":{"force":"float","place":[0.16,0.7],"size":0.09,"material":"glass","speed":0.5}},
+   {"play":"picture:💧","at":1000,"for":1600,"with":{"many":9,"force":"burst","place":[0.16,0.7],"size":0.014,"depth":0.3}},
+   {"text":"From {name}","at":1800,"for":3600,"move":"rise","leave":"sink","with":{"look":"sticky-note","place":[0.17,0.24],"size":0.11}},
+   {"pick":[{"name":"A crab","chance":6,"do":[{"play":"picture:🦀","as":"visitor","at":6000,"for":9000,"move":"walk-in","leave":"walk-off","with":{"place":[0.28,0.82],"size":0.035,"style":"stop-motion","depth":0.6}},{"change":"bottle","move":"wobble","at":7600},{"play":"sound:tick","at":7600,"with":{"loud":0.3}}]},{"name":"A duck","chance":3,"do":[{"play":"picture:rubber-duck","as":"visitor","at":6000,"for":9000,"move":"slide-in","leave":"slide-out","with":{"force":"float","place":[0.31,0.72],"size":0.05,"depth":0.6}},{"play":"sound:duck-quack","at":7400,"with":{"loud":0.3}}]},{"name":"A fish","chance":1,"do":[{"play":"picture:🐠","as":"visitor","at":5200,"for":2200,"move":"splash","leave":"sink","with":{"place":[0.27,0.72],"size":0.045,"depth":0.6}},{"play":"sound:plop","at":5200}]}]},
+   {"change":"bottle","move":"sway","at":12000,"every":23000,"for":86000000}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"thing":"bottle"}}],"do":[{"play":"sound:cork-pop"},{"play":"tap:firm"},{"change":"bottle","move":"tip-over"},{"play":"picture:📜","as":"scroll","at":700,"for":6000,"move":"rise","leave":"fold","with":{"place":[0.16,0.3],"size":0.08,"material":"paper"}},{"play":"{voice}","at":1300},{"play":"picture:💧","at":1300,"for":1200,"with":{"many":10,"force":"burst","place":[0.16,0.3],"size":0.012,"depth":0.4}},{"play":"picture:🎵","at":1500,"for":2600,"with":{"many":5,"force":"float","place":[0.22,0.2],"size":0.022,"depth":0.3}},{"count":{"opened":1},"at":7000}]}
+  ],
+  "count":{"opened":{"most":1}},
+  "ends":[{"on":"count","if":{"opened":1}}],
+  "blanks":{"voice":{"label":"Say something into the bottle","kind":"sound","start":"sound:whale"}},
+  "how":{"again":"again","quiet":"later","rest":3000},
+  "still":"picture:letter-bottle",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "snail-mail":{
+  "name":"Snail mail",
+  "icon":"picture:snail-post",
+  "colour":"#7A9E3A",
+  "words":"A snail from {name} is crossing your screen with a letter. It is in no hurry.",
+  "who":"picked",
+  "where":"bottom-edge",
+  "do":[
+   {"play":"picture:📪","as":"mailbox","for":"stay","move":"grow","with":{"place":[0.9,0.45],"size":0.084,"material":"wood"}},
+   {"play":"picture:🌼","for":"stay","move":"bloom","with":{"place":[0.12,0.35],"size":0.026,"depth":-0.6}},
+   {"play":"picture:🌼","for":"stay","move":"bloom","with":{"place":[0.37,0.35],"size":0.026,"depth":-0.6}},
+   {"play":"picture:🌼","for":"stay","move":"bloom","with":{"place":[0.68,0.35],"size":0.026,"depth":-0.6}},
+   {"play":"picture:snail-post","as":"snail","for":"stay","move":"peek","with":{"force":"path","place":[0.03,0.5],"size":0.098,"speed":0.02,"style":"claymation"}},
+   {"play":"picture:🌿","for":"stay","move":"grow","with":{"place":[0.2,0.62],"size":0.04,"depth":0.7}},
+   {"play":"picture:🌿","for":"stay","move":"grow","with":{"place":[0.55,0.62],"size":0.04,"depth":0.7}},
+   {"play":"picture:🌿","for":"stay","move":"grow","with":{"place":[0.83,0.62],"size":0.04,"depth":0.7}},
+   {"every":47000,"for":86000000,"pick":[{"name":"Looks up","chance":5,"do":[{"change":"snail","move":"look-around"}]},{"name":"Snack","chance":3,"do":[{"change":"snail","move":"nod"},{"play":"sound:crunch","with":{"loud":0.15}}]},{"name":"Little sneeze","chance":1,"do":[{"change":"snail","move":"sneeze"},{"play":"sound:squeak","at":500,"with":{"loud":0.2}}]}]}
+  ],
+  "while":[
+   {"when":[{"on":"time","if":{"at":"{hour}"}}],"do":[{"text":"Snail: Oh! Is that the time?","for":2600,"move":"pop","with":{"look":"subtitle","place":[0.5,0.3],"size":0.24}},{"play":"sound:slide-whistle-up","at":400},{"change":"snail","move":"jump","at":400},{"change":"snail","at":1400,"with":{"speed":4,"style":"streaky"}}]},
+   {"when":[{"on":"touch","if":{"thing":"snail","with":"mailbox"}},{"on":"leaves","if":{"thing":"snail"}}],"do":[{"stop":"snail"},{"stop":"mailbox"},{"play":"picture:📬","as":"full","for":9000,"move":"bounce","leave":"sink","with":{"place":[0.9,0.45],"size":0.084}},{"play":"sound:bicycle-bell"},{"play":"picture:snail-post","at":300,"for":8000,"move":"nod","leave":"walk-off","with":{"place":[0.8,0.5],"size":0.098,"style":"claymation"}},{"text":"{letter}","at":900,"for":8000,"move":"unfold","leave":"fold","with":{"look":"postcard","place":[0.74,0.68],"size":0.25},"where":"screen"},{"play":"sound:page-turn","at":900},{"count":{"arrived":1},"at":9000}]},
+   {"when":[{"on":"tap","if":{"thing":"snail"}}],"do":[{"change":"snail","move":"squash"},{"play":"sound:squeak","with":{"loud":0.3}},{"text":"Snail: I'm going, I'm going","for":2200,"move":"pop","with":{"look":"subtitle","place":[0.5,0.3],"size":0.24}}]}
+  ],
+  "count":{"arrived":{"most":1}},
+  "ends":[{"on":"count","if":{"arrived":1}}],
+  "blanks":{"letter":{"label":"What is in the letter?","kind":"words","start":"No rush. I like you."},"hour":{"label":"What time must it arrive?","kind":"time","start":"17:00"}},
+  "how":{"again":"again","quiet":"later","rest":5000},
+  "still":"picture:snail-post",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "peekaboo":{
+  "name":"Peekaboo",
+  "icon":"picture:🫣",
+  "colour":"#FF7AA8",
+  "words":"Somebody is playing peekaboo with you. Tap the face you think it was.",
+  "who":"picked",
+  "do":[
+   {"play":"sound:knock","with":{"loud":0.4}},
+   {"play":"{peeker}","as":"peeker","at":700,"for":"stay","move":"peek","leave":"shrink","with":{"place":[0.5,0.34],"size":0.12,"material":"vinyl","depth":0.2}},
+   {"play":"sound:giggle","at":1700,"with":{"loud":0.5}},
+   {"text":"Guess who?","as":"ask","at":2100,"for":"stay","move":"type","leave":"fade","with":{"look":"letters","place":[0.5,0.15],"size":0.25}},
+   {"at":2800,"pick":[{"name":"First","do":[{"play":"face:{name}","as":"right-face","for":"stay","move":"pop","leave":"bow-out","with":{"place":[0.3,0.64],"size":0.09}},{"play":"face:{one}","as":"face-a","at":150,"for":"stay","move":"pop","leave":"fall-off","with":{"place":[0.5,0.64],"size":0.09}},{"play":"face:{two}","as":"face-b","at":300,"for":"stay","move":"pop","leave":"fall-off","with":{"place":[0.7,0.64],"size":0.09}},{"text":"{name}","as":"right-name","for":"stay","with":{"place":[0.3,0.76],"size":0.1}},{"text":"{one}","as":"name-a","at":150,"for":"stay","with":{"place":[0.5,0.76],"size":0.1}},{"text":"{two}","as":"name-b","at":300,"for":"stay","with":{"place":[0.7,0.76],"size":0.1}}]},{"name":"Second","do":[{"play":"face:{one}","as":"face-a","for":"stay","move":"pop","leave":"fall-off","with":{"place":[0.3,0.64],"size":0.09}},{"play":"face:{name}","as":"right-face","at":150,"for":"stay","move":"pop","leave":"bow-out","with":{"place":[0.5,0.64],"size":0.09}},{"play":"face:{two}","as":"face-b","at":300,"for":"stay","move":"pop","leave":"fall-off","with":{"place":[0.7,0.64],"size":0.09}},{"text":"{one}","as":"name-a","for":"stay","with":{"place":[0.3,0.76],"size":0.1}},{"text":"{name}","as":"right-name","at":150,"for":"stay","with":{"place":[0.5,0.76],"size":0.1}},{"text":"{two}","as":"name-b","at":300,"for":"stay","with":{"place":[0.7,0.76],"size":0.1}}]},{"name":"Third","do":[{"play":"face:{two}","as":"face-b","for":"stay","move":"pop","leave":"fall-off","with":{"place":[0.3,0.64],"size":0.09}},{"play":"face:{one}","as":"face-a","at":150,"for":"stay","move":"pop","leave":"fall-off","with":{"place":[0.5,0.64],"size":0.09}},{"play":"face:{name}","as":"right-face","at":300,"for":"stay","move":"pop","leave":"bow-out","with":{"place":[0.7,0.64],"size":0.09}},{"text":"{two}","as":"name-b","for":"stay","with":{"place":[0.3,0.76],"size":0.1}},{"text":"{one}","as":"name-a","at":150,"for":"stay","with":{"place":[0.5,0.76],"size":0.1}},{"text":"{name}","as":"right-name","at":300,"for":"stay","with":{"place":[0.7,0.76],"size":0.1}}]}]},
+   {"change":"peeker","move":"look-around","at":12000,"every":14000,"for":560000},
+   {"stop":"face-a","at":592000},
+   {"stop":"name-a","at":592000},
+   {"stop":"face-b","at":592000},
+   {"stop":"name-b","at":592000},
+   {"text":"It always tells","at":592000,"for":7000,"move":"unfold","with":{"look":"sticky-note","place":[0.5,0.88],"size":0.18}},
+   {"stop":"peeker","at":598000},
+   {"stop":"ask","at":598000},
+   {"stop":"right-face","at":598000},
+   {"stop":"right-name","at":598000}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"thing":["right-face","right-name"]}}],"do":[{"stop":"face-a"},{"stop":"name-a"},{"stop":"face-b"},{"stop":"name-b"},{"stop":"ask"},{"change":"right-face","move":"cheer","at":400},{"change":"peeker","move":"spin","at":400},{"play":"sound:tada","at":300},{"play":"tap:firm","at":300},{"play":"picture:confetti","at":400,"for":2600,"with":{"many":50,"force":"burst","place":[0.5,0.34],"size":0.018,"depth":0.6,"speed":1.35}},{"text":"You got it!","at":500,"for":3000,"move":"stamp","with":{"look":"banner","place":[0.5,0.15],"size":0.25}},{"count":{"found":1},"at":4200}]},
+   {"when":[{"on":"tap","if":{"thing":["face-a","name-a"]}}],"do":[{"change":"face-a","move":"shake"},{"change":"peeker","move":"wobble"},{"play":"sound:squeak"}]},
+   {"when":[{"on":"tap","if":{"thing":["face-b","name-b"]}}],"do":[{"change":"face-b","move":"shake"},{"change":"peeker","move":"wobble"},{"play":"sound:boing","with":{"loud":0.5}}]}
+  ],
+  "count":{"found":{"most":1}},
+  "ends":[{"on":"count","if":{"found":1}}],
+  "blanks":{"peeker":{"label":"Which sticker hides you?","kind":"picture","start":"picture:🫣"},"one":{"label":"A first other face","kind":"person","start":"Pax"},"two":{"label":"A second other face","kind":"person","start":"Ada"}},
+  "how":{"again":"again","quiet":"later","rest":5000},
+  "still":"picture:🫣",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "echo-canyon":{
+  "name":"Echo canyon",
+  "icon":"picture:⛰️",
+  "colour":"#C4703A",
+  "words":"{name} shouted across the canyon: {shout}!",
+  "who":"room",
+  "do":[
+   {"play":"picture:⛰️","for":8800,"move":"rise","leave":"sink","with":{"place":[0.08,0.82],"size":0.22,"depth":-0.9}},
+   {"play":"picture:🏔️","at":120,"for":8600,"move":"rise","leave":"sink","with":{"place":[0.92,0.8],"size":0.25,"depth":-0.7}},
+   {"text":"{shout}!","at":600,"for":1500,"move":"stomp","leave":"blow-away","with":{"look":"letters","place":[0.22,0.55],"size":0.25,"depth":0.6,"voice":"warm","loud":1}},
+   {"play":"picture:💨","at":600,"for":900,"with":{"place":[0.22,0.55],"size":0.05,"depth":-0.3},"move":"pop","leave":"evaporate"},
+   {"text":"{shout}!","at":1900,"for":1400,"move":"pop","leave":"evaporate","with":{"look":"letters","place":[0.78,0.42],"size":0.2,"depth":0.2,"voice":"warm","loud":0.6}},
+   {"play":"picture:💨","at":1900,"for":900,"with":{"place":[0.78,0.42],"size":0.05,"depth":-0.3},"move":"pop","leave":"evaporate"},
+   {"text":"{shout}","at":3200,"for":1300,"move":"pop","leave":"evaporate","with":{"look":"plain","place":[0.3,0.33],"size":0.16,"depth":-0.2,"voice":"warm","loud":0.38,"style":"dreamy"}},
+   {"text":"{shout}…","at":4500,"for":1200,"move":"appear","leave":"evaporate","with":{"place":[0.68,0.27],"size":0.12,"depth":-0.5,"voice":"warm","loud":0.22,"style":"dreamy"}},
+   {"text":"{shout}…","at":5700,"for":1100,"move":"appear","leave":"evaporate","with":{"place":[0.44,0.22],"size":0.08,"depth":-0.8,"voice":"warm","loud":0.1,"style":"dreamy"}},
+   {"tell":"echo.done","at":6900},
+   {"at":7100,"pick":[{"name":"A goat","chance":6,"do":[{"play":"picture:🐐","as":"neighbour","for":2000,"move":"peek","leave":"sink","with":{"place":[0.88,0.66],"size":0.09,"depth":0.4}},{"text":"WHAT?","at":500,"for":1400,"move":"stomp","with":{"look":"bubble","place":[0.76,0.58],"size":0.14}},{"play":"sound:horse","at":500,"with":{"loud":0.4}}]},{"name":"An owl","chance":3,"do":[{"play":"picture:🦉","as":"neighbour","for":2000,"move":"peek","leave":"sink","with":{"place":[0.88,0.66],"size":0.09,"depth":0.4}},{"text":"Shhh.","at":600,"for":1400,"with":{"look":"bubble","place":[0.76,0.58],"size":0.13}},{"play":"sound:owl","at":500,"with":{"loud":0.4}}]},{"name":"Nobody","chance":1,"do":[{"play":"sound:crickets-short","with":{"loud":0.4}}]}]}
+  ],
+  "blanks":{"shout":{"label":"What do you shout?","kind":"words","start":"HELLOOO"}},
+  "how":{"again":"ignore","quiet":"words","rest":10000},
+  "still":"picture:⛰️",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "high-five":{
+  "name":"High five",
+  "icon":"picture:🙌",
+  "colour":"#FF9F1C",
+  "words":"A hand is up. Shake your pointer in three seconds to high five.",
+  "when":[{"on":"shake"}],
+  "who":"together",
+  "people":[2,2],
+  "where":"cursor",
+  "do":[
+   {"as":"{name}-in","pick":[{"if":{"waved":0},"do":[{"count":{"waved":1,"hands":"+1"}}]},{"if":{"waved":1},"do":[]}]},
+   {"play":"picture:✋","as":"{name}-hand","for":3200,"move":"pop","leave":"shrink","with":{"place":"pointer","size":0.065,"depth":0.5,"style":"smear"}},
+   {"change":"{name}-hand","move":"wave","at":500},
+   {"play":"sound:swish","with":{"loud":0.4}},
+   {"at":2500,"pick":[{"name":"Left hanging","if":{"hands":1},"do":[{"change":"{name}-hand","move":"slump"},{"play":"sound:slide-whistle","with":{"loud":0.3}},{"text":"Left hanging","for":1600,"move":"appear","leave":"sink","with":{"look":"bubble","place":"pointer","size":0.11}},{"count":{"over":1},"at":1800}]},{"name":"Done","if":{"hands":2},"do":[]}]}
+  ],
+  "while":[
+   {"when":[{"on":"shake","if":{"waved":0}}],"do":[{"count":{"waved":1,"hands":"+1"}},{"play":"sound:whoosh","with":{"loud":0.4}}]},
+   {"when":[{"on":"count","if":{"hands":2,"clapped":0}}],"do":[{"count":{"clapped":1}},{"play":"picture:🙌","as":"clap","at":300,"for":1500,"move":"stomp","leave":"shrink","with":{"place":"middle","size":0.16,"depth":0.4}},{"play":"sound:clap","at":320},{"play":"tap:firm","at":320},{"play":"effect:ripple","at":320,"for":1200,"with":{"place":"middle","depth":-0.4}},{"play":"picture:✨","at":340,"for":1400,"with":{"many":16,"force":"burst","place":"middle","size":0.022,"depth":-0.2}},{"change":"cursor","move":"hop","at":420},{"pick":[{"name":"Plain","chance":9,"do":[]},{"name":"Still stings","chance":1,"do":[{"text":"ow","at":800,"for":1200,"move":"pop","with":{"look":"bubble","place":[0.6,0.4],"size":0.07}},{"change":"clap","move":"shake","at":800}]}]},{"count":{"over":1},"at":2400}]}
+  ],
+  "count":{"hands":{"most":2},"waved":{"most":1,"each":true},"over":{"most":1},"clapped":{"most":1}},
+  "how":{"again":"join","quiet":"skip","rest":8000,"most":{"times":20,"per":"hour"}},
+  "still":"picture:🙌",
+  "ends":[{"on":"count","if":{"over":1}}],
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "me-too":{
+  "name":"Me too",
+  "icon":"picture:✋",
+  "colour":"#2FA36B",
+  "words":"{name} is {mood}. Tap it if you are too.",
+  "when":[{"on":"said","if":{"words":["i am hungry","hungry"]}}],
+  "who":"together",
+  "people":[1,32],
+  "where":"corner",
+  "do":[
+   {"count":{"together":1,"stood":1}},
+   {"play":"sound:pop","with":{"loud":0.3}},
+   {"text":"{name}: {mood}","as":"mood","for":"stay","move":"rise","leave":"fold","with":{"look":"sticky-note","place":[0.5,0.3],"size":0.22}},
+   {"play":"face:{name}","as":"first","at":400,"for":"stay","move":"walk-in","leave":"walk-off","with":{"place":[0.1,0.8],"size":0.055}}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"thing":"mood","stood":0}}],"do":[{"count":{"together":"+1","stood":1}},{"play":"face:{name}","as":"{name}-me","for":"stay","move":"walk-in","leave":"walk-off","with":{"place":"anywhere","size":0.055}},{"play":"sound:pop"},{"play":"tap:light"},{"change":"mood","move":"nod"},{"text":"me too","for":1500,"move":"rise","leave":"fade","with":{"place":"pointer","size":0.12}}]},
+   {"when":[{"on":"count","if":{"together":3}}],"do":[{"pick":[{"name":"Food truck","if":{"mood":"hungry"},"do":[{"play":"sound:car-horn","with":{"loud":0.4}},{"play":"picture:food-truck","as":"truck","at":300,"for":9000,"move":"slide-in","leave":"slide-out","with":{"place":[0.55,0.72],"size":0.16,"depth":0.3}},{"play":"picture:💨","at":500,"for":1500,"with":{"many":4,"force":"float","place":[0.85,0.78],"size":0.035,"depth":-0.4}},{"play":"picture:🌮","at":1600,"for":5000,"with":{"many":3,"force":"burst","place":[0.45,0.6],"size":0.03,"depth":0.6}},{"play":"sound:bell","at":1600,"with":{"loud":0.4}},{"text":"Tacos for everyone","at":2000,"for":4000,"move":"unfold","with":{"look":"chalkboard","place":[0.62,0.84],"size":0.17},"where":"screen"}]},{"name":"Blanket fort","if":{"mood":"sleepy"},"do":[{"play":"picture:pillow-fort","as":"treat","for":9000,"move":"inflate","leave":"sink","with":{"place":[0.55,0.72],"size":0.18,"material":"felt"}},{"play":"sound:yawn","with":{"loud":0.5}},{"play":"picture:💤","at":900,"for":5000,"with":{"many":4,"force":"float","place":[0.6,0.45],"size":0.03,"depth":0.4}}]},{"name":"Duck council","if":{"mood":"stuck"},"do":[{"play":"picture:rubber-duck","as":"treat","for":9000,"move":"walk-in","leave":"walk-off","with":{"many":3,"place":[0.55,0.82],"size":0.06,"material":"rubber"}},{"play":"sound:duck-quack","at":700},{"text":"Tell the ducks","at":1400,"for":4000,"with":{"look":"bubble","place":[0.5,0.6],"size":0.2}}]},{"name":"Confetti","if":{"mood":"happy"},"do":[{"play":"sound:crowd-cheer","with":{"loud":0.4}},{"play":"picture:confetti","for":4000,"with":{"many":60,"force":"burst","place":[0.5,0.5],"size":0.03,"depth":0.5,"speed":1.35}}]},{"name":"Tea","if":{"mood":"cold"},"do":[{"play":"picture:kettle","as":"treat","for":9000,"move":"drop","leave":"sink","with":{"place":[0.5,0.75],"size":0.11,"material":"metal"}},{"play":"sound:kettle","with":{"loud":0.3}},{"play":"picture:🍵","at":1500,"for":6000,"with":{"many":3,"force":"float","place":[0.65,0.6],"size":0.035,"depth":0.4}}]}]},{"count":{"served":1},"at":10000}]}
+  ],
+  "count":{"together":{"most":32},"stood":{"most":1,"each":true},"served":{"most":1}},
+  "ends":[{"on":"count","if":{"served":1}},{"on":"unused","if":{"minutes":[10,null]}}],
+  "blanks":{"mood":{"label":"How are you?","kind":"choice","choices":["hungry","sleepy","stuck","happy","cold"],"start":"hungry"}},
+  "how":{"again":"join","quiet":"later","rest":60000},
+  "still":"picture:✋",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "team-dive":{
+  "name":"Team dive",
+  "icon":"picture:🤿",
+  "colour":"#0F6F9E",
+  "words":"{name} is taking a dive. A rope joins you. Shake your pointer to surface.",
+  "who":"together",
+  "people":[2,8],
+  "do":[
+   {"set":{"light":"underwater","music":"quieter"}},
+   {"play":"sound:splash"},
+   {"play":"effect:water","for":"stay","with":{"level":0.3,"depth":-0.5}},
+   {"play":"effect:caustics","at":600,"for":"stay","with":{"depth":-0.9}},
+   {"play":"song:underwater","for":"stay","with":{"loud":0.25}},
+   {"play":"picture:🐠","at":1400,"for":"stay","move":"appear","leave":"fade","with":{"many":6,"force":"flock","place":[0.3,0.8],"size":0.045,"depth":-0.7,"speed":0.5}},
+   {"play":"picture:🐙","as":"octopus","at":2400,"for":"stay","move":"peek","leave":"sink","with":{"place":[0.94,0.88],"size":0.07,"depth":-0.3}},
+   {"play":"picture:rope-knot","as":"{name}-knot","for":"stay","move":"splash","leave":"fall-off","with":{"force":"follow","place":"pointer","size":0.045,"material":"fabric"}},
+   {"play":"picture:rope","as":"{name}-rope","for":"stay","with":{"many":7,"force":"train","place":"{name}-knot","size":0.035,"material":"fabric","depth":-0.1}},
+   {"play":"picture:soap-bubble","for":"stay","with":{"many":8,"force":"float","place":"bottom","size":0.022,"depth":0.7}},
+   {"play":"sound:bubble-pop","every":2900,"for":86000000,"with":{"loud":0.15}},
+   {"tell":"view.follow","at":800},
+   {"text":"Follow {name} down","at":900,"for":2600,"move":"rise","leave":"evaporate","with":{"place":[0.5,0.16],"size":0.22,"style":"dreamy"}},
+   {"change":"octopus","move":"wave","at":7000,"every":19000,"for":86000000}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"thing":"octopus"}}],"do":[{"change":"octopus","move":"spin"},{"play":"sound:bubble-pop"},{"play":"picture:🖤","for":1800,"with":{"many":5,"force":"burst","place":"octopus","size":0.025}}]},
+   {"when":[{"on":"shake"}],"do":[{"stop":"{name}-knot"},{"stop":"{name}-rope"},{"play":"sound:splash","with":{"loud":0.4}},{"play":"picture:🦪","at":300,"for":3500,"move":"splash","leave":"glint","with":{"place":"pointer","size":0.045}},{"text":"{name} came up with a pearl","at":500,"for":3000,"move":"rise","with":{"place":"pointer","size":0.2}},{"count":{"gone":"+1"},"at":3600}]}
+  ],
+  "count":{"gone":{"most":1}},
+  "ends":[{"on":"count","if":{"gone":1}},{"on":"unused","if":{"minutes":[5,null]}}],
+  "how":{"again":"join","quiet":"skip"},
+  "still":"picture:🤿",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "coffee-spill":{
+  "name":"Coffee spill",
+  "icon":"picture:coffee-mug",
+  "colour":"#7B4B2A",
+  "words":"{name} spilled cartoon coffee on your screen. Drag the napkin over it.",
+  "who":"picked",
+  "do":[
+   {"play":"picture:coffee-mug","as":"mug","for":4800,"move":"drop","leave":"slide-out","with":{"place":[0.82,0.1],"size":0.14,"depth":0.4}},
+   {"play":"sound:glass-clink","at":300,"with":{"loud":0.4}},
+   {"change":"mug","move":"tip-over","at":500},
+   {"play":"sound:pour","at":800,"with":{"loud":0.5}},
+   {"play":"effect:coffee","as":"spill","at":900,"for":3900,"leave":"drain"},
+   {"play":"picture:napkin","as":"napkin","at":1500,"for":3300,"move":"fly-in","leave":"fly-off","with":{"force":"follow","place":"pointer","size":0.12,"material":"paper","depth":0.8}},
+   {"text":"oops","at":1200,"for":1500,"move":"pop","leave":"shrink","with":{"look":"bubble","place":[0.68,0.16],"size":0.15}},
+   {"at":3700,"pick":[{"name":"Cleans itself","if":{"wiped":0},"do":[{"play":"picture:🧽","as":"sponge","for":1400,"with":{"force":"path","place":"left","size":0.14,"speed":3,"depth":0.8}},{"play":"sound:squeak","at":200,"with":{"loud":0.3}}]},{"name":"Already wiped","if":{"wiped":1},"do":[]}]},
+   {"play":"picture:☕","as":"ring","at":4600,"for":900,"move":"stamp","leave":"evaporate","with":{"place":[0.76,0.2],"size":0.035,"depth":-0.5}}
+  ],
+  "while":[
+   {"when":[{"on":"wipe","if":{"thing":"spill","wiped":[0.55,null]}}],"do":[{"count":{"wiped":1}},{"stop":"spill"},{"stop":"napkin"},{"stop":"sponge"},{"play":"sound:success","with":{"loud":0.4}},{"text":"Spotless","for":2200,"move":"stamp","leave":"glint","with":{"look":"stamp","place":"middle","size":0.2,"colour":"#2E7D5B"}},{"play":"picture:✨","for":1500,"with":{"many":10,"force":"burst","place":"middle","size":0.022}}]}
+  ],
+  "count":{"wiped":{"most":1}},
+  "how":{"again":"ignore","quiet":"skip","rest":120000,"most":{"times":4,"per":"day"}},
+  "still":"picture:coffee-mug",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "bug-on-my-screen":{
+  "name":"A bug on my screen",
+  "icon":"picture:cartoon-bug",
+  "colour":"#5C8A2E",
+  "words":"{name} let a cartoon bug loose. It runs from your glass. Catch it.",
+  "who":"picked",
+  "where":"windows",
+  "do":[
+   {"play":"picture:glass-cup","as":"cup","at":1200,"for":61000,"move":"pop","leave":"fade","with":{"place":"pointer","size":0.095,"material":"glass","depth":0.6,"force":"follow"},"where":"screen"},
+   {"play":"picture:cartoon-bug","as":"bug","for":60000,"move":"walk-in","leave":"fly-off","with":{"force":"walk","place":"anywhere","size":0.055,"style":"cel","speed":0.7}},
+   {"play":"sound:scuttle","every":2700,"for":6000,"with":{"loud":0.25}},
+   {"play":"picture:party-hat","as":"hat","at":500,"for":59500,"move":"appear","leave":"fall-off","with":{"place":"bug","size":0.03,"depth":0.1}},
+   {"change":"bug","at":2500,"with":{"force":"flee","speed":1}},
+   {"at":9000,"every":8000,"for":45000,"pick":[{"name":"Waves","chance":3,"do":[{"change":"bug","move":"wave"}]},{"name":"Sneezes","chance":2,"do":[{"change":"bug","move":"sneeze"},{"play":"sound:sneeze","at":400,"with":{"loud":0.2,"speed":1.6}}]},{"name":"Dances","chance":1,"do":[{"change":"bug","move":"dance"},{"play":"sound:kazoo","with":{"loud":0.2}}]},{"name":"Buzzes","chance":2,"do":[{"play":"sound:buzz","with":{"loud":0.2}},{"change":"bug","move":"hop"}]}]}
+  ],
+  "while":[
+   {"when":[{"on":"touch","if":{"thing":"bug","with":"cup"}}],"do":[{"stop":"bug"},{"stop":"hat"},{"play":"sound:glass-clink"},{"play":"tap:firm"},{"change":"cup","move":"wobble"},{"play":"picture:cartoon-bug","as":"caught","for":4200,"move":"jiggle","leave":"walk-off","with":{"place":"cup","size":0.048,"style":"cel"}},{"text":"Got it","for":2500,"move":"stamp","leave":"shrink","with":{"look":"banner","place":"cup","beside":[-0.16,-0.04],"size":0.2}},{"play":"sound:tada","at":250,"with":{"loud":0.5}},{"text":"sorry. wrong screen.","at":1600,"for":2300,"move":"type","with":{"look":"bubble","place":"cup","beside":[0.11,-0.08],"size":0.18}},{"stop":"cup","at":4200},{"count":{"caught":1},"at":4400}]},
+   {"when":[{"on":"tap","if":{"thing":"bug"}}],"do":[{"change":"bug","move":"jump"},{"play":"sound:squeak","with":{"loud":0.3}}]}
+  ],
+  "count":{"caught":{"most":1}},
+  "ends":[{"on":"count","if":{"caught":1}},{"on":"leaves","if":{"thing":"bug"}}],
+  "how":{"again":"ignore","quiet":"skip","rest":300000,"most":{"times":3,"per":"day"}},
+  "still":"picture:cartoon-bug",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "colour-wave":{
+  "name":"Color wave",
+  "icon":"picture:🌊",
+  "colour":"#FF4F81",
+  "words":"{name} sent a wave of color across everybody's screens.",
+  "who":"room",
+  "where":"our-screens",
+  "do":[
+   {"play":"sound:wave","with":{"loud":0.4}},
+   {"play":"effect:tint-wave","for":3600,"with":{"colour":"{paint}","depth":-0.3}},
+   {"play":"sound:harp","at":400,"with":{"loud":0.35}},
+   {"at":300,"pick":[{"name":"Surfer","chance":6,"do":[{"play":"picture:🏄","as":"rider","for":3400,"move":"splash","with":{"force":"path","place":"left","size":0.07,"speed":2.4,"depth":0.6,"style":"cel"}}]},{"name":"Duck","chance":3,"do":[{"play":"picture:rubber-duck","as":"rider","for":3800,"move":"splash","with":{"force":"path","place":"left","size":0.06,"speed":2,"depth":0.6,"material":"rubber"}},{"play":"sound:duck-quack","at":900,"with":{"loud":0.3}}]},{"name":"Dolphin","chance":1,"do":[{"play":"picture:🐬","as":"rider","for":3400,"move":"splash","with":{"force":"path","place":"left","size":0.09,"speed":2.6,"depth":0.6}},{"change":"rider","move":"jump","at":1100},{"play":"sound:splash","at":2000,"with":{"loud":0.3}}]}]},
+   {"play":"picture:💧","at":900,"for":1800,"with":{"many":22,"force":"burst","place":[0.5,0.7],"size":0.011,"colour":"{paint}","depth":0.5}},
+   {"play":"picture:🌸","at":2600,"for":4200,"move":"appear","leave":"blow-away","with":{"many":14,"force":"fall","place":"top","size":0.018,"speed":0.45,"depth":-0.6}},
+   {"play":"sound:glockenspiel","at":2700,"with":{"loud":0.3}},
+   {"text":"{name}","at":2400,"for":2600,"move":"unroll","leave":"evaporate","with":{"place":[0.5,0.84],"size":0.2,"colour":"{paint}","style":"dreamy"}}
+  ],
+  "blanks":{"paint":{"label":"Which color?","kind":"colour","start":"#FF4F81"}},
+  "how":{"again":"join","quiet":"skip","rest":20000},
+  "still":"picture:🌊",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "frost-letter":{
+  "name":"Frost letter",
+  "icon":"picture:❄️",
+  "colour":"#6FA8DC",
+  "words":"Frost from {name} is covering something. Wipe it away to read.",
+  "who":"picked",
+  "do":[
+   {"play":"sound:wind-gust","with":{"loud":0.35}},
+   {"play":"effect:frost","as":"frost","for":20000,"with":{"reach":1,"depth":0.3}},
+   {"play":"picture:❄️","for":9000,"move":"appear","leave":"evaporate","with":{"many":14,"force":"fall","place":"top","size":0.014,"speed":0.3,"depth":0.7}},
+   {"play":"sound:snow-step","at":1400,"with":{"loud":0.2}},
+   {"text":"{letter}","as":"letter","at":3200,"for":16500,"move":"type","leave":"evaporate","with":{"look":"chalkboard","place":"middle","size":0.42,"material":"ice","depth":-0.4}},
+   {"text":"— {name}","as":"sign","at":3200,"for":16500,"move":"appear","leave":"evaporate","with":{"place":[0.68,0.68],"size":0.14,"colour":"#2F6EA8","depth":-0.4}},
+   {"text":"wipe me","as":"hint","at":4200,"for":3500,"move":"draw","leave":"evaporate","with":{"place":[0.5,0.78],"size":0.18,"colour":"#FFFFFF","style":"sketch"}}
+  ],
+  "while":[
+   {"when":[{"on":"wipe","if":{"thing":"frost","wiped":[0.4,null]}}],"do":[{"count":{"read":1}},{"stop":"hint"},{"play":"sound:magic","with":{"loud":0.4}},{"change":"letter","move":"glow"},{"play":"picture:✨","for":1600,"with":{"many":12,"force":"burst","place":"middle","size":0.018,"depth":0.5}},{"stop":"frost","at":900},{"play":"picture:🐧","as":"penguin","at":1500,"for":3600,"with":{"force":"path","place":"bottom-left","size":0.055,"speed":1.6,"depth":0.6}},{"change":"penguin","move":"wobble","at":2600},{"play":"sound:swish","at":1500,"with":{"loud":0.3}},{"count":{"done":1},"at":8000}]}
+  ],
+  "count":{"read":{"most":1},"done":{"most":1}},
+  "ends":[{"on":"count","if":{"done":1}}],
+  "blanks":{"letter":{"label":"What is under the frost?","kind":"words","start":"I miss you"}},
+  "how":{"again":"ignore","quiet":"later","rest":60000},
+  "still":"picture:❄️",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "jelly-on-the-dock":{
+  "name":"Jelly on the Dock",
+  "icon":"picture:🍮",
+  "colour":"#E0447A",
+  "words":"{name} left a jelly along the bottom of your screen. Flick it off.",
+  "who":"picked",
+  "where":"bottom-edge",
+  "do":[
+   {"play":"picture:🍮","as":"jelly","for":"stay","move":"drop","with":{"place":[0.5,0.55],"size":0.19,"material":"jelly","colour":"{flavour}"}},
+   {"play":"sound:splat","at":500,"with":{"loud":0.4}},
+   {"change":"jelly","move":"jiggle","at":930},
+   {"play":"picture:👀","as":"eyes","at":1300,"for":"stay","move":"pop","leave":"shrink","with":{"place":"jelly","size":0.05,"depth":0.3}},
+   {"play":"picture:🍒","as":"cherry","at":2400,"for":"stay","move":"drop","where":"screen","with":{"place":[0.5,0.775],"size":0.06,"material":"candy","depth":0.4}},
+   {"play":"sound:slide-whistle","at":2400,"with":{"loud":0.2}},
+   {"change":"jelly","move":"jiggle","at":3200},
+   {"change":"eyes","move":"look-around","at":3200},
+   {"play":"sound:plop","at":3150,"with":{"loud":0.5}},
+   {"change":"eyes","move":"blink","at":5000,"every":6100,"for":86000000},
+   {"change":"jelly","move":"wobble","at":15000,"every":41000,"for":86000000}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"thing":["jelly","eyes"]}}],"do":[{"change":"jelly","move":"jiggle"},{"change":"eyes","move":"blink"},{"play":"tap:light"},{"pick":[{"do":[{"play":"sound:boing","with":{"speed":0.8}}]},{"do":[{"play":"sound:boing","with":{"speed":1.25}}]},{"do":[{"play":"sound:squeak","with":{"loud":0.4}}]},{"chance":1,"do":[{"play":"sound:giggle"},{"change":"jelly","move":"squash"}]}]}]},
+   {"when":[{"on":"flick","if":{"thing":["jelly","eyes"]}}],"do":[{"change":"jelly","move":"squash"},{"play":"sound:whoosh","at":500},{"stop":"eyes","at":500},{"stop":"cherry","at":500},{"stop":"jelly","at":500,"leave":"fly-off"},{"play":"sound:boing","at":600},{"count":{"flicked":1},"at":1400}]}
+  ],
+  "count":{"flicked":{"most":1}},
+  "ends":[{"on":"count","if":{"flicked":1}}],
+  "blanks":{"flavour":{"label":"Which flavor?","kind":"colour","start":"#E0447A"}},
+  "how":{"again":"ignore","quiet":"later","rest":60000},
+  "still":"picture:🍮",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "gravity-hiccup":{
+  "name":"Gravity hiccup",
+  "icon":"picture:🫧",
+  "colour":"#6C5CE7",
+  "words":"Gravity hiccuped. Everything fell up for a moment.",
+  "who":"room",
+  "do":[
+   {"play":"sound:gasp","with":{"loud":0.4,"speed":1.5}},
+   {"text":"hic!","at":150,"for":900,"move":"pop","leave":"burst","with":{"look":"bubble","place":[0.5,0.82],"size":0.14}},
+   {"change":"view","move":"hop","at":150},
+   {"change":"stickers","at":300,"move":"jump","with":{"force":"float","place":"top"}},
+   {"play":"picture:🧑‍🚀","at":900,"for":2700,"move":"spin-in","leave":"shrink","with":{"force":"float","place":[0.8,0.3],"size":0.07,"depth":0.5}},
+   {"play":"sound:slide-whistle-up","at":300,"with":{"loud":0.4}},
+   {"play":"sound:coin-drop","at":1300,"with":{"loud":0.4}},
+   {"play":"sound:glass-clink","at":1500,"with":{"loud":0.3}},
+   {"text":"hic!","at":2300,"for":700,"move":"pop","leave":"burst","with":{"look":"bubble","place":[0.3,0.7],"size":0.14}},
+   {"change":"stickers","at":2900,"with":{"force":"fall","place":"bottom"}},
+   {"play":"sound:thud","at":3400,"with":{"loud":0.5}},
+   {"play":"sound:coin-pour","at":3400,"with":{"loud":0.3}},
+   {"change":"view","move":"nudge","at":3450},
+   {"text":"excuse me","at":3900,"for":1600,"move":"type","leave":"fade","with":{"look":"subtitle","place":"bottom","size":0.18}},
+   {"pick":[{"name":"Everything loose","do":[{"play":"picture:gold-coin","as":"loose-0","for":4600,"move":"appear","leave":"fall-off","with":{"place":[0.08,0.94],"size":0.035}},{"change":"loose-0","at":350,"move":"spin","with":{"place":[0.08,0.07]}},{"change":"loose-0","at":2900,"move":"bounce","with":{"place":[0.08,0.94]}},{"play":"picture:🧦","as":"loose-1","for":4600,"move":"appear","leave":"fall-off","with":{"place":[0.18,0.94],"size":0.055}},{"change":"loose-1","at":395,"move":"spin","with":{"place":[0.18,0.12]}},{"change":"loose-1","at":3020,"move":"bounce","with":{"place":[0.18,0.94]}},{"play":"picture:gold-coin","as":"loose-2","for":4600,"move":"appear","leave":"fall-off","with":{"place":[0.29,0.94],"size":0.03}},{"change":"loose-2","at":440,"move":"spin","with":{"place":[0.29,0.17]}},{"change":"loose-2","at":3140,"move":"bounce","with":{"place":[0.29,0.94]}},{"play":"picture:rubber-duck","as":"loose-3","for":4600,"move":"appear","leave":"fall-off","with":{"place":[0.4,0.94],"size":0.065}},{"change":"loose-3","at":485,"move":"spin","with":{"place":[0.4,0.095]}},{"change":"loose-3","at":2940,"move":"bounce","with":{"place":[0.4,0.94]}},{"play":"picture:gold-coin","as":"loose-4","for":4600,"move":"appear","leave":"fall-off","with":{"place":[0.55,0.94],"size":0.035}},{"change":"loose-4","at":530,"move":"spin","with":{"place":[0.55,0.145]}},{"change":"loose-4","at":3060,"move":"bounce","with":{"place":[0.55,0.94]}},{"play":"picture:coffee-mug","as":"loose-5","for":4600,"move":"appear","leave":"fall-off","with":{"place":[0.66,0.94],"size":0.06}},{"change":"loose-5","at":575,"move":"spin","with":{"place":[0.66,0.07]}},{"change":"loose-5","at":3180,"move":"bounce","with":{"place":[0.66,0.94]}},{"play":"picture:gold-coin","as":"loose-6","for":4600,"move":"appear","leave":"fall-off","with":{"place":[0.79,0.94],"size":0.03}},{"change":"loose-6","at":620,"move":"spin","with":{"place":[0.79,0.12]}},{"change":"loose-6","at":2980,"move":"bounce","with":{"place":[0.79,0.94]}},{"play":"picture:🍕","as":"loose-7","for":4600,"move":"appear","leave":"fall-off","with":{"place":[0.91,0.94],"size":0.055}},{"change":"loose-7","at":665,"move":"spin","with":{"place":[0.91,0.17]}},{"change":"loose-7","at":3100,"move":"bounce","with":{"place":[0.91,0.94]}}]}]}
+  ],
+  "how":{"again":"ignore","quiet":"skip","rest":60000},
+  "still":"picture:🫧",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "achoo":{
+  "name":"Achoo",
+  "icon":"picture:🤧",
+  "colour":"#59B8C9",
+  "words":"A huge sneeze blew every sticker into the corner. Bless you.",
+  "when":[{"on":"said","if":{"words":"achoo"}},{"on":"typed","if":{"words":"achoo"}}],
+  "who":"room",
+  "do":[
+   {"pick":[{"name":"Huge","chance":11,"do":[{"play":"{sneezer}","as":"sneezer","move":"peek","for":4200,"leave":"slide-out","with":{"place":[0.1,0.66],"size":0.2,"depth":0.3}},{"change":"sneezer","move":"stretch","at":500},{"play":"sound:gasp","at":600},{"text":"ah…","at":600,"for":800,"move":"grow","with":{"place":[0.27,0.48],"size":0.08}},{"text":"AH…","at":1300,"for":800,"move":"grow","with":{"place":[0.3,0.42],"size":0.14}},{"change":"sneezer","move":"sneeze","at":1900},{"play":"sound:sneeze","at":2000},{"play":"sound:wind-gust","at":2150,"with":{"loud":0.5}},{"text":"CHOO!","at":2100,"for":1100,"move":"stomp","leave":"blow-away","with":{"look":"letters","place":[0.46,0.4],"size":0.45,"depth":0.6}},{"play":"effect:speed-lines","at":2100,"for":900},{"change":"view","move":"shake","at":2100},{"change":"stickers","at":2100,"move":"tip-over","with":{"force":"blow","place":"bottom-right"}},{"play":"picture:🍃","at":2100,"for":2200,"with":{"many":26,"force":"blow","place":[0.22,0.66],"size":0.024,"speed":3}},{"play":"picture:💦","at":2100,"for":900,"with":{"many":8,"force":"burst","place":[0.2,0.66],"size":0.022,"depth":0.7}},{"play":"picture:🐭","as":"mouse","at":3200,"for":2800,"move":"walk-in","leave":"walk-off","with":{"place":[0.23,0.9],"size":0.05,"depth":0.6}},{"play":"picture:napkin","at":4100,"for":1700,"move":"rise","leave":"fade","with":{"place":[0.19,0.84],"size":0.04,"material":"paper","depth":0.7}},{"text":"bless you","at":4200,"for":1700,"move":"pop","with":{"look":"bubble","place":[0.3,0.8],"size":0.12}},{"play":"sound:squeak","at":4200,"with":{"loud":0.3}},{"change":"stickers","at":5000,"with":{"force":"walk"}}]},{"name":"Tiny","chance":1,"do":[{"play":"picture:🐜","as":"sneezer","for":3000,"move":"walk-in","leave":"walk-off","with":{"place":[0.5,0.9],"size":0.06}},{"text":"ah…","at":1300,"for":700,"with":{"place":[0.5,0.84],"size":0.1}},{"change":"sneezer","move":"sneeze","at":1900},{"play":"sound:sneeze","at":2000,"with":{"speed":2,"loud":0.3}},{"text":"choo.","at":2100,"for":900,"move":"pop","with":{"place":[0.55,0.83],"size":0.1}}]}]}
+  ],
+  "blanks":{"sneezer":{"label":"Who sneezes?","kind":"picture","start":"picture:🤧"}},
+  "how":{"again":"ignore","quiet":"skip","rest":120000},
+  "still":"picture:🤧",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "hat-toss":{
+  "name":"Hat toss",
+  "icon":"picture:party-hat",
+  "colour":"#D9567A",
+  "words":"{name} tossed a hat onto your cursor. It stays until midnight.",
+  "who":"picked",
+  "where":"cursor",
+  "do":[
+   {"play":"sound:swish","with":{"loud":0.4}},
+   {"count":{"hats":"+1"}},
+   {"pick":[{"name":"The hat","chance":11,"do":[{"play":"{hat}","as":"hat","for":"stay","move":"fly-in","leave":"fall-off","with":{"force":"follow","place":"pointer","size":0.065,"material":"felt","depth":0.4}}]},{"name":"Golden crown","chance":1,"do":[{"play":"picture:crown","as":"hat","for":"stay","move":"spin-in","leave":"fall-off","with":{"force":"follow","place":"pointer","size":0.065,"material":"gold","depth":0.4}},{"play":"sound:fanfare","at":500,"with":{"loud":0.35}}]}]},
+   {"play":"sound:pop","at":800,"with":{"loud":0.5}},
+   {"play":"tap:light","at":800},
+   {"change":"cursor","move":"nod","at":850},
+   {"play":"picture:✨","at":800,"for":900,"with":{"many":6,"force":"burst","place":"pointer","size":0.014,"depth":-0.4}},
+   {"text":"from {name}","at":900,"for":2000,"move":"rise","leave":"fade","with":{"place":"pointer","size":0.18}}
+  ],
+  "while":[
+   {"when":[{"on":"count","if":{"hats":3}}],"do":[{"change":"cursor","move":"tip-over","at":600},{"play":"sound:slide-whistle","at":600,"with":{"loud":0.4}},{"text":"Three hats. Very fancy.","at":900,"for":2400,"move":"pop","with":{"look":"bubble","place":"pointer","size":0.18}}]},
+   {"when":[{"on":"count","if":{"hats":5}}],"do":[{"play":"picture:🐦","as":"bird","at":900,"for":"stay","move":"fly-in","leave":"fly-off","with":{"force":"orbit","place":"pointer","size":0.03,"depth":0.6}},{"play":"sound:bird","at":1200,"with":{"loud":0.4}}]},
+   {"when":[{"on":"shake"}],"do":[{"change":"hat","move":"wobble"},{"play":"sound:boing","with":{"loud":0.3}}]}
+  ],
+  "count":{"hats":{"most":12}},
+  "ends":[{"on":"time","if":{"at":"00:00"}}],
+  "blanks":{"hat":{"label":"Which hat?","kind":"picture","start":"picture:party-hat"}},
+  "how":{"again":"join","quiet":"later","rest":2000},
+  "still":"picture:party-hat",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "clip-card":{
+  "name":"Send a clip",
+  "icon":"picture:film-frame",
+  "colour":"#3A3A55",
+  "words":"{name} sent you a clip: {title}.",
+  "who":"picked",
+  "where":"corner",
+  "do":[
+   {"play":"{clip}","as":"card","move":"land","leave":"fold","for":1800000,"with":{"size":0.2,"speed":0,"loud":0,"look":"card","depth":0.2}},
+   {"text":"Admit one: you","as":"stub","at":600,"for":1800000,"move":"slap","leave":"peel","with":{"look":"ticket","place":[0.72,0.14],"size":0.13,"depth":0.5}},
+   {"text":"{title}","as":"label","at":900,"for":1800000,"move":"type","leave":"fade","with":{"look":"subtitle","place":"bottom","size":0.22}},
+   {"at":20000,"pick":[{"name":"Still sealed","if":{"tapped":0},"do":[{"stop":"card"},{"stop":"stub"},{"stop":"label"},{"count":{"done":1}}]},{"name":"Watching","if":{"tapped":1},"do":[]}]}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"thing":["card","stub"]}}],"do":[{"count":{"tapped":1}},{"change":"stub","move":"shake"},{"play":"sound:paper-rip","with":{"loud":0.4}},{"stop":"stub","at":350},{"change":"card","at":350,"with":{"size":0.4,"speed":1,"loud":1,"place":"middle"},"where":"screen"}]},
+   {"when":[{"on":"finished","if":{"thing":"card"}}],"do":[{"stop":"label"},{"text":"seen","for":1800,"move":"stamp","leave":"fold","with":{"look":"stamp","place":"middle","size":0.18,"colour":"#2E7D5B"}},{"tell":"clip.watched"},{"stop":"card","at":1800},{"count":{"done":1},"at":1800}]}
+  ],
+  "count":{"tapped":{"most":1},"done":{"most":1}},
+  "ends":[{"on":"count","if":{"done":1}},{"on":"close"}],
+  "blanks":{"clip":{"label":"Which clip?","kind":"video"},"title":{"label":"What is it?","kind":"words","start":"watch this"}},
+  "how":{"again":"again","quiet":"later","rest":5000},
+  "still":"picture:film-frame",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "premiere":{
+  "name":"Premiere",
+  "icon":"picture:🎬",
+  "colour":"#8E1B2F",
+  "words":"Lights down. {title} is starting for the whole room.",
+  "when":[{"on":"clip.ready"}],
+  "who":"room",
+  "do":[
+   {"set":{"light":"night","music":"pause","surprises":"later"}},
+   {"play":"sound:light-switch","with":{"loud":0.6}},
+   {"play":"effect:curtain","for":6000,"with":{"depth":0.4}},
+   {"play":"picture:👤","as":"heads","at":500,"for":"stay","move":"rise","leave":"sink","with":{"place":[0.08,0.97],"size":0.09,"style":"silhouette","depth":0.9}},
+   {"play":"picture:👤","as":"heads","at":610,"for":"stay","move":"rise","leave":"sink","with":{"place":[0.24,0.99],"size":0.1,"style":"silhouette","depth":0.9}},
+   {"play":"picture:👤","as":"heads","at":720,"for":"stay","move":"rise","leave":"sink","with":{"place":[0.55,0.98],"size":0.085,"style":"silhouette","depth":0.9}},
+   {"play":"picture:👤","as":"heads","at":830,"for":"stay","move":"rise","leave":"sink","with":{"place":[0.72,0.97],"size":0.095,"style":"silhouette","depth":0.9}},
+   {"play":"picture:👤","as":"heads","at":940,"for":"stay","move":"rise","leave":"sink","with":{"place":[0.92,0.99],"size":0.09,"style":"silhouette","depth":0.9}},
+   {"text":"Tonight: {title}","at":900,"for":1900,"move":"unroll","leave":"fade","with":{"look":"neon-sign","place":"top","size":0.45}},
+   {"text":"3","at":2900,"for":800,"move":"stomp","with":{"look":"title-card","place":"middle","size":0.34}},
+   {"play":"sound:clock-tick","at":2900},
+   {"text":"2","at":3800,"for":800,"move":"stomp","with":{"look":"title-card","place":"middle","size":0.34}},
+   {"play":"sound:clock-tick","at":3800},
+   {"text":"1","at":4700,"for":800,"move":"stomp","with":{"look":"title-card","place":"middle","size":0.34}},
+   {"play":"sound:clock-tick","at":4700},
+   {"play":"sound:gong","at":5500,"with":{"loud":0.45}},
+   {"play":"{reel}","as":"reel","at":5700,"for":"stay","move":"zoom","leave":"fold","with":{"size":0.62,"look":"card","place":"middle"}},
+   {"at":11000,"pick":[{"name":"Latecomer","chance":1,"do":[{"play":"picture:🙋","as":"late","for":3200,"move":"rise","leave":"sink","with":{"place":[0.34,0.95],"size":0.1,"style":"silhouette","depth":1}},{"text":"sorry… sorry…","at":500,"for":2300,"move":"type","with":{"look":"bubble","place":[0.42,0.83],"size":0.16}}]},{"name":"Popcorn","chance":2,"do":[{"play":"picture:🍿","for":1800,"with":{"many":8,"force":"burst","place":[0.8,0.9],"size":0.028,"depth":1}},{"play":"sound:crunch","with":{"loud":0.2}}]}]}
+  ],
+  "while":[
+   {"when":[{"on":"finished","if":{"thing":"reel"}},{"on":"close","if":{"thing":"reel"}}],"do":[{"stop":"reel"},{"play":"sound:applause","at":300},{"change":"heads","at":300,"move":"cheer"},{"text":"The end","at":500,"for":3500,"move":"appear","leave":"fade","with":{"look":"title-card","place":"middle","size":0.36}},{"play":"picture:🌹","at":900,"for":2600,"with":{"many":9,"force":"burst","place":"bottom","size":0.035,"depth":0.6}},{"count":{"over":1},"at":4300}]}
+  ],
+  "count":{"over":{"most":1}},
+  "ends":[{"on":"count","if":{"over":1}}],
+  "blanks":{"reel":{"label":"Which reel?","kind":"video"},"title":{"label":"What is it called?","kind":"words","start":"Our Day"}},
+  "how":{"again":"ignore","quiet":"skip","rest":60000},
+  "still":"picture:🎬",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "our-knock":{
+  "name":"Our knock",
+  "icon":"picture:🚪",
+  "colour":"#A0673C",
+  "words":"That is {name} at the door, with your knock.",
+  "who":"picked",
+  "where":"corner",
+  "do":[
+   {"play":"picture:🚪","as":"door","for":9000,"move":"rise","leave":"sink","with":{"place":[0.6,0.6],"size":0.18}},
+   {"at":700,"pick":[{"name":"Knock knock","if":{"knock":"knock knock"},"do":[{"play":"sound:knock"},{"play":"tap:firm"},{"change":"door","move":"nudge"},{"play":"sound:knock","at":450},{"play":"tap:firm","at":450},{"change":"door","move":"nudge","at":450}]},{"name":"Two and one","if":{"knock":"two and one"},"do":[{"play":"sound:knock"},{"play":"tap:firm"},{"change":"door","move":"nudge"},{"play":"sound:knock","at":260},{"play":"tap:light","at":260},{"play":"sound:knock","at":1100},{"play":"tap:firm","at":1100},{"change":"door","move":"nudge","at":1100}]},{"name":"Shave and a haircut","if":{"knock":"shave and a haircut"},"do":[{"play":"sound:knock"},{"play":"tap:firm"},{"change":"door","move":"nudge"},{"play":"sound:knock","at":420},{"play":"sound:knock","at":630},{"play":"sound:knock","at":840},{"play":"sound:knock","at":1260},{"play":"tap:light","at":1260},{"play":"sound:knock","at":2100},{"play":"tap:firm","at":2100},{"change":"door","move":"nudge","at":2100},{"play":"sound:knock","at":2520},{"play":"tap:firm","at":2520},{"change":"door","move":"nudge","at":2520}]},{"name":"Three slow","if":{"knock":"three slow"},"do":[{"play":"sound:knock"},{"play":"tap:firm"},{"change":"door","move":"nudge"},{"play":"sound:knock","at":900},{"play":"tap:firm","at":900},{"change":"door","move":"nudge","at":900},{"play":"sound:knock","at":1800},{"play":"tap:firm","at":1800},{"change":"door","move":"nudge","at":1800}]}]},
+   {"play":"sound:door-creak","at":4200,"with":{"loud":0.4}},
+   {"play":"face:{name}","as":"visitor","at":4400,"for":4300,"move":"peek","leave":"slide-out","with":{"place":[0.2,0.55],"size":0.11,"depth":-0.2}},
+   {"play":"picture:{gift}","at":5600,"for":2900,"move":"pop","leave":"shrink","with":{"place":[0.22,0.86],"size":0.08,"depth":0.5}},
+   {"count":{"over":1},"at":9200}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"thing":["door","visitor"]}}],"do":[{"play":"sound:knock"},{"play":"tap:light"},{"change":"door","move":"jiggle"},{"tell":"knock.back"},{"pick":[{"if":{"said":0},"do":[{"text":"You knocked back","for":1800,"move":"rise","leave":"fade","with":{"place":"top","size":0.22}}]}]},{"count":{"said":1}}]}
+  ],
+  "blanks":{"knock":{"label":"Which knock is yours?","kind":"choice","choices":["knock knock","two and one","shave and a haircut","three slow"],"start":"shave and a haircut"},"gift":{"label":"What is in their hand?","kind":"words","start":"🍪"}},
+  "how":{"again":"ignore","quiet":"words","rest":5000},
+  "still":"picture:🚪",
+  "count":{"over":{"most":1},"said":{"most":1}},
+  "ends":[{"on":"count","if":{"over":1}}],
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "save-it-for-a-win":{
+  "name":"Save it for a win",
+  "icon":"picture:wax-seal",
+  "colour":"#B23A48",
+  "words":"{name} left you a sealed note. It opens when your next job is done.",
+  "who":"picked",
+  "do":[
+   {"play":"picture:✉️","as":"envelope","for":"stay","move":"land","with":{"place":[0.92,0.87],"size":0.09,"material":"paper"}},
+   {"play":"sound:page-turn","with":{"loud":0.4}},
+   {"play":"picture:wax-seal","as":"seal","at":800,"for":"stay","move":"stamp","with":{"place":[0.92,0.875],"size":0.032,"material":"wax","colour":"{wax}","depth":0.2}},
+   {"play":"sound:stamp","at":800},
+   {"text":"from {name}, for a win","as":"tag","at":1200,"for":"stay","move":"type","leave":"fade","with":{"place":[0.77,0.88],"size":0.16}}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"thing":["seal","envelope"],"pokes":[0,3]}}],"do":[{"count":{"pokes":"+1"}},{"change":"seal","move":"shake"},{"play":"sound:soft-no","with":{"loud":0.4}},{"text":"Not yet","for":1400,"move":"pop","leave":"shrink","with":{"look":"bubble","place":[0.86,0.77],"size":0.1}}]},
+   {"when":[{"on":"tap","if":{"thing":["seal","envelope"],"pokes":[4,null]}}],"do":[{"count":{"pokes":"+1"}},{"change":"seal","move":"squash"},{"play":"sound:squeak"},{"text":"Patience.","for":1800,"move":"stomp","leave":"shrink","with":{"look":"bubble","place":[0.86,0.77],"size":0.13}}]},
+   {"when":[{"on":"work.done"}],"do":[{"play":"sound:drum-roll","with":{"loud":0.4}},{"change":"envelope","move":"jiggle"},{"change":"seal","move":"jiggle"},{"stop":"tag","at":900},{"stop":"seal","at":1100},{"play":"sound:paper-rip","at":1100},{"play":"picture:wax-seal","at":1100,"for":1400,"with":{"many":5,"force":"burst","place":[0.92,0.87],"size":0.016,"material":"wax","colour":"{wax}"}},{"stop":"envelope","at":1300},{"play":"picture:📨","at":1300,"for":900,"move":"pop","leave":"fly-off","with":{"place":[0.92,0.85],"size":0.09}},{"text":"{note}","at":1700,"for":9000,"move":"unfold","leave":"fold","with":{"look":"postcard","place":[0.74,0.68],"size":0.34,"depth":0.3}},{"play":"sound:tada","at":1700},{"play":"picture:confetti","at":1800,"for":3000,"with":{"many":40,"force":"burst","place":[0.74,0.68],"size":0.016,"depth":-0.4,"speed":1.35}},{"count":{"opened":1},"at":10800}]}
+  ],
+  "count":{"pokes":{"most":99},"opened":{"most":1}},
+  "ends":[{"on":"count","if":{"opened":1}}],
+  "blanks":{"note":{"label":"What should it say when they win?","kind":"words","start":"I knew you would."},"wax":{"label":"Color of the seal","kind":"colour","start":"#B23A48"}},
+  "how":{"again":"again","quiet":"later","rest":10000},
+  "still":"picture:wax-seal",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "two-keys":{
+  "name":"Two keys",
+  "icon":"picture:two-lock-box",
+  "colour":"#C99A2E",
+  "words":"A box with two locks. Hold one each, at the same time.",
+  "who":"together",
+  "people":[2,2],
+  "do":[
+   {"play":"picture:two-lock-box","as":"box","for":"stay","move":"stomp","leave":"sink","with":{"place":"middle","size":0.22,"material":"wood"}},
+   {"play":"sound:thud","at":450},
+   {"play":"picture:padlock","as":"left-lock","at":600,"for":"stay","move":"swing-in","leave":"fall-off","with":{"place":[0.39,0.52],"size":0.055,"material":"gold","depth":0.3}},
+   {"play":"picture:padlock","as":"right-lock","at":800,"for":"stay","move":"swing-in","leave":"fall-off","with":{"place":[0.61,0.52],"size":0.055,"material":"gold","depth":0.3}},
+   {"play":"sound:lock-click","at":1500,"with":{"loud":0.4}},
+   {"text":"Hold one. Both at once.","as":"how","at":1600,"for":"stay","move":"type","leave":"fade","with":{"place":[0.5,0.78],"size":0.2}},
+   {"play":"picture:✨","as":"leak","at":2000,"for":"stay","leave":"fade","with":{"many":5,"force":"float","place":"box","size":0.012,"depth":-0.4}}
+  ],
+  "while":[
+   {"when":[{"on":"hold","if":{"thing":"left-lock","busy":0}}],"do":[{"count":{"busy":1,"left":1}},{"change":"left-lock","move":"wobble","with":{"size":0.07}},{"play":"sound:key-turn"},{"play":"tap:firm"},{"count":{"busy":0,"left":0},"at":2500},{"change":"left-lock","at":2500,"with":{"size":0.055}}]},
+   {"when":[{"on":"hold","if":{"thing":"right-lock","busy":0}}],"do":[{"count":{"busy":1,"right":1}},{"change":"right-lock","move":"wobble","with":{"size":0.07}},{"play":"sound:key-turn","with":{"speed":1.2}},{"play":"tap:firm"},{"count":{"busy":0,"right":0},"at":2500},{"change":"right-lock","at":2500,"with":{"size":0.055}}]},
+   {"when":[{"on":"count","if":{"left":1,"right":1,"opened":0}}],"do":[{"count":{"opened":1}},{"play":"sound:lock-click"},{"stop":"left-lock"},{"stop":"right-lock"},{"stop":"how"},{"stop":"leak"},{"change":"box","move":"jiggle","at":300},{"play":"sound:drum-roll","at":300,"with":{"loud":0.4}},{"play":"effect:sun-rays","at":1500,"for":5500,"with":{"depth":-0.8}},{"play":"sound:magic","at":1500},{"play":"{gift}","at":1600,"for":6000,"move":"grow","leave":"evaporate","with":{"place":[0.5,0.36],"size":0.15,"depth":0.5}},{"play":"picture:🦋","at":1900,"for":5000,"move":"fly-in","leave":"fly-off","with":{"many":3,"force":"float","place":[0.5,0.32],"size":0.03,"depth":0.7}},{"text":"{message}","at":2300,"for":5500,"move":"unfold","leave":"fold","with":{"look":"ticket","place":[0.5,0.11],"size":0.24}},{"play":"tap:firm","at":1600},{"count":{"done":1},"at":8000}]}
+  ],
+  "count":{"busy":{"most":1,"each":true},"left":{"most":1},"right":{"most":1},"opened":{"most":1},"done":{"most":1}},
+  "ends":[{"on":"count","if":{"done":1}},{"on":"unused","if":{"minutes":[10,null]}}],
+  "blanks":{"gift":{"label":"What is in the box?","kind":"picture","start":"picture:🎁"},"message":{"label":"What does the note say?","kind":"words","start":"Only the two of you could open this."}},
+  "how":{"again":"join","quiet":"skip","most":{"times":5,"per":"day"}},
+  "still":"picture:two-lock-box",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "laugh-jar":{
+  "name":"Laugh jar",
+  "icon":"picture:laugh-jar",
+  "colour":"#F2A93B",
+  "words":"{name} put a laugh in your jar. It opens the next time you win.",
+  "who":"picked",
+  "where":"corner",
+  "do":[
+   {"play":"picture:laugh-jar","as":"jar","for":"stay","move":"drop","leave":"sink","with":{"place":[0.72,0.78],"size":0.13,"material":"glass"}},
+   {"play":"sound:glass-clink","at":600,"with":{"loud":0.4}},
+   {"play":"picture:✨","as":"spark","at":900,"for":700,"move":"fly-in","leave":"shrink","with":{"place":"jar","size":0.08,"depth":0.3}},
+   {"play":"sound:giggle","at":1400,"with":{"loud":0.15,"speed":1.3}},
+   {"change":"jar","move":"jiggle","at":1400},
+   {"text":"a laugh from {name}","at":1700,"for":3000,"move":"type","leave":"fade","with":{"look":"sticky-note","place":[0.16,0.45],"size":0.22}},
+   {"change":"jar","move":"wobble","at":45000,"every":90000,"for":86000000}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"thing":"jar"}}],"do":[{"change":"jar","move":"shake"},{"play":"sound:giggle","with":{"loud":0.08,"speed":1.6}},{"text":"no peeking","for":1500,"move":"pop","leave":"shrink","with":{"look":"bubble","place":[0.72,0.55],"size":0.16}}]},
+   {"when":[{"on":"work.done"},{"on":"sale"},{"on":"goal.hit"}],"do":[{"change":"jar","move":"jump"},{"play":"sound:cork-pop","at":600},{"play":"{laugh}","at":900},{"change":"jar","move":"jiggle","at":900},{"text":"ha","at":900,"for":1500,"move":"pop","leave":"evaporate","with":{"look":"letters","place":[0.3,0.5],"size":0.17,"depth":0.5}},{"text":"HA","at":1250,"for":1600,"move":"stomp","leave":"evaporate","with":{"look":"letters","place":[0.6,0.2],"size":0.25,"depth":0.7}},{"text":"hee","at":1600,"for":1500,"move":"pop","leave":"evaporate","with":{"look":"letters","place":[0.12,0.18],"size":0.15,"depth":-0.4}},{"play":"picture:🎈","at":900,"for":2600,"move":"inflate","leave":"fly-off","with":{"many":5,"force":"float","place":[0.6,0.5],"size":0.1,"depth":-0.6}},{"count":{"heard":1},"at":4200}]}
+  ],
+  "count":{"heard":{"most":1}},
+  "ends":[{"on":"count","if":{"heard":1}}],
+  "blanks":{"laugh":{"label":"Laugh for them","kind":"sound","start":"sound:crowd-laugh"}},
+  "how":{"again":"again","quiet":"later","rest":10000},
+  "still":"picture:laugh-jar",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "thunder-miles":{
+  "name":"Thunder miles",
+  "icon":"picture:⛈️",
+  "colour":"#4A5A7A",
+  "words":"It is storming where {name} is. The thunder is on its way to you.",
+  "who":"picked",
+  "do":[
+   {"set":{"light":"storm"},"for":12500},
+   {"play":"song:rain","for":13000,"with":{"loud":0.25}},
+   {"play":"effect:rain-on-glass","for":13000,"with":{"depth":0.8}},
+   {"play":"picture:☁️","at":200,"for":12500,"move":"slide-in","leave":"slide-out","with":{"many":3,"force":"float","place":"top","size":0.2,"depth":-0.7,"speed":0.25,"material":"smoke"}},
+   {"text":"Raining at {name}'s","at":900,"for":3000,"move":"unroll","leave":"evaporate","with":{"place":[0.5,0.83],"size":0.24,"style":"dreamy"}},
+   {"play":"picture:🐈","as":"cat","at":1400,"for":11000,"move":"walk-in","leave":"walk-off","with":{"place":[0.88,0.92],"size":0.06,"depth":0.4}},
+   {"play":"picture:☂️","at":2000,"for":10400,"move":"bloom","leave":"fold","with":{"place":[0.88,0.85],"size":0.075,"depth":0.5}},
+   {"play":"effect:lightning","at":2600,"for":900,"with":{"place":[0.22,0.2],"depth":-0.9}},
+   {"change":"cat","move":"look-around","at":2900},
+   {"at":2600,"pick":[{"name":"Close","if":{"miles":"close"},"do":[{"play":"sound:thunder","at":900},{"change":"view","move":"shake","at":900},{"change":"cat","move":"jump","at":900}]},{"name":"A few miles","if":{"miles":"a few miles"},"do":[{"text":"one…","at":500,"for":900,"with":{"place":[0.22,0.36],"size":0.153}},{"text":"two…","at":1500,"for":900,"with":{"place":[0.3,0.4],"size":0.17}},{"text":"three…","at":2500,"for":900,"with":{"place":[0.39,0.43],"size":0.187}},{"play":"sound:thunder","at":3500,"with":{"loud":0.7}},{"change":"cat","move":"flinch","at":3500}]},{"name":"Far away","if":{"miles":"far away"},"do":[{"text":"one…","at":600,"for":900,"with":{"place":[0.2,0.34],"size":0.136}},{"text":"two…","at":1700,"for":900,"with":{"place":[0.28,0.37],"size":0.145}},{"text":"three…","at":2800,"for":900,"with":{"place":[0.36,0.4],"size":0.153}},{"text":"four…","at":3900,"for":900,"with":{"place":[0.44,0.43],"size":0.162}},{"text":"five…","at":5000,"for":900,"with":{"place":[0.52,0.46],"size":0.17}},{"text":"six…","at":6100,"for":900,"with":{"place":[0.6,0.49],"size":0.178}},{"play":"sound:thunder","at":7200,"with":{"loud":0.4,"speed":0.85}},{"change":"cat","move":"tilt","at":7200}]}]},
+   {"change":"cat","move":"stretch","at":11200}
+  ],
+  "blanks":{"miles":{"label":"How far is your storm?","kind":"choice","choices":["close","a few miles","far away"],"start":"a few miles"}},
+  "how":{"again":"ignore","quiet":"words","rest":600000},
+  "still":"picture:⛈️",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "heartbeat":{
+  "name":"Heartbeat",
+  "icon":"picture:❤️",
+  "colour":"#E5484D",
+  "words":"Two hearts. Tap yours together until you are in step.",
+  "who":"together",
+  "people":[2,2],
+  "do":[
+   {"set":{"music":"quieter"}},
+   {"play":"picture:❤️","as":"{name}-heart","for":"stay","move":"inflate","leave":"evaporate","with":{"place":"my-edge","size":0.09,"material":"plush"}},
+   {"text":"Tap when they tap","as":"how","at":900,"for":6000,"move":"appear","leave":"fade","with":{"place":[0.5,0.3],"size":0.28,"style":"dreamy"}}
+  ],
+  "while":[
+   {"when":[{"on":"tap","if":{"mine":0,"gold":0}}],"do":[{"count":{"mine":1,"pulse":"+1"}},{"change":"{name}-heart","move":"heartbeat"},{"play":"sound:heartbeat","with":{"loud":0.5}},{"play":"tap:light"},{"count":{"mine":0,"pulse":"-1"},"at":450}]},
+   {"when":[{"on":"count","if":{"pulse":2,"gold":0}}],"do":[{"count":{"sync":"+1"}},{"play":"effect:ripple","for":900,"with":{"place":"middle","colour":"#E5484D"}},{"play":"picture:💗","for":1400,"move":"pop","leave":"evaporate","with":{"force":"float","place":"middle","size":0.035,"depth":-0.3}},{"play":"sound:wind-chime","with":{"loud":0.25}}]},
+   {"when":[{"on":"count","if":{"sync":6,"gold":0}}],"do":[{"count":{"gold":1}},{"stop":"how"},{"play":"sound:singing-bowl"},{"play":"tap:firm"},{"play":"tap:firm","at":220},{"play":"picture:💛","as":"one","at":100,"for":5000,"move":"bloom","leave":"glint","with":{"place":"middle","size":0.17,"material":"gold","depth":0.3}},{"change":"one","move":"heartbeat","at":1100,"every":1000,"for":3000},{"play":"effect:ripple","at":100,"for":1800,"with":{"place":"middle","colour":"#D9A441"}},{"play":"effect:ripple","at":700,"for":1800,"with":{"place":"middle","colour":"#D9A441","depth":-0.5}},{"play":"picture:🦋","at":1600,"for":3600,"move":"fly-in","leave":"fly-off","with":{"force":"float","place":[0.56,0.4],"size":0.03,"depth":0.7}},{"text":"In step","at":900,"for":3600,"move":"rise","leave":"fade","with":{"look":"banner","place":[0.5,0.78],"size":0.2,"colour":"#D9A441"}},{"count":{"done":1},"at":5200}]}
+  ],
+  "count":{"mine":{"most":1,"each":true},"pulse":{"most":2},"sync":{"most":6},"gold":{"most":1},"done":{"most":1}},
+  "ends":[{"on":"count","if":{"done":1}},{"on":"unused","if":{"minutes":[2,null]}}],
+  "how":{"again":"join","quiet":"skip","rest":30000},
+  "still":"picture:❤️",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "stick-it":{
+  "name":"Stick it",
+  "icon":"picture:soap-bubble",
+  "colour":"#7C4DFF",
+  "words":"{name} stuck this on your cursor: {sticker}. Shake twice to get it off.",
+  "who":"picked",
+  "where":"cursor",
+  "do":[
+   {"play":"sound:swish","with":{"loud":0.35}},
+   {"play":"{sticker}","as":"sticker","at":200,"move":"slap","leave":"peel","for":20000,"with":{"force":"follow","place":"pointer","size":0.1,"material":"vinyl","depth":0.4}},
+   {"play":"sound:clap","at":520,"with":{"loud":0.3,"speed":1.6}},
+   {"play":"tap:light","at":520},
+   {"change":"cursor","move":"squash","at":520},
+   {"play":"picture:💨","at":520,"for":600,"with":{"many":5,"force":"burst","place":"pointer","size":0.018,"depth":-0.5}},
+   {"at":5200,"pick":[{"name":"Quiet","chance":15,"do":[{"change":"sticker","move":"wobble"}]},{"name":"It talks","chance":1,"do":[{"change":"sticker","move":"tilt"},{"play":"sound:squeak","with":{"loud":0.3}},{"text":"hi","for":1400,"move":"pop","leave":"shrink","with":{"look":"bubble","place":"pointer","size":0.07}}]}]}
+  ],
+  "while":[
+   {"when":[{"on":"shake","if":{"shakes":0}}],"do":[{"count":{"shakes":1}},{"change":"sticker","move":"jiggle"},{"play":"sound:boing","with":{"loud":0.3}},{"text":"still stuck","for":1300,"move":"pop","leave":"shrink","with":{"look":"bubble","place":"pointer","size":0.1}}]},
+   {"when":[{"on":"shake","if":{"shakes":1}}],"do":[{"count":{"shakes":1}},{"play":"sound:peel"},{"stop":"sticker","at":100},{"count":{"off":1},"at":1200}]}
+  ],
+  "count":{"shakes":{"most":2},"off":{"most":1}},
+  "ends":[{"on":"count","if":{"off":1}}],
+  "blanks":{"sticker":{"label":"Which sticker?","kind":"picture","start":"picture:💖"}},
+  "how":{"again":"again","quiet":"later","rest":2000},
+  "still":"picture:soap-bubble",
+  "from":{"by":"xDive","licence":"ours"}
+ },
+ "crack-and-mend":{
+  "name":"Crack and mend",
+  "icon":"picture:💔",
+  "colour":"#D9A441",
+  "words":"{name} cracked your screen. It is a cartoon, and it mends itself.",
+  "who":"picked",
+  "do":[
+   {"play":"{ball}","as":"ball","for":420,"move":"zoom","leave":"shrink","with":{"place":"pointer","size":0.07,"depth":1}},
+   {"play":"sound:whoosh","with":{"loud":0.3}},
+   {"play":"sound:glass-crack","at":400,"with":{"loud":0.4}},
+   {"play":"effect:crack","at":400,"for":2600,"with":{"many":14,"place":"pointer","reach":0.55}},
+   {"change":"view","at":400,"move":"flinch"},
+   {"play":"picture:{chip}","at":420,"for":1100,"with":{"many":6,"force":"burst","place":"pointer","size":0.012,"material":"glass","depth":0.6}},
+   {"text":"oh no","at":900,"for":1300,"move":"pop","leave":"shrink","with":{"look":"bubble","place":"pointer","size":0.09}},
+   {"play":"effect:gold-seams","at":2200,"for":2600,"leave":"glint","with":{"colour":"{gold}","place":"pointer","reach":0.55}},
+   {"play":"sound:singing-bowl","at":2200,"with":{"loud":0.45}},
+   {"play":"sound:wind-chime","at":3600,"with":{"loud":0.2}},
+   {"play":"picture:🦋","as":"butterfly","at":3300,"for":1700,"move":"fly-in","leave":"fly-off","with":{"place":"pointer","size":0.035,"depth":0.7}}
+  ],
+  "blanks":{"ball":{"label":"What hits the glass?","kind":"picture","start":"picture:⚾"},"gold":{"label":"What mends it?","kind":"colour","start":"#D9A441"},"chip":{"label":"What flies off?","kind":"words","start":"🔹"}},
+  "how":{"again":"ignore","quiet":"skip","rest":600000,"most":{"times":3,"per":"day"}},
+  "still":"picture:💔",
+  "from":{"by":"xDive","licence":"ours","based_on":["kintsugi"]}
+ }
+}}

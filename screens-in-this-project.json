@@ -13,6 +13,26 @@
   ],
   "parts": [
     {
+      "symbol": "SurprisesRow",
+      "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "WheelShortcutRow",
+      "part_of": "screen:xdive/pane-shortcuts"
+    },
+    {
+      "symbol": "FriendAsks",
+      "part_of": "screen:xdive/moment-from-a-friend"
+    },
+    {
+      "symbol": "FriendBar",
+      "part_of": "screen:xdive/moment-from-a-friend"
+    },
+    {
+      "symbol": "FriendPlays",
+      "part_of": "screen:xdive/moment-from-a-friend"
+    },
+    {
       "symbol": "ActorAccessRuleRow",
       "part_of": "screen:xdive/pane-sharing"
     },
@@ -702,6 +722,45 @@
     }
   ],
   "screens": [
+    {
+      "address": "screen:xdive/moment-maker",
+      "title": "Make something happen",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/MomentsInTheMenu.swift",
+        "symbol": "MakerInMenu"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Click the party popper in the menu's header"
+    },
+    {
+      "address": "screen:xdive/moment-wheel",
+      "title": "Favorite moments",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/MomentsInTheMenu.swift",
+        "symbol": "pointerWheel"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Hold the wheel shortcut (Settings, Shortcuts)"
+    },
+    {
+      "address": "screen:xdive/moment-from-a-friend",
+      "title": "Moment from a friend",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/MomentsFromFriends.swift",
+        "symbol": "FriendCards"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "A friend in the room sends a moment"
+    },
     {
       "address": "screen:xdive/menu-bar-popover",
       "title": "Menu-bar popover",

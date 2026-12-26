@@ -8,10 +8,12 @@ let package = Package(
     name: "ScreenLookMacChrome",
     platforms: [.macOS(.v14)],
     products: [
+        .library(name: "MomentMaker", targets: ["MomentMaker"]),
         .library(name: "ScreenLookMacChrome", targets: ["ScreenLookMacChrome"]),
         .library(name: "TrillionScreens", targets: ["TrillionScreens"]),
     ],
     targets: [
+        .target(name: "MomentMaker", dependencies: ["ScreenLookMacChrome"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .target(
             name: "ScreenLookMacChrome",
             swiftSettings: [.swiftLanguageMode(.v5)],

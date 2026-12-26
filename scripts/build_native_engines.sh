@@ -171,7 +171,7 @@ if [ -n "$STAGE_APP" ]; then
   cp -f "$DAEMON_BIN" "$STAGE_APP/Contents/MacOS/xdive-daemon"
   chmod +x "$STAGE_APP/Contents/MacOS/xdive-daemon"
   step "Licences of the Rust libraries inside"
-  set -- "$ROOT/crates/xdive-daemon/Cargo.toml"
+  set -- "$ROOT/crates/xdive-daemon/Cargo.toml" "$ROOT/tools/play-moments/do-work/rust/Cargo.toml"
   for entry in $ENGINES; do
     set -- "$@" "$ROOT/${entry%%:*}/Cargo.toml"
   done

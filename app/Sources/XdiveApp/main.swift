@@ -150,6 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
     var screenLayerHotkey: Hotkey?
+    var wheelHotkey: Hotkey?
     var stepBackHotkey: ModifierChordHotkey?
     private var triggerHotkeys: [Hotkey] = []
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
@@ -313,6 +314,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let stepBack = StepBack(window: surfaceViewer, desktops: surfaceViewer.controller, overlay: state.overlay, handOver: handOver)
             state.overlay.cursors.onEverybody = { [weak stepBack] in stepBack?.open() }
             self.stepBack = stepBack
+        }
+        state.onOpenMenu = { [weak self] in
+            guard let self, !isPopoverShown, commandPanel?.isVisible != true else { return }
+            showCommandBox()
         }
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
@@ -487,6 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let expandedSectionOpen = state.coordinatorChatExpanded || state.addPeerLauncherOpen
         let maxCeiling = PopoverView.maxHeightCeiling(
             screenMaxHeight: screenMaxHeight,
+            makerOpen: state.withMoments { $0.makerOpen },
             expandedSectionOpen: expandedSectionOpen,
             customHeight: state.popoverCustomHeight
         )
@@ -977,7 +983,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mouseMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let globalMouse = NSEvent.addGlobalMonitorForEvents(matching: mouseMask, handler: { [weak self] _ in
             guard let self else { return }
-            if self.popoverAnchor.isFloating { return }
+            if self.popoverAnchor.isFloating || MainActor.assumeIsolated({ ShareList.isOpen.value }) { return }
             let clickLoc = NSEvent.mouseLocation
             if let btn = self.statusItemButtonScreenFrame(), btn.contains(clickLoc) {
                 return
@@ -991,7 +997,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let localMouse = NSEvent.addLocalMonitorForEvents(matching: mouseMask, handler: { [weak self, weak panel] event in
             guard let self, let panel, panel.isVisible else { return event }
-            if self.popoverAnchor.isFloating { return event }
+            if self.popoverAnchor.isFloating || MainActor.assumeIsolated({ ShareList.isOpen.value }) { return event }
             if let btn = self.statusItemButtonScreenFrame(), btn.contains(NSEvent.mouseLocation) {
                 return event
             }
@@ -1017,6 +1023,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let localKey = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak panel] event in
             guard let self, let panel, panel.isVisible, event.window === panel else { return event }
             if event.keyCode == 53 {
+                if self.state.withMoments({ $0.stops(event) }) { return nil }
                 if MainActor.assumeIsolated({ self.state.aiList.stepBack() }) { return nil }
                 if self.popoverAnchor.isMentionPickerOpen {
                     self.popoverAnchor.onDismissMentionPicker?()
@@ -1074,6 +1081,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popoverPanel = nil
         popoverHostController = nil
         popoverScreen = nil
+        state.withMoments { $0.makerOpen = false }
         state.setPopoverOpen(false)
         isShown()
     }
@@ -1090,6 +1098,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let expandedSectionOpen = state.coordinatorChatExpanded || state.addPeerLauncherOpen
         let maxCeiling = PopoverView.maxHeightCeiling(
             screenMaxHeight: screenMaxHeight,
+            makerOpen: state.withMoments { $0.makerOpen },
             expandedSectionOpen: expandedSectionOpen,
             customHeight: state.popoverCustomHeight,
             listIsTall: state.aiListIsTall
@@ -1250,6 +1259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopHotkey = nil
         openHotkey = nil
         screenLayerHotkey = nil
+        wheelHotkey = nil
         stepBackHotkey = nil
         triggerHotkeys = []
         var taken: [String] = []
@@ -1298,7 +1308,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            down: { [weak self] in self?.toggleScreenLayerInteractive() }, up: {})
             if d.registered { screenLayerHotkey = d }
         }
-        let own = [c.talk, c.stop, c.open, Shortcut("cmd+shift+d")].compactMap { $0 }
+        if let wheel = c.wheel {
+            let w = Hotkey(id: 5, shortcut: wheel, down: { [weak self] in self?.state.withMoments { $0.openWheel() } },
+                           up: { [weak self] in self?.state.withMoments { $0.wheel.letGo() } },
+                           cancel: { [weak self] in self?.state.withMoments { $0.wheel.close() } })
+            if w.registered { wheelHotkey = w } else { taken.append(wheel.display) }
+        }
+        let own = [c.talk, c.stop, c.open, c.wheel, Shortcut("cmd+shift+d")].compactMap { $0 }
         let bound = MainActor.assumeIsolated { state.profileTriggers.hotkeys(taken: own) }
         triggerHotkeys = bound.enumerated().compactMap { n, trigger in
             let key = Hotkey(id: 100 + UInt32(n), shortcut: trigger.shortcut,
@@ -1314,6 +1330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ n: Notification) {
         MainActor.assumeIsolated {
+            state.moments.appCloses()
             state.stopCoordinatorDecisionPolling()
             surfaceViewerController?.close()
             state.actorSurfaceHub.shutdown()
@@ -1404,6 +1421,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             check.target = u
             check.isEnabled = u.menuEnabled
             m.addItem(check)
+            m.addItem(.separator())
+        }
+        if state.withMoments({ $0.isOn }) {
+            let stop = NSMenuItem(title: "Stop what’s playing", action: #selector(Moments.stop), keyEquivalent: "")
+            stop.target = state.withMoments { $0 }
+            m.addItem(stop)
             m.addItem(.separator())
         }
         m.addItem(talkModeMenu())

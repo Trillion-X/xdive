@@ -7,6 +7,7 @@
     "To use the screen, call xdive_act with the words you see on it, like click \"Send\". xdive_observe gives you a picture of the screen, xdive_elements the names on it.",
     "To show the person something on their screen, call xdive_mark with the words on it, like at \"Send\". Your cursor circles it. Do this whenever you talk about something they can see.",
     "To say something out loud, call xdive_say with one or two short sentences. To ask the person to choose, call xdive_decisions with a title and choices. To see who else is here, call xdive_actors.",
+    "When they wish for something to happen on their screen, now, whenever something else happens or at a time they say, make it with xdive_moments: coins at a sale, a rooster at seven, a cat that sleeps in the corner, a crown on their pointer, a small game, a mode for writing. xDive waits for what starts it, so you never wait or watch for it.",
     "The person can stop you at any time. A refusal says why, and what to do next."
   ],
   "tools": [
@@ -378,7 +379,7 @@
       "id": "xdive_change_ai",
       "daemon_op": "change_ai",
       "mcp_exposed": true,
-      "description": "Gives an AI, or you, another name or face, when the person asks for it.",
+      "description": "Gives an AI, or you, another name or face, when the person asks for it. What the person’s own pointer should wear is a moment: xdive_moments.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1153,6 +1154,92 @@
           "remove": {
             "type": "string",
             "description": "The id of one of your own tours, to take it away."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_moments",
+      "daemon_op": "moments_{do}",
+      "mcp_exposed": true,
+      "description": "Moments: whatever should happen on the person's screen by itself, to see, to hear or to play with. A sentence like “when a guest comes, roll out a red carpet”, “every morning at seven a rooster”, “a cat that sleeps in the corner until I pet it”, “a crown on my pointer until tonight”, “a little game with darts” or “a mode for reading” is a wish for one, also when it names something xDive has already, such as a knock, a cursor or a sound. Make it as soon as they ask, and only when they ask. xDive waits for what starts it: never wait, listen or watch for it yourself. To make one, do \"make\" with `words`, their whole wish in their own words. You get back how a moment is written, and those that come close. Then do \"make\" again with your `row`. To change one: \"find\" it, then \"change\" it with its `id` and their `words`, and send the whole `row` back the same way. Mend what comes back as wrong. It stays off until the person switches it on, so end by telling them its name and that it waits in xDive's menu.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "do"
+        ],
+        "properties": {
+          "do": {
+            "type": "string",
+            "enum": [
+              "find",
+              "read",
+              "make",
+              "change",
+              "play",
+              "stop",
+              "forget",
+              "tell",
+              "people",
+              "send"
+            ],
+            "description": "play shows one now, stop ends one or, without `id`, all. forget hides yours. tell: what xDive can't see, like a sale. people: who is here."
+          },
+          "id": {
+            "type": "string",
+            "description": "Which moment, as find says it. For read, change, play, stop, forget and send."
+          },
+          "words": {
+            "type": "string",
+            "description": "find: what to look for. make: what should happen. change: what should be different."
+          },
+          "row": {
+            "type": "object",
+            "description": "make or change: the whole moment as you wrote it, after you asked with `words`."
+          },
+          "event": {
+            "type": "object",
+            "description": "tell: what really happened, like {\"on\": \"sale\", \"amount\": 25, \"id\": \"order-17\"}. The same id counts once."
+          },
+          "choices": {
+            "type": "string",
+            "enum": [
+              "picture",
+              "sound",
+              "song",
+              "effect",
+              "moment",
+              "material",
+              "style",
+              "force",
+              "move",
+              "look",
+              "light",
+              "place",
+              "event",
+              "who",
+              "step"
+            ],
+            "description": "find: the words of this kind that a row may use, with `words` to narrow them."
+          },
+          "put": {
+            "type": "object",
+            "description": "change: only one place in the row, like {\"at\": \"do.0.for\", \"value\": 3000}."
+          },
+          "blanks": {
+            "type": "object",
+            "description": "change or send: what is filled in, by name. null makes one as it came."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "send: friends' names, as people says them. Left out: everybody here. Only when your person asked for it. The friend is asked first."
+          },
+          "undo": {
+            "type": "boolean",
+            "description": "change or forget: takes your last step back."
           }
         }
       }

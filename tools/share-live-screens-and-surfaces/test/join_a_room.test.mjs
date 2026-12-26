@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { decryptDataEnvelope, deriveRoomKeys, verifySdpMessage } from '../do-work/e2ee_crypto.mjs';
 import { checkConnectionProof } from '../do-work/person_key.mjs';
 import { createSignalServer } from '../do-work/signal_server.mjs';
+import { openCore } from '../../play-moments/do-work/moments.mjs';
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
 const spec = JSON.parse(read('../read-data/join-a-room.json'));
@@ -24,6 +25,25 @@ test('the worked keys, signatures and sealed message are what the rooms make', a
   const { f, room_id: roomId, signed_by: person_key, sdp_sig, person_sig } = examples.host_proof;
   assert.equal(await checkConnectionProof({ roomId, message: { from_actor: 'ana', person_key, sdp_sig, person_sig }, hostId: 'ana', hostFingerprint: f }), f);
   assert.deepEqual(await decryptDataEnvelope({ keys, envelope: examples.sealed.wire.envelope, asJson: true }), examples.sealed.opens_to);
+});
+
+test('the moment in the spec really plays: a friend is asked about it, says yes, and sees and hears it', async () => {
+  const { message } = spec.messages.moment_ask;
+  const told = read('../JOIN-A-ROOM.md').match(/\{"type":"moment","say":"ask"[\s\S]*?\}\]\}\}/)[0];
+  assert.deepEqual(JSON.parse(told).row, message.row, 'the guide shows the same one');
+
+  const core = await openCore();
+  assert.deepEqual(core.check(message.row).problems.filter((problem) => problem.weight !== 'note'), []);
+  const { friends } = core.friends('open', { kept: null });
+  const ask = (what, more) => core.friends(what, { friends, now: 1_000_000, midnight: 2_000_000, state: { busy: [] }, ...more }).out;
+  ask('people', { people: [{ id: 'ben', name: 'Ben', may: true }], may_send: true });
+  const [card] = ask('hear', { from: 'ben', message: { ...message, id: 'one' } });
+  assert.equal(card?.c, 'card', JSON.stringify(card));
+  const play = ask('answer', { from: 'ben', shown: card.shown, choice: 'once' }).find((one) => one.c === 'play');
+  const stage = core.open({ wide: 1440, tall: 900, seed: 7 });
+  const said = [...core.start(stage, play.row, { event: play.event, by: play.by }).out, ...core.step(stage, 500).out];
+  assert.equal(said.filter((one) => one.c === 'show').length, message.row.do[0].with.many, 'every coin falls');
+  assert.equal(said.filter((one) => one.c === 'sound').length, 1);
 });
 
 test('the limits and the two lanes are the page\'s own', () => {

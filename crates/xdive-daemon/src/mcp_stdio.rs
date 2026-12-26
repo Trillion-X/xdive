@@ -447,13 +447,21 @@ pub(crate) fn dispatch_tool_call(ctx: &McpSessionContext, tool_name: &str, args:
     };
     let mut ask = args.clone();
     ask.extend(tool.always.clone());
+    let op = match tool.op(&mut ask) {
+        Ok(op) => op,
+        Err(why) => return tool_error_result(&why),
+    };
     let answer = match tool_name {
         "xdive_listen" => ctx.call_control("listen", &ask).map(|heard| format_listen_result(&heard)),
         "xdive_say" => say(ctx, ask),
         "xdive_decisions" => decisions(ctx, &ask),
-        _ => ctx.call_control(&tool.daemon_op, &ask),
+        _ => ctx.call_control(&op, &ask),
     };
-    answer.map_or_else(|why| tool_error_result(&why), tool_answer)
+    let mut said = answer.map_or_else(|why| tool_error_result(&why), tool_answer);
+    if let Some(Value::String(words)) = said.pointer_mut("/content/0/text") {
+        *words = tool.in_its_name(words);
+    }
+    said
 }
 
 /// Says it, and with `wait_s` hears what the person answers.
@@ -536,7 +544,7 @@ pub(crate) fn manifest() -> &'static DaemonToolsManifest {
 #[derive(serde::Deserialize)]
 pub(crate) struct DaemonToolEntry {
     pub id: String,
-    /// What the service is asked to do.
+    /// What the service is asked to do. `moments_{do}`: the tool does several things, and the AI's `do` says which.
     daemon_op: String,
     #[serde(default)]
     mcp_exposed: bool,
@@ -552,6 +560,28 @@ pub(crate) struct DaemonToolEntry {
     pub description: String,
     #[serde(rename = "inputSchema", alias = "input_schema", default = "default_tool_schema")]
     pub input_schema: Value,
+}
+
+impl DaemonToolEntry {
+    /// The words `do` can be, when it does several things.
+    fn deeds(&self) -> impl Iterator<Item = &str> {
+        let deeds = self.input_schema["properties"]["do"]["enum"].as_array().filter(|_| self.daemon_op.contains("{do}"));
+        deeds.into_iter().flatten().filter_map(Value::as_str)
+    }
+
+    fn op(&self, ask: &mut Map<String, Value>) -> Result<String, String> {
+        if !self.daemon_op.contains("{do}") {
+            return Ok(self.daemon_op.clone());
+        }
+        let wanted = ask.remove("do").unwrap_or_default();
+        let deed = self.deeds().find(|deed| wanted == *deed);
+        deed.map(|deed| self.daemon_op.replace("{do}", deed)).ok_or_else(|| format!("Say what to do. `do` is one of: {}.", self.deeds().collect::<Vec<_>>().join(", ")))
+    }
+
+    /// The AI hears the name it knows the tool by, never the service's own word for it.
+    fn in_its_name(&self, words: &str) -> String {
+        self.deeds().fold(words.to_string(), |words, deed| words.replace(&self.daemon_op.replace("{do}", deed), &format!("{} with do: \"{deed}\"", self.id)))
+    }
 }
 
 fn default_tool_schema() -> Value {
@@ -694,6 +724,25 @@ mod tests {
         assert_eq!((&asked["op"], &asked["title"]), (&json!("decision_put"), &json!("Send it?")));
         assert_eq!(asked["choices"], json!(["Later", { "id": "yes", "label": "Yes" }]));
         assert!(!asked.to_string().contains("touch") && asked.get("rule_pattern").is_none(), "{asked}");
+    }
+
+    #[test]
+    fn one_tool_that_does_several_things_is_called_by_its_own_name() {
+        let (mut ctx, told) = connected("deeds");
+        let mut call = |arguments: Value| {
+            let params = json!({ "name": "xdive_moments", "arguments": arguments });
+            handle_jsonrpc_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }), &mut ctx).unwrap()["result"].clone()
+        };
+        call(json!({ "do": "make", "words": "rain" }));
+        let asked = told.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((&asked["op"], &asked["words"], asked.get("do")), (&json!("moments_make"), &json!("rain"), None));
+        for wrong in [json!({}), json!({ "do": "dance" })] {
+            let refused = call(wrong);
+            assert_eq!(refused["isError"], true);
+            assert!(refused["content"][0]["text"].as_str().unwrap().contains("find, read, make"), "{refused}");
+        }
+        let tool = manifest().tools.iter().find(|tool| tool.id == "xdive_moments").unwrap();
+        assert_eq!(tool.in_its_name("Send it with moments_make. moments_find lists them."), "Send it with xdive_moments with do: \"make\". xdive_moments with do: \"find\" lists them.");
     }
 
     #[test]

@@ -168,6 +168,20 @@ there, the same way. Others do that for you, so the first thing you get may be m
 - `body.effects.hide_refs` is the eraser: names of lines to take away, or the `id` of a mark, which means all of its lines. It
   counts only for lines by the same sender.
 
+**A moment** is confetti, a sticker or a small game for one person. It goes on the control lane, to that person only:
+
+    {"type":"moment","say":"ask","id":"<new and random>","row":{"name":"Gold rain","words":"It rains gold.",
+     "do":[{"play":"picture:gold-coin","for":4000,"with":{"many":24,"force":"fall"}},{"play":"sound:coin-pour"}]}}
+
+- They are asked first. Until they say yes, nothing of it shows, moves or sounds.
+- You hear what became of it: `{"type":"moment","say":"answer","id","answer"}` with `playing`, `waiting`, `not-now`, `stopped`
+  or `too-much`. Nobody says when it ends by itself. If you get an `ask` and can't show moments, answer `not-now`.
+- It hears only what happens to its own things, the time, and that nobody is there. Any other trigger is taken out.
+- It may be there as long as their yes allows, 20 seconds for a small one. Then it ends, with its goodbye, whatever the row says.
+- `{"type":"moment","say":"stop","id"}` takes back one you sent.
+- `row` is one row as `tools/play-moments/THE-FORMAT.md` says. A picture is the name of one that ships, or its bytes in `pieces`, a
+  list of names to base64. No links. The whole message is at most 180,000 bytes. `by` may name an AI that works with you.
+
 Other values of `event_type` are stickers and cards on the board. Whatever you don't know, ignore. Don't close the connection over it.
 
 ## 7. Pictures and sound

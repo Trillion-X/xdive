@@ -833,6 +833,8 @@ final class AppState: ObservableObject {
     /// Handles chrome/host trigger operations (`undock`, `dock`, `toggle_dock`, `show_everyone`, `view_surfaces`).
     var onChromeTrigger: ((String, [String: JSONValue]) -> Void)?
 
+    /// Shows the menu, wherever it is shown now.
+    var onOpenMenu: (() -> Void)?
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
     var onPeerMessageToast: ((String, String, String?, String?, String?, String?, String) -> Void)?
@@ -971,6 +973,7 @@ final class AppState: ObservableObject {
     /// Live Screen Sharing (V80-22) and Phase S2 Isolated Actor Surface Streaming Hub.
     @MainActor lazy var surfaceShare: LiveSurfaceShareController = LiveSurfaceShareController(appState: self)
     @MainActor lazy var actorSurfaceHub: ActorSurfaceStreamHub = .shared
+    @MainActor lazy var moments = Moments.of(self)
 
     /// Plan 2 thin open-DATA controllers (Party presence, Profile triggers, Chimes & schedules, Tool rules, Spatial chrome placement).
     @MainActor lazy var partyPresence: PartyPresenceController = PartyPresenceController { [weak self] payload in
@@ -989,7 +992,7 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
-            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
+            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open || companion.wheel != oldValue.wheel {
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
@@ -2417,7 +2420,7 @@ final class AppState: ObservableObject {
         let eventID = "room:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
         recordCoordinatorMessage(id: eventID, role: "user", text: t, partial: false, modality: "typed")
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !(await self.moments.takes(typed: t)) else { return }
             let ok = await self.steerPeers(targetIDs: [], text: t)
             if !ok {
                 self.peerDispatchError = "No AI could be reached. Click + to add one."
@@ -2535,6 +2538,7 @@ final class AppState: ObservableObject {
     /// Handles incoming peer & room activity WebSocket events (`state`, `actors:updated`, `actor:update`, `desk:event`).
     func handleCoordinatorActivityEvent(type: String, payload: [String: Any], now: Date = Date()) {
         let lower = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        Moments.hear(lower, payload, in: self)
         switch lower {
         case "state":
             let stateObj = (payload["state"] as? [String: Any]) ?? payload
@@ -3535,6 +3539,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        Moments.appStops(self)
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         heardVoiceActive = false
         liveVoicePartialText = ""

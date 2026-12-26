@@ -990,7 +990,7 @@ public final class RoomVideoSender {
             if let id = data["actor_id"] as? String { personLeft(id, session: data["session_id"] as? String) }
         case "acl.updated":
             guard let id = data["actor_id"] as? String else { break }
-            if id == selfID { mayPoint = Self.mayPoint(data) } else if isGuest { others.people[id]?.mayPoint = Self.mayPoint(data) }
+            if id == selfID { mayPoint = Self.mayPoint(data) } else { others.people[id]?.mayPoint = Self.mayPoint(data) }
             if !mayPoint, isGuest { setTalking(false) }
         default:
             break
@@ -1040,7 +1040,7 @@ public final class RoomVideoSender {
     private func announce(_ peer: [String: Any]) {
         guard isRunning, let id = peer["actor_id"] as? String, id != selfID, !refused.contains(id) else { return }
         if let name = peer["display_name"] as? String, !name.isEmpty { names[id] = name }
-        if isGuest { others.people[id] = .init(name: names[id], mayPoint: peer["is_host"] as? Bool == true || Self.mayPoint(peer)) }
+        others.people[id] = .init(name: names[id], mayPoint: peer["is_host"] as? Bool == true || Self.mayPoint(peer), key: others.people[id]?.key)
         let session = peer["session_id"] as? String
         if let link = links[id], link.session == session { link.leftRoom = false }
         let opens = RoomPeerRules.opensPair(selfID: selfID, remoteID: id)
@@ -1189,6 +1189,7 @@ public final class RoomVideoSender {
         let isHost = from == hostID && hostFingerprint != nil
         let isTrue = RoomPersonProof.isTrue(in: message, roomID: target?.roomID ?? "", mustBe: isHost ? hostFingerprint : nil)
         if isHost, !isTrue { onWrongHost?() }
+        if isTrue { others.people[from, default: .init(mayPoint: false)].key = message["person_key"] as? String }
         return isTrue
     }
 
@@ -1358,6 +1359,7 @@ public final class RoomVideoSender {
     /// A person's connection ends: it closes, and the daemon is told who left (and whether they were removed).
     private func dropLink(_ id: String, removed: Bool) {
         names[id] = nil
+        others.people[id] = nil
         earlyAddresses.forget(id)
         guard let link = links[id] else { return }
         offers.close(link.connectionID)
@@ -1382,15 +1384,15 @@ public final class RoomVideoSender {
     }
 
     /// The daemon's message for friends: to one person, or to everyone (toActor nil). The cursor lane keeps only
-    /// the newest message per person; the control lane keeps every message, in order. Nothing goes to a person
+    /// the newest message per person and type (the service sends only cursors there); the control lane keeps every message, in order. Nothing goes to a person
     /// whose connection has not been checked.
-    public func deliverRoomMessage(toActor: String?, fromActor: String?, lane: String, payload: String) {
+    public func deliverRoomMessage(toActor: String?, fromActor: String?, lane: String, type: String = "", payload: String) {
         guard isRunning else { return }
         let recipients = RoomFrames.recipients(toActor: toActor, people: links.values.map { (id: $0.remoteID, checked: $0.checked) })
         for link in links.values where recipients.contains(link.remoteID) {
             switch lane {
             case "cursor":
-                link.cursor.record(actor: fromActor ?? "", payload: payload, now: Self.now())
+                link.cursor.record(actor: fromActor ?? "", type: type, payload: payload, now: Self.now())
             case "control":
                 link.queuedControl.append(payload)
             default:
@@ -1422,7 +1424,7 @@ public final class RoomVideoSender {
 
     /// Shows everybody in the room what this person did on this screen, in the page's own shapes, sealed with the room's key.
     public func show(_ pointing: Pointing, on screen: RoomScreen) {
-        guard isRunning, mayPoint, let target, let key = RoomFragmentLink.base64URLDecode(target.e2eeKey) else { return }
+        guard isRunning, mayPoint else { return }
         var event: [String: Any] = ["actor_id": selfID, "surface_id": screen.surfaceID]
         var lane = "control"
         switch pointing {
@@ -1440,20 +1442,58 @@ public final class RoomVideoSender {
             event["kind"] = "erase"
             event["item_id"] = id
         }
-        sealedCount += 1
-        guard let plain = try? JSONSerialization.data(withJSONObject: ["type": "overlay.event", "event": event]),
-              let envelope = try? RoomDataSeal.seal(
-                  plain, keyData: key, roomID: target.roomID, surfaceID: screen.surfaceID, actorID: selfID, seq: sealedCount),
-              let sealed = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(envelope)),
-              let wire = try? JSONSerialization.data(withJSONObject: ["encrypted": true, "envelope": sealed])
-        else { return }
-        let text = String(decoding: wire, as: UTF8.self)
+        guard let text = seal(["type": "overlay.event", "event": event], on: screen.surfaceID) else { return }
         switch pointing {
         case .drew(let id, _): drawn.append((id, text))
         case .tookBack(let id): drawn.removeAll { $0.id == id }
         case .at, .left: break
         }
         deliverRoomMessage(toActor: nil, fromActor: selfID, lane: lane, payload: text)
+    }
+
+    /// Locks a message with the room's key.
+    private func seal(_ message: [String: Any], on surfaceID: String) -> String? {
+        guard let target, let key = RoomFragmentLink.base64URLDecode(target.e2eeKey) else { return nil }
+        sealedCount += 1
+        // On the host's Mac the service seals too, under the same name, and counts from 1. No number may be used twice.
+        let seq = isGuest ? sealedCount : 1 << 40 + sealedCount
+        guard let plain = try? JSONSerialization.data(withJSONObject: message),
+              let envelope = try? RoomDataSeal.seal(plain, keyData: key, roomID: target.roomID, surfaceID: surfaceID, actorID: selfID, seq: seq),
+              let sealed = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(envelope)),
+              let wire = try? JSONSerialization.data(withJSONObject: ["encrypted": true, "envelope": sealed])
+        else { return nil }
+        return String(decoding: wire, as: UTF8.self)
+    }
+
+    // MARK: Moments from friends
+
+    /// Somebody a moment can go to: their connection was checked. `id` is good in this room only, `key` lasts.
+    public struct Friend: Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let key: String?
+        public let may: Bool
+    }
+
+    /// A message of the type `moment`, and whose checked connection brought it.
+    public var onMoment: (@MainActor (_ room: String, _ from: String, _ message: [String: Any]) -> Void)?
+    public var openRoomID: String? { isRunning ? target?.roomID : nil }
+    /// Whoever only watches may send none.
+    public var maySendMoments: Bool { !isGuest || mayPoint }
+    public var friends: [Friend] {
+        guard isRunning else { return [] }
+        return others.people.compactMap { id, person in
+            links[id]?.checked == true ? Friend(id: id, name: person.name ?? "", key: person.key, may: person.mayPoint) : nil
+        }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+    }
+    /// Somebody came, left, or may do something else now.
+    public func onFriends(_ changed: @escaping @MainActor () -> Void) { others.peopleChanged = changed }
+
+    /// To one person. `control` brings every message, in order. `cursor` is the fast lane: only the newest of this type counts,
+    /// some never arrive, and nothing goes in parts there, so it is for small messages.
+    public func tell(_ message: [String: Any], to id: String, lane: String = "control") {
+        guard isRunning, let text = seal(message, on: "*") else { return }
+        deliverRoomMessage(toActor: id, fromActor: selfID, lane: lane, type: message["type"] as? String ?? "", payload: text)
     }
 
     private func flushLanes(_ link: RoomViewerLink) {
@@ -1476,8 +1516,10 @@ public final class RoomVideoSender {
         // A long message comes in parts.
         guard isRunning, link.checked, let target, case .whole(let text) = link.joiner.accept(text, at: Self.now() * 1000) else { return }
         let key = RoomFragmentLink.base64URLDecode(target.e2eeKey)
-        if let key, let said = RoomOthers.open(text, roomID: target.roomID, key: key),
-           said["type"] as? String == "not_watching" {
+        let said = key.flatMap { RoomOthers.open(text, roomID: target.roomID, key: $0) }
+        if let said, said["type"] as? String == "moment" {
+            if others.people[link.remoteID]?.mayPoint == true { onMoment?(target.roomID, link.remoteID, said) }
+        } else if let said, said["type"] as? String == "not_watching" {
             let before = link.shows
             link.shows = said
             for (surfaceID, share) in shares where RoomPictureSize.asked(in: before, for: surfaceID) ?? .full != link.size(of: surfaceID) {
@@ -1640,6 +1682,7 @@ public final class RoomVideoSender {
     private func personLeft(_ id: String, session: String?) {
         guard id != selfID, let link = links[id] else {
             names[id] = nil
+            others.people[id] = nil
             earlyAddresses.forget(id)
             return
         }
@@ -1803,7 +1846,7 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     var dataChannels: [RTCDataChannel] = []
     /// The open channels by lane: "cursor" and "control".
     var lanes: [String: RTCDataChannel] = [:]
-    /// The newest cursor per person on this connection (see RoomCursorLane).
+    /// The newest message per person and type on the fast lane of this connection (see RoomCursorLane).
     var cursor = RoomCursorLane()
     var queuedControl: [String] = []
     var offerWatch: Task<Void, Never>?

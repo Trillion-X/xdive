@@ -1,0 +1,16 @@
+{
+  "kind": "tool-card",
+  "id": "tool:play-moments",
+  "label": "Play moments: anything fun that happens on a screen, as one row of plain data",
+  "job": "Make something fun happen on a screen: rain, stickers, modes, takeovers, games, sounds and words. One row says when, what, who, where and how. A person makes one by changing words in a sentence, an AI writes one, and both can change, save and share every ready-made one. One core decides what happens and one player draws it, in a Mac app, a live show or a web page. Nothing plays without a yes for what it does, and one action stops everything.",
+  "status": "active",
+  "how_to_run": "Show it: serve this folder and open show/gallery.html. Write a row with THE-FORMAT.md and check it with node do-work/moments.mjs check <file>. Host it: show/stage.mjs in a page, do-work/moment-stage-swift in a Mac app, the crate do-work/rust in a service; HOW-THE-PARTS-TALK.md has the messages. After changing rows run node do-work/build.mjs data. Tests: cargo test --release in do-work/rust, node --test test/*.test.mjs, swift test in do-work/moment-stage-swift.",
+  "needs": [
+    "A browser with WebGL 2, or macOS 14 or later",
+    "Rust and Node 22 only to change the core"
+  ],
+  "placements": [
+    "placement:your-computer"
+  ],
+  "records": []
+}

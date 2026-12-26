@@ -1,0 +1,21 @@
+{"what": "One moment on several computers: its times, its sizes, and what is said when somebody is missing. value: a number, or [least, most]",
+ "rows": {
+  "frame-ms": {"words": "The shortest time between two pictures of where things are", "value": 33},
+  "frame-bytes-a-second": {"words": "How much those pictures may take in a second. Big ones come less often", "value": 28000},
+  "message-bytes": {"words": "The longest single message", "value": 15000},
+  "hand-ms": {"words": "The shortest time between two places of a pointer", "value": 16},
+  "beat-ms": {"words": "Who has nothing to say says so this often, so the others know the line holds", "value": 400},
+  "behind-ms": {"words": "How far behind the newest picture a friend’s screen draws, as little as the line allows", "value": [50, 120]},
+  "guess-ms": {"words": "How long a thing flies on by itself when pictures are missing", "value": 150},
+  "look-back-ms": {"words": "How long ago the picture may be in which a friend pressed something", "value": 800},
+  "speech-ms": {"words": "How much there may be to say out loud. More than that is left out", "value": 12000},
+  "late-sound-ms": {"words": "A short sound that is later than this is left out", "value": 500},
+  "silent-ms": {"words": "Silence for this long, and everybody waits", "value": 2000},
+  "patience-ms": {"words": "At the start this long is nothing to speak of", "value": 1000},
+  "gone-ms": {"words": "Silence for this long, and somebody is gone", "value": 20000},
+  "bye-ms": {"words": "How long it says who left", "value": 2500},
+  "word-ms": {"words": "A pause this long between two letters begins a new word", "value": 2000},
+  "press": {"words": "What a pressed thing does at once, on the screen of who pressed it", "move": "give"},
+  "waiting": {"words": "Said while the line to somebody is broken", "text": "Waiting for {name}…", "look": "ticket", "size": 0.26, "place": [0.5, 0.5]},
+  "left": {"words": "Said when somebody has gone", "text": "{name} left", "look": "ticket", "size": 0.26, "place": [0.5, 0.5]}
+ }}

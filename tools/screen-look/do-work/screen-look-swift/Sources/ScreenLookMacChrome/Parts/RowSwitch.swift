@@ -54,7 +54,7 @@ public struct SettingsToggleRow: View {
     public var body: some View {
         let rows = look.rows(RowLook.self)
         MacSettingsRow(title: title, subtitle: subtitle, help: help) {
-            switchControl(rows: rows)
+            SwitchButton(title, isOn: isOn, turn: onToggle)
         }
         .background {
             if let well = rows.hoverWell {
@@ -65,16 +65,41 @@ public struct SettingsToggleRow: View {
         }
         .onHover { hovered = $0 }
     }
+}
 
-    @ViewBuilder
-    private func switchControl(rows: RowLook) -> some View {
-        let button = Button {
-            onToggle(!isOn)
-        } label: {
+/// The switch by itself, for something that has no row: on a picture, beside a name. `name` is what a screen reader calls
+/// it. Where nothing beside it says that name, give it a tooltip too.
+public struct SwitchButton: View {
+    private let name: String
+    private let isOn: Bool
+    private let scale: Double
+    private let around: Double
+    private let turn: (Bool) -> Void
+
+    @Environment(\.macLook) private var look
+
+    /// - Parameters:
+    ///   - scale: How big it is drawn, for a place with little room.
+    ///   - around: How far around it a click still counts.
+    public init(_ name: String, isOn: Bool, scale: Double = 1, around: Double = 0, turn: @escaping (Bool) -> Void) {
+        self.name = name
+        self.isOn = isOn
+        self.scale = scale
+        self.around = around
+        self.turn = turn
+    }
+
+    public var body: some View {
+        let (rows, track) = (look.rows(RowLook.self), look.rows(SwitchLook.self))
+        let button = Button { turn(!isOn) } label: {
             CanopySwitchTrack(isOn: isOn)
+                .scaleEffect(CGFloat(scale))
+                .frame(width: CGFloat(track.trackWidth * scale), height: CGFloat(track.trackHeight * scale))
+                .padding(CGFloat(around))
+                .contentShape(Rectangle())
         }
-        .accessibilityLabel(title)
-        .accessibilityValue(isOn ? look.rows(RowLook.self).onWord : look.rows(RowLook.self).offWord)
+        .accessibilityLabel(name)
+        .accessibilityValue(isOn ? rows.onWord : rows.offWord)
 
         if rows.switchPressFeedback {
             button.buttonStyle(TactilePressStyle(isIcon: true))

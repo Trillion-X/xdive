@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moments</title>
+<style>
+  /* Nothing to see until something plays. */
+  :root { color-scheme: normal; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; user-select: none; -webkit-user-select: none; }
+  body { position: relative; }
+</style>
+<body>
+<script type="module">
+// The page an app loads. Calls come in through `window.moments`; everything it says goes out as one object each time.
+import { openFar, openShared } from './far.mjs';
+import { openStage, pagePieces, trial } from './stage.mjs';
+import { openSound } from './sound-in-a-page.mjs';
+import { openCore } from '../do-work/moments.mjs';
+
+const query = new URLSearchParams(location.search);
+const hand = query.has('hand');
+const webkit = window.webkit?.messageHandlers?.moments;
+const view = window.chrome?.webview;
+const framed = window.parent !== window;
+const out = webkit ? (what) => webkit.postMessage(what)
+  : view ? (what) => view.postMessage(what)
+    : framed ? (what) => window.parent.postMessage(what, location.origin) : null;
+// Where no app plays the sound, the page does: a plain browser, or a page that only shows this one.
+const own = (!webkit && !view && !framed) || query.get('sound') === 'page';
+const say = (what) => out?.(what);
+
+const data = await (await fetch(new URL('../built-stored-bytes/data.json', import.meta.url))).json();
+const beside = await pagePieces(data);
+const core = await openCore({ data });
+// Pieces an app hands over with a `play`, such as a person's own picture: `{"picture:my-dog": address}`.
+const handed = {};
+const pieces = (kind, name, points) => handed[`${kind}:${name}`] ?? beside.pieces(kind, name, points);
+const address = (command) => (command.file.includes(':') ? command.file : beside.address(command));
+
+let sound = null;
+const speaker = () => (sound ??= openSound({ address }));
+let wants = { pointer: false, ground: false, keys: false };
+
+const passed = (command) => say(command);
+const host = {
+  sound: (command) => {
+    const file = handed[`${command.kind ?? 'sound'}:${command.name}`] ?? command.file;
+    return own && !hand ? speaker().sound({ ...command, file }) : say({ ...command, file });
+  },
+  hush: (command) => (own && !hand ? sound?.hush(command) : say(command)),
+  say: (command) => (own && !hand ? speaker().say(command) : say(command)),
+  tap: passed, app: passed, tell: passed, count: passed, words: passed, ended: passed,
+  set: (command) => { if (command.name === 'loud') sound?.loud(command.value); say(command); },
+  unset: (command) => { if (command.name === 'loud') sound?.loud(1); say(command); },
+};
+
+// This page's own moments are one stage, each game with friends is another. The app hears of all of them as one.
+const stages = new Map();    // 'own' or the name of a game -> {stage, end, layer, base, needs, boxes, busy}
+// Each stage counts its runs from one. A game's are moved up, so the app never takes one for another.
+const RUNS = 1e5;
+// What the app last said about calm and care holds for a game that begins later too.
+let calmed = query.has('calm') || matchMedia('(prefers-reduced-motion: reduce)').matches;
+let cared;
+// The stage whose thing was pressed last: what is typed goes to it and to no other.
+let pressedOn = null;
+const every = (what, ...given) => [...stages.values()].forEach(({ stage }) => stage?.[what](...given));
+/** The id of a game comes from another computer, so it can never be the name of this page's own stage. */
+const gameOf = (id) => `game ${id}`;
+function hostOf(name, nth) {
+  const one = { base: nth ? ((nth - 1) % 9 + 1) * RUNS : 0, needs: {}, boxes: [], busy: false };
+  stages.set(name, one);
+  const some = (name) => [...stages.values()].some(({ needs }) => needs[name]);
+  // Pieces and runs of two stages may have the same number. To the app they are different ones.
+  const apart = (command) => ({
+    ...command,
+    ...(command.piece !== undefined && { piece: command.piece + nth * 1e8 }),
+    ...(command.run !== undefined && { run: command.run + one.base }),
+  });
+  const own = Object.fromEntries(Object.entries(host).map(([name, tell]) => [name, (command) => tell(apart(command))]));
+  return { ...own,
+    taps(boxes) { one.boxes = boxes.map(apart); say({ c: 'taps', boxes: [...stages.values()].flatMap((all) => all.boxes) }); },
+    wants(needs) {
+      one.needs = needs;
+      const pointers = [...new Set([...stages.values()].flatMap((all) => all.needs.pointers ?? []))];
+      wants = { pointer: some('pointer'), ground: some('ground'), keys: some('keys'), ...(pointers.length && { pointers }), ...(some('front_window') && { front_window: true }) };
+      say({ c: 'wants', ...wants });
+    },
+    rest() {
+      one.busy = false;
+      if (one.end) { stages.delete(name); one.stage.close(); one.layer.remove(); }
+      if (![...stages.values()].some(({ busy }) => busy)) say({ c: 'rest' });
+    },
+  };
+}
+
+let handTime = 0;
+const stage = await openStage({
+  root: document.body, core, data, pieces, host: hostOf('own', 0), clock: hand ? 'hand' : 'screen',
+  seed: Number(query.get('seed') ?? Math.floor(performance.now() * 997) % 100000), me: query.get('me') ?? 'me', scale: Number(query.get('scale') ?? 1), calm: calmed,
+});
+
+// An app's own window lets clicks through, so what it can't see it pushes here. A browser has its own.
+const mine = !webkit && !view;
+let pressed = false;
+const mouse = (event, down) => {
+  if (!mine && down === undefined && !pressed) return;
+  pressed = down ?? pressed;
+  if (down) {
+    const inside = ({ box: [x, y, wide, tall] }) => event.clientX >= x && event.clientX <= x + wide && event.clientY >= y && event.clientY <= y + tall;
+    pressedOn = [...stages.values()].find((one) => one.boxes.some(inside)) ?? pressedOn;
+  }
+  every('pointer', { x: event.clientX, y: event.clientY, down: pressed });
+};
+addEventListener('pointerdown', (event) => mouse(event, true));
+addEventListener('pointerup', (event) => mouse(event, false));
+addEventListener('pointercancel', (event) => mouse(event, false));
+addEventListener('pointermove', (event) => { if (pressed || wants.pointer) mouse(event); });
+// A letter goes into a game only after the person has clicked into it.
+const key = (name, down) => {
+  const to = [...stages.values()].includes(pressedOn) ? pressedOn : stages.size > 1 ? stages.get('own') : null;
+  if (to) to.stage?.key(name, down);
+  else every('key', name, down);
+};
+addEventListener('keydown', (event) => { if (mine && wants.keys && !event.repeat) key(event.key, true); });
+addEventListener('keyup', (event) => { if (mine) key(event.key, false); });
+
+stages.get('own').stage = stage;
+let games = 0;
+
+/** A run's number as the stage knows it, for the one stage it belongs to. A key or nothing is for all of them. */
+function leave(what, which) {
+  for (const one of stages.values()) {
+    if (typeof which === 'number' && Math.floor(which / RUNS) !== one.base / RUNS) continue;
+    if (one.stage) one.stage[what](typeof which === 'number' ? which - one.base : which);
+    // Still being made: it leaves as soon as it is there.
+    else if (which === undefined || which === one.key) one.gone = what;
+  }
+}
+
+window.moments = {
+  async play(row, given = {}) {
+    Object.assign(handed, given.pieces);
+    stages.get('own').busy = true;
+    stage.zoom(given.scale ?? 1);
+    const whole = given.kept?.row ?? (typeof row === 'string' ? data.moments[row] : row);
+    // A test that says nothing of what happened shows what such a thing would bring.
+    const run = stage.start(row, given.test && !given.event ? { ...given, event: trial(whole, data.events) } : given);
+    // So the app can put away what stays up too long.
+    if (run !== undefined) say({ c: 'lasts', run, ...(given.key !== undefined && { key: given.key }), ms: core.call({ do: 'check', row: whole }).lasts ?? null });
+    return run;
+  },
+  /** A game with friends, the same call on every computer: `{id, me, from, people, key, pieces}`. `from` started it. */
+  async game(row, { id, me, from, people, key = id, pieces: brought = {}, scale = 1, ...given }) {
+    // Invited twice is invited once.
+    if (stages.has(gameOf(id))) return undefined;
+    // Pictures that came with an invitation are this game's alone: a friend's "my dog" is not the person's.
+    const theirs = (kind, name, points) => brought[`${kind}:${name}`] ?? pieces(kind, name, points);
+    const layer = Object.assign(document.createElement('div'), { style: 'position:absolute;inset:0;pointer-events:none' });
+    document.body.append(layer);
+    const send = (message, lane, to) => say({ c: 'send', message, lane, ...(to && { to }) });
+    const common = { core, people, me, id, say: send };
+    const end = from === me ? openShared(common) : openFar({ ...common, from, pieces: Object.keys(brought), clock: hand ? () => handTime : () => performance.now() });
+    const its = hostOf(gameOf(id), games += 1);
+    const game = Object.assign(stages.get(gameOf(id)), { end, layer, key, busy: true });
+    const opened = await openStage({ root: layer, core: end, data, pieces: theirs, host: its, clock: hand ? 'hand' : 'screen', me, scale, calm: calmed });
+    game.stage = opened;
+    if (cared) opened.care(cared);
+    const run = opened.start(row, { ...given, key, own: true });
+    if (game.gone) opened[game.gone](key);
+    return run === undefined ? run : run + game.base;
+  },
+  /** What came over the road for a game. `from`: whose checked connection it was. */
+  heard: (message, from) => stages.get(gameOf(message?.id))?.end?.hear(message, from),
+  left: (id, name) => stages.get(gameOf(id))?.end?.left?.(name),
+  data: (rows) => core.data(rows),
+  care: (how) => { cared = how; every('care', how); },
+  hear: (event) => stage.hear(event),
+  fill: (run, blanks) => stage.fill(run, blanks),
+  stop: (which) => leave('stop', which ?? undefined),
+  end: (which) => leave('end', which),
+  keep: () => stage.keep(),
+  front_window: (box) => stage.frontWindow(box),
+  calm: (on) => { calmed = on; every('calm', on); },
+  loud: (value) => speaker().loud(value),
+  pointer: (at, place) => every('pointer', typeof at === 'string' ? { who: at, at: place } : Array.isArray(at) ? { at, down: pressed } : at),
+  ground: (boxes) => stage.ground(boxes),
+  key: (name, isDown = true) => key(name, isDown),
+  step: (ms) => { handTime += ms; return Promise.all([...stages.values()].map((one) => one.stage?.step(ms))); },
+  // Films a moment instead of playing it: nothing is heard, and the clock is the filmer's.
+  film: async (row, given = {}) => { Object.assign(handed, given.pieces); return (await import('./film.mjs')).openFilm({ core, data, pieces, handed, row, given }); },
+};
+// For test/film.mjs: `moments.html?film=cha-ching`, with `&ground=clear` for nothing behind it.
+if (query.has('film')) window.ready = window.moments.film(query.get('film'), { ground: query.get('ground'), seed: Number(query.get('seed') ?? 1) });
+say({ c: 'ready', askers: Object.keys(data.askers) });
+</script>
+</body>
+</html>

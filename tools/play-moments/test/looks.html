@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Looks</title>
+<!--
+  Every look with a short, a long, an Arabic, a Japanese and an emoji text, over a light and a dark desktop.
+  ?look=ticket        one look (or a list: ticket,stamp). Left out: all
+  ?texts=short,long   which texts
+  ?wide=320           how wide each look is
+  ?across=5           cells in a row
+  ?change=1500        at this age every look is given new numbers
+  ?choose=600         at this age every `pick` is told to choose
+  window.check()      every pick, every winner: rests on it, never jumps
+  window.audit()      words cut off anywhere, at two widths, before and after a change
+  window.after()      what `lasts` says around a change that comes late
+  Filmed with film.mjs: ready, step(ms), and said (what did not fit).
+-->
+<style>
+  html, body { margin: 0; background: #333; }
+  main { display: grid; }
+  section { display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; padding: 12px; box-sizing: border-box; }
+  section.light { background: linear-gradient(160deg, #e9eef5, #cfd9e8 55%, #f6f1e7); }
+  section.dark { background: linear-gradient(160deg, #14161c, #262a36 55%, #0b0c10); }
+  /* Something like windows behind, because a look must read over anything. */
+  section::before { content: ''; position: absolute; inset: 14% 34% 36% 6%; border-radius: 10px; background: #fff; opacity: .75;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18); background-image: repeating-linear-gradient(#0000 0 13px, #0002 13px 16px); }
+  section.dark::before { background-color: #1d2029; background-image: repeating-linear-gradient(#0000 0 13px, #fff2 13px 16px); }
+  section > div { position: relative; }
+</style>
+<main></main>
+<script>window.ready = new Promise((done) => { window.isReady = done; });</script>
+<script type="module">
+  import { openLooks } from '../show/looks/looks.mjs';
+
+  const ask = new URLSearchParams(location.search);
+  const rows = await (await fetch('../read-data/looks.json')).json();
+  const looks = await openLooks({ looks: rows, fonts: '../show/looks/fonts/' });
+
+  const TEXTS = {
+    short: 'Nice one!',
+    number: '128 sales today',
+    name: 'Juno joined',
+    long: 'Juno just shipped the thing everybody said would take a month, and it took one afternoon, two coffees and a very patient robot. The room is invited to stand up, make a noise and pretend we always knew it would work. Cake at four, bring a plate, donaudampfschiffahrtsgesellschaft!!',
+    ar: 'وصلت جونو! لقد أنهينا العمل قبل الموعد، فلنحتفل جميعاً',
+    ja: 'ジュノが参加しました。今日もいっしょに楽しくやりましょう！',
+    emoji: '🎉🌮 Party at 5 🚀✨👨‍👩‍👧‍👦 🇯🇵',
+    word: 'Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch',
+    one: '7',
+    credits: 'Made by\nJuno\nPax\nRemy\nNobody was harmed\nExcept one sandwich\nThank you for watching',
+  };
+  const NAMES = {
+    short: ['Juno', 'Pax', 'Remy', 'Ida', 'Oz', 'Bea'],
+    number: ['10', '20', '50', '100', '500', '0'],
+    long: ['Make the tea for everyone in the room', 'Sing', 'Dance like nobody is filming you', 'Nap', 'Buy lunch', 'Tell a joke', 'Walk the dog', 'Pick the music', 'Do the dishes', 'Skip', 'Wear a hat', 'Call mum'],
+    ar: ['سلمى', 'ليلى', 'عمر', 'يوسف'],
+    ja: ['寿司', 'ラーメン', 'カレー', '天ぷら', 'うどん'],
+    emoji: ['🌮', '🍕', '🍣', '🍔', '🥗'],
+    word: ['Supercalifragilisticexpialidocious', 'Yes'],
+    one: ['Only you'],
+  };
+  // A drawn picture, so the cards can be looked at without any file.
+  const sketch = () => {
+    const c = document.createElement('canvas');
+    c.width = 640; c.height = 440;
+    const g = c.getContext('2d');
+    const sky = g.createLinearGradient(0, 0, 0, 440);
+    sky.addColorStop(0, '#6fb3e0'); sky.addColorStop(1, '#ffd9a0');
+    g.fillStyle = sky; g.fillRect(0, 0, 640, 440);
+    g.fillStyle = '#fff2c4'; g.beginPath(); g.arc(470, 150, 60, 0, 7); g.fill();
+    for (const [y, colour, wave] of [[270, '#4e7d5b', 40], [330, '#2f5a48', 26], [390, '#1f3a34', 18]]) {
+      g.fillStyle = colour; g.beginPath(); g.moveTo(0, 440);
+      for (let x = 0; x <= 640; x += 20) g.lineTo(x, y + Math.sin(x / 90 + y) * wave);
+      g.lineTo(640, 440); g.fill();
+    }
+    return c.toDataURL();
+  };
+  const picture = sketch();
+
+  const names = (ask.get('look') ?? Object.keys(rows.rows).join(',')).split(',');
+  const texts = (ask.get('texts') ?? 'short,long,ar,ja,emoji').split(',');
+  const across = Number(ask.get('across') ?? texts.length);
+  const wide = Number(ask.get('wide') ?? Math.floor(innerWidth / across) - 30);
+  const change = ask.has('change') ? Number(ask.get('change')) : null;
+  const choose = ask.has('choose') ? Number(ask.get('choose')) : null;
+  const main = document.querySelector('main');
+  main.style.gridTemplateColumns = `repeat(${across}, ${100 / across}vw)`;
+  const lines = names.length * Math.ceil((texts.length * 2) / across);
+  const tall = Number(ask.get('tall') ?? Math.max(300, Math.floor(innerHeight / Math.min(lines, 3))));
+
+  const made = [];
+  const said = [];
+  let number = 0;
+  for (const name of names) {
+    for (const ground of (ask.get('ground') ?? 'light,dark').split(',')) {
+      for (const key of texts) {
+        number += 1;
+        const cell = document.createElement('section');
+        cell.className = ground;
+        cell.style.height = `${tall}px`;
+        main.append(cell);
+        const holder = document.createElement('div');
+        cell.append(holder);
+        const row = rows.rows[name];
+        const options = { words: TEXTS[key] ?? key, wide, seed: Number(ask.get('seed') ?? 7) + number, calm: ask.has('calm') };
+        if (row?.kind === 'pick') Object.assign(options, { names: NAMES[key] ?? NAMES.short, words: ask.get('words') ?? '' });
+        if (row?.kind === 'card' && (ask.get('picture') ?? '1') === '1' && key !== 'long') options.picture = ask.get('emoji') ? '🌮' : picture;
+        if (ask.get('colour')) options.colour = ask.get('colour');
+        const one = looks.make(name, options);
+        holder.append(one.el);
+        await one.ready;
+        if (one.el.scrollWidth > wide + 2 && !ask.has('loose')) said.push({ name, key, wider: one.el.scrollWidth - wide });
+        made.push({ one, name, key, row, options, changed: false, chosen: false });
+      }
+    }
+  }
+
+  let age = 0;
+  const show = () => {
+    for (const item of made) {
+      item.one.play(age);
+      if (change !== null && !item.changed && age >= change) {
+        item.changed = true;
+        item.one.change({ words: ask.get('to') ?? item.options.words.replace(/\d+/g, (n) => String(Number(n) * 3 + 14)).replace('Nice one!', 'Even nicer!') });
+      }
+      if (choose !== null && item.row.kind === 'pick' && !item.chosen && age >= choose) {
+        item.chosen = true;
+        item.one.choose(Number(ask.get('won') ?? 2) % item.options.names.length, Number(ask.get('ms') ?? rows.rows[item.name].ms ?? 4000));
+      }
+    }
+  };
+  show();
+  window.said = said;
+  window.made = made;
+
+  // Words cut off at any edge, for every look and text, as made and after its words change, at two widths.
+  window.audit = () => {
+    const found = [];
+    const cut = (el) => {
+      const texts = [...el.querySelectorAll('.pm-text')].filter((t) => !t.closest('.pm-reel, .pm-plate[hidden]') && getComputedStyle(t).visibility !== 'hidden');
+      let worst = 0;
+      for (const text of texts) {
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const rects = [...range.getClientRects()].filter((r) => r.width > 1);
+        for (let box = text.parentElement; box && box !== el.parentElement; box = box.parentElement) {
+          const clips = box === el || getComputedStyle(box).overflowX !== 'visible';
+          if (!clips || box.closest('.pm-wheel')) continue;
+          const edge = box.getBoundingClientRect();
+          // A turned look is measured upright, so allow for the tilt.
+          for (const r of rects) worst = Math.max(worst, edge.left - r.left - 6, r.right - edge.right - 6, box.matches('.pm-window') ? 0 : r.bottom - edge.bottom - 8);
+        }
+      }
+      return Math.round(worst);
+    };
+    const names = Object.keys(rows.rows).filter((n) => rows.rows[n].kind !== 'pick');
+    const keys = ['short', 'long', 'ar', 'ja', 'emoji', 'word', 'one', 'credits'];
+    let count = 0;
+    for (const name of names) {
+      for (const wide of [150, 420]) {
+        for (const key of keys) {
+          const one = looks.make(name, { words: TEXTS[key], wide, seed: 3, calm: true });
+          document.body.append(one.el);
+          count += 1;
+          if (cut(one.el) > 0) found.push(`${name} ${key} ${wide}: ${cut(one.el)}px`);
+          one.change({ words: TEXTS[keys[(keys.indexOf(key) + 1) % keys.length]] });
+          if (cut(one.el) > 0) found.push(`${name} ${key}, changed ${wide}: ${cut(one.el)}px`);
+          one.el.remove();
+        }
+      }
+    }
+    said.push({ audited: count, cut: found });
+  };
+
+  // A change that comes after a look has settled: does it still move, and then stop?
+  window.after = () => {
+    const out = {};
+    for (const name of Object.keys(rows.rows).filter((n) => rows.rows[n].kind !== 'pick')) {
+      const one = looks.make(name, { words: '128 sales today', wide: 300, seed: 9 });
+      document.body.append(one.el);
+      for (let age = 0; age <= 8000; age += 100) one.play(age);
+      const settled = one.lasts;
+      one.change({ words: '342 sales today', colour: '#2266cc' });
+      const pending = one.lasts;
+      one.play(60000);
+      const then = one.lasts;
+      for (let age = 60000; age <= 68000; age += 100) one.play(age);
+      out[name] = [settled, pending, then].map((v) => (v === Infinity ? 'on' : Math.round(v)));
+      one.el.remove();
+    }
+    said.push(out);
+  };
+
+  // Every pick, for many sizes and every winner: does it come to rest on the winner, and does it ever jump?
+  window.check = async () => {
+    const out = {};
+    for (const name of Object.keys(rows.rows).filter((n) => rows.rows[n].kind === 'pick')) {
+      const found = { picks: 0, wrong: 0, jumps: 0, worst: 0 };
+      for (const n of [1, 2, 3, 5, 8, 13, 24]) {
+        for (let won = 0; won < n; won += 1) {
+          const names = Array.from({ length: n }, (_, i) => `N${i}`);
+          const one = looks.make(name, { names, wide: 300, seed: 5 + won * 31 + n });
+          document.body.append(one.el);
+          const ms = 4000;
+          one.play(0);
+          const start = one.el.dataset.angle.split(' ').map(Number);
+          one.choose(won, ms);
+          let last = start;
+          const speeds = [];
+          for (let age = 8; age <= ms + 400; age += 8) {
+            one.play(age);
+            const now = one.el.dataset.angle.split(' ').map(Number);
+            speeds.push(now.map((v, i) => v - last[i]));
+            last = now;
+          }
+          found.picks += 1;
+          if (name === 'wheel') {
+            const under = Math.floor(((((-last[0]) % 360) + 360) % 360) / (360 / n));
+            if (under !== won) found.wrong += 1;
+          } else if (name === 'reels') {
+            if (last.some((v) => Math.abs(v - Math.round(v)) > 0.001 || ((Math.round(v) % n) + n) % n !== won)) found.wrong += 1;
+          } else if (last[0] !== won || last[1] !== 1) found.wrong += 1;
+          if (name !== 'cards') {
+            // A jump shows as one step of speed far unlike the step before it.
+            for (let i = 1; i < speeds.length; i += 1) {
+              for (let k = 0; k < speeds[i].length; k += 1) {
+                const change = Math.abs(speeds[i][k] - speeds[i - 1][k]);
+                const limit = name === 'wheel' ? 2.5 : 0.09;
+                found.worst = Math.max(found.worst, Number(change.toFixed(3)));
+                if (change > limit) found.jumps += 1;
+              }
+            }
+          }
+          one.el.remove();
+        }
+      }
+      out[name] = found;
+    }
+    said.push(out);
+  };
+  window.step = (ms) => { age += ms; show(); };
+  window.isReady();
+  if (!navigator.webdriver) {
+    let last = performance.now();
+    const tick = (now) => { window.step(now - last); last = now; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  }
+</script>
+</html>

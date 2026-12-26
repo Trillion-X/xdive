@@ -154,6 +154,8 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published private(set) var isTalking = false
     /// This Mac's own screen in a friend's room, by surface id.
     @Published private(set) var sharedInRoom: String?
+    /// The room of this Mac, and the friend's room it is in.
+    var engines: [RoomVideoSender] { [videoSender, guestRoom] }
     private let mayHearMe: @MainActor () async -> Bool
     private let openWindows: @MainActor () async -> [ActorSurfaceWindowCandidate]
 

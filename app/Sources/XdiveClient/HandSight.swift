@@ -167,7 +167,7 @@ enum HandSight {
 
     /// The loop and what is round it, as you see it: nothing of xdive's, and passwords black. Nil when it may not be taken, or when
     /// it can't be known whether a password shows.
-    static func picture(around loop: CGRect, of pid: pid_t?) async -> Picture? {
+    static func picture(around loop: CGRect, of pid: pid_t?, finest: CGFloat = 1600) async -> Picture? {
         guard CGPreflightScreenCaptureAccess(), let screen = Displays.containing(CGPoint(x: loop.midX, y: loop.midY)),
               case .mask(let focused) = SecureFieldMask.shared.verdict(.screen(front: pid)) else { return nil }
         let bounds = CGRect(x: screen.x, y: screen.y, width: screen.widthPt, height: screen.heightPt)
@@ -176,7 +176,7 @@ enum HandSight {
         guard !area.isEmpty, let content = try? await ScreenCapturer.screenContent(onScreenOnly: true),
               let display = content.displays.first(where: { $0.displayID == screen.id }) else { return nil }
         let filter = ScreenCapturer.displayFilter(display, content: content, includeOwn: false, me: getpid()).filter
-        let scale = min(screen.scale, mostPixels / max(area.width, area.height)), config = SCStreamConfiguration()
+        let scale = min(screen.scale, finest / max(area.width, area.height)), config = SCStreamConfiguration()
         config.sourceRect = area.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
         config.width = Int(area.width * scale)
         config.height = Int(area.height * scale)
@@ -224,8 +224,7 @@ enum HandSight {
     private static let mostlyInside = 0.6
     /// How much of the loop's box a thing fills at least.
     private static let leastPart = 0.05
-    /// What a picture shows round the loop: so many points at least, or a part of its size. And its longest side.
+    /// What a picture shows round the loop: so many points at least, or a part of its size.
     private static let air: CGFloat = 60
     private static let airPart: CGFloat = 0.35
-    private static let mostPixels: CGFloat = 1600
 }

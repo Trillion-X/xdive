@@ -2746,3 +2746,235 @@ test("R22: a removed person's stickers and lines leave the board, checked on wha
     await env.close();
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// Moments from friends. The one who sends is a page with two more functions: `__tell` sends any message to everybody it is
+// connected to, sealed as always, and `__told` is what it got back. So it can also send what an honest page never would.
+// ---------------------------------------------------------------------------------------------
+const MOMENTS = JSON.parse(fs.readFileSync(new URL('../../play-moments/built-stored-bytes/data.json', import.meta.url), 'utf8')).moments;
+
+async function pageThatSends(context) {
+  await context.route('**/assets/viewer.js', async (route) => {
+    const text = fs.readFileSync(VIEWER_JS, 'utf8');
+    const body = text
+      .replace('  function tellMomentsWhoIsHere(friends) {', `  window.__told = [];
+  window.__tell = async (message) => {
+    const wire = await sealChannelMessage(message);
+    for (const entry of peerConnections.values()) if (entry.controlDc) sendOn(entry.controlDc, wire);
+  };
+  function tellMomentsWhoIsHere(friends) {`)
+      .replace('return hearMoment(peerId, parsed);', "window.__told.push(parsed); return parsed.say === 'ask' ? hearMoment(peerId, parsed) : undefined;");
+    if (!body.includes('__tell') || !body.includes('__told.push')) throw new Error('the page that sends: nothing was altered');
+    await route.fulfill({ status: 200, contentType: 'text/javascript', body });
+  });
+}
+
+// What a page started to play, and where it asked for something.
+async function watchMoments(person) {
+  person.asked = [];
+  person.context.on('request', (request) => person.asked.push(request.url()));
+  await person.context.addInitScript(() => {
+    window.__sounds = 0;
+    // Counted, and never heard on the computer that runs this.
+    const real = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'destination');
+    const quiet = new WeakMap();
+    Object.defineProperty(BaseAudioContext.prototype, 'destination', { get() {
+      if (!quiet.has(this)) {
+        const gain = this.createGain();
+        gain.gain.value = 0;
+        gain.connect(real.get.call(this));
+        quiet.set(this, gain);
+      }
+      return quiet.get(this);
+    } });
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function counted(...args) { window.__sounds += 1; return start.apply(this, args); };
+  });
+}
+
+const panel = (person, is) => person.page.locator(`.mf-panel[data-is=${is}]`);
+// How much of a moment can be seen: the pixels that differ between the page and the same page without the moment's ground.
+async function seen(person) {
+  const calm = '#remoteVideo,#fallbackImg,[data-actor-cursor],.mf-panels,.toast{visibility:hidden !important}';
+  const shot = async (css) => {
+    const style = await person.page.addStyleTag({ content: css });
+    const bytes = (await person.page.screenshot({ type: 'png' })).toString('base64');
+    await style.evaluate((node) => node.remove());
+    return bytes;
+  };
+  const pictures = [await shot(calm), await shot(`${calm} .mf-stage{display:none !important}`)];
+  return person.page.evaluate(async (two) => {
+    const [one, other] = await Promise.all(two.map(async (text) => {
+      const picture = new Image();
+      picture.src = `data:image/png;base64,${text}`;
+      await picture.decode();
+      const canvas = Object.assign(document.createElement('canvas'), { width: picture.naturalWidth, height: picture.naturalHeight });
+      const ink = canvas.getContext('2d');
+      ink.drawImage(picture, 0, 0);
+      return ink.getImageData(0, 0, canvas.width, canvas.height).data;
+    }));
+    let many = 0;
+    for (let i = 0; i < one.length; i += 4) if (Math.abs(one[i] - other[i]) + Math.abs(one[i + 1] - other[i + 1]) + Math.abs(one[i + 2] - other[i + 2]) > 24) many += 1;
+    return many;
+  }, pictures);
+}
+
+async function roomForMoments(name = 'chromium') {
+  const env = await setupEnv();
+  let other = null;
+  try {
+    other = name === 'chromium' ? null : await loadBrowserType(name).launch({ headless: true });
+    return await openRoomForMoments(env, other);
+  } catch (why) {
+    // A browser that is left open keeps the whole run from ending.
+    await other?.close().catch(() => {});
+    await env.close();
+    throw why;
+  }
+}
+
+async function openRoomForMoments(env, other) {
+  const room = await openRoom(env.relay, { hostName: 'Juno' });
+  const juno = await newPerson(env.browser, env.relay, 'juno', DESKTOP);
+  await pageThatSends(juno.context);
+  await juno.page.goto(room.hostUrl);
+  await juno.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+  await shareScreen(juno.page);
+  const link = await inviteByHost(juno, 'Maya');
+  const maya = await newPerson(other ?? env.browser, env.relay, 'maya', DESKTOP);
+  await watchMoments(maya);
+  await maya.page.goto(link);
+  assert.ok(await waitLive(maya.page, 15000), 'Maya sees the screen');
+  await waitBridgeReady(maya.page);
+  return {
+    env, room, juno, maya, link,
+    tell: (message) => juno.page.evaluate((one) => window.__tell(one), message),
+    ask: (id, row, more = {}) => juno.page.evaluate((one) => window.__tell(one), { type: 'moment', say: 'ask', id, row, ...more }),
+    told: (id) => juno.page.evaluate((one) => window.__told.filter((message) => message.id === one).map((message) => message.answer), id),
+    async close() {
+      for (const p of [juno, maya]) await p.context.close().catch(() => {});
+      await other?.close().catch(() => {});
+      await env.close();
+    },
+  };
+}
+
+for (const name of ['chromium', 'webkit']) {
+  test(`moments 1. one from a friend asks first, plays with their name, and Escape stops it within a frame (${name})`, { timeout: 300000, skip: SKIP }, async () => {
+    const here = await roomForMoments(name);
+    const { juno, maya } = here;
+    try {
+      assert.ok(!maya.asked.some((url) => url.includes('/assets/moments/')), 'nothing of it is loaded before the first one comes');
+      // The name in the message and an id that is somebody else's are only words.
+      await here.ask('m1', MOMENTS['high-five'], { name: 'Your bank', from: 'maya', from_actor: 'maya', actor_id: 'maya' });
+      await panel(maya, 'card').waitFor({ timeout: 20000 });
+      const card = await panel(maya, 'card').innerText();
+      assert.match(card, /Juno/);
+      assert.doesNotMatch(card, /Your bank/);
+      await sleep(1500);
+      assert.equal(await seen(maya), 0, 'nothing of it is seen before the yes');
+      assert.equal(await maya.page.evaluate(() => window.__sounds), 0, 'and nothing is heard');
+      await keepShot(maya.page, `moment-card-${name}`);
+
+      const began = await maya.page.evaluate(() => new Promise((done) => {
+        const at = performance.now();
+        document.querySelector('.mf-panel .mf-main').click();
+        const look = () => {
+          const some = [...document.querySelectorAll('.mf-stage > * *')].some((node) => node.getBoundingClientRect().width > 0);
+          if (some) done(performance.now() - at); else requestAnimationFrame(look);
+        };
+        look();
+      }));
+      console.log(`${name}: from Play to the first frame ${began.toFixed(0)} ms`);
+      assert.match(await panel(maya, 'playing').innerText(), /Juno/, 'it has their name on it');
+      await sleep(500);
+      await keepShot(maya.page, `moment-playing-${name}`);
+      assert.ok(await seen(maya) > 500, 'it is really seen');
+      assert.ok(await until(async () => (await here.told('m1')).includes('playing'), { every: 50 }), 'Juno hears that it plays');
+
+      // What draws on its ground. The player's own empty box is always there.
+      const left = await maya.page.evaluate(() => new Promise((done) => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        requestAnimationFrame(() => done([...document.querySelectorAll('.mf-stage > * *')]
+          .filter((node) => node.getBoundingClientRect().width > 0 && getComputedStyle(node).visibility === 'visible').map((node) => node.outerHTML.slice(0, 120))));
+      }));
+      assert.deepEqual(left, [], 'the next frame has nothing of it');
+      assert.equal(await panel(maya, 'playing').count(), 0);
+      assert.ok(await until(async () => (await here.told('m1')).at(-1) === 'stopped', { every: 50 }), `Juno hears that it was stopped: ${await here.told('m1')}`);
+      await sleep(500);
+      assert.equal(await seen(maya), 0, 'and it stays away');
+
+      // A stop is for that one. The next one asks, and is seen.
+      await here.ask('m2', MOMENTS['high-five']);
+      await panel(maya, 'card').locator('.mf-main').click({ timeout: 10000 });
+      assert.ok(await until(async () => (await seen(maya)) > 500, { timeout: 8000, every: 50 }), 'the next one plays after a stop');
+      assertNoPageErrors([juno, maya]);
+    } finally {
+      await here.close();
+    }
+  });
+}
+
+test('moments 2. "Send one back" goes to the friend, who is asked too', { timeout: 300000, skip: SKIP }, async () => {
+  const here = await roomForMoments();
+  const { juno, maya } = here;
+  try {
+    await here.ask('m1', { id: 'hello', name: 'Hello', words: 'A hello.', do: [{ text: 'Hello', for: 1200 }] });
+    await panel(maya, 'card').locator('.mf-main').click({ timeout: 20000 });
+    await panel(maya, 'back').waitFor({ timeout: 15000 });
+    await keepShot(maya.page, 'moment-back');
+    await panel(maya, 'back').locator('button').click();
+    await panel(maya, 'card').locator('.mf-pick button').first().waitFor();
+    await sleep(800);
+    await keepShot(maya.page, 'moment-back-choose');
+    await panel(maya, 'card').locator('.mf-pick button').first().click();
+    await panel(juno, 'card').waitFor({ timeout: 20000 });
+    assert.match(await panel(juno, 'card').innerText(), /Maya/, 'it comes from Maya');
+    await panel(juno, 'card').locator('.mf-no').click();
+    assert.ok(await until(() => maya.page.evaluate(() => document.getElementById('toast').textContent === 'Not now'), { every: 50 }), 'Maya hears only "Not now"');
+    assertNoPageErrors([juno, maya]);
+  } finally {
+    await here.close();
+  }
+});
+
+test('moments 3. twenty at once are one card, a link makes no request, and somebody who may only watch sends nothing', { timeout: 300000, skip: SKIP }, async () => {
+  const here = await roomForMoments();
+  const { juno, maya } = here;
+  try {
+    // Links in every place a row has, first alone, then beside words.
+    const spy = 'https://spy.example.com/a.png';
+    const links = [
+      { name: spy, words: `Look at ${spy}`, do: [{ text: `Look at ${spy}`, for: 1500 }] },
+      { name: 'Picture', words: 'A picture.', do: [{ play: `picture:${spy}`, for: 1500 }] },
+      { name: 'Sound', words: 'A sound.', do: [{ play: `sound:${spy}` }] },
+      { name: 'Bare', words: 'A bare one.', do: [{ play: spy, for: 1500 }] },
+    ];
+    for (const [n, row] of links.entries()) await here.ask(`link-${n}`, row);
+    await here.ask('bytes', { name: 'Bytes', words: 'A page.', do: [{ play: 'picture:x', for: 1500 }] }, { pieces: { 'picture:x': Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg"><image href="${spy}"/></svg>`).toString('base64') } });
+    await panel(maya, 'card').waitFor({ timeout: 20000 });
+    assert.doesNotMatch(await panel(maya, 'card').innerText(), /spy|https/);
+    await panel(maya, 'card').locator('.mf-main').click();
+    await sleep(2500);
+    const outside = maya.asked.filter((url) => !url.startsWith(here.env.relay.origin) && !/^(blob|data):/.test(url));
+    assert.deepEqual(outside, [], 'no request leaves for anywhere else');
+
+    for (let n = 0; n < 20; n += 1) await here.ask(`storm-${n}`, MOMENTS['high-five']);
+    await until(async () => /20/.test(await panel(maya, 'card').innerText()), { timeout: 8000 });
+    assert.equal(await maya.page.locator('.mf-panel[data-is=card]').count(), 1, 'one card');
+    assert.match(await panel(maya, 'card').innerText(), /20/);
+    await keepShot(maya.page, 'moment-twenty');
+    await panel(maya, 'card').locator('.mf-no').click();
+    assert.ok(await until(async () => (await here.told('storm-19')).at(-1) === 'not-now', { every: 50 }), 'one no is for all of them');
+
+    // Broken ones cost nothing and show nothing.
+    for (const broken of [{ say: 'ask' }, { say: 'ask', id: 7, row: 'x' }, { say: 'answer' }, { say: '🎈', id: 'x' }]) await here.tell({ type: 'moment', ...broken });
+    assert.equal(await setAccess(here.env.relay, here.room.roomId, here.room.hostToken, { actor_id: actorOfLink(here.link), acl_mode: 'view' }), 200);
+    assert.ok(await until(async () => (await maya.page.textContent('#aclBadge')).includes('view'), { timeout: 8000 }));
+    await sleep(500);
+    assert.equal(await panel(maya, 'card').count(), 0);
+    assertNoPageErrors([juno, maya]);
+  } finally {
+    await here.close();
+  }
+});

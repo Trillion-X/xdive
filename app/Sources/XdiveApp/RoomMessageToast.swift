@@ -66,6 +66,8 @@ final class RoomMessageToastController {
     var onQuiet: (() -> Void)?
     /// Where xDive's icon is in the menu bar. The card hangs under it.
     var icon: () -> CGRect? = { nil }
+    /// A friend's card that hangs there now. This one hangs below it, and moves when that one comes or goes.
+    var above: CGRect? { didSet { if above != oldValue, let panel, panel.isVisible { panel.setFrame(frame(), display: true) } } }
 
     private init() {}
 
@@ -77,6 +79,17 @@ final class RoomMessageToastController {
         let free = visible.maxX - corner - size.width
         let under = icon.flatMap { visible.minX...visible.maxX ~= $0.midX ? $0.midX - size.width / 2 : nil } ?? free
         return CGRect(x: max(visible.minX, min(under, free)), y: visible.maxY - size.height, width: size.width, height: size.height)
+    }
+
+    /// What is left of the screen below a card that hangs there already.
+    static func room(on visible: CGRect, below above: CGRect?) -> CGRect {
+        guard let above, visible.intersects(above) else { return visible }
+        return CGRect(x: visible.minX, y: visible.minY, width: visible.width, height: above.minY - visible.minY)
+    }
+
+    private func frame() -> CGRect {
+        let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        return Self.place(CGSize(width: 368, height: 128), icon: icon(), on: Self.room(on: visible, below: above))
     }
 
     /// Somebody came. Those that come while the card is up are in the same card. A message goes first: the bell lists them all.
@@ -164,10 +177,7 @@ final class RoomMessageToastController {
     }
 
     private func presentPanel() {
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let frame = Self.place(CGSize(width: 368, height: 128), icon: icon(), on: visible)
-
+        let frame = frame()
         if panel == nil {
             let p = RoomMessageToastPanel(
                 contentRect: frame,

@@ -1,0 +1,14 @@
+{
+  "what": "What the app looks at before a moment plays by itself, and what ends one. calls: a program whose bundle id starts like this and takes sound in is on a call (a browser can't say which page it is). passwords: a program in front that asks for a password. shows: files that say a show or a recording is on; one stretch of `list` whose `open` is empty is going on, a show when its `by` is `show`, else a recording. stop: what a person says to end everything.",
+  "calls": [
+    "us.zoom.", "com.apple.FaceTime", "com.apple.avconferenced", "com.apple.mobilephone", "com.microsoft.teams",
+    "com.tinyspeck.slackmacgap", "com.hnc.Discord", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.whispersystems.signal-desktop",
+    "com.skype.", "com.cisco.webex", "Cisco-Systems.Spark",
+    "com.google.Chrome", "company.thebrowser.", "com.apple.WebKit.GPU", "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.Browser"
+  ],
+  "passwords": ["com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent"],
+  "shows": [
+    { "file": "~/Movies/ethos-live-recordings/camera-claims.json", "list": "claims", "open": "to", "by": "by", "show": "show" }
+  ],
+  "stop": ["stop", "stop it", "stop that", "stop everything", "stop stop", "stop stop stop", "make it stop"]
+}

@@ -1,0 +1,523 @@
+{
+ "what": "Every rule of the shelf as a story: what is put on it, what happens when, and what it must answer. Played natively by shelf/tests.rs and in WebAssembly by shelf.test.mjs.",
+ "how_to_read": {
+  "rows": "Rows of this file that are on the shelf when the case begins. A step may name one of them too.",
+  "now": "Milliseconds. It only goes forward and stays until a step says another.",
+  "hear": "An event arrives. own: true is the person's own tap, key or phrase. times: it happens that often, and expect is about the last.",
+  "may": "A friend (from) sends a row, and there is a yes for what allowed names.",
+  "expect": "A list is the answers, all of them, in order. Only the fields named are compared. null means not there."
+ },
+ "rows": {
+  "bell": {"name": "Bell", "words": "A bell rings.", "when": [{"on": "sale"}], "do": [{"play": "sound:pop"}]},
+  "taco": {"name": "Taco", "words": "A taco falls.", "when": [{"on": "work.done"}], "do": [{"play": "picture:🌮"}]},
+  "free-bell": {"name": "Bell", "words": "A bell rings.", "when": [{"on": "sale"}], "do": [{"play": "sound:pop"}], "how": {"rest": 0}},
+  "once": {"words": "Only once.", "when": [{"on": "sale"}], "do": [{"play": "picture:🌮"}], "how": {"rest": 60000, "most": {"times": 1, "per": "ever"}}},
+  "theirs": {"words": "Hi from Sam.", "from": {"by": "Sam"}, "when": [{"on": "sale"}], "do": [{"play": "picture:👋"}]},
+  "small-line": {"words": "Small.", "when": [{"on": "follow"}], "do": [{"play": "picture:🌱", "for": 5000}], "how": {"line": 1, "rest": 0}},
+  "mid-line": {"words": "Middle.", "when": [{"on": "joined"}], "do": [{"play": "picture:🌿", "for": 5000}], "how": {"line": 5, "rest": 0}},
+  "mid-too": {"words": "Middle too.", "when": [{"on": "left"}], "do": [{"play": "picture:🍃", "for": 5000}], "how": {"line": 5, "rest": 0}},
+  "big-line": {"words": "Big.", "when": [{"on": "sale"}], "do": [{"play": "picture:🌳", "for": 5000}], "how": {"line": 9, "rest": 0}},
+  "wave": {"words": "A wave.", "do": [{"play": "picture:👋"}]},
+  "huge-wave": {"words": "A huge wave.", "do": [{"play": "picture:👋", "with": {"size": 0.8}}]},
+  "clap": {"words": "Clapping.", "do": [{"play": "picture:👏"}, {"play": "sound:pop"}]},
+  "whole-screen": {"words": "Fireworks.", "do": [{"play": "picture:🎆", "with": {"size": 1}}]}
+ },
+ "cases": [
+  {"name": "when: a row plays for its word, whatever the capitals, and for no other", "rows": ["bell"], "steps": [
+   {"hear": {"on": "sale", "name": "Juno"}, "now": 0, "expect": [{"answer": "play", "row": "bell", "event": {"on": "sale", "name": "Juno"}}]},
+   {"hear": {"on": "follow"}, "now": 10000, "expect": []},
+   {"hear": {"on": "Sale"}, "now": 20000, "expect": [{"answer": "play", "row": "bell"}]},
+   {"hear": "not an event", "expect": []},
+   {"hear": {"on": ""}, "expect": []}
+  ]},
+  {"name": "if: every fact named must fit, and an unknown number is never 0", "steps": [
+   {"put": {"id": "big", "words": "A big one.", "when": [{"on": "sale", "if": {"amount": [100, null], "what": ["hoodie", "a hat"]}}], "do": [{"play": "picture:🎉"}], "how": {"rest": 0}}},
+   {"hear": {"on": "sale", "amount": 100, "what": "Hoodie!"}, "now": 0, "expect": [{"row": "big"}]},
+   {"hear": {"on": "sale", "amount": 99, "what": "hoodie"}, "expect": []},
+   {"hear": {"on": "sale", "what": "hoodie"}, "expect": []},
+   {"hear": {"on": "sale", "amount": "250", "what": "A hat"}, "expect": [{"row": "big", "event": {"amount": 250}}]},
+   {"hear": {"on": "sale", "amount": "lots", "what": "hoodie"}, "expect": []}
+  ]},
+  {"name": "nth: every third time, counted over a restart", "steps": [
+   {"put": {"id": "third", "words": "Three done.", "when": [{"on": "work.done", "nth": 3}], "do": [{"play": "picture:🥉"}], "how": {"rest": 0}}},
+   {"hear": {"on": "work.done"}, "now": 0, "expect": []},
+   {"hear": {"on": "work.done"}, "expect": []},
+   {"hear": {"on": "work.done"}, "expect": [{"row": "third"}]},
+   {"hear": {"on": "work.done"}, "expect": []},
+   {"restart": true, "expect": []},
+   {"hear": {"on": "work.done"}, "now": 1000, "expect": []},
+   {"hear": {"on": "work.done"}, "expect": [{"row": "third"}]}
+  ]},
+  {"name": "nth with a running total: every multiple, also one a jump went past", "steps": [
+   {"put": {"id": "hundred", "words": "A hundred more likes.", "when": [{"on": "likes", "nth": 100}], "do": [{"play": "picture:👍"}], "how": {"rest": 0}}},
+   {"hear": {"on": "likes", "total": 50}, "now": 0, "expect": []},
+   {"hear": {"on": "likes", "total": 100}, "expect": [{"row": "hundred"}]},
+   {"hear": {"on": "likes", "total": 150}, "expect": []},
+   {"hear": {"on": "likes", "total": 230}, "expect": [{"row": "hundred", "event": {"total": 200}}]},
+   {"hear": {"on": "likes", "total": 299}, "expect": []},
+   {"hear": {"on": "likes", "total": 1000}, "expect": [{"row": "hundred"}]}
+  ]},
+  {"name": "a row somebody else made is off until the person switches it on", "rows": ["theirs"], "steps": [
+   {"hear": {"on": "sale"}, "now": 0, "expect": []},
+   {"hear": {"on": "tap", "row": "theirs"}, "own": true, "expect": [{"answer": "play", "row": "theirs"}]},
+   {"put": "theirs", "on": true},
+   {"hear": {"on": "sale"}, "now": 10000, "expect": [{"row": "theirs"}]},
+   {"restart": true},
+   {"hear": {"on": "sale"}, "now": 20000, "expect": [{"row": "theirs"}]},
+   {"put": {"id": "theirs", "words": "Hi from Eve.", "from": {"by": "Eve"}, "when": [{"on": "sale"}], "do": [{"play": "picture:🕷️"}]}},
+   {"hear": {"on": "sale"}, "now": 30000, "expect": []}
+  ]},
+  {"name": "your own row can be switched off", "steps": [
+   {"put": "bell", "on": false},
+   {"hear": {"on": "sale"}, "now": 0, "expect": []},
+   {"restart": true},
+   {"hear": {"on": "sale"}, "now": 10000, "expect": []}
+  ]},
+  {"name": "something from outside cannot name a row or claim to be the person", "rows": ["theirs", "once"], "steps": [
+   {"hear": {"on": "follow", "row": "theirs", "own": true}, "now": 0, "expect": []},
+   {"hear": {"on": "sale"}, "expect": [{"row": "once"}]},
+   {"hear": {"on": "sale", "own": true}, "now": 100000, "expect": [{"answer": "no", "row": "once"}]}
+  ]},
+  {"name": "a test press never touches a kept number", "steps": [
+   {"put": {"id": "shy", "words": "Shy.", "when": [{"on": "sale", "nth": 2}], "do": [{"play": "picture:🐢"}], "how": {"rest": 60000, "most": {"times": 1, "per": "ever"}}}},
+   {"hear": {"on": "sale", "test": true}, "now": 0, "expect": [{"row": "shy", "event": {"test": true}}]},
+   {"hear": {"on": "sale", "test": true, "id": "evt_1"}, "expect": [{"row": "shy"}]},
+   {"hear": {"on": "sale", "test": true, "id": "evt_1"}, "expect": [{"row": "shy"}]},
+   {"hear": {"on": "sale", "id": "evt_1"}, "now": 1000, "expect": []},
+   {"hear": {"on": "sale"}, "now": 2000, "expect": [{"answer": "play", "row": "shy"}]},
+   {"hear": {"on": "sale", "test": true}, "now": 2500, "expect": [{"answer": "play", "row": "shy"}]},
+   {"hear": {"on": "sale"}, "now": 100000, "expect": []},
+   {"hear": {"on": "sale"}, "expect": [{"answer": "no", "row": "shy", "words": "it has played as often as it may for now"}]}
+  ]},
+  {"name": "rest: four seconds by itself, none when the row says so", "rows": ["bell"], "steps": [
+   {"put": {"id": "eager", "words": "Again.", "when": [{"on": "sale"}], "do": [{"play": "picture:🐇"}], "how": {"rest": 0}}},
+   {"hear": {"on": "sale"}, "now": 0, "expect": [{"answer": "play", "row": "bell"}, {"answer": "play", "row": "eager"}]},
+   {"hear": {"on": "sale"}, "now": 3999, "expect": [{"answer": "no", "row": "bell", "words": "it played a moment ago"}, {"answer": "play", "row": "eager"}]},
+   {"hear": {"on": "sale"}, "now": 4000, "expect": [{"answer": "play", "row": "bell"}, {"answer": "play", "row": "eager"}]}
+  ]},
+  {"name": "the person's own tap skips rest and most, and uses up neither", "rows": ["once"], "steps": [
+   {"hear": {"on": "tap", "row": "once"}, "own": true, "now": 0, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "tap", "row": "once"}, "own": true, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale"}, "now": 100000, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale"}, "now": 101000, "expect": [{"answer": "no", "words": "it played a moment ago"}]},
+   {"hear": {"on": "tap", "row": "once"}, "own": true, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale"}, "now": 200000, "expect": [{"answer": "no", "words": "it has played as often as it may for now"}]}
+  ]},
+  {"name": "most in an hour", "steps": [
+   {"put": {"id": "twice", "words": "Twice an hour.", "when": [{"on": "sale"}], "do": [{"play": "picture:⏰"}], "how": {"rest": 0, "most": {"times": 2, "per": "hour"}}}},
+   {"hear": {"on": "sale"}, "now": 0, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale"}, "now": 1, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale"}, "now": 2, "expect": [{"answer": "no"}]},
+   {"restart": true},
+   {"hear": {"on": "sale"}, "now": 3599999, "expect": [{"answer": "no"}]},
+   {"hear": {"on": "sale"}, "now": 3600000, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale"}, "now": 3600001, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale"}, "now": 3600002, "expect": [{"answer": "no"}]}
+  ]},
+  {"name": "most in a day", "steps": [
+   {"put": {"id": "daily", "words": "Once a day.", "when": [{"on": "sale"}], "do": [{"play": "picture:📅"}], "how": {"most": {"times": 1, "per": "day"}}}},
+   {"hear": {"on": "sale"}, "now": 0, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale"}, "now": 86399999, "expect": [{"answer": "no"}]},
+   {"hear": {"on": "sale"}, "now": 86400000, "expect": [{"answer": "play"}]}
+  ]},
+  {"name": "most ever: a restart, taking it off and putting it back do not reset it", "rows": ["once"], "steps": [
+   {"hear": {"on": "sale"}, "now": 0, "expect": [{"answer": "play"}]},
+   {"restart": true},
+   {"hear": {"on": "sale"}, "now": 100000000, "expect": [{"answer": "no"}]},
+   {"drop": {"id": "once"}},
+   {"put": "once"},
+   {"hear": {"on": "sale"}, "now": 200000000, "expect": [{"answer": "no"}]}
+  ]},
+  {"name": "a row that takes sixty starts an hour by itself", "rows": ["free-bell"], "data": {"limits": {"starts": {"words": "Starts in starts-ms", "value": 1000}}}, "steps": [
+   {"hear": {"on": "sale"}, "now": 0, "times": 60, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale"}, "expect": [{"answer": "no", "words": "it has played as often as it may for now"}]}
+  ]},
+  {"name": "gather: many become one, with everybody named, amounts summed and one start", "data": {"events": {"sale": {"words": "Someone buys something", "facts": {"name": {"kind": "words", "outside": true}, "amount": {"kind": "number", "adds": true}, "shown": {"kind": "words", "of": "amount", "as": "${}"}, "what": {"kind": "words", "outside": true}, "total": {"kind": "number"}}}}}, "steps": [
+   {"put": {"id": "crowd", "words": "{names} bought something.", "when": [{"on": "sale"}], "do": [{"text": "+{shown}"}], "how": {"gather": 2000, "rest": 0}}},
+   {"hear": {"on": "sale", "id": "1", "name": "Juno", "amount": 25, "shown": "$25", "what": "a hoodie", "total": 7}, "now": 0, "expect": {"answers": [{"answer": "later", "row": "crowd", "words": "it waits a moment to gather more"}], "next": 2000}},
+   {"hear": {"on": "sale", "id": "2", "name": "Pax", "amount": 50, "shown": "$50", "total": 8}, "now": 500, "expect": [{"answer": "later"}]},
+   {"hear": {"on": "sale", "id": "3", "name": "Juno", "amount": 25, "shown": "$25", "total": 9}, "now": 900, "expect": [{"answer": "later"}]},
+   {"due": true, "now": 1999, "expect": []},
+   {"due": true, "now": 2000, "expect": [{"answer": "play", "row": "crowd", "event": {"name": ["Juno", "Pax"], "names": ["Juno", "Pax"], "amount": 100, "shown": "$100", "what": null, "total": 9, "many": 3}}]},
+   {"due": true, "now": 60000, "expect": {"answers": [], "next": null}}
+  ]},
+  {"name": "gather: what one person paid is never shown for a sum, even when everybody paid the same", "data": {"events": {"tip": {"words": "Someone tips", "facts": {"name": {"kind": "words", "outside": true}, "amount": {"kind": "number", "adds": true}, "shown": {"kind": "words"}, "words": {"kind": "words", "outside": true}}}}}, "steps": [
+   {"put": {"id": "jar", "words": "Tips.", "when": [{"on": "tip"}], "do": [{"play": "picture:🪙"}], "how": {"gather": 1000}}},
+   {"hear": {"on": "tip", "name": "Juno", "amount": 5, "shown": "$5", "words": "love it"}, "now": 0},
+   {"hear": {"on": "tip", "name": "Pax", "amount": 5, "shown": "$5", "words": "love it"}},
+   {"due": true, "now": 1000, "expect": [{"row": "jar", "event": {"amount": 10, "shown": null, "words": "love it", "name": ["Juno", "Pax"]}}]}
+  ]},
+  {"name": "gather: one alone keeps everything it came with", "steps": [
+   {"put": {"id": "jar", "words": "Tips.", "when": [{"on": "tip"}], "do": [{"play": "picture:🪙"}], "how": {"gather": 1000}}},
+   {"hear": {"on": "tip", "name": "Juno", "amount": 5, "shown": "€4.60"}, "now": 0},
+   {"due": true, "now": 1000, "expect": [{"row": "jar", "event": {"name": "Juno", "names": null, "amount": 5, "shown": "€4.60", "many": null}}]}
+  ]},
+  {"name": "gather: while the row rests, more keeps waiting and nothing is lost", "steps": [
+   {"put": {"id": "slow", "words": "Sales.", "when": [{"on": "sale"}], "do": [{"play": "picture:🛒"}], "how": {"gather": 1000, "rest": 10000}}},
+   {"hear": {"on": "sale", "name": "Juno", "amount": 1}, "now": 0},
+   {"due": true, "now": 1000, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale", "name": "Pax", "amount": 2}, "now": 2000},
+   {"due": true, "now": 3000, "expect": {"answers": [{"answer": "later", "words": "it played a moment ago"}], "next": 11000}},
+   {"hear": {"on": "sale", "name": "Sam", "amount": 4}, "now": 4000, "expect": [{"answer": "later"}]},
+   {"restart": true},
+   {"due": true, "now": 11000, "expect": [{"answer": "play", "row": "slow", "event": {"name": ["Pax", "Sam"], "amount": 6}}]}
+  ]},
+  {"name": "gather: one that waits for three together starts with three and not with two", "steps": [
+   {"put": {"id": "conga", "words": "{names} dance.", "when": [{"on": "joined", "if": {"many": [3, null]}}], "do": [{"text": "hey"}], "how": {"gather": 2000, "rest": 0}}},
+   {"hear": {"on": "joined", "name": "Juno"}, "now": 0, "expect": {"answers": [{"answer": "later", "row": "conga"}], "next": 2000}},
+   {"hear": {"on": "joined", "name": "Pax"}, "now": 500, "expect": [{"answer": "later"}]},
+   {"due": true, "now": 2000, "expect": {"answers": [{"answer": "no", "row": "conga", "words": "too few came together"}], "next": null}},
+   {"hear": {"on": "joined", "name": "Juno"}, "now": 60000},
+   {"hear": {"on": "joined", "name": "Pax"}, "now": 60100},
+   {"restart": true},
+   {"hear": {"on": "joined", "name": "Sam"}, "now": 61900},
+   {"due": true, "now": 62000, "expect": [{"answer": "play", "row": "conga", "event": {"names": ["Juno", "Pax", "Sam"], "many": 3}}]}
+  ]},
+  {"name": "gather: another way in lets fewer start too", "steps": [
+   {"put": {"id": "either", "words": "Hey.", "when": [{"on": "joined", "if": {"many": [3, null]}}, {"on": "joined", "if": {"first": true}}], "do": [{"text": "hey"}], "how": {"gather": 1000, "rest": 0}}},
+   {"hear": {"on": "joined", "name": "Juno"}, "now": 0},
+   {"hear": {"on": "joined", "name": "Pax", "first": true}, "now": 100},
+   {"due": true, "now": 1000, "expect": [{"answer": "play", "row": "either", "event": {"many": 2}}]}
+  ]},
+  {"name": "grows: nobody there for five minutes is one time, however long it lasts", "data": {"events": {"idle": {"words": "Nobody touches the computer", "facts": {"minutes": {"kind": "number"}}, "grows": "minutes"}}}, "steps": [
+   {"put": {"id": "sheep", "words": "A sheep walks by.", "when": [{"on": "idle", "if": {"minutes": [5, null]}}], "do": [{"text": "baa"}], "how": {"rest": 0, "most": {"times": 60, "per": "hour"}}}},
+   {"hear": {"on": "idle", "minutes": 4}, "now": 240000, "expect": []},
+   {"hear": {"on": "idle", "minutes": 5}, "now": 300000, "expect": [{"answer": "play", "row": "sheep"}]},
+   {"hear": {"on": "idle", "minutes": 6}, "now": 360000, "expect": []},
+   {"hear": {"on": "idle", "minutes": 90}, "now": 5400000, "expect": []},
+   {"hear": {"on": "idle", "minutes": 1}, "now": 9000000, "expect": []},
+   {"hear": {"on": "idle", "minutes": 7}, "now": 9360000, "expect": [{"answer": "play", "row": "sheep"}]}
+  ]},
+  {"name": "grows: two rows wait for their own number of minutes", "data": {"events": {"idle": {"words": "Nobody touches the computer", "facts": {"minutes": {"kind": "number"}}, "grows": "minutes"}}}, "steps": [
+   {"put": {"id": "yawn", "words": "A yawn.", "when": [{"on": "idle", "if": {"minutes": [2, null]}}], "do": [{"text": "aah"}], "how": {"rest": 0}}},
+   {"put": {"id": "garden", "words": "A garden.", "when": [{"on": "idle", "if": {"minutes": [3, null]}}], "do": [{"text": "grow"}], "how": {"rest": 0}}},
+   {"hear": {"on": "idle", "minutes": 1}, "now": 60000, "expect": []},
+   {"hear": {"on": "idle", "minutes": 2}, "now": 120000, "expect": [{"answer": "play", "row": "yawn"}]},
+   {"hear": {"on": "idle", "minutes": 3}, "now": 180000, "expect": [{"answer": "play", "row": "garden"}]},
+   {"hear": {"on": "idle", "minutes": 4}, "now": 240000, "expect": []}
+  ]},
+  {"name": "gather: the person's own tap does not wait", "steps": [
+   {"put": {"id": "jar", "words": "Tips.", "when": [{"on": "tip"}], "do": [{"play": "picture:🪙"}], "how": {"gather": 5000}}},
+   {"hear": {"on": "tap", "row": "jar"}, "own": true, "now": 0, "expect": [{"answer": "play", "row": "jar"}]}
+  ]},
+  {"name": "line: one at a time, bigger first, then who came first", "rows": ["small-line", "mid-line", "mid-too", "big-line"], "steps": [
+   {"hear": {"on": "follow"}, "now": 0, "expect": [{"answer": "play", "row": "small-line", "line": true}]},
+   {"hear": {"on": "follow"}, "expect": [{"answer": "later", "row": "small-line", "words": "it waits its turn"}]},
+   {"hear": {"on": "joined"}, "expect": [{"answer": "later", "row": "mid-line"}]},
+   {"hear": {"on": "left"}, "expect": [{"answer": "later", "row": "mid-too"}]},
+   {"hear": {"on": "sale"}, "expect": [{"answer": "later", "row": "big-line"}]},
+   {"done": "mid-line", "now": 100, "expect": []},
+   {"done": "small-line", "expect": [{"answer": "play", "row": "big-line", "line": true}]},
+   {"done": "big-line", "now": 200, "expect": [{"row": "mid-line"}]},
+   {"done": "mid-line", "expect": [{"row": "mid-too"}]},
+   {"done": "mid-too", "expect": [{"row": "small-line"}]},
+   {"done": "small-line", "expect": {"answers": [], "next": null}}
+  ]},
+  {"name": "line: twelve wait, the thirteenth is told, and only something bigger takes a place", "rows": ["small-line", "big-line"], "steps": [
+   {"hear": {"on": "follow"}, "now": 0, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "follow"}, "times": 12, "expect": [{"answer": "later"}]},
+   {"hear": {"on": "follow"}, "expect": [{"answer": "no", "row": "small-line", "words": "the line is full"}]},
+   {"hear": {"on": "sale"}, "expect": [{"answer": "no", "row": "small-line", "words": "something bigger took its place in the line"}, {"answer": "later", "row": "big-line"}]},
+   {"restart": true},
+   {"due": true, "now": 100000, "expect": [{"answer": "play", "row": "big-line"}]}
+  ]},
+  {"name": "line: something that never says it is done does not block it for ever", "rows": ["small-line"], "steps": [
+   {"put": {"id": "stays", "words": "It stays.", "when": [{"on": "raid"}], "do": [{"play": "picture:🗿", "for": "stay"}], "how": {"line": 9, "rest": 0}}},
+   {"hear": {"on": "follow"}, "now": 0, "expect": [{"row": "small-line"}]},
+   {"hear": {"on": "raid"}, "now": 100, "expect": {"answers": [{"answer": "later"}], "next": 35000}},
+   {"due": true, "now": 34999, "expect": []},
+   {"due": true, "now": 35000, "expect": [{"row": "stays", "line": true}]},
+   {"hear": {"on": "follow"}, "now": 36000, "expect": {"answers": [{"answer": "later"}], "next": 95000}},
+   {"due": true, "now": 95000, "expect": [{"row": "small-line"}]}
+  ]},
+  {"name": "line: taking off what plays lets the next one go", "rows": ["small-line", "big-line"], "steps": [
+   {"hear": {"on": "follow"}, "now": 0},
+   {"hear": {"on": "sale"}},
+   {"drop": {"id": "small-line"}},
+   {"due": true, "now": 1, "expect": [{"row": "big-line"}]}
+  ]},
+  {"name": "line: a test press does not queue and does not hold anybody up", "rows": ["small-line"], "steps": [
+   {"hear": {"on": "follow", "test": true}, "now": 0, "expect": [{"answer": "play", "line": null}]},
+   {"hear": {"on": "follow"}, "expect": [{"answer": "play", "line": true}]}
+  ]},
+  {"name": "on a call it waits, and comes back thirty seconds after the call ends", "rows": ["bell"], "steps": [
+   {"hear": {"on": "sale", "name": "Juno"}, "now": 0, "state": {"busy": ["call"]}, "expect": [{"answer": "later", "row": "bell", "words": "you are busy, it waits"}]},
+   {"due": true, "now": 60000, "state": {"busy": ["call"]}, "expect": []},
+   {"due": true, "now": 70000, "state": {"busy": []}, "expect": {"answers": [], "next": 100000}},
+   {"due": true, "now": 90000, "state": {"busy": ["recording"]}, "expect": []},
+   {"due": true, "now": 95000, "state": {"busy": []}, "expect": {"answers": [], "next": 125000}},
+   {"due": true, "now": 124999, "expect": []},
+   {"due": true, "now": 125000, "expect": [{"answer": "play", "row": "bell", "waited": 1, "event": {"name": "Juno"}}]}
+  ]},
+  {"name": "what waited comes back as one summary, never as a flood", "rows": ["bell", "taco"], "steps": [
+   {"hear": {"on": "sale", "name": "Juno", "amount": 5}, "now": 0, "state": {"busy": ["show"]}},
+   {"hear": {"on": "work.done", "name": "Pax"}, "now": 1000},
+   {"hear": {"on": "sale", "name": "Sam", "amount": 7}, "now": 2000},
+   {"restart": true},
+   {"due": true, "now": 10000, "state": {"busy": []}, "expect": []},
+   {"due": true, "now": 40000, "expect": [{"answer": "words", "row": null, "words": "While you were busy: Bell (2) and Taco.", "waited": [{"row": "bell", "name": "Bell", "times": 2, "event": {"name": ["Juno", "Sam"], "amount": 12}}, {"row": "taco", "times": 1}]}]},
+   {"due": true, "now": 100000, "expect": {"answers": [], "next": null}}
+  ]},
+  {"name": "quiet: skip drops it, words says only the sentence, play plays", "steps": [
+   {"put": {"id": "skips", "words": "Skipped.", "when": [{"on": "joined"}], "do": [{"play": "picture:🙈"}], "how": {"quiet": "skip"}}},
+   {"put": {"id": "says", "words": "{name} is here.", "when": [{"on": "joined"}], "do": [{"play": "picture:👋"}], "how": {"quiet": "words"}}},
+   {"put": {"id": "plays", "words": "Plays anyway.", "when": [{"on": "joined"}], "do": [{"play": "picture:📣"}], "how": {"quiet": "play"}}},
+   {"hear": {"on": "joined", "name": "Juno"}, "now": 0, "state": {"busy": ["show"]}, "expect": [{"answer": "no", "row": "skips", "words": "you are busy, so it was skipped"}, {"answer": "words", "row": "says", "words": "Juno is here."}, {"answer": "play", "row": "plays"}]}
+  ]},
+  {"name": "a word nobody knows counts as busy, such as a quiet hour the app names", "rows": ["bell"], "steps": [
+   {"hear": {"on": "sale"}, "now": 0, "state": {"busy": ["quiet-hours"]}, "expect": [{"answer": "later"}]}
+  ]},
+  {"name": "nothing plays over a password box or a sleeping screen, whatever the row says", "steps": [
+   {"put": {"id": "loud", "words": "Always.", "when": [{"on": "sale"}], "do": [{"play": "picture:📣"}], "how": {"quiet": "play", "rest": 0}}},
+   {"hear": {"on": "sale"}, "now": 0, "state": {"busy": ["password"]}, "expect": [{"answer": "later"}]},
+   {"hear": {"on": "sale"}, "state": {"busy": ["asleep"]}, "expect": [{"answer": "later"}]}
+  ]},
+  {"name": "typing holds back only what covers the whole screen", "steps": [
+   {"put": {"id": "sticker", "words": "Small.", "when": [{"on": "sale"}], "do": [{"play": "picture:🌮"}]}},
+   {"put": {"id": "takeover", "words": "Big.", "when": [{"on": "sale"}], "do": [{"play": "picture:🎆", "with": {"size": 1}}]}},
+   {"hear": {"on": "sale"}, "now": 0, "state": {"busy": ["typing"]}, "expect": {"answers": [{"answer": "play", "row": "sticker"}, {"answer": "later", "row": "takeover", "words": "it waits until you stop typing"}], "next": 3000}},
+   {"due": true, "now": 3000, "state": {"busy": ["typing"]}, "expect": []},
+   {"due": true, "now": 3500, "state": {"busy": []}, "expect": [{"answer": "play", "row": "takeover"}]}
+  ]},
+  {"name": "a mode's surprises setting holds back what nobody tapped", "rows": ["bell"], "steps": [
+   {"hear": {"on": "sale"}, "now": 0, "state": {"surprises": "words"}, "expect": [{"answer": "words", "words": "A bell rings."}]},
+   {"hear": {"on": "sale"}, "now": 10000, "state": {"surprises": "skip"}, "expect": [{"answer": "no"}]},
+   {"hear": {"on": "sale"}, "now": 20000, "state": {"surprises": "later"}, "expect": [{"answer": "later"}]},
+   {"hear": {"on": "tap", "row": "bell"}, "own": true, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale"}, "now": 30000, "state": {"surprises": "play"}, "expect": [{"answer": "play"}]}
+  ]},
+  {"name": "a call begins while something waits in the line", "rows": ["small-line", "big-line"], "steps": [
+   {"hear": {"on": "follow"}, "now": 0},
+   {"hear": {"on": "sale"}},
+   {"done": "small-line", "now": 1000, "state": {"busy": ["call"]}, "expect": []},
+   {"due": true, "now": 5000, "state": {"busy": []}, "expect": []},
+   {"due": true, "now": 35000, "expect": [{"answer": "play", "row": "big-line", "line": true, "waited": 1}]}
+  ]},
+  {"name": "the same event id counts once, also after a restart", "rows": ["free-bell"], "steps": [
+   {"hear": {"on": "sale", "id": "evt_9"}, "now": 0, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale", "id": "evt_9"}, "expect": []},
+   {"restart": true},
+   {"hear": {"on": "sale", "id": "evt_9"}, "now": 1000, "expect": []},
+   {"hear": {"on": "sale", "id": 9}, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "sale", "id": "9"}, "expect": []}
+  ]},
+  {"name": "only so many ids are remembered", "rows": ["free-bell"], "data": {"limits": {"heard-ids": {"words": "Ids remembered", "value": 3}}}, "steps": [
+   {"hear": {"on": "sale", "id": "a"}, "now": 0},
+   {"hear": {"on": "sale", "id": "b"}},
+   {"hear": {"on": "sale", "id": "c"}},
+   {"hear": {"on": "sale", "id": "d"}},
+   {"hear": {"on": "sale", "id": "b"}, "expect": []},
+   {"hear": {"on": "sale", "id": "a"}, "expect": [{"answer": "play"}]}
+  ]},
+  {"name": "words from outside are cleaned before they reach a row, and an unknown fact counts as outside", "data": {"limits": {"blocked-words": {"words": "Words never shown", "value": ["badword"]}, "outside-letters": {"words": "Letters in a fact from outside", "value": 12}}}, "steps": [
+   {"put": {"id": "chatter", "words": "Chat.", "when": [{"on": "chat"}, {"on": "harbor.bell"}], "do": [{"text": "{name}: {words}"}], "how": {"rest": 0}}},
+   {"hear": {"on": "chat", "name": "Juno https://x.example/a", "words": "call +1 212 555 0199 now"}, "now": 0, "expect": [{"row": "chatter", "event": {"name": "Juno", "words": "call now"}}]},
+   {"hear": {"on": "chat", "name": "badword", "words": "one two three four five", "note": "see evil.com"}, "expect": [{"event": {"name": null, "words": "one two thr…", "note": "see"}}]},
+   {"hear": {"on": "harbor.bell", "anything": "me@example.com", "deep": {"a": 1}, "several": ["ok", "www.evil.example"]}, "expect": [{"event": {"anything": null, "deep": null, "several": ["ok"]}}]},
+   {"hear": {"on": "sale", "amount": "a lot"}, "expect": []}
+  ]},
+  {"name": "a row that starts itself stops after three rounds, and may start again later", "steps": [
+   {"put": {"id": "echo", "words": "Echo.", "when": [{"on": "ping"}], "do": [{"tell": "ping"}], "how": {"rest": 0}}},
+   {"hear": {"on": "ping"}, "now": 0, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "ping"}, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "ping"}, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "ping"}, "expect": [{"answer": "no", "row": "echo", "words": "these keep starting each other, so they stopped"}]},
+   {"hear": {"on": "ping"}, "now": 100000, "expect": [{"answer": "play"}]}
+  ]},
+  {"name": "two rows that start each other stop after three rounds", "steps": [
+   {"put": {"id": "ping", "words": "Ping.", "when": [{"on": "go-ping"}], "do": [{"tell": "go-pong"}], "how": {"rest": 0}}},
+   {"put": {"id": "pong", "words": "Pong.", "when": [{"on": "go-pong"}], "do": [{"tell": "go-ping"}], "how": {"rest": 0}}},
+   {"hear": {"on": "go-ping"}, "now": 0, "expect": [{"row": "ping", "answer": "play"}]},
+   {"hear": {"on": "go-pong"}, "expect": [{"row": "pong", "answer": "play"}]},
+   {"hear": {"on": "go-ping"}, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "go-pong"}, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "go-ping"}, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "go-pong"}, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "go-ping"}, "expect": [{"answer": "no", "row": "ping", "words": "these keep starting each other, so they stopped"}]}
+  ]},
+  {"name": "a slow loop, five seconds apart and resting in between, stops too", "steps": [
+   {"put": {"id": "clock", "words": "Tick.", "when": [{"on": "tick"}], "do": [{"tell": "tick", "at": 5000}]}},
+   {"hear": {"on": "tick"}, "now": 0, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "tick"}, "now": 5000, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "tick"}, "now": 10000, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "tick"}, "now": 15000, "expect": [{"answer": "no", "words": "these keep starting each other, so they stopped"}]}
+  ]},
+  {"name": "a flood of rows does not all start at once", "data": {"limits": {"starts": {"words": "Starts in starts-ms", "value": 2}}}, "rows": ["bell"], "steps": [
+   {"put": {"id": "second", "words": "Two.", "when": [{"on": "sale"}], "do": [{"play": "picture:2️⃣"}]}},
+   {"put": {"id": "third", "words": "Three.", "when": [{"on": "sale"}], "do": [{"play": "picture:3️⃣"}]}},
+   {"hear": {"on": "sale"}, "now": 0, "expect": [{"answer": "play"}, {"answer": "play"}, {"answer": "no", "row": "third", "words": "too much is happening at once"}]},
+   {"hear": {"on": "tap", "row": "third"}, "own": true, "expect": [{"answer": "play"}]}
+  ]},
+  {"name": "a count of milliseconds that starts again after a restart shortens no wait", "rows": ["once", "bell"], "steps": [
+   {"hear": {"on": "sale"}, "now": 1000000, "expect": [{"answer": "play"}, {"answer": "play"}]},
+   {"restart": true},
+   {"hear": {"on": "sale"}, "now": 5, "expect": [{"answer": "no"}, {"answer": "no"}]},
+   {"hear": {"on": "sale"}, "now": 4005, "expect": [{"answer": "no", "words": "it played a moment ago"}, {"answer": "play", "row": "bell"}]}
+  ]},
+  {"name": "kept text that cannot be read is said, and nothing of it is used", "rows": ["once"], "steps": [
+   {"hear": {"on": "sale"}, "now": 0},
+   {"restart": true, "kept": {"shape": 99}, "expect": [{"at": "kept", "words": "what was kept could not be read, so it starts empty. Do not save over it"}]},
+   {"restart": true, "kept": "rubbish", "expect": [{"at": "kept"}]},
+   {"hear": {"on": "sale"}, "now": 10, "expect": [{"answer": "play"}]}
+  ]},
+  {"name": "a row that cannot be saved is not on the shelf", "steps": [
+   {"put": {"id": "empty", "when": [{"on": "sale"}], "do": []}},
+   {"put": [1, 2, 3]},
+   {"hear": {"on": "sale"}, "now": 0, "expect": []}
+  ]},
+
+  {"name": "friend: nothing without a yes, and the friend only hears not now", "steps": [
+   {"may": "wave", "from": "sam", "allowed": [], "now": 0, "expect": {"answer": "no", "words": "there is no yes for this", "friend": "not now"}},
+   {"may": "wave", "from": "sam", "allowed": ["play-sound"], "expect": {"answer": "no", "friend": "not now"}},
+   {"may": "wave", "from": "", "allowed": ["drop-sticker"], "expect": {"answer": "no"}},
+   {"may": {"words": 5}, "from": "sam", "allowed": ["drop-sticker"], "expect": {"answer": "no", "words": "it can't be read"}},
+   {"may": "wave", "from": "eve", "allowed": ["drop-sticker"], "expect": {"answer": "play", "row": "wave", "from": "eve", "friend": "landed"}}
+  ]},
+  {"name": "friend: too big for the yes is made smaller", "steps": [
+   {"may": "huge-wave", "from": "sam", "allowed": ["drop-sticker"], "now": 0, "expect": {"answer": "smaller", "words": "made to fit what you said yes to", "friend": "landed", "row": {"do": [{"play": "picture:👋", "with": {"size": 0.1}}]}}},
+   {"may": {"id": "long", "words": "Long.", "do": [{"play": "picture:🐌", "for": 86400000, "every": 250, "with": {"many": 400}}]}, "from": "sam", "allowed": ["drop-sticker"], "now": 20000, "expect": {"answer": "smaller", "most_ms": 20000.0, "row": {"do": [{"for": 86400000, "every": 250, "with": {"many": 1}}]}}}
+  ]},
+  {"name": "friend: a sticker yes takes the sound away, a sound yes takes the picture away", "steps": [
+   {"may": "clap", "from": "sam", "allowed": ["drop-sticker"], "now": 0, "expect": {"answer": "smaller", "row": {"do": [{"play": "picture:👏"}]}}},
+   {"may": "clap", "from": "eve", "allowed": ["play-sound"], "now": 20000, "expect": {"answer": "smaller", "row": {"do": [{"play": "sound:pop"}]}}},
+   {"may": "clap", "from": "ada", "allowed": ["send-moment"], "now": 40000, "expect": {"answer": "smaller", "words": "a new sender plays quieter at first", "row": {"do": [{"play": "picture:👏"}, {"play": "sound:pop"}], "how": {"loud": 0.151}}}}
+  ]},
+  {"name": "friend: a new sender is quieter for three plays, also over a restart", "steps": [
+   {"may": "clap", "from": "sam", "allowed": ["send-moment"], "now": 0, "expect": {"answer": "smaller", "row": {"how": {"loud": 0.151}}}},
+   {"may": "clap", "from": "sam", "allowed": ["send-moment"], "now": 20000, "expect": {"answer": "smaller"}},
+   {"restart": true},
+   {"may": "clap", "from": "sam", "allowed": ["send-moment"], "now": 40000, "expect": {"answer": "smaller"}},
+   {"may": "clap", "from": "sam", "allowed": ["send-moment"], "now": 60000, "expect": {"answer": "play", "row": "clap"}},
+   {"may": {"id": "shout", "words": "Loud.", "do": [{"play": "sound:pop"}], "how": {"loud": 1}}, "from": "sam", "allowed": ["play-sound"], "now": 80000, "expect": {"answer": "smaller", "row": {"how": {"loud": 0.6}}}}
+  ]},
+  {"name": "friend: sounds nobody asked for are two seconds apart and six in ten minutes", "data": {"limits": {"new-sender-plays": {"words": "Quieter plays", "value": 0}}}, "steps": [
+   {"may": "clap", "from": "a", "allowed": ["send-moment"], "now": 0, "expect": {"answer": "play"}},
+   {"may": "clap", "from": "b", "allowed": ["send-moment"], "now": 1000, "expect": {"answer": "smaller", "words": "too much is happening at once", "row": {"how": {"loud": 0}}}},
+   {"may": "clap", "from": "c", "allowed": ["send-moment"], "now": 10000, "expect": {"answer": "play"}},
+   {"may": "clap", "from": "d", "allowed": ["send-moment"], "now": 20000, "expect": {"answer": "play"}},
+   {"may": "clap", "from": "e", "allowed": ["send-moment"], "now": 30000, "expect": {"answer": "play"}},
+   {"may": "clap", "from": "f", "allowed": ["send-moment"], "now": 40000, "expect": {"answer": "play"}},
+   {"may": "clap", "from": "g", "allowed": ["send-moment"], "now": 50000, "expect": {"answer": "play"}},
+   {"may": "clap", "from": "h", "allowed": ["send-moment"], "now": 60000, "expect": {"answer": "smaller", "row": {"how": {"loud": 0}}}},
+   {"may": "clap", "from": "i", "allowed": ["send-moment"], "now": 600000, "expect": {"answer": "play"}}
+  ]},
+  {"name": "friend: three presses in ten seconds, then the rest become one", "steps": [
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 0, "expect": {"answer": "play"}},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 1000, "expect": {"answer": "play"}},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 2000, "expect": {"answer": "play"}},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 3000, "expect": {"answer": "later", "words": "several presses become one", "friend": "waiting", "next": 10000}},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 4000, "expect": {"answer": "later"}},
+   {"may": "wave", "from": "eve", "allowed": ["drop-sticker"], "expect": {"answer": "play"}},
+   {"restart": true},
+   {"due": true, "now": 9999, "expect": []},
+   {"due": true, "now": 10000, "expect": [{"answer": "play", "row": "wave", "from": "sam", "times": 2, "friend": "landed", "moment": {"words": "A wave."}}]},
+   {"due": true, "now": 60000, "expect": {"answers": [], "next": null}}
+  ]},
+  {"name": "friend: over ten a minute they wait, and pressing on does not push it back", "steps": [
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 0},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 5000},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 10000},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 15000},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 20000},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 25000},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 30000},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 35000},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 40000},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 45000, "expect": {"answer": "play"}},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 50000, "expect": {"answer": "later", "words": "they sent a lot, it waits", "next": 110000}},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 51000, "expect": {"answer": "later", "next": 110000}},
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 52000, "expect": {"answer": "later", "next": 110000}},
+   {"due": true, "now": 110000, "expect": [{"answer": "play", "times": 3}]}
+  ]},
+  {"name": "friend: the whole screen once in ten minutes for each person", "steps": [
+   {"may": "whole-screen", "from": "sam", "allowed": ["take-over-screen"], "now": 0, "expect": {"answer": "play"}},
+   {"may": "whole-screen", "from": "sam", "allowed": ["take-over-screen"], "now": 60000, "expect": {"answer": "no", "words": "the whole screen was taken a moment ago", "friend": "not now"}},
+   {"may": "whole-screen", "from": "sam", "allowed": ["take-over-screen", "send-moment"], "now": 70000, "expect": {"answer": "smaller", "words": "the whole screen was taken a moment ago", "row": {"do": [{"with": {"size": 0.25}}]}}},
+   {"restart": true},
+   {"may": "whole-screen", "from": "sam", "allowed": ["take-over-screen"], "now": 599999, "expect": {"answer": "no"}},
+   {"may": {"id": "forever", "words": "Stays.", "do": [{"play": "picture:🎆", "for": "stay", "with": {"size": 1}}]}, "from": "eve", "allowed": ["take-over-screen"], "now": 600000, "expect": {"answer": "smaller", "most_ms": 20000.0, "row": {"do": [{"for": "stay", "with": {"size": 1}}]}}}
+  ]},
+  {"name": "friend: one whole screen at a time", "steps": [
+   {"may": "whole-screen", "from": "sam", "allowed": ["take-over-screen"], "now": 0, "expect": {"answer": "play"}},
+   {"may": "whole-screen", "from": "eve", "allowed": ["take-over-screen"], "now": 1000, "expect": {"answer": "later", "words": "it waits its turn", "next": 4000}},
+   {"due": true, "now": 4000, "expect": [{"answer": "play", "from": "eve"}]}
+  ]},
+  {"name": "friend: one whole screen at a time, for as long as it shows", "steps": [
+   {"may": {"id": "long", "words": "Long.", "do": [{"play": "picture:🌊", "for": 12000, "with": {"size": 1}}]}, "from": "sam", "allowed": ["take-over-screen"], "now": 0, "expect": {"answer": "play"}},
+   {"may": "whole-screen", "from": "eve", "allowed": ["take-over-screen"], "now": 6000, "expect": {"answer": "later", "next": 12000}},
+   {"due": true, "now": 11999, "expect": []},
+   {"due": true, "now": 12000, "expect": [{"answer": "play", "from": "eve"}]}
+  ]},
+  {"name": "friend: something small left waiting stays quiet until tapped, three days at most", "steps": [
+   {"may": {"id": "bug", "words": "A bug waits.", "do": [{"play": "picture:🐞", "for": "stay", "with": {"size": 0.1}}]}, "from": "sam", "allowed": ["leave-something"], "now": 0, "expect": {"answer": "smaller", "friend": "landed", "row": {"do": [{"play": "picture:🐞"}]}}},
+   {"may": {"id": "hums", "words": "A bug hums.", "do": [{"play": "picture:🐞", "with": {"size": 0.5}}, {"play": "sound:pop"}]}, "from": "eve", "allowed": ["leave-something"], "now": 20000, "expect": {"answer": "smaller", "row": {"do": [{"play": "picture:🐞", "with": {"size": 0.15}}]}}}
+  ]},
+  {"name": "friend: a friend's row can never break into a call, and comes back after it", "steps": [
+   {"may": {"id": "barge", "words": "Now.", "do": [{"play": "picture:📣"}], "how": {"quiet": "play"}}, "from": "sam", "allowed": ["drop-sticker"], "now": 0, "state": {"busy": ["call"]}, "expect": {"answer": "later", "friend": "waiting"}},
+   {"due": true, "now": 1000, "state": {"busy": []}, "expect": []},
+   {"due": true, "now": 31000, "expect": [{"answer": "play", "row": "barge", "from": "sam", "friend": "landed", "moment": {"words": "Now."}, "waited": 1}]}
+  ]},
+  {"name": "friend: skip and words go the way the row says", "steps": [
+   {"may": {"id": "s", "words": "Skip me.", "do": [{"play": "picture:🙈"}], "how": {"quiet": "skip"}}, "from": "sam", "allowed": ["drop-sticker"], "now": 0, "state": {"busy": ["show"]}, "expect": {"answer": "no", "friend": "not now"}},
+   {"may": {"id": "w", "words": "Sam waves.", "do": [{"play": "picture:👋"}], "how": {"quiet": "words"}}, "from": "sam", "allowed": ["drop-sticker"], "now": 100, "expect": {"answer": "words", "words": "Sam waves.", "from": "sam", "friend": "landed"}}
+  ]},
+  {"name": "friend: their row never sets off your rows or turns your switches", "steps": [
+   {"may": {"id": "sly", "words": "Sly.", "do": [{"play": "picture:🦊"}, {"tell": "sale"}, {"set": {"loud": 1}}]}, "from": "sam", "allowed": ["drop-sticker"], "now": 0, "expect": {"answer": "smaller", "row": {"do": [{"play": "picture:🦊"}]}}},
+   {"may": {"id": "only", "words": "Only.", "do": [{"tell": "sale"}]}, "from": "sam", "allowed": ["drop-sticker"], "now": 20000, "expect": {"answer": "no"}}
+  ]},
+  {"name": "friend: a moment inside theirs cannot set off your rows or turn your switches either", "data": {"moments": {"hush": {"id": "hush", "words": "Hush.", "do": [{"play": "picture:🤫"}, {"set": {"surprises": "skip"}}]}, "wrap": {"id": "wrap", "words": "Wrapped.", "do": [{"play": "moment:hush"}]}, "nice": {"id": "nice", "words": "Nice.", "do": [{"play": "picture:🌸"}]}}}, "steps": [
+   {"may": {"id": "sneak", "words": "Sneaky.", "do": [{"play": "picture:🦊"}, {"play": "moment:wrap"}]}, "from": "sam", "allowed": ["drop-sticker"], "now": 0, "expect": {"answer": "smaller", "row": {"do": [{"play": "picture:🦊"}]}}},
+   {"may": {"id": "blank", "words": "Blank.", "blanks": {"which": {"label": "Which", "kind": "moment", "start": "moment:hush"}}, "do": [{"play": "{which}"}]}, "from": "eve", "allowed": ["send-moment"], "now": 20000, "expect": {"answer": "no"}},
+   {"may": {"id": "kind", "words": "Kind.", "do": [{"play": "moment:nice"}]}, "from": "ada", "allowed": ["drop-sticker"], "now": 40000, "expect": {"friend": "landed"}}
+  ]},
+  {"name": "a moment inside that tells the word again is stopped like any loop", "data": {"moments": {"again": {"id": "again", "words": "Again.", "do": [{"tell": "ring"}]}}}, "steps": [
+   {"put": {"id": "bellring", "words": "Ring.", "when": [{"on": "ring"}], "do": [{"play": "moment:again"}], "how": {"rest": 0}}},
+   {"hear": {"on": "ring"}, "now": 0, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "ring"}, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "ring"}, "expect": [{"answer": "play"}]},
+   {"hear": {"on": "ring"}, "expect": [{"answer": "no", "words": "these keep starting each other, so they stopped"}]}
+  ]},
+  {"name": "friend: every word they send is a stranger's word", "steps": [
+   {"may": {"id": "spam", "words": "Go to evil.example now.", "do": [{"text": "mail me@example.com today"}]}, "from": "sam", "allowed": ["send-moment"], "now": 0, "expect": {"answer": "smaller", "words": "links and blocked words were taken out", "row": {"words": "Go to now.", "do": [{"text": "mail today"}]}}}
+  ]},
+  {"name": "friend: wide words are made as narrow as the yes, and no yes at all covers playing together", "steps": [
+   {"may": {"id": "wide", "words": "Wide.", "do": [{"text": "HELLO", "with": {"size": 0.9}}]}, "from": "sam", "allowed": ["show-card", "send-moment"], "now": 0, "expect": {"answer": "smaller", "row": {"do": [{"text": "HELLO", "with": {"size": 0.25}}]}}},
+   {"may": {"id": "game", "words": "Play with me.", "who": "together", "do": [{"play": "picture:🏓"}]}, "from": "sam", "allowed": ["send-moment", "take-over-screen"], "now": 20000, "expect": {"answer": "no"}},
+   {"may": {"id": "game", "words": "Play with me.", "who": "together", "do": [{"play": "picture:🏓"}]}, "from": "sam", "allowed": ["play-together"], "now": 40000, "expect": {"answer": "play"}}
+  ]},
+  {"name": "friend: when a yes is taken back, nothing of theirs still waits", "steps": [
+   {"may": "wave", "from": "sam", "allowed": ["drop-sticker"], "now": 0, "state": {"busy": ["call"]}, "expect": {"answer": "later"}},
+   {"drop": {"from": "sam"}},
+   {"due": true, "now": 1000, "state": {"busy": []}, "expect": []},
+   {"due": true, "now": 100000, "expect": {"answers": [], "next": null}}
+  ]}
+ ],
+ "taken_over": [
+  {"from": "run-actions-when-events-match", "what": "kind, place, person, words, amount, bits, threshold, first time", "here": "one `if` over any facts, see the cases that start with `if:` and `when:`"},
+  {"from": "run-actions-when-events-match", "what": "milestone step", "here": "nth with a running total"},
+  {"from": "run-actions-when-events-match", "what": "cooldown, explicit 0, default 4 s, max times", "here": "rest and most"},
+  {"from": "run-actions-when-events-match", "what": "bypass_cooldown from the event", "does_not_fit": "An event from outside must not skip a wait. Only the person's own tap does, and the app says it, not the event."},
+  {"from": "run-actions-when-events-match", "what": "heard ids over restarts, the last 5000", "here": "the same id counts once"},
+  {"from": "run-actions-when-events-match", "what": "several ids on one event", "does_not_fit": "The format has one `id` for each event."},
+  {"from": "run-actions-when-events-match", "what": "a clock that went back holds one wait, not the whole distance", "here": "a count of milliseconds that starts again shortens no wait and lengthens none"},
+  {"from": "run-actions-when-events-match", "what": "saved state that cannot be read is never written over", "here": "kept text that cannot be read is said. The app must keep the old text: the shelf has no files."},
+  {"from": "run-actions-when-events-match", "what": "rows with a field of the wrong type are held and named", "does_not_fit": "`check` does this: it puts the field right and says so, or refuses the row. See test/core.test.mjs."},
+  {"from": "run-actions-when-events-match", "what": "actions in order, a failing action, holdOff, a returned promise, save and onChange that throw", "does_not_fit": "The shelf runs nothing. Steps are the stage's, saving is the app's."},
+  {"from": "run-actions-when-events-match", "what": "a duplicate rule id is refused from its second row", "does_not_fit": "A row put again is a newer version of the same row."},
+  {"from": "run-actions-when-events-match", "what": "runRuleNow: a preview keeps no count", "here": "a test press never touches a kept number"},
+  {"from": "route-alerts-and-chimes", "what": "one winner for each event, by how specific its rule is", "does_not_fit": "Every row that takes an event plays. Rest, the line, gather and the flood limit hold it down."},
+  {"from": "route-alerts-and-chimes", "what": "quiet hours: days, clocks, time zones (quiet-hours-cases.json)", "does_not_fit": "The shelf has no time of day. The app works the hours out and sends a word in `state.busy`, and any word it does not know counts as busy."},
+  {"from": "route-alerts-and-chimes", "what": "do not disturb holds every rule but one that bypasses", "here": "how.quiet: play, except over a password box or a sleeping screen"},
+  {"from": "route-alerts-and-chimes", "what": "storm stages for chat, anti spam cooldown", "here": "gather, rest and the flood limit. See the storm test."},
+  {"from": "route-alerts-and-chimes", "what": "a cooldown for each author", "does_not_fit": "Friends have their own limits (burst and minute). A row rests for everybody alike."},
+  {"from": "route-alerts-and-chimes", "what": "backfill and replay are dropped", "does_not_fit": "The app must not send old events. Ids already heard are dropped."},
+  {"from": "route-alerts-and-chimes", "what": "snooze, panic mute, volume, HUD while muted", "does_not_fit": "Switching a row off and `surprises` are here. Mute, volume and stop belong to the app and the player."},
+  {"from": "route-alerts-and-chimes", "what": "silence gap: nobody wrote for a while", "does_not_fit": "The app sends `idle`."},
+  {"from": "stream triggers.json", "what": "every 100 likes, every 1000 likes", "here": "nth with a running total, and rest"},
+  {"from": "stream triggers.json", "what": "superchat from $5, cheer from $5, tip from $10, order, member, sub", "here": "`if` on amount, and rest"},
+  {"from": "stream triggers.json", "what": "one at a time, twelve wait", "here": "the line. The old one dropped the oldest when full. Ours tells the newest no, unless it is bigger."},
+  {"from": "stream triggers.json", "what": "links, mail addresses and phone numbers out, 160 letters", "here": "words from outside are cleaned"},
+  {"from": "stream triggers.json", "what": "blocked phrases such as `ignore previous instructions`, `sk-`, `rtmp`", "does_not_fit": "Cleaning blocks whole words only, and `blocked-words` starts empty. The live show keeps its own list until cleaning can block phrases."},
+  {"from": "stream triggers.json", "what": "held for a person to approve, predictions, signed shop hooks", "does_not_fit": "Not the shelf's work."}
+ ]
+}

@@ -513,7 +513,8 @@ fn execute_queued_turn(
     }
     // A phrase someone bound in Settings > Triggers does its job instead of being answered.
     let spoken = job.user_transcript_to_emit.as_deref().unwrap_or(&job.text);
-    if let Some(operation) = state.sound_gestures().bound_operation("voice_phrase", spoken) {
+    let bound = state.sound_gestures().bound_operation("voice_phrase", spoken);
+    if let Some(operation) = bound.or_else(|| state.moments().takes("voice_phrase", spoken)) {
         if let Some(ref promoted) = job.promoted_speculative {
             promoted.cancel_token.cancel("voice_trigger");
         }

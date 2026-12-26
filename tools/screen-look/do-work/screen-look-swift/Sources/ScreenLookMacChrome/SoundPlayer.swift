@@ -134,6 +134,11 @@ public final class SoundPlayer: ObservableObject {
     // MARK: Audio Engine Graph (Strictly Output-Only)
 
     private let engine = AVAudioEngine()
+    /// Sounds somebody holds on to and lets go again: long ones, ones that go round, ones that stop at once.
+    public private(set) lazy var held = HeldSounds(engine: engine) { [weak self] in
+        guard let self else { return false }
+        return prepareRoute() == nil
+    }
     private let normalPlayers: [AVAudioPlayerNode]
     private let priorityPlayer = AVAudioPlayerNode()
     private let chimeSubMixer = AVAudioMixerNode()
@@ -143,6 +148,12 @@ public final class SoundPlayer: ObservableObject {
     private var isGraphConnected = false
     private var graphFormat: AVAudioFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
     private var boundDeviceID: AudioDeviceID = kAudioObjectUnknown
+
+    // Rest
+    private var restTask: Task<Void, Never>?
+    private var quietLooks = 0
+    /// True while the speaker is in use for this app's sounds.
+    public var holdsTheSpeaker: Bool { engine.isRunning }
 
     // Voice pool bookkeeping
     private var voices: SoundVoicePool
@@ -155,7 +166,7 @@ public final class SoundPlayer: ObservableObject {
 
     /// A sound tells when it was sent out, not when it was heard. For "heard", macOS keeps a timer per sound, and stopping a
     /// player waits for a free worker thread to put each of them away. While all workers are busy, the app would stand still.
-    private static let tellsWhen: AVAudioPlayerNodeCompletionCallbackType = .dataRendered
+    static let tellsWhen: AVAudioPlayerNodeCompletionCallbackType = .dataRendered
 
     // Private-ear speech
     /// macOS's voice, made with the first words to say. Each one keeps a thread of its own, and letting it go can hold the
@@ -247,7 +258,7 @@ public final class SoundPlayer: ObservableObject {
 
         for devID in allIDs {
             guard Self.isDeviceAlive(devID) else { continue }
-            guard Self.outputChannelCount(for: devID) > 0 else { continue }
+            guard Self.outputChannelCount(for: devID) > 0, !Self.isMadeForThisAppOnly(devID) else { continue }
             guard let uid = Self.readStringProperty(devID, selector: kAudioDevicePropertyDeviceUID), !uid.isEmpty else {
                 continue
             }
@@ -635,6 +646,7 @@ public final class SoundPlayer: ObservableObject {
 
     private func stopEngineAndVoicesForDisconnect(warning: String) {
         stopAllVoices()
+        held.letGo()
         if engine.isRunning {
             engine.stop()
         }
@@ -681,6 +693,7 @@ public final class SoundPlayer: ObservableObject {
             rebuildAudioGraph()
         }
 
+        restWhenQuiet()
         if !engine.isRunning {
             do {
                 engine.prepare()
@@ -697,6 +710,29 @@ public final class SoundPlayer: ObservableObject {
             }
         }
         return nil
+    }
+
+    /// While an engine runs, macOS counts the speaker as used, and the Mac never goes to sleep by itself. So this one stops when
+    /// two looks in a row find nothing playing (at the first, the end of a sound may still be on its way to the headphones), and
+    /// the next sound starts it again, 40 ms later. The engine's own isAutoShutdownEnabled keeps the speaker (macOS 27.4).
+    private func restWhenQuiet() {
+        quietLooks = 0
+        guard restTask == nil else { return }
+        restTask = Task { @MainActor [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self else { return }
+                let plays = voices.activeCount > 0 || priorityPendingBuffers > 0 || !held.ids.isEmpty || speechSynthesizer?.isSpeaking == true
+                quietLooks = plays ? 0 : quietLooks + 1
+                guard quietLooks >= 2 || !engine.isRunning else { continue }
+                if engine.isRunning {
+                    stopAllVoices()
+                    engine.stop()
+                }
+                restTask = nil
+                return
+            }
+        }
     }
 
     private func rebindEngineToDevice(deviceID: AudioDeviceID) {
@@ -779,6 +815,7 @@ public final class SoundPlayer: ObservableObject {
         configurePeakLimiter()
 
         isGraphConnected = true
+        if !held.ids.isEmpty { Task { @MainActor [weak self] in self?.held.reconnect() } }
     }
 
     private func configurePeakLimiter() {
@@ -1409,6 +1446,20 @@ public final class SoundPlayer: ObservableObject {
             return []
         }
         return deviceIDs
+    }
+
+    /// While an app listens, macOS makes it a device out of the microphone and the speaker ("CADefaultDeviceAggregate-…"). Nobody picks that one.
+    private static func isMadeForThisAppOnly(_ deviceID: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioAggregateDevicePropertyComposition,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var parts: Unmanaged<CFDictionary>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFDictionary>?>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &parts) == noErr,
+              let made = parts?.takeRetainedValue() as? [String: Any] else { return false }
+        return (made[kAudioAggregateDeviceIsPrivateKey] as? NSNumber)?.boolValue ?? false
     }
 
     private static func readDefaultOutputDeviceID() -> AudioDeviceID {

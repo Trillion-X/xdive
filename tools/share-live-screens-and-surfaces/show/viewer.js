@@ -322,6 +322,10 @@ function initViewer() {
   let activeHandoffAnimations = [];
   const seenHandoffIds = new Set();
   const roomPeers = new Map();
+  // The lasting key each person proved, by person. A yes that is kept belongs to it.
+  const provedKeys = new Map();
+  // What plays moments from friends. Nothing of it is loaded before the first one comes.
+  let moments = null;
   // Network addresses that arrived before their connection, by person: { session, candidates }.
   const earlyIce = new Map();
 
@@ -389,6 +393,7 @@ function initViewer() {
   }
 
   function renderPeerPresenceStrip() {
+    moments?.then(tellMomentsWhoIsHere).catch(() => {});
     if (!peerPresenceStrip) return;
     if (peopleSheet.open) renderPeople();
     const hadFocus = document.activeElement?.classList.contains('people-btn');
@@ -1094,6 +1099,8 @@ function initViewer() {
     fallbackImg.style.display = 'none';
     surfaces.clear();
     roomPeers.clear();
+    moments?.then((friends) => friends.close()).catch(() => {});
+    moments = null;
     seenHandoffIds.clear();
     cancelHandoffAnimations();
     renderPeerPresenceStrip();
@@ -1693,6 +1700,41 @@ function initViewer() {
     for (const dc of channels) if (dc) sendOn(dc, wire);
   }
 
+  function tellMomentsWhoIsHere(friends) {
+    const others = [...roomPeers.values()].filter((peer) => peer.actor_id !== selfId);
+    friends.people(others.map((peer) => ({ id: peer.actor_id, name: peer.display_name || '', key: provedKeys.get(peer.actor_id) ?? null, may: peer.acl_mode !== 'view' })), selfPeer?.acl_mode !== 'view');
+  }
+  async function openMoments() {
+    const { openFriends } = await import('/assets/moments/show/friends.mjs');
+    // Sealed one after the other, so what must arrive in order leaves in order.
+    let last = Promise.resolve();
+    return openFriends({
+      root: document.body,
+      say: toast,
+      // `cursor`: what may get lost, such as where a game's ball is. Everything else goes over the sure channel.
+      tell: (to, message, lane) => {
+        const sealed = sealChannelMessage(message);
+        last = last.then(async () => {
+          const wire = await sealed;
+          const conn = peerConnections.get(to);
+          const dc = lane === 'cursor' && conn?.cursorDc?.readyState === 'open' ? conn.cursorDc : conn?.controlDc;
+          if (dc) sendOn(dc, wire);
+        }).catch(() => {});
+      },
+    });
+  }
+  async function hearMoment(from, message) {
+    moments ??= openMoments();
+    const friends = await moments.catch((err) => {
+      moments = null;
+      throw err;
+    });
+    if (ended) return;
+    // A running game talks many times a second. Who is here was told when it was asked for.
+    if (message.say !== 'game') tellMomentsWhoIsHere(friends);
+    friends.hear(from, message);
+  }
+
   // How one of our screens goes to one person: in full, small, or not at all. On that person's connection only.
   // Left alone, a browser gives every picture an equal part of the line, and the big one goes blurry. It also stops at
   // 2.5 Mbit/s, too little for a large screen. The line itself still decides how much goes out.
@@ -1771,6 +1813,8 @@ function initViewer() {
           applyRemoteSlEvent({ ...parsed, actor_id: peerId });
         } else if (parsed?.type === 'cursor_handoff' && parsed.handoff) {
           playCursorHandoff(parsed.handoff);
+        } else if (parsed?.type === 'moment') {
+          return hearMoment(peerId, parsed);
         } else if (parsed?.type === 'overlay.event' && parsed.event) {
           // A person's AI may be named here; another person in the room may not.
           const named = parsed.event.actor_id;
@@ -1988,7 +2032,7 @@ function initViewer() {
 
   async function checkWhoSigned(message) {
     try {
-      await checkConnectionProof({ roomId, message, hostId, hostFingerprint });
+      provedKeys.set(message.from_actor, await checkConnectionProof({ roomId, message, hostId, hostFingerprint }));
     } catch (err) {
       if (err.code === 'HOST_NOT_PROVED') {
         emptyTitle.textContent = 'This isn\'t the person your link came from';

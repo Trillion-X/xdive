@@ -145,6 +145,7 @@ enum Shots {
                 exit(0)
             }
             return app.run()
+        case _ where name.hasPrefix("moments-"): w = MomentShots.window(name, state: state, appearance: appearance)
         case "settings-speed":
             app.setActivationPolicy(.accessory) // Gets the processor as soon as the app itself would. Still nothing shows.
             Task { await settingsSpeed(state: state, appearance: appearance, folder: out) }

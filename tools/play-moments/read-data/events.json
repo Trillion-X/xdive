@@ -1,0 +1,1122 @@
+{
+ "what": "What can happen. A new event is a new row. hand: the person does it. inside: it happens to what is on the screen already, so it starts nothing (starts: but this one does). try: what a test press uses. No try: only while a moment runs. usual: what a trigger asks for when it says nothing about it. player: the player hears it by itself while anything plays. counts: what the pointer has to do for it, in points and milliseconds, for whoever hears it: the player or an app. told: nothing here sees it, so an AI or somebody's own program says it with moments_tell (each app marks its own). grows: this fact goes up one by one, and a trigger plays once, when it has come so far. instead: what to write when somebody wants to start with it. also: other words people look for it with",
+ "rows": {
+  "tap": {
+   "words": "Someone taps it",
+   "also": "click press touch pet poke",
+   "hand": true,
+   "say": "I tap {thing|it}",
+   "facts": {
+    "thing": {
+     "kind": "words"
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {}
+  },
+  "hold": {
+   "words": "Someone holds it",
+   "also": "press keep long",
+   "hand": true,
+   "say": "I hold {thing|it}",
+   "facts": {
+    "thing": {
+     "kind": "words"
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "inside": true
+  },
+  "flick": {
+   "words": "Someone flicks it",
+   "also": "swipe throw toss",
+   "hand": true,
+   "say": "I flick {thing|it}",
+   "facts": {
+    "thing": {
+     "kind": "words"
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "way": {
+     "kind": "direction"
+    }
+   },
+   "inside": true
+  },
+  "key": {
+   "words": "A shortcut is pressed",
+   "also": "shortcut hotkey keyboard",
+   "hand": true,
+   "say": "I press {key=a shortcut}",
+   "facts": {
+    "key": {
+     "kind": "words"
+    }
+   },
+   "try": {
+    "key": "space"
+   }
+  },
+  "said": {
+   "words": "Someone says words you pick",
+   "also": "say voice speak talk word",
+   "hand": true,
+   "say": "I say {words=words I pick}",
+   "facts": {
+    "words": {
+     "kind": "words",
+     "outside": true
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "words": "party time",
+    "name": "me"
+   }
+  },
+  "gesture": {
+   "words": "You make a gesture or a sound you set up",
+   "also": "clap wave nod hand whistle",
+   "hand": true,
+   "say": "I {gesture=make a gesture}",
+   "facts": {
+    "gesture": {
+     "kind": "words"
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "gesture": "thumbs up",
+    "name": "me"
+   }
+  },
+  "typed": {
+   "words": "Someone types words you pick",
+   "also": "type write keyboard text",
+   "hand": true,
+   "say": "I type {words=words I pick}",
+   "facts": {
+    "words": {
+     "kind": "words",
+     "outside": true
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "words": "woohoo",
+    "name": "me"
+   }
+  },
+  "time": {
+   "words": "It is a time of day",
+   "also": "clock hour o'clock morning noon night daily every monday friday weekday alarm",
+   "say": "it is {at=a time I pick}",
+   "facts": {
+    "at": {
+     "kind": "time"
+    },
+    "day": {
+     "kind": "day"
+    },
+    "date": {
+     "kind": "date"
+    }
+   },
+   "try": {
+    "at": "22:00",
+    "day": "Friday"
+   }
+  },
+  "birthday": {
+   "words": "It is somebody’s birthday",
+   "also": "cake anniversary",
+   "say": "it is {name|somebody}’s birthday on {date=a date I pick}",
+   "asks": {
+    "date": "04-17"
+   },
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "date": {
+     "kind": "date"
+    },
+    "at": {
+     "kind": "time"
+    }
+   },
+   "try": {
+    "name": "Juno"
+   }
+  },
+  "joined": {
+   "words": "Someone comes",
+   "also": "joins arrives new enters connects",
+   "say": "{name,kind|somebody} comes",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "kind": {
+     "kind": "words"
+    },
+    "first": {
+     "kind": "yes-no"
+    },
+    "here": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "kind": "ai",
+    "first": true,
+    "here": 4
+   }
+  },
+  "left": {
+   "words": "Someone leaves",
+   "also": "leaves goes quits disconnects",
+   "say": "{name,kind|somebody} leaves",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "kind": {
+     "kind": "words"
+    },
+    "here": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "kind": "ai",
+    "here": 2
+   }
+  },
+  "back": {
+   "words": "Someone is back",
+   "also": "returns again",
+   "say": "{name|somebody} is back from being away{minutes}",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "minutes": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "name": "me",
+    "minutes": 45
+   },
+   "usual": {
+    "minutes": [
+     5,
+     null
+    ]
+   }
+  },
+  "idle": {
+   "words": "Nobody touches the computer",
+   "also": "away quiet nothing break rest idle",
+   "say": "nobody touches the computer",
+   "facts": {
+    "minutes": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "minutes": 10
+   },
+   "usual": {
+    "minutes": [
+     5,
+     null
+    ]
+   },
+   "grows": "minutes"
+  },
+  "unused": {
+   "words": "Nobody plays with it",
+   "say": "nobody plays with it",
+   "facts": {
+    "minutes": {
+     "kind": "number"
+    }
+   },
+   "usual": {
+    "minutes": [
+     3,
+     null
+    ]
+   },
+   "grows": "minutes",
+   "inside": true
+  },
+  "work.started": {
+   "words": "An AI starts a job",
+   "also": "begins starts task",
+   "say": "{name|an AI} starts a job",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "working": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "working": 1
+   }
+  },
+  "work.step": {
+   "words": "An AI finishes a step",
+   "also": "progress part task",
+   "say": "{name|an AI} finishes a step",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "step": {
+     "kind": "number"
+    },
+    "working": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "step": 3,
+    "working": 1
+   }
+  },
+  "work.done": {
+   "words": "An AI finishes a job",
+   "also": "finished ready complete completes task done",
+   "say": "{name|an AI} finishes a job",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "minutes": {
+     "kind": "number"
+    },
+    "seen": {
+     "kind": "yes-no"
+    },
+    "working": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "minutes": 12,
+    "working": 0
+   }
+  },
+  "work.failed": {
+   "words": "An AI is stuck",
+   "also": "fails error broken wrong crash stuck",
+   "say": "{name|an AI} gets stuck",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "reason": {
+     "kind": "words",
+     "outside": true,
+     "only": "me"
+    },
+    "working": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "working": 0
+   }
+  },
+  "work.long": {
+   "words": "A job takes long",
+   "also": "slow minutes waiting",
+   "say": "{name|an AI}’s job takes long",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "minutes": {
+     "kind": "number"
+    },
+    "working": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "minutes": 5,
+    "working": 1
+   }
+  },
+  "handed-over": {
+   "words": "One AI hands work to another",
+   "also": "handoff passes relay",
+   "say": "{name|an AI} hands work to {to|another}",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "to": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "to": "Pax"
+   }
+  },
+  "needs.you": {
+   "words": "An AI needs your answer",
+   "also": "needs waits question asks approval permission help",
+   "say": "{name|an AI} needs my answer",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "working": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "working": 1
+   }
+  },
+  "notice": {
+   "words": "A notice comes",
+   "also": "notification alert bell",
+   "say": "a notice comes",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "name": "Juno"
+   }
+  },
+  "message": {
+   "words": "A message comes",
+   "also": "mail email text chat dm",
+   "say": "{name|somebody} sends a message",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "name": "Sam"
+   }
+  },
+  "message.sent": {
+   "words": "You sent a message",
+   "also": "send reply",
+   "say": "I send a message",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "name": "Juno"
+   }
+  },
+  "saved": {
+   "words": "Something was saved",
+   "also": "save file",
+   "say": "something is saved",
+   "facts": {},
+   "try": {}
+  },
+  "room.joined": {
+   "words": "A friend comes into the room",
+   "also": "guest visitor joins arrives friend",
+   "say": "{name|a friend} comes into the room",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "name": "Sam"
+   }
+  },
+  "room.left": {
+   "words": "A friend leaves the room",
+   "also": "guest visitor leaves goes",
+   "say": "{name|a friend} leaves the room",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "name": "Sam"
+   }
+  },
+  "drop.landed": {
+   "words": "Something was dropped here",
+   "also": "drag file drop",
+   "say": "{name|somebody} drops something here",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "friend": {
+     "kind": "yes-no"
+    }
+   },
+   "try": {
+    "name": "Sam"
+   }
+  },
+  "stepped.back": {
+   "words": "You went back one step",
+   "also": "undo back",
+   "say": "I go back one step",
+   "facts": {},
+   "try": {}
+  },
+  "on-air": {
+   "words": "A show starts",
+   "also": "live stream streaming starts",
+   "say": "the show starts",
+   "facts": {},
+   "try": {}
+  },
+  "off-air": {
+   "words": "A show ends",
+   "also": "live stream streaming ends",
+   "say": "the show ends",
+   "facts": {
+    "minutes": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "minutes": 64
+   }
+  },
+  "sale": {
+   "words": "Someone buys something",
+   "also": "sell sold order purchase customer buy money shop",
+   "say": "{name|somebody} buys something",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "amount": {
+     "kind": "number",
+     "adds": true
+    },
+    "shown": {
+     "kind": "words",
+     "of": "amount",
+     "as": "${}"
+    },
+    "what": {
+     "kind": "words",
+     "outside": true
+    },
+    "place": {
+     "kind": "words"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "amount": 25,
+    "shown": "$25",
+    "what": "a hoodie",
+    "place": "youtube"
+   }
+  },
+  "tip": {
+   "words": "Someone tips",
+   "also": "donation donate money gift",
+   "say": "{name|somebody} tips",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "amount": {
+     "kind": "number",
+     "adds": true
+    },
+    "shown": {
+     "kind": "words",
+     "of": "amount",
+     "as": "${}"
+    },
+    "words": {
+     "kind": "words",
+     "outside": true
+    },
+    "place": {
+     "kind": "words"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "amount": 5,
+    "shown": "$5",
+    "words": "love the show",
+    "place": "youtube"
+   }
+  },
+  "follow": {
+   "words": "Someone follows",
+   "also": "follower fan",
+   "say": "{name|somebody} follows",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "total": {
+     "kind": "number"
+    },
+    "place": {
+     "kind": "words"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "total": 1200,
+    "place": "youtube"
+   }
+  },
+  "subscribe": {
+   "words": "Someone subscribes",
+   "also": "subscriber member fan",
+   "say": "{name|somebody} subscribes",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "months": {
+     "kind": "number"
+    },
+    "words": {
+     "kind": "words",
+     "outside": true
+    },
+    "place": {
+     "kind": "words"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "months": 3,
+    "words": "Three months already",
+    "place": "youtube"
+   }
+  },
+  "raid": {
+   "words": "A crowd arrives from another show",
+   "also": "viewers crowd",
+   "say": "a crowd arrives from another show",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "people": {
+     "kind": "number",
+     "adds": true
+    },
+    "place": {
+     "kind": "words"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "people": 40,
+    "place": "youtube"
+   }
+  },
+  "chat": {
+   "words": "Someone writes in the chat",
+   "also": "comment viewer message",
+   "say": "{name|somebody} writes in the chat",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "words": {
+     "kind": "words",
+     "outside": true
+    },
+    "place": {
+     "kind": "words"
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "words": "hello",
+    "place": "youtube"
+   }
+  },
+  "likes": {
+   "words": "The likes reach a number",
+   "also": "hearts",
+   "say": "the likes reach {total|a number}",
+   "facts": {
+    "total": {
+     "kind": "number"
+    },
+    "place": {
+     "kind": "words"
+    }
+   },
+   "try": {
+    "total": 1000,
+    "place": "youtube"
+   }
+  },
+  "goal.started": {
+   "words": "A goal starts",
+   "also": "target",
+   "say": "a goal starts",
+   "facts": {
+    "what": {
+     "kind": "words",
+     "outside": true
+    },
+    "total": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "what": "100 sales",
+    "total": 100
+   }
+  },
+  "goal.part": {
+   "words": "A part of a goal is reached",
+   "also": "progress milestone",
+   "say": "{percent|part} of a goal is reached",
+   "facts": {
+    "percent": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "percent": 50
+   }
+  },
+  "goal.hit": {
+   "words": "A goal is reached",
+   "also": "target reached milestone",
+   "say": "a goal is reached",
+   "facts": {
+    "what": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "what": "100 sales"
+   }
+  },
+  "clip.ready": {
+   "words": "A clip is ready",
+   "also": "video recording",
+   "say": "a clip is ready",
+   "facts": {
+    "title": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "title": "The save"
+   }
+  },
+  "touch": {
+   "words": "Two things meet",
+   "say": "{thing|one thing} touches {with|another}",
+   "facts": {
+    "thing": {
+     "kind": "words"
+    },
+    "with": {
+     "kind": "words"
+    }
+   },
+   "inside": true,
+   "starts": true
+  },
+  "lands": {
+   "words": "A falling thing comes to rest",
+   "say": "{thing|something} lands",
+   "facts": {
+    "thing": {
+     "kind": "words"
+    }
+   },
+   "inside": true
+  },
+  "leaves": {
+   "words": "A thing goes past an edge",
+   "say": "{thing|something} goes past {past|the edge}",
+   "facts": {
+    "thing": {
+     "kind": "words"
+    },
+    "past": {
+     "kind": "words"
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "inside": true
+  },
+  "finished": {
+   "words": "A thing comes to its own end",
+   "say": "{thing|something} comes to its end",
+   "facts": {
+    "thing": {
+     "kind": "words"
+    }
+   },
+   "inside": true
+  },
+  "count": {
+   "words": "A box changed",
+   "say": "a count changes",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "inside": true,
+   "instead": "For every third time, write “nth”: 3 beside the “on” of what happens."
+  },
+  "wipe": {
+   "words": "Someone wipes it away",
+   "say": "I wipe {thing|it} away",
+   "facts": {
+    "thing": {
+     "kind": "words"
+    },
+    "wiped": {
+     "kind": "number"
+    }
+   },
+   "inside": true
+  },
+  "shake": {
+   "words": "The pointer is shaken",
+   "say": "I shake the pointer",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "also": "shake wiggle mouse cursor",
+   "hand": true,
+   "try": {},
+   "player": true,
+   "counts": {
+    "step": 3,
+    "far": 30,
+    "turns": 4,
+    "within": 700,
+    "rest": 1000
+   }
+  },
+  "close": {
+   "words": "A card is closed",
+   "say": "I close {thing|it}",
+   "facts": {
+    "thing": {
+     "kind": "words"
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "inside": true
+  },
+  "let-go": {
+   "words": "Someone stops holding it",
+   "say": "I let {thing|it} go",
+   "facts": {
+    "thing": {
+     "kind": "words"
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "held": {
+     "kind": "number"
+    }
+   },
+   "inside": true
+  },
+  "acts": {
+   "words": "An AI does something on your screen",
+   "also": "clicks types works computer",
+   "say": "{name|an AI} {what=does something} on my screen",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    },
+    "what": {
+     "kind": "choice",
+     "choices": [
+      "clicks",
+      "types",
+      "scrolls",
+      "drags",
+      "looks",
+      "speaks"
+     ]
+    }
+   },
+   "try": {
+    "name": "Juno",
+    "what": "clicks"
+   }
+  },
+  "trip.started": {
+   "words": "A trip starts",
+   "say": "my trip starts",
+   "facts": {
+    "city": {
+     "kind": "words"
+    },
+    "time": {
+     "kind": "words"
+    }
+   },
+   "try": {
+    "city": "Lisbon",
+    "time": "09:40"
+   },
+   "waits": "a calendar feed"
+  },
+  "trip.arrived": {
+   "words": "A trip arrives",
+   "say": "I arrive",
+   "facts": {
+    "city": {
+     "kind": "words"
+    },
+    "time": {
+     "kind": "words"
+    }
+   },
+   "try": {
+    "city": "Lisbon",
+    "time": "12:05"
+   },
+   "waits": "a calendar feed"
+  },
+  "news": {
+   "words": "A headline comes",
+   "say": "a headline comes",
+   "facts": {
+    "headline": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "headline": "Snow in April"
+   },
+   "waits": "a news feed"
+  },
+  "sound.matched": {
+   "words": "A sound you made is known",
+   "say": "I make {sound=a sound}",
+   "facts": {
+    "sound": {
+     "kind": "sound"
+    }
+   },
+   "try": {
+    "sound": "sound:pop"
+   },
+   "waits": "listening to sounds made by mouth"
+  },
+  "record.started": {
+   "words": "A recording starts",
+   "say": "I start to record",
+   "facts": {},
+   "try": {},
+   "waits": "recording a sound for a moment"
+  },
+  "record.done": {
+   "words": "A recording is done",
+   "say": "I stop recording",
+   "facts": {
+    "sound": {
+     "kind": "sound"
+    },
+    "called": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "sound": "sound:pop",
+    "called": "pop"
+   },
+   "waits": "recording a sound for a moment"
+  },
+  "sticker.used": {
+   "words": "A sticker is used",
+   "say": "I use a sticker",
+   "facts": {
+    "sticker": {
+     "kind": "picture"
+    }
+   },
+   "try": {
+    "sticker": "picture:gold-star"
+   },
+   "waits": "the sticker layer"
+  },
+  "long-press": {
+   "words": "Something is held for long",
+   "say": "I hold something for long",
+   "facts": {
+    "still": {
+     "kind": "picture"
+    }
+   },
+   "try": {},
+   "waits": "the app's own picture of a thing"
+  },
+  "icon.dropped": {
+   "words": "An app icon is dropped",
+   "say": "I drop an app icon",
+   "facts": {
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "name": "Notes"
+   },
+   "waits": "the app's own drop"
+  },
+  "notice.read": {
+   "words": "A notice is read",
+   "also": "seen opened",
+   "say": "I read a notice",
+   "facts": {},
+   "try": {}
+  },
+  "traced": {
+   "words": "Two people follow a line together",
+   "say": "we follow the line",
+   "facts": {
+    "share": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "share": 0.5
+   },
+   "waits": "playing together"
+  },
+  "game.won": {
+   "words": "A game is won",
+   "say": "the game is won",
+   "facts": {
+    "score": {
+     "kind": "number"
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "score": 120,
+    "name": "Juno"
+   },
+   "waits": "a game made as a page"
+  },
+  "game.lost": {
+   "words": "A game is lost",
+   "say": "the game is lost",
+   "facts": {
+    "score": {
+     "kind": "number"
+    },
+    "name": {
+     "kind": "words",
+     "outside": true
+    }
+   },
+   "try": {
+    "score": 20,
+    "name": "Juno"
+   },
+   "waits": "a game made as a page"
+  }
+ }
+}

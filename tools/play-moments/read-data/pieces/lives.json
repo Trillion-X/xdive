@@ -1,0 +1,6 @@
+{"what": "Pictures of what is happening right now. The app gives them when a moment asks for one, so not every app has every one. wide_by_tall: the shape, \"screen\" is the shape of the screen it stands on. without: the picture that stands in when nobody gives it, null shows nothing. Left out, it is the one of limits.json, nothing-on. hold_ms: until it is here the moment stands still, at most this long: what breaks the screen needs the screen first. move and leave: how it comes and goes when the step doesn't say it",
+ "rows": {
+  "screen-still": {"words": "The screen as it is right now, standing still", "wide_by_tall": "screen", "without": null, "hold_ms": 2500, "move": null, "leave": "dissolve"},
+  "camera": {"words": "What the camera sees", "wide_by_tall": 1.778},
+  "show": {"words": "The live show", "wide_by_tall": 1.778}
+}}
