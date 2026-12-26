@@ -814,7 +814,7 @@ impl FastReplyClient {
             };
             let t_llm = Instant::now();
             let answer = thinks_with::answer(
-                voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry), trimmed_user_text,
+                voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry, speaker_peer_name.as_deref().unwrap_or("xdive")), trimmed_user_text,
                 || {
                     if current() && voice.speaks_replies() {
                         let words = thinks_with::line("preparing");
@@ -913,13 +913,13 @@ pub(crate) fn sanitize_spoken_reply(raw: &str) -> String {
 }
 
 /// What the voice is told before a question: how to talk, and the person's notes for the app in use.
-fn instructions(state: &DaemonState, engine: &Value) -> String {
+fn instructions(state: &DaemonState, engine: &Value, name: &str) -> String {
     let how = engine
         .get("system_prompt")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("You are xdive, a live real-time voice assistant running on the user's Mac. Every word you output is automatically spoken aloud to the user right now through their speakers, so you CAN speak out loud — never say you are a text-only model or cannot speak out loud. Reply in 1 to 2 short natural spoken sentences with no markdown.");
-    format!("{how}{}", state.app_notes_block())
+        .unwrap_or("You are {name}, a voice assistant running on the user's Mac. Every word you output is automatically spoken aloud to the user right now through their speakers, so you CAN speak out loud — never say you are a text-only model or cannot speak out loud. Reply in 1 to 2 short natural spoken sentences with no markdown.");
+    format!("{}{}", how.replace("{name}", name), state.app_notes_block())
 }
 
 fn is_clause_ready(buf: &str) -> bool {
