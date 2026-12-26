@@ -717,10 +717,25 @@ fn who_comes_by_itself_walks_in_and_nobody_did_it() {
     assert!(!arrives(&mut here, "ai:C", &films).is_empty());
     here.reopen();
     assert_eq!(here.reads(), ["Films", "  C", "  A", "B"]);
+    // Also into a group is a place somebody gave it, too.
+    here.present.push("ai:D".into());
+    here.call("also", json!({ "rows": ["ai:D"], "into": films }));
+    assert!(arrives(&mut here, "ai:D", &films).is_empty());
     // The group goes back out of the world, and who came into it since stays.
     while here.lists.steps().len() > 0 {
         here.undo();
     }
+    assert_eq!(here.reads().len(), 4, "{:?}", here.reads());
+}
+
+#[test]
+fn an_undo_keeps_a_row_that_still_holds_something() {
+    let mut here = Here::new("holds", &["X", "Y", "Z"]);
+    here.call("colour", json!({ "row": "ai:X", "colour": "#f80" }));
+    let moved = here.call("move", json!({ "row": "ai:Y", "into": "ai:X" })).step;
+    here.call("move", json!({ "row": "ai:Z", "into": "ai:X" }));
+    here.call("colour", json!({ "row": "ai:X", "colour": "" }));
+    here.lists.undo(moved, None, "You").unwrap();
     assert_eq!(here.reads().len(), 3, "{:?}", here.reads());
 }
 

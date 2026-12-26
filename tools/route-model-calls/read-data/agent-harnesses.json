@@ -262,7 +262,7 @@
       "locks_dir": "{home}/.codex/thread-writer-locks",
       "priority": 80,
       "sanitize_first_line_max_chars": 48,
-      "query": "SELECT id, title, cwd, updated_at FROM threads ORDER BY updated_at DESC LIMIT 200"
+      "query": "SELECT id, title, cwd, updated_at, model_provider FROM threads ORDER BY updated_at DESC LIMIT 200"
     }
   ],
   "harnesses": [
@@ -636,6 +636,9 @@
           "-c",
           "include_permissions_instructions=false",
           "-"
+        ],
+        "only_for": [
+          "openai"
         ],
         "answer_at": [
           "item.text"

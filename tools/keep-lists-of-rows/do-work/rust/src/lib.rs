@@ -543,8 +543,9 @@ impl Lists {
     }
 
     fn write(&self, edit: &Edit, by: &str, says: &str, how: &How) -> Result<Option<i64>, sqlite::Problem> {
-        // A list written by an older version needs the new field when it gains an extra place.
-        let added = edit.rows.iter().filter(|((list, id), was)| was.is_none() && self.row(list, id).is_some_and(|row| row.also));
+        // A list written by an older version needs the new fields when a row first uses one.
+        let uses_new = |row: &Row| row.also || ["says", "place", "picture"].iter().any(|field| row.texts.contains_key(field));
+        let added = edit.rows.iter().filter(|((list, id), was)| !was.as_ref().is_some_and(uses_new) && self.row(list, id).is_some_and(uses_new));
         for list in edit.heads.keys().chain(added.map(|((list, _), _)| list)).collect::<HashSet<_>>() {
             match self.lists.get(list) {
                 Some(there) => self.db.run("INSERT OR REPLACE INTO lists VALUES (?1, ?2)", &[list, &there.head.record(list).to_string()])?,
@@ -642,7 +643,8 @@ impl Lists {
         let mut work = Step::new(self, ask);
         let id = work.find(key)?;
         let row = work.row(&id);
-        if row.order.is_none() && !row.pinned && work.lists.row(ask.list, group).is_some_and(|row| row.key.is_none()) {
+        let is_also_somewhere = row.key.is_some() && work.rows().into_iter().flatten().any(|(_, other)| other.also && other.key == row.key);
+        if row.order.is_none() && !row.pinned && !is_also_somewhere && work.lists.row(ask.list, group).is_some_and(|row| row.key.is_none()) {
             work.place(&[id], Some(group), false, 0);
         }
         let edit = std::mem::take(&mut work.edit);
@@ -757,10 +759,10 @@ impl Lists {
             }
             edit = std::mem::take(&mut work.edit);
         }
-        // A row that says nothing is none, unless the same thing also stands somewhere else.
+        // A row that says nothing is none, unless the same thing also stands somewhere else or something is inside it.
         for (list, id) in &back {
             let Some(rows) = self.lists.get(list).map(|there| &there.rows) else { continue };
-            let is_none = |row: &Row| row.key.is_some() && row.plain() && !rows.values().any(|other| other.also && other.key == row.key);
+            let is_none = |row: &Row| row.key.is_some() && row.plain() && !rows.values().any(|other| (other.also && other.key == row.key) || other.parent.as_ref() == Some(id));
             if rows.get(id).is_some_and(is_none) {
                 self.set(&mut edit, list, id, None);
             }

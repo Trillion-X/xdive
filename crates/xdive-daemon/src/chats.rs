@@ -696,6 +696,7 @@ impl DaemonState {
                 if row["parent"].is_null() {
                     row["parent"] = json!(self.starter_of(&own, None, &key));
                 }
+                row["model_provider"] = json!(own.iter().find_map(|name| self.title_resolver().model_provider_of(name)));
             }
             row["connections"] = json!([id]);
             let key = Some(text(&row, "canonical_key")).filter(|key| !key.is_empty()).unwrap_or(&id).to_string();

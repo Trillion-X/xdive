@@ -215,6 +215,7 @@ struct TitleCacheState {
     alias_pairs: Vec<(String, String)>,
     /// Which chat was started by which other one.
     started_in: HashMap<String, String>,
+    model_providers: HashMap<String, String>,
     not_fully_idle_ids: HashSet<String>,
     active_lock_ids: HashSet<String>,
 }
@@ -429,6 +430,7 @@ impl TitleResolver {
         let mut titles_by_key: HashMap<String, ResolvedTitle> = HashMap::new();
         let mut alias_pairs: Vec<(String, String)> = Vec::new();
         let mut started_in: HashMap<String, String> = HashMap::new();
+        let mut model_providers: HashMap<String, String> = HashMap::new();
         let mut not_fully_idle_ids: HashSet<String> = HashSet::new();
         let mut active_lock_ids: HashSet<String> = HashSet::new();
 
@@ -529,6 +531,9 @@ impl TitleResolver {
                                 insert_if_higher_priority(&mut titles_by_key, format!("session:{cid}"), ct, source_id, priority);
                             }
                         } else if let Some(gid) = generic_id {
+                            if let Some(served) = row.get("model_provider") {
+                                model_providers.insert(gid.to_ascii_lowercase(), served.clone());
+                            }
                             if let Some(ref ct) = clean_title {
                                 insert_if_higher_priority(&mut titles_by_key, gid.to_string(), ct, source_id, priority);
                                 insert_if_higher_priority(&mut titles_by_key, format!("codex:{gid}"), ct, source_id, priority);
@@ -597,6 +602,7 @@ impl TitleResolver {
         guard.titles_by_key = titles_by_key;
         guard.alias_pairs = alias_pairs;
         guard.started_in = started_in;
+        guard.model_providers = model_providers;
         guard.not_fully_idle_ids = not_fully_idle_ids;
         guard.active_lock_ids = active_lock_ids;
         guard.good_until.get_or_insert(Instant::now() + SLOW_BEAT);
@@ -684,6 +690,15 @@ impl TitleResolver {
     pub fn started_in(self: &Arc<Self>, key: &str) -> Option<String> {
         self.refresh_if_stale();
         self.cache.lock().ok()?.started_in.get(key).cloned()
+    }
+
+    /// Who runs the model of a chat, when its program can be used with several and wrote it down. `name` is one of the chat's
+    /// names: `session:<id>`, or `t3:<id>` for the thread it runs in.
+    pub fn model_provider_of(self: &Arc<Self>, name: &str) -> Option<String> {
+        self.refresh_if_stale();
+        let cache = self.cache.lock().ok()?;
+        let inner = cache.alias_pairs.iter().filter(|(thread, _)| thread == name).map(|(_, native)| native.as_str());
+        std::iter::once(name).chain(inner).find_map(|name| cache.model_providers.get(&name.rsplit(':').next()?.to_ascii_lowercase()).cloned())
     }
 
     pub fn is_open_in_host(self: &Arc<Self>, id: &str) -> bool {
@@ -891,8 +906,8 @@ mod tests {
         create_test_db(
             &home.join(".codex/state_5.sqlite"),
             r#"
-            CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, cwd TEXT, updated_at INTEGER);
-            INSERT INTO threads VALUES ('01a29e6d-1111-2222-3333-444444444444', 'Fix all daemon tests right now\nSecond line details', '/tmp/xdive', 1766400000);
+            CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, cwd TEXT, updated_at INTEGER, model_provider TEXT);
+            INSERT INTO threads VALUES ('01a29e6d-1111-2222-3333-444444444444', 'Fix all daemon tests right now\nSecond line details', '/tmp/xdive', 1766400000, 'openai');
             "#,
         );
         fs::create_dir_all(home.join(".codex/thread-writer-locks")).unwrap();
@@ -918,6 +933,8 @@ mod tests {
         assert_eq!(resolver.t3_thread_id_for("agy:unknown-id"), None);
         assert_eq!(resolver.started_in("t3:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d").as_deref(), Some("t3:thread-0"));
         assert_eq!(resolver.started_in("agy:7540c7ed-33d6-49d5-afe5-806169cb5839"), None);
+        assert_eq!(resolver.model_provider_of("session:01a29e6d-1111-2222-3333-444444444444").as_deref(), Some("openai"));
+        assert_eq!(resolver.model_provider_of("t3:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d"), None);
 
         let t_claude = resolver
             .lookup_title(Some("2a751e34-1111-2222-3333-444444444444"), None, None)
