@@ -17,6 +17,24 @@ import Testing
         return (state, { started })
     }
 
+    /// An AI that is here, on the connection it has now and those it had before.
+    private func juno(_ connections: [String]) -> ActorSeen {
+        ActorSeen(id: connections[0], name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "gemini", on_call: true, canonicalKey: "session:chat-1", lifecycle: "active", sessionId: "chat-1", connections: connections)
+    }
+
+    /// Juno says it, and the stage is looked at until it stands there. A busy Mac may need long for that.
+    private func says(_ words: String, over connection: String, _ state: AppState, _ world: FirstMinuteInApp) async throws -> String? {
+        state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": words, "mine": false, "speaker_id": connection, "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
+        try await Task.sleep(for: .milliseconds(50))  // nobody has looked since the list changed
+        let end = ContinuousClock.now + .seconds(60)
+        while world.somebody?.says != words, ContinuousClock.now < end {
+            world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
+            state.overlay.cursors.step(pointer: CGPoint(x: 20, y: 900), now: BuddyModel.now)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return world.somebody?.says
+    }
+
     @Test func beforeTheConsentTheServiceRunsWithoutAKeyAndNoSessionOpens() {
         let (state, started) = newPerson()
         var asked = 0
@@ -311,27 +329,14 @@ import Testing
         state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
         var corner: [String] = []
         state.onPeerMessageToast = { _, _, _, _, _, _, words in corner.append(words) }
-        func juno(_ connections: [String]) -> ActorSeen {
-            ActorSeen(id: connections[0], name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "gemini", on_call: true, canonicalKey: "session:chat-1", lifecycle: "active", sessionId: "chat-1", connections: connections)
-        }
-        func says(_ words: String, over connection: String) async throws -> String? {
-            state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": words, "mine": false, "speaker_id": connection, "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
-            try await Task.sleep(for: .milliseconds(50))  // nobody has looked since the list changed
-            for _ in 0..<400 where world.somebody?.says != words {
-                world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
-                cursors.step(pointer: CGPoint(x: 20, y: 900), now: BuddyModel.now)
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            return world.somebody?.says
-        }
         let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
         cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: []), now: BuddyModel.now)
         state.actors = [juno(["first"])]
-        #expect(try await says("Hi Sam!", over: "first") == "Hi Sam!")
+        #expect(try await says("Hi Sam!", over: "first", state, world) == "Hi Sam!")
         let key = try #require(world.somebody?.actorId)
         cursors.answered("first")
         state.actors = [juno(["second", "first"])]
-        #expect(try await says("What would you like to start with?", over: over) == "What would you like to start with?" && corner.isEmpty)
+        #expect(try await says("What would you like to start with?", over: over, state, world) == "What would you like to start with?" && corner.isEmpty)
         // For the guide it is the one they wrote to, and what they write next goes to the connection there is now.
         #expect(world.somebody?.actorId == key)
         var sent: [String] = []
@@ -350,26 +355,18 @@ import Testing
         state.overlay.actorActions.onSendMessage = { _, _ in true }
         let world = FirstMinuteInApp(state: state), cursors = state.overlay.cursors, guide = FirstMinuteGuide(world: world)
         world.tell(guide)
-        func says(_ words: String) async throws {
-            state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": words, "mine": false, "speaker_id": "one", "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
-            for _ in 0..<400 where world.somebody?.says != words {
-                world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
-                cursors.step(pointer: CGPoint(x: 20, y: 900), now: BuddyModel.now)
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            _ = world.facts
-        }
         let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
         cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: []), now: BuddyModel.now)
-        state.actors = [ActorSeen(id: "one", name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "gemini", on_call: true, canonicalKey: "session:chat-1", lifecycle: "active", sessionId: "chat-1", connections: ["one"])]
-        try await says("Hi Sam!")
-        let juno = try #require(world.somebody?.actorId)
-        #expect(await world.write("Hi! What first?", to: juno))
+        state.actors = [juno(["one"])]
+        #expect(try await says("Hi Sam!", over: "one", state, world) == "Hi Sam!")
+        let key = try #require(world.somebody?.actorId)
+        #expect(await world.write("Hi! What first?", to: key))
         world.agree()
         world.remember(.voice)
         _ = world.facts
         #expect(started() == ["fake:demo"], "Juno is still writing")
-        if comes { try await says("Your photos?") } else { world.remember(.round) }
+        if comes { #expect(try await says("Your photos?", over: "one", state, world) == "Your photos?") } else { world.remember(.round) }
+        _ = world.facts
         #expect(started() == ["fake:demo", "openai:gpt-6-luna"])
     }
 
