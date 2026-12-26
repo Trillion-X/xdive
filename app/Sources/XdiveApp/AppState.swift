@@ -4889,6 +4889,12 @@ final class AppState: ObservableObject {
         catch { return nil }
     }
 
+    /// What they dictated and send unchanged is spoken, like what goes by itself. It counts once.
+    func wasDictated(_ text: String) -> Bool {
+        defer { dictationFinalEvent = nil }
+        return dictationFinalEvent?.text.trimmingCharacters(in: .whitespacesAndNewlines) == text
+    }
+
     /// Sends an inline text steering message to `targetIDs` (empty = broadcast to all live peers)
     /// via `actor_steer` and returns the real delivery receipt from the daemon.
     func steerPeersWithReceipt(targetIDs: [String], text: String, spoken: Bool = false) async -> PeerSteerResult {

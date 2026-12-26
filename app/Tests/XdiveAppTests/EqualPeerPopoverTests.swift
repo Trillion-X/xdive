@@ -137,6 +137,10 @@ struct EqualPeerPopoverTests {
         #expect(capturedText == "run tests right now")
         _ = await state.steerPeersWithReceipt(targetIDs: targetIDs, text: "run them", spoken: true)
         #expect(came == ["text", "voice"], "the service picks who answers something spoken")
+        for (sent, isSpoken) in [("run them", true), ("run them now", false)] {
+            state.dictationFinalEvent = DictationFinalEvent(id: UUID(), text: "run them ", autoSend: false)
+            #expect(state.wasDictated(sent) == isSpoken && !state.wasDictated("run them"), "spoken when nobody changed it, and only once")
+        }
 
         // 5. Disconnected target returns false immediately (no 35s wait)
         state.controlSocketSend = { _, _, _ in ["ok": false, "error": "peer disconnected"] }
