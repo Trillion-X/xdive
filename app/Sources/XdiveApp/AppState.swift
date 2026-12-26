@@ -524,7 +524,7 @@ final class AppState: ObservableObject {
     func modeHeld() {
         guard !mode.postsInput, !defaults.bool(forKey: Self.toldModeIsHeldKey) else { return }
         defaults.set(true, forKey: Self.toldModeIsHeldKey)
-        overlay.model.tell("AIs can't click or type right now", button: "Keep mouse") { [weak self] in self?.mode = .background }
+        overlay.model.tell("Your AIs can't click or type right now.", button: "Let them") { [weak self] in self?.mode = .background }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }

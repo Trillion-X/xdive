@@ -95,7 +95,8 @@ import Testing
         state.wire(session)
         session.handle(try heard(#"{"type":"mode.held","id":"evt_1","ts":1,"data":{"mode":"dry-run"}}"#))
         let model = state.overlay.model, notice = try #require(model.notice)
-        #expect(notice.button == "Keep mouse")
+        #expect(notice.text == "Your AIs can't click or type right now.")
+        #expect(notice.button == "Let them")
         model.answerNotice(true)
         #expect(model.notice != nil && state.mode == .dryRun, "a press that was already on its way counts for nothing")
         model.clock = { BuddyModel.now + 1 }
