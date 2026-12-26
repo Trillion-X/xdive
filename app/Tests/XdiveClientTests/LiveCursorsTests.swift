@@ -1275,6 +1275,13 @@ extension Trait where Self == HeldMotion {
         day.now += 30
         day.cursors.say("Hi Sam!", by: "present:Ada", now: day.now)
         #expect(abs(reads("Hi Sam!") - usual) < 0.5)
+        // After such a gap something else often comes before the next picture: who is at work, or where the windows are.
+        day.cursors.say("Hi Sam!", by: "present:Ada", now: day.now)
+        day.now += 30
+        day.hear(Day.row("Ada"), Day.row("Bo"))
+        #expect(ada.says == "Hi Sam!")
+        day.cursors.saw(CursorDesk(screens: [Self.screen], windows: []), now: day.now)
+        #expect(abs(reads("Hi Sam!") - usual) < 0.5)
     }
 
     /// An AI that xdive starts anew for each answer comes over another connection every time. It is the same chat, so it is the same

@@ -320,8 +320,8 @@ public final class LiveCursors: ObservableObject {
     /// Where each AI last did something on the screen, and what its cursor still has to do there.
     private struct Target { var point: CGPoint?, at: Double, still: [String], next = 0.0 }
     private var targets: [String: Target] = [:]
-    /// What each said, until you had time to read it. `unseen`: how long no picture came since then.
-    private typealias Said = (words: String, since: Double, unseen: Double)
+    /// What each said, until you had time to read it. `stood`: how long it has been there to read.
+    private typealias Said = (words: String, since: Double, stood: Double)
     private var says: [String: Said] = [:]
     /// Whom you are asked to click, so that one is there though it has nothing to do, and whether it holds still for that.
     private var kept: String?, isStill = false
@@ -466,8 +466,8 @@ public final class LiveCursors: ObservableObject {
     }
 
     /// What it says is still being read, or heard.
-    public func isSaying(_ cursor: LiveCursor) -> Bool { says[cursor.id].map { isNew($0, lastStep) } ?? false }
-    private func isNew(_ said: Said, _ now: Double) -> Bool { now - said.since - said.unseen < look.seconds.says.seconds(for: said.words) }
+    public func isSaying(_ cursor: LiveCursor) -> Bool { says[cursor.id].map(isNew) ?? false }
+    private func isNew(_ said: Said) -> Bool { said.stood < look.seconds.says.seconds(for: said.words) }
 
     /// The id of the cursor of who goes by this: the one their row has or will have, so it stays the same cursor when the service
     /// tells. One that has no row yet is known by what they do now.
@@ -558,8 +558,8 @@ public final class LiveCursors: ObservableObject {
             note?.until = now + look.seconds.note
             nextArrange = 0
         }
-        // While a busy Mac draws nothing, nobody can read: what was said keeps its whole time.
-        for (id, said) in says { says[id]?.unseen += max(0, now - max(lastStep, said.since) - passed) }
+        // While a busy Mac draws nothing, nobody can read: of a long gap between two pictures only a moment counts.
+        for (id, said) in says { says[id]?.stood += min(0.25, max(0, now - max(lastStep, said.since))) }
         lastStep = now
         self.pointer = pointer
         carry(pressed: pressed, now: now)
@@ -741,7 +741,7 @@ public final class LiveCursors: ObservableObject {
         targets = targets.filter { now - $0.value.at < look.seconds.target }
         if let until = note?.until, now >= until { closeNote() }
         let held = held
-        says = says.filter { isNew($0.value, now) || $0.key == kept || held.contains($0.key) }
+        says = says.filter { isNew($0.value) || $0.key == kept || held.contains($0.key) }
         let working = working(now: now), line = lineInHand ?? settings.value(\.place, for: [CursorSettings.everybody])
         let people = working.map { one in
             let target = targets[one.row.id], names = names(one.actor, app: one.row.windows?.first), own = names.prefix { !CursorSettings.isMany($0) }
