@@ -510,9 +510,17 @@ pub fn bring_earlier_servers(config: &Path) {
     }
 
     settings["makers"] = Value::Array(servers);
-    settings["voice_engines"] = Value::Array(talking);
-    let is_kept = write_custom_voice_engines_overlay(&own, &settings).and_then(|()| merge_coordinator_config_at(config, &news)).is_ok();
-    if is_kept && listed.is_some() {
+    // Keep the source rows until the new servers and the choice pointing to them are both on disk.
+    if write_custom_voice_engines_overlay(&own, &settings).is_err() || merge_coordinator_config_at(config, &news).is_err() {
+        return;
+    }
+    if settings["voice_engines"].as_array().is_some_and(|rows| rows.len() != talking.len()) {
+        settings["voice_engines"] = Value::Array(talking);
+        if write_custom_voice_engines_overlay(&own, &settings).is_err() {
+            return;
+        }
+    }
+    if listed.is_some() {
         let _ = std::fs::rename(&file, file.with_extension("json.before"));
     }
 }
@@ -749,6 +757,25 @@ mod tests {
         assert_eq!(who("gemini").company.as_deref(), Some("Google"));
         assert!(all[0].company.is_none(), "who runs on this Mac comes first");
         assert!(on_this_mac()["label"].is_string());
+    }
+
+    #[test]
+    fn interrupted_migration_keeps_the_original_engine_until_the_choice_is_saved() {
+        let config = settings("interrupted", &[]);
+        let own = custom_voice_engines_path_for(&config);
+        let old = json!({ "id": "old", "base_url": "http://127.0.0.1:9/v1", "model": "example",
+                          "wire_dialect": "local_cascade_inproc", "reply_provider_order": ["engine_endpoint"] });
+        std::fs::write(&own, json!({ "voice_engines": [old] }).to_string()).unwrap();
+        std::fs::create_dir(&config).unwrap(); // Renaming the new choice into place must fail.
+        bring_earlier_servers(&config);
+        assert_eq!(read_custom_voice_engines_overlay(&own)["voice_engines"][0], old);
+        std::fs::remove_dir(&config).unwrap();
+        std::fs::write(&config, r#"{"voice_engine_id":"old"}"#).unwrap();
+        bring_earlier_servers(&config);
+        let kept = read_custom_voice_engines_overlay(&own);
+        assert_eq!(kept["makers"].as_array().unwrap().len(), 1);
+        assert_eq!(kept["voice_engines"], json!([]));
+        assert_eq!(read_coordinator_config_at(&config)["thinks_with"], "own-earlier-1:example");
     }
 
     /// The Voice page of the version before kept a server that thinks among its engines, and asked it first. It still answers.
