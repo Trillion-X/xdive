@@ -1,6 +1,7 @@
 //! What somebody says to AIs, typed or spoken, takes one road. Here it is written into the room and handed to each AI it is for, and
 //! when one of them can't get it, that is said in plain words.
 
+use crate::hub_ops::NOBODY;
 use crate::state::DaemonState;
 use serde_json::{json, Map, Value};
 
@@ -28,6 +29,7 @@ impl DaemonState {
         let meant = if said_to.is_empty() { self.targeted_actor_ids_snapshot() } else { said_to.to_vec() };
         let for_somebody = !meant.is_empty();
         let mut reaches = if for_somebody { meant } else { self.collect_broadcast_actor_targets(None) };
+        reaches.retain(|who| who != NOBODY);
         if row["route_only_to_live_stream_capable"] == true || (row["vad_auto_endpoint"] == true && !for_somebody) {
             reaches.retain(|who| self.peer_supports_live_stream(who));
         }
@@ -142,6 +144,17 @@ mod tests {
         state.set_targeted_actors(json!({ "actor_ids": ["bot-one"] }).as_object().unwrap()).unwrap();
         assert_eq!(reaches(&[], "turn_talk"), ("bot-one".to_string(), true, String::new()));
         assert_eq!(reaches(&["bot-one"], "live_duplex").0, "", "that way is only for AIs that listen all the time");
+        // Whoever was chosen and goes, whoever is gone already, and a group nobody is in, never become everybody.
+        let choose = |ask: Value| state.set_targeted_actors(ask.as_object().unwrap()).unwrap()["targeted_actor_ids"].clone();
+        let reaches_nobody = || ["turn_talk", "turn_dictate"].map(|mode| reaches(&[], mode)) == [(); 2].map(|_| (String::new(), true, nobody("Click who you want to talk to.").2));
+        state.kick_actor(json!({ "actor_id": "bot-one" }).as_object().unwrap());
+        assert!(reaches_nobody(), "the only one chosen went");
+        assert_eq!(choose(json!({ "actor_ids": [] })), json!([]));
+        assert_eq!(reaches(&[], "turn_dictate").0, "bot-two", "an empty choice is everybody");
+        for gone in [json!({ "actor_ids": ["bot-one"] }), json!({ "actor_ids": [], "nobody": true })] {
+            assert_eq!(choose(gone), json!([NOBODY]));
+            assert!(reaches_nobody());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

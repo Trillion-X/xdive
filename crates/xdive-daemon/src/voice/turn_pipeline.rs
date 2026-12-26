@@ -501,6 +501,11 @@ pub fn ends_a_sentence(text: &str) -> bool {
     !said.ends_with("..") && said.ends_with(['.', '!', '?', '。', '！', '？', '؟', '۔', '।'])
 }
 
+/// Whether a text ends with a question, in any script.
+pub fn asks(text: &str) -> bool {
+    ends_a_sentence(text) && text.trim_end_matches(|c: char| !matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '؟' | '۔' | '।')).ends_with(['?', '？', '؟'])
+}
+
 impl TurnReleaseProfile {
     /// What a pause means. `written_end`: whether the recognizer wrote the end of a sentence, `None` if it never writes any.
     pub fn judge_pause(&self, sentence_prob: f32, written_end: Option<bool>) -> PauseVerdict {
@@ -1597,9 +1602,9 @@ pub fn route_what_was_said_to(
             false,
         )
     } else if is_interrupt {
-        // It stops the voice, and whom it was said to gets it too. Unless it can only have been about the voice: one had just spoken, and
-        // none of them is at work.
-        let only_the_voice = words.len() <= sq.max_backchannel_words && state.tts_echo().has_recent_spoken() && !state.is_one_at_work(&target_actors);
+        // It stops the voice, and whom it was said to gets it too. Unless it can only have been about the voice: they said stop, one had
+        // just spoken, and none of them is at work. What only sounds like a stop is never kept from anybody.
+        let only_the_voice = is_stop_imperative(&lower) && words.len() <= sq.max_backchannel_words && state.tts_echo().has_recent_spoken() && !state.is_one_at_work(&target_actors);
         (
             "interrupt_stop".to_string(),
             "silent_ack".to_string(),
@@ -1673,11 +1678,12 @@ pub fn route_what_was_said_to(
     }
 }
 
-/// Whom a line is for: whom the person had chosen, and of several those they name in it. A name that isn't among them is only talked about.
+/// Whom a line is for: whom the person had chosen, and of several those they name in it. A name that isn't among them is only talked about,
+/// unless none of those they chose is here.
 fn who_is_meant(rows: &[Value], chosen: &[String], named: &[String]) -> Vec<String> {
     let id_of = |who: &String| crate::chats::who_is(rows, who).and_then(|row| row["id"].as_str()).unwrap_or(who).to_string();
     let chosen: Vec<String> = chosen.iter().map(id_of).collect();
-    let named: Vec<String> = named.iter().map(id_of).filter(|who| chosen.is_empty() || chosen.contains(who)).collect();
+    let named: Vec<String> = named.iter().map(id_of).filter(|who| !crate::hub_ops::is_somebody(&chosen) || chosen.contains(who)).collect();
     if named.is_empty() { chosen } else { named }
 }
 
@@ -1870,6 +1876,12 @@ mod tests {
     }
 
     #[test]
+    fn a_question_is_known_by_its_sign_in_any_script() {
+        assert!(["Is it done?", "“Really?”", "真的吗？", "حقا؟"].into_iter().all(asks));
+        assert!(!["It is done.", "Is it? Yes.", "and then", "", "What if…"].into_iter().any(asks));
+    }
+
+    #[test]
     fn the_sound_and_the_full_stop_decide_together() {
         let profile = TurnReleaseProfile::default();
         for (prob, written, verdict) in [
@@ -2053,6 +2065,7 @@ mod tests {
         assert_eq!(meant(&["bot-one", "bot-two"], &["bot-three"]), "bot-one bot-two");
         assert_eq!(meant(&[], &["Three"]), "bot-three");
         assert_eq!(meant(&[], &[]), "");
+        assert_eq!((meant(&["nobody"], &[]).as_str(), meant(&["nobody"], &["Three"]).as_str()), ("nobody", "bot-three"), "a group nobody is in");
     }
 
     #[test]

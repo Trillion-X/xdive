@@ -12,6 +12,7 @@ use crate::voice::speaker_gate::STICKY_OWNER_CACHE_SCORE;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const EMBEDDED_ECHO_SUPPRESSION_JSON: &str = include_str!(
     "../../../../tools/tell-our-own-voice-from-what-was-heard/read-data/echo-suppression.json"
@@ -270,9 +271,24 @@ struct TtsEchoInner {
 pub struct TtsEchoTracker {
     policy: EchoSuppressionPolicy,
     inner: Mutex<TtsEchoInner>,
+    /// When a person was last heard in the middle of a thought.
+    a_person_talked: Mutex<Option<Instant>>,
 }
 
 impl TtsEchoTracker {
+    pub fn a_person_talks(&self, talks: bool) {
+        *self.a_person_talked.lock().unwrap_or_else(|e| e.into_inner()) = talks.then(Instant::now);
+    }
+
+    /// Nobody talks over a person: whoever has something to say waits until their thought is over.
+    pub fn wait_until_nobody_talks(&self) {
+        let until = Instant::now() + Duration::from_secs(300);
+        let talks = || self.a_person_talked.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < Duration::from_millis(500));
+        while talks() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub fn from_roots(roots: &[PathBuf]) -> Self {
         Self::with_policy(EchoSuppressionPolicy::load_from_roots(roots))
     }
@@ -288,6 +304,7 @@ impl TtsEchoTracker {
             .unwrap_or_else(|| policy.default_backend.clone());
         Self {
             policy,
+            a_person_talked: Mutex::default(),
             inner: Mutex::new(TtsEchoInner {
                 tts_started_ms: 0,
                 tts_active_until_ms: 0,

@@ -170,6 +170,14 @@ pub fn normalize_targeted_actor_ids(raw: Option<&Value>) -> Result<Vec<String>, 
     Ok(out)
 }
 
+/// Somebody is chosen and none of them is here, like a group nobody is in. An empty list would be everybody.
+pub const NOBODY: &str = "nobody";
+
+/// Whether somebody who is here is among those the person has chosen.
+pub fn is_somebody(chosen: &[String]) -> bool {
+    chosen.iter().any(|who| who != NOBODY)
+}
+
 pub fn targeted_actors_payload(targeted: &[String]) -> Value {
     json!({
         "ok": true,

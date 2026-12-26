@@ -472,10 +472,15 @@ impl Chats {
 
     /// `ask` looks up the names the person likes best and the voices there are. It is asked about twice a minute.
     pub fn names_and_voices(&self, ask: impl FnOnce() -> (Vec<FavoriteName>, Vec<VoiceChoice>)) -> NamesAndVoices {
-        if let Some((_, known)) = held(&self.names_and_voices).as_ref().filter(|(asked, _)| asked.elapsed() < Duration::from_secs(30)) {
+        let before = held(&self.names_and_voices).clone();
+        if let Some((_, known)) = before.as_ref().filter(|(asked, known)| asked.elapsed() < Duration::from_secs(if known.1.is_empty() { 5 } else { 30 })) {
             return Arc::clone(known);
         }
-        let known = Arc::new(ask());
+        let (names, mut voices) = ask();
+        if let Some((_, known)) = before.filter(|_| voices.is_empty()) {
+            voices = known.1.clone(); // the voices are only busy
+        }
+        let known = Arc::new((names, voices));
         *held(&self.names_and_voices) = Some((Instant::now(), Arc::clone(&known)));
         known
     }

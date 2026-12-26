@@ -372,8 +372,8 @@ fn orchestration(door: &Value, thread: &str, words: &str, mut answer: impl FnMut
     loop {
         let result = follow(&mut socket, &dispatch, &mut turn, &mut retrying, &mut answer);
         match result {
-            Some(End::Refused) if retrying.is_none() => return Err("command refused".into()),
-            Some(_) => return Ok(()),
+            Some(End::Refused) => return Err("command refused".into()), // it answers the same command the same way each time
+            Some(End::Finished) => return Ok(()),
             None => (),
         }
         // A lost receipt can only be retried with the original command and message ids.
@@ -433,8 +433,12 @@ fn follow(
         Some(seq) => subscribe(seq),
     };
     write(socket, first)?;
+    let asked = Instant::now();
     loop {
         let batch = read(socket)?;
+        if turn.sequence.is_none() && asked.elapsed() > MINUTE {
+            return None; // it is there, but it says nothing about these words
+        }
         for packet in batch
             .as_array()
             .map(Vec::as_slice)

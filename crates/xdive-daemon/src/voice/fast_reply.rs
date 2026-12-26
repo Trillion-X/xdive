@@ -616,6 +616,9 @@ impl FastReplyClient {
         let chosen_voice = voice
             .filter(|v| !v.trim().is_empty())
             .unwrap_or(self.config.default_voice.as_str());
+        if let Some(echo) = self.tts_echo.as_ref().filter(|_| !synthesize_only) {
+            echo.wait_until_nobody_talks();
+        }
         if self.config.tts_backend == "native_macos_say" {
             return self.speak_native_macos_say(
                 trimmed,
@@ -1224,7 +1227,7 @@ pub fn fetch_voices_from_base_url(base_url: &str) -> Vec<Value> {
         let Some(parsed) = parse_http_url(&url) else {
             continue;
         };
-        let Ok((status, body)) = http_request_bytes(&parsed, "GET", &[], Duration::from_millis(350))
+        let Ok((status, body)) = http_request_bytes(&parsed, "GET", &[], Duration::from_millis(1_000))
         else {
             continue;
         };

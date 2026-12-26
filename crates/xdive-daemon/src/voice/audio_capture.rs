@@ -26,6 +26,8 @@ struct CaptureMode {
     vad_auto_endpoint: bool,
     early_pause_speculation: bool,
     max_utterance_s: f64,
+    heard_after_ms: Option<u64>,
+    asked_after_ms: Option<u64>,
     over_after_ms: Option<u64>,
     unsure_after_ms: Option<u64>,
     incomplete_hold_ms: Option<u64>,
@@ -302,12 +304,20 @@ pub enum VadEvent {
         vad_end_ms: u64,
         captured_during_tts: bool,
         clip_rms: f64,
+        /// The words, when the look at the pause it ended in has them already.
+        words: Option<String>,
+        /// They know already that this was heard.
+        told: bool,
     },
+    /// The first finished sentence of a thought that may still go on.
+    Heard { words: String },
 }
 
 /// What a pause says about the thought before it, once the recognizer and the sentence model were asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PauseVerdict {
+    /// Over, and it was a question. Whoever asks waits for the answer.
+    Asked,
     /// Both say it is over.
     Over,
     /// Only one of them says so.
@@ -317,12 +327,17 @@ pub enum PauseVerdict {
 }
 
 /// The answer about one pause. It counts for that pause only: once the person speaks again, it is worth nothing.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PauseAnswer {
     pub pause: u64,
     pub verdict: PauseVerdict,
     /// What the sentence model said, so the later looks at the same pause need not ask it again.
     pub sentence_prob: f32,
+    pub words: String,
+    /// Whether the words are all of this thought until now, and not only its end.
+    pub is_all: bool,
+    /// Up to which sample they go.
+    pub until: u64,
 }
 
 /// How much quiet ends a thought, in milliseconds, for each verdict, where the mode's row doesn't say it.
@@ -344,6 +359,8 @@ pub struct EarlyPauseTick {
     pub speculation: bool,
     pub quiet_ms: u64,
     pub speech_ms: u64,
+    /// The words of the finished sentences before `utterance_start`, which nobody has to listen to again.
+    pub words_before: String,
     pub utterance_start: u64,
     pub current_sample: u64,
     pub captured_during_tts: bool,
@@ -398,7 +415,13 @@ pub struct AudioCapturePipeline {
     tts_echo: Option<Arc<TtsEchoTracker>>,
     /// Counts up whenever a pause ends, so an answer about an earlier one is known as such.
     pause: u64,
+    /// The count when the open thought began.
+    first_pause: u64,
     pause_answer: Arc<Mutex<Option<PauseAnswer>>>,
+    /// The open thought up to its last finished sentence that is behind the person already.
+    settled: Option<PauseAnswer>,
+    /// The pause in which the person was told that the open thought is heard.
+    told: Option<u64>,
 }
 
 impl AudioCapturePipeline {
@@ -449,7 +472,10 @@ impl AudioCapturePipeline {
             barge_in_cancel,
             tts_echo: None,
             pause: 0,
+            first_pause: 0,
             pause_answer: Arc::default(),
+            settled: None,
+            told: None,
         }
     }
 
@@ -514,6 +540,7 @@ impl AudioCapturePipeline {
         self.voiced_samples = 0;
         self.utterance_overlapped_tts = false;
         self.pending_early_pause_ticks.clear();
+        self.told = None;
         self.pause_over();
     }
 
@@ -524,11 +551,34 @@ impl AudioCapturePipeline {
         self.emitted_ticks_mask = 0;
     }
 
+    /// From here on it is a new thought, and no answer about an earlier one counts.
+    fn begin(&mut self) {
+        self.active = true;
+        self.pause_over();
+        self.first_pause = self.pause;
+        self.settled = None;
+    }
+
+    /// What a look has heard up to the end of a sentence stays as it is, so a long thought isn't listened to from its first word again and
+    /// again.
+    fn settle(&mut self) {
+        let behind = self.first_pause..self.pause;
+        let is_settled = |answer: &PauseAnswer| behind.contains(&answer.pause) && answer.is_all && matches!(answer.verdict, PauseVerdict::Asked | PauseVerdict::Over);
+        if let Some(answer) = self.pause_answer.lock().ok().and_then(|answer| answer.clone()).filter(is_settled) {
+            self.settled = Some(answer);
+        }
+    }
+
+    /// What is known about the current pause.
+    fn answer(&self) -> Option<PauseAnswer> {
+        self.pause_answer.lock().ok()?.clone().filter(|answer| answer.pause == self.pause)
+    }
+
     /// How much quiet the current pause needs to end the thought.
-    fn quiet_needed_ms(&self) -> u64 {
-        let answer = self.pause_answer.lock().ok().and_then(|answer| *answer);
+    fn quiet_needed_ms(&self, verdict: Option<PauseVerdict>) -> u64 {
         let rules = self.rules();
-        let needed = match answer.filter(|answer| answer.pause == self.pause).map(|answer| answer.verdict) {
+        let needed = match verdict {
+            Some(PauseVerdict::Asked) => rules.asked_after_ms.or(rules.over_after_ms).unwrap_or(self.quiet_needed.over),
             Some(PauseVerdict::Over) => rules.over_after_ms.unwrap_or(self.quiet_needed.over),
             Some(PauseVerdict::Unsure) => rules.unsure_after_ms.unwrap_or(self.quiet_needed.unsure),
             Some(PauseVerdict::GoesOn) => rules.incomplete_hold_ms.unwrap_or(self.quiet_needed.goes_on),
@@ -536,6 +586,11 @@ impl AudioCapturePipeline {
         };
         // A mode with numbers of its own has weighed them against each other. Only somebody who wants more quiet than its longer one gets more.
         if self.end_on_silence_ms > rules.unsure_after_ms.unwrap_or(0) { needed.max(self.end_on_silence_ms) } else { needed }
+    }
+
+    /// Whether a person has begun a thought that isn't over, to an AI that waits for its end.
+    pub fn a_person_talks(&self) -> bool {
+        self.active && !self.only_over_tts && !self.is_heard_live()
     }
 
     /// Whether the person has stopped for a moment, longer than between two sounds of a word.
@@ -623,6 +678,7 @@ impl AudioCapturePipeline {
         self.barge_in_accepted_for_utterance = true;
         if let Some(start) = self.barge_in_start_sample.filter(|_| self.only_over_tts || !self.active) {
             self.thought_pcm = self.ring.copy_range_vec(start, self.ring.write_cursor());
+            self.begin();
         }
         self.active = true;
         self.pause_over();
@@ -835,8 +891,7 @@ impl AudioCapturePipeline {
             }
 
             if (self.voiced_samples as u64) * 1000 >= self.start_ms * (SILERO_RATE as u64) {
-                self.active = true;
-                self.pause_over();
+                self.begin();
                 self.utterance_overlapped_tts = tts_active;
                 self.only_over_tts = tts_active;
                 // Freeze noise floor at speech onset (Freefall `early.py` rule).
@@ -858,11 +913,21 @@ impl AudioCapturePipeline {
             self.pause_over();
         } else {
             self.silent_samples += n;
+            if self.silent_samples == n {
+                self.settle();
+            }
         }
 
         let rules = self.rules();
         let silent_ms = (self.silent_samples as u64) * 1000 / (SILERO_RATE as u64);
-        let quiet_is_enough = rules.vad_auto_endpoint && silent_ms >= self.quiet_needed_ms();
+        let answer = if voiced { None } else { self.answer() };
+        let verdict = answer.as_ref().map(|answer| answer.verdict);
+        let quiet_is_enough = rules.vad_auto_endpoint && silent_ms >= self.quiet_needed_ms(verdict);
+        let is_heard = self.told.is_none() && !quiet_is_enough && rules.heard_after_ms.is_some_and(|after| silent_ms >= after);
+        if let Some(answer) = answer.filter(|_| is_heard && matches!(verdict, Some(PauseVerdict::Over | PauseVerdict::Asked))) {
+            self.told = Some(self.pause);
+            events.push(VadEvent::Heard { words: answer.words });
+        }
 
         // Emit each EarlyPauseTick threshold once per pause window, in a mode that asks what a pause means.
         if (rules.vad_auto_endpoint || rules.early_pause_speculation) && !voiced && !quiet_is_enough {
@@ -879,12 +944,14 @@ impl AudioCapturePipeline {
                     let clip_rms = self
                         .ring
                         .range_rms_linear(utterance_start, write_pos);
+                    let settled = self.settled.as_ref().filter(|_| !rules.early_pause_speculation);
                     self.pending_early_pause_ticks.push(EarlyPauseTick {
                         pause: self.pause,
                         speculation: rules.early_pause_speculation,
                         quiet_ms: silent_ms,
                         speech_ms,
-                        utterance_start,
+                        words_before: settled.map_or_else(String::new, |known| known.words.clone()),
+                        utterance_start: settled.map_or(utterance_start, |known| known.until),
                         current_sample: write_pos,
                         captured_during_tts: self.utterance_overlapped_tts || tts_active,
                         clip_rms,
@@ -913,6 +980,8 @@ impl AudioCapturePipeline {
         }
         self.barge_in_accepted_for_utterance = false;
         self.barge_in_fired = false; // what xdive says next, even right away, can be stopped again
+        let words = self.answer().filter(|answer| answer.is_all).map(|answer| answer.words);
+        let told = self.told == Some(self.pause);
         self.close();
         VadEvent::End {
             t_s: (self.total_samples_16k as f64) / (SILERO_RATE as f64),
@@ -921,6 +990,8 @@ impl AudioCapturePipeline {
             vad_end_ms,
             captured_during_tts,
             clip_rms,
+            words,
+            told,
         }
     }
 
@@ -1317,7 +1388,7 @@ mod tests {
     }
 
     fn answer(cap: &AudioCapturePipeline, pause: u64, verdict: PauseVerdict) {
-        *cap.pause_answer().lock().unwrap() = Some(PauseAnswer { pause, verdict, sentence_prob: 0.5 });
+        *cap.pause_answer().lock().unwrap() = Some(PauseAnswer { pause, verdict, sentence_prob: 0.5, words: "Is it done?".into(), is_all: true, until: cap.total_samples_16k as u64 });
     }
 
     /// After how much quiet the open thought is over.
@@ -1339,7 +1410,7 @@ mod tests {
             said.extend(quiet(500));
         }
         assert!(hear(&mut cap, &said, None).is_empty(), "it was cut in the middle");
-        let thoughts = hear(&mut cap, &quiet(2_000), None);
+        let thoughts = hear(&mut cap, &quiet(3_000), None);
         assert_eq!(thoughts.len(), 1);
         assert!(thoughts[0].1.len() >= said.len(), "{} s of 40 arrived", thoughts[0].1.len() / 16_000);
         assert!(begins_with(&thoughts[0].1, &said), "its first second is lost");
@@ -1360,8 +1431,8 @@ mod tests {
 
     #[test]
     fn the_verdict_and_the_row_of_the_mode_say_how_much_quiet_a_pause_needs() {
-        let verdicts = [Some(PauseVerdict::Over), Some(PauseVerdict::Unsure), Some(PauseVerdict::GoesOn), None];
-        for (mode, needs) in [("turn_talk", [600, 1_400, 4_000, 1_400]), ("live_duplex", [600, 960, 2_200, 960]), ("idle", [600, 960, 2_200, 960])] {
+        let verdicts = [Some(PauseVerdict::Asked), Some(PauseVerdict::Over), Some(PauseVerdict::Unsure), Some(PauseVerdict::GoesOn), None];
+        for (mode, needs) in [("turn_talk", [800, 2_000, 2_400, 4_000, 2_400]), ("live_duplex", [600, 600, 960, 2_200, 960]), ("idle", [600, 600, 960, 2_200, 960])] {
             for (verdict, needs) in verdicts.into_iter().zip(needs) {
                 let mut cap = listening(mode);
                 hear(&mut cap, &speech(1_000), None);
@@ -1391,12 +1462,82 @@ mod tests {
 
     #[test]
     fn a_thought_never_ends_before_the_persons_own_setting() {
-        for (own, verdict, needs) in [(1_500, PauseVerdict::Over, 1_500), (1_500, PauseVerdict::Unsure, 1_500), (800, PauseVerdict::Over, 600), (800, PauseVerdict::GoesOn, 4_000)] {
+        for (own, verdict, needs) in [(2_500, PauseVerdict::Over, 2_500), (2_500, PauseVerdict::Unsure, 2_500), (800, PauseVerdict::Over, 2_000), (800, PauseVerdict::GoesOn, 4_000)] {
             let mut cap = listening("turn_talk");
             cap.set_end_on_silence_ms(own);
             hear(&mut cap, &speech(1_000), None);
             assert_eq!(over_after(&mut cap, Some(verdict)), needs, "{own} ms, {verdict:?}");
         }
+    }
+
+    #[test]
+    fn they_are_told_at_their_first_finished_sentence_and_at_the_end_when_they_went_on() {
+        // What they are told while this is heard: the first finished sentence, and at the end whether they knew already.
+        fn told(cap: &mut AudioCapturePipeline, sound: &[i16], verdict: PauseVerdict) -> Vec<String> {
+            let mut told = Vec::new();
+            for (n, piece) in sound.chunks(320).enumerate() {
+                let (events, ticks) = cap.feed_16k_samples_with_ticks(piece);
+                told.extend(events.into_iter().filter_map(|event| match event {
+                    VadEvent::Heard { words } => Some(format!("{} {words}", (n + 1) * 20)),
+                    VadEvent::End { words, told, .. } => Some(format!("{} over, {} {}", (n + 1) * 20, words.unwrap_or_default(), if told { "known" } else { "new" })),
+                    _ => None,
+                }));
+                if let Some(tick) = ticks.first() {
+                    answer(cap, tick.pause, verdict);
+                }
+            }
+            told
+        }
+        let mut cap = listening("turn_talk");
+        assert!(told(&mut cap, &speech(1_000), PauseVerdict::Over).is_empty());
+        assert_eq!(told(&mut cap, &quiet(3_000), PauseVerdict::Over), ["800 Is it done?", "2000 over, Is it done? known"]);
+        told(&mut cap, &speech(1_000), PauseVerdict::Over);
+        assert_eq!(told(&mut cap, &quiet(3_000), PauseVerdict::Asked), ["800 over, Is it done? new"]);
+        // Somebody who goes on is told once, and once more at the end.
+        told(&mut cap, &speech(1_000), PauseVerdict::Over);
+        assert_eq!(told(&mut cap, &quiet(1_500), PauseVerdict::Over), ["800 Is it done?"]);
+        told(&mut cap, &speech(1_000), PauseVerdict::Over);
+        assert!(told(&mut cap, &quiet(1_500), PauseVerdict::Over).is_empty());
+        told(&mut cap, &speech(1_000), PauseVerdict::Over);
+        assert_eq!(told(&mut cap, &quiet(3_000), PauseVerdict::Over), ["2000 over, Is it done? new"]);
+        // In the middle of a sentence nobody is told anything.
+        told(&mut cap, &speech(1_000), PauseVerdict::GoesOn);
+        assert_eq!(told(&mut cap, &quiet(5_000), PauseVerdict::GoesOn), ["4000 over, Is it done? new"]);
+    }
+
+    #[test]
+    fn a_long_thought_is_only_listened_to_from_its_last_finished_sentence() {
+        // From which sample each look listens, and the words it needn't listen to again.
+        fn looks(cap: &mut AudioCapturePipeline, sound: &[i16], verdict: PauseVerdict) -> Vec<(u64, String)> {
+            let mut looks = Vec::new();
+            for piece in sound.chunks(320) {
+                if let Some(tick) = cap.feed_16k_samples_with_ticks(piece).1.first() {
+                    looks.push((tick.utterance_start, tick.words_before.clone()));
+                    answer(cap, tick.pause, verdict);
+                }
+            }
+            looks.dedup();
+            looks
+        }
+        let mut cap = listening("turn_talk");
+        let mut say = |verdict| {
+            let mut looked = looks(&mut cap, &speech(1_000), verdict);
+            looked.extend(looks(&mut cap, &quiet(1_000), verdict));
+            looked
+        };
+        let first = say(PauseVerdict::Over);
+        let [(start, before)] = &first[..] else { panic!("{first:?}") };
+        assert_eq!(before, "");
+        // The next one begins where the last look stopped, in the pause. In the middle of a sentence nothing is settled.
+        let second = say(PauseVerdict::GoesOn);
+        assert!(matches!(&second[..], [(from, before)] if *from > start + 1_000 * 16 && before == "Is it done?"), "{second:?}");
+        assert_eq!(say(PauseVerdict::GoesOn), second);
+        // A new thought is listened to from its beginning.
+        looks(&mut cap, &quiet(5_000), PauseVerdict::Over);
+        assert!(!cap.is_active());
+        looks(&mut cap, &speech(1_000), PauseVerdict::Over);
+        let new = looks(&mut cap, &quiet(1_000), PauseVerdict::Over);
+        assert!(matches!(&new[..], [(from, before)] if *from > second[0].0 + 5_000 * 16 && before.is_empty()), "{new:?}");
     }
 
     #[test]
@@ -1410,10 +1551,10 @@ mod tests {
             }
             answer(&cap, pause.expect("no early look at the pause"), late);
             hear(&mut cap, &speech(1_000), None);
-            assert_eq!(over_after(&mut cap, None), 1_400, "{late:?} came too late");
+            assert_eq!(over_after(&mut cap, None), 2_400, "{late:?} came too late");
             // The first pause of the next thought isn't that one either.
             hear(&mut cap, &speech(1_000), None);
-            assert_eq!(over_after(&mut cap, Some(PauseVerdict::Over)), 600);
+            assert_eq!(over_after(&mut cap, Some(PauseVerdict::Over)), 2_000);
         }
     }
 
@@ -1430,7 +1571,7 @@ mod tests {
             hear(&mut cap, &words, None);
             cap.set_capture_mode("turn_talk");
             assert!(hear(&mut cap, &speech(1_000), None).is_empty());
-            let thoughts = hear(&mut cap, &quiet(2_000), None);
+            let thoughts = hear(&mut cap, &quiet(3_000), None);
             assert_eq!(thoughts.len(), 1);
             assert!(begins_with(&thoughts[0].1, &words), "Mic to talking lost the beginning");
             assert!(thoughts[0].1.len() >= 2 * words.len() + 6_400 * 16);

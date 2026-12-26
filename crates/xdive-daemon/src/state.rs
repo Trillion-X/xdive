@@ -5014,6 +5014,10 @@ impl DaemonState {
             });
             if guard.targeted_actor_ids.len() != before_targets {
                 removed = true;
+                // The last one chosen went. What is said next was meant for them, not for everybody.
+                if guard.targeted_actor_ids.is_empty() {
+                    guard.targeted_actor_ids.push(crate::hub_ops::NOBODY.to_string());
+                }
             }
 
             // Collect and mark active present socket handles for immediate disconnect.
@@ -8830,7 +8834,11 @@ impl DaemonState {
         let raw = req.get("targeted_actor_ids").or_else(|| req.get("actor_ids"));
         let cleaned = crate::hub_ops::normalize_targeted_actor_ids(raw)
             .map_err(DaemonError::BadRequest)?;
-        let (allowed, _skipped) = self.filter_kicked_targets(&cleaned);
+        let (mut allowed, _skipped) = self.filter_kicked_targets(&cleaned);
+        let is_for_nobody = req.get("nobody").and_then(Value::as_bool) == Some(true);
+        if allowed.is_empty() && (is_for_nobody || !cleaned.is_empty()) {
+            allowed.push(crate::hub_ops::NOBODY.to_string());
+        }
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if guard.targeted_actor_ids != allowed {
             let before = std::mem::replace(&mut guard.targeted_actor_ids, allowed.clone());
