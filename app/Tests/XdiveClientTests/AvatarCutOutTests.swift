@@ -7,12 +7,20 @@ import Testing
 /// A character at a cursor stands on its own: an edge along its outline, and no circle behind it.
 @MainActor struct AvatarCutOutTests {
     /// A picture of 256 by 256 with one red block in it.
-    private func picture(_ block: CGRect) throws -> CGImage {
+    private func picture(_ block: CGRect, red: CGFloat = 1) throws -> CGImage {
         let paper = try #require(CGContext(data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        paper.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        paper.setFillColor(red: red, green: 0, blue: 0, alpha: 1)
         paper.fill(block)
         return try #require(paper.makeImage())
+    }
+
+    @Test func theSameRimCanBeLostOnOneGroundAndClearOnAnother() throws {
+        let box = CGRect(x: 32, y: 32, width: 180, height: 180)
+        let black = try #require(try CutOutPicture(picture(box, red: 0), edge: 0))
+        let red = try #require(try CutOutPicture(picture(box), edge: 0))
+        #expect(black.needsEdge(dark: true) && !black.needsEdge(dark: false))
+        #expect(!red.needsEdge(dark: true) && !red.needsEdge(dark: false))
     }
 
     @Test func theEdgeRunsAlongTheOutline() throws {
@@ -207,14 +215,16 @@ import Testing
                             source = try #require(face.drawing(set.kind, name: name).outline(dark: scheme == .dark, edge: edge))
                             #expect(source.box.minX > 0 && source.box.maxX < 1 && source.box.minY > 0 && source.box.maxY < 1)
                         }
+                        let visible = !calls && source.needsEdge(dark: scheme == .dark)
+                            ? try #require(CutOutPicture(source.picture, edge: 1.0 / 32)) : source
                         let pixels = try Self.pixels(face.padding(4), scheme)
-                        let result = try check(pixels, against: source, longest: 32)
+                        let result = try check(pixels, against: visible, longest: 32)
                         #expect(result.wrong == 0, "\(batch) \(name) \(scheme) \(String(describing: status)) — \(result.wrong) of \(result.tested)")
                         if result.tested < 40 {
                             // Expose even a disc entirely hidden by a ball at normal size.
                             let small = LivingActorAvatar(actorId: name, size: 32, status: status, lookOverride: .zero, mouthOverride: 0,
                                 styleOverride: set.preference, definitionOverride: set, cutOut: FaceCutOut(longest: 22, edge: edge * 22))
-                            let more = try check(Self.pixels(small.padding(4), scheme), against: source, longest: 22)
+                            let more = try check(Self.pixels(small.padding(4), scheme), against: visible, longest: 22)
                             #expect(more.tested > 100 && more.wrong == 0)
                         }
                         #expect(stride(from: 0, to: pixels.count, by: 4).contains { pixels[$0] < 195 || pixels[$0+1] > 60 || pixels[$0+2] < 195 })

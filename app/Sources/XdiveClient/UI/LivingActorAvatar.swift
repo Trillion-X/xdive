@@ -375,9 +375,9 @@ public struct LivingActorAvatar: View {
         var key: String {
             switch self {
             case .character(let t): "ink \(t.actorId)"
-            case .glob(let t, _): "glob \(t.kind)"
-            case .shape(let t): "shape \(t.shape.id)"
-            case .bust(let t): "bust \(t.hairStyle) \(t.accessory)"
+            case .glob(let t, _): "glob \(t.actorId) \(t.kind)"
+            case .shape(let t): "shape \(t.actorId) \(t.shape.id)"
+            case .bust(let t): "bust \(t.actorId) \(t.hairStyle) \(t.accessory)"
             }
         }
 
@@ -430,17 +430,23 @@ public struct LivingActorAvatar: View {
         let art = portrait == nil ? drawing(definition.kind, name: name) : nil
         let edge = cutOut.edge / max(1, cutOut.longest), dark = colorScheme == .dark
         let _ = revision
-        let picture = portrait.flatMap { ImagePackAvatarCache.shared.cutOut($0, edge: edge) } ?? art?.outline(dark: dark, edge: edge)
+        func pose(_ width: CGFloat) -> CutOutPicture? {
+            portrait.flatMap { ImagePackAvatarCache.shared.cutOut($0, edge: width) } ?? art?.outline(dark: dark, edge: width)
+        }
+        let resting = pose(edge)
+        let lift = edge == 0 && resting?.needsEdge(dark: dark) == true
+        let picture = lift ? pose(1.0 / 32) : resting
+        let colour = lift ? (dark ? Color.white : Color.black).opacity(0.40) : cutOut.colour
         let traits = LivingCharacterTraits.forActor(name)
         let side = cutOut.longest * 1.16 + cutOut.edge * 2
         return Group {
             if let picture {
                 if reduceMotion || staticShot {
-                    avatarCanvas(moment(traits, definition.kind, now: nil), picture, portrait, art, dark: dark, kind: definition.kind)
+                    avatarCanvas(moment(traits, definition.kind, now: nil), picture, portrait, art, dark: dark, kind: definition.kind, colour: colour)
                 } else {
                     TimelineWhileSeen(framesPerSecond: speaking ? 30 : 15, look: {
                         moment(traits, definition.kind, now: $0.timeIntervalSinceReferenceDate)
-                    }) { avatarCanvas($0, picture, portrait, art, dark: dark, kind: definition.kind) }
+                    }) { avatarCanvas($0, picture, portrait, art, dark: dark, kind: definition.kind, colour: colour) }
                 }
             } else if let url = portrait?.imageURL {
                 Color.clear.task(id: url) {
@@ -482,7 +488,7 @@ public struct LivingActorAvatar: View {
     static func colours(for kind: AvatarStyleKind) -> ColorRenderingMode { kind == .imagePack ? .nonLinear : .linear }
 
     private func avatarCanvas(_ m: Moment, _ picture: CutOutPicture, _ portrait: ResolvedImagePackAvatar?,
-                              _ art: Drawing?, dark: Bool, kind: AvatarStyleKind) -> some View {
+                              _ art: Drawing?, dark: Bool, kind: AvatarStyleKind, colour: Color) -> some View {
         let face = cutOut
         return Canvas(opaque: false, colorMode: Self.colours(for: kind), rendersAsynchronously: false) { context, size in
             #if DEBUG
@@ -490,13 +496,13 @@ public struct LivingActorAvatar: View {
             defer { probe?.faces += 1; probe?.faceSeconds += CACurrentMediaTime() - began }
             #endif
             if let portrait {
-                let place = picture.draw(in: &context, size: size, longest: face.longest, colour: face.colour, look: m.gaze, mouthOpen: m.mouth)
+                let place = picture.draw(in: &context, size: size, longest: face.longest, colour: colour, look: m.gaze, mouthOpen: m.mouth)
                 ImagePackAvatarRenderer.drawEyelids(of: portrait, in: &context, imageRect: place, blink: m.blink)
             } else if let art {
                 if case .glob(let t, _) = art {
                     GlobsAvatarView.move(&context, size: size, longest: face.longest, traits: t, look: m.gaze, mouth: m.mouth, time: m.time)
                 }
-                _ = picture.draw(in: &context, size: size, longest: face.longest, colour: face.colour) { layer, grid in
+                _ = picture.draw(in: &context, size: size, longest: face.longest, colour: colour) { layer, grid in
                     art.draw(&layer, grid, dark: dark, at: m)
                 }
             }

@@ -9,6 +9,36 @@ package final class CutOutPicture {
     /// Where the character is in its picture, and where `shape` lies. The picture is 1 by 1.
     package let box: CGRect, shapeBox: CGRect
 
+    /// Sample the first opaque pixels along the silhouette once per cached resting picture.
+    /// A rim needs help when at least a quarter of it falls below 1.6:1 against the panel.
+    @MainActor private lazy var faint: (dark: Bool, light: Bool) = {
+        let side = 96
+        var rgba = [UInt8](repeating: 0, count: side * side * 4)
+        rgba.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                      bytesPerRow: side * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)?
+                .draw(picture, in: CGRect(x: 0, y: 0, width: side, height: side))
+        }
+        var total = 0, dark = 0, light = 0
+        for i in stride(from: 0, to: rgba.count, by: 4) where rgba[i + 3] >= 160 {
+            let x = (i / 4) % side
+            guard x == 0 || x == side - 1 || i < side * 4 || i >= rgba.count - side * 4 ||
+                rgba[i - 1] < 160 || rgba[i + 7] < 160 || rgba[i - side * 4 + 3] < 160 || rgba[i + side * 4 + 3] < 160 else { continue }
+            func linear(_ channel: Int) -> Double {
+                let v = Double(rgba[i + channel]) / Double(rgba[i + 3])
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            let y = 0.2126 * linear(0) + 0.7152 * linear(1) + 0.0722 * linear(2)
+            total += 1
+            if (y + 0.05) < 1.6 * (0.01 + 0.05) { dark += 1 }
+            if (y + 0.05) * 1.6 > (0.93 + 0.05) { light += 1 }
+        }
+        return (total > 0 && dark * 4 >= total, total > 0 && light * 4 >= total)
+    }()
+
+    @MainActor package func needsEdge(dark: Bool) -> Bool { dark ? faint.dark : faint.light }
+
     /// Nil for a picture that fills its square. `edge` is how wide the edge is around a character whose longest side is 1.
     package init?(_ picture: CGImage, edge: CGFloat) {
         // The picture lies on a bigger paper, so that its edge has room.
