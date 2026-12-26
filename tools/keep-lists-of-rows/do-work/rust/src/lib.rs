@@ -2,7 +2,8 @@
 //!
 //! A list has a label, a place among the lists, and maybe a colour, an icon and a room. A row has its own id, maybe a key
 //! saying what it stands for (`ai:<canonical key>`, `friend:<id>`, `moment:<id>`; a group has none), a parent row, an
-//! order, and maybe a name, colour, icon, `folded`, `pinned`. Lists are kept as Trillion's list records and rows as their
+//! order, and maybe a name, colour, icon, `folded`, `pinned`. A group can also say what it is for (`says`), what you see when
+//! you open its door (`place`) and which picture shows that (`picture`). Lists are kept as Trillion's list records and rows as their
 //! `values` (`order` is the same fractional key), so Trillion can read them as they are.
 //!
 //! Who is there is the caller's to say (`present`, keys in the order the screen had them). Whoever nobody placed shows
@@ -23,6 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const STEPS_KEPT: usize = 50;
 const VERSION: i64 = 1;
 const NAME_CHARS: usize = 200;
+const SENTENCE_CHARS: usize = 300;
 const SCHEMA: [&str; 6] = [
     "BEGIN IMMEDIATE",
     "CREATE TABLE IF NOT EXISTS lists (id TEXT PRIMARY KEY, record TEXT NOT NULL)",
@@ -32,14 +34,18 @@ const SCHEMA: [&str; 6] = [
     "COMMIT",
 ];
 
+/// What a row says in words of its own: its name, how it looks, and of a group what it is for, what you see when you open its
+/// door, and the picture of that. Each with its label in Trillion.
+const TEXTS: [(&str, &str); 6] =
+    [("name", "Name"), ("colour", "Colour"), ("icon", "Icon"), ("says", "What it is for"), ("place", "What you see there"), ("picture", "Picture")];
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Row {
     key: Option<String>,
     parent: Option<String>,
     order: Option<String>,
-    name: Option<String>,
-    colour: Option<String>,
-    icon: Option<String>,
+    /// Its name, its colour and the others of `TEXTS`.
+    texts: BTreeMap<&'static str, String>,
     folded: bool,
     pinned: bool,
     also: bool,
@@ -61,7 +67,8 @@ impl Row {
     /// The `values` of its Trillion record: a link is a list of row ids, and there is no yes-or-no kind.
     fn values(&self) -> Value {
         let mut out = self.more.clone();
-        for (field, text) in [("name", &self.name), ("key", &self.key), ("order", &self.order), ("colour", &self.colour), ("icon", &self.icon)] {
+        out.extend(self.texts.iter().map(|(field, text)| (field.to_string(), json!(text))));
+        for (field, text) in [("key", &self.key), ("order", &self.order)] {
             put_text(&mut out, field, text);
         }
         if let Some(parent) = &self.parent {
@@ -82,14 +89,27 @@ impl Row {
             parent,
             key: take(&mut more, "key"),
             order: take(&mut more, "order"),
-            name: take(&mut more, "name"),
-            colour: take(&mut more, "colour"),
-            icon: take(&mut more, "icon"),
+            texts: TEXTS.iter().filter_map(|(field, _)| Some((*field, take(&mut more, field)?))).collect(),
             folded: more.remove("folded").is_some_and(|value| value == 1),
             pinned: more.remove("pinned").is_some_and(|value| value == 1),
             also: more.remove("also").is_some_and(|value| value == 1),
             more,
         })
+    }
+
+    fn name(&self) -> Option<&String> {
+        self.texts.get("name")
+    }
+
+    /// Takes over the texts that `said` has. An empty one is taken off.
+    fn say(&mut self, said: &Value) -> Result<(), String> {
+        for (field, _) in TEXTS.iter().filter(|(field, _)| said[*field].is_string()) {
+            match text(said, field)? {
+                Some(text) => self.texts.insert(field, text),
+                None => self.texts.remove(field),
+            };
+        }
+        Ok(())
     }
 
     /// Says nothing but what it stands for, which is the same as not being there.
@@ -100,7 +120,8 @@ impl Row {
     /// How screens and AIs read it.
     fn shown(&self, id: &str) -> Map<String, Value> {
         let mut out = Map::from_iter([("id".to_string(), json!(id)), ("folded".to_string(), json!(self.folded)), ("pinned".to_string(), json!(self.pinned))]);
-        for (field, text) in [("key", &self.key), ("parent", &self.parent), ("order", &self.order), ("name", &self.name), ("colour", &self.colour), ("icon", &self.icon)] {
+        out.extend(self.texts.iter().map(|(field, text)| (field.to_string(), json!(text))));
+        for (field, text) in [("key", &self.key), ("parent", &self.parent), ("order", &self.order)] {
             put_text(&mut out, field, text);
         }
         if self.also {
@@ -123,16 +144,17 @@ impl Head {
     /// Its Trillion list record.
     fn record(&self, id: &str) -> Value {
         let field = |name: &str, label: &str, kind: &str| json!({ "id": name, "label": label, "kind": kind });
+        let mut fields: Vec<Value> = TEXTS.iter().map(|(name, label)| field(name, label, "text")).collect();
+        fields.extend([
+            field("key", "Key", "text"),
+            json!({ "id": "parent", "label": "Inside", "kind": "link", "links_to": id, "max_links": 1 }),
+            field("order", "Order", "text"), field("folded", "Folded", "number"), field("pinned", "Pinned", "number"), field("also", "Also here", "number"),
+        ]);
         let mut out = json!({
             "label": self.label,
             "row_type": id,
             "title_field": "name",
-            "fields": [
-                field("name", "Name", "text"), field("key", "Key", "text"),
-                { "id": "parent", "label": "Inside", "kind": "link", "links_to": id, "max_links": 1 },
-                field("order", "Order", "text"), field("colour", "Colour", "text"), field("icon", "Icon", "text"),
-                field("folded", "Folded", "number"), field("pinned", "Pinned", "number"), field("also", "Also here", "number"),
-            ],
+            "fields": fields,
             "indexes": [{ "name": "manual_order", "fields": ["order"] }],
             "ordering": { "index": "manual_order" },
         });
@@ -305,8 +327,9 @@ fn canonical(keys: &[String], same: &dyn Fn(&str) -> Option<String>) -> Vec<Stri
 
 fn text(args: &Value, field: &str) -> Result<Option<String>, String> {
     let given = args[field].as_str().map(str::trim).filter(|text| !text.is_empty());
+    let most = if matches!(field, "says" | "place") { SENTENCE_CHARS } else { NAME_CHARS };
     match given {
-        Some(text) if text.chars().count() > NAME_CHARS => Err(format!("The {field} is longer than {NAME_CHARS} characters.")),
+        Some(text) if text.chars().count() > most => Err(format!("The {field} is longer than {most} characters.")),
         given => Ok(given.map(String::from)),
     }
 }
@@ -613,6 +636,19 @@ impl Lists {
         self.save(edit, "", String::new(), How::Quiet)
     }
 
+    /// Who came by itself goes first into `group`, unless somebody gave it a place already, also one outside every group. It is
+    /// nobody's step: there is nothing to take back.
+    pub fn arrive(&mut self, key: &str, group: &str, ask: &Ask) -> Result<Changed, String> {
+        let mut work = Step::new(self, ask);
+        let id = work.find(key)?;
+        let row = work.row(&id);
+        if row.order.is_none() && !row.pinned && work.lists.row(ask.list, group).is_some_and(|row| row.key.is_none()) {
+            work.place(&[id], Some(group), false, 0);
+        }
+        let edit = std::mem::take(&mut work.edit);
+        self.save(edit, "", String::new(), How::Quiet)
+    }
+
     /// Takes back the newest step, or `step`; with `list`, the newest one that touched it. What somebody changed again
     /// since stays as they left it.
     pub fn undo(&mut self, step: Option<i64>, list: Option<&str>, by: &str) -> Result<Changed, String> {
@@ -666,7 +702,15 @@ impl Lists {
                         (row.parent, row.order, row.pinned) = (before.parent, before.order, before.pinned);
                     }
                     macro_rules! back { ($($field:ident),*) => { $( if row.$field == after.$field { row.$field = before.$field; } )* } }
-                    back!(key, name, colour, icon, folded, also);
+                    back!(key, folded, also);
+                    for (field, _) in &TEXTS {
+                        if row.texts.get(field) == after.texts.get(field) {
+                            match before.texts.get(field) {
+                                Some(text) => row.texts.insert(field, text.clone()),
+                                None => row.texts.remove(field),
+                            };
+                        }
+                    }
                     row
                 }
                 _ => continue,
@@ -712,6 +756,14 @@ impl Lists {
                 work.lift(&id, true);
             }
             edit = std::mem::take(&mut work.edit);
+        }
+        // A row that says nothing is none, unless the same thing also stands somewhere else.
+        for (list, id) in &back {
+            let Some(rows) = self.lists.get(list).map(|there| &there.rows) else { continue };
+            let is_none = |row: &Row| row.key.is_some() && row.plain() && !rows.values().any(|other| other.also && other.key == row.key);
+            if rows.get(id).is_some_and(is_none) {
+                self.set(&mut edit, list, id, None);
+            }
         }
         for (list, before, after) in &heads {
             let Some(there) = self.lists.get(*list) else { continue };
@@ -1013,9 +1065,7 @@ impl<'a> Step<'a> {
         }
         let mut row = self.row(&keep);
         row.key = Some(key);
-        row.name = row.name.or(lost.name);
-        row.colour = row.colour.or(lost.colour);
-        row.icon = row.icon.or(lost.icon);
+        lost.texts.into_iter().for_each(|(field, text)| drop(row.texts.entry(field).or_insert(text)));
         row.pinned |= lost.pinned;
         row.folded |= lost.folded;
         self.put(&keep, row);
@@ -1025,7 +1075,7 @@ impl<'a> Step<'a> {
     /// "3 AIs", "“Research”".
     fn counted(&self, ids: &[String]) -> String {
         if let [id] = ids {
-            if let Some(name) = self.row(id).name {
+            if let Some(name) = self.row(id).name() {
                 return format!("“{name}”");
             }
         }
@@ -1101,30 +1151,28 @@ impl<'a> Step<'a> {
                     }
                 }
                 self.move_to(made.clone(), &Spot::Into(Some(group)), true)?;
-                let name = target.name.map_or("a group".into(), |name| format!("“{name}”"));
+                let name = target.name().map_or("a group".into(), |name| format!("“{name}”"));
                 return Ok((format!("put {what} also into {name}"), made));
             }
             "move" => {
                 let spot = self.spot(args)?.ok_or("Say where: before, after or into.")?;
                 let into = match &spot {
-                    Spot::Into(Some(target)) => format!(" into {}", self.row(target).name.map_or("a group".into(), |name| format!("“{name}”"))),
+                    Spot::Into(Some(target)) => format!(" into {}", self.row(target).name().map_or("a group".into(), |name| format!("“{name}”"))),
                     Spot::Into(None) => " to the top level".into(),
                     _ => String::new(),
                 };
                 self.move_to(ids, &spot, false)?;
                 format!("moved {what}{into}")
             }
-            "name" | "colour" | "icon" | "fold" | "pin" => {
-                let value = if matches!(verb, "name" | "colour" | "icon") { text(args, verb)? } else { None };
+            _ if matches!(verb, "fold" | "pin") || TEXTS.iter().any(|(field, _)| *field == verb) => {
+                let value = if matches!(verb, "fold" | "pin") { None } else { text(args, verb)? };
                 let yes = args[if verb == "fold" { "folded" } else { "pinned" }].as_bool().unwrap_or(true);
                 for id in &ids {
                     let mut row = self.row(id);
                     match verb {
-                        "name" => row.name = value.clone(),
-                        "colour" => row.colour = value.clone(),
-                        "icon" => row.icon = value.clone(),
                         "fold" => row.folded = yes,
-                        _ => row.pinned = yes,
+                        "pin" => row.pinned = yes,
+                        _ => row.say(&json!({ verb: value.clone().unwrap_or_default() }))?,
                     }
                     if row.key.is_some() && row.plain() && !self.rows().into_iter().flatten().any(|(_, other)| other.also && other.key == row.key) {
                         self.drop_row(id);
@@ -1139,9 +1187,10 @@ impl<'a> Step<'a> {
                         Some(name) => format!("named {what} “{name}”"),
                     },
                     "colour" => format!("coloured {what}"),
-                    "icon" => format!("changed the icon of {what}"),
+                    "says" => format!("said what {what} is for"),
                     "fold" => format!("{} {what}", if yes { "folded" } else { "opened" }),
-                    _ => format!("{} {what}", if yes { "pinned" } else { "unpinned" }),
+                    "pin" => format!("{} {what}", if yes { "pinned" } else { "unpinned" }),
+                    _ => format!("changed the {verb} of {what}"),
                 }
             }
             "ungroup" => {
@@ -1181,9 +1230,7 @@ impl<'a> Step<'a> {
             };
             let mut row = self.row(&id);
             row.key = row.key.or(key);
-            row.name = text(item, "name")?.or(row.name);
-            row.colour = text(item, "colour")?.or(row.colour);
-            row.icon = text(item, "icon")?.or(row.icon);
+            row.say(item)?;
             if self.lists.row(self.ask.list, &id) != Some(&row) {
                 self.put(&id, row);
             }
@@ -1234,9 +1281,10 @@ impl<'a> Step<'a> {
                 if taken.contains(id) { *id = self.extra(id)?; } else { taken.push(id.clone()); }
             }
             let group = self.new_id();
-            let name = text(spec, "name")?;
-            names.push(name.clone());
-            self.put(&group, Row { name, colour: text(spec, "colour")?, icon: text(spec, "icon")?, parent: row.parent.clone(), pinned: row.pinned, ..Row::default() });
+            let mut new = Row { parent: row.parent.clone(), pinned: row.pinned, folded: spec["folded"] == true, ..Row::default() };
+            new.say(spec)?;
+            names.push(new.name().cloned());
+            self.put(&group, new);
             self.place(std::slice::from_ref(&group), row.parent.as_deref(), row.pinned, at);
             self.place(&ids, Some(&group), false, 0);
             made.push(group);

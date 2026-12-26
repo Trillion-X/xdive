@@ -691,3 +691,59 @@ fn undo_keeps_a_promoted_row_moved_to_the_top_later() {
     here.lists.undo(taken.step, None, "You").unwrap();
     assert_eq!(here.shown(), now);
 }
+
+#[test]
+fn who_comes_by_itself_walks_in_and_nobody_did_it() {
+    let mut here = Here::new("arrive", &["A", "B", "C"]);
+    here.call("group", json!({ "rows": ["ai:A"], "name": "Films", "says": "Everything that moves", "place": "A film set with one lamp on", "picture": "film-set", "folded": true }));
+    let films = here.group("Films");
+    let arrives = |here: &mut Here, key: &str, group: &str| {
+        let ask = Ask { list: "ais", by: "", whose: "", present: &here.present, same: &unchanged, label: "AIs", room: None };
+        here.lists.arrive(key, group, &ask).unwrap()
+    };
+    let steps = here.lists.steps().len();
+    let changed = arrives(&mut here, "ai:B", &films);
+    assert!(changed.step.is_none() && changed.says.is_empty() && changed.rows.len() == 1);
+    assert_eq!(here.reads(), ["Films", "  B", "  A", "C"]);
+    assert_eq!(here.lists.steps().len(), steps, "nobody did it, so nobody can take it back");
+    // Where somebody put one, also outside every group, it stays.
+    here.call("move", json!({ "row": "ai:B", "into": "" }));
+    assert!(arrives(&mut here, "ai:B", &films).is_empty());
+    here.call("pin", json!({ "row": "ai:C" }));
+    assert!(arrives(&mut here, "ai:C", &films).is_empty());
+    // Only a group is a place to go into.
+    here.call("pin", json!({ "row": "ai:C", "pinned": false }));
+    assert!(arrives(&mut here, "ai:C", "ai:A").is_empty() && arrives(&mut here, "ai:C", "gone").is_empty());
+    assert!(!arrives(&mut here, "ai:C", &films).is_empty());
+    here.reopen();
+    assert_eq!(here.reads(), ["Films", "  C", "  A", "B"]);
+    // The group goes back out of the world, and who came into it since stays.
+    while here.lists.steps().len() > 0 {
+        here.undo();
+    }
+    assert_eq!(here.reads().len(), 3, "{:?}", here.reads());
+}
+
+#[test]
+fn a_group_says_what_it_is_for_and_what_you_see_there() {
+    let mut here = Here::new("says", &["A", "B"]);
+    here.call("group", json!({ "rows": ["ai:A"], "name": "Films", "says": "Everything that moves", "place": "A film set with one lamp on", "folded": true }));
+    let films = here.group("Films");
+    let row = |here: &Here| here.lists.show("ais", &here.present, &unchanged).into_iter().find(|row| row["id"] == films.as_str()).unwrap();
+    assert_eq!((row(&here)["says"].as_str(), row(&here)["place"].as_str(), &row(&here)["folded"]), (Some("Everything that moves"), Some("A film set with one lamp on"), &json!(true)));
+    assert_eq!(here.call("says", json!({ "row": films, "says": "Films and songs" })).says, "You said what “Films” is for");
+    assert_eq!(here.call("picture", json!({ "row": films, "picture": "film-set" })).says, "You changed the picture of “Films”");
+    assert_eq!(here.call("place", json!({ "row": films, "place": "" })).says, "You changed the place of “Films”");
+    here.reopen();
+    assert_eq!((row(&here)["says"].as_str(), row(&here)["picture"].as_str(), row(&here).get("place")), (Some("Films and songs"), Some("film-set"), None));
+    for _ in 0..3 { here.undo(); }
+    assert_eq!((row(&here)["says"].as_str(), row(&here).get("picture")), (Some("Everything that moves"), None));
+    let long = "a".repeat(301);
+    assert_eq!(here.try_by("You", "says", json!({ "row": films, "says": long })).unwrap_err(), "The says is longer than 300 characters.");
+    // An undo leaves no row behind that says nothing.
+    here.call("name", json!({ "row": "ai:B", "name": "Bea" }));
+    here.call("colour", json!({ "row": "ai:B", "colour": "#f80" }));
+    here.lists.undo(Some(here.lists.steps()[1]["step"].as_i64().unwrap()), None, "You").unwrap();
+    here.undo();
+    assert_eq!(here.lists.as_trillion("ais").unwrap()["rows"].as_array().unwrap().iter().filter(|row| row["values"]["key"] == "ai:B").count(), 0);
+}
