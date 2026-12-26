@@ -357,10 +357,6 @@ struct HoloMembershipCard: View {
         let shape = RoundedRectangle(cornerRadius: HoloTiltPhysics.cardCornerRadius, style: .continuous)
         let tilt = activeTilt
         let shadowShift = HoloTiltPhysics.shadowOffset(tiltX: tilt.x, tiltY: tilt.y)
-        let primaryInk: Color = isDark
-            ? Color(.sRGB, red: 0.985, green: 0.988, blue: 1.0, opacity: 0.96)
-            : Color(.sRGB, red: 0.08, green: 0.085, blue: 0.105, opacity: 0.94)
-
         ZStack {
             // Layer 1: Real macOS Metal GPU physically-based holo.spot spectral diffraction +
             // unified 3D metallic embossing for the `xdive` wordmark, touching `X` emblem, and Member Name
@@ -841,64 +837,51 @@ struct MembershipCardSheet: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             VStack(spacing: 20) {
-                // Hero 320×200pt Metal GPU embossed holographic card — pure iconic luxury, zero clutter
                 HoloMembershipCard(model: model, isStatic: isStatic)
-                    .padding(.top, 4)
 
-                // Exact card-width-aligned (154 + 12 + 154 = 320pt) structurally identical `Copy` & `Share` buttons
-                VStack(spacing: 10) {
-                    HStack(spacing: ScreenLookControlMetrics.gap) {
-                        ScreenLookTactileButton(
-                            title: copiedActive ? "Copied" : "Copy",
-                            symbol: copiedActive ? "checkmark" : "doc.on.doc",
-                            variant: .primary,
-                            fillsWidth: true
-                        ) {
-                            let copied = HoloMembershipCardExporter.copyToPasteboard(model: model, colorScheme: colorScheme)
-                            triggerFeedback(
-                                copied ? "Copied to clipboard" : "Could not copy",
-                                isError: !copied,
-                                copiedFlash: copied
-                            )
-                        }
+                HStack(spacing: ScreenLookControlMetrics.gap) {
+                    ScreenLookTactileButton(
+                        title: copiedActive ? "Copied" : "Copy",
+                        symbol: copiedActive ? "checkmark" : "doc.on.doc",
+                        variant: .primary,
+                        fillsWidth: true
+                    ) {
+                        let copied = HoloMembershipCardExporter.copyToPasteboard(model: model, colorScheme: colorScheme)
+                        triggerFeedback(
+                            copied ? "Copied to clipboard" : "Could not copy",
+                            isError: !copied,
+                            copiedFlash: copied
+                        )
+                    }
 
-                        ScreenLookTactileButton(
-                            title: "Share",
-                            symbol: "square.and.arrow.up",
-                            variant: .secondary,
-                            fillsWidth: true
-                        ) {
-                            if let url = HoloMembershipCardExporter.saveToDesktop(model: model, colorScheme: colorScheme) {
-                                triggerFeedback("Saved \(url.lastPathComponent) to Desktop", isError: false, copiedFlash: false)
-                                NSWorkspace.shared.activateFileViewerSelecting([url])
-                            } else {
-                                triggerFeedback("Could not save", isError: true, copiedFlash: false)
-                            }
+                    ScreenLookTactileButton(
+                        title: "Share",
+                        symbol: "square.and.arrow.up",
+                        variant: .secondary,
+                        fillsWidth: true
+                    ) {
+                        if let url = HoloMembershipCardExporter.saveToDesktop(model: model, colorScheme: colorScheme) {
+                            triggerFeedback("Saved \(url.lastPathComponent) to Desktop", isError: false, copiedFlash: false)
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        } else {
+                            triggerFeedback("Could not save", isError: true, copiedFlash: false)
                         }
                     }
-                    .frame(width: HoloTiltPhysics.cardSize.width)
-
-                    ZStack {
-                        if let feedbackNote {
-                            StatusPill(
-                                feedbackNote,
-                                symbol: feedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
-                                tone: feedbackIsError ? P.cutaway : P.landed
-                            )
-                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                        }
-                    }
-                    .frame(height: 24)
-                    .animation(
-                        reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.28, dampingFraction: 0.82),
-                        value: feedbackNote
+                }
+                .frame(width: HoloTiltPhysics.cardSize.width)
+            }
+            .padding(34)
+            .overlay(alignment: .bottom) {
+                if let feedbackNote {
+                    StatusPill(
+                        feedbackNote,
+                        symbol: feedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
+                        tone: feedbackIsError ? P.cutaway : P.landed
                     )
+                    .frame(height: 34)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
             }
-            .padding(.horizontal, 34)
-            .padding(.top, 28)
-            .padding(.bottom, 26)
-            .frame(width: 388)
 
             if showCloseButton {
                 ScreenLookTactileButton(

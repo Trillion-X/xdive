@@ -58,6 +58,24 @@ struct ShowOwnDesk: View {
     }
 }
 
+struct ShowWindowFrame: ViewModifier {
+    let isDark: Bool
+    var corner: CGFloat = 11
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        let ink = isDark ? Color.white : .black
+        content
+            .background { shape.fill(isDark ? Color(hex: "#1E1E21") : Color(hex: "#FAFAFB")) }
+            .overlay(alignment: .topLeading) {
+                HStack(spacing: 8) { ForEach(["#FF5F57", "#FEBC2E", "#28C840"], id: \.self) { Circle().fill(Color(hex: $0)).frame(width: 12, height: 12) } }.padding(14)
+            }
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(ink.opacity(isDark ? 0.16 : 0.10), lineWidth: 1) }
+            .shadow(color: .black.opacity(0.34), radius: 26, y: 14)
+    }
+}
+
 /// A window as one knows it from the corner of the eye: its app's sign, and lines where words are. What it really shows stays unread.
 private struct ShowWindow: View {
     let window: ShowDesks.Window
@@ -65,7 +83,7 @@ private struct ShowWindow: View {
     let isDark: Bool
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous), wide = window.frame.width, high = window.frame.height, side = wide > 520 ? min(wide * 0.24, 230) : 0
+        let wide = window.frame.width, high = window.frame.height, side = wide > 520 ? min(wide * 0.24, 230) : 0
         let ink = isDark ? Color.white : .black
         HStack(spacing: 0) {
             if side > 0 {
@@ -82,13 +100,7 @@ private struct ShowWindow: View {
             .padding(.top, side > 0 ? 20 : 46).padding(.horizontal, 28).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(width: wide, height: high)
-        .background { shape.fill(isDark ? Color(hex: "#1E1E21") : Color(hex: "#FAFAFB")) }
-        .overlay(alignment: .topLeading) {
-            HStack(spacing: 8) { ForEach(["#FF5F57", "#FEBC2E", "#28C840"], id: \.self) { Circle().fill(Color(hex: $0)).frame(width: 12, height: 12) } }.padding(14)
-        }
-        .clipShape(shape)
-        .overlay { shape.strokeBorder(ink.opacity(isDark ? 0.16 : 0.10), lineWidth: 1) }
-        .shadow(color: .black.opacity(0.34), radius: 26, y: 14)
+        .modifier(ShowWindowFrame(isDark: isDark))
     }
 
     /// Lines as long as words make them, with a gap after `every` few.

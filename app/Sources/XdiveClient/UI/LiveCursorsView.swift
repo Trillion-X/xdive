@@ -106,8 +106,8 @@ struct LiveCursorFigure: View {
             card: CursorCard(name: cursor.name, word: cursor.displayedWord, says: cursor.says, lines: cursor.displayedLines, past: cursor.displayedPast,
                              open: open, showsName: cursor.parts.contains(.name),
                              faceWidth: cursor.parts.contains(.face) ? face.totalWidth + (isBesideWords ? face.overhang : 0) : 0,
-                             onLeft: cursor.onLeft, plays: cursor.face, light: colour) {
-                face.environment(\.livingAvatarStatic, !cursor.awake)
+                             onLeft: cursor.onLeft) {
+                face.withFace { $0.plays(cursor.face, light: colour) }.environment(\.livingAvatarStatic, !cursor.awake)
             },
             size: cursor.size,
             here: cursor.here,

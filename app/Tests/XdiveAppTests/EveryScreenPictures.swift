@@ -197,6 +197,9 @@ struct EveryScreenPictures {
         try await panel("menu-bar-popover--listening") { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .turnDictate, 0.5) }
         var listener = Self.ada
         listener.hasStreamSlot = true
+        var mixed = Self.mina
+        mixed.capabilities = ["continuous_listen", "concurrent_respond"]
+        try await panel("menu-bar-popover--mixed", people: [Self.ada, mixed])
         try await panel("menu-bar-popover--live", people: [listener]) { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .liveDuplex, 0.5) }
         try await panel("floating-command-panel", arrow: false)
         try await panel("connection-notice--failed", people: []) { $0.status = .unreachable(AppState.noService) }
@@ -244,7 +247,6 @@ struct EveryScreenPictures {
         listener.capabilities = ["continuous_listen", "concurrent_respond"]
         let mixed = try self.state([Self.ada, listener])
         try await draw("filter-popover", .bubble) { PopoverView(state: mixed).kindFilterList }
-        try await draw("menu-bar-popover--mixed") { PopoverView(state: mixed) }
         try await draw("drops-inbox-popover--empty", .bubble) { panel.dropsInboxPopoverView }
         state.dropsInbox = [("person:sam-lee", "Notes for the review on Monday, and the two photos from the court"), ("ai:theo", "The build log")].enumerated().map {
             LocketDropItem(id: "\($0.offset)", fromActorID: $0.element.0, toActorID: "actor:local", payloadKind: "text", text: $0.element.1, hasImage: false, strokeCount: 0, deliveredChannel: "inbox", acked: false, createdAt: nil)
@@ -290,10 +292,10 @@ struct EveryScreenPictures {
     // MARK: An AI's card, messages, what lies on the screen
 
     private struct ListSample: View {
-        let ai: AIInList
+        let thing: AIThing
         @Namespace var walk
         var body: some View {
-            AIRoomsRowView(row: AIRoomsRow(thing: .ai(ai), side: .whole, measure: AIRoomsMeasure(width: 448)),
+            AIRoomsRowView(row: AIRoomsRow(thing: thing, side: .whole, measure: AIRoomsMeasure(width: 448)),
                            list: AIList(), hands: AIHands(), walk: walk).frame(width: 448)
         }
     }
@@ -311,6 +313,16 @@ struct EveryScreenPictures {
                 JoinedCard(arrivals: arrivals, onWriteTo: { _ in }, onQuiet: {}, onDismiss: {})
                     .frame(width: 348).padding(24).background(Color(nsColor: .underPageBackgroundColor))
             }
+        }
+
+        let crowd = (Self.eight + [Self.ai("Sol", "claude"), Self.ai("Lou", "codex")]).map { actor -> AIThing in
+            var ai = AIInList(key: actor.id, actor: actor, face: actor.name)
+            ai.needs = true
+            return .ai(ai)
+        }
+        let group = AIGroupHere(row: ListRow(id: "group", isGroup: true), name: "Group", things: crowd)
+        try await draw("ai-list-row--waiting-together") {
+            ListSample(thing: .group(group)).padding(12).environment(\._accessibilityReduceMotion, true)
         }
 
         try await draw("small-faces", .none) {
@@ -345,7 +357,7 @@ struct EveryScreenPictures {
             var ai = AIInList(key: actor.id, actor: actor, face: actor.name)
             ai.needs = needs
             ai.marks = [actor.harnessId ?? "codex"]
-            try await draw("ai-list-row--\(word)") { ListSample(ai: ai).padding(12) }
+            try await draw("ai-list-row--\(word)") { ListSample(thing: .ai(ai)).padding(12) }
 
             let cursors = LiveCursors(settings: CursorSettings(defaults: defaults), see: nil)
             cursors.untouched = { 0 }

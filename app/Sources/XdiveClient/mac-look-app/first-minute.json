@@ -22,7 +22,7 @@
       "later": "Later"
     },
     "call-comes": { "title": "{app} is on its way.", "later": "Later" },
-    "call-next": { "title": "{app} couldn’t come.", "text": "{trouble}", "press": "Call {next}", "later": "Later" },
+    "call-next": { "title": "{app} couldn’t come.", "press": "Call {next}", "later": "Later" },
     "call-failed": { "title": "{app} couldn’t come.", "text": "{trouble}", "press": "Try again", "later": "Later" },
     "call-quiet": { "title": "", "text": "It started, but it didn’t show up here." },
     "call-silent": { "title": "", "text": "It didn’t say why." },

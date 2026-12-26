@@ -69,12 +69,20 @@ private func distance(_ name: String, from app: URL) async throws -> Double {
 @Suite(.serialized)
 @MainActor
 struct AppIconTruthTests {
-    @Test func everyInstalledAppShowsItsOwnIcon() async throws {
+    @Test func bareMarksStayBareEvenWhenTheAppIsInstalled() throws {
+        let path = try #require(NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.calculator")).path
+        for (name, mark) in [("antigravity", ProviderBrand.antigravity), ("claude-desktop", .anthropic)] {
+            #expect(AppIcons.shared.source(of: name, appPath: path) == .logo(mark))
+        }
+    }
+
+    @Test func otherInstalledAppsShowTheirOwnIcon() async throws {
         let file = try #require(XdiveDataRegistry.discoverJSON(relativePath: "tools/route-model-calls/read-data/agent-harnesses.json"))
         let catalog = try JSONDecoder().decode(Catalog.self, from: file)
         // Apps of the rows that are apps, and two that have no row at all.
         var apps: [(name: String, url: URL)] = []
         for row in catalog.harnesses + catalog.terminal_apps where row.category != "cli" || row.app_bundles?.isEmpty == false {
+            if ["antigravity", "claude-desktop"].contains(row.id) { continue }
             if let url = (row.bundle_ids ?? []).compactMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }).first {
                 apps.append((row.id, url))
             }
