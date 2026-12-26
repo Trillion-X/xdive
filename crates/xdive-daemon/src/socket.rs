@@ -1857,6 +1857,26 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Looking at a busy computer takes a second, and nobody who asks for the list waits for it.
+    #[test]
+    fn who_is_here_is_told_at_once_while_xdive_looks_again() {
+        let (state, dir) = temp_state("known");
+        state.surfaces_party().attach_owner(Arc::downgrade(&state));
+        let nova = json!({ "id": "session:chat-9", "client": "session:chat-9", "name": "Nova", "provider": "codex",
+            "session_id": "chat-9", "cwd": "/workspace/site", "status": "working", "lifecycle": "active", "on_call": true });
+        let is_listed = || state.list_actors(None)["actors"].as_array().unwrap().iter().any(|a| a["id"] == "session:chat-9");
+        state.saw_actors_before(vec![nova.clone()]);
+        assert!(is_listed(), "what was known is told");
+
+        // What a look found that began before something here changed doesn't count any more.
+        state.invalidate_discovered_actors_cache();
+        state.keep_discovered(&[nova.clone()], 0);
+        assert!(!is_listed());
+        state.keep_discovered(&[nova], 1);
+        assert!(is_listed());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_picture_named_in_a_message_comes_with_how_to_see_it() {
         let (state, dir) = temp_state("picture-named");

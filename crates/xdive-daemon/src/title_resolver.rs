@@ -12,7 +12,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::raw::{c_char, c_int};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 const SQLITE_OK: c_int = 0;
@@ -204,8 +205,6 @@ pub fn look_soon(good_until: &mut Option<Instant>) {
 #[derive(Debug, Default)]
 struct TitleCacheState {
     good_until: Option<Instant>,
-    /// What each file of a chat said, and when it was written then. Only a file that changed is read again.
-    tails: HashMap<PathBuf, (std::time::SystemTime, Option<String>)>,
     titles_by_key: HashMap<String, ResolvedTitle>,
     alias_pairs: Vec<(String, String)>,
     /// Which chat was started by which other one.
@@ -217,6 +216,8 @@ struct TitleCacheState {
 pub struct TitleResolver {
     home_dir: PathBuf,
     cache: Mutex<TitleCacheState>,
+    /// What each file of a chat said, and when it was written then. Only a file that changed is read again. Held by whoever looks.
+    tails: Mutex<HashMap<PathBuf, (std::time::SystemTime, Option<String>)>>,
     sources_override: Option<Vec<Value>>,
 }
 
@@ -367,6 +368,7 @@ impl TitleResolver {
         Self {
             home_dir,
             cache: Mutex::new(TitleCacheState::default()),
+            tails: Mutex::default(),
             sources_override: None,
         }
     }
@@ -375,6 +377,7 @@ impl TitleResolver {
         Self {
             home_dir,
             cache: Mutex::new(TitleCacheState::default()),
+            tails: Mutex::default(),
             sources_override: Some(sources),
         }
     }
@@ -385,14 +388,33 @@ impl TitleResolver {
         }
     }
 
-    pub fn refresh_if_stale(&self) {
-        let Ok(mut guard) = self.cache.lock() else {
+    /// Looks again when it's time, on a thread of its own: whoever asks gets what is known. Only the very first look is waited for.
+    pub fn refresh_if_stale(self: &Arc<Self>) {
+        {
+            let Ok(mut known) = self.cache.lock() else { return };
+            let now = Instant::now();
+            match known.good_until {
+                Some(until) if now < until => return,
+                // Said before the look, so that a connection that comes meanwhile can still ask for the next one soon.
+                Some(_) => known.good_until = Some(now + SLOW_BEAT),
+                None => {
+                    drop(known);
+                    return self.look(true);
+                }
+            }
+        }
+        let titles = Arc::clone(self);
+        let _ = thread::Builder::new().name("xdive-titles".into()).spawn(move || titles.look(false));
+    }
+
+    fn look(&self, is_first: bool) {
+        let Ok(mut tails) = self.tails.lock() else {
             return;
         };
-        if guard.good_until.is_some_and(|until| Instant::now() < until) {
-            return;
+        if is_first && self.cache.lock().is_ok_and(|known| known.good_until.is_some()) {
+            return; // somebody else looked while this one waited
         }
-        let mut before = std::mem::take(&mut guard.tails);
+        let mut before = std::mem::take(&mut *tails);
         let sources = self
             .sources_override
             .clone()
@@ -550,7 +572,7 @@ impl TitleResolver {
                 for (written, path) in candidates {
                     let known = before.remove(&path).filter(|(at, _)| *at == written).map(|(_, title)| title);
                     let title = known.unwrap_or_else(|| read_jsonl_tail_title(&path, tail_bytes, &fields));
-                    guard.tails.insert(path.clone(), (written, title.clone()));
+                    tails.insert(path.clone(), (written, title.clone()));
                     let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                         continue;
                     };
@@ -563,16 +585,19 @@ impl TitleResolver {
             }
         }
 
+        let Ok(mut guard) = self.cache.lock() else {
+            return;
+        };
         guard.titles_by_key = titles_by_key;
         guard.alias_pairs = alias_pairs;
         guard.started_in = started_in;
         guard.not_fully_idle_ids = not_fully_idle_ids;
         guard.active_lock_ids = active_lock_ids;
-        guard.good_until = Some(Instant::now() + SLOW_BEAT);
+        guard.good_until.get_or_insert(Instant::now() + SLOW_BEAT);
     }
 
     pub fn lookup_title(
-        &self,
+        self: &Arc<Self>,
         session_id: Option<&str>,
         actor_id: Option<&str>,
         where_map: Option<&HashMap<String, String>>,
@@ -615,7 +640,7 @@ impl TitleResolver {
     /// Resolves the hosting T3 Code thread ID (bare UUID, without `t3:` prefix) for a native
     /// provider conversation/session ID (e.g. `agy:42050316-...` or `42050316-...`) when the
     /// session is owned by a T3 Code thread.
-    pub fn t3_thread_id_for(&self, id_or_session: &str) -> Option<String> {
+    pub fn t3_thread_id_for(self: &Arc<Self>, id_or_session: &str) -> Option<String> {
         let trimmed = id_or_session.trim();
         if trimmed.is_empty() {
             return None;
@@ -650,12 +675,12 @@ impl TitleResolver {
     }
 
     /// The chat that started this one (`t3:<id>`, `agy:<id>`), from the app's own store.
-    pub fn started_in(&self, key: &str) -> Option<String> {
+    pub fn started_in(self: &Arc<Self>, key: &str) -> Option<String> {
         self.refresh_if_stale();
         self.cache.lock().ok()?.started_in.get(key).cloned()
     }
 
-    pub fn is_open_in_host(&self, id: &str) -> bool {
+    pub fn is_open_in_host(self: &Arc<Self>, id: &str) -> bool {
         self.refresh_if_stale();
         let low = id.trim().to_ascii_lowercase();
         let bare = low.split_once(':').map(|(_, r)| r).unwrap_or(&low);
@@ -725,7 +750,7 @@ mod tests {
             fs::write(&file, format!("{{\"type\":\"custom-title\",\"customTitle\":\"{title}\"}}\n")).unwrap();
             File::options().append(true).open(&file).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(at)).unwrap();
         };
-        let resolver = TitleResolver::new(home.clone());
+        let resolver = Arc::new(TitleResolver::new(home.clone()));
         let title = || resolver.lookup_title(Some("chat-1"), None, None).unwrap().title;
         let look_now = || resolver.cache.lock().unwrap().good_until = None;
         write("First", 1_000);
@@ -745,6 +770,36 @@ mod tests {
         assert!(left() <= Duration::from_secs(2));
         resolver.look_soon();
         assert_eq!(resolver.cache.lock().unwrap().good_until, soon, "more of them don't put it off");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// Thousands of chat files take a second on a busy computer. Nobody waits for that but the very first.
+    #[test]
+    fn whoever_asks_while_xdive_looks_again_gets_what_was_known() {
+        let home = std::env::temp_dir().join(format!("xdive-title-known-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join(".claude/projects/xdive")).unwrap();
+        let file = home.join(".claude/projects/xdive/chat-1.jsonl");
+        let write = |title: &str| fs::write(&file, format!("{{\"type\":\"custom-title\",\"customTitle\":\"{title}\"}}\n")).unwrap();
+        let resolver = Arc::new(TitleResolver::new(home.clone()));
+        let title = || resolver.lookup_title(Some("chat-1"), None, None).unwrap().title;
+        write("First");
+        assert_eq!(title(), "First");
+        write("The second");
+        let one_look = resolver.tails.lock().unwrap(); // somebody looks, and it takes long
+        resolver.cache.lock().unwrap().good_until = Some(Instant::now());
+        assert_eq!(title(), "First");
+        // A connection that comes meanwhile is looked for soon, not only at the next beat.
+        resolver.look_soon();
+        let soon = resolver.cache.lock().unwrap().good_until;
+        assert!(soon.unwrap() <= Instant::now() + Duration::from_secs(2));
+        drop(one_look);
+        let known = || resolver.cache.lock().unwrap().titles_by_key["chat-1"].title.clone();
+        let until = Instant::now() + Duration::from_secs(60);
+        while known() != "The second" && Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!((known().as_str(), resolver.cache.lock().unwrap().good_until), ("The second", soon));
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -832,7 +887,7 @@ mod tests {
         fs::create_dir_all(home.join(".codex/thread-writer-locks")).unwrap();
         fs::write(home.join(".codex/thread-writer-locks/01a29e6d-1111-2222-3333-444444444444.lock"), "1").unwrap();
 
-        let resolver = TitleResolver::new(home.clone());
+        let resolver = Arc::new(TitleResolver::new(home.clone()));
 
         // T3 title (prio 100) wins over Antigravity summary title (prio 80) for 7540c7ed
         let t_agy = resolver

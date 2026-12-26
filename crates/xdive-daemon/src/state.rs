@@ -2158,6 +2158,8 @@ pub struct DaemonState {
     screen_audio: RwLock<crate::screen_audio_share::AudioShareStore>,
     /// Who was found on this computer, and until when that is good enough.
     discovered_actors_cache: Mutex<(Option<Instant>, Vec<Value>)>,
+    /// How often everything that was found before stopped counting.
+    discovered_anew: AtomicU64,
     voice_line_actor: Mutex<Option<String>>,
     is_told_that_nobody_checks: AtomicBool,
 }
@@ -2336,6 +2338,7 @@ impl DaemonState {
             screen_safety: RwLock::new(crate::screen_safety_a11y::SafetyA11yStore::default()),
             screen_audio: RwLock::new(crate::screen_audio_share::AudioShareStore::default()),
             discovered_actors_cache: Mutex::new((None, Vec::new())),
+            discovered_anew: AtomicU64::new(0),
             voice_line_actor: Mutex::new(None),
             is_told_that_nobody_checks: AtomicBool::new(false),
         };
@@ -4835,6 +4838,7 @@ impl DaemonState {
     pub fn invalidate_discovered_actors_cache(&self) {
         if let Ok(mut cache) = self.discovered_actors_cache.lock() {
             *cache = (None, Vec::new());
+            self.discovered_anew.fetch_add(1, Ordering::AcqRel);
         }
     }
 
@@ -4851,6 +4855,12 @@ impl DaemonState {
     #[cfg(test)]
     pub(crate) fn see_actors(&self, rows: Vec<Value>) {
         *self.discovered_actors_cache.lock().unwrap() = (Some(Instant::now() + std::time::Duration::from_secs(600)), rows);
+    }
+
+    /// The same, but it's time to look again.
+    #[cfg(test)]
+    pub(crate) fn saw_actors_before(&self, rows: Vec<Value>) {
+        *self.discovered_actors_cache.lock().unwrap() = (Some(Instant::now()), rows);
     }
 
     pub fn set_actor_muted(&self, actor_id: &str, muted: bool) -> Value {
@@ -5316,12 +5326,41 @@ impl DaemonState {
         (favorite_names, voice_choices)
     }
 
+    /// Who is on this computer, as far as it's known. When it's time xDive looks again on a thread of its own: on a busy computer that
+    /// takes a second. Only the very first look is waited for, and the one after something here changed.
     fn discover_local_actors_cached(&self) -> Vec<Value> {
-        if let Ok(cache) = self.discovered_actors_cache.lock() {
-            if cache.0.is_some_and(|until| Instant::now() < until) {
-                return cache.1.clone();
+        let anew = {
+            let mut cache = self.discovered_actors_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let (now, anew) = (Instant::now(), self.discovered_anew.load(Ordering::Acquire));
+            match cache.0 {
+                Some(until) if now < until => return cache.1.clone(),
+                Some(_) => {
+                    // Said before the look, so that a connection that comes meanwhile can still ask for the next one soon.
+                    cache.0 = Some(now + crate::title_resolver::SLOW_BEAT);
+                    let known = cache.1.clone();
+                    drop(cache);
+                    if let Some(state) = self.surfaces_party.owner() {
+                        let _ = std::thread::Builder::new().name("xdive-who-is-here".into()).spawn(move || state.discover_local_actors(anew));
+                        return known;
+                    }
+                }
+                None => {}
             }
+            anew
+        };
+        self.discover_local_actors(anew)
+    }
+
+    /// What a look found, unless something here changed since it began.
+    pub(crate) fn keep_discovered(&self, rows: &[Value], anew: u64) {
+        let mut cache = self.discovered_actors_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if self.discovered_anew.load(Ordering::Acquire) == anew {
+            cache.1 = rows.to_vec();
+            cache.0.get_or_insert(Instant::now() + crate::title_resolver::SLOW_BEAT);
         }
+    }
+
+    fn discover_local_actors(&self, anew: u64) -> Vec<Value> {
         if !Self::may_look_at_this_computer() {
             return Vec::new();
         }
@@ -5571,9 +5610,7 @@ impl DaemonState {
             }));
         }
 
-        if let Ok(mut cache) = self.discovered_actors_cache.lock() {
-            *cache = (Some(Instant::now() + crate::title_resolver::SLOW_BEAT), discovered.clone());
-        }
+        self.keep_discovered(&discovered, anew);
         discovered
     }
 }
