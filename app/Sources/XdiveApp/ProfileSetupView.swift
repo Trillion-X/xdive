@@ -1397,7 +1397,7 @@ struct ProfileSetupView: View {
                     ScreenLookTactileButton(title: "Create", variant: .primary) {
                         submitNewProfile()
                     }
-                    .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabledWhen(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
@@ -1466,7 +1466,7 @@ struct ProfileSetupView: View {
                             ScreenLookTactileButton(title: "Save", variant: .primary) {
                                 submitRename(id: id)
                             }
-                            .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabledWhen(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
@@ -1769,7 +1769,7 @@ struct VoiceSignatureEnrollmentSheet: View {
                 ScreenLookTactileButton(title: "Finish & save", variant: .primary) {
                     Task { await controller.finishVoiceEnrollment() }
                 }
-                .disabled(elapsed < ProfileSetupController.minEnrollmentSeconds)
+                .disabledWhen(elapsed < ProfileSetupController.minEnrollmentSeconds)
             case .saving:
                 WaitRing()
                 Text("Saving…")
@@ -2551,7 +2551,7 @@ struct SilentSpeechSetupSheet: View {
             HStack(spacing: ScreenLookControlMetrics.gap) {
                 ScreenLookTextField(placeholder: "Yes, stop, next…", text: $word) { learn() }
                 ScreenLookTactileButton(title: "Teach", variant: .primary, action: learn)
-                    .disabled(word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabledWhen(word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if !words.isEmpty {
                     ScreenLookTactileButton(title: motionBridge.isListening ? "Stop" : "Try it", variant: .secondary, isActive: motionBridge.isListening) {
                         motionBridge.isListening ? motionBridge.stop() : motionBridge.start()

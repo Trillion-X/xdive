@@ -16,6 +16,21 @@ public enum ScreenLookControlMetrics {
 public typealias ScreenLookTactileButton = IconButton
 
 public extension IconButton {
+    /// Retain the action's size and name while its colour is unavailable.
+    func disabledWhen(_ unavailable: Bool) -> some View {
+        appearance(disabled: unavailable).disabled(unavailable)
+    }
+
+    func appearance(disabled: Bool) -> Self {
+        var button = self
+        if disabled {
+            button.variant = .secondary
+            button.tint = nil
+            button.hoverTint = nil
+        }
+        return button
+    }
+
     /// A button without a spoken name of its own is called by its words, or else by its tooltip.
     init(
         title: String? = nil, symbol: String? = nil, shortcut: String? = nil, variant: Variant = .secondary,

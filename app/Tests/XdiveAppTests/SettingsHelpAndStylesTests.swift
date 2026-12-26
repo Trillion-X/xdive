@@ -9,6 +9,15 @@ import XdiveCore
 @testable import XdiveApp
 
 @Suite(.serialized) struct SettingsHelpAndStylesTests {
+    @MainActor @Test func unavailableActionsUseTheNeutralButton() {
+        for tone in [IconButton.Variant.primary, .destructive] {
+            let button = IconButton(name: "Send", symbol: "arrow.up", variant: tone, tint: .red) {}
+            #expect(button.appearance(disabled: true).variant == .secondary)
+            #expect(button.appearance(disabled: true).tint == nil)
+            #expect(button.appearance(disabled: false).variant == tone)
+        }
+    }
+
     @MainActor @Test func shortcutWordsOnlyChangeTheWidth() {
         func size(_ key: String) -> CGSize { NSHostingView(rootView: ShortcutKeys([key])).fittingSize }
         let command = size("⌘")

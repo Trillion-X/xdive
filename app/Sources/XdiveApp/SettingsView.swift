@@ -1049,7 +1049,7 @@ struct SettingsPrivacyPane: View {
                         memoryContents = state.memory.load()
                         showingMemoryItems = false
                     }
-                    .disabled(memoryContents.isEmpty)
+                    .disabledWhen(memoryContents.isEmpty)
                 }
             }
 
@@ -1105,7 +1105,7 @@ struct SettingsPrivacyPane: View {
                     subtitle: (appNotes.answer.apps[app] ?? []).joined(separator: " · ")
                 ) {
                     ScreenLookTactileButton(title: "Remove", variant: .destructive) { remove(app) }
-                        .disabled(appNotes.working)
+                        .disabledWhen(appNotes.working)
                 }
             }
 
@@ -1465,7 +1465,7 @@ private struct SpeechModelsOnThisMac: View {
                             if await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("waveform") }).answer == .press { models.remove(m.id) }
                         }
                     }
-                    .disabled(models.working != nil)
+                    .disabledWhen(models.working != nil)
                 }
             }
         }

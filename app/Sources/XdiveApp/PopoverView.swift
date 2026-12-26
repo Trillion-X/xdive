@@ -1113,7 +1113,7 @@ struct PopoverView: View {
                 ScreenLookTactileButton(symbol: "arrow.up", variant: .primary, isBusy: quickDropSending, tooltip: "Send", accessibilityLabelText: "Send") {
                     submitQuickDrop(to: actor)
                 }
-                .disabled(quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabledWhen(quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }

@@ -1566,7 +1566,7 @@ struct InlineHarnessSetupDrawer: View {
                 ) {
                     saveAndVerifyAPIKey(method: method, account: envVar, skipVerify: false)
                 }
-                .disabled(apiKeyBusy || apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabledWhen(apiKeyBusy || apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             if let apiKeyStatus {
@@ -1689,7 +1689,7 @@ struct InlineHarnessSetupDrawer: View {
                     ) {
                         connectMCP(harnessID: harnessID)
                     }
-                    .disabled(mcpBusy)
+                    .disabledWhen(mcpBusy)
                 }
                 ScreenLookTactileButton(title: "Recheck", variant: .subtle) {
                     recheckMCP(harnessID: harnessID)
@@ -1746,7 +1746,7 @@ struct InlineHarnessSetupDrawer: View {
                 ScreenLookTactileButton(title: "Save", variant: .primary) {
                     saveEndpoint()
                 }
-                .disabled(endpointBusy || endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabledWhen(endpointBusy || endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             if let endpointStatus {

@@ -291,7 +291,7 @@ struct APIKeysSection: View {
                             .frame(minWidth: 96, maxWidth: 190)
                             .accessibilityLabel("Key")
                         ScreenLookTactileButton(title: isChecking ? "Checking…" : unchecked == draft.value ? "Save anyway" : "Save", variant: .primary) { save() }
-                            .disabled(!draft.canSave || isChecking)
+                            .disabledWhen(!draft.canSave || isChecking)
                     }
                 }
             }

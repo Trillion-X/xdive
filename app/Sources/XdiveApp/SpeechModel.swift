@@ -373,7 +373,7 @@ struct SpeechRecognitionSection: View {
                         if state.speechModel == m.id { state.speechModel = "" }
                         models.remove(m.id)
                     }
-                    .disabled(models.working != nil)
+                    .disabledWhen(models.working != nil)
                 }
             }
         }

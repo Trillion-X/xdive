@@ -136,7 +136,7 @@ struct AgentSeatNamesSection: View {
                     .frame(width: 148)
 
                     ScreenLookTactileButton(title: "Save", variant: .primary, action: addDefaultName)
-                        .disabled(newNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabledWhen(newNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
                 .padding(.vertical, 10)
@@ -152,7 +152,7 @@ struct AgentSeatNamesSection: View {
                                 .textFieldStyle(.roundedBorder)
                                 .onSubmit { commitSeatRename(seat.id) }
                             ScreenLookTactileButton(title: "Save", variant: .primary) { commitSeatRename(seat.id) }
-                                .disabled(editingSeatName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .disabledWhen(editingSeatName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             ScreenLookTactileButton(title: "Cancel", variant: .secondary) { editingSeatID = nil }
                         }
                         .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
