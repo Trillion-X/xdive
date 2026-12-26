@@ -44,7 +44,7 @@ import Testing
         func area(_ status: ActorAvatarStatus, _ level: Double, reduced: Bool = false) throws -> Int {
             let face = LivingActorAvatar(actorId: "character-1-pose", size: 28, speechLevel: level, status: status,
                                          lookOverride: .zero, mouthOverride: 0, styleOverride: .illustratedCharacter)
-            let rgba = try Theme.Motion.$reduceInTest.withValue(reduced) { try Self.pixels(face.padding(5), .dark) }
+            let rgba = try Self.pixels(face.padding(5).environment(\._accessibilityReduceMotion, reduced), .dark)
             return stride(from: 0, to: rgba.count, by: 4).filter { rgba[$0+2] < 210 }.count
         }
         let quiet = try area(.speaking, 0), loud = try area(.speaking, 1)
@@ -316,7 +316,7 @@ extension AvatarCutOutTests {
         try save(sheet, in: folder, as: "character-sets")
     }
 
-    @Test(.motion(reduced: false)) func motionStrips() throws {
+    @Test func motionStrips() throws {
         guard let folder = ProcessInfo.processInfo.environment["XDIVE_SHOTS"] else { return }
         let levels = [0.0, 0.35, 0.8, 1, 0.5, 0.15, 0.7, 0]
         let times = [0.0, 110, 205, 320, 450, 570, 620, 870]
@@ -338,6 +338,7 @@ extension AvatarCutOutTests {
                     }
                     .background(Color(white: dark ? 0.10 : 0.97))
                     .environment(\.livingAvatarStatic, true)
+                    .environment(\._accessibilityReduceMotion, false)
                     .environment(\.colorScheme, scheme)
                     let name = (speaks ? "speaking" : "asking") + "-\(Int(size))-" + (dark ? "dark" : "light")
                     try save(row, in: folder, as: name, scale: 1)

@@ -1333,6 +1333,20 @@ extension Trait where Self == HeldMotion {
         #expect(day.cursors.shown.map(\.says) == ["What would you like to start with?"])
     }
 
+    @Test func theFaceKeepsSpeakingWhileSomeoneIsThereToSeeIt() throws {
+        let day = try Day()
+        var ai = Day.somebody("Ada")
+        ai.speaking = true
+        day.cursors.know([ai], connected: [])
+        day.hear(Day.row("Ada"))
+        day.pass(10)
+        let ada = try #require(day["Ada"])
+        #expect(ada.awake)
+        day.cursors.untouched = { 301 }
+        day.pass(1)
+        #expect(!ada.awake)
+    }
+
     @Test(.motion(reduced: true)) func aQuietQuestionHasNoMotion() throws {
         let day = try Day()
         day.hear(Day.row("Ada", "Needs you", state: "needs-you"))

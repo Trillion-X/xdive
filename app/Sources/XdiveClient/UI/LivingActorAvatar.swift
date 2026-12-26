@@ -445,7 +445,6 @@ public struct LivingActorAvatar: View {
         func pose(_ width: CGFloat) -> CutOutPicture? {
             portrait.flatMap { ImagePackAvatarCache.shared.cutOut($0, edge: width) } ?? art?.outline(dark: dark, edge: width)
         }
-        let still = reduceMotion || Theme.Motion.reduce
         let resting = pose(edge)
         let lift = edge == 0 && resting?.needsEdge(dark: dark) == true
         // Keep a point of light along dark hair even on the smallest faces.
@@ -456,15 +455,17 @@ public struct LivingActorAvatar: View {
         let side = cutOut.longest * 1.16 + cutOut.edge * 2
         func frame(_ m: Moment, _ picture: CutOutPicture) -> some View {
             // Five cached widths share the mouth's clock. A measured zero means silence.
-            let level = speechLevel ?? ((m.mouth - 0.14) / 0.42)
-            let step = (LivingSignalMath.clamp01(level) * 4).rounded()
-            let width = edge * (0.32 + 0.17 * step)
-            let outline = status == .speaking && !still && step < 4 ? pose(width) ?? picture : picture
+            var outline = picture
+            if status == .speaking && !reduceMotion {
+                let level = LivingSignalMath.clamp01(speechLevel ?? ((m.mouth - 0.14) / 0.42))
+                let step = (level * 4).rounded()
+                if step < 4 { outline = pose(edge * (0.32 + 0.17 * step)) ?? picture }
+            }
             return avatarCanvas(m, outline, portrait, art, dark: dark, kind: definition.kind, colour: colour)
         }
         return Group {
             if let picture {
-                if still || staticShot {
+                if reduceMotion || staticShot {
                     frame(moment(traits, definition.kind, now: nil), picture)
                 } else {
                     TimelineWhileSeen(framesPerSecond: speaking ? 30 : 15, look: {

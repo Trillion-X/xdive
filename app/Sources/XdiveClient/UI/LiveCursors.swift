@@ -208,7 +208,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
         }
         let isNew = said != word || now - wordSince < seconds.word || says != nil
         set(\.open, parts.contains(.words) || resting || parts.contains(.news) && (held || isNew || status == .speaking || status == .needsYou))
-        set(\.awake, isSeen && (resting || isNew || status == .needsYou && now - wordSince < seconds.toYou))
+        set(\.awake, isSeen && (resting || isNew || status == .speaking || status == .needsYou && now - wordSince < seconds.toYou))
         set(\.past, resting || parts.contains(.past) ? before.map { "\($0.word) · \(Self.ago(now - $0.until))" } : [])
         return isElse
     }
