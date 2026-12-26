@@ -7,6 +7,7 @@
 //! silently cancel waking/delivering to connected actors.
 
 pub mod barge_in_gate;
+pub mod called;
 pub mod error;
 pub mod hardware_button_router;
 pub mod known_click;
@@ -254,6 +255,9 @@ pub struct ActorEntry {
     pub name: String,
     #[serde(default)]
     pub aliases: Vec<String>,
+    /// How the ears wrote the name when a voice said it.
+    #[serde(default)]
+    pub heard_as: Vec<String>,
     #[serde(default)]
     pub kind: Option<String>,
     #[serde(default)]
@@ -365,6 +369,9 @@ pub struct RoutePlan {
     pub signal_modality: String,
     pub reason: String,
     pub elapsed_us: u64,
+    /// What they said, with the names the way they are written, when somebody was called out loud.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
 }
 
 pub type RouteDecision = RoutePlan;
@@ -646,64 +653,6 @@ pub fn find_name_match(candidate: &str, text: &str) -> Option<usize> {
     None
 }
 
-fn sound(word: &str) -> Vec<u8> {
-    let mut w: String = word.to_lowercase().chars().filter(char::is_ascii_lowercase).collect();
-    for (a, b) in [
-        ("ph", "f"), ("gh", "g"), ("rh", "r"), ("wh", "w"), ("ck", "k"), ("sch", "S"), ("sh", "S"), ("ch", "C"),
-        ("tch", "C"), ("th", "T"), ("qu", "kw"), ("x", "ks"), ("ce", "se"), ("ci", "si"), ("c", "k"), ("z", "s"),
-        ("ee", "i"), ("ea", "i"), ("ie", "i"), ("ey", "i"), ("y", "i"), ("oo", "u"), ("ou", "u"), ("ow", "o"),
-        ("ai", "e"), ("ay", "e"), ("ah", "a"), ("oh", "o"), ("er", "a"), ("j", "J"), ("dg", "J"),
-    ] {
-        if w.contains(a) { w = w.replace(a, b); }
-    }
-    let mut sounds = w.into_bytes();
-    sounds.dedup();
-    sounds
-}
-
-fn far(a: &[u8], b: &[u8]) -> f64 {
-    let near = [b"bp", b"dt", b"gk", b"vf", b"mn", b"SC", b"Ss", b"Tt", b"Tf", b"JC", b"lr"];
-    let mut row: Vec<f64> = (0..=b.len()).map(|n| n as f64).collect();
-    for (i, x) in a.iter().enumerate() {
-        let mut last = std::mem::replace(&mut row[0], (i + 1) as f64);
-        for (j, y) in b.iter().enumerate() {
-            let cost = if x == y { 0.0 } else if b"aeiou".contains(x) && b"aeiou".contains(y) { 0.5 }
-                else if near.iter().any(|pair| pair.contains(x) && pair.contains(y)) { 0.6 } else { 1.0 };
-            let next = (row[j + 1].min(row[j]) + 1.0).min(last + cost);
-            last = std::mem::replace(&mut row[j + 1], next);
-        }
-    }
-    row[b.len()]
-}
-
-fn called_by_sound<'a>(active: &[&'a ActorEntry], text: &str) -> Option<&'a ActorEntry> {
-    if active.is_empty() { return None; }
-    let mut calls = Vec::new();
-    for sentence in text.split(['.', '!', '?', '…']) {
-        let words: Vec<_> = sentence.split(|c: char| !c.is_ascii_alphabetic() && c != '\'').filter(|w| !w.is_empty()).collect();
-        for (i, word) in words.iter().enumerate() {
-            if i < 2 || i + 2 >= words.len() { calls.push(sound(word)); }
-            if i + 1 < words.len() && (i == 0 || i + 2 == words.len()) {
-                calls.push(sound(&words[i..=i + 1].concat()));
-            }
-        }
-    }
-    let (mut best, mut called) = (0.8, None);
-    for actor in active {
-        let name = sound(&actor.name);
-        if name.len() < 3 { continue; }
-        for call in &calls {
-            let longer = name.len().max(call.len());
-            if name.len().abs_diff(call.len()) > longer / 5 { continue; }
-            let like = 1.0 - far(&name, call) / longer as f64;
-            if like > best || (like == best && called.is_none()) {
-                (best, called) = (like, Some(*actor));
-            }
-        }
-    }
-    called
-}
-
 pub fn classify_intent(text: &str, patterns: &IntentPatterns) -> IntentClassification {
     let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if cleaned.is_empty() {
@@ -920,6 +869,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
             signal_modality: signal_modality.clone(),
             reason: reason.to_string(),
             elapsed_us: t0.elapsed().as_micros() as u64,
+            line: None,
         }
     };
 
@@ -956,7 +906,16 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         }
     }
 
-    // 2. Explicit broadcast (`everyone`, `all agents`, `all, ...`), unless somebody is called before it: "Neon, tell everybody what happened"
+    // 2. Somebody is called out loud
+    let said = (req.spoken && req.addressed_only).then(|| called::who_is_called(&active, &req.text));
+    let to = |who: &[&ActorEntry]| dedupe_targets_by_session(who.iter().map(|a| (*a, to_target(a, "addressed_name"))).collect());
+    if let Some(said) = said.as_ref().filter(|said| !said.called.is_empty()) {
+        let targets = to(&said.called);
+        let ack = select_ack_mode(req, &intent, targets.len() > 1, true);
+        return RoutePlan { line: Some(said.line.clone()), ..finish("addressed", ack, targets, Vec::new(), Vec::new(), false, "called_out_loud") };
+    }
+
+    // 3. Explicit broadcast (`everyone`, `all agents`, `all, ...`), unless somebody is called before it: "Neon, tell everybody what happened"
     let called_before = |at: usize| active.iter().any(|a| find_name_match(&a.name, &req.text).is_some_and(|name| name < at));
     if first_match(&cfg.all_actor_patterns, &req.text).is_some_and(|at| !called_before(at)) {
         let on_call = on_call_actors(&active, cfg);
@@ -978,7 +937,14 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         }
     }
 
-    // 3. Explicit spoken name(s) — matches 1 or K distinct actors in order of appearance!
+    if let Some(said) = said {
+        // Only talked about, or it can't be told: whoever they talk with knows better.
+        let kind = if !said.unclear.is_empty() { "unclear" } else if !said.talked_about.is_empty() { "talked_about" } else { "ignored_unaddressed" };
+        let targets = to(&if said.unclear.is_empty() { said.talked_about } else { said.unclear });
+        return finish(kind, "silent_ack".to_string(), targets, Vec::new(), Vec::new(), false, "nobody_called_out_loud");
+    }
+
+    // 4. Explicit name(s) in what was written — matches 1 or K distinct actors in order of appearance!
     let mut name_hits: Vec<(usize, usize, &ActorEntry)> = Vec::new();
     for actor in &active {
         let mut best_hit: Option<(usize, usize)> = None;
@@ -997,12 +963,6 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         }
         if let Some((pos, neg_len)) = best_hit {
             name_hits.push((pos, neg_len, actor));
-        }
-    }
-    if req.spoken && name_hits.is_empty() {
-        if let Some(actor) = called_by_sound(&active, &req.text) {
-            return finish("addressed", select_ack_mode(req, &intent, false, true),
-                vec![to_target(actor, "addressed_name")], Vec::new(), Vec::new(), false, "called_by_sound");
         }
     }
     name_hits.sort_by_key(|(pos, neg_len, _)| (*pos, *neg_len));
@@ -1052,7 +1012,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         );
     }
 
-    // 4. Addressed-only mode (talk mode wake-word filter)
+    // 5. Addressed-only mode (talk mode wake-word filter)
     if req.addressed_only {
         return finish(
             "ignored_unaddressed",
@@ -1065,7 +1025,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         );
     }
 
-    // 5. Explicit UI-selected actor set (`selected_actor_ids` from popover/control socket)
+    // 6. Explicit UI-selected actor set (`selected_actor_ids` from popover/control socket)
     let clean_selected: Vec<String> = req
         .ui_selected_ids
         .iter()
@@ -1114,7 +1074,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         }
     }
 
-    // 6. Default unaddressed routing (`ui_selected_ids == []` => ALL on-call or scope per DATA)
+    // 7. Default unaddressed routing (`ui_selected_ids == []` => ALL on-call or scope per DATA)
     let on_call = on_call_actors(&active, cfg);
     if !on_call.is_empty() {
         let scope = cfg.default_scope.trim().to_ascii_lowercase();
@@ -1207,7 +1167,7 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         );
     }
 
-    // 7. No connected on-call actors -> fallback to local planner (unless fast-tier answered locally)
+    // 8. No connected on-call actors -> fallback to local planner (unless fast-tier answered locally)
     let ack = select_ack_mode(req, &intent, false, false);
     finish(
         "planner",
@@ -1700,6 +1660,7 @@ mod tests {
             id: id.to_string(),
             name: name.to_string(),
             aliases: Vec::new(),
+            heard_as: Vec::new(),
             kind: Some(name.to_lowercase()),
             client_id: if transport == "socket" {
                 Some(id.to_string())
@@ -1738,25 +1699,6 @@ mod tests {
             use_config_triggers: true,
             fast_tier_policy: None,
             config: cfg,
-        }
-    }
-
-    #[test]
-    fn only_a_spoken_call_without_an_exact_name_is_heard_by_sound() {
-        let actors = vec![actor("a", "Kero", true, "socket"), actor("b", "Milo", true, "socket")];
-        let hears = |words: &str, spoken| {
-            let mut req = base_req(words, actors.clone(), load_shipped_config());
-            req.spoken = spoken;
-            req.addressed_only = true;
-            route_turn(&req).targets.into_iter().map(|t| t.id).collect::<Vec<_>>()
-        };
-        assert_eq!(hears("Cairo, how far are you?", true), ["a"]);
-        assert_eq!(hears("Ready? Hey My lo!", true), ["b"]);
-        assert_eq!(hears("Cairo, how far are you, Milo?", true), ["b"]);
-        assert!(hears("Cairo, how far are you?", false).is_empty());
-        for words in ["We visited Cairo on Tuesday.", "Can you see this?", "What time is it?",
-                      "The train is here.", "Please check the file.", "Thanks for the help."] {
-            assert!(hears(words, true).is_empty(), "{words}");
         }
     }
 

@@ -69,6 +69,7 @@ fn run_bench() {
             id: format!("actor-{i}"),
             name: format!("Agent{i}"),
             aliases: vec![format!("a{i}")],
+            heard_as: Vec::new(),
             kind: Some("agent".to_string()),
             client_id: Some(format!("actor-{i}")),
             session_id: Some(format!("sess-{i}")),
