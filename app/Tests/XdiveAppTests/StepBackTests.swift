@@ -209,6 +209,11 @@ import XdiveCore
         await day.until("you are in the room") { day.room }
         day.step.goHome()
         await day.until("you are home") { day.isHome }
+        // Whoever holds the keys is asked for a moment whether they mean it, and by then it is clear that no picture comes.
+        day.step.keysDown()
+        await day.until("you are in the room again") { day.room }
+        day.step.goHome()
+        await day.until("you are home again") { day.isHome }
     }
 
     @Test func aShortPressStaysUntilYouPressAgain() async {
