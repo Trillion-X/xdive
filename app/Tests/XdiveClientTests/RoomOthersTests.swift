@@ -97,6 +97,7 @@ import enum XdiveCore.RoomDataSeal
             #expect(ben.arrow == nil && ben.clicks == 0)
         }
         try say(event("cursor", ["u": 0.5, "v": 0.5, "did": ["what": "clicks", "run": 3]]), from: "ben", to: others)
+        #expect(await roomSettles { ben.clicks > 0 }, "it comes with the next step of the cursors")
         #expect(ben.clicks == 1)
     }
 
