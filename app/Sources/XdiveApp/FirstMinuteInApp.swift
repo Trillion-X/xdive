@@ -25,7 +25,7 @@ import XdiveCore
     private lazy var installed = Self.found()
     nonisolated static func found() -> [HarnessStatus] { HarnessCatalog.detectInstalled().filter { HarnessMCPInstaller.spec(for: $0.id) != nil } }
     private var allApps: [HarnessDefinition] { installed.map(\.definition) }
-    private let voice = SpeechModels()
+    private var voice: SpeechModels { state.speech }
     private lazy var profiles = ProfileSetupController(appState: state)
     /// The windows there were before macOS was asked, those of macOS there are now, and when that was looked at.
     private var before: Set<CGWindowID>?, macOnes: (frames: [CGRect], at: Double) = ([], 0)
@@ -201,7 +201,7 @@ import XdiveCore
         return await send(one, words)
     }
     func bringTheVoice() {
-        voice.bring(SpeechModels.voice)
+        voice.bring()
         hearsThem()
     }
 

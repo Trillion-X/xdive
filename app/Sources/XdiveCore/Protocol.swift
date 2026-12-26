@@ -529,13 +529,7 @@ public struct InputNack: Codable, Equatable, Sendable {
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
     public var routine_only: Bool? = nil
-    /// The app's on-device transcript of a push to talk the brain could not
-    /// transcribe: handled as speech (docs/PROTOCOL.md).
-    public var spoken: Bool? = nil
-    public init(text: String, spoken: Bool? = nil) {
-        self.text = text
-        self.spoken = spoken
-    }
+    public init(text: String) { self.text = text }
 }
 
 public struct ConfirmReply: Codable, Equatable, Sendable {
@@ -1560,14 +1554,10 @@ public struct ClockReport: Codable, Equatable, Sendable {
 public struct ErrorEvent: Codable, Equatable, Sendable {
     public var code: String
     public var message: String
-    /// Push to talk only: the brain could not transcribe the recording, so the
-    /// app may transcribe its own copy on device (docs/PROTOCOL.md).
-    public var speech_fallback: Bool?
 
-    public init(code: String, message: String, speech_fallback: Bool? = nil) {
+    public init(code: String, message: String) {
         self.code = code
         self.message = message
-        self.speech_fallback = speech_fallback
     }
 }
 

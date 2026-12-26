@@ -192,7 +192,7 @@ Run the MCP server directly over stdio (what each harness launches):
 
 ### 5A. On-Device Speech-to-Text (`$0`, Audio Never Leaves Your Mac)
 
-Download `parakeet:v3` in xdive, in Settings > Voice (860 MB). It comes with a voice for spoken replies (Kokoro, macOS 15 or newer), so xdive can hear and speak with nothing else installed.
+xdive fetches what it needs to hear and to speak by itself, in its first minute or when you first open the microphone: `parakeet:v3` and a voice for spoken replies (Kokoro, macOS 15 or newer), 880 MB together, never over a phone's connection. Nothing else has to be installed. Settings > Voice shows it, and can fetch it at any time.
 
 ### 5B. Your Voice
 

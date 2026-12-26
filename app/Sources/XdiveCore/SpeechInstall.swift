@@ -8,7 +8,7 @@ extension LocalSpeechModel {
 
 /// The on-device speech model installer as a pure state machine: one model
 /// at a time, fed by the lines of `xdive speech-model` (status, install).
-/// Nothing is downloaded until the user picks a model; a download that
+/// Settings downloads nothing until the user picks a model; a download that
 /// stops before `ready` is a failure, a cancelled one is back to missing,
 /// and a finished one is the model to use. The brain checks every file's
 /// SHA-256 before it counts (crates/xdive-daemon/src/voice/model_files.rs).

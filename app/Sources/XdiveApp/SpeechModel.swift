@@ -8,7 +8,7 @@ import SwiftUI
 /// The on-device speech models: asks the brain's `speech-model` command to
 /// check, download or remove them, one at a time, and follows its output.
 /// The states live in `SpeechInstall` (XdiveCore), which is tested.
-/// Used by Settings > Voice.
+/// Used by Settings > Voice, and by the app itself for whoever opens the microphone on a new Mac (`bring`).
 final class SpeechModels: ObservableObject {
     @Published private(set) var flow = SpeechInstall()
     @Published var available = true
@@ -19,8 +19,22 @@ final class SpeechModels: ObservableObject {
     @Published private(set) var toCome: [String: Int] = [:]
     /// The voice your AIs speak with, without the model that hears you.
     static let voice = "\(LocalSpeechModel.defaultID):speaking"
+    static let ears = "\(LocalSpeechModel.defaultID):speech to text"
+    /// Only the app itself fetches what nobody picked. A test never does.
+    var mayFetch = false
+    /// Why nobody can hear them yet, in one line: how far the download is, or what it waits for. nil: nothing is missing.
+    @Published private(set) var soon: String?
+    /// Tells how this Mac is on the internet, now and whenever that changes. A made-up one in tests.
+    var internet: (@escaping (Internet.Way) -> Void) -> AnyObject = { Internet($0) }
+    var triesAgainAfter = 15.0
+    private var watch: AnyObject?
+    private var way = Internet.Way.gone
+    private var whole = 0
+    private var fetches = false
+    /// What broke off last, and what came whole and was no good.
+    private var broke: String?
+    private var wrong: Set<String> = []
     private var process: Process?
-    private var net: NWPathMonitor?
     /// The brain's command line for `speech-model ...`; a fake tool in tests.
     var tool: ([String]) throws -> (executable: String, arguments: [String]) = {
         let c = try BrainProcess.tool($0)
@@ -35,15 +49,14 @@ final class SpeechModels: ObservableObject {
     /// The model being downloaded or removed.
     var working: String? { flow.working ?? removing }
 
-    func refresh() {
+    func refresh(then: @escaping () -> Void = {}) {
         needsRuntime = false
         run(["status"]) { [weak self] line in
             if line == "unavailable" { self?.available = false }
             if line == "needs-runtime" { self?.needsRuntime = true }
             if LocalSpeechModel.status(line: line) != nil { self?.available = true; self?.flow.status(line: line) }
-            let words = line.split(separator: " ")
-            if words.count == 2, let bytes = Int(words[1]) { self?.toCome[String(words[0])] = bytes }
-        } end: { _ in }
+            if let at = line.lastIndex(of: " "), let bytes = Int(line[line.index(after: at)...]) { self?.toCome[String(line[..<at])] = bytes }
+        } end: { _ in then() }
     }
 
     /// Downloads one model (only when the user picked it); `done` gets it once ready.
@@ -57,19 +70,65 @@ final class SpeechModels: ObservableObject {
         }
     }
 
-    /// Downloads one group of a model that nobody picked, so it waits as long as this Mac is on somebody's phone. The next `refresh` says
-    /// whether it is here.
-    func bring(_ group: String) {
-        guard net == nil, process == nil, toCome[group] != 0, let at = group.lastIndex(of: ":") else { return }
-        let net = NWPathMonitor()
-        net.pathUpdateHandler = { [weak self] path in
-            guard path.status == .satisfied, !path.isExpensive, !path.isConstrained, let self, self.net != nil else { return }
-            self.net?.cancel()
-            self.net = nil
-            run(["install", String(group[..<at]), String(group[group.index(after: at)...])]) { _ in } end: { [weak self] _ in self?.refresh() }
+    /// Fetches what this Mac still needs to speak and to hear, though nobody picked it in Settings. It waits as long as this Mac is on
+    /// somebody's phone, and when it breaks off, it says so and goes on by itself.
+    func bring() {
+        guard mayFetch, watch == nil else { return }
+        watch = internet { [weak self] way in
+            guard let self else { return }
+            self.way = way
+            if fetches { stopUnlessThere() } else { goOn() }
         }
-        net.start(queue: .main)
-        self.net = net
+    }
+
+    /// Whoever hasn't begun to run yet can't be stopped, so every line that comes asks again.
+    private func stopUnlessThere() {
+        if way != .there, let process, process.isRunning { process.terminate() }
+    }
+
+    private func goOn() {
+        guard watch != nil, !fetches else { return }
+        // The first minute may be looking what is here at this very moment.
+        guard process == nil else { return DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.goOn() } }
+        refresh { [weak self] in self?.bringNext() }
+    }
+
+    /// The voice, then the smallest. What just broke off lets the others go first.
+    private func bringNext() {
+        let missing = toCome.filter { $0.key.hasPrefix(LocalSpeechModel.defaultID + ":") && $0.value > 0 && !wrong.contains($0.key) }
+        func rank(_ group: (key: String, value: Int)) -> Int { group.key == broke ? .max : group.key == Self.voice ? 0 : group.value }
+        func tell(_ line: String?) { soon = toCome[Self.ears] == 0 ? nil : line }
+        guard let next = missing.min(by: { rank($0) < rank($1) }) else {
+            tell(wrong.isEmpty ? nil : soon)
+            return (watch, whole, broke, wrong) = (nil, 0, nil, [])
+        }
+        let left = missing.values.reduce(0, +), all = max(whole, left), before = all - left
+        whole = all
+        switch way {
+        case .gone: return tell("No internet, so nobody can hear you yet…")
+        case .somebodysPhone: return tell("To hear you, xDive needs Wi-Fi once. Or type…")
+        case .there: break
+        }
+        var why = "The download stopped.", came = 0.0
+        fetches = true
+        run(["install", LocalSpeechModel.defaultID, String(next.key.dropFirst(LocalSpeechModel.defaultID.count + 1))]) { [self] line in
+            stopUnlessThere()
+            switch SpeechModelState(line: line) {
+            case .downloading(let far):
+                came = far
+                tell("Getting ready to hear you: \((before + Int(Double(next.value) * far)) / 1_000_000) of \(all / 1_000_000) MB. Or type…")
+            case .failed(let reason): why = reason
+            default: break
+            }
+        } end: { [weak self] ok in
+            guard let self else { return }
+            fetches = false
+            guard !ok, way == .there else { return goOn() }
+            broke = next.key
+            if came >= 1 { wrong.insert(next.key) }  // it all came and is no good: nobody's internet is used up for it again and again
+            tell(why)
+            DispatchQueue.main.asyncAfter(deadline: .now() + triesAgainAfter) { [weak self] in self?.goOn() }
+        }
     }
 
     func remove(_ id: String) {
@@ -319,4 +378,16 @@ struct SpeechRecognitionSection: View {
             }
         }
     }
+}
+
+/// How this Mac is on the internet, now and whenever that changes.
+final class Internet {
+    enum Way { case there, somebodysPhone, gone }
+    private let monitor = NWPathMonitor()
+
+    init(_ tell: @escaping (Way) -> Void) {
+        monitor.pathUpdateHandler = { path in tell(path.status != .satisfied ? .gone : path.isExpensive || path.isConstrained ? .somebodysPhone : .there) }
+        monitor.start(queue: .main)
+    }
+    deinit { monitor.cancel() }
 }

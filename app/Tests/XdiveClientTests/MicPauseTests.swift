@@ -49,13 +49,12 @@ import Testing
         #expect(asked == 1 && !s.spotter.listening, "it only looks whether it may")
     }
 
-    /// Only somebody who has spoken is asked whether their words may be heard: on the Mac while xdive's own ears aren't there yet, and on
-    /// the phone.
-    @Test func onlySpokenWordsMakeMacOSAsk() throws {
+    /// Talking takes a microphone and nothing else: xdive hears with its own ears on the Mac. Only the phone asks, when somebody has spoken.
+    @Test func nobodyOnAMacIsAskedForSpeechRecognition() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources").standardizedFileURL
         let all = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }
         let asking = all.filter { $0.pathExtension == "swift" && (try? String(contentsOf: $0, encoding: .utf8))?.contains("SFSpeechRecognizer.requestAuthorization") == true }
-        #expect(Set(asking.map(\.lastPathComponent)) == ["OnDeviceSpeech.swift", "VoiceCaptureEngine.swift"])
+        #expect(Set(asking.map(\.lastPathComponent)) == ["VoiceCaptureEngine.swift"])
     }
 
     /// Somebody who keeps listening off still has AIs that work on the screen.

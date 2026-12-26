@@ -365,6 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.handleChromeTrigger(op)
         }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
+        state.speech.mayFetch = true
         screenParamsObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,

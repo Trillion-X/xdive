@@ -1542,10 +1542,6 @@
         "replay": {
           "type": "boolean",
           "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."
-        },
-        "spoken": {
-          "type": "boolean",
-          "description": "true: the app transcribed a push to talk on device after the brain answered error speech_fallback. Handled like the brain's own transcript: noise tags dropped, a stop word stops, the pointer from input.audio.end is kept. Never with replay or routine_only."
         }
       },
       "examples": [
@@ -1559,10 +1555,6 @@
         {
           "text": "run weekly report",
           "routine_only": true
-        },
-        {
-          "text": "open safari",
-          "spoken": true
         }
       ]
     },
@@ -3831,9 +3823,6 @@
         },
         "message": {
           "type": "string"
-        },
-        "speech_fallback": {
-          "type": "boolean"
         }
       },
       "examples": [
@@ -3843,8 +3832,7 @@
         },
         {
           "code": "audio",
-          "message": "No key for OpenAI speech. See Settings.",
-          "speech_fallback": true
+          "message": "xDive is still getting ready to hear you, so say it again in a moment, or type it."
         }
       ]
     },

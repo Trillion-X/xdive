@@ -902,6 +902,10 @@ final class AppState: ObservableObject {
     private var peerDispatchReceiptResetTask: Task<Void, Never>?
     /// The service is still loading what turns sound into words. What they say meanwhile arrives a little later.
     @Published private(set) var getsReadyToHear = false
+    /// What hears them and what their AIs speak with. Whoever opens the microphone on a Mac that has neither gets both.
+    let speech = SpeechModels()
+    /// Why nobody can hear them yet (`SpeechModels.soon`).
+    @Published private(set) var hearsSoon: String?
     /// "Ada got it: " and the words, until the next ones come.
     @Published private(set) var whoGotIt: String?
     /// Whether xdive listened already when a click on an AI opened the microphone. Nil: no click opened it.
@@ -1586,6 +1590,7 @@ final class AppState: ObservableObject {
         }
         MainActor.assumeIsolated {
             overlay.cursors.ask = { [weak self] id in await self?.exactWork(of: id) ?? [] }
+            speech.$soon.assign(to: &$hearsSoon)
             overlay.things.yours = { [weak self] in self.map { ($0.activeProfileName, $0.yourID) } }
             overlay.hand.onAsk = { [weak self] in self?.hearQuestion() }
             overlay.hand.keep = { [weak self] in
@@ -2167,9 +2172,6 @@ final class AppState: ObservableObject {
         cfg.speech = speechSettings
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
-        // Push to talk's last path: Apple's speech, on this Mac only.
-        cfg.onDeviceSpeech = AppleOnDeviceSpeech()
-        cfg.speechLocale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
         if quietSessions { cfg = Self.withoutCapture(cfg) }
         let s = ClientSession(config: cfg, overlay: overlay)
         wire(s)
@@ -3622,7 +3624,6 @@ final class AppState: ObservableObject {
         cfg.speakLive = false
         cfg.speech = nil  // silent: no spoken `say`, no Keychain read for a cloud voice
         cfg.speechKey = { nil }
-        cfg.onDeviceSpeech = nil
         return cfg
     }
 
@@ -3867,6 +3868,7 @@ final class AppState: ObservableObject {
         let gen = audioGeneration
         audioWatchLock.unlock()
         micOpeningSince = audioClock()
+        speech.bring()
         mic.startAsync { [weak self] error in
             if let self {
                 self.audioWatchLock.lock()

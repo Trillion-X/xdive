@@ -573,6 +573,34 @@ extension ActorListScrollTests {
         }
     }
 
+    /// On a new Mac what hears them is still on its way.
+    @Test func itSaysHowFarItIsUntilSomebodyCanHearYou() async throws {
+        let stage = try await Stage(Made.ais(6)), folder = FileManager.default.temporaryDirectory.appendingPathComponent("ears-\(UUID().uuidString)")
+        defer { stage.close(); try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let ears = folder.appendingPathComponent("ears"), comes = "Getting ready to hear you: 175 of 700 MB. Or type…"
+        try """
+        case "$0" in
+          status) [ -f "\(ears.path)" ] && E=0 || E=700000000; echo "parakeet:v3:speech to text $E";;
+          install) echo "progress 0.25"; while [ ! -f "\(ears.path)" ]; do sleep 0.1; done; echo ready;;
+        esac
+        """.write(to: folder.appendingPathComponent("tool"), atomically: true, encoding: .utf8)
+        stage.state.speech.tool = { ("/bin/sh", ["-c", ". \"$1\"", $0[1], folder.appendingPathComponent("tool").path]) }
+        stage.state.speech.internet = { tell in DispatchQueue.main.async { tell(.there) }; return NSObject() }
+        stage.state.speech.mayFetch = true
+        stage.letsYouTalk()
+        try await withAScreenReader {
+            let quiet = stage.window.frame.height
+            try await stage.choose(0)
+            for _ in 0..<100 where !stage.says(comes) { try await stage.wait(50) }
+            #expect(stage.mic.isOpen && stage.says(comes) && !stage.says("Ada hears you…") && stage.window.frame.height == quiet)
+            try stage.picture("talk-fetches")
+            try "".write(to: ears, atomically: true, encoding: .utf8)
+            for _ in 0..<100 where !stage.says("Ada hears you…") { try await stage.wait(50) }
+            #expect(stage.mic.isOpen && stage.says("Ada hears you…"))
+        }
+    }
+
     @Test func theOneYouChoseStaysChosenInTheOtherMode() async throws {
         for streams in [false, true] {
             var ais = Made.ais(6)

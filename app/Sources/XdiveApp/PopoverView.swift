@@ -1508,6 +1508,7 @@ struct PopoverView: View {
 
     /// In the place of the placeholder while you talk: your words so far, who got the last ones, or who hears you.
     private var talkLine: String? {
+        if state.listening || state.live, state.voiceCaptureMode != .liveDuplex, let soon = state.hearsSoon { return soon }
         guard state.voiceCaptureMode == .turnTalk else { return state.whoGotIt }
         if !state.liveVoicePartialText.isEmpty { return state.liveVoicePartialText }
         if let got = state.whoGotIt { return got }

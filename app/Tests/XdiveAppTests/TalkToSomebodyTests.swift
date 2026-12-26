@@ -145,6 +145,22 @@ import Testing
         #expect(!own.mic.isOpen && own.state.peerDispatchError?.contains("Screen Recording") == true, "xDive's own AI works on the screen")
     }
 
+    /// On a new Mac nothing hears yet, and nobody would have found that in Settings.
+    @Test func openingTheMicrophoneFetchesWhatHearsThem() async throws {
+        let desk = desk(clicked: []), tool = FileManager.default.temporaryDirectory.appendingPathComponent("ears-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tool) }
+        try "#!/bin/sh\necho 'parakeet:v3:speech to text 700000000'\n".write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        desk.state.speech.tool = { (tool.path, $0) }
+        desk.state.speech.internet = { tell in DispatchQueue.main.async { tell(.somebodysPhone) }; return NSObject() }
+        desk.state.speech.mayFetch = true
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(desk.state.hearsSoon == nil, "nobody wants to talk yet")
+        desk.state.talk(with: ["ada"])
+        for _ in 0..<250 where desk.state.hearsSoon == nil { try? await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(desk.mic.isOpen && desk.state.hearsSoon == "To hear you, xDive needs Wi-Fi once. Or type…")
+    }
+
     @Test func itKnowsWhenTheServiceIsStillGettingReadyToHear() {
         let desk = desk()
         #expect(!desk.state.getsReadyToHear)

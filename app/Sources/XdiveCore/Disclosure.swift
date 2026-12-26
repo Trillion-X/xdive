@@ -245,11 +245,6 @@ public enum Disclosure {
 
     static let voiceStays = "; your voice stays on this Mac"
 
-    /// Push to talk's last speech path (XdiveClient/OnDeviceSpeech.swift),
-    /// shown under the first-run text: it sends nothing, so it adds no company.
-    public static let onDeviceSpeech =
-        "If your speech setting cannot turn a push to talk into text, Apple's speech recognition does it on this Mac. Nothing is sent for that."
-
     /// Who receives per-app notes: the planner only (they go into its prompt),
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.

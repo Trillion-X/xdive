@@ -461,7 +461,7 @@ fn main() {
     // Whoever saved their voice talks to their AIs. With plenty of memory, the first thing they say is heard as fast as the next ones.
     let voice = handle.state().voice_runtime();
     if voice.stt_registry().stays_ready() && voice.speaker_gate().knows_a_voice() {
-        xdive_daemon::voice::session_ws::get_ready_to_hear(handle.state());
+        xdive_daemon::voice::session_ws::get_ready_to_hear(handle.state(), None);
     }
 
     let ready = serde_json::json!({

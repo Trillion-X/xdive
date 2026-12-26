@@ -686,6 +686,13 @@ impl AudioCapturePipeline {
         }
     }
 
+    /// On a new Mac what tells speech from other sounds comes when somebody has the microphone open already.
+    pub fn tells_speech_by(&mut self, model: Option<Arc<SileroVadModel>>) {
+        if self.silero.is_none() {
+            self.silero = model.map(|m| SileroSessionState::new(m, 0.5));
+        }
+    }
+
     /// Called by `session_ws` once owner verification confirms a `VadEvent::BargeIn`.
     /// Locks out further duplicate barge-in checks for this burst. If xdive was talking before the person was, the thought begins
     /// with the person's first word, without the echo before it. What they said before xdive began stays.

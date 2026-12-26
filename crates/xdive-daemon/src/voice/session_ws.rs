@@ -31,7 +31,7 @@ use std::fs;
 use std::io;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1029,6 +1029,8 @@ struct HandsFree {
     lets_go: bool,
     /// Whether what turns sound into words was loaded when the app was told last.
     ready: bool,
+    /// Gone as soon as the microphone is closed.
+    _waits: Arc<()>,
 }
 
 struct SessionRuntimeState {
@@ -1498,6 +1500,7 @@ fn follow_the_person(
     hands.looked = Instant::now();
     if !hands.ready && state.voice_runtime().stt_registry().is_ready() {
         hands.ready = true;
+        audio_cap.tells_speech_by(state.voice_runtime().silero_model());
         send_envelope(tx, "audio.mode.updated", Some(&sess.session_id), started, json!({ "mode": audio_cap.capture_mode(), "ready": true }));
     }
     if was_away || audio_cap.is_active() || state.tts_echo().is_playing_or_grace() {
@@ -1509,19 +1512,42 @@ fn follow_the_person(
     }
 }
 
+/// What somebody reads who talks while nothing on this Mac can hear yet.
+const NOT_READY_TO_HEAR: &str = "xDive is still getting ready to hear you, so say it again in a moment, or type it.";
+
 /// The first sentence is heard as fast as the next ones: what turns sound into words is loaded when a microphone opens, and when somebody
-/// begins to speak after a long quiet. A test never loads the models of the computer it runs on.
-pub fn get_ready_to_hear(state: &Arc<DaemonState>) {
-    if cfg!(test) || !state.voice_runtime().stt_registry().is_needed() {
+/// begins to speak after a long quiet. On a new Mac its files are still on their way, so it looks again for as long as somebody `waits`.
+/// A test never loads the models of the computer it runs on.
+pub fn get_ready_to_hear(state: &Arc<DaemonState>, waits: Option<Weak<()>>) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let ears = state.voice_runtime().stt_registry();
+    if cfg!(test) || (!ears.is_needed() && (ears.is_ready() || waits.is_none())) {
         return;
     }
     let state = Arc::clone(state);
     let _ = thread::Builder::new().name("xdive-ready-to-hear".to_string()).spawn(move || {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|held| held.into_inner());
         crate::live_pictures::somebody_waits();
         let second = vec![0; 16_000];
-        let _ = state.voice_runtime().transcribe_16k(&second);
-        let _ = state.voice_runtime().smart_turn_scorer().score_pcm16(&second, 200);
+        if until_it_hears(waits.as_ref(), || state.voice_runtime().transcribe_16k(&second).is_ok(), Duration::from_secs(1)) {
+            let _ = state.voice_runtime().smart_turn_scorer().score_pcm16(&second, 200);
+        }
     });
+}
+
+/// Tries for as long as somebody `waits`, and once when nobody does. When a try takes long, it rests at least as long.
+fn until_it_hears(waits: Option<&Weak<()>>, mut hears: impl FnMut() -> bool, rests: Duration) -> bool {
+    while waits.is_none_or(|somebody| somebody.strong_count() > 0) {
+        let began = Instant::now();
+        if hears() {
+            return true;
+        }
+        if waits.is_none() {
+            break;
+        }
+        thread::sleep(rests.max(began.elapsed()));
+    }
+    false
 }
 
 /// What was dictated is turned into words for the field the person writes in. They send it.
@@ -1534,7 +1560,11 @@ fn write_it_down(state: &Arc<DaemonState>, sess: &mut SessionRuntimeState, tx: &
     let (state, tx, session_id) = (Arc::clone(state), tx.clone(), sess.session_id.clone());
     let _ = thread::Builder::new().name("xdive-dictation-final".to_string()).spawn(move || {
         crate::live_pictures::somebody_waits();
-        let text = state.voice_runtime().transcribe_16k(&pcm_16k).map(|heard| heard.text.trim().to_string()).unwrap_or_default();
+        let heard = state.voice_runtime().transcribe_16k(&pcm_16k);
+        if heard.is_err() {
+            send_envelope(&tx, "error", Some(&session_id), started, json!({ "code": "audio", "message": NOT_READY_TO_HEAR }));
+        }
+        let text = heard.map(|heard| heard.text.trim().to_string()).unwrap_or_default();
         send_envelope(&tx, "dictation.final", Some(&session_id), started, json!({ "text": text, "auto_send": auto_send, "utterance_epoch": utt_epoch }));
     });
 }
@@ -1658,7 +1688,7 @@ fn handle_binary_frame(
     let early_pause_ticks = audio_cap.drain_early_pause_ticks();
     state.tts_echo().a_person_talks(audio_cap.a_person_talks());
     if audio_cap.is_active() {
-        get_ready_to_hear(state);
+        get_ready_to_hear(state, None);
     }
     // In `turn_dictate`, emit periodic read-only `dictation.preview` (~600ms) without waking any peer
     if audio_cap.is_turn_dictate() && audio_cap.is_active() {
@@ -2462,9 +2492,11 @@ fn handle_text_frame(
                 return;
             }
             let now = Instant::now();
+            let waits = Arc::new(());
             if is_live || state.capture_mode(mode).is_object() {
                 crate::doors::prepare();
-                get_ready_to_hear(state);
+                get_ready_to_hear(state, is_live.then(|| Arc::downgrade(&waits)));
+                audio_cap.tells_speech_by(state.voice_runtime().silero_model());
             }
             sess.hands_free = is_live.then(|| HandsFree {
                 chosen: state.targeted_actor_ids_snapshot(),
@@ -2475,6 +2507,7 @@ fn handle_text_frame(
                 closes: [None; 2],
                 lets_go: false,
                 ready: state.voice_runtime().stt_registry().is_ready(),
+                _waits: waits,
             });
             audio_cap.set_capture_mode(mode);
             sess.pressed_to_talk = data.get("pressed_to_talk").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -3567,17 +3600,7 @@ fn spawn_audio_turn_worker(
                     }
                     eprintln!("[voice] turn={turn_id} stt_error={err}");
                     nothing_came_of_it("stt_error");
-                    send_envelope(
-                        &tx,
-                        "error",
-                        Some(&session_id),
-                        started,
-                        json!({
-                            "code": "audio",
-                            "message": err,
-                            "speech_fallback": true,
-                        }),
-                    );
+                    send_envelope(&tx, "error", Some(&session_id), started, json!({ "code": "audio", "message": NOT_READY_TO_HEAR }));
                     ticket.skip();
                     return;
                 }
@@ -4465,6 +4488,27 @@ mod tests {
             }
         }
         heard
+    }
+
+    /// On a new Mac the files that hear come minutes after the microphone was opened.
+    #[test]
+    fn it_looks_for_what_hears_as_long_as_somebody_waits() {
+        let tries = std::cell::Cell::new(0);
+        let hears_at = |nth: usize| {
+            tries.set(0);
+            let tries = &tries;
+            move || {
+                tries.set(tries.get() + 1);
+                tries.get() == nth
+            }
+        };
+        let somebody = Arc::new(());
+        let waits = Arc::downgrade(&somebody);
+        assert!(until_it_hears(Some(&waits), hears_at(3), Duration::ZERO) && tries.get() == 3);
+        assert!(!until_it_hears(None, hears_at(3), Duration::ZERO) && tries.get() == 1, "nobody waits: one look");
+        let leaves = std::cell::Cell::new(Some(somebody));
+        assert!(!until_it_hears(Some(&waits), || { tries.set(tries.get() + 1); leaves.take(); false }, Duration::ZERO) && tries.get() == 2, "they closed the microphone");
+        assert!(!until_it_hears(Some(&waits), hears_at(1), Duration::ZERO) && tries.get() == 0, "and whoever is gone already isn't waited for");
     }
 
     #[test]

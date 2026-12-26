@@ -949,15 +949,10 @@ impl OnnxTdtAdapter {
         if let Some(existing) = self.loaded_engine() {
             return Some(existing);
         }
-        let dir = self.model_dir.clone().or_else(|| {
-            if self.engine_id.contains("parakeet") {
-                ParakeetSttEngine::discover_dir()
-            } else {
-                None
-            }
-        })?;
+        // The folder that was there at the start can be another program's, with nothing in it that loads.
+        let found = self.engine_id.contains("parakeet").then(ParakeetSttEngine::discover_dir).flatten();
         let _ = crate::voice::ensure_ort_initialized();
-        let loaded = ParakeetSttEngine::load(&dir).ok().map(Arc::new)?;
+        let loaded = self.model_dir.iter().chain(&found).find_map(|dir| ParakeetSttEngine::load(dir).ok()).map(Arc::new)?;
         self.attach_engine(Arc::clone(&loaded));
         Some(loaded)
     }

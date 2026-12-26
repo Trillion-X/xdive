@@ -51,7 +51,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static ORT_INIT_RESULT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
@@ -160,6 +160,31 @@ pub fn discover_silero_onnx() -> Option<PathBuf> {
         .collect();
     found.sort();
     found.pop()
+}
+
+/// Something that stays from the moment its file is here. Until then it is looked for every few seconds, never for every piece of sound.
+struct OnceHere<T>(Mutex<Option<(Arc<T>, Option<Instant>)>>);
+
+impl<T> Default for OnceHere<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T> OnceHere<T> {
+    fn get(&self, is_here: impl Fn(&T) -> bool, find: impl FnOnce() -> T) -> Arc<T> {
+        let mut kept = self.0.lock().unwrap_or_else(|held| held.into_inner());
+        if let Some((it, _)) = kept.as_ref().filter(|(_, looked)| looked.is_none_or(|at| at.elapsed() < Duration::from_secs(5))) {
+            return Arc::clone(it);
+        }
+        let it = Arc::new(find());
+        *kept = Some((Arc::clone(&it), (!is_here(&it)).then(Instant::now)));
+        it
+    }
+
+    fn so_far(&self) -> Option<Arc<T>> {
+        self.0.lock().unwrap_or_else(|held| held.into_inner()).as_ref().map(|(it, _)| Arc::clone(it))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -357,12 +382,12 @@ pub struct VoiceRuntime {
     fast_reply: RwLock<Arc<FastReplyClient>>,
     ai_interruption_mode: RwLock<AiInterruptionModePolicy>,
     voice_stack_gen: AtomicU64,
-    silero: OnceLock<Option<Arc<SileroVadModel>>>,
+    silero: OnceLock<Arc<SileroVadModel>>,
     stt_registry: OnceLock<Arc<SttRegistry>>,
-    smart_turn: OnceLock<Arc<SmartTurnOnnxScorer>>,
+    smart_turn: OnceHere<SmartTurnOnnxScorer>,
     earlybird_sidecar: OnceLock<Option<Arc<EarlybirdSidecarAdapter>>>,
     potion: OnceLock<Option<Arc<PotionTurnClassifier>>>,
-    speaker_gate: OnceLock<Arc<SpeakerGateEngine>>,
+    speaker_gate: OnceHere<SpeakerGateEngine>,
     active_sessions: Mutex<HashSet<String>>,
     heard: Mutex<HeardLines>,
     /// Rings when a line comes, for those who listen.
@@ -471,10 +496,10 @@ impl VoiceRuntime {
             voice_stack_gen: AtomicU64::new(1),
             silero: OnceLock::new(),
             stt_registry: OnceLock::new(),
-            smart_turn: OnceLock::new(),
+            smart_turn: OnceHere::default(),
             earlybird_sidecar: OnceLock::new(),
             potion: OnceLock::new(),
-            speaker_gate: OnceLock::new(),
+            speaker_gate: OnceHere::default(),
             active_sessions: Mutex::new(HashSet::new()),
             heard: Mutex::default(),
             heard_bell: Condvar::new(),
@@ -1381,14 +1406,14 @@ impl VoiceRuntime {
             && discover_silero_onnx().is_some()
     }
 
+    /// On a new Mac its file is still on its way, like those of the two below, so nothing is kept until it's here.
     pub fn silero_model(&self) -> Option<Arc<SileroVadModel>> {
-        self.silero
-            .get_or_init(|| {
-                ensure_ort_initialized().ok()?;
-                let path = discover_silero_onnx()?;
-                SileroVadModel::load(&path).ok().map(Arc::new)
-            })
-            .clone()
+        if let Some(kept) = self.silero.get() {
+            return Some(Arc::clone(kept));
+        }
+        ensure_ort_initialized().ok()?;
+        let found = SileroVadModel::load(&discover_silero_onnx()?).ok()?;
+        Some(Arc::clone(self.silero.get_or_init(|| Arc::new(found))))
     }
 
     /// Engine-agnostic Open-DATA STT registry (`voice-engines.json` + fail-closed SPDX gate).
@@ -1410,15 +1435,14 @@ impl VoiceRuntime {
 
     /// Smart Turn v3.2 semantic EOT scorer (`ort` CPU EP, `intra_threads = 1`, `silence_floor_ms: 600`).
     pub fn smart_turn_scorer(&self) -> Arc<SmartTurnOnnxScorer> {
-        Arc::clone(self.smart_turn.get_or_init(|| {
+        self.smart_turn.get(SmartTurnOnnxScorer::is_onnx_loaded, || {
             let profile = self.turn_profile();
-            let scorer = SmartTurnOnnxScorer::discover_and_load().with_thresholds(
+            SmartTurnOnnxScorer::discover_and_load().with_thresholds(
                 profile.clause_smart_turn_threshold,
                 profile.turn_release_smart_turn_threshold,
                 profile.turn_release_silence_floor_ms,
-            );
-            Arc::new(scorer)
-        }))
+            )
+        })
     }
 
     /// Optional Earlybird-29M predictive word-stream sidecar (NEVER sole authoritative truth!).
@@ -1450,10 +1474,10 @@ impl VoiceRuntime {
     }
 
     pub fn speaker_gate(&self) -> Arc<SpeakerGateEngine> {
-        Arc::clone(self.speaker_gate.get_or_init(|| {
+        self.speaker_gate.get(SpeakerGateEngine::has_wespeaker_onnx, || {
             let _ = ensure_ort_initialized();
-            Arc::new(SpeakerGateEngine::discover())
-        }))
+            SpeakerGateEngine::discover()
+        })
     }
 
     pub fn transcribe_16k(&self, pcm_16k: &[i16]) -> Result<SttResult, String> {
@@ -1461,11 +1485,10 @@ impl VoiceRuntime {
         reg.is_needed();
         let _ = reg.reload_if_changed();
         let Some(adapter) = reg.authoritative_adapter_for_transcribe() else {
-            reg.set_ready(true); // no use in waiting for it
             return Err("no authoritative tier-1 STT engine available in SttRegistry".to_string());
         };
         let heard = adapter.feed_chunk(pcm_16k, 0, false, true);
-        reg.set_ready(true);
+        reg.set_ready(heard.is_ok()); // on a new Mac its files are still on their way
         match heard? {
             Some(hyp) => Ok(SttResult {
                 token_count: hyp.text.split_whitespace().count(),
@@ -1531,7 +1554,7 @@ impl VoiceRuntime {
             "smart_turn": {
                 "model_found": smart_turn_path.is_some(),
                 "model_path": smart_turn_path.map(|p| p.display().to_string()),
-                "loaded_backend": self.smart_turn.get().map(|s| s.backend_name()),
+                "loaded_backend": self.smart_turn.so_far().map(|s| s.backend_name()),
                 "silence_floor_ms": profile.turn_release_silence_floor_ms,
                 "clause_threshold": profile.clause_smart_turn_threshold,
                 "turn_release_threshold": profile.turn_release_smart_turn_threshold,
@@ -1580,6 +1603,20 @@ pub fn discover_wespeaker_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod voice_stack_tests {
     use super::*;
+
+    #[test]
+    fn what_is_not_here_yet_is_looked_for_now_and_then() {
+        let (place, looks) = (OnceHere::<bool>::default(), std::cell::Cell::new(0));
+        let get = |comes: bool| {
+            *place.get(|here| *here, || {
+                looks.set(looks.get() + 1);
+                comes
+            })
+        };
+        assert_eq!((get(false), get(true), looks.get()), (false, false, 1), "not for every piece of sound");
+        place.0.lock().unwrap().as_mut().unwrap().1 = Instant::now().checked_sub(Duration::from_secs(5));
+        assert_eq!((get(true), get(false), looks.get()), (true, true, 2), "and once it is here, it stays");
+    }
 
     #[test]
     fn voice_stack_hot_reloads_tts_url_stt_engine_and_custom_open_data_mode() {
