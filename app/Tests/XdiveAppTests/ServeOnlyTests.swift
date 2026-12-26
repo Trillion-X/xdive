@@ -235,29 +235,33 @@ import Testing
     }
 
     /// Once a session is open the list of who is here comes every few seconds, so xdive knows of the AI's next connection before its
-    /// answer comes, and the answer still goes by the connection it was asked over. It stands at the cursor on the stage all the same.
-    @Test func whatTheyAnswerIsSeenOnTheStageAlsoOverANewConnection() async throws {
+    /// answer comes. That comes over the connection it was asked over, or over the new one, and maybe before the guide looks again. It
+    /// stands at the cursor on the stage all the same, and not in the corner, which nobody sees there.
+    @Test(arguments: ["first", "second"]) func whatTheyAnswerIsSeenOnTheStageAlsoOverANewConnection(_ over: String) async throws {
         let (state, _) = newPerson(), world = FirstMinuteInApp(state: state), cursors = state.overlay.cursors
         state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
-        func juno(_ connection: String) -> ActorSeen { ActorSeen(id: connection, name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "gemini", on_call: true, lifecycle: "active", sessionId: "chat-1") }
-        func said(_ words: String, over connection: String) async throws -> String? {
+        var corner: [String] = []
+        state.onPeerMessageToast = { _, _, _, _, _, _, words in corner.append(words) }
+        func juno(_ connections: [String]) -> ActorSeen {
+            ActorSeen(id: connections[0], name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "gemini", on_call: true, canonicalKey: "session:chat-1", lifecycle: "active", sessionId: "chat-1", connections: connections)
+        }
+        func says(_ words: String, over connection: String) async throws -> String? {
             state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": words, "mine": false, "speaker_id": connection, "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
-            for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(50))  // nobody has looked since the list changed
+            for _ in 0..<400 where world.somebody?.says != words {
                 world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
-                now += 0.05
-                cursors.step(pointer: CGPoint(x: 20, y: 900), now: now)
+                cursors.step(pointer: CGPoint(x: 20, y: 900), now: BuddyModel.now)
                 try await Task.sleep(for: .milliseconds(5))
             }
             return world.somebody?.says
         }
-        var now = BuddyModel.now
         let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
-        cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: []), now: now)
-        state.actors = [juno("first")]
-        #expect(try await said("Hi Sam!", over: "first") == "Hi Sam!")
+        cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: []), now: BuddyModel.now)
+        state.actors = [juno(["first"])]
+        #expect(try await says("Hi Sam!", over: "first") == "Hi Sam!")
         cursors.answered("first")
-        state.actors = [juno("second")]
-        #expect(try await said("What would you like to start with?", over: "first") == "What would you like to start with?")
+        state.actors = [juno(["second", "first"])]
+        #expect(try await says("What would you like to start with?", over: over) == "What would you like to start with?" && corner.isEmpty)
     }
 
     /// The service starts nobody for a kind of trigger it doesn't know (the kinds stand in `flow_dispatch.rs`), and one more for each

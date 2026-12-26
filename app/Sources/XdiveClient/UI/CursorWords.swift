@@ -33,7 +33,7 @@ extension LiveCursors {
         }
         guard !says.isEmpty else { return isNow(who) }
 
-        let isOwn = who.names == actors.first { Self.goes($0, by: ask.by) }.map { [names(of: $0)] }
+        let isOwn = who.names == actors.first { $0.goes(by: ask.by) }.map { [names(of: $0)] }
         let words = says.count == 1 ? says[0] : who.says("looks different", "look different")
         change(isOwn ? words : "\(look(of: ask.by).name): \(words)", at: shown.first { goes($0, by: ask.by) }, waits: true) { settings in
             let others = but.names.map { ($0[0], settings.now(for: $0, usual: usual)) }
@@ -60,7 +60,7 @@ extension LiveCursors {
         for word in words.nonEmpty ?? [Self.itself[0]] {
             let key = CursorSettings.key(word), isItself = Self.itself.contains(key)
             let these = actors.filter { actor in
-                isItself ? Self.goes(actor, by: by) : [actor.id, actor.name, ActiveActors.shortName(for: actor.name)].contains { CursorSettings.key($0) == key }
+                isItself ? actor.goes(by: by) : [actor.id, actor.name, ActiveActors.shortName(for: actor.name)].contains { CursorSettings.key($0) == key }
             }
             if Self.all.contains(key) {
                 who.names.append([CursorSettings.everybody])

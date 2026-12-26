@@ -49,6 +49,8 @@ public extension ActorSeen {
     var lastingKey: String {
         [canonicalKey ?? "", id, ActiveActors.shortName(for: name)].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? "xdive"
     }
+    /// By its chat, or by any of its connections: what it says may still come over the one before.
+    func goes(by: String) -> Bool { id == by || sessionId == by || id == LiveCursors.byChat + by || connections?.contains(by) == true }
 }
 
 // MARK: - Active Actors Filtering & Ranking (Single Source of Truth)

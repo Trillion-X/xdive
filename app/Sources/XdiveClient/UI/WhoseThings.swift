@@ -134,7 +134,7 @@ public final class WhoseThings: ObservableObject {
 
     private func actor(_ maker: String) -> ActorSeen? {
         let key = CursorSettings.key(maker)
-        return cursors.actors.first { LiveCursors.goes($0, by: maker) }
+        return cursors.actors.first { $0.goes(by: maker) }
             ?? cursors.actors.first { CursorSettings.key($0.id) == key || CursorSettings.key(ActiveActors.shortName(for: $0.name)) == key }
     }
 

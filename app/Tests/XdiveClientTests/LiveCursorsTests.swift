@@ -1255,20 +1255,25 @@ extension Trait where Self == HeldMotion {
     }
 
     /// An AI that xdive starts anew for each answer comes over another connection every time. It is the same chat, so it is the same
-    /// cursor, and what it says stands there. A program whose chats xdive can't read has no row of its work meanwhile.
-    @Test func whoComesBackOverANewConnectionKeepsTheirCursor() throws {
+    /// cursor, and what it says stands there. A program whose chats xdive can't read has no row of its work meanwhile, and one that
+    /// doesn't tell which chat it is goes by the connections of that chat.
+    @Test(arguments: ["chat-Neon", nil]) func whoComesBackOverANewConnectionKeepsTheirCursor(_ chat: String?) throws {
         let day = try Day()
+        var first = Day.somebody("Neon")
+        first.sessionId = chat
+        day.cursors.know([Day.somebody("Ada"), first], connected: ["Neon"])
         day.cursors.say("Hi Sam!", by: "present:Neon", now: day.now)
         day.cursors.keep("present:Neon")
         day.pass(2)
-        let neon = try #require(day["Neon"])
+        let neon = try #require(day.cursors.shown.first)
         day.cursors.answered("present:Neon")
-        var again = Day.somebody("Neon")
+        var again = first
         again.id = "present:Neon-2"
+        if chat == nil { again.connections = ["present:Neon-2", "present:Neon"] }
         day.cursors.know([Day.somebody("Ada"), again], connected: ["Neon"])
         day.cursors.keep(again.id)
         day.pass(3)
-        #expect(day["Neon"] === neon && neon.here && neon.actor.id == again.id)
+        #expect(day.cursors.shown.count == 1 && day.cursors.shown[0] === neon && neon.here && neon.name == "Neon" && neon.actor.id == again.id)
         #expect(day.cursors.say("What would you like to start with?", by: again.id, now: day.now), "else it goes to the corner")
         day.pass(1)
         #expect(day.cursors.shown.map(\.says) == ["What would you like to start with?"])

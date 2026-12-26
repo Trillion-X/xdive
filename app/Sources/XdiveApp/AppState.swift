@@ -2762,9 +2762,11 @@ final class AppState: ObservableObject {
 
     /// Somebody said something. It stands beside their cursor, or in the corner where you wouldn't see it there.
     @MainActor private func somebodySaid(_ words: String, id: String, name: String?) async {
-        func known() -> ActorSeen? { actors.first { $0.id.lowercased() == id.lowercased() } ?? actors.first { $0.name.lowercased() == name?.lowercased() } }
+        func known() -> ActorSeen? { actors.first { $0.id.lowercased() == id.lowercased() || $0.goes(by: id) } }
         if known() == nil { await refreshActors() }  // they may have come this moment
-        let actor = known(), name = actor?.name ?? name ?? "Peer"
+        // By a name alone only when nobody else has it: nobody's words stand at somebody else's cursor.
+        let called = actors.filter { $0.name.lowercased() == name?.lowercased() }
+        let actor = known() ?? (called.count == 1 ? called[0] : nil), name = actor?.name ?? name ?? "Peer"
         let provider = actor?.provider ?? ActiveActors.provider(for: ActorSeen(id: id, name: name, voice: nil, working_on: nil, speaking: false, provider: nil))
         NoticeFeed.shared.heard(actor, id: id, name: name, provider: provider, text: words)
         guard !overlay.cursors.say(words, by: actor?.id ?? id) else { return }
@@ -2943,7 +2945,8 @@ final class AppState: ObservableObject {
                     capabilities: (capabilities?.isEmpty == false) ? capabilities : nil,
                     hasStreamSlot: hasStreamSlot,
                     character: character,
-                    parent: row["parent"] as? String
+                    parent: row["parent"] as? String,
+                    connections: row["connections"] as? [String]
                 )
             )
         }

@@ -108,11 +108,12 @@ import XdiveCore
     private var cursors: LiveCursors { state.overlay.cursors }
 
     private var whoIsHere: ActorSeen? {
-        who = who.flatMap { who in cursors.actors.first { $0.id == who.id } ?? cursors.actors.first { $0.sessionId != nil && $0.sessionId == who.sessionId } }
-            ?? cursors.shown.first { $0.whose == nil && $0.here }?.actor
+        who = who.flatMap { who in cursors.actors.first { isThem($0, who) } } ?? cursors.shown.first { $0.whose == nil && $0.here }?.actor
         return who
     }
-    private var cursor: LiveCursor? { whoIsHere.flatMap { who in cursors.shown.first { $0.whose == nil && $0.here && $0.actor.id == who.id } } }
+    private var cursor: LiveCursor? { whoIsHere.flatMap { who in cursors.shown.first { $0.whose == nil && $0.here && isThem($0.actor, who) } } }
+    /// It stays the same one when it comes back over another connection, as it does for each answer when xdive started it.
+    private func isThem(_ one: ActorSeen, _ who: ActorSeen) -> Bool { one.lastingKey == who.lastingKey || one.sessionId != nil && one.sessionId == who.sessionId }
 
     var somebody: AIHere? {
         guard let one = cursor else { return nil }
@@ -152,7 +153,7 @@ import XdiveCore
         if case .them(let middle, let size) = who {
             // It is done when it has said hi, and yet you are asked to click it.
             cursors.keep(one.id)
-            seen[one.id] = .init(show: .all, parts: [.arrow, .face, .name, .news], size: size, place: cursor.map { cursor in
+            seen[one.lastingKey] = .init(show: .all, parts: [.arrow, .face, .name, .news], size: size, place: cursor.map { cursor in
                 // Its arrow and its card stand there together, however much it says.
                 let all = cursor.cardFrame(look).union(look.sized(cursor.size).arrow.offsetBy(dx: cursor.place.tip.x, dy: cursor.place.tip.y))
                 return CGPoint(x: (middle.x - all.midX + cursor.place.tip.x).rounded(), y: (middle.y - all.midY + cursor.place.tip.y).rounded())

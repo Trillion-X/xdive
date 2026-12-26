@@ -442,9 +442,9 @@ public final class LiveCursors: ObservableObject {
     /// The id of the cursor of who goes by this: the one their row has or will have, so it stays the same cursor when the service
     /// tells. One that has no row yet is known by what they do now.
     private func id(of by: String, now kind: String, _ say: String) -> (id: String, actor: ActorSeen)? {
-        guard let actor = seen.first(where: { Self.goes($0, by: by) }) ?? actors.first(where: { Self.goes($0, by: by) }) else { return nil }
+        guard let actor = seen.first(where: { $0.goes(by: by) }) ?? actors.first(where: { $0.goes(by: by) }) else { return nil }
         if let row = rows.first(where: { $0.id == by || $0.session == by }) ?? rows.first(where: { $0.isWork(of: actor) }) { return (row.id, actor) }
-        let id = actor.sessionId ?? (actor.id.hasPrefix(Self.byChat) ? String(actor.id.dropFirst(Self.byChat.count)) : actor.id)
+        let id = early.keys.first { actor.goes(by: $0) } ?? actor.sessionId ?? (actor.id.hasPrefix(Self.byChat) ? String(actor.id.dropFirst(Self.byChat.count)) : actor.id)
         if early[id] == nil { early[id] = AIAtWork(id: id, kind: kind, say: say, since_ms: Date().timeIntervalSince1970 * 1000) }
         return (id, actor)
     }
@@ -470,7 +470,7 @@ public final class LiveCursors: ObservableObject {
     /// What somebody is called and which of the look's colours they have, also without a cursor.
     public func look(of by: String) -> (name: String, colour: Int) {
         if let cursor = shown.first(where: { goes($0, by: by) }) { return (cursor.name, cursor.colour) }
-        let actor = actors.first { Self.goes($0, by: by) }
+        let actor = actors.first { $0.goes(by: by) }
         return (actor.map { ActiveActors.shortName(for: $0.name) } ?? "AI", colour(for: actor.map(Self.known) ?? by, besides: shown))
     }
 
@@ -484,9 +484,7 @@ public final class LiveCursors: ObservableObject {
     /// That colour, as a web page or a friend's computer reads it.
     public func hex(of by: String) -> String { hexes[look(of: by).colour] }
 
-    func goes(_ cursor: LiveCursor, by: String) -> Bool { cursor.id == by || cursor.whose == nil && Self.goes(cursor.actor, by: by) }
-    /// By its chat, or by its connection.
-    static func goes(_ actor: ActorSeen, by: String) -> Bool { actor.id == by || actor.sessionId == by || actor.id == byChat + by }
+    func goes(_ cursor: LiveCursor, by: String) -> Bool { cursor.id == by || cursor.whose == nil && cursor.actor.goes(by: by) }
 
     /// Plays a motion on somebody's cursor once: what a moment, or somebody who chooses a motion, asks for.
     public func play(_ motion: String, on who: String, as what: String? = nil) {
@@ -670,7 +668,7 @@ public final class LiveCursors: ObservableObject {
         // One whose program leaves no trace has a cursor while it does something on the screen, and while it speaks.
         early = early.filter { targets[$0.key] != nil || says[$0.key] != nil || $0.key == kept }
         for (id, row) in early {
-            guard let actor = actors.first(where: { Self.goes($0, by: id) }), taken.insert(actor.id).inserted else { continue }
+            guard let actor = actors.first(where: { $0.goes(by: id) }), taken.insert(actor.id).inserted else { continue }
             out.append(Working(row: row, actor: actor, since: targets[id]?.at ?? says[id]?.since ?? now))
         }
         for actor in seen where actor.speaking && !taken.contains(actor.id) {
@@ -728,7 +726,7 @@ public final class LiveCursors: ObservableObject {
     }
 
     /// The cursors that hold still: you rest on one, carry it, have its menu open or talk to it, or something stands beside it.
-    private var held: [String?] { [resting, grabbed?.id, menuOf, isStill ? kept : nil, talkingTo?().flatMap { id in shown.first { $0.actor.id == id }?.id }] }
+    private var held: [String?] { [resting, grabbed?.id, menuOf, isStill ? kept : nil, talkingTo?().flatMap { id in shown.first { goes($0, by: id) }?.id }] }
 
     private func size(_ choice: CursorSettings.Choice) -> Double { min(max(choice.size ?? 1, look.sizes.least), look.sizes.most) }
 
@@ -1052,7 +1050,7 @@ public final class LiveCursors: ObservableObject {
     /// Words of `cursor.json`'s `moves` that no AI and no kind of work says.
     private static let anyStep = "step", pickedUp = "picked-up", putDown = "put-down"
     /// How the id of an AI begins that is known by its chat.
-    private static let byChat = "session:"
+    static let byChat = "session:"
     /// How far your hand moves before it carries, and how much around it is yours meanwhile.
     private static let carryAfter: CGFloat = 4
     private static let graspAround: CGFloat = 40

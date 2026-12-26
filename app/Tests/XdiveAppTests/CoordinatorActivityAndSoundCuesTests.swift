@@ -202,6 +202,26 @@ struct CoordinatorActivityAndSoundCuesTests {
         #expect(corner == ["Kai: Hello"])
     }
 
+    /// Two AIs can have one name. What one says over an earlier connection of its chat stands at its own cursor, and what neither of them said at nobody's.
+    @MainActor
+    @Test func ofTwoWithOneNameTheOneWhoSaidItIsMeant() async throws {
+        let state = makeIsolatedState(), cursors = state.overlay.cursors, screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }  // no service is asked who is here
+        cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: []), now: BuddyModel.now)
+        state.actors = ["b": ["b1"], "a": ["a2", "a1"]].sorted { $0.key > $1.key }.map { chat, connections in
+            ActorSeen(id: connections[0], name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "gemini", on_call: true, canonicalKey: "session:\(chat)", lifecycle: "active", sessionId: chat, connections: connections)
+        }
+        var corner: [String] = []
+        state.onPeerMessageToast = { _, _, _, _, _, _, words in corner.append(words) }
+        for (id, words) in [("a1", "From a"), ("b1", "From b"), ("c1", "From somebody else")] {
+            state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": words, "mine": false, "speaker_id": id, "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
+        }
+        for _ in 0 ..< 400 where corner.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        cursors.step(pointer: .zero, now: BuddyModel.now)
+        #expect(corner == ["From somebody else"])
+        #expect(Dictionary(uniqueKeysWithValues: cursors.shown.map { ($0.actor.id, $0.says) }) == ["a2": "From a", "b1": "From b"])
+    }
+
     // MARK: - 3. Sound Context Gating, Drop-In Files & Custom Pack Discovery (answered by the shared player, no sound made)
 
     @MainActor
