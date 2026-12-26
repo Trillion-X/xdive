@@ -33,24 +33,25 @@ public struct OnDeviceModelDescriptor: Codable, Sendable, Equatable, Identifiabl
         self.mmprojURL = mmprojURL
     }
 
-    /// Open-DATA starter catalog of mobile screenshot-to-action GGUF models.
-    /// Every URL is plain Hugging Face GGUF — zero closed vendor lock-in.
+    /// The models a person can choose from: open files on Hugging Face, for any llama.cpp.
+    /// What each says of itself was measured by the maker of the first two, on one and the same test (AndroidWorld, seed 30):
+    /// https://github.com/experimentalmachines/lfm3-mobile-agent/blob/main/docs/results.md. Read there on Dec 25, 2026.
     public static let starterCatalog: [OnDeviceModelDescriptor] = [
         OnDeviceModelDescriptor(
             id: "lfm3-vl-2b-mobile",
-            displayName: "LFM3-VL 2B Mobile",
-            subtitle: "Best on-device phone-control accuracy (Q4_K_M + Q8 vision)",
-            approxSizeLabel: "1.24 GB",
-            modelFileName: "LFM3-VL-2B-MobileAgent-Dev-WaitRelabel-Q4_K_M.gguf",
-            modelURL: "https://huggingface.co/experimentalmachines/LFM3-VL-2B-MobileAgent-Dev-WaitRelabel-GGUF/resolve/main/LFM3-VL-2B-MobileAgent-Dev-WaitRelabel-Q4_K_M.gguf",
+            displayName: "LFM3-VL 2B",
+            subtitle: "The quick one. It did 18 of 116 tasks in a test on Android.",
+            approxSizeLabel: "1.30 GB",
+            modelFileName: "LFM3-VL-2B-MobileAgent-Q4_K_M.gguf",
+            modelURL: "https://huggingface.co/experimentalmachines/LFM3-VL-2B-MobileAgent-GGUF/resolve/main/LFM3-VL-2B-MobileAgent-Q4_K_M.gguf",
             mmprojFileName: "mmproj-LFM3-VL-2B-Q8_0.gguf",
-            mmprojURL: "https://huggingface.co/experimentalmachines/LFM3-VL-2B-MobileAgent-Dev-WaitRelabel-GGUF/resolve/main/mmproj-LFM3-VL-2B-Q8_0.gguf"
+            mmprojURL: "https://huggingface.co/experimentalmachines/LFM3-VL-2B-MobileAgent-GGUF/resolve/main/mmproj-LFM3-VL-2B-Q8_0.gguf"
         ),
         OnDeviceModelDescriptor(
             id: "lfm25-vl-450m-mobile",
-            displayName: "LFM2.5-VL 450M Fast",
-            subtitle: "Ultra-light & fast download for quick on-device testing",
-            approxSizeLabel: "317 MB",
+            displayName: "LFM2.5-VL 450M",
+            subtitle: "The smallest, to try it out. It did 2 of the 116.",
+            approxSizeLabel: "332 MB",
             modelFileName: "LFM2.5-VL-450M-MobileAgent-Dev-AndroidControlOnly-Q4_K_M.gguf",
             modelURL: "https://huggingface.co/experimentalmachines/LFM2.5-VL-450M-MobileAgent-Dev-AndroidControlOnly-GGUF/resolve/main/LFM2.5-VL-450M-MobileAgent-Dev-AndroidControlOnly-Q4_K_M.gguf",
             mmprojFileName: "mmproj-LFM2.5-VL-450m-Q8_0.gguf",
@@ -59,10 +60,11 @@ public struct OnDeviceModelDescriptor: Codable, Sendable, Equatable, Identifiabl
         OnDeviceModelDescriptor(
             id: "mai-ui-2b",
             displayName: "MAI-UI 2B",
-            subtitle: "Alternative 2B mobile GUI grounding model (Q4_K_M)",
-            approxSizeLabel: "1.48 GB",
-            modelFileName: "MAI-UI-2B.Q4_K_M.gguf",
-            modelURL: "https://huggingface.co/mradermacher/MAI-UI-2B-GGUF/resolve/main/MAI-UI-2B.Q4_K_M.gguf",
+            subtitle: "The most able. It did 32 of the 116, and takes three times as long.",
+            // At 4 bits its answers fall apart, so it's the 8-bit file.
+            approxSizeLabel: "2.28 GB",
+            modelFileName: "MAI-UI-2B.Q8_0.gguf",
+            modelURL: "https://huggingface.co/mradermacher/MAI-UI-2B-GGUF/resolve/main/MAI-UI-2B.Q8_0.gguf",
             mmprojFileName: "MAI-UI-2B.mmproj-Q8_0.gguf",
             mmprojURL: "https://huggingface.co/mradermacher/MAI-UI-2B-GGUF/resolve/main/MAI-UI-2B.mmproj-Q8_0.gguf"
         ),
@@ -191,6 +193,9 @@ public final class OnDeviceModelStore: ObservableObject {
                     }
                 }
 
+                // A file an older list had here is of no use any more, and a large one.
+                for old in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+                where ![files.model, files.mmproj].map(\.lastPathComponent).contains(old.lastPathComponent) { try? FileManager.default.removeItem(at: old) }
                 self.refreshInstalledState()
                 self.downloadingModelID = nil
                 self.downloadProgress = 1.0

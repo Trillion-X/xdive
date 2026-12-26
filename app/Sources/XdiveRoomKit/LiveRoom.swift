@@ -234,7 +234,7 @@ public final class LiveRoom: ObservableObject {
     func say(_ words: String, to peer: RoomPeer) {
         Task {
             await transport.sendActorSteer(targetIDs: [peer.id], text: words, modality: "text")
-            if let notice = transport.lastDeliveryNotice { show(notice == "Nobody is listening." ? "\(peer.displayName) isn't listening." : notice) }
+            if let notice = transport.lastDeliveryNotice { show(notice == "Nobody is listening." ? "\(peer.displayName) isn’t listening." : notice) }
         }
     }
 
@@ -287,7 +287,7 @@ public final class LiveRoom: ObservableObject {
         case _ where words.hasPrefix("Microphone is blocked"), "No microphone found to talk with.", "The microphone could not start.", "This browser can't open a microphone.":
             usesMicrophone(false)
             feel(.wrong)
-            show("The microphone didn't open.")
+            show("The microphone didn’t open.")
         default: show(words)
         }
     }
