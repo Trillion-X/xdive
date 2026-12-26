@@ -119,7 +119,7 @@ package final class CutOutPicture {
 
     /// The outline and the live character always share one transform.
     package func draw(in context: inout GraphicsContext, size: CGSize, longest: CGFloat, colour: Color,
-                      broken: Bool = false, look: CGPoint = .zero, mouthOpen: Double = 0,
+                      look: CGPoint = .zero, mouthOpen: Double = 0,
                       live: ((inout GraphicsContext, CGSize) -> Void)? = nil) -> CGRect {
         let side = longest / max(box.width, box.height) * (1 + CGFloat(mouthOpen) * 0.05)
         let place = CGRect(x: size.width / 2 - box.midX * side + look.x * longest * 0.016,
@@ -127,20 +127,7 @@ package final class CutOutPicture {
         if shapeBox != box {
             var edge = context.resolve(Image(decorative: shape, scale: 1).renderingMode(.template).interpolation(.high))
             edge.shading = .color(colour)
-            var rim = context
-            if broken {
-                // Cut gaps only in the silhouette, never in the face drawn over it.
-                var dashes = Path()
-                let centre = CGPoint(x: place.minX + box.midX * side, y: place.minY + box.midY * side)
-                for i in 0..<10 {
-                    let a = Double(i) * 36
-                    dashes.move(to: centre)
-                    dashes.addArc(center: centre, radius: longest, startAngle: .degrees(a), endAngle: .degrees(a + 24), clockwise: false)
-                    dashes.closeSubpath()
-                }
-                rim.clip(to: dashes)
-            }
-            rim.draw(edge, in: CGRect(x: place.minX + shapeBox.minX * side, y: place.minY + shapeBox.minY * side,
+            context.draw(edge, in: CGRect(x: place.minX + shapeBox.minX * side, y: place.minY + shapeBox.minY * side,
                                           width: shapeBox.width * side, height: shapeBox.height * side))
         }
         if let live {

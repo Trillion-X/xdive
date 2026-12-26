@@ -197,7 +197,7 @@ fn default_remediation(code: RouterErrorCode) -> &'static str {
         RouterErrorCode::AdapterNotFound => "Register the requested transport adapter in TransportAdapterRegistry.",
         RouterErrorCode::AdapterAlreadyRegistered => "Use replace() or a distinct transport_id when registering adapters.",
         RouterErrorCode::AdapterInvocationFailed => "Check provider health, credentials, and circuit breaker state.",
-        RouterErrorCode::LoopbackRequired => "Local voice/STT endpoints may only connect to loopback hosts.",
+        RouterErrorCode::LoopbackRequired => "Speech stays on this Mac. Choose a server running here.",
         RouterErrorCode::StoreIoError => "Check store path permissions and disk availability.",
         RouterErrorCode::DigestMismatch => "Refuse tampered store and restore from verified backup.",
     }

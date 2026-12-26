@@ -77,7 +77,7 @@ impl VoiceClientError {
             Self::InvalidConfig { .. } => "Fix out-of-range VoiceClientConfig values and re-run validate().",
             Self::InvalidEndpointUrl { .. } => "Supply an http:// base URL with a valid host and optional port/path.",
             Self::InvalidSpeedValue { .. } => "Supply a finite positive speed value (> 0.0).",
-            Self::ConnectionFailed { .. } => "Verify the local voice server is running and reachable at base_url.",
+            Self::ConnectionFailed { .. } => "Check that the speech server is running on this Mac.",
             Self::HttpStatus { .. } => "Inspect server response detail and retry if 5xx/429.",
             Self::ProtocolError { .. } => "Verify the voice server returns valid HTTP/1.1 or SSE framing.",
             Self::ResponseTooLarge { .. } => "Stream audio with speech_stream() or raise max_response_bytes.",

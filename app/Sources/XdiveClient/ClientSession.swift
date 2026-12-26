@@ -1457,7 +1457,7 @@ public final class ClientSession {
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
-                if let e = l.error { overlay?.model.showError(e) }
+                if let e = l.message ?? l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
         case EventType.liveTranscript:

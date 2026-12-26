@@ -793,7 +793,9 @@ struct PopoverView: View {
                 ScreenOpener.open("screen:xdive/peer-decision-card") { peerDecisionCard(decision) }
             }
 
-            if let problem = state.peerDispatchError, !problem.isEmpty {
+            if state.peerDispatchError == AppState.noService {
+                if !isCutOff { brainProblem }
+            } else if let problem = state.peerDispatchError, !problem.isEmpty {
                 NoticeLine(problem, symbol: "exclamationmark.circle", isProblem: true, press: problem == AppState.turnedOff ? "Turn it on" : nil,
                            act: { if !state.pressedByAnAI() { state.turnMicrophoneOn() } }) { state.peerDispatchError = nil }
             }
@@ -1493,9 +1495,8 @@ struct PopoverView: View {
     private var roomHeaderTitle: some View {
         // As many as one sees: helpers stand with the AI that started them.
         let visibleCount = max(0, liveAgents.visible.count - aiList.helpersHere)
-        let titleText = state.showsAllRooms ? "All rooms · \(visibleCount)" : state.rooms.count > 1
-            ? "\(state.activeRoomDisplayName) · \(visibleCount)"
-            : visibleCount == 0 ? "Room" : "Room · \(visibleCount) here"
+        let room = state.showsAllRooms ? "All rooms" : state.activeRoomDisplayName
+        let titleText = visibleCount == 0 ? room : "\(room) · \(visibleCount) here"
         ScreenLookTactileButton(title: titleText, variant: .subtle, isOpen: showRoomSwitcherCard, opensMenu: true, truncates: true) {
             withAnimation(Theme.Motion.snappy) {
                 showRoomSwitcherCard.toggle()
@@ -2563,12 +2564,13 @@ struct PopoverView: View {
     // MARK: - Conditional Notices
 
     var connectionWords: String {
-        state.brainNote ?? (state.status == .connecting ? "Starting xdive" : "xdive isn't running")
+        if state.status == .connecting { return state.brainNote ?? "Starting xdive" }
+        if let note = state.brainNote, note != BrainLaunch.ownBrainMissingNote { return note }
+        return AppState.noService
     }
 
     var connectionButton: String? {
-        if state.status == .connecting { return nil }
-        return connectionWords == "xdive isn't running" ? "Start xdive" : "Try again"
+        state.status == .connecting ? nil : "Try again"
     }
 
     var brainProblem: some View {
@@ -2907,7 +2909,7 @@ struct InviteHoverPopoverView: View {
     var body: some View {
         let link = surfaceShare.shareLink ?? ""
         if link.isEmpty, surfaceShare.isOffline {
-            MenuCard("No connection", isNarrow: true) {
+            MenuCard(AppState.noService, isNarrow: true) {
                 MenuCardLines {
                     ScreenLookMenuRow(label: "Try again", symbol: "arrow.clockwise", action: onTryAgain)
                     ScreenLookMenuRow(label: inviteCopied ? "Copied" : "Copy invite for an AI", symbol: inviteCopied ? "checkmark" : "sparkles") {

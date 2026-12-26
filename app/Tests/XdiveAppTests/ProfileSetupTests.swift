@@ -132,6 +132,27 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
 }
 
 @Suite struct ProfileSetupTests {
+    @MainActor @Test func savedGesturesAreOffUntilTheCameraUsesThem() async throws {
+        let camera = MultimodalGazeGesturesStore.shared
+        let wasOn = camera.handGesturesEnabled
+        defer { camera.handGesturesEnabled = wasOn }
+        camera.handGesturesEnabled = false
+        let controller = ProfileSetupController.previewSample()
+        let saved = controller.triggers.bindings
+        try await withAScreenReader {
+            let pane = ProfileSetupView(state: makeTestAppState(), controller: controller).environment(\.profileShotStatic, true)
+            let window = hidden(pane, size: CGSize(width: 600, height: 2200))
+            try await settle(window)
+            let off = labels(in: window.contentView, role: "AXStaticText")
+            #expect(off.contains("Off"))
+            camera.handGesturesEnabled = true
+            try await settle(window)
+            let on = labels(in: window.contentView, role: "AXStaticText")
+            #expect(on.filter { $0 == "Ready" }.count > off.filter { $0 == "Ready" }.count)
+            #expect(controller.triggers.bindings == saved)
+        }
+    }
+
     @MainActor
     @Test func profileSetupViewRendersInDarkAndLightModes() {
         _ = NSApplication.shared
@@ -599,7 +620,11 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
                 #expect(!busy.cameraIsFree())
                 let window = hidden(FaceRecognitionSetupSheet(controller: .previewSample(), session: session), size: CGSize(width: 460, height: 480))
                 try await settle(window)
-                #expect(labels(in: window.contentView).contains("Take it again") == available)
+                let words = labels(in: window.contentView)
+                #expect(words.contains("Take it again") == available)
+                #expect(words.contains("Try again") == !available)
+                #expect(words.contains("No camera is available.") == !available)
+                #expect(words.contains("Your face is saved") == available)
                 #expect(!backend.isRunning)
             }
         }

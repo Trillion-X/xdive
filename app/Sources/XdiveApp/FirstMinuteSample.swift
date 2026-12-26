@@ -120,7 +120,8 @@ import XdiveCore
             if let app = guide.apps.last { guide.leave(app) }
         case "on", "apps":
             world.asksWhichApps = then == "apps"
-            (world.macSwitch, world.macWindows) = (CGRect(x: 900, y: 300, width: 38, height: 22), [CGRect(x: 500, y: 200, width: 480, height: 400)])
+            world.macWindows = [CGRect(x: 500, y: 200, width: 480, height: 400)]
+            world.macSwitch = world.asksWhichApps ? CGRect(x: 536, y: 404, width: 22, height: 22) : CGRect(x: 896, y: 300, width: 44, height: 22)
             guide.press()
         case "yes": guide.press()
         case "asks":
@@ -144,8 +145,9 @@ import XdiveCore
     /// A step as a person sees it: their desktop, the light over it, and what stands there. Nothing opens for it. `passed`: so long after
     /// it began, or after they pressed "Allow" in it.
     static func picture(showing card: String, after passed: Double? = nil, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
-        guard let sheet = Sheet(size, desk: desk, isDark: isDark, scale: scale) else { return nil }
-        let (show, stage) = (sheet.show, sheet.stage), guide = guide(showing: card, stage: size), places = StepsPlaces(stage: stage)
+        let guide = guide(showing: card, stage: size)
+        guard let sheet = Sheet(size, desk: desk, isDark: isDark, scale: scale, settings: guide.macWindows.first) else { return nil }
+        let (show, stage) = (sheet.show, sheet.stage), places = StepsPlaces(stage: stage)
         var now = ShowNow(show, at: show.ends, alive: 70, on: stage, name: ""), steps = StepsLight(after: now, isLit: true)
         if guide.stage == nil { steps.rise(at: -100) }
         func go(_ guide: FirstMinuteGuide, by seconds: Double) { steps.go(to: .init(guide, after: now, show, places, at: StepsPlaces.still, onStage: { $0 }), at: 0, by: seconds, home: .zero, unit: stage.unit) }
@@ -154,11 +156,8 @@ import XdiveCore
             for _ in 0..<Int(passed * 60) { go(guide, by: 1 / 60) }
         } else { go(guide, by: 100) }
         steps.paint(&now, at: 0)
-        if let settings = guide.macWindows.first {  // where Settings would be
-            let high = sheet.all.height, (page, scale) = (sheet.page, sheet.scale)
-            page.setFillColor(isDark ? CGColor(gray: 0.16, alpha: 1) : CGColor(gray: 0.95, alpha: 1))
-            page.addPath(CGPath(roundedRect: CGRect(x: settings.minX * scale, y: high - settings.maxY * scale, width: settings.width * scale, height: settings.height * scale), cornerWidth: 12 * scale, cornerHeight: 12 * scale, transform: nil))
-            page.fillPath()
+        if let window = guide.macWindows.first {
+            sheet.settings(window, eyes: guide.minute.beat == .eyes, add: guide.world.asksWhichApps)
         }
         return sheet.picture(now, soft: steps.soft, atLeast: steps.light.dark, shade: steps.shade, ZStack(alignment: .topLeading) {
             if let world = guide.world as? SampleFirstMinute, let somebody = world.somebody {
@@ -175,7 +174,7 @@ import XdiveCore
         let now = ShowNow(sheet.show, at: time, on: sheet.stage, name: "Sam")
         if now.hall != nil { sheet.light.hang(ShowDesks.pictures(sheet.show, stage: sheet.stage, wallpaper: desk, windows: [], isDark: isDark)) }
         return sheet.picture(now, soft: LightOnNow(share: now.light.soft), atLeast: 0, shade: 0, ZStack {
-            ShowPicture(show: sheet.show, now: now, faces: .shipped, isStill: true)
+            ShowPicture(show: sheet.show, now: now, isStill: true)
             ShowButton(button: sheet.show.button, now: now) {}
         }.environment(\.macLook, .stage).environment(\.colorScheme, .dark))
     }
@@ -184,7 +183,7 @@ import XdiveCore
     @MainActor private struct Sheet {
         let show: Show, light: ShowLight, stage: ShowStage, page: CGContext, all: CGRect, isDark: Bool, scale: CGFloat
 
-        init?(_ size: CGSize, desk: CGImage?, isDark: Bool, scale: CGFloat) {
+        init?(_ size: CGSize, desk: CGImage?, isDark: Bool, scale: CGFloat, settings: CGRect? = nil) {
             func share(_ x: Double, _ y: Double, _ wide: Double, _ high: Double) -> CGRect { CGRect(x: x * size.width, y: y * size.height, width: wide * size.width, height: high * size.height) }
             let windows = [share(0.32, 0.19, 0.47, 0.55), share(0.07, 0.11, 0.32, 0.38), share(0.68, 0.47, 0.25, 0.38)]
             guard let file = Bundle.xdiveClient.file("show.json", in: "mac-look-app"), let data = try? Data(contentsOf: file), let show = try? JSONDecoder().decode(Show.self, from: data), ShowType.isHere,
@@ -194,7 +193,40 @@ import XdiveCore
             stage = ShowStage(size: size, pointer: CGPoint(x: size.width * 0.4, y: size.height * 0.42), windows: windows)
             all = CGRect(x: 0, y: 0, width: page.width, height: page.height)
             page.interpolationQuality = .high
-            if let under = desk ?? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: windows.map { .init(frame: $0, app: "", icon: nil) }, isDark: isDark)) { page.draw(under, in: all) }
+            if let under = desk ?? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: windows.filter { settings?.intersects($0) != true }.map { .init(frame: $0, app: "", icon: nil) }, isDark: isDark)) { page.draw(under, in: all) }
+        }
+
+        /// The title bar and the control the guide points to share the window's lit bounds.
+        func settings(_ window: CGRect, eyes: Bool, add: Bool) {
+            let pane = VStack(spacing: 0) {
+                Text("System Settings").font(.headline).frame(height: 40)
+                Divider()
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(eyes ? "Screen & System Audio Recording" : add ? ControlPermission.overrideName : "Accessibility").font(.title3.bold())
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Text(add ? "Choose Apps" : "xdive")
+                            Spacer()
+                            if !add { CanopySwitchTrack(isOn: false) }
+                        }
+                        .padding(.horizontal, 16).frame(height: 44)
+                        if add {
+                            Divider()
+                            Text("No apps selected").foregroundStyle(.secondary).frame(maxWidth: .infinity).frame(height: 64)
+                            Divider()
+                            Image(systemName: "plus").padding(.horizontal, 16).frame(height: 36)
+                        }
+                    }
+                    .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                }
+                .padding(.horizontal, 24).padding(.top, 16)
+                Spacer()
+            }
+            .frame(width: window.width, height: window.height)
+            .modifier(ShowWindowFrame(isDark: isDark, corner: LitThing.windowCorner))
+            .environment(\.colorScheme, isDark ? .dark : .light)
+            .offset(x: window.minX, y: window.minY)
+            if let image = paint(pane) { page.draw(image, in: all) }
         }
 
         private func paint(_ view: some View) -> CGImage? {

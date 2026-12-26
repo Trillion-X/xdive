@@ -119,6 +119,10 @@ make_app() {
       [ -d "$bundle" ] || continue
       ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
     done
+    python3 "$REPO_ROOT/scripts/stage_voice_runtime.py" "$app"
+    for lib in "$app/Contents/Frameworks"/*.dylib; do
+      sign_code "$lib"
+    done
     # Frameworks from packages (WebRTC): this chip only, no headers, with their licence.
     for framework in "$BIN"/*.framework; do
       [ -d "$framework" ] || continue

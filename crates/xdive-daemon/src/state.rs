@@ -2176,8 +2176,8 @@ pub struct DaemonState {
     actual_http_port: RwLock<u16>,
     engines: NativeEngines,
     inner: Arc<RwLock<InnerState>>,
-    litert_coreai: Arc<crate::litert_coreai::LiteRtHandle>,
     pub(crate) room: Mutex<crate::voice::room::Room>,
+    pub(crate) names: crate::voice::names::Names,
     first_words: crate::voice::first_words::FirstWords,
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
@@ -2353,8 +2353,8 @@ impl DaemonState {
                 active_profile_id: init_active_profile,
                 voice_gate_enabled: init_voice_gate,
             })),
-            litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             room: Default::default(),
+            names: Default::default(),
             first_words: Default::default(),
             tts_echo: Arc::clone(&tts_echo),
             voice_runtime: Arc::new(crate::voice::VoiceRuntime::new_with_config_path(
@@ -2394,7 +2394,7 @@ impl DaemonState {
     }
 
     pub fn litert_coreai(&self) -> &Arc<crate::litert_coreai::LiteRtHandle> {
-        &self.litert_coreai
+        &self.voice_runtime.this_mac
     }
 
     pub fn voice_runtime(&self) -> &Arc<crate::voice::VoiceRuntime> {
@@ -2787,7 +2787,7 @@ impl DaemonState {
             "socket_path": self.config.socket_path.display().to_string(),
             "native_engines": self.engines.summary(),
             "voice_runtime": self.voice_runtime.readiness_summary(),
-            "coreai_npu": self.litert_coreai.status_json(),
+            "coreai_npu": self.litert_coreai().status_json(),
         })
     }
 
@@ -2805,7 +2805,7 @@ impl DaemonState {
             "http_port": self.http_port(),
             "native_engines": self.engines.summary(),
             "voice_runtime": self.voice_runtime.readiness_summary(),
-            "coreai_npu": self.litert_coreai.status_json(),
+            "coreai_npu": self.litert_coreai().status_json(),
         })
     }
 
@@ -8675,6 +8675,15 @@ impl DaemonState {
             guard.chosen_before.push((Instant::now(), before));
         }
         Ok(crate::hub_ops::targeted_actors_payload(&allowed))
+    }
+
+    /// From `then` on they talk with these. Whatever they have clicked since counts more.
+    pub(crate) fn talks_with(&self, who: &[String], then: Instant) -> bool {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if guard.chosen_before.last().is_some_and(|(until, _)| *until > then) { return false; }
+        let before = std::mem::replace(&mut guard.targeted_actor_ids, who.to_vec());
+        guard.chosen_before.push((then, before));
+        true
     }
 
     /// Whom the person had chosen at that moment. What they said then is for those, also when they have clicked somebody else since.

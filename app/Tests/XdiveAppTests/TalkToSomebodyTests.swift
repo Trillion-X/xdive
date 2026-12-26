@@ -108,6 +108,36 @@ import Testing
         return desk
     }
 
+    @Test func aNewRecipientDropsEvenUnfinishedAndQueuedSpeech() {
+        for begin in [{ $0.startListening() }, { $0.startTurnDictation() }, { $0.setLive(true) }] as [(AppState) -> Void] {
+            let desk = desk(clicked: [])
+            let state = desk.state
+            state.showDisclosure = {}
+            begin(state)
+            #expect(desk.mic.isOpen)
+            let late = desk.mic.onChunk
+            late?(Data([1, 2]))
+            state.session?.events.connected(SessionCreated(session: "new", goes_to: ["voice": "Another company"]))
+            late?(Data([3, 4]))
+            #expect(!desk.mic.isOpen && !state.listening && !state.live)
+            #expect(state.voiceCaptureMode == .idle && state.needsDisclosure)
+            #expect(!state.recovery.open && state.recovery.snapshot().isEmpty)
+            state.consent.accept(state.recipients)
+            desk.connects()
+            #expect(!desk.types.contains(EventType.inputAudioEnd))
+        }
+    }
+
+    @Test func liveUsesTheDisclosedAdapterOnStartAndReconnect() throws {
+        let desk = desk(clicked: [])
+        let created = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"one","voice_local":true,"live_adapter":"picked"}"#.utf8))
+        desk.state.session?.events.connected(created)
+        desk.state.setLive(true)
+        desk.state.session?.events.connected(created)
+        let starts = desk.sent.filter { $0.type == EventType.liveStart }
+        #expect(starts.count == 2 && starts.allSatisfy { $0.data["provider"]?.string == "picked" })
+    }
+
     // MARK: The click
 
     @Test func aClickOpensTheMicrophoneAndTheServiceDecidesTheRest() {
@@ -140,7 +170,7 @@ import Testing
         let own = desk(clicked: [])
         own.screen = false
         own.state.setLive(true)
-        #expect(!own.mic.isOpen && own.state.peerDispatchError?.contains("Screen Recording") == true, "xDive's own AI works on the screen")
+        #expect(!own.mic.isOpen && own.state.peerDispatchError?.contains("Screen Recording") == true, "xdive's own AI works on the screen")
     }
 
     /// On a new Mac nothing hears yet, and nobody would have found that in Settings.
@@ -156,7 +186,7 @@ import Testing
         #expect(desk.state.hearsSoon == nil, "nobody wants to talk yet")
         desk.state.talk(with: ["ada"])
         for _ in 0..<250 where desk.state.hearsSoon == nil { try? await Task.sleep(nanoseconds: 20_000_000) }
-        #expect(desk.mic.isOpen && desk.state.hearsSoon == "To hear you, xDive needs Wi-Fi once. Or type…")
+        #expect(desk.mic.isOpen && desk.state.hearsSoon == "To hear you, xdive needs Wi-Fi once. Or type…")
     }
 
     @Test func itKnowsWhenTheServiceIsStillGettingReadyToHear() {
@@ -434,7 +464,7 @@ import Testing
         desk.microphone = .denied
         desk.state.talk(with: ["ada"])
         #expect(!desk.state.live && !desk.mic.isOpen)
-        #expect(desk.state.peerDispatchError == "xDive can't hear you until you turn on its microphone in System Settings, under Privacy & Security.")
+        #expect(desk.state.peerDispatchError == "xdive can't hear you until you turn on its microphone in System Settings, under Privacy & Security.")
         desk.microphone = .allowed
         desk.state.talk(with: ["ada"])
         #expect(desk.isListening && desk.state.peerDispatchError == nil)
@@ -452,14 +482,14 @@ import Testing
         let desk = desk()
         for _ in 0 ..< 30 { desk.now += 0.5; desk.state.checkMicrophoneAudio() }
         #expect(!desk.state.live && desk.cues == [.agentError])
-        #expect(desk.state.peerDispatchError == "No sound came from the microphone, so xDive stopped listening.")
+        #expect(desk.state.peerDispatchError == "No sound came from the microphone, so xdive stopped listening.")
     }
 
     @Test func aLostConnectionAndAMissingServiceSaySo() {
         let lost = desk()
         lost.state.session?.events.disconnected("gone")
         #expect(!lost.state.live && !lost.mic.isOpen && lost.cues == [.agentError])
-        #expect(lost.state.peerDispatchError == "The connection broke off, so xDive stopped listening.")
+        #expect(lost.state.peerDispatchError == "The connection broke off, so xdive stopped listening.")
 
         let missing = desk(clicked: [])
         missing.state.session = nil
@@ -467,7 +497,7 @@ import Testing
         missing.state.ensureBrain = { _, done in done(.failed("It did not start.")) }
         missing.state.talk(with: ["ada"])
         #expect(!missing.state.live && !missing.mic.isOpen && missing.cues == [.agentError])
-        #expect(missing.state.peerDispatchError == "xDive's service isn't running, so nobody can hear you.")
+        #expect(missing.state.peerDispatchError == "xdive isn't answering.")
         missing.connects()
         #expect(missing.state.peerDispatchError == nil, "it runs again")
     }

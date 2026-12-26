@@ -236,7 +236,7 @@ struct AIRoomsRowView: View {
     private func faces(of group: AIGroupHere) -> some View {
         if let faces = row.faces {
             AICrowdLayout(crowd: faces.crowd) {
-                ForEach(faces.ais) { ai in
+                ForEach(Array(faces.ais.enumerated()), id: \.element.id) { index, ai in
                     AIButton(ai: ai, list: list, hands: hands, choices: row.choices) { hovered in
                         AIFace(ai: ai, isClose: faces.crowd.isClose)
                             .walks(isInTheAir ? nil : group.id + "/" + ai.key, in: walk)
@@ -245,7 +245,8 @@ struct AIRoomsRowView: View {
                             .contentShape(Rectangle().inset(by: -Theme.Space.s6 / 2))
                     }
                     .opacity(row.away.contains(ai.id) ? 0 : 1)
-                    .zIndex(ai.isPicked ? 1 : 0)
+                    // An adjacent face must never cover the question to its left.
+                    .zIndex(ai.needs ? Double(faces.ais.count - index + 1) : ai.isPicked ? 1 : 0)
                 }
             }
         }

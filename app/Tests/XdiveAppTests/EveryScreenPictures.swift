@@ -197,9 +197,12 @@ struct EveryScreenPictures {
         try await panel("menu-bar-popover--listening") { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .turnDictate, 0.5) }
         var listener = Self.ada
         listener.hasStreamSlot = true
+        var mixed = Self.mina
+        mixed.capabilities = ["continuous_listen", "concurrent_respond"]
+        try await panel("menu-bar-popover--mixed", people: [Self.ada, mixed])
         try await panel("menu-bar-popover--live", people: [listener]) { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .liveDuplex, 0.5) }
         try await panel("floating-command-panel", arrow: false)
-        try await panel("connection-notice--failed", people: []) { ($0.status, $0.brainNote) = (.unreachable("xdive isn't running"), "xdive isn't running") }
+        try await panel("connection-notice--failed", people: []) { $0.status = .unreachable(AppState.noService) }
         try await panel("connection-notice--port", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote()) }
         try await panel("connection-notice--named", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote(program: "Studio")) }
         try await panel("connection-notice--starting", people: [], waits: 1.2) { ($0.status, $0.brainNote) = (.connecting, "Starting xdive") }
@@ -244,7 +247,6 @@ struct EveryScreenPictures {
         listener.capabilities = ["continuous_listen", "concurrent_respond"]
         let mixed = try self.state([Self.ada, listener])
         try await draw("filter-popover", .bubble) { PopoverView(state: mixed).kindFilterList }
-        try await draw("menu-bar-popover--mixed") { PopoverView(state: mixed) }
         try await draw("drops-inbox-popover--empty", .bubble) { panel.dropsInboxPopoverView }
         state.dropsInbox = [("person:sam-lee", "Notes for the review on Monday, and the two photos from the court"), ("ai:theo", "The build log")].enumerated().map {
             LocketDropItem(id: "\($0.offset)", fromActorID: $0.element.0, toActorID: "actor:local", payloadKind: "text", text: $0.element.1, hasImage: false, strokeCount: 0, deliveredChannel: "inbox", acked: false, createdAt: nil)
@@ -255,7 +257,7 @@ struct EveryScreenPictures {
             let share = LiveSurfaceShareController(transport: { _ in ["ok": true] })
             (share.shareLink, share.isOffline) = (link, offline)
             try await draw("invite-popover\(name)", .bubble) {
-                InviteHoverPopoverView(surfaceShare: share, roomDisplayName: "Studio", controlSocketPort: 1, inviteCopied: .constant(false), showShareQRPopover: .constant(false))
+                InviteHoverPopoverView(surfaceShare: share, roomDisplayName: state.activeRoomDisplayName, controlSocketPort: 1, inviteCopied: .constant(false), showShareQRPopover: .constant(false))
             }
         }
         try await draw("share-qr-popover") { ShareQRCodePopoverContent(link: "https://join.goxdive.com/r/room-4821-live#t=default-cap&k=preview-e2ee-key") }
@@ -290,10 +292,10 @@ struct EveryScreenPictures {
     // MARK: An AI's card, messages, what lies on the screen
 
     private struct ListSample: View {
-        let ai: AIInList
+        let thing: AIThing
         @Namespace var walk
         var body: some View {
-            AIRoomsRowView(row: AIRoomsRow(thing: .ai(ai), side: .whole, measure: AIRoomsMeasure(width: 448)),
+            AIRoomsRowView(row: AIRoomsRow(thing: thing, side: .whole, measure: AIRoomsMeasure(width: 448)),
                            list: AIList(), hands: AIHands(), walk: walk).frame(width: 448)
         }
     }
@@ -311,6 +313,16 @@ struct EveryScreenPictures {
                 JoinedCard(arrivals: arrivals, onWriteTo: { _ in }, onQuiet: {}, onDismiss: {})
                     .frame(width: 348).padding(24).background(Color(nsColor: .underPageBackgroundColor))
             }
+        }
+
+        let crowd = (Self.eight + [Self.ai("Sol", "claude"), Self.ai("Lou", "codex")]).map { actor -> AIThing in
+            var ai = AIInList(key: actor.id, actor: actor, face: actor.name)
+            ai.needs = true
+            return .ai(ai)
+        }
+        let group = AIGroupHere(row: ListRow(id: "group", isGroup: true), name: "Group", things: crowd)
+        try await draw("ai-list-row--waiting-together") {
+            ListSample(thing: .group(group)).padding(12).environment(\._accessibilityReduceMotion, true)
         }
 
         try await draw("small-faces", .none) {
@@ -345,7 +357,7 @@ struct EveryScreenPictures {
             var ai = AIInList(key: actor.id, actor: actor, face: actor.name)
             ai.needs = needs
             ai.marks = [actor.harnessId ?? "codex"]
-            try await draw("ai-list-row--\(word)") { ListSample(ai: ai).padding(12) }
+            try await draw("ai-list-row--\(word)") { ListSample(thing: .ai(ai)).padding(12) }
 
             let cursors = LiveCursors(settings: CursorSettings(defaults: defaults), see: nil)
             cursors.untouched = { 0 }
@@ -477,17 +489,18 @@ struct EveryScreenPictures {
                 try write(NSBitmapImageRep(cgImage: picture), "first-minute--\(id)--\(dark ? "dark" : "light")")
             }
         }
-        // What xdive asks in a window of its own.
+        // The test runner has no app bundle. Use the icon installed by bundle.sh.
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let icon = try #require(NSImage(contentsOf: app.appendingPathComponent("Resources/AppIcon.icns")))
         func ask(_ name: String, _ words: BigQuestionWords, field: String? = nil, text: String = "") async throws {
             try await draw(name, .none) {
                 BigQuestion(words, field: field.map { BigQuestionField($0, text: .constant(text)) }, isStill: true) { _ in }
-                    thing: { if field == nil { BigQuestionThing.icon(NSApp.applicationIconImage) } else { BigQuestionThing.face("Ada") } } choice: { EmptyView() }
+                    thing: { if field == nil { BigQuestionThing.icon(icon) } else { BigQuestionThing.face("Ada") } } choice: { EmptyView() }
             }
         }
         try await ask("question--name", BigQuestionWords("What do you want to call Ada?", press: "Save", later: "Cancel"), field: "A name", text: "Ada")
         try await ask("question--role", BigQuestionWords("What does Ada do in this room?", press: "Save", later: "Cancel"), field: "Referee, reviewer, scribe")
-        try await ask("question--update", BigQuestionWords("There's a new xDive.", text: "Your browser downloads it. Quit xDive, open the file and drag xDive into Applications. Your settings stay.",
-                                                           press: "Download", later: "Later", more: "What's new"))
+        try await ask("question--update", UpdateController.newVersion)
         for (how, agreed, app) in [("", nil, ""), ("--somebody-new", ["OpenAI"], ""), ("--one-app", nil, "Safari")] as [(String, Set<String>?, String)] {
             let asks = try self.state()
             asks.consent = Disclosure.Consent(accepted: agreed)
@@ -510,7 +523,7 @@ struct EveryScreenPictures {
                     app.tasks = [Self.task("Search for Jev", Self.steps.prefix(3) + [], state: "done", began: -600, ended: -591), Self.task("Rename the Q4 deck in Finder", [], state: "done", began: -7200, ended: -7186),
                                  Self.task("Book Thursday 3 pm with Sam", [], state: "stopped", began: -90000, ended: -89991)]
                 } else {
-                    app.status = .unreachable("xdive isn't running")
+                    app.status = .unreachable(AppState.noService)
                 }
                 let name = String(pane.address.dropFirst("screen:xdive/".count))
                 try await draw("\(name)\(state)", .none, size: CGSize(width: 820, height: 1500), turns: 20, still: false) {

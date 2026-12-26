@@ -104,14 +104,14 @@ struct AgentSeatNamesSection: View {
 
     private static let helpContent = SettingHelpContent(
         id: "settings.agent-names",
-        title: "Favorite call-names",
-        summary: "Joining agents get unlimited dynamic call-names automatically with no cap. Add optional favorite names here if you want specific names assigned first."
+        title: "Names to use first",
+        summary: "When a new AI joins, xdive gives it one of your favorite names. If they’re all taken, xdive picks another name."
     )
 
     var body: some View {
-        SettingsSection(title: "Agent names") {
+        SettingsSection(title: "What you call your AIs") {
             SettingsRow(
-                title: "Favorite call-names",
+                title: "Names to use first",
                 help: Self.helpContent
             ) {
                 ScreenLookTactileButton(title: showingAddName ? "Close" : "Add favorite", variant: .secondary) {
@@ -124,7 +124,7 @@ struct AgentSeatNamesSection: View {
 
             if showingAddName {
                 HStack(spacing: Theme.Space.s8) {
-                    TextField("Favorite call-name (e.g. Atlas, Nova)", text: $newNameDraft)
+                    TextField("A name, like Atlas or Nova", text: $newNameDraft)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(addDefaultName)
 
@@ -148,7 +148,7 @@ struct AgentSeatNamesSection: View {
                     if editingSeatID == seat.id {
                         if isNotSaved { NoticeLine("That name wasn't saved", symbol: "exclamationmark.triangle", isProblem: true) { isNotSaved = false } }
                         HStack(spacing: Theme.Space.s8) {
-                            TextField("Agent call-name", text: $editingSeatName)
+                            TextField("AI name", text: $editingSeatName)
                                 .textFieldStyle(.roundedBorder)
                                 .onSubmit { commitSeatRename(seat.id) }
                             ScreenLookTactileButton(title: "Save", variant: .primary) { commitSeatRename(seat.id) }

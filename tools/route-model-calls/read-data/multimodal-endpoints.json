@@ -28,6 +28,7 @@
   "providers": {
     "local_coreai_npu": {
       "kind": "litert_coreai_npu",
+      "required_framework": "/System/Library/Frameworks/CoreAI.framework/Versions/A/CoreAI",
       "label": "Gemma 4 E2B",
       "model": "gemma-4-E2B-skyfall-coreai",
       "local_model_dir": "gemma-4-E2B-skyfall-coreai",

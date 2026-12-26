@@ -319,7 +319,7 @@ final class LiveSurfaceShareController: ObservableObject {
     var activeScopeDefinition: SharingScopeDefinition {
         availableScopes.first(where: { $0.id == selectedScopeID })
             ?? availableScopes.first
-            ?? SharingScopeDefinition(id: "entire_screen", surfaceKind: "display", label: "Entire screen", shortLabel: "Screen", needsTarget: false)
+            ?? SharingScopeDefinition(id: "entire_screen", surfaceKind: "display", label: "Main screen", shortLabel: "Main screen", needsTarget: false)
     }
 
     var activeEndRuleDefinition: SharingEndRuleDefinition {
@@ -667,7 +667,7 @@ final class LiveSurfaceShareController: ObservableObject {
             return isSharing
         } catch {
             isOffline = true
-            statusNote = "Could not start sharing. Make sure xdive is connected."
+            statusNote = AppState.noService
             return false
         }
     }
@@ -1015,7 +1015,7 @@ final class LiveSurfaceShareController: ObservableObject {
         let wanted = !isTalking
         guard isInFriendsRoom else { return }
         if wanted, await !mayHearMe() {
-            joinError = "xDive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
+            joinError = "xdive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
             return
         }
         guestRoom.setTalking(wanted)
@@ -1318,12 +1318,12 @@ private enum LiveShareHelp {
     static let liveShare = SettingHelpContent(
         id: "sharing.live-share",
         title: "Live share",
-        summary: "Creates a link that shows your screen, one display, or one app. Anyone with the link can watch until you stop or it ends."
+        summary: "Creates a link to the screen or window you choose. Anyone with the link can watch until you stop or it ends."
     )
     static let whatYouShare = SettingHelpContent(
         id: "sharing.what-you-share",
         title: "What you share",
-        summary: "Pick your whole screen, one display, or one app. With one app, nothing else is sent, and sharing stops when its window closes."
+        summary: "Share your main screen, choose a screen, or show just one window. If you share a window, sharing stops when it closes."
     )
     static let keepOut = SettingHelpContent(
         id: "sharing.keep-out",
@@ -1348,7 +1348,7 @@ private enum LiveShareHelp {
     static let joinShared = SettingHelpContent(
         id: "sharing.join-shared",
         title: "Join a shared screen",
-        summary: "Paste a link somebody sent you. Their screen opens here, in xDive."
+        summary: "Paste a link somebody sent you. Their screen opens here, in xdive."
     )
 }
 
@@ -1467,7 +1467,7 @@ struct LiveSurfaceShareView: View {
                     }
                 } else {
                     ScreenLookTactileButton(
-                        title: "Start sharing",
+                        title: controller.statusNote == AppState.noService ? "Try again" : "Start sharing",
                         symbol: "rectangle.on.rectangle",
                         isBusy: controller.isBusy
                     ) {
@@ -1599,7 +1599,7 @@ struct LiveSurfaceShareView: View {
                             .tag(String(window.windowID))
                     }
                 } else {
-                    Text(isDisplay ? "Pick a display" : "Pick an app").tag("")
+                    Text(isDisplay ? "Pick a screen" : "Pick an app").tag("")
                     ForEach(names, id: \.self) { Text($0).tag($0) }
                 }
             }

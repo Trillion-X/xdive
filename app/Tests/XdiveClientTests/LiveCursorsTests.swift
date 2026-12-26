@@ -809,6 +809,32 @@ extension Trait where Self == HeldMotion {
         #expect(ada.awake)
     }
 
+    @Test func aCheerLeavesTheAppInPlace() throws {
+        let day = try Day(["Ada"])
+        day.hear(Day.row("Ada"))
+        day.pass(1)
+        day.hear(Day.row("Ada", "Done", state: "finished", step: 1))
+        day.pass(0.5)
+        let cursor = try #require(day["Ada"])
+        try #require(cursor.face?.motion == "cheer" && !cursor.onLeft)
+        func frame(_ ms: Double) throws -> [UInt8] {
+            let view = LiveCursorFigure(cursor: cursor, chosen: true)
+                .environment(\.motionMoment, ms).environment(\._accessibilityReduceMotion, false)
+                .position(x: 40, y: 48).frame(width: 360, height: 140)
+            return try AvatarCutOutTests.pixels(view, .dark)
+        }
+        let rest = try frame(0), landing = try frame(1000)
+        func changed(_ columns: Range<Int>) -> Bool {
+            (130..<186).contains { y in
+                let from = 4 * (720 * y + columns.lowerBound)
+                let span = from ..< from + 4 * columns.count
+                return rest[span] != landing[span]
+            }
+        }
+        #expect(changed(130..<175))
+        #expect(!changed(198..<280), "The logo and the name stay still")
+    }
+
     @Test func whoNeedsYouComesOnceThenWaitsAndTheDoneOneSaysSoAndGoes() throws {
         let day = try Day()
         day.pointer = CGPoint(x: 500, y: 500)

@@ -82,6 +82,18 @@ else
 fi
 
 echo "== the frameworks xdive needs are inside, with their licences"
+# These are opened at runtime, so otool on the executable cannot find them.
+team_of() { codesign -dv "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p'; }
+DAEMON_TEAM="$(team_of "$DAEMON_BIN")"
+[ -n "$DAEMON_TEAM" ] || fail "could not read the service signature"
+for index in 0 1; do
+  member="$(plutil -extract "$index.member" raw -o - "$ROOT/scripts/voice-runtime.lock.json")"
+  lib="$APP/Contents/Frameworks/${member##*/}"
+  [ -f "$lib" ] && [ ! -L "$lib" ] || fail "missing bundled voice library: $lib"
+  codesign --verify --strict "$lib" || fail "invalid voice library signature: $lib"
+  [ "$(team_of "$lib")" = "$DAEMON_TEAM" ] || fail "voice library and service have different signing teams: $lib"
+done
+cmp -s "$ROOT/app/licences/LiteRT.txt" "$APP/Contents/Resources/licences/LiteRT.txt" || fail "missing or incorrect voice runtime licence"
 NEEDS="$(otool -L "$APP_BIN" | sed -n 's|^[[:space:]]*@rpath/\([^/ ]*\)\.framework/.*|\1|p')"
 for fw in $NEEDS; do
   [ -f "$APP/Contents/Frameworks/$fw.framework/$fw" ] || fail "xdive needs $fw.framework, which is not in the app"

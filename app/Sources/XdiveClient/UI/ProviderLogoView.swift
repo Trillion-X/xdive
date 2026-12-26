@@ -518,7 +518,13 @@ public final class AppIcons: ObservableObject, @unchecked Sendable {
     }
 
     private func find(_ name: String, maker: String?, bundleID: String?, appPath: String?) -> AppIconSource {
-        let row = rows[ProviderBrand.normalizeSlug(name)]
+        let slug = ProviderBrand.normalizeSlug(name), row = rows[slug]
+        // These apps have a bare mark. Loading their Dock icon later would add a tile.
+        switch row?.id ?? slug {
+        case "antigravity": return .logo(.antigravity)
+        case "claude-desktop": return .logo(.anthropic)
+        default: break
+        }
         // Reversed domain names, as "com.apple.Safari" or "notion.id". A model's name starts with more than letters.
         let isBundleID = name.wholeMatch(of: #/[A-Za-z]{2,}(\.[A-Za-z0-9_-]+)+/#) != nil
         // A command-line program has no app of its own: what its row names are other apps it can be opened in.

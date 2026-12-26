@@ -137,7 +137,7 @@
       "id": "setup:voice-signature",
       "kind": "voice_signature",
       "label": "Voice signature & local TTS",
-      "description": "Measure Nuraphone-style harmonic bands and pick your local voice engine (default: Apache-2.0 caramel-2 at 0.2s TTFA).",
+      "description": "Test your hearing and choose a voice on this Mac.",
       "linked_tool": "tool:person-profile",
       "re_calibratable": true
     },

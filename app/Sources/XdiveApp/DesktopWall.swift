@@ -123,8 +123,8 @@ struct DesktopWallView: View {
                     HStack(spacing: Theme.Space.s8) {
                         ActorIdentityStack(actorId: avatarKeys[actor.id] ?? actor.id, size: 20, status: status(actor), provider: ActiveActors.provider(for: actor))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(name).font(T.callout).foregroundStyle(P.ink2).lineLimit(1)
-                            if let line = ActiveActors.activityLine(for: actor) { Text(line).font(T.caption).foregroundStyle(P.ink).lineLimit(2) }
+                            Text(name).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
+                            if let line = ActiveActors.activityLine(for: actor) { Text(line).font(T.callout).foregroundStyle(P.ink2).lineLimit(2) }
                         }
                     }
                     .padding(.vertical, Theme.Space.s4)
@@ -316,9 +316,8 @@ struct NewDesktopCard: View {
         }
         .padding(Theme.Space.s20)
         .frame(width: 420)
-        .background(shape.fill(P.surfaceRaised))
+        .background(shape.fill(P.surfaceRaised).shadow(color: .black.opacity(0.28), radius: 30, y: 12))
         .overlay(shape.strokeBorder(P.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.28), radius: 30, y: 12)
         .onAppear { ownerID = suggested }
     }
 

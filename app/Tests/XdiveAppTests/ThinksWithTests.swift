@@ -92,7 +92,7 @@ import Testing
         #expect(store.thinkers?.active.pick == "anthropic:claude-haiku-5-5", "the picked one stays")
         let nobody = VoiceStackStore(daemonBaseURL: URL(string: "http://127.0.0.1:9"))
         await nobody.refresh()
-        #expect(nobody.errorMessage == "Voice service is offline.")
+        #expect(nobody.errorMessage == "xdive isn't answering.")
     }
 
     @Test func aServerOfOnesOwnComesAndGoes() async throws {

@@ -210,7 +210,7 @@ public final class AIDesktops: ObservableObject {
             let taken = Set((handles.values + parked).map(\.spec.serialNumber))
             let number = (1...).first { !taken.contains($0) } ?? 1
             let key = UUID().uuidString
-            guard let handle = backend.createDisplay(actorID: key, spec: VirtualDisplaySpec(name: "xDive", width: width, height: height, serialNumber: number), onTerminated: { [weak self] in
+            guard let handle = backend.createDisplay(actorID: key, spec: VirtualDisplaySpec(name: "xdive", width: width, height: height, serialNumber: number), onTerminated: { [weak self] in
                 Task { @MainActor in self?.lost(key) }
             }) else { return fail(id, "macOS didn't allow another desktop. Close one and try again.") }
             handles[id] = handle

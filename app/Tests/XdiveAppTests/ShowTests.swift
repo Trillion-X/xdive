@@ -27,7 +27,8 @@ import Testing
         for who in show.moves.map(\.who) + show.acts.map(\.who) + show.cards.map(\.who) { #expect(people.contains(who) || who == "you", "\(who)") }
         for does in show.acts.compactMap(\.does) { #expect(known.contains(does), "\(does)") }
         for player in show.cast.values {
-            #expect(ShowFaces.shipped.image(player.logo ?? player.picture ?? "") != nil, "\(player.name) has no face in the app")
+            let portrait = player.picture.map { AvatarStyleRegistry.bundledPacksDirectoryURL()?.appendingPathComponent($0.replacingOccurrences(of: "/", with: "/avatars/") + ".webp").path ?? "" }
+            #expect(player.logo.map { ProviderBrand($0).hasLogo } ?? portrait.map(FileManager.default.fileExists(atPath:)) == true, "\(player.name) has no face in the app")
         }
     }
 
@@ -60,7 +61,7 @@ import Testing
         let card = try #require(show.cards.first { $0.who == "codex" && $0.says != nil }), time = card.at + 1, now = ShowNow(show, at: time, on: stage, name: "Sam")
         #expect(show.side(of: card.who, at: time, on: stage) { ShowPicture.wide("Codex", says: $0.says, look, size: big) } == 1, "it turns here")
         let tip = try #require(now.seen.first { $0.who == card.who }).tip, at = ShowPicture.face(look, big, onLeft: true), wide = look.card.face * big
-        let picture = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: ShowPicture(show: show, now: now, faces: .shipped, isStill: true)).cgImage))
+        let picture = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: ShowPicture(show: show, now: now, isStill: true)).cgImage))
         // The logo is light and its ground is dark: both are found where the face belongs.
         let light = (0..<144).map { part in
             let x = tip.x + at.x + (Double(part % 12) - 5.5) / 12 * wide, y = tip.y + at.y + (Double(part / 12) - 5.5) / 12 * wide

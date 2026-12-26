@@ -5,7 +5,7 @@ import XdiveCore
 /// Settings > Privacy's notes for one app, kept by xdive-daemon (`/api/app-notes`).
 @MainActor
 final class AppNotesModel: ObservableObject {
-    static let unreachable = "xdive isn’t answering."
+    static let unreachable = AppState.noService
 
     @Published private(set) var answer = AppNotes.Answer(ok: true, error: nil, app: nil, apps: [:], enabled: true)
     @Published private(set) var error: String?

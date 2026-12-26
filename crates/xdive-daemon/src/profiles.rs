@@ -78,7 +78,7 @@ const RETURNABLE_SETUP_DEFS: &[ReturnableSetupDef] = &[
         id: "setup:voice-signature",
         kind: "voice_signature",
         label: "Voice signature & local TTS",
-        description: "Measure Nuraphone-style harmonic bands and pick your local voice engine.",
+        description: "Test your hearing and choose a voice on this Mac.",
         linked_tool: "tool:person-profile",
     },
     ReturnableSetupDef {
@@ -1146,7 +1146,7 @@ fn default_profile_schema_json() -> Value {
                 "id": "setup:voice-signature",
                 "kind": "voice_signature",
                 "label": "Voice signature & local TTS",
-                "description": "Measure Nuraphone-style harmonic bands and pick your local voice engine from tts-engines.json.",
+                "description": "Test your hearing and choose a voice on this Mac.",
                 "linked_tool": "tool:person-profile",
                 "re_calibratable": true
             },

@@ -105,7 +105,7 @@ final class SpeechModels: ObservableObject {
         whole = all
         switch way {
         case .gone: return tell("No internet, so nobody can hear you yet…")
-        case .somebodysPhone: return tell("To hear you, xDive needs Wi-Fi once. Or type…")
+        case .somebodysPhone: return tell("To hear you, xdive needs Wi-Fi once. Or type…")
         case .there: break
         }
         var why = "The download stopped.", came = 0.0

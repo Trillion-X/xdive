@@ -267,7 +267,7 @@ public final class HandMarks: ObservableObject {
         guard mayLook else { return await tell(HandThing(rect: loop), nil) }
         let program = under(loop)
         // xdive doesn't read itself, and no picture shows it.
-        guard program != getpid() else { return await tell(HandThing(rect: loop, app: "xDive"), nil) }
+        guard program != getpid() else { return await tell(HandThing(rect: loop, app: "xdive"), nil) }
         // An AI hears of an app that keeps passwords only which one it is.
         if let program, isManager(program) { return await tell(HandThing(rect: loop, app: NSRunningApplication(processIdentifier: program)?.localizedName ?? ""), nil) }
         var thing = program.map { program in point.map { HandSight.thing(at: $0, or: loop, of: program) } ?? read(loop, program) } ?? HandThing(rect: loop)

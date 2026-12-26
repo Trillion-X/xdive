@@ -349,7 +349,7 @@ public struct LivingActorAvatar: View {
         self.status = status ?? (speaking ? .speaking : nil)
         var face = cutOut ?? FaceCutOut(longest: size)
         if let call = self.status, call == .needsYou || call == .speaking {
-            if face.edge == 0 { face.edge = min(1.75, face.longest * 0.1) }
+            if face.edge == 0 { face.edge = min(call == .needsYou ? 2.25 : 1.75, face.longest * 0.1) }
             face.colour = call.ringColor
         }
         self.cutOut = face
@@ -436,6 +436,22 @@ public struct LivingActorAvatar: View {
         }
     }
 
+    /// A bare glyph with a fine contrasting edge, even where it overlaps the character.
+    private static let question: Path = {
+        let font = NSFont.systemFont(ofSize: 100, weight: .heavy)
+        var code = "?".utf16.first!, glyph = CGGlyph()
+        guard CTFontGetGlyphsForCharacters(font, &code, &glyph, 1),
+              let path = CTFontCreatePathForGlyph(font, glyph, nil) else { return Path() }
+        let box = path.boundingBoxOfPath
+        return Path(path).applying(CGAffineTransform(scaleX: 1 / box.height, y: -1 / box.height).translatedBy(x: -box.midX, y: -box.midY))
+    }()
+
+    static func questionMark(longest: CGFloat, size: CGFloat) -> Path {
+        let height = longest * 0.44
+        return question.applying(CGAffineTransform(translationX: size / 2 + longest * 0.37, y: size / 2 - longest * 0.42)
+            .scaledBy(x: height, y: height))
+    }
+
     public var body: some View {
         let definition = effectiveStyleDefinition, name = drawnAs
         let portrait = definition.kind == .imagePack ? ImagePackAvatarRenderer.resolve(actorId: name, definition: definition) : nil
@@ -481,6 +497,13 @@ public struct LivingActorAvatar: View {
         }
         .frame(width: side, height: side)
         .frame(width: size, height: size)
+        .overlay {
+            if status == .needsYou {
+                let mark = Self.questionMark(longest: cutOut.longest, size: size)
+                mark.stroke(dark ? Color.black : Color.white, lineWidth: max(2, cutOut.longest * 0.08))
+                mark.fill(cutOut.colour)
+            }
+        }
         .background {
             if !staticShot {
                 AvatarAnchorRepresentable(anchor: anchor).allowsHitTesting(false)
@@ -513,20 +536,20 @@ public struct LivingActorAvatar: View {
 
     private func avatarCanvas(_ m: Moment, _ picture: CutOutPicture, _ portrait: ResolvedImagePackAvatar?,
                               _ art: Drawing?, dark: Bool, kind: AvatarStyleKind, colour: Color) -> some View {
-        let face = cutOut, broken = status == .needsYou
+        let face = cutOut
         return Canvas(opaque: false, colorMode: Self.colours(for: kind), rendersAsynchronously: false) { context, size in
             #if DEBUG
             let began = CACurrentMediaTime()
             defer { probe?.faces += 1; probe?.faceSeconds += CACurrentMediaTime() - began }
             #endif
             if let portrait {
-                let place = picture.draw(in: &context, size: size, longest: face.longest, colour: colour, broken: broken, look: m.gaze, mouthOpen: m.mouth)
+                let place = picture.draw(in: &context, size: size, longest: face.longest, colour: colour, look: m.gaze, mouthOpen: m.mouth)
                 ImagePackAvatarRenderer.drawEyelids(of: portrait, in: &context, imageRect: place, blink: m.blink)
             } else if let art {
                 if case .glob(let t, _) = art {
                     GlobsAvatarView.move(&context, size: size, longest: face.longest, traits: t, look: m.gaze, mouth: m.mouth, time: m.time)
                 }
-                _ = picture.draw(in: &context, size: size, longest: face.longest, colour: colour, broken: broken) { layer, grid in
+                _ = picture.draw(in: &context, size: size, longest: face.longest, colour: colour) { layer, grid in
                     art.draw(&layer, grid, dark: dark, at: m)
                 }
             }
@@ -1043,17 +1066,21 @@ public struct ActorIdentityStack: View {
     /// How far a face that stands on its own reaches out of its room, on each side.
     var overhang: CGFloat { cutOut.map { ($0.longest - size) / 2 } ?? 0 }
 
+    /// Leave the same room for the widest part of a cheer even when the face is still.
+    private var beforeLogo: CGFloat { overhang * 2 }
+
     public var totalWidth: CGFloat {
         let count = badgeCount
         guard count > 0 else { return size }
-        return size + overhang + CGFloat(count) * size * (Self.bareLogo + Self.bareGap)
+        return size + beforeLogo + CGFloat(count) * size * (Self.bareLogo + Self.bareGap)
     }
 
-    public var body: some View {
-        let badges = resolvedBadges
+    public var body: some View { withFace { $0 } }
 
-        HStack(alignment: .center, spacing: size * Self.bareGap) {
-            LivingActorAvatar(
+    func withFace<Face: View>(_ draw: (LivingActorAvatar) -> Face) -> some View {
+        let badges = resolvedBadges
+        return HStack(alignment: .center, spacing: size * Self.bareGap) {
+            draw(LivingActorAvatar(
                 actorId: actorId,
                 size: size,
                 speaking: status == .speaking,
@@ -1063,8 +1090,8 @@ public struct ActorIdentityStack: View {
                 blinkOverride: blinkOverride,
                 mouthOverride: mouthOverride,
                 cutOut: cutOut
-            )
-            .padding(.trailing, badges.isEmpty ? 0 : overhang)
+            ))
+            .padding(.trailing, badges.isEmpty ? 0 : beforeLogo)
 
             ForEach(badges, id: \.name) { ProviderLogoView(provider: $0.name, size: size * Self.bareLogo) }
         }

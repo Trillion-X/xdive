@@ -1013,7 +1013,7 @@ extension AppState {
             let trimmed = match.name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return activeRoomID
+        return activeRoomID == "main" ? "Main" : activeRoomID
     }
 
     /// Loads open-DATA peer catalog groups from `GET /api/peer-catalog`.
@@ -1090,7 +1090,7 @@ extension AppState {
             }
             return spawned
         } catch {
-            peerDispatchError = "xdive isn't answering, so nobody could join."
+            peerDispatchError = AppState.noService
             return nil
         }
     }
@@ -1350,7 +1350,7 @@ extension AppState {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.httpBody = body
         guard let (data, resp) = try? await performPeerHTTPRequest(req) else {
-            return "xdive's service isn't answering, so nothing was saved. Try again."
+            return AppState.noService
         }
         let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard (200..<300).contains((resp as? HTTPURLResponse)?.statusCode ?? 0), reply?["ok"] as? Bool != false else {
@@ -2262,11 +2262,11 @@ struct AddPeerLauncherView: View {
             if let item = activeItem {
                 let ready = isItemReady(item)
                 ScreenLookTactileButton(
-                    title: isSubmitting ? "Adding…" : (ready ? "Add to room" : "Set up \(item.shortName)"),
+                    title: isSubmitting ? "Adding…" : (ready ? "Add to \(activeRoomName)" : "Set up \(item.shortName)"),
                     symbol: ready ? "plus" : "wrench.and.screwdriver",
                     variant: .primary,
                     fillsWidth: true,
-                    accessibilityLabelText: ready ? "Add \(item.displayName) to room" : "Set up \(item.displayName)"
+                    accessibilityLabelText: ready ? "Add \(item.displayName) to \(activeRoomName)" : "Set up \(item.displayName)"
                 ) {
                     if !ready && expandedSetupItemID != item.id {
                         withAnimation(Theme.Motion.snappy) {

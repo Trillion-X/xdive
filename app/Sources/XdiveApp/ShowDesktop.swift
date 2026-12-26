@@ -41,20 +41,6 @@ struct ShowDesktop {
     }
 }
 
-@MainActor extension ShowFaces {
-    /// Those that ship with the app: its logos, and the portraits a friend's cursor has.
-    static let shipped: ShowFaces = {
-        var kept: [String: NSImage] = [:]
-        return ShowFaces { key in
-            if let image = kept[key] { return image }
-            let portrait = AvatarStyleRegistry.bundledPacksDirectoryURL()?.appendingPathComponent(key.replacingOccurrences(of: "/", with: "/avatars/") + ".webp")
-            let image = key.contains("/") ? portrait.flatMap(NSImage.init(contentsOf:)) : ProviderLogoAssets.image(named: key)
-            kept[key] = image
-            return image
-        }
-    }()
-}
-
 extension ShowType {
     /// The film's letters come with the app. Once is enough.
     static let isHere: Bool = Bundle.xdiveApp.url(forResource: "CalSans", withExtension: "ttf").map { CTFontManagerRegisterFontsForURL($0 as CFURL, .process, nil) } ?? false

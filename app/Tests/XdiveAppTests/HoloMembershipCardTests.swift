@@ -243,6 +243,17 @@ private func averageLuminance(of bitmap: NSBitmapImageRep) -> Double {
         #expect(lightLuma > 0.65, "Expected Light Pearl Foil to have bright pearl average luminance, got \(lightLuma)")
         #expect(lightLuma - darkLuma > 0.40)
 
+        // Both lines should have dark ink on the pearl foil, even after export.
+        for rows in [50..<130, 460..<560] {
+            var ink = 0
+            for y in rows {
+                for x in 55..<250 {
+                    if let c = lightBitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.brightnessComponent < 0.42 { ink += 1 }
+                }
+            }
+            #expect(ink > 400)
+        }
+
         // Verify file export writes valid PNG bytes to disk
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("v80-15-export-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -274,6 +285,7 @@ private func averageLuminance(of bitmap: NSBitmapImageRep) -> Double {
             #expect(image != nil, "MembershipCardSheet failed to render in \(scheme)")
             #expect((image?.width ?? 0) >= 700)
             #expect((image?.height ?? 0) >= 550)
+            #expect((image?.height ?? 0) <= 640, "No empty row for feedback")
         }
     }
 
