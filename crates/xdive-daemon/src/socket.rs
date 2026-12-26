@@ -1138,7 +1138,12 @@ pub fn dispatch_op(
                 }));
             }
             // Who speaks is who is connected: nobody puts words beside somebody else's cursor.
-            let who = client.and_then(|client| state.who(client));
+            let mut who = client.and_then(|client| state.who(client));
+            if let Some(client) = client.filter(|_| who.as_ref().is_some_and(|who| who.voice_id.is_empty())) {
+                // It came while nobody could say which voices there are.
+                state.seat_chat(client, None, None, None);
+                who = state.who(client);
+            }
             // The voice the person chose for it, else the one it asks for, else its own.
             let explicit_voice = req.get("voice").and_then(|v| v.as_str()).map(String::from);
             let its_voice = who.as_ref().map(|who| who.voice_id.clone()).filter(|voice| !voice.is_empty());

@@ -1567,6 +1567,24 @@ mod tests {
         assert!(state.chats().seat(client).unwrap().left.is_none());
     }
 
+    /// The voices were only being loaded when it came, and it kept the voice of everybody who has none.
+    #[test]
+    fn whoever_came_before_the_voices_has_its_own_once_it_speaks() {
+        let state = state("before-the-voices");
+        let client = "mcp_rust_f7_900970";
+        let voices_are = |ids: &[&str]| {
+            let voices = ids.iter().map(|id| VoiceChoice { id: id.to_string(), sex: None }).collect();
+            *held(&state.chats().names_and_voices) = Some((Instant::now(), Arc::new((Vec::new(), voices, Vec::new()))));
+        };
+        voices_are(&[]);
+        connect(&state, client, json!({ "CLAUDE_CODE_SESSION_ID": "s1" }));
+        assert_eq!(state.who(client).unwrap().voice_id, "");
+        voices_are(&["bf_emma"]);
+        let said = crate::socket::dispatch_op(&state, "say", json!({ "text": "Hello.", "synthesize_only": true }).as_object().unwrap(), Some(client), None);
+        assert_eq!(said.unwrap()["voice"], "bf_emma");
+        assert_eq!(state.who(client).unwrap().voice_id, "bf_emma");
+    }
+
     #[test]
     fn nobody_sees_one_that_has_no_name_yet() {
         let state = state("nameless");
