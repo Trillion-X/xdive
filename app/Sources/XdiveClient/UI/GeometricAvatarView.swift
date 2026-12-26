@@ -250,7 +250,10 @@ public struct GeometricAvatarView: View {
         return path
     }
 
-    public static func drawShape(
+    // The ink and its outline use the same grid, so a shape’s 120 points need computing only once.
+    private static var bodies: [AgentShapeCatalog.ShapeSpec: Path] = [:]
+
+    static func drawShape(
         in context: inout GraphicsContext,
         size: CGSize,
         traits: GeometricActorTraits,
@@ -269,7 +272,13 @@ public struct GeometricAvatarView: View {
         let inkColor = srgb(0x1B1920)
 
         let shapeRadius = side * 0.43
-        let bodyPath = outlinePath(spec: traits.shape, center: center, radius: shapeRadius)
+        let bodyPath: Path
+        if let known = bodies[traits.shape] {
+            bodyPath = known
+        } else {
+            bodyPath = outlinePath(spec: traits.shape, center: center, radius: shapeRadius)
+            bodies[traits.shape] = bodyPath
+        }
         let bodyRect = bodyPath.boundingRect
 
         // Dimensional fill gradient + subtle top specular bevel

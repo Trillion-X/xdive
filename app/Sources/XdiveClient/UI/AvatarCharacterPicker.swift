@@ -166,17 +166,17 @@ public struct AvatarCharacterPicker: View {
     private func face(_ character: AvatarCharacter, of definition: AvatarStyleDefinition, chosen: Bool) -> some View {
         LivingActorAvatar(actorId: character.name, size: Self.faceSize, lookOverride: .zero, definitionOverride: definition)
             .environment(\.livingAvatarStatic, true)
-            .padding(3)
+            .padding(2)
             .overlay { if chosen { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.Palette.canopy, lineWidth: 2) } }
             .contentShape(Rectangle())
-        .onHover { inside in
-            if inside { store.tryOn(character, for: actor) } else { store.stopTrying(character) }
-        }
-        .onTapGesture { pick(character, chosen: chosen) }
-        .accessibilityElement()
-        .accessibilityLabel(character.name.replacingOccurrences(of: "-", with: " "))
-        .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { pick(character, chosen: chosen) }
+            .onHover { inside in
+                if inside { store.tryOn(character, for: actor) } else { store.stopTrying(character) }
+            }
+            .onTapGesture { pick(character, chosen: chosen) }
+            .accessibilityElement()
+            .accessibilityLabel(character.name.replacingOccurrences(of: "-", with: " "))
+            .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { pick(character, chosen: chosen) }
     }
 
     private func pick(_ character: AvatarCharacter, chosen: Bool) {

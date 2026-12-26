@@ -105,9 +105,16 @@ import Testing
     }
 
     private func representatives(_ kind: AvatarStyleKind) -> [String] {
+        let count: Int
+        switch kind {
+        case .illustratedCharacter: count = LivingCharacterTraits.HeadShape.allCases.count * LivingCharacterTraits.Topper.allCases.count
+        case .globs: count = GlobCharacterKind.allCases.count
+        case .vrm: count = VrmActorTraits.HairStyle.allCases.count * VrmActorTraits.Accessory.allCases.count
+        default: count = AgentShapeCatalog.shared.shapes.count
+        }
         var seen = Set<String>(), names = [String]()
         for i in 0..<2048 {
-            let name = "character-\(i)"
+            let name = "character-\(i)-pose"
             let key: String
             switch kind {
             case .illustratedCharacter:
@@ -120,13 +127,7 @@ import Testing
             default: key = GeometricActorTraits.forActor(name).shape.id
             }
             if seen.insert(key).inserted { names.append(name) }
-        }
-        let count: Int
-        switch kind {
-        case .illustratedCharacter: count = LivingCharacterTraits.HeadShape.allCases.count * LivingCharacterTraits.Topper.allCases.count
-        case .globs: count = GlobCharacterKind.allCases.count
-        case .vrm: count = VrmActorTraits.HairStyle.allCases.count * VrmActorTraits.Accessory.allCases.count
-        default: count = AgentShapeCatalog.shared.shapes.count
+            if names.count == count { break }
         }
         #expect(names.count == count)
         return names
@@ -250,7 +251,7 @@ extension AvatarCutOutTests {
                         ForEach(["Rest", "Needs you", "Speaking"], id: \.self) { Text($0).frame(width: 84) }
                     }.font(.headline)
                     ForEach(sets) { set in
-                        let names = set.kind == .imagePack ? ImagePackAvatarRenderer.previewAvatars(for: set, count: 2) : ["character-1", "character-9"]
+                        let names = set.kind == .imagePack ? ImagePackAvatarRenderer.previewAvatars(for: set, count: 2) : ["character-1-pose", "character-9-pose"]
                         HStack(spacing: 12) {
                             Text(set.id).frame(width: 168, alignment: .leading)
                             ForEach([ActorAvatarStatus.idle, .needsYou, .speaking], id: \.self) { status in

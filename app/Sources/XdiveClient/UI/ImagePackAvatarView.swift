@@ -159,7 +159,7 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
             }
             missingManifestPaths.removeAll()
             unreadableImagePaths.removeAll()
-            cutOuts.removeAll()
+            if isAnyNew { cutOuts.removeAll() }
             return isAnyNew
         }
     }
@@ -386,12 +386,6 @@ public enum ImagePackAvatarRenderer {
             blinkEntry: blinkEntry,
             overlayRendering: manifest?.overlayRendering
         )
-    }
-
-    /// The character on its own, if its picture is cut out already.
-    static func cutOut(actorId: String, definition: AvatarStyleDefinition, edge: CGFloat) -> CutOutPicture? {
-        guard definition.kind == .imagePack, let face = resolve(actorId: actorId, definition: definition) else { return nil }
-        return ImagePackAvatarCache.shared.cutOut(face, edge: edge)
     }
 
     /// Returns up to `count` distinct representative portraits for a Settings preview card trio.

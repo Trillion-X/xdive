@@ -27,7 +27,7 @@ private func cameFrom(_ source: AppIconSource) -> String {
     }
 }
 
-/// Settings, setup and the Open-in list draw at 12 to 18 points; the circles beside a face are 20 to 28, the corner badge 13 and 18.
+/// Sizes used by Settings, setup, the Open-in list and the logos beside a face.
 private struct Line: View {
     let row: SheetRow
     private let plain: [CGFloat] = [12, 13, 15, 16, 17, 18, 20, 22, 24, 26, 28]

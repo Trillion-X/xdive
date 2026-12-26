@@ -908,6 +908,10 @@ public struct GlobsAvatarView: View {
         context.translateBy(x: -x, y: -y)
     }
 
+    private static let bodies = Dictionary(uniqueKeysWithValues: GlobCharacterKind.allCases.map { kind in
+        (kind, (GlobsGeometry.bodyPath(for: kind), GlobsGeometry.partGeometries(for: kind)))
+    })
+
     static func drawGlob(
         in context: inout GraphicsContext,
         size: CGSize,
@@ -953,7 +957,7 @@ public struct GlobsAvatarView: View {
             )
 
             // 1. Secondary parts behind the body (floppy ears, antennae, flippers, bolts)
-            let parts = GlobsGeometry.partGeometries(for: kind)
+            guard let (body, parts) = bodies[kind] else { return }
             for (idx, part) in parts.enumerated() {
                 layer.drawLayer { partLayer in
                     if part.swayDegrees > 0 {
@@ -971,7 +975,6 @@ public struct GlobsAvatarView: View {
             }
 
             // 2. Main organic soft-blob body silhouette
-            let body = GlobsGeometry.bodyPath(for: kind)
             layer.fill(body, with: bodyGradient)
 
             // Whisper-soft top specular catchlight clipped inside the body for plush sculptural depth
