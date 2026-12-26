@@ -732,6 +732,21 @@ impl DaemonState {
                 Some(&i) => out[i] = join(out[i].take(), row),
             }
         }
+        // A pending question may still carry the previous connection. Keep it as an alias only,
+        // never as a live recipient, and never across the reuse of an anonymous seat.
+        for (id, seat) in held(&self.chats().seats).iter() {
+            let key = &seat.who.canonical_key;
+            if seat.waits || key.starts_with("seat:") || !seat.left.is_some_and(|when| when.elapsed() < FORGOTTEN) {
+                continue;
+            }
+            if let Some(&i) = at.get(key) {
+                if let Some(ids) = out[i]["connections"].as_array_mut() {
+                    if !ids.iter().any(|existing| existing == id) {
+                        ids.push(json!(id));
+                    }
+                }
+            }
+        }
         out
     }
 }
@@ -926,6 +941,20 @@ mod tests {
         assert!(names.len() == 2 && names.iter().all(|n| !n.is_empty() && !n.contains('_')), "{names:?}");
         assert_eq!(state.whoami("mcp_rust_1a_900501")["name"], rows[0]["name"], "it can tell the person its own name");
         assert_eq!(state.resolve_actor_where("mcp_rust_1a_900501").0, "mcp_rust_1b_900502", "either connection finds it");
+    }
+
+    #[test]
+    fn a_question_keeps_its_connection_when_the_chat_returns_on_another_one() {
+        let state = state("old-question");
+        let (old, new) = ("mcp_rust_1a_900591", "mcp_rust_1b_900592");
+        connect(&state, old, t3("thread-1", "s1"));
+        state.leave_the_list(old);
+        assert!(list(&state).is_empty());
+        connect(&state, new, t3("thread-1", "s1"));
+        let rows = list(&state);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], new);
+        assert!(texts(&rows[0]["connections"]).any(|id| id == old));
     }
 
     #[test]

@@ -92,6 +92,20 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(unwrapped[0].quickActions.map(\.label) == ["Approve", "Hold"])
     }
 
+    @Test func aQuestionFollowsItsChatAcrossConnections() {
+        let chat = ActorSeen(id: "new", name: "Moon", voice: nil, working_on: nil, speaking: false,
+                             canonicalKey: "chat:key", sessionId: "session", connections: ["old", "new"])
+        var other = ActorSeen(id: "other", name: "Sun", voice: nil, working_on: nil, speaking: false)
+        for key in ["old", "session", "chat:key"] {
+            let question = CoordinatorDecisionItem(id: "q", title: "Ready?", madeBy: key, actorName: "Sun")
+            #expect(question.asker(in: [other, chat])?.id == "new")
+        }
+        other.name = chat.name
+        let question = CoordinatorDecisionItem(id: "q", title: "Ready?", actorName: "Moon")
+        #expect(question.asker(in: [other, chat]) == nil)
+        #expect(question.asker(in: [chat])?.id == "new")
+    }
+
     @Test func decisionPeerNameUsesMatchedActorOrGenericFallbackNeverCoordinator() throws {
         let actors = [
             ActorSeen(id: "agy:install-fresh", name: "Install Fresh", voice: nil, working_on: "Reviewing", speaking: false, provider: "antigravity", on_call: true),

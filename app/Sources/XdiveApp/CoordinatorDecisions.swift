@@ -168,7 +168,12 @@ struct CoordinatorDecisionItem: Identifiable, Equatable, Sendable {
 
     fileprivate static func resolve(_ identifiers: [String], name: String? = nil, in actors: [ActorSeen]) -> ActorSeen? {
         for key in identifiers {
-            if let ai = actors.first(where: { $0.id.caseInsensitiveCompare(key) == .orderedSame }) { return ai }
+            func same(_ id: String) -> Bool { id.caseInsensitiveCompare(key) == .orderedSame }
+            let matches = actors.filter { ai in
+                same(ai.id) || ai.connections?.contains(where: same) == true
+                    || ai.sessionId.map(same) == true || ai.canonicalKey.map(same) == true
+            }
+            if !matches.isEmpty { return matches.count == 1 ? matches[0] : nil }
         }
         let names = identifiers + [name].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
         let matches = actors.filter { ai in names.contains { !$0.isEmpty && ai.name.caseInsensitiveCompare($0) == .orderedSame } }
