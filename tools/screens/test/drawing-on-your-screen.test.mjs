@@ -240,6 +240,24 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     await panel.close();
   });
 
+  it('a question you can hardly see, or cannot answer from here, never holds your pointer', async () => {
+    const whole = [0, 0, SCREEN.width, SCREEN.height];
+    const panel = await open({ screen: { here: whole, main: true, all: [whole] } });
+    const at = async (change, opacity = 1) => {
+      await panel.page.evaluate(([item, seen]) => {
+        window.xdiveLayerBridge.setInteractive(false);
+        window.xdiveLayerBridge.setState({ layers: [{ path: '/workspace/default', name: 'Default', visible: true, locked: false, opacity: seen }], items: [item] });
+      }, [{ ...question(), layer_path: '/workspace/default', ...change }, opacity]);
+      await panel.page.locator(card('ask', '[data-decision-choice="Coffee"]')).waitFor({ state: 'attached' });
+      return (await panel.told('decision:places')).at(-1)?.cards.length ?? 0;
+    };
+    assert.equal(await at({}), 1);
+    assert.equal(await at({ x: -3000, y: 0, width: 5000, height: 3000 }), 0, 'over the whole screen, its answers beside it');
+    assert.equal(await at({ x: 0, y: 0, width: 5000, height: 3000 }), 1, 'just as big, and you can answer it');
+    assert.equal(await at({}, 0.2), 0, 'as good as invisible');
+    await panel.close();
+  });
+
   it('names the maker on both lines as soon as the app knows, with the pen away', async () => {
     const item = question({ worker_id: 'worker_123', made_by: 'mcp_rust_01234_56789' });
     const panel = await inApp(emptyService({ items: [item] }), false);

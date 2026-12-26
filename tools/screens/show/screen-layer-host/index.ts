@@ -308,6 +308,8 @@ export class ScreenLayerHostApp {
   private answers = new Map<string, { status: string; chosenId?: string }>();
   private questions: HTMLElement[] = [];
   private lastPlaces = '[]';
+  /** The answers are drawn a moment after their card. */
+  private drawn = new MutationObserver(() => this.reportQuestions());
   /** What is open at a card: one thing, at one card. */
   private openAt: { id: string; what: 'more' | 'why' | 'comments' } | null = null;
   private whyTextByItem = new Map<string, string>();
@@ -3203,7 +3205,13 @@ export class ScreenLayerHostApp {
     if (!this.screen || (!this.questions.length && this.lastPlaces === '[]')) return;
     const cards = this.questions.flatMap((card) => {
       const { x, y, width, height } = card.getBoundingClientRect();
-      if (!width || !height || !meet([0, 0, innerWidth, innerHeight], [x, y, width, height])) return [];
+      const isWhole = x >= 0 && y >= 0 && x + width <= innerWidth && y + height <= innerHeight;
+      // One that lies partly beside the screen takes your pointer only while you can reach an answer on it.
+      const reach = isWhole ? [card] : [...card.querySelectorAll('[data-decision-choice]:enabled')];
+      if (!width || !height || !reach.some((one) => {
+        const at = one.getBoundingClientRect();
+        return meet([0, 0, innerWidth, innerHeight], [at.x, at.y, at.width, at.height]);
+      })) return [];
       return [{ id: card.dataset.itemId, x, y, width, height }];
     });
     const places = JSON.stringify(cards);
@@ -3259,6 +3267,7 @@ export class ScreenLayerHostApp {
     }
     this.itemCleanups = [];
     this.questions = [];
+    this.drawn.disconnect();
     this.itemsLayerEl.innerHTML = '';
 
     for (const item of visibleItems) {
@@ -3458,9 +3467,10 @@ export class ScreenLayerHostApp {
           },
         });
         if (cleanup) this.itemCleanups.push(cleanup);
-        if (body.dataset.waiting && !isSingleFocusHidden && effectiveAlpha > 0) {
+        if (body.dataset.waiting && !isSingleFocusHidden && effectiveAlpha >= 0.5) {  // nobody answers what they can hardly see
           card.dataset.waiting = 'true';
           this.questions.push(card);
+          this.drawn.observe(body, { childList: true, subtree: true });
         }
         body.classList.add('sl-item-body');
         card.dataset.rendererOwner = rendererOwner;
