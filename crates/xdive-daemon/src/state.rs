@@ -6177,7 +6177,9 @@ impl DaemonState {
                                 let (res, failed) = if has_it { (None, None) } else {
                                     voice_bg.send_as_message(&key_bg, &w, || {
                                         let (res, failed) = crate::wake::go_on(&todo_argv, anew.as_ref(), |argv| {
-                                            let res = crate::wake::run_for(argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref(), peer_id.as_deref(), own.as_ref());
+                                            let is_here = || peer_id.as_ref().is_none_or(|id| inner.read().unwrap_or_else(|e| e.into_inner()).spawned_peers.contains_key(id));
+                                            let who = peer_id.as_deref().map(|id| (id, &is_here as &dyn Fn() -> bool));
+                                            let res = crate::wake::run_for(argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref(), who, own.as_ref());
                                             let failed = res.why_not(&ok_codes, &rules_bg);
                                             (res, failed)
                                         });

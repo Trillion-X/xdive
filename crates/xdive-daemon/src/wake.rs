@@ -2342,29 +2342,36 @@ pub(crate) fn started_here(pid: u32) -> Option<Option<String>> {
     STARTED.lock().unwrap_or_else(|e| e.into_inner()).get(&pid).cloned()
 }
 
-/// What a program says, read as it comes.
-struct Pours(Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>);
+/// What a program says, read as it comes, and kept until somebody has taken it.
+struct Pours(Arc<Mutex<Option<Vec<u8>>>>, mpsc::Receiver<()>);
 
 impl Pours {
     fn from(mut pipe: impl Read + Send + 'static) -> Self {
-        let (said, (tell, is_over)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel());
+        let (said, (tell, is_over)) = (Arc::new(Mutex::new(Some(Vec::new()))), mpsc::channel());
         let into = Arc::clone(&said);
         std::thread::spawn(move || {
             let mut part = [0u8; 8192];
             while let Ok(n @ 1..) = pipe.read(&mut part) {
-                into.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&part[..n]);
+                if let Some(said) = into.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    said.extend_from_slice(&part[..n]);
+                }
             }
             let _ = tell.send(());
         });
         Self(said, is_over)
     }
 
-    /// All of it, once the program is over. Something it left running may hold the pipe open for good, and is not waited for.
+    /// All of it, once the program is over. Something it left running may hold the pipe open for good. It is not waited for, and
+    /// what it still says is read and thrown away.
     fn all(self) -> String {
         let _ = self.1.recv_timeout(Duration::from_secs(3));
-        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
+        let said = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        String::from_utf8_lossy(&said.unwrap_or_default()).into_owned()
     }
 }
+
+/// Whose turn a program is, and whether they are still here.
+pub(crate) type Whose<'a> = (&'a str, &'a dyn Fn() -> bool);
 
 /// Execute `argv` with `stdin_text` on stdin, enforcing `timeout` without shell interpolation. It works in `folder`, when there
 /// is such a folder: not every program can be told in its words.
@@ -2380,7 +2387,7 @@ pub fn run_subprocess_once(
 
 pub(crate) fn run_for(
     argv: &[String], mut stdin_text: Option<&str>, timeout: Duration, extra_path: Option<&str>,
-    folder: Option<&Path>, who: Option<&str>, own: Option<&Value>,
+    folder: Option<&Path>, who: Option<Whose>, own: Option<&Value>,
 ) -> SubprocessResult {
     if argv.is_empty() || argv[0].trim().is_empty() {
         return SubprocessResult {
@@ -2426,7 +2433,11 @@ pub(crate) fn run_for(
             };
         }
     };
-    let _runs = Runs::now(child.id(), who);
+    let _runs = Runs::now(child.id(), who.map(|(who, _)| who));
+    // Whoever was taken out while it started was not yet among those that `end` stops.
+    if who.is_some_and(|(_, is_here)| !is_here()) {
+        let _ = child.kill();
+    }
 
     // Its words go in and its answer comes out at the same time. A pipe holds only so much, and neither waits for the other.
     if let (Some(input), Some(mut stdin)) = (stdin_text.map(String::from), child.stdin.take()) {
@@ -2901,7 +2912,7 @@ mod tests {
 
     #[test]
     fn whoever_is_taken_out_stops_in_the_middle_of_a_turn() {
-        let turn = std::thread::spawn(|| run_for(&["/bin/sleep", "30"].map(String::from), None, Duration::from_secs(40), None, None, Some("peer:turn:gone"), None));
+        let turn = std::thread::spawn(|| run_for(&["/bin/sleep", "30"].map(String::from), None, Duration::from_secs(40), None, None, Some(("peer:turn:gone", &|| true)), None));
         let (start, is_running) = (Instant::now(), || STARTED.lock().unwrap().values().flatten().any(|who| who == "peer:turn:gone"));
         while !is_running() && start.elapsed() < Duration::from_secs(10) { std::thread::sleep(Duration::from_millis(5)); }
         Runs::end("peer:turn:somebody-else");
@@ -2910,6 +2921,25 @@ mod tests {
         Runs::end("peer:turn:gone");
         let over = turn.join().unwrap();
         assert!(!over.timed_out && over.exit_code != Some(0) && start.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn whoever_is_taken_out_while_a_turn_starts_does_not_run_on() {
+        let start = Instant::now();
+        let over = run_for(&["/bin/sleep", "30"].map(String::from), None, Duration::from_secs(40), None, None, Some(("peer:turn:early", &|| false)), None);
+        assert!(!over.timed_out && over.exit_code != Some(0) && start.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn nothing_is_kept_of_what_a_program_says_after_its_words_were_taken() {
+        let (from, mut into) = std::io::pipe().unwrap();
+        let pours = Pours::from(from);
+        let kept = Arc::clone(&pours.0);
+        into.write_all(b"done").unwrap();
+        assert_eq!(pours.all(), "done");
+        // More than a pipe holds, so this only goes through while somebody still reads.
+        into.write_all(&[b'x'; 300_000]).unwrap();
+        assert!(kept.lock().unwrap().is_none());
     }
 
     #[test]
