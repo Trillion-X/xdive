@@ -149,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var handOver: HandOver?
     private var stepBack: StepBack?
     private var firstMinute: (guide: FirstMinuteGuide, window: GuideWindow, looks: Looks)?
+    private var firstAI: Task<Void, Never>?
     private var theatre: ShowTheatre?
     /// The first minute asks for this itself, in a step of its own.
     @MainActor private lazy var askToSee = AskToSee(state: state, isOnStage: { [weak self] in self?.firstMinute != nil }, comes: { [weak self] in self?.closePopover() })
@@ -398,6 +399,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if self.state.modelOffer != nil, self.state.chatgptSignIn == .unchecked { self.state.checkChatGPTPlan() }
                 self.state.connect()
             }
+            MainActor.assumeIsolated { waitForTheFirstAI() }
+        }
+    }
+
+    /// They went to get their first AI. As soon as one is on this Mac, xdive says so beside its icon, and the stage opens when they want it.
+    @MainActor private func waitForTheFirstAI() {
+        firstAI?.cancel()
+        guard state.waitsForFirstAI else { return }
+        firstAI = Task { [weak self] in
+            while (try? await Task.sleep(for: .seconds(4))) != nil {
+                let isHere = await Task.detached(priority: .utility) { !FirstMinuteInApp.found().isEmpty }.value
+                guard let self, state.waitsForFirstAI else { return }
+                if isHere, firstMinute == nil, state.tours.running == nil { return beginFirstMinute(from: FirstMinuteGuide.here) }
+            }
         }
     }
 
@@ -420,6 +435,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             world.end()
             self?.firstMinute = nil
             self?.isShown()
+            if guide.isHere { self?.state.waitsForFirstAI = false }
+            self?.waitForTheFirstAI()
+        }
+        guide.onStart = { [weak self] in
+            self?.state.waitsForFirstAI = false
+            self?.beginFirstMinute(from: FirstMinute.Beat.hello.rawValue)
         }
         // Without a screen there is nothing to see, and nobody to ask.
         guard let theatre = ShowTheatre(name: world.person, guide: guide) else { return }

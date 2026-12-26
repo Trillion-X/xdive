@@ -22,7 +22,8 @@ import XdiveCore
     private let send: ((ActorSeen, String) async -> Bool)?
     private let closePopover: () -> Void
     /// Every AI app here, also the ones that have xdive already.
-    private lazy var installed = HarnessCatalog.detectInstalled().filter { HarnessMCPInstaller.spec(for: $0.id) != nil }
+    private lazy var installed = Self.found()
+    nonisolated static func found() -> [HarnessStatus] { HarnessCatalog.detectInstalled().filter { HarnessMCPInstaller.spec(for: $0.id) != nil } }
     private var allApps: [HarnessDefinition] { installed.map(\.definition) }
     private let voice = SpeechModels()
     private lazy var profiles = ProfileSetupController(appState: state)
@@ -307,6 +308,10 @@ import XdiveCore
     }
 
     func clearTheIcon() { closePopover() }
+    func get(_ first: FirstMinuteLook.First) {
+        state.waitsForFirstAI = true
+        if let page = URL(string: first.page) { NSWorkspace.shared.open(page) }
+    }
     func remember(_ beat: FirstMinute.Beat?) {
         state.firstMinuteBeat = beat?.rawValue
         // Its eyes are open, or that waits for later: now it can be asked something.

@@ -107,39 +107,6 @@ struct StepsHand {
     }
 }
 
-/// No AI is on this Mac yet: your own cursor, and beside it the place of the first one, an outline that breathes until somebody is there.
-struct StepsAlone: View {
-    let name: String
-    let unit: CGFloat
-    let tint: Color
-    let isStill: Bool
-
-    var body: some View {
-        let look: CursorLook = MacLook.current.rows(), size = 2.4 * Double(unit), you = name.isEmpty ? "You" : name
-        let mine = Double(ShowPicture.wide(you, look, size: size)) - look.card.face * size, free = (look.card.x + 84) * size, apart = 26 * size
-        TimelineView(.animation(paused: isStill)) { clock in
-            let breath = isStill ? 0.5 : 0.5 - 0.5 * cos(clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3.2) / 3.2 * 2 * .pi)
-            ZStack(alignment: .topLeading) {
-                Color.clear
-                CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: you, open: true, faceWidth: 0) { EmptyView() }, size: size).position(x: 0, y: 0)
-                place(look.sized(size), size).foregroundStyle(.white.opacity(0.34 + 0.5 * breath)).scaleEffect(1 + 0.03 * breath, anchor: .topLeading).offset(x: mine + apart)
-            }
-            .frame(width: mine + apart + free, height: (look.card.y + look.card.height) * size)
-        }
-        .accessibilityHidden(true)
-    }
-
-    /// An arrow, a card and the round place of a face on it, in dashes.
-    private func place(_ look: CursorLook, _ size: Double) -> some View {
-        let (card, pointer) = (look.card, look.pointer), line = StrokeStyle(lineWidth: 1.5 * size, lineCap: .round, lineJoin: .round, dash: [3 * size, 3.6 * size])
-        return ZStack(alignment: .topLeading) {
-            PointerShape().stroke(style: line).frame(width: pointer.size.width, height: pointer.size.height).offset(x: -pointer.tip.x, y: -pointer.tip.y)
-            RoundedRectangle(cornerRadius: card.cornerRadius, style: .circular).strokeBorder(style: line).frame(width: 84 * size, height: card.height).offset(x: card.x, y: card.y)
-            Circle().strokeBorder(style: line).frame(width: card.face, height: card.face).offset(x: card.x + card.padding, y: card.y + (card.height - card.face) / 2)
-        }
-    }
-}
-
 /// An AI looks at one window after another, and the light goes with it (`StepsPlaces.looks`). When they allow it, it hops.
 struct StepsEyes: View {
     let places: StepsPlaces

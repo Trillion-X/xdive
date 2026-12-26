@@ -297,7 +297,6 @@ struct StepsView: View {
             // It stands by places of its own.
             case .talk: StepsTalk(guide: guide, places: places, tint: Self.you, isStill: isStill).offset(y: places.stage.size.height / 2 - places.middle.y)
             case .paste: StepsPaste(unit: 1.15 * unit, hand: called, line: guide.world.line, still: isStill || reduceMotion ? StepsPaste.pasted + 0.2 : nil)
-            case .alone: StepsAlone(name: guide.name, unit: unit, tint: Self.you, isStill: isStill || reduceMotion)
             case .name, .everybody: StepsName(name: $guide.name, unit: unit, tint: Self.you, isStill: isStill, isDone: card.shows == .everybody)
             case .nothing, .apps, .app: EmptyView()
             }

@@ -167,6 +167,7 @@ struct StepsApps: View {
             for (at, app) in apps.enumerated() {
                 var sign = signs[at]
                 sign.down = guide.leftOut.contains(app.id) ? 1 : 0
+                sign.rest = isNotFirst(app) && touched != app.id ? 1 : 0
                 goals[app.id] = isIn(app) ? .cursor(at: tips[at], size: size) : sign
             }
         case .app(let id):
@@ -246,6 +247,9 @@ struct StepsApps: View {
 
     // MARK: How they look
 
+    /// There is none here yet, and another one was chosen to come first. It sleeps until your pointer is on it.
+    private func isNotFirst(_ app: AIApp) -> Bool { guide.first.map { $0.id != app.id } ?? false }
+
     /// The AI they met is somebody by now.
     private func met(_ app: AIApp) -> AIHere? { shows == .everybody ? guide.met.flatMap { $0.appId == app.id ? $0 : nil } : nil }
     private func called(_ app: AIApp) -> String { met(app)?.name ?? app.name }
@@ -260,6 +264,7 @@ struct StepsApps: View {
         let awake = 1 - pose.rest, side: Double = pose.at.x < places.middle.x ? -1 : 1, leans = side * 15 * pose.rest
         let breath: Double = reduceMotion || still != nil ? 0 : pose.rest * sin(now * 1.5 + Double(at) * 1.9)
         let text = 9.5 * pose.size, alone = 1 - min(pose.out * 2.5, 1)
+        let isOut = isLeft || isNotFirst(app), sign = guide.look.sign, says = guide.first != nil ? sign.choose : isLeft ? sign.take : sign.leave
         return ZStack(alignment: .topLeading) {
             Ellipse().fill(.black.opacity(0.5)).frame(width: pose.side * 0.72, height: pose.side * 0.1).blur(radius: pose.side * 0.05)
                 .position(x: pose.at.x, y: pose.at.y + pose.side * 0.54).opacity(alone * (1 - pose.down))
@@ -283,7 +288,7 @@ struct StepsApps: View {
             .position(pose.at)
             VStack(spacing: 2 * pose.size) {
                 Text(app.name).font(.system(size: text, weight: .semibold)).foregroundStyle(.white.opacity(isLeft ? 0.5 : 0.55 + 0.45 * awake))
-                Text(isLeft ? guide.look.sign.take : guide.look.sign.leave).font(.system(size: text * 0.72, weight: .medium)).foregroundStyle(.white.opacity(0.7))
+                Text(says).font(.system(size: text * 0.72, weight: .medium)).foregroundStyle(.white.opacity(0.7))
                     .opacity(isTouched ? 1 : 0).offset(y: isTouched ? 0 : -3 * pose.size).animation(.smooth(duration: 0.18), value: isTouched)
             }
             .fixedSize()
@@ -298,8 +303,8 @@ struct StepsApps: View {
                     .position(x: pose.at.x, y: pose.at.y + pose.side * 0.15)
                     .disabled(guide.isBusy)
                     .accessibilityLabel(isLeft ? "\(app.name) stays out" : app.name)
-                    .accessibilityHint(isLeft ? guide.look.sign.take : guide.look.sign.leave)
-                    .accessibilityAddTraits(isLeft ? [] : .isSelected)
+                    .accessibilityHint(says)
+                    .accessibilityAddTraits(isOut ? [] : .isSelected)
             }
             if let bed {
                 Button {

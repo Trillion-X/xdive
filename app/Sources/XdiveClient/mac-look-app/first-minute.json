@@ -11,9 +11,14 @@
       "press": "Call one of them"
     },
     "hello-none": {
-      "title": "Hi {person}. Let’s bring your first AI.",
-      "text": "There’s no AI app on this Mac yet. One on another computer can come here, too.",
-      "press": "Show me how",
+      "title": "Hi {person}. Who should come first?",
+      "text": "Pick one. As soon as it’s on your Mac, I’ll bring it over.",
+      "press": "Get {first}",
+      "later": "Later"
+    },
+    "hello-here": {
+      "title": "{first} is here.",
+      "press": "Bring it over",
       "later": "Later"
     },
     "call-comes": { "title": "{app} is on its way.", "later": "Later" },
@@ -51,6 +56,7 @@
     "voice-heard": { "title": "", "text": "“{sample}”" },
     "you": { "title": "What should your AIs call you?", "press": "That’s me", "later": "Later" },
     "ready": { "title": "The stage is yours{, person}.", "press": "Show me around", "later": "I’ll look around myself" },
+    "bye-get": { "title": "Get {first} there.", "text": "As soon as it’s on your Mac, I’ll bring it over." },
     "bye": { "title": "I’m up here when you need me." }
   },
   "lights": {
@@ -63,7 +69,12 @@
     "you": { "dark": 0.86, "beam": 0.9, "pool": 0.6, "wide": 300, "on": { "x": 0.5, "y": 0.4 } },
     "ready": { "dark": 0.8, "beam": 0.9, "pool": 0.7, "wide": 640, "on": { "x": 0.5, "y": 0.38 } }
   },
-  "sign": { "leave": "Not this one", "take": "This one, too", "wake": "Wake {app}" },
+  "sign": { "leave": "Not this one", "take": "This one, too", "wake": "Wake {app}", "choose": "This one" },
+  "firsts": [
+    { "id": "claude-code", "name": "Claude", "page": "https://claude.com/download" },
+    { "id": "codex", "name": "Codex", "page": "https://chatgpt.com/codex" },
+    { "id": "antigravity", "name": "Antigravity", "page": "https://antigravity.google/download" }
+  ],
   "tints": { "claude-code": "#D97757", "claude-desktop": "#D97757", "codex": "#12A150", "gemini-cli": "#8B5CF6", "antigravity": "#38BDF8", "cursor": "#F59E0B", "opencode": "#EC4899" },
   "call": {
     "apps": ["claude-code", "codex", "gemini-cli", "cursor", "opencode", "antigravity", "amp", "qwen-code", "github-copilot-cli", "goose"],

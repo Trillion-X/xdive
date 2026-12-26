@@ -1294,6 +1294,11 @@ final class AppState: ObservableObject {
         get { defaults.string(forKey: "onboardingStep") }
         set { defaults.set(newValue, forKey: "onboardingStep") }
     }
+    /// They have no AI yet and went to get their first one. xdive says when one is here.
+    var waitsForFirstAI: Bool {
+        get { defaults.bool(forKey: "waitsForFirstAI") }
+        set { defaults.set(newValue, forKey: "waitsForFirstAI") }
+    }
     /// The first-run dry run: nil = not run, else what happened.
     @Published var demo: DemoState = .idle
     /// The first minute, until the person agreed to what is sent: only the service runs (`serveOnly`).

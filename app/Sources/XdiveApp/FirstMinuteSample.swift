@@ -42,6 +42,7 @@ import XdiveCore
         did.append("join \(app.id)")
         return troubles[app.id]
     }
+    func get(_ first: FirstMinuteLook.First) { did.append("get \(first.id)") }
     func callable(_ ids: [String]) -> [AIApp] { ids.filter(starts.contains).compactMap { id in here.first { $0.id == id } } }
     func call(_ app: AIApp, _ words: String) async -> String? {
         did.append("call \(app.id)")
@@ -91,8 +92,10 @@ import XdiveCore
 
     /// The guide as it stands when this card shows, on a stage of this size.
     static func guide(showing card: String, apps: Int = 3, stage: CGSize = CGSize(width: 1470, height: 956)) -> FirstMinuteGuide {
-        let beat = String(card.prefix { $0 != "-" }), then = card.dropFirst(beat.count + 1)
-        let world = SampleFirstMinute(apps: then == "none" ? 0 : apps)
+        let says = String(card.prefix { $0 != "-" }), then = card.dropFirst(says.count + 1)
+        // Two of them are said by day: their first AI is here, or they are on their way to it from the first step.
+        let beat = then == "here" ? FirstMinuteGuide.here : then == "get" ? "hello" : says
+        let world = SampleFirstMinute(apps: ["none", "get"].contains(then) ? 0 : then == "here" ? 1 : apps)
         if then == "ready" || ["hands", "eyes", "voice", "ready"].contains(beat) { world.here = world.here.map { var app = $0; app.isIn = true; return app } }
         if then == "anew" { world.chats = ([AIApp(HarnessDefinition(id: "claude-desktop", name: "Claude Desktop", category: "app"))], false) }
         if ["comes", "next", "failed"].contains(then) { world.starts = world.here.prefix(then == "next" ? 2 : 1).map(\.id) }
@@ -112,6 +115,9 @@ import XdiveCore
             (world.macSwitch, world.macWindows) = (CGRect(x: 900, y: 300, width: 38, height: 22), [CGRect(x: 500, y: 200, width: 480, height: 400)])
             guide.press()
         case "yes": guide.press()
+        case "get":
+            guide.press()
+            guide.stage = nil
         case "done", "answered":
             guide.said(to: "Juno", id: "juno")
             if then == "answered" { world.somebody?.says = "Let’s start small: what’s on your list today?" }

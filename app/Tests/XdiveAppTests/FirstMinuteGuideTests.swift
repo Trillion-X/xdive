@@ -206,8 +206,48 @@ import XdiveCore
         world.here = world.here.map { var app = $0; app.isIn = true; return app }
         card = try #require(guide(at: .hello).card)
         #expect(card.id == "hello-ready" && card.words.text == nil)
+    }
+
+    /// Whoever has no AI yet chooses their first one on the stage. Its maker's page opens, it's their desktop again, and xdive waits.
+    @Test func whoeverHasNoAIYetGoesAndGetsTheirFirst() throws {
         world.here = []
-        #expect(guide(at: .hello).card?.id == "hello-none")
+        let guide = guide(at: .hello), card = try #require(guide.card)
+        #expect(card.id == "hello-none" && card.shows == .apps && card.words.title.contains("Sam"))
+        #expect(guide.apps.map(\.id) == guide.look.firsts.map(\.id) && guide.first?.id == "claude-code" && card.words.press == "Get Claude")
+        guide.leave(guide.apps[1])
+        #expect(guide.first?.id == "codex" && guide.leftOut.isEmpty && guide.card?.words.press == "Get Codex", "one comes first, and the others only wait")
+        guide.press()
+        #expect(world.did.contains("get codex") && !world.did.contains { $0.hasPrefix("join") || $0.hasPrefix("call ") })
+        #expect(guide.minute.beat == .bye)
+        guide.stage = nil  // the lights are up
+        SampleFirstMinute.arrive(guide, from: 1)
+        let last = try #require(guide.card)
+        #expect(last.id == "bye-get" && !last.isOnStage && last.words.title == "Get Codex there." && last.words.press == nil)
+        // "Later" goes on as it does for everybody.
+        world.here = []
+        let later = self.guide(at: .hello)
+        later.goOn()
+        #expect(later.minute.beat != .hello && later.minute.beat != .bye)
+    }
+
+    /// It is here. xdive says so by day, beside its icon, and the stage only opens when they want it.
+    @Test func theFirstAIIsHere() throws {
+        func comes() -> (guide: FirstMinuteGuide, starts: () -> Int) {
+            let guide = FirstMinuteGuide(world: world, saved: FirstMinuteGuide.here)
+            var starts = 0
+            guide.onStart = { starts += 1 }
+            guide.begin(now: 0)
+            SampleFirstMinute.arrive(guide)
+            return (guide, { starts })
+        }
+        let (guide, starts) = comes(), card = try #require(guide.card)
+        #expect(card.id == "hello-here" && !card.isOnStage && !guide.isLit(.hello) && card.words.title == "\(world.here[0].name) is here.")
+        guide.press()
+        #expect(starts() == 1 && guide.minute.beat == .hello && !world.did.contains { $0.hasPrefix("join") }, "it comes over on the stage, not here")
+        let (later, never) = comes()
+        later.goOn()
+        SampleFirstMinute.arrive(later, from: 1)
+        #expect(never() == 0 && later.minute.beat == .bye && later.card?.id == "bye")
     }
 
     @Test func itStandsBesideThemAndGoesAlongWhenTheyMove() {
