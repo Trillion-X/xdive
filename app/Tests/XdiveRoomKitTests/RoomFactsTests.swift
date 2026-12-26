@@ -141,6 +141,30 @@ final class RoomFactsTests: XCTestCase {
         XCTAssertEqual(page.evaluateScript("names.every((name) => put[1].body.effects.hide_refs.includes(name))")?.toBool(), true)
     }
 
+    /// The page's key only turns the microphone the other way round, and the first time it takes a while to open. Whoever wants quiet
+    /// stays quiet all the same: when they say so twice, and when they say so before it is open.
+    func testWhoeverWantsQuietStaysQuiet() throws {
+        let page = try XCTUnwrap(JSContext())
+        page.exceptionHandler = { _, fault in XCTFail(fault?.toString() ?? "The script stopped") }
+        page.evaluateScript("""
+        var window = globalThis, navigator = {}, getComputedStyle = () => ({ display: 'none' }), setInterval = () => 0, told = [], sees = [];
+        window.webkit = { messageHandlers: { xdiveRoom: { postMessage: (word) => { if (word.kind === 'state') told.push(word.voice); } } } };
+        var MutationObserver = class { constructor(then) { this.then = then; } observe() { sees.push(this.then); } };
+        var isOpen = false, hasMicrophone = false;
+        const turn = (on) => { isOpen = on; sees.forEach((then) => then()); };
+        const key = { classList: { contains: () => isOpen }, click() { if (hasMicrophone) turn(!isOpen); } };
+        const opens = () => { hasMicrophone = true; turn(true); };
+        const names = new Set(), whole = { append() {}, classList: { add: (name) => names.add(name), remove: (name) => names.delete(name), contains: (name) => names.has(name) } };
+        var document = { readyState: 'complete', createElement: () => ({}), getElementById: (id) => id === 'btnDockVoice' ? key : null, querySelectorAll: () => [], documentElement: whole };
+        """)
+        page.evaluateScript(RoomPageScript.source)
+        func isOpen(after calls: String) -> Bool? { page.evaluateScript("\(calls); isOpen")?.toBool() }
+        XCTAssertEqual(isOpen(after: "__xdiveRoom.voice(true); __xdiveRoom.voice(false); opens()"), false, "It opened after they wanted quiet")
+        XCTAssertEqual(isOpen(after: "__xdiveRoom.voice(true); __xdiveRoom.voice(true)"), true)
+        XCTAssertEqual(isOpen(after: "__xdiveRoom.voice(false); __xdiveRoom.voice(false)"), false, "The second word for quiet opened it")
+        XCTAssertEqual(page.evaluateScript("told.join()")?.toString(), "false,true,false", "The phone hears of every change at once")
+    }
+
     func testAnswersTravelOnlyToWhoeverAsked() async throws {
         let server = try await RoomServer()
         let client = await RoomTransportClient(actionQueue: SurfaceActionQueue(storageKey: "room.test.\(UUID().uuidString)"))
