@@ -121,12 +121,12 @@ public final class RoomPage: NSObject, ObservableObject {
 
     // MARK: What the phone asks
 
-    /// Opens the microphone, or closes it. The page asks the phone for it, and only this press lets it have it.
-    public func pressVoice() {
+    /// Opens the microphone, or closes it. The page asks the phone for it, and only this lets it have it.
+    public func turnVoice(on isOn: Bool) {
         said = nil
-        wantsVoiceUntil = Date().addingTimeInterval(20)
-        isMicrophoneRefused = !isVoiceOn && AVAudioApplication.shared.recordPermission == .denied
-        if !isMicrophoneRefused { run("voice()") }
+        wantsVoiceUntil = isOn ? Date().addingTimeInterval(20) : .distantPast
+        isMicrophoneRefused = isOn && AVAudioApplication.shared.recordPermission == .denied
+        if !isMicrophoneRefused { run("voice(on)", ["on": isOn]) }
     }
 
     public func quiet(_ isQuiet: Bool) { run("quiet(on)", ["on": isQuiet]) }

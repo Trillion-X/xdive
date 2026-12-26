@@ -144,26 +144,28 @@ public final class LiveRoom: ObservableObject {
 
     // MARK: The three keys
 
-    public func pressVoice() {
+    public func pressVoice() { turnVoice(on: !isVoiceOn) }
+
+    /// Says outright whether the room hears them, so who asks for quiet twice stays quiet. It also counts while their voice rests.
+    public func turnVoice(on isOn: Bool) {
         guard mayAct else { return }
+        isVoiceResting = false
         guard transport.activeRoomURL != nil else {
-            transport.setMicLive(!transport.isMicLive)
-            return feel(transport.isMicLive ? .voiceOn : .voiceOff)
+            transport.setMicLive(isOn)
+            return feel(isOn ? .voiceOn : .voiceOff)
         }
-        if !page.isVoiceOn { usesMicrophone(true) }
-        page.pressVoice()
+        // The page never tells of a microphone that was shut before it was open, so it's given back here.
+        if isOn || !page.isVoiceOn { usesMicrophone(isOn) }
+        page.turnVoice(on: isOn)
         if page.isMicrophoneRefused { usesMicrophone(false); feel(.wrong) }
     }
 
     /// While the person talks to somebody else, the room doesn't hear them. It hears them again after, if it did before.
     public func rest(_ isResting: Bool) {
         if isResting, isVoiceOn {
+            turnVoice(on: false)
             isVoiceResting = true
-            pressVoice()
-        } else if !isResting, isVoiceResting {
-            isVoiceResting = false
-            if !isVoiceOn { pressVoice() }
-        }
+        } else if !isResting, isVoiceResting { turnVoice(on: true) }
     }
 
     public func pressDraw() {
@@ -253,7 +255,7 @@ public final class LiveRoom: ObservableObject {
             if !isMore {
                 isDrawing = false
                 // The page leaves an open microphone open. Who may only watch is not heard.
-                if page.isVoiceOn { page.pressVoice() }
+                page.turnVoice(on: false)
             }
             feel(isMore ? .mayMore : .mayLess)
         case .asked: feel(.asked)

@@ -64,6 +64,9 @@ enum RoomPageScript {
       document.documentElement.classList.add('xdive-phone');
 
       const voiceOn = () => !!at('btnDockVoice')?.classList.contains('is-active');
+      // What the phone last wanted of the microphone. It may open late, when they want quiet again: then it's shut in the same moment.
+      let wanted = null;
+      const heed = () => { if (wanted === false && voiceOn()) at('btnDockVoice').click(); look(); };
       const pieces = () => at('btnDockVoice') && at('remoteVideo') && at('stage') && layer && send;
 
       // Where the shared picture is in the page, in its own points.
@@ -126,12 +129,14 @@ enum RoomPageScript {
         toast = at('toast');
         if (toast) new MutationObserver(() => { if (toast.classList.contains('show')) tell('said', { words: toast.textContent || '' }); })
           .observe(toast, { attributes: true, attributeFilter: ['class'], childList: true });
+        // The clock of a page nobody sees runs slowly, so the phone hears of the microphone the moment it changes.
+        if (at('btnDockVoice')) new MutationObserver(heed).observe(at('btnDockVoice'), { attributes: true, attributeFilter: ['class'] });
         setInterval(look, 200); setInterval(listen, 80); setInterval(shine, 900);
         let tries = 0;
         const own = setInterval(() => {
           tries += 1;
           if (pieces()) { clearInterval(own); tell('ready', {}); }
-          else if (tries > 60) { clearInterval(own); document.documentElement.classList.remove('xdive-phone'); tell('own', {}); }
+          else if (tries > 60) { clearInterval(own); wanted = null; document.documentElement.classList.remove('xdive-phone'); tell('own', {}); }
         }, 250);
       };
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch); else watch();
@@ -148,7 +153,8 @@ enum RoomPageScript {
       };
 
       window.__xdiveRoom = {
-        voice() { at('btnDockVoice')?.click(); },
+        // On or off as the phone wants it, however often it says so. Where the page shows keys of its own, the last word is theirs.
+        voice(on) { wanted = document.documentElement.classList.contains('xdive-phone') ? on : null; if (voiceOn() !== on) at('btnDockVoice')?.click(); },
         quiet(on) { isQuiet = on; for (const voice of document.querySelectorAll('audio')) voice.muted = on; },
         show(index) { document.querySelectorAll('.surface-btn')[index]?.click(); },
         // This person's own pointer, on everybody's screen.
