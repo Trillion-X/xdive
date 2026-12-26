@@ -5,11 +5,11 @@ import XdiveCore
 
 struct TourLook: LookRows {
     static var key: String { "tour" }
-    struct Seconds: Codable, Sendable { var looks, reads, letter, finds, waits, circles: Double }
+    struct Seconds: Codable, Sendable { var looks, aims, brings, reads, letter, finds, waits, key, circles, visits: Double }
     struct Words: Codable, Sendable {
-        var show, go_on, done, stop, missing, by: String
+        var show, go_on, done, stop, missing, by, somebody: String
     }
-    var beam, music, air: Double
+    var dark, beam, music, air, keys: Double
     var seconds: Seconds
     var words: Words
 }
@@ -76,15 +76,19 @@ enum TourFact: Equatable, Sendable {
     func begins()
     /// Where this is now. Nil: it isn't to be seen.
     func place(of target: Tour.Target) -> CGRect?
-    /// What the eye takes for it, in its own shape: a field with the box it stands in, a card with its corners. And what the light falls
-    /// on: that, or the small window it is in. Half a window in the light looks torn.
-    func shape(of target: Tour.Target, at place: CGRect) -> (thing: LitThing, lit: LitThing)
+    /// What the eye takes for it, in its own shape: a field with the box it stands in, a card with its corners. And all it belongs to, like
+    /// the small window it is in: no words lie over that.
+    func shape(of target: Tour.Target, at place: CGRect) -> (thing: LitThing, all: CGRect)
+    /// Whose cursor a step is about.
+    func name(of target: Tour.Target?) -> String?
     /// The screen a step needs opens.
     func open(_ screen: String)
     func press(_ target: Tour.Target)
     func write(_ text: String, into target: Tour.Target) async
     /// Something with a name on the screen, to go round. Nil: there is nothing, or nobody may look.
     func something() async -> HandThing?
+    /// The room opens as with its keys, and closes again. It doesn't count as the person's own visit.
+    func visit(_ isOpen: Bool)
     /// The keycaps of a shortcut, and which modifiers are down now.
     func keys(_ shortcut: String) -> [String]
     var held: NSEvent.ModifierFlags { get }
@@ -96,25 +100,34 @@ enum TourFact: Equatable, Sendable {
     func ask(_ request: [String: Any]) async -> [String: Any]?
 }
 
-/// Shows somebody round in xdive. It lights one thing, flies there, says it, and presses it for them. Which step comes now is said by
-/// the service, from what is true here: so a press that did nothing ends no step, and what is true already is left out.
-@MainActor final class TourGuide {
-    /// What the stage shows.
+/// Shows somebody round in xdive. In the dark it doesn't talk about things, it does them: it presses, writes or holds the keys, the light
+/// goes on to what comes of that, and a few big words say what it was. Then it is day and the person's turn, and a small card at its
+/// cursor says once more what is theirs to do. Which step comes now is said by the service, from what is true here: so a press that did
+/// nothing ends no step, and what is true already is left out.
+@MainActor final class TourGuide: ObservableObject {
     struct Light: Equatable {
         /// Dark round `thing`. Else it is day.
         var isDark = false
-        /// When it means no thing, the light falls on what is said: on its card.
+        /// When it means no thing, the lamp is on what stands on the stage.
         var thing: LitThing?
+    }
+    /// What stands in the dark, big. Places are in the points all screens share.
+    struct Stage: Equatable {
+        var says: GuideCard?
+        /// The keys a step is about, and those that are down.
+        var keys: [String] = [], down: Set<String> = []
+        var places = TourPlaces()
     }
 
     let pointer: GuideCursor
     let look: TourLook
+    @Published private(set) var stage = Stage()
     private let world: any TourWorld
     private(set) var tour: Tour?
     private(set) var step: Tour.Step?
     /// The pens are out.
     var isDrawing: Bool { told?["drawing"] == .yes(true) }
-    /// A step is done, and where it was. Its cursor presses something.
+    /// A step is done, and where it was. Its cursor presses something, or one of the big keys goes down.
     var onDone: ((CGPoint) -> Void)?
     var onPress: ((CGPoint) -> Void)?
     var onEnd: (() -> Void)?
@@ -122,18 +135,25 @@ enum TourFact: Equatable, Sendable {
     var onCircle: (((thing: HandThing, way: [CGPoint])?) -> Void)?
 
     private var now = 0.0, isFirst = true, isLast = false
-    /// Where the thing is, when it was there last, and since when its words can be read.
-    private var thing: CGRect?, shape: (thing: LitThing, lit: LitThing)?, seen = 0.0, reads: Double?
-    private var isActing = false, hasActed = false, hasOpened = false
-    /// Before it is their turn to circle something, it does that itself, round something that is really there.
-    private enum Example: Equatable {
-        case looks, goes(HandThing), draws(HandThing), drawn(HandThing)
-        var thing: HandThing? { switch self { case .looks: nil; case .goes(let thing), .draws(let thing), .drawn(let thing): thing } }
-        var isDone: Bool { if case .drawn = self { true } else { false } }
+    /// Where the thing is, what of it is lit, and when that was there last.
+    private var thing: CGRect?, shape: (thing: LitThing, all: CGRect)?, seen = 0.0
+    /// Since when its cursor is on what it presses, since when that is done, and since when its words can be read.
+    private var aims: Double?, acted: Double?, reads: Double?
+    private var isActing = false, hasOpened = false
+    /// The screen that its press has opened, and what is true since. The service hears that when the words about it are read, and it
+    /// counts then, whatever became of it.
+    private var brought: Tour.Target?, came: [String: TourFact]?
+    /// Before it is their turn to hold keys, it shows what they do: they go down one after another, and it goes round something that is
+    /// really there, or the room opens for a moment.
+    private struct Example: Equatable {
+        enum At { case looks, holds, shows, done }
+        var at: At, since: Double, thing: HandThing?
     }
     private var example: Example?, way: [CGPoint] = [], isCircled = false
     /// They pressed "Show me", or want to go on.
     private var isAsked = false, goesOn = false
+    /// Whom the step is about. The name stays when they have just gone.
+    private var who: String?
     /// What the service knows, and how often it didn't answer.
     private var told: [String: TourFact]?, isTelling = false, failed = 0
 
@@ -162,30 +182,34 @@ enum TourFact: Equatable, Sendable {
     }
 
     private func end() {
-        (step, thing) = (nil, nil)
         forget()
+        (step, thing, shape) = (nil, nil, nil)
         pointer.say(nil)
+        stage = Stage()
         onEnd?()
     }
 
     private func begins(_ next: Tour.Step, isLast: Bool) {
         isFirst = step == nil
-        if step != nil { onDone?(thing.map { CGPoint(x: $0.midX, y: $0.midY) } ?? pointer.glide.current) }
-        (step, self.isLast, thing, seen, reads, told) = (next, isLast, nil, now, nil, nil)
-        (isActing, hasActed, hasOpened, isAsked, goesOn) = (false, false, false, false, false)
+        if step != nil { onDone?(shape.map { CGPoint(x: $0.thing.frame.midX, y: $0.thing.frame.midY) } ?? pointer.glide.current) }
         forget()
+        (step, self.isLast, thing, shape, seen, reads, told) = (next, isLast, nil, nil, now, nil, nil)
+        (isActing, aims, acted, brought, came, hasOpened, isAsked, goesOn) = (false, nil, nil, nil, nil, false, false, false)
+        (stage.says, who) = (nil, nil)  // what was said goes with what it was about
         world.begins()
         pointer.show(true)
-        if next.keys == "talk", !world.isListening { find(for: next) }
+        if next.keys != nil, !world.isListening { shows(next) }
         _ = look(now: now)
     }
 
-    private func find(for step: Tour.Step) {
-        example = .looks
+    private func shows(_ step: Tour.Step) {
+        let isRoom = step.keys == "room"
+        example = Example(at: isRoom ? .holds : .looks, since: now, thing: nil)
+        guard !isRoom else { return }
         Task { [weak self, world] in
             let thing = await world.something()
-            guard let self, self.step?.id == step.id, example == .looks else { return }
-            example = thing.map(Example.goes)
+            guard let self, self.step?.id == step.id, example?.at == .looks else { return }
+            example = Example(at: .holds, since: self.now, thing: thing)
             way = thing.map { Self.way(round: $0.rect, air: look.air) } ?? []
         }
     }
@@ -198,10 +222,37 @@ enum TourFact: Equatable, Sendable {
         }
     }
 
+    /// The keys go down one after another. Then it goes round what it has found, or into the room.
+    private func goOn(_ example: Example, _ step: Tour.Step) {
+        let passed = now - example.since, caps = world.keys(step.keys ?? "")
+        switch example.at {
+        case .holds:
+            let many = min(Int(passed / look.seconds.key), caps.count)
+            if many > stage.down.count, let place = stage.places.key(many - 1, of: caps.count) { onPress?(CGPoint(x: place.midX, y: place.midY)) }
+            stage.down = Set(caps.prefix(many))
+            guard passed > look.seconds.key * Double(caps.count + 1), !pointer.isFlying, !pointer.glide.isMoving else { return }
+            self.example = Example(at: .shows, since: now, thing: example.thing)
+            if step.keys == "room" { world.visit(true) } else if let thing = example.thing {
+                isCircled = true
+                onCircle?((thing, way))
+                pointer.draw(along: way, in: look.seconds.circles, now: now)
+            }
+        case .shows:
+            guard step.keys == "room" ? passed > look.seconds.visits : !pointer.isDrawing else { return }
+            if step.keys == "room" { world.visit(false) }
+            self.example?.at = .done
+            stage.down = []
+        case .looks, .done: break
+        }
+    }
+
     /// Its example is over, and what it drew goes.
     private func forget() {
         pointer.stopDrawing()
+        // Whoever holds the keys now is in the room by themselves.
+        if step?.keys == "room", example?.at == .shows, down.isEmpty { world.visit(false) }
         example = nil
+        stage.down = []
         clear()
     }
     private func clear() {
@@ -213,21 +264,42 @@ enum TourFact: Equatable, Sendable {
     func look(now: Double = BuddyModel.now) -> Double {
         self.now = now
         guard let step else { return 1 }
-        tell(world.facts, about: step)
+        let facts = world.facts
+        if let acted, step.act?.does == .press, brought == nil, now - acted <= look.seconds.brings { follow(facts) }
+        if let came, hasRead || goesOn {
+            self.came = nil
+            tell(came, about: step)
+        } else if came == nil { tell(facts, about: step) }
         thing = step.target.flatMap(world.place)
-        shape = step.target.flatMap { target in thing.map { world.shape(of: target, at: $0) } }
-        if thing != nil || step.target == nil { seen = now } else if !hasOpened, let screen = step.target?.screen {
+        shape = brought.flatMap(shown) ?? step.target.flatMap(shown)
+        if shape != nil || step.target == nil { seen = now } else if !hasOpened, let screen = step.target?.screen {
             hasOpened = true
             world.open(screen)
         }
         // They are quicker than its example, or it is their turn now.
-        if example?.isDone == false, !down.isEmpty { forget() } else if isTheirTurn { clear() }
+        if let example, example.at != .done, !down.isEmpty { forget() } else if isTheirTurn { clear() } else if let example { goOn(example, step) }
+        sets()
         // What they are about to press stays where it is, until the step is another one or xdive presses something itself.
         let stays = pointer.isUnderTheHand && !isActing && !wantsToAct && pointer.card?.id.hasPrefix(step.id) == true
         if !stays, !pointer.isDrawing { pointer.stand(at: spot, now: now) }
         settle()
-        return step.keys == nil ? look.seconds.looks : look.seconds.looks / 2
+        return step.keys == nil && acted == nil ? look.seconds.looks : look.seconds.looks / 2
     }
+
+    /// The light goes on to what its press has opened. A small window has parts with names of their own: all of it is meant, the biggest.
+    private func follow(_ facts: [String: TourFact]) {
+        var new: [String] = []
+        if case .screens(let open) = facts["open"], case .screens(let were)? = told?["open"] { new = open.filter { !were.contains($0) } }
+        // Whoever closes it again at once has had it open all the same.
+        if came == nil || !new.isEmpty { came = facts }
+        var most: CGFloat = 0
+        for one in new {
+            let screen = Tour.Target(from: .words, screen: one)
+            guard let place = world.place(of: screen), place.width * place.height > most else { continue }
+            (brought, most) = (screen, place.width * place.height)
+        }
+    }
+    private func shown(_ target: Tour.Target) -> (thing: LitThing, all: CGRect)? { world.place(of: target).map { world.shape(of: target, at: $0) } }
 
     /// The service hears what is true whenever that changes, and says which step comes.
     private func tell(_ facts: [String: TourFact], about step: Tour.Step) {
@@ -258,67 +330,71 @@ enum TourFact: Equatable, Sendable {
 
     /// The keys that are down now, by their caps.
     private var down: Set<String> { GuideCard.down(world.held) }
-    private var isMissing: Bool { step?.target != nil && thing == nil && now - seen > look.seconds.finds }
+    private var isMissing: Bool { step?.target != nil && shape == nil && now - seen > look.seconds.finds }
     /// Long words take longer.
     private var toRead: Double { max(look.seconds.reads, Double((step?.title.count ?? 0) + (step?.body?.count ?? 0)) * look.seconds.letter) }
+    private var hasRead: Bool { reads.map { now - $0 > toRead } ?? false }
     /// It was said long ago, and still it isn't done.
     private var hasWaited: Bool { !isActing && reads.map { now - $0 > toRead + look.seconds.waits } ?? false }
     /// Then it is their turn, and they see everything again. With keys to hold that is once they have read which.
-    private var isTheirTurn: Bool { hasWaited || step?.keys != nil && (!down.isEmpty || reads.map { now - $0 > toRead } ?? false) }
-    /// What it writes for them stands there before it speaks. What it presses, it presses when they have read why.
-    private var wantsToAct: Bool {
-        guard let act = step?.act, !hasActed, thing != nil else { return false }
-        return isAsked || !world.isListening && (act.does == .type || reads.map { now - $0 >= toRead } ?? false)
-    }
+    private var isTheirTurn: Bool { hasWaited || step?.keys != nil && (!down.isEmpty || hasRead) }
+    /// It presses and writes for them as soon as it is there. Who listens to their Mac says when.
+    private var wantsToAct: Bool { step?.act != nil && acted == nil && thing != nil && (isAsked || !world.isListening) }
 
     var light: Light {
         guard step != nil, !isTheirTurn, !world.isCovered else { return Light() }
         if let round = example?.thing?.rect { return Light(isDark: true, thing: LitThing(round.insetBy(dx: -look.air / 2, dy: -look.air / 2), corner: look.air / 2)) }
-        return Light(isDark: true, thing: step?.target == nil ? pointer.lit : shape?.lit)
+        return Light(isDark: true, thing: shape?.thing)
+    }
+
+    /// What stands on the stage, and where: on the screen all this is on, and never on what is lit.
+    private func sets() {
+        let isDark = light.isDark, round = example?.thing?.rect, place = round ?? shape?.all ?? world.icon ?? .null
+        var next = stage
+        next.keys = isDark ? step?.keys.map(world.keys) ?? [] : []
+        if !isDark { next.says = nil }
+        if let screen = world.screens.first(where: { $0.all.contains(CGPoint(x: place.midX, y: place.midY)) }) ?? world.screens.first {
+            next.places.go(on: screen.all, clearOf: round ?? shape?.all, keys: next.keys.count, size: look.keys)
+        }
+        if next != stage { stage = next }
     }
 
     private var spot: (tip: CGPoint, onLeft: Bool) {
-        guard let thing else {
-            guard step?.target == nil else { return (pointer.home, false) }
-            switch example {
-            case .looks: return (pointer.glide.target, pointer.onLeft)  // one moment
-            case .goes: return (way.first ?? pointer.glide.target, pointer.onLeft)
-            case .draws(let round), .drawn(let round): return pointer.spot(beside: round.rect.insetBy(dx: -look.air, dy: -look.air))
-            case nil: break
-            }
-            // It means no place: the middle of the screen it lives on.
-            let screen = pointer.screen(of: world.icon ?? .null)
-            return (CGPoint(x: screen.midX - 150, y: screen.midY - 90), false)
-        }
         // On the thing it presses, and in the beginning of what it writes.
-        if isActing || wantsToAct { return (CGPoint(x: min(thing.midX, thing.minX + 46), y: thing.midY), pointer.onLeft) }
+        if isActing || wantsToAct, let thing { return (CGPoint(x: min(thing.midX, thing.minX + 46), y: thing.midY), pointer.onLeft) }
+        let isDark = light.isDark
         // Beside all of it: nothing of that is covered.
-        return pointer.spot(beside: shape.map { thing.union($0.thing.frame) } ?? thing)
+        if let shape { return pointer.spot(beside: step?.target?.from == .cursor ? shape.all : shape.thing.frame, hasCard: !isDark) }
+        guard step?.target == nil else { return (pointer.home, false) }
+        if let example {
+            if example.at == .looks { return (pointer.glide.target, pointer.onLeft) }  // one moment
+            if example.at != .done, let first = way.first { return (first, pointer.onLeft) }
+            if let round = example.thing?.rect { return pointer.spot(beside: round.insetBy(dx: -look.air, dy: -look.air), hasCard: !isDark) }
+        }
+        // It means no place: at the corner of the last of its keys, so that one can read them, and by day in the middle of the screen it lives on.
+        if isDark { return (stage.places.key(stage.keys.count - 1, of: stage.keys.count).map { CGPoint(x: $0.maxX - 10, y: $0.maxY - 8) } ?? stage.places.middle, false) }
+        let screen = pointer.screen(of: world.icon ?? .null)
+        return (CGPoint(x: screen.midX - 150, y: screen.midY - 90), false)
     }
 
-    /// It is there: now the words, or the press.
+    /// It is there: now the press, or the words.
     private func settle() {
-        guard let step, !pointer.isFlying else { return }
-        if isActing { return }
+        guard let step, !pointer.isFlying, !isActing else { return }
         if wantsToAct, let act = step.act, let target = step.target {
             guard !pointer.glide.isMoving else { return }  // on the thing first
+            aims = aims ?? now
+            guard now - (aims ?? now) >= look.seconds.aims else { return }
             isActing = true
-            pointer.say(nil)
             Task { await self.act(act, on: target, in: step) }
             return
         }
-        switch example {
-        case .looks: return
-        case .goes(let round):
-            guard !pointer.glide.isMoving else { return }  // where it begins first
-            (example, isCircled) = (.draws(round), true)
-            onCircle?((round, way))
-            return pointer.draw(along: way, in: look.seconds.circles, now: now)
-        case .draws(let round): return example = .drawn(round)  // and now beside it
-        case .drawn, nil: break
-        }
+        guard example == nil || example?.at == .done, step.target == nil || shape != nil || isMissing else { return }
+        // First what comes of its press, then the words.
+        if let acted, step.act?.does == .press, brought == nil, now - acted <= look.seconds.brings { return }
         reads = reads ?? now
-        pointer.say(card(step))
+        let card = card(step), isDark = light.isDark
+        if stage.says != (isDark ? card : nil) { stage.says = isDark ? card : nil }
+        pointer.say(isDark ? nil : card)
     }
 
     private func act(_ act: Tour.Act, on target: Tour.Target, in step: Tour.Step) async {
@@ -328,26 +404,94 @@ enum TourFact: Equatable, Sendable {
         try? await Task.sleep(for: .seconds(0.16))
         // They were quicker, and what was pressed twice would be closed again.
         guard self.step?.id == step.id, act.does == .type || world.facts == told else { return }
-        hasActed = true
         switch act.does {
         case .press: world.press(target)
         case .type: await world.write(act.text ?? "", into: target)
         }
+        (acted, reads) = (now, nil)  // what it says now is new
     }
 
     private func card(_ step: Tour.Step) -> GuideCard {
         let words = look.words
         guard !isMissing else { return GuideCard(id: "\(step.id)-missing", title: words.missing, press: words.go_on, later: words.stop) }
-        let shows = step.act != nil && !hasActed, isEnd = isLast && step.waitsForAClick
-        return GuideCard(id: step.id, title: step.title, text: step.body, note: isFirst ? tour?.by.map { words.by.replacingOccurrences(of: "{who}", with: $0) } : nil,
+        let shows = step.act != nil && acted == nil, isEnd = isLast && step.waitsForAClick
+        return GuideCard(id: step.id, title: filled(step.title), text: step.body.map(filled), note: isFirst ? tour?.by.map { words.by.replacingOccurrences(of: "{who}", with: $0) } : nil,
                          press: isEnd ? words.done : shows ? words.show : step.waitsForAClick || hasWaited ? words.go_on : nil, later: isEnd ? nil : words.stop,
                          keys: step.keys.map(world.keys) ?? [], held: step.keys == nil ? [] : down)
     }
 
-    /// The one button on its card.
+    /// `{who}` is whoever the step is about.
+    private func filled(_ words: String) -> String {
+        guard words.contains("{who}") else { return words }
+        who = world.name(of: step?.target) ?? who
+        let words = words.replacingOccurrences(of: "{who}", with: who ?? look.words.somebody)
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    /// The one button there is.
     func press() {
         guard let step else { return }
-        if step.act != nil, !hasActed, !isMissing { isAsked = true } else { goesOn = true }
+        if step.act != nil, acted == nil, !isMissing { isAsked = true } else { goesOn = true }
         _ = look(now: now)
+    }
+}
+
+/// Where the words and the keys stand in the dark: where they do in the steps, and never on what is lit. In the points all screens share.
+struct TourPlaces: Equatable {
+    /// How many times as big as in the rows everything on this stage is.
+    private(set) var unit = 1.0
+    private(set) var words = CGRect.zero
+    private var keys = CGRect.zero, screen = CGRect.zero
+
+    /// Where a thing stands that is about no place.
+    var middle: CGPoint { CGPoint(x: screen.midX, y: screen.minY + screen.height * 0.4) }
+
+    /// One key of so many.
+    func key(_ at: Int, of many: Int) -> CGRect? {
+        guard (0..<many).contains(at) else { return nil }
+        let wide = keys.width / Double(many)
+        return CGRect(x: keys.minX + wide * Double(at), y: keys.minY, width: wide, height: keys.height)
+    }
+    /// The row they all stand in.
+    var row: CGRect { keys }
+    /// Around the words, with room for the shadow under their letters.
+    var glow: Double { 30 * unit }
+    var page: CGRect { words.insetBy(dx: -glow, dy: -glow) }
+    /// For the lamp, when the light is on no thing.
+    var lit: CGRect { keys.isEmpty ? CGRect(x: middle.x - 150 * unit, y: middle.y - 50 * unit, width: 300 * unit, height: 100 * unit) : keys }
+
+    /// `thing`: what is lit, with all it belongs to. The words stay where they are as long as nothing of that is under them.
+    mutating func go(on screen: CGRect, clearOf thing: CGRect?, keys many: Int, size: Double) {
+        let had: CGRect? = self.screen == screen && words.width > 0 ? words : nil
+        (self.screen, unit, keys) = (screen, ShowStage.unit(of: screen.size), .zero)
+        let air = 60 * unit, edge = 40 * unit, one = CGSize(width: 70 * size * unit, height: 46 * size * unit), wide = one.width * Double(many)
+        if many > 0 {
+            // Beside what they are about, else where things stand on the stage.
+            let x: Double = if let thing { thing.maxX + air + wide + edge <= screen.maxX ? thing.maxX + air : thing.minX - air - wide } else { middle.x - wide / 2 }
+            let y = min(max((thing?.midY ?? middle.y) - one.height / 2, screen.minY + edge * 2), screen.maxY - edge - one.height)
+            keys = CGRect(x: max(x, screen.minX + edge), y: y, width: wide, height: one.height)
+        }
+        if let free = room(clearOf: [thing, many > 0 ? keys : nil].compactMap { $0 }, had) { return words = free }
+        // No room beside all of that: the words beside the thing, and the keys over them.
+        words = room(clearOf: [thing].compactMap { $0 }, had) ?? CGRect(x: screen.midX - 470 * unit, y: screen.minY + screen.height * 0.645, width: 940 * unit, height: 290 * unit)
+        if many > 0 { keys.origin = CGPoint(x: words.midX - wide / 2, y: words.minY > screen.midY ? middle.y - one.height / 2 : words.maxY + air / 2) }
+    }
+
+    /// Where the words have room, with some air around everything in `things`. `had`: where they are, which is best as long as it is free.
+    private func room(clearOf things: [CGRect], _ had: CGRect?) -> CGRect? {
+        let air = 60 * unit, edge = 40 * unit, most: Double = min(940 * unit, screen.width - 2 * edge), high = 290 * unit
+        let taken = things.map { $0.insetBy(dx: -air, dy: -air / 2) }
+        func isFree(_ place: CGRect) -> Bool { taken.allSatisfy { !$0.insetBy(dx: 0.5, dy: 0.5).intersects(place) } }  // side by side is free
+        if let had, isFree(had) { return had }
+        let left: Double = (taken.map(\.minX).min() ?? 0) - screen.minX - edge, right: Double = screen.maxX - edge - (taken.map(\.maxX).max() ?? 0)
+        /// In the middle, or in what is left beside the thing.
+        func at(_ y: Double) -> [CGRect] {
+            let beside: [(from: Double, room: Double)] = [(screen.minX + edge, left), (screen.maxX - edge - right, right)]
+            return ([(screen.midX - most / 2, most)] + beside.filter { $0.room >= 600 * unit }).map { from, room in
+                let wide = min(most, room)
+                return CGRect(x: from + (room - wide) / 2, y: y, width: wide, height: high)
+            }
+        }
+        return (at(screen.minY + screen.height * 0.645) + at(screen.minY + screen.height * 0.13)).first(where: isFree)
     }
 }

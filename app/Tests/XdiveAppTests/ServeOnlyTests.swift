@@ -6,8 +6,8 @@ import Testing
 
 /// Before a new person agreed to what is sent, only the service runs, without a key, so that everybody at work has a cursor. Everything else waits for their yes.
 @MainActor @Suite struct ServeOnlyTests {
-    private func newPerson(loginItem: LaunchAtLogin = LaunchAtLogin()) -> (state: AppState, started: () -> [String]) {
-        let state = onboardingState(loginItem: loginItem)
+    private func newPerson() -> (state: AppState, started: () -> [String]) {
+        let state = onboardingState()
         state.consent = Disclosure.Consent()  // nothing agreed to yet
         state.autoStartBrain = true
         state.brainURL = "ws://127.0.0.1:8765/v1/session"
@@ -157,22 +157,6 @@ import Testing
         #expect(state.firstMinuteBeat == "voice")
         world.remember(nil)
         #expect(started().count == 2 && state.firstMinuteBeat == nil)
-    }
-
-    @Test func theSwitchOnTheLastCardSaysWhatIsSo() {
-        final class LoginItems: LoginItemService {
-            var state = LoginItemState.off, calls: [String] = []
-            func register() throws { calls.append("on"); state = .on }
-            func unregister() throws { calls.append("off"); state = .off }
-        }
-        let items = LoginItems(), (state, _) = newPerson(loginItem: LaunchAtLogin(service: items)), world = FirstMinuteInApp(state: state)
-        #expect(!world.opensAtLogin)
-        world.opensAtLogin = false
-        #expect(items.calls.isEmpty, "it was off already")
-        world.opensAtLogin = true
-        #expect(items.calls == ["on"] && state.launchAtLoginEnabled && world.opensAtLogin)
-        world.opensAtLogin = false
-        #expect(items.calls == ["on", "off"] && !world.opensAtLogin)
     }
 
     @Test func whoHasJustComeIsHeardOnlyWhileTheyHoldTheKeys() throws {

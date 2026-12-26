@@ -1,6 +1,5 @@
 {
-  "_about": "The steps after the film (XdiveApp/FirstMinuteGuide.swift, XdiveCore/FirstMinute.swift, ShowSteps.swift). cards: what is said, by beat. `-on`: the switch is in front of you now; `-done`: you did it; `-answered`: they answered you; `-ready`: nothing is left to connect; `-none`: no AI app was found; `-comes`, `-next`, `-failed`: an AI is started, couldn't come and there is another, couldn't come; `-anew`: the AI apps here know xdive only after they were opened anew. press: the one button; without it the card waits for what you do. later: the quiet way out. note: what the button does that nobody would guess. {person} is your name and {, person} the same after a comma, {who} the AI that is here and {what} what that is (your Claude Code), {app} the one that is being started and {next} the one after it, {trouble} why something didn't work, {them}, {these apps} and {one} the apps that come in, {chat} and {apps} where the line can be pasted, {sent} what is sent and to whom (Disclosure.toAgree, word for word), {voice} the words of `voice` with their {size}, while that voice is still to come. lights: a beat with a light stands on the stage, in big words; the others are said beside what they are about. dark, beam, pool, wide and on are those of the film (show.json); mark: where the mark is, size: how big it is, and small it is the lamp. ai: where the AI that is here stands, and how many times as big as on a desktop; without it nobody's cursor is on the stage. tints: the colour an app has on the stage. call: which AI apps xdive can start by itself, best first, and what it tells them. voices: those to choose from, sample: what they say. How its cursor looks and where it stands is guide.json, and what is said when somebody is shown round are the steps of a tour (crates/xdive-daemon/read-data/tours.json). seconds: starts: before it begins; looks: how often it looks whether something changed; stays: how long an AI still counts as here after its cursor went; asks: how long the last card stays; comes: between two apps that come in. music: how loud it is under the steps, alone and while an AI speaks; 1 is as loud as it was made.",
-  "voice": "A voice for your AIs is on its way, too ({size}).",
+  "_about": "The steps after the film (XdiveApp/FirstMinuteGuide.swift, XdiveCore/FirstMinute.swift, ShowSteps.swift). cards: what is said, by beat. `-on`: the switch is in front of you now; `-done`: you did it; `-answered`: they answered you; `-ready`: nothing is left to connect; `-none`: no AI app was found; `-comes`, `-next`, `-failed`: an AI is started, couldn't come and there is another, couldn't come; `-anew`: the AI apps here know xdive only after they were opened anew. press: the one button; without it the card waits for what you do. later: the quiet way out. text: only what somebody agrees to or has to do, never what they see anyway. {person} is your name and {, person} the same after a comma, {who} the AI that is here and {what} what that is (your Claude Code), {app} the one that is being started and {next} the one after it, {trouble} why something didn't work, {them} the apps that come in, {chat} and {apps} where the line can be pasted, {sent} what is sent and to whom (Disclosure.toAgree, word for word). lights: a beat with a light stands on the stage, in big words; the others are said beside what they are about. dark, beam, pool, wide and on are those of the film (show.json). ai: where the AI that is here stands, and how many times as big as on a desktop; without it nobody's cursor is on the stage. tints: the colour an app has on the stage. call: which AI apps xdive can start by itself, best first, and what it tells them. voices: those to choose from, sample: what they say. How its cursor looks and where it stands is guide.json, and what is said when somebody is shown round are the steps of a tour (crates/xdive-daemon/read-data/tours.json). seconds: starts: before it begins; looks: how often it looks whether something changed; stays: how long an AI still counts as here after its cursor went; comes: between two apps that come in; bye: how long the last card stays before xdive's cursor goes home by itself. music: how loud it is under the steps, alone and while an AI speaks; 1 is as loud as it was made.",
   "cards": {
     "hello": {
       "title": "Look who’s on your Mac.",
@@ -13,31 +12,31 @@
     },
     "hello-none": {
       "title": "Hi {person}. Let’s bring your first AI.",
-      "text": "I found no AI app on this Mac yet. Any AI that can run a command can come here, also one on another computer.",
+      "text": "There’s no AI app on this Mac yet. One on another computer can come here, too.",
       "press": "Show me how",
       "later": "Later"
     },
-    "call-comes": { "title": "{app} is on its way.", "text": "It starts by itself and comes over to you.", "later": "Later" },
+    "call-comes": { "title": "{app} is on its way.", "later": "Later" },
     "call-next": { "title": "{app} couldn’t come.", "text": "{trouble}", "press": "Call {next}", "later": "Later" },
     "call-failed": { "title": "{app} couldn’t come.", "text": "{trouble}", "press": "Try again", "later": "Later" },
     "call-quiet": { "title": "", "text": "It started, but it didn’t show up here." },
     "call-silent": { "title": "", "text": "It didn’t say why." },
     "call": {
       "title": "Let’s call one of your AIs.",
-      "text": "Paste one line into {chat}. Its cursor shows up here and says hi.",
+      "text": "Paste one line into {chat}, and it comes over.",
       "press": "Copy the line",
       "later": "Later"
     },
     "call-anew": {
       "title": "Let’s call one of your AIs.",
-      "text": "Quit {apps} and open it again, so it knows me. Then paste one line into a chat there: its cursor shows up here and says hi.",
+      "text": "Quit {apps} and open it again, so it knows me. Then paste one line into a chat there, and it comes over.",
       "press": "Copy the line",
       "later": "Later"
     },
-    "call-on": { "title": "Now paste it into that chat.", "text": "If it asks whether it may run it, say yes. I’ll wait here.", "later": "Later" },
-    "hi": { "title": "That’s {who}, {what}.", "text": "Click its cursor and say hi. It reads what you write.", "later": "Later" },
-    "hi-done": { "title": "{who} got your message.", "text": "Its answer comes up at its cursor.", "press": "Go on" },
-    "hi-answered": { "title": "That’s how you talk to your AIs.", "text": "Click one whenever you like, and write.", "press": "Go on" },
+    "call-on": { "title": "Now paste it into that chat.", "text": "If it asks whether it may run it, say yes.", "later": "Later" },
+    "hi": { "title": "That’s {who}, {what}.", "text": "Click {who} and say hi.", "later": "Later" },
+    "hi-done": { "title": "{who} got your message.", "press": "Go on" },
+    "hi-answered": { "title": "That’s all there is to it.", "press": "Go on" },
     "hands": {
       "title": "May your AIs click and type for you?",
       "text": "You see every click. Press Esc twice, and they stop.",
@@ -48,9 +47,9 @@
     "eyes": { "title": "May your AIs see your screen?", "text": "{sent}", "press": "Allow", "later": "Later" },
     "eyes-on": { "title": "Switch xdive on here.", "text": "If your Mac wants to quit xdive and open it again, say yes. We go on right here.", "later": "Later" },
     "voice": { "title": "How should {who or your AIs} sound?", "text": "Click a voice and listen.", "press": "That’s the one", "later": "Later" },
-    "you": { "title": "What should your AIs call you?", "text": "Friends you invite see this name at your cursor, too.", "press": "That’s me", "later": "Later" },
+    "you": { "title": "What should your AIs call you?", "press": "That’s me", "later": "Later" },
     "ready": { "title": "The stage is yours{, person}.", "press": "Show me around", "later": "I’ll look around myself" },
-    "bye": { "title": "I’m up here when you need me.", "text": "Click me, and you see all your AIs.", "press": "Done" }
+    "bye": { "title": "I’m up here when you need me." }
   },
   "lights": {
     "hello": { "dark": 0.84, "beam": 0.75, "pool": 0.35, "wide": 420, "on": { "x": 0.5, "y": 0.36 } },
@@ -60,12 +59,12 @@
     "eyes": { "dark": 0.86, "beam": 0.9, "pool": 0.9, "wide": 260, "on": { "x": 0.5, "y": 0.36 } },
     "voice": { "dark": 0.88, "beam": 0.8, "pool": 0.35, "wide": 420, "on": { "x": 0.5, "y": 0.38 }, "ai": { "x": 0.5, "y": 0.2, "size": 1.6 } },
     "you": { "dark": 0.86, "beam": 0.9, "pool": 0.6, "wide": 300, "on": { "x": 0.5, "y": 0.4 } },
-    "ready": { "dark": 0.72, "beam": 0.5, "pool": 0.6, "wide": 420, "on": { "x": 0.5, "y": 0.38 }, "mark": { "x": 0.5, "y": 0.36 }, "size": 165 }
+    "ready": { "dark": 0.8, "beam": 0.9, "pool": 0.7, "wide": 640, "on": { "x": 0.5, "y": 0.38 } }
   },
   "tints": { "claude-code": "#D97757", "claude-desktop": "#D97757", "codex": "#12A150", "gemini-cli": "#8B5CF6", "antigravity": "#38BDF8", "cursor": "#F59E0B", "opencode": "#EC4899" },
   "call": {
     "apps": ["claude-code", "codex", "gemini-cli", "cursor", "opencode", "antigravity", "amp", "qwen-code", "github-copilot-cli", "goose"],
-    "words": "You are on {person}’s screen right now, as a cursor with your name. Say hi to {person} by name with the xdive_say tool: one short, warm sentence of your own, out loud, and nothing about tools. Then stop."
+    "words": "You are on {person}’s screen right now, as a cursor with your name. Say hi to {person} by name with the xdive_say tool: one short, warm sentence of your own, out loud, and nothing about tools. Then stop. When {person} writes to you after that, your words stand in a small bubble at your cursor: at most 25 words, like a friend beside them. If they want something done, do the first step at once instead of offering it, in words or on their screen: you have xdive’s tools here and no others. Nothing is sent, bought or deleted before they say yes."
   },
   "voices": [
     { "id": "af_heart", "name": "Heart" },
@@ -76,6 +75,6 @@
     { "id": "bm_george", "name": "George" }
   ],
   "sample": "Hi {person}. How do I sound?",
-  "seconds": { "starts": 0.6, "looks": 0.4, "stays": 8, "asks": 20, "comes": 0.45 },
+  "seconds": { "starts": 0.6, "looks": 0.4, "stays": 8, "comes": 0.45, "bye": 5.5 },
   "music": { "alone": 1, "voice": 0.3 }
 }

@@ -16,10 +16,10 @@ import XdiveCore
     /// What the eye takes for them, where that is more than the thing itself, and the window it is in.
     var shapes: [String: LitThing] = [:], windows: [String: LitThing] = [:]
     var isCovered = false, isListening = false, answers = true
-    /// What there is to circle.
-    var thing: HandThing?
+    /// What there is to circle, and who is here.
+    var thing: HandThing?, who: String? = "Juno"
     func something() async -> HandThing? { thing }
-    /// What comes of a press, and of opening a screen.
+    /// What comes of what it presses or writes, and of opening a screen.
     var onPress: (String) -> Void = { _ in }, onOpen: (String) -> Void = { _ in }
     private(set) var did: [String] = []
     private var steps: [[String: Any]] = [], at = 0
@@ -31,10 +31,12 @@ import XdiveCore
 
     func begins() { for one in ["wrote_to", "answers", "drew", "circled", "was_in_the_room"] { facts[one] = .number(0) } }
     func place(of target: Tour.Target) -> CGRect? { target.screen == "menu-bar" ? icon : (target.query ?? target.screen).flatMap { places[$0] } }
-    func shape(of target: Tour.Target, at place: CGRect) -> (thing: LitThing, lit: LitThing) {
+    func shape(of target: Tour.Target, at place: CGRect) -> (thing: LitThing, all: CGRect) {
         let name = target.query ?? target.screen ?? "", thing = shapes[name] ?? LitThing(place, corner: 6)
-        return (thing, windows[name] ?? thing)
+        return (thing, windows[name]?.frame ?? thing.frame)
     }
+    func name(of target: Tour.Target?) -> String? { who }
+    func visit(_ isOpen: Bool) { did.append(isOpen ? "open the room" : "close the room") }
     func open(_ screen: String) {
         did.append("open \(screen)")
         onOpen(screen)
@@ -43,7 +45,10 @@ import XdiveCore
         did.append("press \(target.query ?? "")")
         onPress(target.query ?? "")
     }
-    func write(_ text: String, into target: Tour.Target) async { did.append("write \(text)") }
+    func write(_ text: String, into target: Tour.Target) async {
+        did.append("write \(text)")
+        onPress(target.query ?? "")
+    }
     var held: NSEvent.ModifierFlags = []
     func keys(_ shortcut: String) -> [String] { ["talk": Shortcut.modifierOnly([.control, .option]), "room": StepBack.keys, "draw": Shortcut("cmd+shift+d")][shortcut]??.keyCaps ?? [] }
 
@@ -81,8 +86,83 @@ import XdiveCore
 
     // MARK: Pictures
 
-    /// One step as a person sees it: their desktop, the popover if the step is in it, the light, an AI, and what is said. Nothing opens for it.
-    static func picture(_ tour: [String: Any], step: Int, on size: CGSize, desk: CGImage?, state: AppState, isDark: Bool) async -> CGImage? {
+    /// What is open on the made-up screen, and where everything in it is.
+    private struct Open {
+        var view: AnyView?, screens: [String] = [], popover: CGRect?
+        var places: [String: CGRect] = [:], shapes: [String: LitThing] = [:], windows: [String: LitThing] = [:]
+    }
+    private var view: AnyView?
+    private func shows(_ open: Open) {
+        (view, popover, facts["open"]) = (open.view, open.popover, .screens(open.screens))
+        (places, shapes, windows) = (open.places, open.shapes, open.windows)
+    }
+
+    private static let hanging = "screen:xdive/menu-bar-popover", inviting = "screen:xdive/invite-popover"
+
+    /// Lays a window out where nobody sees it, until everything in it has its place. `whole`: the screen that is to stand at `corner`.
+    private static func lay(_ window: NSWindow, _ view: AnyView, whole: String, at corner: (CGSize) -> CGPoint, finding target: Tour.Target?) async -> Open? {
+        let controls = OwnControls()
+        window.isReleasedWhenClosed = false
+        OwnControls.isOpen = { $0 === window }
+        controls.read(true)
+        for _ in 0..<8 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        guard let frame = OwnControls.frame(of: whole) else { return nil }
+        let to = corner(frame.size)
+        func here(_ one: CGRect) -> CGRect { one.offsetBy(dx: to.x - frame.minX, dy: to.y - frame.minY) }
+        func here(_ one: LitThing) -> LitThing { LitThing(here(one.frame), corner: one.corner) }
+        var open = Open(view: AnyView(view.offset(x: to.x, y: to.y)), screens: OwnControls.open.sorted())
+        for one in open.screens {
+            open.places[one] = OwnControls.frame(of: one).map(here)
+            open.shapes[one] = OwnControls.shape(of: one).map(here)
+            open.windows[one] = OwnControls.shape(of: whole).map(here)
+        }
+        if let name = target?.query, let screen = target?.screen, let found = controls.find(name, isField: TourWords.isField(name, on: screen), on: screen)?.frame {
+            open.places[name] = here(found)
+            open.shapes[name] = OwnControls.around(found).first.map(here) ?? LitThing(here(found), corner: min(ScreenLookControlMetrics.cornerRadius, found.height / 2))
+            open.windows[name] = open.windows[whole] ?? LitThing(here(frame))
+        }
+        return open
+    }
+
+    /// The popover under the icon. `isAdding`: with the box that brings an AI in. `draft`: what is written in it. A still picture has
+    /// nothing to blur, so it gets a ground.
+    private static func popover(under icon: CGRect, _ state: AppState, isAdding: Bool = false, draft: String = "", isDark: Bool, finding target: Tour.Target?) async -> Open? {
+        let popover = PopoverView(state: state, initialAddPeerExpanded: isAdding, initialInlineChatDraft: draft).fixedSize()
+        let ground = PopoverBubbleShape(cornerRadius: PopoverView.cornerRadius, arrowWidth: PopoverBubbleShape.defaultArrowWidth, arrowHeight: PopoverView.arrowHeight, arrowOffsetX: nil)
+            .fill(Color(white: isDark ? 0.13 : 0.95)).shadow(color: .black.opacity(0.3), radius: 18, y: 8)
+        var open = await lay(NSWindow(contentViewController: AppWindows.host(hanging) { popover }), AnyView(popover.environment(\.popoverShotStatic, true).background { ground }), whole: hanging, at: { CGPoint(x: icon.midX - $0.width / 2, y: 34) }, finding: target)
+        let itself = open?.places[hanging]
+        open?.popover = itself
+        return open
+    }
+
+    /// The box with the link, under the button that opens it, drawn as its window draws it.
+    private static func invite(_ state: AppState, in open: Open, under name: String, isDark: Bool) -> Open? {
+        guard let button = open.places[name], let popover = open.view else { return nil }
+        state.surfaceShare.shareLink = "https://join.goxdive.com/r/room-4821"
+        let box = InviteHoverPopoverView(surfaceShare: state.surfaceShare, roomDisplayName: state.activeRoomDisplayName, controlSocketPort: state.controlSocketPort, inviteCopied: .constant(false), showShareQRPopover: .constant(false))
+        let host = NSHostingView(rootView: box.padding(8).environment(\.colorScheme, isDark ? .dark : .light))
+        host.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        host.frame.size = host.fittingSize
+        host.layoutSubtreeIfNeeded()
+        guard let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+        host.cacheDisplay(in: host.bounds, to: picture)
+        let size = host.bounds.size, place = CGRect(origin: CGPoint(x: button.midX - size.width / 2, y: button.maxY + 8), size: size), drawn = NSImage(size: size)
+        drawn.addRepresentation(picture)
+        let ground = RoundedRectangle(cornerRadius: PopoverBubbleShape.defaultCornerRadius, style: .continuous).fill(Color(white: isDark ? 0.15 : 0.97)).shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+        var open = open
+        open.view = AnyView(ZStack(alignment: .topLeading) { popover; Image(nsImage: drawn).background { ground }.offset(x: place.minX, y: place.minY) })
+        open.screens.append(inviting)
+        (open.places[inviting], open.shapes[inviting], open.windows[inviting]) = (place, LitThing(place, corner: PopoverBubbleShape.defaultCornerRadius), LitThing(place.union(open.popover ?? place)))
+        return open
+    }
+
+    /// One step as a person sees it: their desktop, what is open, the light, whoever is here, and what is said. Nothing opens for it.
+    /// `moment`: so many seconds after it began. Nil: when its words stand there. `everybody`: the AIs there are, of which some have come.
+    static func picture(_ tour: [String: Any], step: Int, at moment: Double? = nil, on size: CGSize, desk: CGImage?, state: AppState, everybody: [ActorSeen], isDark: Bool) async -> CGImage? {
         guard let steps = tour["steps"] as? [[String: Any]], steps.indices.contains(step), let row: Tour.Step = Tour.read(steps[step]),
               let light = ShowLight(source: Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal")) else { return nil }
         func condition(_ step: [String: Any]) -> [String: Any] { step["advance_condition"] as? [String: Any] ?? [:] }
@@ -91,73 +171,87 @@ import XdiveCore
         one["steps"] = [still]
         let world = SampleTour([one]), icon = CGRect(x: size.width - 292, y: 5, width: 30, height: 24)
         (world.icon, world.screens) = (icon, [GuideScreen(all: CGRect(origin: .zero, size: size), free: CGRect(x: 0, y: 37, width: size.width, height: size.height - 37))])
-        // As many AIs as the steps before it brought, and nobody asks for anything.
-        let ais = steps.prefix(step).reduce(1) { max($0, (condition($1)["args"] as? [String: Any])?["at_least"] as? Int ?? 1) }
-        (state.label, state.tasks, state.actors) = (.idle, [], Array(state.actors.prefix(ais)))
-        // The popover hangs under the icon, and its controls are where they really are.
-        var hangs: (view: AnyView, frame: CGRect)?
-        let target = row.target, name = target?.query ?? target?.screen ?? "", middle = CGRect(x: size.width * 0.42, y: size.height * 0.4, width: 210, height: 58)
-        if let inside = target?.screen, inside.hasPrefix("screen:") {
-            let popover = PopoverView(state: state, initialAddPeerExpanded: inside == "screen:xdive/add-peer").fixedSize(), screen = "screen:xdive/menu-bar-popover", controls = OwnControls()
-            let host = AppWindows.host(screen) { popover }, window = NSWindow(contentViewController: host)
-            window.isReleasedWhenClosed = false
-            OwnControls.isOpen = { _ in true }
-            controls.read(true)
-            for _ in 0..<8 {
-                host.view.layoutSubtreeIfNeeded()
-                try? await Task.sleep(for: .milliseconds(40))
-            }
-            guard let whole = OwnControls.frame(of: screen) else { return nil }
-            let frame = CGRect(x: icon.midX - whole.width / 2, y: 34, width: whole.width, height: whole.height)
-            hangs = (AnyView(popover.environment(\.popoverShotStatic, true)), frame)
-            world.popover = frame
-            let found = target?.query == nil ? OwnControls.frame(of: inside) : controls.find(name, isField: TourWords.isField(name, on: inside), on: inside)?.frame
-            world.places[name] = found?.offsetBy(dx: frame.minX - whole.minX, dy: frame.minY - whole.minY)
-            let around = (found.map(OwnControls.around) ?? []).map { LitThing($0.frame.offsetBy(dx: frame.minX - whole.minX, dy: frame.minY - whole.minY), corner: $0.corner) }
-            (world.shapes[name], world.windows[name]) = (around.first, around.last)
+        // As many AIs as the steps before it brought, or one less than it waits for. And nobody asks for anything.
+        func least(_ step: [String: Any]) -> (fact: String?, many: Int) {
+            let args = condition(step)["args"] as? [String: Any]
+            return (args?["readback_ref"] as? String, args?["at_least"] as? Int ?? 1)
         }
-        // Windows of their own aren't drawn here.
-        if target != nil, world.places[name] == nil { world.places[name] = middle }
-        guard let first = world.first else { return nil }
+        let own = least(steps[step]), brought = steps.prefix(step).map { least($0).many }.max() ?? 1, ais = own.fact == "ais_here" ? own.many - 1 : max(brought, 1)
+        (state.status, state.label, state.tasks, state.actors) = (.connected, .idle, [], Array(everybody.prefix(ais)))
+        if state.peerCatalog == nil { state.peerCatalog = AppState.fallbackPeerCatalogFromLocalFiles() }
+        // What is open when the step begins, and what its press opens.
+        let target = row.target, name = target?.query ?? "", does = row.act?.does
+        var before = Open(), after: Open?
+        switch target?.screen {
+        case hanging?:
+            guard let open = await popover(under: icon, state, isDark: isDark, finding: target) else { return nil }
+            before = open
+            if does == .type { after = await popover(under: icon, state, draft: row.act?.text ?? "", isDark: isDark, finding: target) }
+            if does == .press, name == "Add peer" { after = await popover(under: icon, state, isAdding: true, isDark: isDark, finding: target) }
+            if does == .press, name.hasPrefix("Invite") { after = invite(state, in: open, under: name, isDark: isDark) }
+        case "menu-bar"? where does == .press: after = await popover(under: icon, state, isDark: isDark, finding: nil)
+        default: break
+        }
+        world.shows(before)
+        world.onPress = { [weak world] _ in after.map { world?.shows($0) } }
+        // Whoever a step is about, and the pens, which have no dark round them.
+        let look: CursorLook = MacLook.current.rows(), isFriend = target?.query == "friend"
+        let said = row.waitsForAClick && target?.query == "anyone" && step > 0 ? "Here’s your opener: “Hi, I’d like to book a check-up.” Who’s your dentist?" : nil
+        world.who = isFriend ? "Jen" : "Juno"
+        var them = AIHere(name: world.who ?? "", app: isFriend ? nil : "Claude Code", says: said, at: CGRect(x: size.width * 0.42, y: size.height * 0.4, width: 0, height: 0), colour: isFriend ? "#EC4899" : "#7C4DFF")
+        let card = SampleFirstMinute.cardSize(of: them)
+        them.at.size = CGSize(width: look.card.x + card.width, height: look.card.y + card.height)
+        if let name = target?.query ?? target?.screen, world.places[name] == nil {
+            world.places[name] = them.at
+            if target?.from == .cursor {
+                world.shapes[name] = LitThing(CGRect(x: them.at.minX + look.card.x, y: them.at.minY + look.card.y, width: them.at.width - look.card.x, height: them.at.height - look.card.y), corner: look.card.cornerRadius)
+                world.windows[name] = LitThing(them.at)
+            }
+        }
+        world.isCovered = target?.screen == "drawing-bar"
         // A file on their desktop, for xdive to go round.
         let file = HandThing(rect: CGRect(x: size.width * 0.2, y: size.height * 0.62, width: 96, height: 104), names: ["Beach.jpg"]), hand = HandMarks()
         if row.keys == "talk" { (world.thing, hand.screens) = (file, world.screens.map(\.free)) }
+        guard let first = world.first else { return nil }
         let pointer = GuideCursor(on: world), guide = TourGuide(world: world, pointer: pointer)
+        var now = 0.0, end = moment ?? 14, isSaid = false, lit = TourLight(guide.look, isCalm: false)
         guide.onCircle = { hand.shows($0?.thing) }
+        guide.onPress = { lit.ring(from: $0, far: 170, strong: 0.7, at: now) }
         pointer.begin(now: 0)
         _ = await guide.start(first, now: 0)
-        var now = 0.0, end = 9.0, lit = TourLight(guide.look, isCalm: false)
-        // What it writes for them takes a moment of real time, and what it finds for them, too. Only then does it speak.
+        // A press takes a moment of real time, and so does what it finds for them.
         while now < end {
             now += 1 / 30
-            if world.thing != nil || now > 2, pointer.card == nil { try? await Task.sleep(for: .milliseconds(10)) }
+            if !isSaid { try? await Task.sleep(for: .milliseconds(10)) }
             _ = guide.look(now: now)
             _ = pointer.fly(by: 1 / 30, now: now)
             hand.step(pointer: pointer.glide.current, pressed: false, isOpen: false, now: now)
-            lit.go(to: guide.light, by: 1 / 30, at: now)
-            if pointer.card != nil, end == 9 { end = max(2.6, now + 0.6) }
+            lit.go(to: guide.light, stands: guide.stage.places.lit, by: 1 / 30, at: now)
+            if !isSaid, guide.stage.says != nil || pointer.card != nil { (isSaid, end) = (true, moment ?? now + 0.8) }
         }
         func paint(_ view: some View) -> CGImage? {
             ImageRenderer(content: view.frame(width: size.width, height: size.height, alignment: .topLeading).environment(\.livingAvatarStatic, true).environment(\.colorScheme, isDark ? .dark : .light)).cgImage
         }
-        let all = CGRect(origin: .zero, size: size)
+        let all = CGRect(origin: .zero, size: size), stage = guide.stage
         guard let space = CGColorSpace(name: CGColorSpace.sRGB), let page = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         page.interpolationQuality = .high
-        let own = desk ?? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: [], isDark: isDark))
-        let mark = paint(Image(nsImage: StatusIcon.image(running: false)).renderingMode(.template).foregroundStyle(.white).frame(width: icon.width, height: icon.height).offset(x: icon.minX, y: icon.minY))
-        let ai = target?.from == .cursor ? paint(SampleFirstMinute.cursor(of: AIHere(name: "Juno", app: "Claude Code", says: nil, at: middle))) : nil
-        let photo = world.thing.map { file in
-            paint(VStack(spacing: 6) {
+        func draw(_ pictures: CGImage?...) { for case let picture? in pictures { page.draw(picture, in: all) } }
+        // Only what is there is painted: a picture of nothing isn't empty, it shows what lay in that memory before.
+        draw(desk ?? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: [], isDark: isDark)))
+        if let file = world.thing {
+            draw(paint(VStack(spacing: 6) {
                 Image(nsImage: NSWorkspace.shared.icon(for: .jpeg)).resizable().frame(width: 72, height: 72)
                 Text(file.name).font(.system(size: 12, weight: .medium)).foregroundStyle(.white).shadow(radius: 2)
-            }.frame(width: file.rect.width, height: file.rect.height).offset(x: file.rect.minX, y: file.rect.minY))
+            }.frame(width: file.rect.width, height: file.rect.height).offset(x: file.rect.minX, y: file.rect.minY)))
         }
-        // Only where something was circled: a picture of nothing isn't empty, it shows what lay in that memory before.
-        let ink = world.thing.flatMap { _ in paint(HandMarksView(hand: hand, screen: all, colour: MacLook.current.colour(pointer.look.colour, scheme: .light))) }
-        func draw(_ pictures: CGImage?...) { for case let picture? in pictures { page.draw(picture, in: all) } }
-        draw(own, photo ?? nil, mark, hangs.flatMap { popover in paint(popover.view.offset(x: popover.frame.minX, y: popover.frame.minY)) })
-        draw(page.makeImage().flatMap { lit.dark(at: now).over($0, area: all, isDark: isDark) })
-        draw(page.makeImage().flatMap { light.picture(lit.picture(on: all, at: now), over: $0, scale: 1) }, ai, ink, paint(GuideView.placed(pointer)))
+        draw(paint(Image(nsImage: StatusIcon.image(running: false)).renderingMode(.template).foregroundStyle(.white).frame(width: icon.width, height: icon.height).offset(x: icon.minX, y: icon.minY)))
+        if let view = world.view { draw(paint(view)) }
+        draw(page.makeImage().flatMap { lit.dark(at: now).over($0, area: all, isDark: isDark, atLeast: guide.look.dark) })
+        draw(page.makeImage().flatMap { light.picture(lit.picture(on: all, at: now), over: $0, scale: 1) })
+        if target?.from == .cursor { draw(paint(SampleFirstMinute.cursor(of: them))) }
+        if world.thing != nil || !stage.keys.isEmpty { draw(paint(TourFloorView(guide: guide, hand: hand, screen: all))) }
+        if stage.says != nil { draw(paint(TourWordsView(guide: guide, isStill: true).frame(width: stage.places.words.width, height: stage.places.words.height).offset(x: stage.places.words.minX, y: stage.places.words.minY))) }
+        draw(paint(GuideView.placed(pointer)))
         return page.makeImage()
     }
 }

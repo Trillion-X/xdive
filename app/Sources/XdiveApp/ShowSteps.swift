@@ -35,6 +35,17 @@ struct StepsPlaces {
         return (tips, size)
     }
 
+    /// Everybody round whoever is in the middle, in a bow from their left over them to their right. One alone stands on the left.
+    func round(_ names: [String]) -> (tips: [CGPoint], size: Double) {
+        let look: CursorLook = MacLook.current.rows(), many = names.count
+        let size: Double = (many < 4 ? 1.9 : many < 6 ? 1.55 : 1.15) * stage.unit, wide = 0.3 * stage.size.width, high = 0.22 * stage.size.height
+        let tips = names.enumerated().map { at, name -> CGPoint in
+            let angle: Double = many < 2 ? .pi : .pi * (1 - Double(at) / Double(many - 1)), card = ShowPicture.wide(name, look, size: size)
+            return CGPoint(x: middle.x + cos(angle) * wide - card / 2, y: middle.y - sin(angle) * high - 20 * size)
+        }
+        return (tips, size)
+    }
+
     /// The biggest part of a window that no other one stands in front of, if there is enough of it. A sliver at its edge doesn't count.
     private static func open(_ frame: CGRect, under fronts: ArraySlice<CGRect>) -> CGRect? {
         guard !frame.isNull, frame.width >= 160, frame.height >= 90 else { return nil }
@@ -98,7 +109,7 @@ struct StepsLight {
             } else if let somebody = guide.somebody.map(onStage) {
                 light.on = CGPoint(x: somebody.midX, y: somebody.midY)
             }
-            mark = (row?.mark.map { show.spot($0, at: show.ends, on: stage) } ?? film.metal.middle, row?.size.map { CGFloat($0) * stage.unit } ?? film.metal.size)
+            mark = (film.metal.middle, film.metal.size)
             // It is theirs to press, so nothing else is in the light then.
             if !guide.macWindows.isEmpty { lit = guide.macWindows.map { LitThing($0, corner: LitThing.windowCorner) } }
         }
@@ -154,7 +165,7 @@ struct StepsLight {
             on.go(to: [], by: seconds)
         } else {
             (light.dark, light.beam, light.pool, light.wide) = (near(light.dark, goal.light.dark, 2.6), near(light.beam, goal.light.beam, 4), near(light.pool, goal.light.pool, 4), near(light.wide, goal.light.wide, 4))
-            (light.on, light.lamp) = (near(light.on, goal.light.on, 4.2), goal.mark.size > 60 * unit ? CGPoint(x: goal.mark.at.x, y: -60 * unit) : near(light.lamp, goal.light.lamp, 5))
+            (light.on, light.lamp) = (near(light.on, goal.light.on, 4.2), near(light.lamp, goal.light.lamp, 5))
             mark = (near(mark.at, goal.mark.at, 3.4), near(mark.size, goal.mark.size, 3.4), near(mark.seen, 1, 2.4))
             on.go(to: goal.lit, by: seconds)
             shade = near(shade, goal.lit.isEmpty ? 0 : 1, 6)
@@ -185,22 +196,21 @@ struct StepsLight {
 struct StepsView: View {
     @ObservedObject var guide: FirstMinuteGuide
     let places: StepsPlaces
-    /// For a picture: everybody is where they go, and nothing runs by itself.
-    var isStill = false
+    /// For a picture: everybody is where they go, and nothing runs by itself. `allowed`: so long ago they pressed "Allow".
+    var isStill = false, allowed = 10.0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var unit: CGFloat { places.stage.unit }
 
     var body: some View {
-        let card = guide.card.flatMap { $0.isOnStage ? $0 : nil }, _ = ShowType.isHere  // brings the letters of the titles
+        let card = guide.card.flatMap { $0.isOnStage ? $0 : nil }
         ZStack(alignment: .topLeading) {
             Color.clear
             StepsApps(guide: guide, places: places, shows: card?.shows ?? .nothing, isStill: isStill)
             if let card {
                 scene(card).id(name(of: card.shows)).transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96, anchor: .init(x: 0.5, y: 0.4))))
-                // The old words are gone before the new ones rise: never two lines in one place.
-                if !card.isAllowed { words(card).id(card.id).transition(.asymmetric(insertion: .opacity.animation(.smooth(duration: 0.3).delay(0.14)), removal: .opacity.animation(.easeOut(duration: 0.14)))) }
+                if !card.isAllowed { words(card).id(card.id).transition(StageWords.comes) }
             }
         }
         .frame(width: places.stage.size.width, height: places.stage.size.height, alignment: .topLeading)
@@ -213,12 +223,14 @@ struct StepsView: View {
         }
     }
 
-    private func name(of shows: FirstMinuteGuide.Card.Shows) -> String { String("\(shows)".prefix { $0 != "(" }) }
+    /// You stay where you are when everybody comes to you.
+    private func name(of shows: FirstMinuteGuide.Card.Shows) -> String { shows == .everybody ? "name" : String("\(shows)".prefix { $0 != "(" }) }
 
     private func words(_ card: FirstMinuteGuide.Card) -> some View {
         let words = card.words
-        return BigQuestion(BigQuestionWords(words.title, text: words.text, note: words.note, press: words.press, later: words.later), in: .stage(unit: max(unit, 0.72)),
-                           isBusy: guide.isBusy, isStill: isStill) { $0 == .press ? guide.press() : guide.goOn() }
+        return StageWords(words: BigQuestionWords(words.title, text: words.text, press: words.press, later: words.later), unit: unit, isBusy: guide.isBusy, isStill: isStill) {
+            $0 == .press ? guide.press() : guide.goOn()
+        }
             .frame(width: places.stage.size.width * 0.9)
             .frame(width: places.stage.size.width)
             .offset(y: places.words)
@@ -227,11 +239,11 @@ struct StepsView: View {
     @ViewBuilder private func scene(_ card: FirstMinuteGuide.Card) -> some View {
         Group {
             switch card.shows {
-            case .hands: StepsHands(unit: unit, tint: tint, isAllowed: card.isAllowed, isStill: isStill || reduceMotion)
+            case .hands: StepsHands(unit: unit, tint: tint, isAllowed: card.isAllowed, still: isStill || reduceMotion ? StepsHands.still(card.isAllowed ? allowed : nil) : nil)
             case .windows: StepsEyes(places: places, tint: tint, isAllowed: card.isAllowed, isStill: isStill || reduceMotion)
             case .voices: StepsVoices(guide: guide, unit: unit, tint: tint, isStill: isStill)
-            case .name: StepsName(name: $guide.name, unit: unit, tint: Color(hex: "#38BDF8"), isStill: isStill)
-            case .nothing, .apps, .app, .login: EmptyView()
+            case .name, .everybody: StepsName(name: $guide.name, unit: unit, tint: Color(hex: "#38BDF8"), isStill: isStill, isDone: card.shows == .everybody)
+            case .nothing, .apps, .app: EmptyView()
             }
         }
         .position(places.middle)
@@ -242,7 +254,7 @@ struct StepsView: View {
 }
 
 /// The AI apps of this Mac. They come down from the lamp one after another, hop when they are in, and the one that is being started
-/// stands alone in the light.
+/// stands alone in the light. At the end all that came in are round you, and the one you met goes by its name.
 struct StepsApps: View {
     @ObservedObject var guide: FirstMinuteGuide
     let places: StepsPlaces
@@ -259,25 +271,30 @@ struct StepsApps: View {
     }
 
     var body: some View {
-        let (all, size) = places.apps(guide.apps.map(\.name))
+        let isRound = shows == .everybody, there = guide.apps.filter { !isRound || guide.joined.contains($0.id) }
+        let (all, size) = isRound ? places.round(there.map(called)) : places.apps(there.map(\.name))
         ZStack(alignment: .topLeading) {
             Color.clear.allowsHitTesting(false)
-            ForEach(Array(guide.apps.enumerated()), id: \.element.id) { at, app in
+            ForEach(Array(there.enumerated()), id: \.element.id) { at, app in
                 one(app, at, stands: all[at], size: size)
             }
         }
         .onAppear { isOut = true }
     }
 
+    /// The AI they met is somebody by now.
+    private func met(_ app: AIApp) -> AIHere? { shows == .everybody ? guide.met.flatMap { $0.app == app.name ? $0 : nil } : nil }
+    private func called(_ app: AIApp) -> String { met(app)?.name ?? app.name }
+
     private func one(_ app: AIApp, _ at: Int, stands: CGPoint, size: Double) -> some View {
-        let isAlone = shows == .app(app.id), isThere = (isOut || isStill) && (shows == .apps || isAlone)
-        let isLeft = guide.leftOut.contains(app.id), isIn = guide.joined.contains(app.id), tint = Self.tint(app.id, at: at, guide.look), alone = places.apps([app.name]), big = isAlone ? alone.size : size
+        let isAlone = shows == .app(app.id), isRound = shows == .everybody, isThere = (isOut || isStill) && (shows == .apps || isAlone || isRound)
+        let isLeft = guide.leftOut.contains(app.id), isIn = guide.joined.contains(app.id), tint = met(app)?.colour.map { Color(hex: $0) } ?? Self.tint(app.id, at: at, guide.look), alone = places.apps([app.name]), big = isAlone ? alone.size : size
         let lamp = CGPoint(x: places.stage.size.width / 2, y: places.stage.size.height * StepsPlaces.lamp)
         let place = isThere ? (isAlone ? alone.tips[0] : stands) : lamp
         let look: CursorLook = MacLook.current.rows(), wide = sizes[app.id] ?? .zero
         return ZStack(alignment: .topLeading) {
-            CursorWithCard(pointer: CursorPointer(colour: tint, plays: isAlone ? MotionCall("breathe") : isIn ? MotionCall("hop") : nil, clicks: isIn ? 1 : 0),
-                           card: CursorCard(name: app.name, open: true, faceWidth: look.card.face * big, light: tint) { logo(app, look.card.face * big) }, size: big, here: true, onCardSize: { sizes[app.id] = $0 })
+            CursorWithCard(pointer: CursorPointer(colour: tint, plays: isAlone ? MotionCall("breathe") : isRound ? MotionCall("wave") : isIn ? MotionCall("hop") : nil, clicks: isIn && !isRound ? 1 : 0),
+                           card: CursorCard(name: called(app), open: true, faceWidth: look.card.face * big, light: tint) { logo(app, look.card.face * big) }, size: big, here: true, onCardSize: { sizes[app.id] = $0 })
             if shows == .apps {
                 Button { guide.leave(app) } label: { Color.clear.contentShape(Rectangle()) }
                     .buttonStyle(.plain)
@@ -292,7 +309,7 @@ struct StepsApps: View {
         .scaleEffect(isThere ? (isLeft ? 0.92 : 1) : reduceMotion ? 1 : 0.12, anchor: .topLeading)
         .opacity(isThere ? (isLeft ? 0.34 : 1) : 0)
         .position(reduceMotion && !isThere ? stands : place)
-        .animation(isStill ? nil : .spring(response: 0.8, dampingFraction: 0.76).delay(shows == .apps && !isIn && !isLeft ? Double(at) * 0.13 : 0), value: isThere)
+        .animation(isStill ? nil : .spring(response: 0.8, dampingFraction: 0.76).delay(isRound || shows == .apps && !isIn && !isLeft ? Double(at) * 0.13 : 0), value: isThere)
         .animation(isStill ? nil : .spring(response: 0.6, dampingFraction: 0.8), value: isAlone)
         .animation(isStill ? nil : .smooth(duration: 0.2), value: isLeft)
     }
@@ -312,8 +329,8 @@ struct StepsHands: View {
     let unit: CGFloat
     let tint: Color
     let isAllowed: Bool
-    /// For a picture, and with Reduce Motion: one moment of it.
-    let isStill: Bool
+    /// For a picture, and with Reduce Motion: this one moment of it.
+    let still: Double?
 
     /// Since when it is allowed.
     @ViewState private var since: Double?
@@ -329,11 +346,13 @@ struct StepsHands: View {
         let goes = next == 0 && from >= sends ? from : next + sends, now = passed < quick ? Show.mix(from, goes, passed / quick) : goes + passed - quick
         return min(now, next + sent).truncatingRemainder(dividingBy: round)
     }
+    /// The answer is written, and on its way since it was allowed.
+    static func still(_ allowed: Double?) -> Double { allowed.map { moment(at: 3 + $0, since: 3) } ?? 3 }
     private static let stops: [(at: Double, x: Double, y: Double)] = [(0, 300, 60), (0.75, -118, 74), (2.35, -118, 74), (2.95, 190, 74), (4.5, 190, 74), (5.4, 300, 60)]
 
     var body: some View {
-        TimelineView(.animation(paused: isStill)) { clock in
-            let now = isStill ? (isAllowed ? Self.sent : 3.0) : Self.moment(at: clock.date.timeIntervalSinceReferenceDate, since: since)
+        TimelineView(.animation(paused: still != nil)) { clock in
+            let now = still ?? Self.moment(at: clock.date.timeIntervalSinceReferenceDate, since: since)
             ZStack {
                 window(now)
                 CursorWithCard(pointer: CursorPointer(colour: tint, clicks: now > 3.05 ? 2 : now > 0.85 ? 1 : 0), card: CursorCard(name: "", faceWidth: 0) { EmptyView() }, size: 1.7 * unit)
@@ -440,12 +459,12 @@ private struct StepsVoices: View {
     }
 }
 
-/// Your own cursor, and you write your name on its card.
+/// Your own cursor, and you write your name on its card. `isDone`: it is written, and that is you.
 private struct StepsName: View {
     @Binding var name: String
     let unit: CGFloat
     let tint: Color
-    let isStill: Bool
+    let isStill, isDone: Bool
 
     @FocusState private var isTyping: Bool
 
@@ -455,7 +474,7 @@ private struct StepsName: View {
         ZStack(alignment: .topLeading) {
             CursorPointer(colour: tint).scaleEffect(size, anchor: .topLeading).frame(width: 30 * size, height: 30 * size, alignment: .topLeading)
             Group {
-                if isStill { Text(name).frame(minWidth: 70 * unit) } else {
+                if isStill || isDone { Text(name.isEmpty ? "You" : name).frame(minWidth: 70 * unit) } else {
                     TextField("", text: $name, prompt: Text("Your name").foregroundStyle(.white.opacity(0.35))).textFieldStyle(.plain).focused($isTyping).fixedSize().frame(minWidth: 70 * unit)
                 }
             }

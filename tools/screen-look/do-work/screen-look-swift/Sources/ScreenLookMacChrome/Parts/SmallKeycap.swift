@@ -1,19 +1,22 @@
 import SwiftUI
 
 /// A key cap that shows a key name. `lit` draws it as on; `raised` draws the tactile raised look instead of the flat one, and `lit` holds it down.
+/// `size`: how many times as big a raised one is, for a stage.
 public struct Keycap: View {
     public let text: String
     public var lit: Bool
     public var raised: Bool
+    public var size: CGFloat
 
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(text: String, lit: Bool = false, raised: Bool = false) {
+    public init(text: String, lit: Bool = false, raised: Bool = false, size: CGFloat = 1) {
         self.text = text
         self.lit = lit
         self.raised = raised
+        self.size = size
     }
 
     public var body: some View {
@@ -25,17 +28,20 @@ public struct Keycap: View {
             // "⌃ control" is a sign and its word, "Esc Esc" is not.
             let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
             let word = parts.count == 2 && parts[0].count == 1 && !parts[0].allSatisfy { $0.isLetter || $0.isNumber } ? face.word : nil
+            // Every key of a keyboard is as high as the one beside it, so a letter by itself is, too.
+            let isLetter = word == nil && text.count == 1, like = isLetter ? face.word : word
+            let least = CGSize(width: isLetter ? like?.minHeight ?? face.minWidth : like?.minWidth ?? face.minWidth, height: like?.minHeight ?? face.minHeight)
             let design: Font.Design = face.rounded ? .rounded : .default
-            VStack(alignment: .trailing, spacing: word.map { CGFloat($0.gap) }) {
+            VStack(alignment: .trailing, spacing: word.map { CGFloat($0.gap) * size }) {
                 Text(word == nil ? text : parts[0])
-                if let word { Text(parts[1]).font(.system(size: CGFloat(word.fontSize), weight: .named(word.fontWeight), design: design)) }
+                if let word { Text(parts[1]).font(.system(size: CGFloat(word.fontSize) * size, weight: .named(word.fontWeight), design: design)) }
             }
-            .font(.system(size: CGFloat(face.fontSize), weight: .named(face.fontWeight), design: design))
+            .font(.system(size: CGFloat(face.fontSize) * size, weight: .named(face.fontWeight), design: design))
             .foregroundStyle(look.colour(lit ? rows.lit.text : face.text, scheme: scheme))
-            .padding(.horizontal, CGFloat(word?.horizontalPadding ?? face.horizontalPadding))
-            .frame(minWidth: CGFloat(word?.minWidth ?? face.minWidth), minHeight: CGFloat(word?.minHeight ?? face.minHeight), alignment: word == nil ? .center : .trailing)
-            .background(TactileButtonFace(pressed: lit, cornerRadius: word.map { CGFloat($0.cornerRadius) } ?? cornerRadius))
-            .offset(y: lit ? CGFloat(face.sinks ?? 0) : 0)
+            .padding(.horizontal, CGFloat(word?.horizontalPadding ?? face.horizontalPadding) * size)
+            .frame(minWidth: least.width * size, minHeight: least.height * size, alignment: word == nil ? .center : .trailing)
+            .background(TactileButtonFace(pressed: lit, cornerRadius: (like.map { CGFloat($0.cornerRadius) } ?? cornerRadius) * size))
+            .offset(y: lit ? CGFloat(face.sinks ?? 0) * size : 0)
             .animation(face.motion?.animation(reduceMotion: reduceMotion), value: lit)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(text)

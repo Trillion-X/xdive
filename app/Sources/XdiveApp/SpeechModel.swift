@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
@@ -19,6 +20,7 @@ final class SpeechModels: ObservableObject {
     /// The voice your AIs speak with, without the model that hears you.
     static let voice = "\(LocalSpeechModel.defaultID):speaking"
     private var process: Process?
+    private var net: NWPathMonitor?
     /// The brain's command line for `speech-model ...`; a fake tool in tests.
     var tool: ([String]) throws -> (executable: String, arguments: [String]) = {
         let c = try BrainProcess.tool($0)
@@ -55,10 +57,19 @@ final class SpeechModels: ObservableObject {
         }
     }
 
-    /// Downloads one group of a model. The next `refresh` says whether it is here.
+    /// Downloads one group of a model that nobody picked, so it waits as long as this Mac is on somebody's phone. The next `refresh` says
+    /// whether it is here.
     func bring(_ group: String) {
-        guard process == nil, toCome[group] != 0, let at = group.lastIndex(of: ":") else { return }
-        run(["install", String(group[..<at]), String(group[group.index(after: at)...])]) { _ in } end: { [weak self] _ in self?.refresh() }
+        guard net == nil, process == nil, toCome[group] != 0, let at = group.lastIndex(of: ":") else { return }
+        let net = NWPathMonitor()
+        net.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied, !path.isExpensive, !path.isConstrained, let self, self.net != nil else { return }
+            self.net?.cancel()
+            self.net = nil
+            run(["install", String(group[..<at]), String(group[group.index(after: at)...])]) { _ in } end: { [weak self] _ in self?.refresh() }
+        }
+        net.start(queue: .main)
+        self.net = net
     }
 
     func remove(_ id: String) {

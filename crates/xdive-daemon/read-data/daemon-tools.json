@@ -1091,7 +1091,7 @@
       "daemon_op": "tour",
       "mcp_exposed": true,
       "unasked": true,
-      "description": "Keeps guided tours for the person. A tour shows them something in xdive: the screen goes dark around one thing, and xdive's cursor presses it for them. Its first card says that you made it. Call it with nothing first: it tells you the tours that are there and what a step may point at, press and wait for. Only the person starts a tour, with a right click on xdive's icon or in Settings.",
+      "description": "Keeps guided tours for the person. A tour shows them something in xdive: the screen goes dark around one thing, xdive's cursor presses it for them, and then a few big words say what it was. The first ones say that you made it. Call it with nothing first: it tells you the tours that are there and what a step may point at, press and wait for. Only the person starts a tour, with a right click on xdive's icon or in Settings.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1123,7 +1123,7 @@
                   "properties": {
                     "title": {
                       "type": "string",
-                      "description": "One short sentence, as you would say it to them."
+                      "description": "One short sentence, as you would say it to them. It stands there in big letters, with an act once that is done. {who} in it becomes the name of the AI or the friend the step is about."
                     },
                     "body": {
                       "type": "string",

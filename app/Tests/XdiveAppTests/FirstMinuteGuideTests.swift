@@ -51,31 +51,25 @@ import XdiveCore
         #expect(world.did.isEmpty, "nothing is done before you say so")
     }
 
+    /// It says where it lives, gives them time to read that, and goes there by itself. Nothing is left to press.
     @Test func whenAllIsSaidItGoesHomeIntoItsIcon() throws {
         world.facts = .init(agreed: true, hands: true, eyes: true)
-        let guide = guide(at: .bye), icon = try #require(world.icon)
+        let guide = guide(at: .bye), icon = try #require(world.icon), then = 1 + look.seconds.bye
         var ended = 0, heard: [String] = []
         guide.onEnd = { ended += 1 }
         guide.onHome = { heard.append("home") }
-        #expect(!guide.opensAtLogin, "nothing is switched on for you")
-        guide.opensAtLogin = true
-        guide.press()
-        #expect(guide.card == nil && ended == 0 && heard == ["home"], "it is heard on its way")
-        SampleFirstMinute.arrive(guide)
+        for now in [1, then - 0.5] {
+            guide.look(now: now)
+            #expect(guide.card?.id == "bye" && guide.card?.words.press == nil && guide.card?.words.later == nil)
+        }
+        guide.look(now: then + 0.5)
+        #expect(guide.minute.beat == nil && guide.card == nil && ended == 0 && heard == ["home"], "it is heard on its way")
+        SampleFirstMinute.arrive(guide, from: then + 0.5)
         #expect(ended == 1 && !guide.pointer.isHere)
         #expect(guide.pointer.glide.current == CGPoint(x: icon.midX, y: icon.midY))
-        #expect(world.did == ["open at login", "remember nothing"], "the switch counts now that you pressed the button under it")
+        #expect(world.did == ["remember nothing"], "and nothing was switched on for them")
         guide.look(now: 99)
         #expect(ended == 1 && guide.card == nil)
-    }
-
-    @Test func theLastCardLeavesByItself() {
-        world.facts = .init(agreed: true, hands: true, eyes: true)
-        let guide = guide(at: .bye)
-        guide.look(now: look.seconds.asks - 1)
-        #expect(guide.card?.id == "bye")
-        guide.look(now: look.seconds.asks + 1)
-        #expect(guide.minute.beat == nil && world.did == ["remember nothing"], "you pressed nothing, so nothing opens by itself from now on")
     }
 
     @Test func itStaysWhereYouPutIt() {
@@ -129,6 +123,20 @@ import XdiveCore
         #expect(world.did == ["voice", "remember call", "call \(world.here[0].id)"])
     }
 
+    /// They come in one after another. What stands there meanwhile is still what they pressed.
+    @Test func theWordsStayWhileOneAfterAnotherComesIn() async throws {
+        let guide = guide(at: .hello, onStage: true), said = try #require(guide.card?.words)
+        guide.press()
+        var seen: Set<Int> = []
+        for _ in 0..<800 where guide.minute.beat == .hello {
+            guide.look(now: 1)
+            if guide.minute.beat == .hello { #expect(guide.card?.words == said, "\(guide.joined.count) are in") }
+            seen.insert(guide.joined.count)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(guide.minute.beat == .call && seen.isSuperset(of: [1, 2]))
+    }
+
     @Test func whatWentWrongIsSaidAndOnlyThatIsTriedAgain() async throws {
         let guide = guide(at: .hello), broken = guide.apps[1]
         world.troubles = [broken.id: "\(broken.name): its settings are locked."]
@@ -159,22 +167,21 @@ import XdiveCore
             world.chats = (apps, knowMe)
             return guide(at: .call).card?.words.text ?? ""
         }
-        #expect(text(["Claude Code"]).hasPrefix("Paste one line into a chat in Claude Code. "))
-        #expect(text(["Claude Code", "Codex", "Cursor", "Pi"]).hasPrefix("Paste one line into a chat in Claude Code, Codex or Cursor. "))
-        #expect(text([]).hasPrefix("Paste one line into a chat with your AI. "))
+        #expect(text(["Claude Code"]).hasPrefix("Paste one line into a chat in Claude Code, and"))
+        #expect(text(["Claude Code", "Codex", "Cursor", "Pi"]).hasPrefix("Paste one line into a chat in Claude Code, Codex or Cursor, and"))
+        #expect(text([]).hasPrefix("Paste one line into a chat with your AI, and"))
         #expect(text(["Claude Desktop"], false).hasPrefix("Quit Claude Desktop and open it again, so it knows me. "))
     }
 
     /// They see who is there, and one button brings them in. Nothing about tools or megabytes stands under it.
     @Test func whoIsOnTheirMacNeedsNoExplaining() throws {
         var card = try #require(guide(at: .hello).card)
-        #expect(card.id == "hello" && card.words.text == nil && card.words.note == nil && card.words.press == "Bring them here")
+        #expect(card.id == "hello" && card.words.text == nil && card.words.press == "Bring them here")
         world.here = world.here.map { var app = $0; app.isIn = true; return app }
         card = try #require(guide(at: .hello).card)
-        #expect(card.id == "hello-ready" && card.words.text == nil && card.words.note == nil)
+        #expect(card.id == "hello-ready" && card.words.text == nil)
         world.here = []
-        card = try #require(guide(at: .hello).card)
-        #expect(card.id == "hello-none" && card.words.note == nil)
+        #expect(guide(at: .hello).card?.id == "hello-none")
     }
 
     @Test func itStandsBesideThemAndGoesAlongWhenTheyMove() {
@@ -336,7 +343,7 @@ import XdiveCore
         #expect(world.stands != .nobody)
         hi.goOn()
         #expect(hi.minute.beat == .hands && world.stands == .nobody, "whoever stood there goes at once, and not in front of what comes")
-        (world.facts, world.voiceToCome) = (.init(somebodyIsHere: true, agreed: true, hands: true, eyes: true, hasVoices: true), 0)
+        world.facts = .init(somebodyIsHere: true, agreed: true, hands: true, eyes: true, hasVoices: true)
         let guide = guide(at: .voice, onStage: true)
         guard case .them(let at, let size)? = world.stands else { Issue.record("whoever gets a voice is there"); return }
         #expect(at.y < 956 * 0.25 && size < 2, "over the voices, and it says what you hear")
@@ -355,7 +362,7 @@ import XdiveCore
     }
 
     @Test func youHearAVoiceInTheirOwnWordsAndTheOneYouTakeStays() async throws {
-        (world.facts, world.voiceToCome) = (.init(agreed: true, hands: true, eyes: true, hasVoices: true), 0)
+        world.facts = .init(agreed: true, hands: true, eyes: true, hasVoices: true)
         somebodyComes()
         let guide = guide(at: .voice, onStage: true)
         #expect(guide.card?.words.title == "How should Juno sound?" && guide.card?.shows == .voices)
@@ -371,7 +378,7 @@ import XdiveCore
         #expect(guide.name == "Sam" && guide.card?.shows == .name)
         guide.name = "  Sammy "
         guide.press()
-        #expect(world.did.first == "called Sammy" && guide.card?.words.title == "The stage is yours, Sammy.")
+        #expect(world.did.first == "called Sammy" && guide.card?.words.title == "The stage is yours, Sammy." && guide.card?.shows == .everybody, "and there they stand, with everybody who came in")
     }
 
     @Test func theLightsGoUpAndThenItStandsAtItsIcon() throws {
@@ -496,6 +503,20 @@ import XdiveCore
         }
     }
 
+    /// At the end they stand in the middle, and nobody stands on them or on another one.
+    @Test(arguments: [1, 2, 3, 4, 5, 6, 8]) func everybodyStandsRoundThem(count: Int) {
+        let cursor: CursorLook = MacLook.current.rows(), names = (0..<count).map { ["Juno", "Codex", "Cursor", "Gemini CLI", "Copilot"][$0 % 5] }
+        for size in [CGSize(width: 1470, height: 956), CGSize(width: 1280, height: 800), CGSize(width: 2560, height: 1440)] {
+            let stage = ShowStage(size: size, pointer: .zero), places = StepsPlaces(stage: stage), (tips, big) = places.round(names), look = cursor.sized(big)
+            let you = CGRect(x: places.middle.x - 150 * stage.unit, y: places.middle.y - 40 * stage.unit, width: 300 * stage.unit, height: 80 * stage.unit)
+            let all = zip(tips, names).map { CGRect(origin: $0, size: CGSize(width: ShowPicture.wide($1, cursor, size: big), height: look.card.y + look.card.height)) }
+            for (at, one) in all.enumerated() {
+                #expect(CGRect(x: 0, y: size.height * 0.08, width: size.width, height: places.words - size.height * 0.08).contains(one) && !one.intersects(you), "\(count) on \(size): \(one)")
+                for other in all.dropFirst(at + 1) { #expect(!one.intersects(other), "\(count) on \(size): \(one) and \(other)") }
+            }
+        }
+    }
+
     // MARK: What macOS is asked
 
     /// macOS takes a moment to come. Until then they see what they said yes to, so nobody wonders whether the press counted.
@@ -528,6 +549,7 @@ import XdiveCore
             #expect(StepsHands.moment(at: since + 3, since: since) == StepsHands.moment(at: since + 30, since: since) && abs(StepsHands.moment(at: since + 3, since: since) - 4.4) < 0.001)
         }
         #expect(abs(StepsHands.moment(at: 5401, since: nil) - 1) < 0.001, "else it goes round")
+        #expect(StepsHands.still(nil) == 3 && abs(StepsHands.still(10) - 4.4) < 0.001, "on a picture it is written, and then it is sent")
     }
 
     @Test func itPointsAtTheSwitchOnlyAfterYouAskedForItAndGoesOnWhenItIsOn() {
@@ -582,7 +604,7 @@ import XdiveCore
         #expect(guide.pointer.home.x < icon.midX - 230)
         world.showsRound?()
         SampleFirstMinute.arrive(guide, from: 4)
-        #expect(guide.card?.id == "bye" && guide.card?.shows == .login && guide.pointer.card?.choice?.isOn == false)
+        #expect(guide.card?.id == "bye" && guide.card?.shows == .nothing && guide.pointer.card?.press == nil)
         #expect(world.popover == nil && guide.pointer.glide.current == guide.pointer.spot(beside: icon).tip, "it says where it lives, so it stands at its icon and nothing hangs there")
     }
 
@@ -597,7 +619,7 @@ import XdiveCore
                 let guide = SampleFirstMinute.guide(showing: id, apps: count)
                 let card = try #require(guide.card, "\(id)")
                 #expect(card.id == id)
-                for words in [card.words.title, card.words.text, card.words.note, card.words.press, card.words.later].compactMap({ $0 }) {
+                for words in [card.words.title, card.words.text, card.words.press, card.words.later].compactMap({ $0 }) {
                     #expect(!words.isEmpty && !words.contains("{"), "\(id): \(words)")
                 }
                 if card.isOnStage {

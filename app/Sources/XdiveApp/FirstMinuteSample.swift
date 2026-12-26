@@ -17,11 +17,9 @@ import XdiveCore
     var calls: (AIApp) async -> String? = { _ in nil }
     var somebody: AIHere?
     var chats: (apps: [String], knowMe: Bool) = (["Claude Code", "Codex"], true)
-    var voiceToCome = 176_000_000
     var isWriting = false
     /// What ends the tour that shows them round, while there is one.
     private(set) var showsRound: (@MainActor () -> Void)?
-    var opensAtLogin = false { didSet { did.append(opensAtLogin ? "open at login" : "don't open at login") } }
     var macSwitch: CGRect?
     var macWindows: [CGRect] = []
     var icon: CGRect? = CGRect(x: 1180, y: 5, width: 30, height: 24)
@@ -75,11 +73,11 @@ import XdiveCore
     static func guide(showing card: String, apps: Int = 3, stage: CGSize = CGSize(width: 1470, height: 956)) -> FirstMinuteGuide {
         let beat = String(card.prefix { $0 != "-" }), then = card.dropFirst(beat.count + 1)
         let world = SampleFirstMinute(apps: then == "none" ? 0 : apps)
-        if then == "ready" { world.here = world.here.map { var app = $0; app.isIn = true; return app } }
+        if then == "ready" || beat == "ready" { world.here = world.here.map { var app = $0; app.isIn = true; return app } }
         if then == "anew" { world.chats = (["Claude Desktop"], false) }
         if ["comes", "next", "failed"].contains(then) { world.starts = world.here.prefix(then == "next" ? 2 : 1).map(\.id) }
         if ["voice", "you", "ready", "bye"].contains(beat) { world.facts = .init(agreed: true, hands: true, eyes: true, hasVoices: true) }
-        if ["hi", "voice"].contains(beat) {
+        if ["hi", "voice", "ready"].contains(beat) {
             world.somebody = AIHere(name: "Juno", app: "Claude Code", says: beat == "hi" ? "Hi Sam! Nice to see you." : nil, at: CGRect(x: 640, y: 350, width: 190, height: 60))
             world.facts.somebodyIsHere = true
         }
@@ -103,8 +101,9 @@ import XdiveCore
         return guide
     }
 
-    /// A step as a person sees it: their desktop, the light over it, and what stands there. Nothing opens for it.
-    static func picture(showing card: String, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
+    /// A step as a person sees it: their desktop, the light over it, and what stands there. Nothing opens for it. `passed`: so long after
+    /// they pressed "Allow" in it.
+    static func picture(showing card: String, after passed: Double? = nil, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
         guard let file = Bundle.xdiveClient.file("show.json", in: "mac-look-app"), let data = try? Data(contentsOf: file), let show = try? JSONDecoder().decode(Show.self, from: data),
               let light = ShowLight(source: Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal")), ShowType.isHere else { return nil }
         func share(_ x: Double, _ y: Double, _ wide: Double, _ high: Double) -> CGRect { CGRect(x: x * size.width, y: y * size.height, width: wide * size.width, height: high * size.height) }
@@ -112,7 +111,11 @@ import XdiveCore
         let guide = guide(showing: card, stage: size), stage = ShowStage(size: size, pointer: CGPoint(x: size.width * 0.4, y: size.height * 0.42), windows: windows), places = StepsPlaces(stage: stage)
         var now = ShowNow(show, at: show.ends, alive: 70, on: stage, name: ""), steps = StepsLight(after: now, isLit: true)
         if guide.stage == nil { steps.rise(at: -100) }
-        steps.go(to: .init(guide, after: now, show, places, at: StepsPlaces.still, onStage: { $0 }), at: 0, by: 100, home: .zero, unit: stage.unit)
+        func go(_ guide: FirstMinuteGuide, by seconds: Double) { steps.go(to: .init(guide, after: now, show, places, at: StepsPlaces.still, onStage: { $0 }), at: 0, by: seconds, home: .zero, unit: stage.unit) }
+        if let passed {
+            go(Self.guide(showing: card.replacingOccurrences(of: "-yes", with: ""), stage: size), by: 100)
+            for _ in 0..<Int(passed * 60) { go(guide, by: 1 / 60) }
+        } else { go(guide, by: 100) }
         steps.paint(&now, at: 0)
         func paint(_ view: some View) -> CGImage? {
             let painter = ImageRenderer(content: view.frame(width: size.width, height: size.height, alignment: .topLeading).environment(\.livingAvatarStatic, true))
@@ -125,7 +128,7 @@ import XdiveCore
             if let world = guide.world as? SampleFirstMinute, let somebody = world.somebody {
                 if case .them(_, let size) = world.stands { cursor(of: somebody, size: size).environment(\.colorScheme, .dark) } else if world.stands == nil { cursor(of: somebody) }
             }
-            StepsView(guide: guide, places: places, isStill: true)
+            StepsView(guide: guide, places: places, isStill: true, allowed: passed ?? 10)
             GuideView.placed(guide.pointer).environment(\.colorScheme, isDark ? .dark : .light)
         })
         let high = CGFloat(Int(size.height * scale)), all = CGRect(x: 0, y: 0, width: CGFloat(Int(size.width * scale)), height: high)
@@ -145,10 +148,22 @@ import XdiveCore
 
     /// Whoever is here, as the app's own cursors draw them: over everything else.
     static func cursor(of somebody: AIHere, size: CGFloat = 1) -> some View {
-        let look: CursorLook = MacLook.current.rows(), minute: FirstMinuteLook = MacLook.current.rows(), tint = Color(hex: minute.tints["claude-code"] ?? "")
-        let card = look.sized(size).card, face = ActorIdentityStack(actorId: somebody.name, size: card.face, provider: "claude", bareLogos: true, cutOut: FaceCutOut(card.figure, status: .working, look: .current))
-        return CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: face.totalWidth, light: tint) { face }, size: size)
-            .offset(x: somebody.at.minX, y: somebody.at.minY)
+        CursorWithCard(pointer: CursorPointer(colour: tint(of: somebody)), card: card(of: somebody, size: size), size: size).offset(x: somebody.at.minX, y: somebody.at.minY)
+    }
+    /// The logo beside a face says which app an AI is in. A friend has none.
+    static func card(of somebody: AIHere, size: CGFloat = 1) -> CursorCard<ActorIdentityStack> {
+        let look: CursorLook = MacLook.current.rows(), card = look.sized(size).card
+        let face = ActorIdentityStack(actorId: somebody.name, size: card.face, provider: somebody.app == nil ? nil : "claude", bareLogos: true, cutOut: FaceCutOut(card.figure, status: .working, look: .current))
+        return CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: face.totalWidth, light: tint(of: somebody)) { face }
+    }
+    static func cardSize(of somebody: AIHere) -> CGSize {
+        let look: CursorLook = MacLook.current.rows(), drawn = card(of: somebody), most = look.card.maxWidth
+        let high = NSHostingView(rootView: drawn.frame(width: most, alignment: .leading).fixedSize()).fittingSize.height
+        return CGSize(width: min(NSHostingView(rootView: drawn.fixedSize()).fittingSize.width, most), height: high)
+    }
+    private static func tint(of somebody: AIHere) -> Color {
+        let minute: FirstMinuteLook = MacLook.current.rows()
+        return Color(hex: somebody.colour ?? minute.tints["claude-code"] ?? "")
     }
 
     /// Lets it fly until it stands. How long that took.

@@ -76,10 +76,6 @@ import XdiveCore
     }
     static func firstName(of state: AppState) -> String { name(saved: state.activeProfileName).split(separator: " ").first.map(String.init) ?? "" }
     var sent: String { state.disclosureText }
-    var opensAtLogin: Bool {
-        get { state.launchAtLoginEnabled }
-        set { if newValue != state.launchAtLoginEnabled { state.setLaunchAtLogin(newValue) } }
-    }
 
     private var name: String { Self.name(saved: state.activeProfileName) }
     /// Their name as they saved it, else as their Mac calls them. Empty: neither is the name of a person.
@@ -172,7 +168,6 @@ import XdiveCore
         return withShell.isEmpty ? (allApps.map(\.name), allApps.isEmpty) : (withShell.map(\.name), true)
     }
     func copyTheCall() { _ = XdiveDataRegistry.callPrompt().map(state.pasteboard.write) }
-    var voiceToCome: Int { voice.toCome[SpeechModels.voice] ?? 0 }
     func bringTheVoice() {
         voice.bring(SpeechModels.voice)
         hearsThem()

@@ -6,7 +6,8 @@ import Testing
 @testable import XdiveClient
 import XdiveCore
 
-/// A tour lights one thing, flies there, says it, and presses it for the person. It goes on when something really happened.
+/// A tour lights one thing, flies there, presses it for the person, and says in big words what came of that. It goes on when something
+/// really happened.
 @Suite(.serialized) @MainActor struct TourTests {
     private let look: TourLook = MacLook.current.rows()
     private static let popover = "screen:xdive/menu-bar-popover"
@@ -33,6 +34,12 @@ import XdiveCore
             guide.onEnd = { [weak self] in self?.ended += 1 }
         }
 
+        /// What it says now: big on the stage in the dark, by day at its cursor. Never both.
+        var said: GuideCard? {
+            #expect(guide.stage.says == nil || pointer.card == nil)
+            return guide.stage.says ?? pointer.card
+        }
+
         func begin() async throws { #expect(await guide.start(try #require(world.first), now: 0) == nil) }
 
         /// The app looks, the cursor flies, and what the service says comes in between.
@@ -46,7 +53,11 @@ import XdiveCore
                 for _ in 0..<6 { await Task.yield() }
             }
         }
-        /// A press takes a moment of real time.
+        /// Until its finger goes down. A press takes a moment of real time, and none of the tour's passes in that, however busy the Mac is.
+        func presses() async throws {
+            for _ in 0..<200 where pointer.clicks == 0 { await pass(1 / 30) }
+            try await until { !world.did.isEmpty }
+        }
         func until(_ isTrue: () -> Bool) async throws {
             for _ in 0..<200 where !isTrue() { try await Task.sleep(for: .milliseconds(10)) }
             try #require(isTrue())
@@ -55,51 +66,75 @@ import XdiveCore
 
     // MARK: One step after the other
 
-    @Test func itFliesThereSaysItAndPressesItOnce() async throws {
+    /// It doesn't announce what it will do. It does it, the light goes on to what came of that, and then a few big words say what it was.
+    @Test func itPressesItOnceShowsWhatCameOfThatAndThenSpeaks() async throws {
+        let run = Run([Self.icon, Self.done]), opened = LitThing(CGRect(x: 960, y: 50, width: 460, height: 370), corner: 14)
+        var pressed = 0
+        run.guide.onPress = { _ in pressed += 1 }
+        run.world.onPress = { _ in
+            // The box they write in is a screen of its own in there, and comes first in the list.
+            run.world.facts["open"] = .screens(["screen:xdive/a-part-of-it", Self.popover])
+            run.world.places["screen:xdive/a-part-of-it"] = CGRect(x: 980, y: 300, width: 420, height: 80)
+            (run.world.places[Self.popover], run.world.shapes[Self.popover]) = (opened.frame, opened)
+        }
+        try await run.begin()
+        #expect(run.said == nil && run.guide.light == .init(isDark: true, thing: run.world.icon.map { LitThing($0, corner: 6) }), "the light has the shape of the thing, not a box around it")
+        try await run.presses()
+        await run.pass(0.1)
+        #expect(run.guide.light.thing == opened && run.said == nil && pressed == 1, "first they see what opened, all of it")
+        await run.pass(1.5)
+        #expect(run.guide.stage.says?.title == "This is icon." && run.guide.stage.says?.press == nil && run.guide.stage.says?.later == look.words.stop && run.pointer.card == nil)
+        #expect(!run.guide.stage.places.words.intersects(opened.frame) && run.guide.step?.id == "icon", "and it waits until that is read")
+        await run.pass(look.seconds.reads + 1.5)
+        #expect(run.guide.step?.id == "done" && run.world.did == ["press xdive"])
+        #expect(run.said?.press == look.words.done && run.said?.later == nil)
+        run.guide.press()
+        await run.pass(0.2)
+        #expect(run.ended == 1 && run.guide.step == nil && run.said == nil && run.guide.light == .init())
+    }
+
+    /// Somebody presses what has just opened away again while they still read about it. It was there, and so the tour goes on.
+    @Test func whatItOpenedCountsWhateverBecomesOfIt() async throws {
         let run = Run([Self.icon, Self.done])
         run.world.onPress = { _ in run.world.facts["open"] = .screens([Self.popover]) }
         try await run.begin()
-        #expect(run.pointer.card == nil || Theme.Motion.reduce, "first there, then the words")
-        await run.pass(2)
-        #expect(run.pointer.card?.title == "This is icon." && run.pointer.card?.press == look.words.show && run.pointer.card?.later == look.words.stop)
-        #expect(run.guide.light == .init(isDark: true, thing: run.world.icon.map { LitThing($0, corner: 6) }), "the light has the shape of the thing, not a box around it")
-        #expect(run.world.did.isEmpty, "they read first what will happen")
-        await run.pass(3)
-        try await run.until { run.world.did == ["press xdive"] }
-        await run.pass(3)
-        #expect(run.guide.step?.id == "done" && run.world.did == ["press xdive"])
-        #expect(run.pointer.card?.press == look.words.done && run.pointer.card?.later == nil)
-        run.guide.press()
+        try await run.presses()
         await run.pass(0.2)
-        #expect(run.ended == 1 && run.guide.step == nil && run.pointer.card == nil && run.guide.light == .init())
-    }
-
-    @Test func showMeDoesItAtOnce() async throws {
-        let run = Run([Self.icon])
-        try await run.begin()
-        await run.pass(1.5)
-        run.guide.press()
-        await run.pass(0.8)
-        try await run.until { run.world.did == ["press xdive"] }
+        run.world.facts["open"] = .screens([])
+        await run.pass(look.seconds.brings + look.seconds.reads + 2)
+        #expect(run.guide.step?.id == "done" && run.world.did == ["press xdive"])
     }
 
     @Test func whatTheyPressThemselvesIsNotPressedAgain() async throws {
         let run = Run([Self.icon, Self.done])
         try await run.begin()
-        await run.pass(1.5)
+        await run.pass(0.3)
         run.world.facts["open"] = .screens([Self.popover])
         await run.pass(4)
         #expect(run.guide.step?.id == "done" && run.world.did.isEmpty)
     }
 
+    /// The words belong to what is lit. They go with it, so nobody reads the last thing while the next one happens.
+    @Test func whatWasSaidGoesWithWhatItWasAbout() async throws {
+        let run = Run([Self.done, Self.ask])
+        run.world.places["Message "] = CGRect(x: 1000, y: 400, width: 240, height: 30)
+        try await run.begin()
+        await run.pass(2)
+        #expect(run.said?.title == "This is done.")
+        run.guide.press()
+        await run.pass(0.1)
+        #expect(run.guide.step?.id == "ask" && run.said == nil)
+    }
+
     @Test func aPressThatDidNothingEndsNoStep() async throws {
         let run = Run([Self.icon, Self.done])
         try await run.begin()
-        await run.pass(5)
-        try await run.until { !run.world.did.isEmpty }
-        await run.pass(look.seconds.waits + 6)
+        try await run.presses()
+        await run.pass(look.seconds.brings + 1)
+        #expect(run.guide.stage.says?.title == "This is icon." && run.guide.light.isDark, "nothing came, so it says it all the same")
+        await run.pass(look.seconds.reads + look.seconds.waits + 2)
         #expect(run.guide.step?.id == "icon" && run.world.did == ["press xdive"])
-        #expect(!run.guide.light.isDark && run.pointer.card?.press == look.words.go_on, "it is their turn: they see everything, and can go on")
+        #expect(!run.guide.light.isDark && run.guide.stage.says == nil && run.pointer.card?.press == look.words.go_on, "it is their turn: they see everything, and can go on")
         run.guide.press()
         await run.pass(0.2)
         #expect(run.guide.step?.id == "done")
@@ -107,19 +142,36 @@ import XdiveCore
 
     @Test func itWritesFirstAndThenSpeaks() async throws {
         let run = Run([Self.ask])
-        let field = CGRect(x: 1000, y: 400, width: 240, height: 30), box = CGRect(x: 990, y: 380, width: 270, height: 90), window = LitThing(CGRect(x: 970, y: 190, width: 310, height: 296), corner: 14)
-        (run.world.places["Message "], run.world.shapes["Message "], run.world.windows["Message "]) = (field, LitThing(box, corner: 12), window)
+        let field = CGRect(x: 1000, y: 400, width: 240, height: 30), box = LitThing(CGRect(x: 990, y: 380, width: 270, height: 90), corner: 12), window = LitThing(CGRect(x: 970, y: 190, width: 310, height: 296), corner: 14)
+        (run.world.places["Message "], run.world.shapes["Message "], run.world.windows["Message "]) = (field, box, window)
         try await run.begin()
+        try await run.presses()
+        #expect(run.said == nil && run.world.did == ["write Hi"])
         await run.pass(1.5)
-        try await run.until { run.world.did == ["write Hi"] }
-        await run.pass(1.5)
-        #expect(run.pointer.card?.title == "This is ask." && run.pointer.card?.press == nil, "sending it is theirs")
+        #expect(run.guide.stage.says?.title == "This is ask." && run.guide.stage.says?.press == nil, "sending it is theirs")
+        #expect(run.guide.light.thing == box && !box.frame.contains(run.pointer.glide.current), "the light is on the box they write in, and nothing covers that")
+        #expect(!run.guide.stage.places.words.intersects(window.frame), "nor the small window it is in")
+        await run.pass(look.seconds.reads + look.seconds.waits + 2)
         run.pointer.cardSize = CGSize(width: 250, height: 110)
-        #expect(run.pointer.lit.map { !$0.frame.intersects(box) } == true, "its card covers nothing of the box the field stands in")
-        #expect(run.guide.light.thing == window, "the small window it is in is in the light, and not half of it")
+        #expect(run.pointer.card?.title == "This is ask." && run.pointer.lit.map { !$0.frame.intersects(box.frame) } == true, "by day the small card stands beside it")
         run.world.facts["wrote_to"] = .number(1)
         await run.pass(0.3)
         #expect(run.ended == 1)
+    }
+
+    /// Whoever a step is about may go while it is still read.
+    @Test func theNameStaysWhenTheyHaveJustGone() async throws {
+        let run = Run([Self.step("answer", ["title": "{who} is on it.", "body": "Click {who} to write back.", "target_ref": ["from": "cursor", "query": "anyone"]], ends: Self.click), Self.step("next", ["title": "{who} is here."], ends: Self.click)])
+        run.world.places["anyone"] = CGRect(x: 300, y: 400, width: 160, height: 50)
+        try await run.begin()
+        await run.pass(2)
+        #expect(run.said?.title == "Juno is on it." && run.said?.text == "Click Juno to write back.")
+        run.world.who = nil
+        await run.pass(1)
+        #expect(run.said?.title == "Juno is on it.")
+        run.guide.press()
+        await run.pass(2)
+        #expect(run.said?.title == "Your AI is here.", "and nobody is called by the name of somebody else")
     }
 
     // MARK: When something is different
@@ -130,7 +182,7 @@ import XdiveCore
         await run.pass(look.seconds.finds - 0.5)
         #expect(run.world.did == ["open \(Self.popover)"])
         await run.pass(2)
-        #expect(run.pointer.card?.title == look.words.missing && run.guide.light.thing == nil)
+        #expect(run.said?.title == look.words.missing && run.guide.light.thing == nil)
         run.guide.press()
         await run.pass(1)
         #expect(run.guide.step?.id == "done" && run.world.did == ["open \(Self.popover)"], "nothing else is pressed instead")
@@ -143,7 +195,7 @@ import XdiveCore
         let run = Run([Self.read, Self.done])
         run.world.places["anyone"] = CGRect(x: 300, y: 400, width: 260, height: 90)
         try await run.begin()
-        await run.pass(2)
+        await run.pass(look.seconds.reads + look.seconds.waits + 3)  // it is day, and their turn
         run.pointer.cardSize = CGSize(width: 260, height: 96)
         let card = try #require(run.pointer.lit?.frame), there = run.pointer.glide.target
         run.world.hand = CGPoint(x: card.midX, y: card.midY)
@@ -158,7 +210,7 @@ import XdiveCore
         let before = run.pointer.glide.target
         run.guide.press()
         await run.pass(2)
-        #expect(run.guide.step?.id == "done" && run.pointer.card?.id == "done" && run.pointer.glide.target != before)
+        #expect(run.guide.step?.id == "done" && run.said?.id == "done" && run.pointer.glide.target != before)
     }
 
     /// A cursor is alive and may bob a little: what stands beside it says its words all the same.
@@ -170,15 +222,18 @@ import XdiveCore
             run.world.places["anyone"] = CGRect(x: 300, y: at % 2 == 0 ? 400 : 404, width: 120, height: 40)
             await run.pass(0.1)
         }
-        #expect(run.pointer.card?.id == "read")
+        #expect(run.said?.id == "read")
     }
 
+    /// Also in the moment its finger is about to go down.
     @Test func escEndsItAtOnce() async throws {
         let run = Run([Self.icon])
         try await run.begin()
-        await run.pass(1.5)
+        for _ in 0..<200 where run.pointer.clicks == 0 { await run.pass(1 / 30) }
+        #expect(run.pointer.clicks == 1 && run.world.did.isEmpty)
         run.guide.stop()
-        #expect(run.ended == 1 && run.pointer.card == nil && run.guide.light == .init())
+        #expect(run.ended == 1 && run.said == nil && run.guide.light == .init())
+        try await Task.sleep(for: .milliseconds(300))
         await run.pass(5)
         #expect(run.world.did == ["stop"])
     }
@@ -188,10 +243,11 @@ import XdiveCore
         run.world.isListening = true
         try await run.begin()
         await run.pass(8)
-        #expect(run.world.did.isEmpty && run.pointer.card?.press == look.words.show)
+        #expect(run.world.did.isEmpty && run.said?.press == look.words.show)
         run.guide.press()
-        await run.pass(0.8)
-        try await run.until { run.world.did == ["press xdive"] }
+        try await run.presses()
+        await run.pass(look.seconds.brings + 1)
+        #expect(run.said?.press == nil && run.world.did == ["press xdive"])
     }
 
     @Test func theDarkMakesRoomForAMenuOrAnotherApp() async throws {
@@ -209,33 +265,58 @@ import XdiveCore
         let run = Run([Self.icon, Self.done]), wide = 1728.0
         let screens = [0, wide].map { GuideScreen(all: CGRect(x: $0, y: 0, width: wide, height: 1117), free: CGRect(x: $0, y: 33, width: wide, height: 1084)) }
         (run.world.screens, run.world.icon) = (screens, CGRect(x: wide + 1390, y: 4, width: 30, height: 24))
+        func isThere() -> Bool { screens[1].all.contains(run.pointer.glide.current) && screens[1].all.contains(run.guide.stage.places.words) }
+        run.world.onPress = { _ in run.world.facts["open"] = .screens([Self.popover]) }
         try await run.begin()
-        await run.pass(2)
-        #expect(run.pointer.card?.title == "This is icon." && screens[1].free.contains(run.pointer.glide.current), "\(run.pointer.glide.current)")
+        try await run.presses()
+        await run.pass(look.seconds.brings + 1)
+        #expect(run.said?.title == "This is icon." && isThere(), "\(run.pointer.glide.current), \(run.guide.stage.places.words)")
         #expect(screens[1].free.contains(run.pointer.home), "where it lives, too")
-        run.world.facts["open"] = .screens([Self.popover])
-        await run.pass(2)
-        #expect(run.guide.step?.id == "done" && screens[1].free.contains(run.pointer.glide.current), "and what means no place is said in its middle")
-    }
-
-    /// A step about keys means no thing: the light falls on the words, and is gone the moment somebody tries the keys.
-    @Test func whoTriesTheKeysSeesTheirScreen() async throws {
-        let run = Run([Self.step("room", ["keys": "room"], ends: Self.fact("was_in_the_room", ["at_least": 1]))])
-        try await run.begin()
-        await run.pass(1.5)
-        run.pointer.cardSize = CGSize(width: 320, height: 130)
-        let lit = try #require(run.guide.light.thing)
-        #expect(run.guide.light.isDark && lit.frame.size == run.pointer.cardSize && abs(lit.frame.minX - run.pointer.glide.current.x) < 60, "it means no thing, so the light is on its words")
-        #expect(run.pointer.card?.keys.count == 3 && run.pointer.card?.held.isEmpty == true)
-        run.world.held = [.control]
-        await run.pass(0.1)
-        #expect(!run.guide.light.isDark && run.pointer.card?.held.count == 1)
-        run.world.held = []
-        await run.pass(look.seconds.reads + 3)
-        #expect(!run.guide.light.isDark, "they have read it: now it is their turn")
+        await run.pass(look.seconds.reads + 2)
+        #expect(run.guide.step?.id == "done" && isThere(), "and what means no place is said in its middle")
     }
 
     // MARK: What it shows first
+
+    private static let room = step("room", ["keys": "room"], ends: fact("was_in_the_room", ["at_least": 1]))
+
+    /// Three keys on a card say nothing about a room. So they go down large, one after another, the room opens for a moment, and only
+    /// then it is said what that was.
+    @Test func itShowsThemTheRoomBeforeItIsTheirTurn() async throws {
+        let run = Run([Self.room])
+        var heard = 0
+        run.guide.onPress = { _ in heard += 1 }
+        try await run.begin()
+        await run.pass(0.05)
+        #expect(run.guide.stage.keys.count == 3 && run.guide.stage.down.isEmpty && run.said == nil)
+        #expect(run.guide.light == .init(isDark: true) && run.guide.stage.places.lit == run.guide.stage.places.row, "it means no thing, so the lamp is on the keys")
+        for _ in 0..<40 where run.world.did.isEmpty { await run.pass(0.1) }
+        #expect(run.world.did == ["open the room"] && run.guide.stage.down.count == 3 && heard == 3 && run.said == nil)
+        await run.pass(look.seconds.visits + 0.1)
+        #expect(run.world.did == ["open the room", "close the room"] && run.guide.stage.down.isEmpty)
+        await run.pass(1)
+        #expect(run.guide.stage.says?.title == "This is room." && !run.guide.stage.places.words.intersects(run.guide.stage.places.row))
+        await run.pass(look.seconds.reads + 1)
+        #expect(!run.guide.light.isDark && run.guide.stage.says == nil && run.guide.stage.keys.isEmpty && run.pointer.card?.keys.count == 3, "they have read it: now it is their turn")
+        run.world.held = [.control]
+        await run.pass(0.1)
+        #expect(run.pointer.card?.held.count == 1 && run.world.did.count == 2, "and it shows it once")
+    }
+
+    /// The dark is gone the moment somebody tries the keys, also in the middle of being shown them.
+    @Test func whoTriesTheKeysSeesTheirScreen() async throws {
+        let run = Run([Self.room])
+        try await run.begin()
+        await run.pass(0.3)
+        run.world.held = [.control]
+        await run.pass(0.1)
+        #expect(!run.guide.light.isDark && run.guide.stage.keys.isEmpty)
+        await run.pass(2)
+        #expect(run.pointer.card?.keys.count == 3 && run.pointer.card?.held.count == 1 && run.world.did.isEmpty)
+        run.world.held = []
+        await run.pass(look.seconds.reads + 3)
+        #expect(!run.guide.light.isDark)
+    }
 
     private static let circle = step("circle", ["keys": "talk"], ends: fact("circled", ["at_least": 1]))
     private static let photo = HandThing(rect: CGRect(x: 620, y: 380, width: 96, height: 104), names: ["Beach.jpg"])
@@ -255,16 +336,15 @@ import XdiveCore
         run.world.thing = Self.photo
         try await run.begin()
         for _ in 0..<40 where !hand.isHeld { await run.pass(0.1) }
-        #expect(run.guide.light.thing?.frame.contains(Self.photo.rect) == true && run.pointer.card == nil, "the light is on it, and nothing is said yet")
+        #expect(run.guide.light.thing?.frame.contains(Self.photo.rect) == true && run.guide.stage.down.count == 2 && run.said == nil, "it holds the keys, the light is on it, and nothing is said yet")
         await run.pass(look.seconds.circles + 0.1)
         try await run.until { hand.rings.map(\.thing) == [Self.photo] }
         await run.pass(1)
-        let card = try #require(run.pointer.card)
-        #expect(card.title == "This is circle." && card.keys.count == 2 && run.guide.light.isDark && hand.rings.count == 1)
-        run.pointer.cardSize = CGSize(width: 320, height: 130)
-        #expect(run.pointer.lit.map { !$0.frame.intersects(Self.photo.rect) } == true, "its words lie beside it")
+        #expect(run.guide.stage.says?.title == "This is circle." && run.guide.stage.keys.count == 2 && run.guide.stage.down.isEmpty && hand.rings.count == 1)
+        let stage = run.guide.stage.places
+        #expect(!stage.words.intersects(Self.photo.rect) && !stage.row.intersects(Self.photo.rect) && !stage.words.intersects(stage.row), "neither its words nor its keys lie on it")
         await run.pass(look.seconds.reads + 3)
-        #expect(!run.guide.light.isDark && run.pointer.card != nil, "they have read it: now it is their turn")
+        #expect(!run.guide.light.isDark && run.pointer.card?.keys.count == 2, "they have read it: now it is their turn")
         await run.pass(1)
         #expect(hand.rings.isEmpty && !hand.isHeld, "and the screen is theirs, without its ring")
     }
@@ -276,7 +356,7 @@ import XdiveCore
         try await run.begin()
         for _ in 0..<40 where !hand.isHeld { await run.pass(0.1) }
         await run.pass(0.5)
-        #expect(run.pointer.isDrawing && run.pointer.card == nil)
+        #expect(run.pointer.isDrawing && run.said == nil)
         run.world.held = [.control, .option]
         await run.pass(0.1)
         #expect(!run.guide.light.isDark && !run.pointer.isDrawing && !hand.isHeld)
@@ -292,8 +372,8 @@ import XdiveCore
             run.guide.onCircle = { _ in circled += 1 }
             (run.world.thing, run.world.isListening) = (thing, listens)
             try await run.begin()
-            await run.pass(1.5)
-            #expect(run.pointer.card?.title == "This is circle." && circled == 0)
+            await run.pass(3)
+            #expect(run.said?.title == "This is circle." && circled == 0)
         }
     }
 
@@ -310,13 +390,36 @@ import XdiveCore
         let run = Run([Self.step("first", [:], ends: Self.click), Self.done], by: "Juno")
         try await run.begin()
         await run.pass(1.5)
-        #expect(run.pointer.card?.note == "Juno made this tour.")
+        #expect(run.said?.note == "Juno made this tour.")
         run.guide.press()
         await run.pass(1.5)
-        #expect(run.guide.step?.id == "done" && run.pointer.card?.note == nil)
+        #expect(run.guide.step?.id == "done" && run.said?.id == "done" && run.said?.note == nil)
     }
 
-    // MARK: Its light
+    // MARK: Its light and its stage
+
+    /// Wherever the lit thing is, the words and the keys stand beside it, and all of them on the screen.
+    @Test(arguments: [CGSize(width: 1470, height: 956), CGSize(width: 1280, height: 800), CGSize(width: 2560, height: 1440)]) func nothingStandsOnWhatIsLit(size: CGSize) {
+        let screen = CGRect(x: 100, y: 0, width: size.width, height: size.height), icon = CGPoint(x: screen.maxX - 292, y: 5)
+        let things = [CGRect(origin: icon, size: CGSize(width: 30, height: 24)), CGRect(x: icon.x - 258, y: 34, width: 546, height: 250), CGRect(x: icon.x - 258, y: 34, width: 546, height: 620),
+                      CGRect(x: screen.midX - 100, y: screen.midY - 30, width: 210, height: 60), CGRect(x: screen.minX + 60, y: screen.maxY - 260, width: 140, height: 150), CGRect(x: screen.maxX - 200, y: screen.maxY - 200, width: 140, height: 150)]
+        for (at, thing) in things.enumerated() {
+            for keys in [0, 2, 3] {
+                var places = TourPlaces()
+                places.go(on: screen, clearOf: thing, keys: keys, size: look.keys)
+                #expect(screen.contains(places.words) && !places.words.intersects(thing), "\(at) with \(keys) keys: \(places.words)")
+                guard keys > 0 else { #expect(places.row == .zero); continue }
+                #expect(screen.contains(places.row) && !places.row.intersects(thing) && !places.row.intersects(places.words), "\(at) with \(keys) keys: \(places.row)")
+                let last = places.key(keys - 1, of: keys)?.maxX ?? 0
+                #expect(abs(last - places.row.maxX) < 0.01 && places.key(keys, of: keys) == nil)
+            }
+        }
+        var places = TourPlaces()
+        places.go(on: screen, clearOf: nil, keys: 0, size: look.keys)
+        let stood = places.words
+        places.go(on: screen, clearOf: things[3], keys: 0, size: look.keys)
+        #expect(places.words == stood, "they stay where they are as long as nothing comes under them")
+    }
 
     @Test func theLightRestsOnAThingAndGoesOnToTheNext() {
         let icon = LitThing(CGRect(x: 1180, y: 5, width: 30, height: 24), corner: 5), field = LitThing(CGRect(x: 900, y: 500, width: 240, height: 30), corner: 9)
@@ -370,8 +473,12 @@ import XdiveCore
                 try await run.begin()
                 guard run.guide.step != nil else { continue }  // true already on this made-up screen
                 await run.pass(2)
+                let title = read.title.replacingOccurrences(of: "{who}", with: "Juno"), says = try #require(run.guide.stage.says, "\(read.id)"), place = run.guide.stage.places.page.size
+                let stage = try #require(draw(TourWordsView(guide: run.guide, isStill: true), .dark, place))
+                #expect(says.title == title && isFreeAtItsEdges(stage), "\(read.id) doesn't fit on the stage")
+                await run.pass(look.seconds.waits + 12)
                 let card = try #require(run.pointer.card, "\(read.id)")
-                #expect(card.title == read.title && (read.keys == nil) == card.keys.isEmpty)
+                #expect(card.title == title && (read.keys == nil) == card.keys.isEmpty)
                 for scheme in [ColorScheme.light, .dark] {
                     let picture = try #require(draw(GuideView(guide: run.pointer), scheme, GuideView.size))
                     #expect(isFreeAtItsEdges(picture), "\(read.id) doesn't fit its window")
@@ -400,7 +507,7 @@ import XdiveCore
         let suite = "ai.xdive.tests.tours.\(UUID().uuidString)", store = try #require(UserDefaults(suiteName: suite)), screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
         defer { store.removePersistentDomain(forName: suite) }
         _ = NSApplication.shared
-        let state = AppState(store: store), cursors = state.overlay.cursors, world = TourInApp(state: state, icon: { nil }, click: {}, popover: { nil }, room: { nil }) { _ in }
+        let state = AppState(store: store), cursors = state.overlay.cursors, world = TourInApp(state: state, icon: { nil }, click: {}, popover: { nil }, room: { nil }) {}
         var now = BuddyModel.now
         func pass(_ seconds: Double, at pointer: CGPoint = CGPoint(x: 20, y: 900)) { for _ in 0..<Int(seconds * 60) { now += 1 / 60; cursors.step(pointer: pointer, now: now) } }
         #expect(world.facts["ais_here"] == .number(0))
@@ -449,7 +556,8 @@ import XdiveCore
             #expect(controls.find("Nobody", on: Self.popover) == nil)
             try #require(controls.find("Add peer", on: Self.popover)).press()
             try await settle(window, 12)
-            #expect(OwnControls.open.contains("screen:xdive/add-peer") && OwnControls.frame(of: "screen:xdive/add-peer") != nil)
+            let box = try #require(OwnControls.shape(of: "screen:xdive/add-peer")), all = try #require(OwnControls.shape(of: Self.popover))
+            #expect(OwnControls.open.contains("screen:xdive/add-peer") && all.frame.insetBy(dx: -2, dy: -2).contains(box.frame) && box.frame.height < all.frame.height - 40, "what a press opened is lit in its own shape: \(box) in \(all)")
             #expect(NSEvent.mouseLocation == mouse, "their pointer stays where it is")
             let field = try #require(controls.find("Message ", isField: true, on: Self.popover))
             await controls.write("Hello", into: field, each: .milliseconds(1))
@@ -459,9 +567,36 @@ import XdiveCore
         }
     }
 
+    /// Whoever has no AI here yet finds the way right where the AIs will be, and not at the end of a page of Settings.
+    @Test func withNobodyHereThePopoverSaysHowTheyCome() async throws {
+        final class Kept: PasteboardWriting {
+            var text = ""
+            func write(_ text: String) -> Bool { self.text = text; return true }
+        }
+        let suite = "ai.xdive.tests.tours.\(UUID().uuidString)", store = try #require(UserDefaults(suiteName: suite)), kept = Kept()
+        defer { store.removePersistentDomain(forName: suite) }
+        let state = AppState(store: store), host = AppWindows.host(Self.popover) { PopoverView(state: state).frame(width: PopoverView.fixedWidth) }
+        (state.pasteboard, state.status) = (kept, .connected)
+        let window = NSWindow(contentViewController: host), controls = OwnControls(), was = OwnControls.isOpen
+        window.isReleasedWhenClosed = false
+        OwnControls.isOpen = { $0 === window }
+        defer { OwnControls.isOpen = was }
+        try await withAScreenReader {
+            try await settle(window, 8)
+            let button = try #require(controls.find("Copy the line", on: Self.popover)), frame = try #require(button.frame), whole = try #require(OwnControls.frame(of: Self.popover))
+            #expect(whole.contains(frame) && OwnControls.around(frame).first.map { $0.frame.width > frame.width * 2 && $0.frame.height < whole.height / 2 } == true, "the light falls on the row it stands in")
+            button.press()
+            try await settle(window, 8)
+            #expect(kept.text.contains("say \"Hi\"") && controls.find("Copied", on: Self.popover) != nil, "\(kept.text)")
+            state.actors = [ActorSeen(id: "live:1", name: "Ada", voice: nil, working_on: nil, speaking: false, provider: "claude-code", on_call: true)]
+            try await settle(window, 8)
+            #expect(controls.find("Copied", on: Self.popover) == nil && controls.find("Message ", isField: true, on: Self.popover) != nil, "once somebody is here, one writes to them")
+        }
+    }
+
     @Test func theCursorPressesOnlyWhatTheListAllows() {
         func may(_ screen: String, _ query: String?) -> Tour.Act.Does? { TourWords.cursorMay(Tour.Target(from: .words, screen: screen, query: query)) }
-        #expect(may("menu-bar", "xdive") == .press && may(Self.popover, "Message ") == .type)
+        #expect(may("menu-bar", "xdive") == .press && may(Self.popover, "Message ") == .type && may(Self.popover, "Copy the line") == .press)
         #expect(may("screen:xdive/invite-popover", "Send link and share your screen") == nil && may("screen:xdive/add-peer", nil) == nil && may(Self.popover, "Quit") == nil)
     }
 }

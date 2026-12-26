@@ -286,16 +286,16 @@ fn a_step_that_is_true_already_is_skipped_and_only_what_happens_in_a_step_ends_i
 
     // The popover is open and two AIs are here. What was written before the tour is no message for this step.
     let shown = begin("tour:first-real-thing", json!({ "open": popover, "ais_here": 2, "wrote_to": 2, "answers": 5 }));
-    assert_eq!(now(&shown), "look");
+    assert_eq!(now(&shown), "ask");
     let sees = |more: Value| {
         let mut facts = json!({ "eyes": true, "hands": true, "ears": true });
         facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         facts
     };
-    assert_eq!(now(&tell("look", sees(json!({ "wrote_to": 0, "answers": 1 })))), "look");
+    assert_eq!(now(&tell("ask", sees(json!({ "wrote_to": 0, "answers": 1 })))), "ask");
     // The answer that came before the message doesn't end the step that waits for one.
-    assert_eq!(now(&tell("look", sees(json!({ "wrote_to": 1, "answers": 1 })))), "answer");
-    assert_eq!(now(&tell("look", sees(json!({ "wrote_to": 1, "answers": 1 })))), "answer", "counted for the step before");
+    assert_eq!(now(&tell("ask", sees(json!({ "wrote_to": 1, "answers": 1 })))), "answer");
+    assert_eq!(now(&tell("ask", sees(json!({ "wrote_to": 1, "answers": 1 })))), "answer", "counted for the step before");
     assert_eq!(now(&tell("answer", sees(json!({ "answers": 1 })))), "read");
     assert_eq!(now(&tell("read", sees(json!({ "answers": 3 })))), "read", "it stays until they have read it");
     assert_eq!(now(&ask(&state, None, json!({ "facts": sees(json!({})), "step": "read", "go_on": true })).unwrap()), "circle");
@@ -304,7 +304,7 @@ fn a_step_that_is_true_already_is_skipped_and_only_what_happens_in_a_step_ends_i
     assert_eq!(tell("room", sees(json!({ "was_in_the_room": 1 }))), json!({ "ok": true, "over": true }));
     assert_eq!(click("room"), json!({ "ok": true, "over": true }), "nothing runs any more");
 
-    // Who lets it see and hear nothing yet is asked for something that needs neither, and has done something real all the same.
+    // Who lets it see and hear nothing yet has done something real all the same: only what needs that is left out.
     let shown = begin("tour:first-real-thing", json!({ "open": popover, "ais_here": 1, "hands": false, "eyes": false, "ears": false }));
     assert_eq!(now(&shown), "ask");
     assert_eq!(now(&tell("ask", json!({ "wrote_to": 1, "hands": false, "eyes": false }))), "answer");
@@ -394,7 +394,7 @@ fn a_tour_saved_over_mcp_is_in_the_next_list() {
     let (mut one, mut other) = (connect(1), connect(2));
 
     let (_, before) = call(&mut one, json!({}));
-    assert!(before.starts_with("The person's tours:\n“Ask your AI for something real”, comes with xdive\n"), "{before}");
+    assert!(before.starts_with("The person's tours:\n“Start what you keep putting off”, comes with xdive\n"), "{before}");
     let (refused, saved) = call(&mut one, json!({ "save": two_steps("Find your AIs") }));
     assert!(!refused && saved.starts_with("“Find your AIs” is there."), "{saved}");
     let (_, own) = call(&mut one, json!({}));

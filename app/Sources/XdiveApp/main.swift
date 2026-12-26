@@ -303,12 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             state.startTour = { [weak self] in self?.startTour($0) }
             state.tours.world = { [weak self, state] in
-                TourInApp(state: state, icon: { self?.statusItemButtonScreenFrame() }, click: { self?.statusItem?.button?.performClick(nil) }, popover: { self?.shownPopover }, room: { self?.stepBack }) { screen in
-                    switch screen {
-                    case "screen:xdive/pane-general": self?.showSettings(pane: .general)
-                    default: self?.openCommandBox()
-                    }
-                }
+                TourInApp(state: state, icon: { self?.statusItemButtonScreenFrame() }, click: { self?.statusItem?.button?.performClick(nil) }, popover: { self?.shownPopover }, room: { self?.stepBack }) { self?.openCommandBox() }
             }
         }
         state.openDrawingAndLayersToolbar = { [weak self] in

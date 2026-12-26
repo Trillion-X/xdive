@@ -640,8 +640,6 @@ struct SettingsView: View {
 // MARK: - General
 
 struct SettingsGeneralPane: View {
-    /// The words that call another AI are on the pasteboard.
-    @ViewState private var hasCopied = false
     /// None of the three to pick from is Preview, so without this line nothing would say why AIs only plan.
     static func whyNothingIsClicked(in mode: InputMode) -> String? {
         mode == .dryRun ? "AIs can't click or type right now. Choose Keep mouse to let them." : nil
@@ -780,11 +778,7 @@ struct SettingsGeneralPane: View {
                     ScreenLookTactileButton(title: "Start", variant: .secondary) { state.showMeRound() }
                         .accessibilityHint("xdive comes out of its icon and shows you round. Your settings stay.")
                 }
-                SettingsRow(title: "Bring in another AI", subtitle: "Paste one line into a chat with it. Its cursor shows up here and says hi.") {
-                    ScreenLookTactileButton(title: hasCopied ? "Copied" : "Copy the line", variant: .secondary) {
-                        hasCopied = XdiveDataRegistry.callPrompt().map(state.pasteboard.write) ?? false
-                    }
-                }
+                BringInRow(state: state, title: "Bring in another AI")
             }
 
             ToursSection(tours: state.tours, start: { state.startTour($0) })

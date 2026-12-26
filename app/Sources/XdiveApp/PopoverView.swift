@@ -1973,7 +1973,12 @@ struct PopoverView: View {
             }
 
             if visible.isEmpty {
-                EmptyView()
+                // It is there for them, so without them it says how they come.
+                if liveAgents.visible.isEmpty, !showAddPeerLauncher, state.status == .connected {
+                    BringInRow(state: state, title: "Bring in your AI")
+                        .glassControlFace(cornerRadius: PopoverRoomMetrics.cardRadius)
+                        .modifier(ScreenMark(corner: PopoverRoomMetrics.cardRadius))
+                }
             } else {
                 TeammatesView(
                     actors: visible,

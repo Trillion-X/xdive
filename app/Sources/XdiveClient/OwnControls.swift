@@ -70,6 +70,14 @@ public struct ScreenMark: ViewModifier {
         }.sorted { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
     }
 
+    /// A whole screen as the eye takes it: the round thing that is most of it (`ScreenMark(corner:)`). Nil: its frame is all there is.
+    public static func shape(of screen: String) -> LitThing? {
+        guard let mark = mark(screen), let whole = place(mark) else { return nil }
+        func much(_ one: CGRect) -> CGFloat { one.width * one.height }
+        return marks.filter { $0.window === mark.window }.compactMap { one in one.corner.flatMap { corner in place(one).map { LitThing($0, corner: corner) } } }
+            .filter { whole.insetBy(dx: -2, dy: -2).contains($0.frame) && much($0.frame) > much(whole) / 2 }.max { much($0.frame) < much($1.frame) }
+    }
+
     private static var marks: [ScreenMark.Mark] { ScreenMark.Mark.all.allObjects.filter { $0.window.map(isOpen) == true && !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 1 } }
     private static func mark(_ screen: String) -> ScreenMark.Mark? { marks.first { $0.address == screen } }
     private static func place(_ view: NSView) -> CGRect? { view.window.map { shared($0.convertToScreen(view.convert(view.bounds, to: nil))) } }

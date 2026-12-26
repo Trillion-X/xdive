@@ -633,6 +633,22 @@
       "part_of": "screen:xdive/first-minute"
     },
     {
+      "symbol": "BringInRow",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "StageWords",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "TourWordsView",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "TourFloorView",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
       "symbol": "StepsView",
       "part_of": "screen:xdive/first-minute"
     },

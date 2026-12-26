@@ -115,19 +115,21 @@ struct ToursSection: View {
 /// A tour on this computer: where the things of `tour-words.json` are, what presses them, and what is true now.
 @MainActor final class TourInApp: GroundInApp, TourWorld {
     private let state: AppState
-    private let click: () -> Void, opens: (String) -> Void
+    private let click: () -> Void, opens: () -> Void
     private let room: () -> StepBack?
     private let controls = OwnControls()
     private let cursorLook: CursorLook = MacLook.current.rows()
     private var found: (target: Tour.Target, control: OwnControls.Control)?
     /// The card of the cursor a step means.
     private var card: LitThing?
+    /// xdive itself has opened the room, to show it.
+    private var isVisit = false
     /// What was there when the step began, for what counts since then.
     private var before = (wrote: 0, drew: 0, circled: 0, rooms: 0, says: [String: String]())
     private var circled = 0, hadRings = false, rooms = 0, wasInRoom = false, front: pid_t?
 
-    /// `click`: on the icon. `opens`: opens the popover or a pane of Settings, by the address of the screen.
-    init(state: AppState, icon: @escaping () -> CGRect?, click: @escaping () -> Void, popover: @escaping () -> NSWindow?, room: @escaping () -> StepBack?, opens: @escaping (String) -> Void) {
+    /// `click`: on the icon. `opens`: opens the popover, which holds every screen a tour may point at.
+    init(state: AppState, icon: @escaping () -> CGRect?, click: @escaping () -> Void, popover: @escaping () -> NSWindow?, room: @escaping () -> StepBack?, opens: @escaping () -> Void) {
         (self.state, self.click, self.room, self.opens) = (state, click, room, opens)
         super.init(icon: icon, popover: popover)
         controls.read(true)
@@ -153,7 +155,8 @@ struct ToursSection: View {
     var facts: [String: TourFact] {
         let isCircled = !state.overlay.hand.rings.isEmpty, isInRoom = room()?.isOpen == true
         if hadRings, !isCircled { circled += 1 }  // it was answered, and the ring went
-        if wasInRoom, !isInRoom { rooms += 1 }
+        if isInRoom, !held.isEmpty { isVisit = false }  // they hold the keys now, so they are there themselves
+        if wasInRoom, !isInRoom { (rooms, isVisit) = (rooms + (isVisit ? 0 : 1), false) }
         (hadRings, wasInRoom) = (isCircled, isInRoom)
         let ais = cursors.filter { $0.whose == nil }, share = state.surfaceShare
         return [
@@ -202,13 +205,18 @@ struct ToursSection: View {
         }
     }
 
-    func shape(of target: Tour.Target, at place: CGRect) -> (thing: LitThing, lit: LitThing) {
-        let own = switch target.from {
-        case .cursor: card ?? LitThing(place)
-        case .words: LitThing(place, corner: target.screen == "menu-bar" ? 5 : min(ScreenLookControlMetrics.cornerRadius, place.height / 2))
-        }
-        let around = target.from == .words ? OwnControls.around(place) : []
-        return (around.first ?? own, around.last ?? own)
+    func shape(of target: Tour.Target, at place: CGRect) -> (thing: LitThing, all: CGRect) {
+        guard target.from == .words else { return (card ?? LitThing(place), place.union(card?.frame ?? place)) }
+        let around = OwnControls.around(place), own = LitThing(place, corner: target.screen == "menu-bar" ? 5 : min(ScreenLookControlMetrics.cornerRadius, place.height / 2))
+        let thing = target.query == nil ? target.screen.flatMap(OwnControls.shape) ?? own : around.first ?? own
+        // And the small window it is in, or the one it hangs on.
+        return (thing, [around.last?.frame, popover].compactMap { $0 }.filter(thing.frame.intersects).reduce(thing.frame) { $0.union($1) })
+    }
+
+    /// Whoever's cursor it means. Else the first AI here, also when that one waits and has no cursor to be seen.
+    func name(of target: Tour.Target?) -> String? {
+        guard target?.from == .cursor, target?.query == "friend" || !cursors.isEmpty else { return inTheRoom.first.map { ActiveActors.shortName(for: $0.name) } }
+        return meant(target?.query ?? "anyone")?.name
     }
 
     /// Somebody's cursor with its card: an AI's, a friend's, or that of one by name. An AI that waits comes out for it.
@@ -229,7 +237,7 @@ struct ToursSection: View {
         return one
     }
 
-    func open(_ screen: String) { opens(screen) }
+    func open(_ screen: String) { opens() }
 
     /// Only what `tour-words.json` lets xdive's cursor do. The service has checked that too, when the tour was saved.
     func press(_ target: Tour.Target) {
@@ -247,6 +255,12 @@ struct ToursSection: View {
         let place = icon.map { CGPoint(x: $0.midX, y: $0.midY) }
         guard let screen = screens.first(where: { one in place.map(one.all.contains) ?? false }) ?? screens.first else { return nil }
         return await HandMarks.something(in: CGRect(x: screen.all.minX, y: screen.free.minY, width: screen.all.width, height: screen.all.maxY - screen.free.minY))
+    }
+
+    func visit(_ isOpen: Bool) {
+        guard let room = room(), room.isOpen != isOpen else { return }
+        isVisit = isOpen
+        if isOpen { room.open() } else { room.goHome() }
     }
 
     var held: NSEvent.ModifierFlags { NSEvent.modifierFlags }

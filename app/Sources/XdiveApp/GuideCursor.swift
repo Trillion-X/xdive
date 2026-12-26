@@ -13,14 +13,11 @@ struct GuideLook: LookRows {
 
 /// What a guide says at its cursor.
 struct GuideCard: Equatable {
-    struct Choice: Equatable { var title: String, isOn: Bool }
-
     var id: String
     var title: String
     var text, note, press, later: String?
     /// Keys to hold, and those that are down now.
     var keys: [String] = [], held: Set<String> = []
-    var choice: Choice?
     var isBusy = false
 
     /// The keycaps of the keys that are down.
@@ -86,10 +83,9 @@ extension GuideGround { var hand: CGPoint? { nil } }
     var onMove: (() -> Void)?
     /// It stands where it flew to.
     var onArrive: (() -> Void)?
-    /// The one button on its card, the quiet way out beside it, and the switch.
+    /// The one button on its card, and the quiet way out beside it.
     var onPress: (() -> Void)?
     var onLater: (() -> Void)?
-    var onChoose: ((Bool) -> Void)?
 
     let look: GuideLook
     private let rows: CursorLook
@@ -135,9 +131,11 @@ extension GuideGround { var hand: CGPoint? { nil } }
     }
 
     /// Beside this thing. On its right the arrow points at it, and so it does from below. Without room for either it stands on its left.
-    func spot(beside thing: CGRect) -> (tip: CGPoint, onLeft: Bool) {
-        let screen = screen(of: thing), onRight = thing.maxX + look.beside + wide <= screen.maxX, below = thing.maxY + look.beside + Self.tallest <= screen.maxY
-        let y = min(max(onRight || !below ? thing.midY : thing.maxY + look.beside, screen.minY + look.edge), screen.maxY - Self.tallest)
+    /// `hasCard`: it is about to say something there. Else its arrow alone needs the room.
+    func spot(beside thing: CGRect, hasCard: Bool = true) -> (tip: CGPoint, onLeft: Bool) {
+        let screen = screen(of: thing), wide = hasCard ? wide : rows.arrow.width + look.edge, tall = hasCard ? Self.tallest : rows.arrow.height + look.edge
+        let onRight = thing.maxX + look.beside + wide <= screen.maxX, below = thing.maxY + look.beside + tall <= screen.maxY
+        let y = min(max(onRight || !below ? thing.midY : thing.maxY + look.beside, screen.minY + look.edge), screen.maxY - tall)
         if onRight { return (CGPoint(x: thing.maxX + look.beside, y: y), false) }
         let x = below ? thing.midX : thing.minX - look.beside - rows.arrow.width
         return (CGPoint(x: min(max(x, screen.minX + wide), screen.maxX - rows.arrow.width - look.edge), y: y), true)
@@ -264,10 +262,6 @@ struct GuideView: View {
                   onPress: { guide.onPress?() }, onLater: { guide.onLater?() }) {
             if !card.keys.isEmpty {
                 HStack(spacing: Theme.Space.s6) { ForEach(card.keys, id: \.self) { Keycap(text: $0, lit: card.held.contains($0), raised: true) } }
-            }
-            if let choice = card.choice {
-                SettingsToggleRow(title: choice.title, isOn: choice.isOn) { guide.onChoose?($0) }
-                    .padding(.horizontal, -CGFloat(look.rows(RowLook.self).horizontalPadding))  // its words start where the others do
             }
         }
         .id(card.id)
