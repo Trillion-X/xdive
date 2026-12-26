@@ -252,11 +252,15 @@ enum WhoHears: Equatable {
         }
     }
 
-    /// What somebody else did to the list, while it can still be taken back with one press.
-    struct TheirStep: Equatable {
-        let step: Int
+    /// Something that was done to the list, by its number in the service.
+    struct Step: Equatable {
+        let number: Int
         let says: String
-        fileprivate let lists: Set<String>
+        let place: Place
+        /// Which helpers stood away from the AI that started them before it, and after.
+        fileprivate var apart: (before: Set<String>, after: Set<String>)?
+
+        static func == (one: Step, other: Step) -> Bool { one.number == other.number }
     }
 
     /// What is open in place of the list to dress something.
@@ -274,7 +278,11 @@ enum WhoHears: Equatable {
     private var own = AIArrangement()
     /// Who started whom, of those who are here.
     private var starters: [String: String] = [:]
-    @Published private var theirs: TheirStep?
+    /// What happened last, while it stands under the list.
+    @Published private var last: Step?
+    /// What the person did, and what of it they took back, the newest last. Closing the menu leaves both.
+    private var done: [Step] = []
+    private var undone: [Step] = []
     /// The group whose name is being typed.
     @Published var naming: String?
     @Published var fitting: Fitting?
@@ -291,6 +299,8 @@ enum WhoHears: Equatable {
     let lines = ReorderDrag<String>()
     /// Says why something the person did was not kept.
     var onRefused: (String) -> Void = { _ in }
+    /// The person changed the list: what they typed before that is no longer the newest thing to take back.
+    var onChange: () -> Void = {}
     var onWhoHears: (WhoHears) -> Void = { _ in }
     /// Return, while somebody is looking for one: the first that is shown hears you.
     var takeFirst: () -> Void = {}
@@ -400,7 +410,7 @@ enum WhoHears: Equatable {
     /// Who hears you stays chosen: you talk to them with the menu closed too.
     func close() {
         isOpen = false
-        theirs = nil
+        last = nil
         endAll()
     }
 
@@ -506,8 +516,10 @@ enum WhoHears: Equatable {
 
     /// Shows `does` at once and asks the service for the same. `asks` is written when its turn comes: by then a group made
     /// just before has its real id.
-    private func change(_ verb: String, _ asks: @escaping () -> [String: Any], makes group: String? = nil, ifNot: @escaping (AIList) -> Void = { _ in }, does: @escaping (inout AIArrangement) -> Void) {
-        theirs = nil
+    private func change(_ verb: String, _ asks: @escaping () -> [String: Any], makes group: String? = nil, apart before: Set<String>? = nil, does: @escaping (inout AIArrangement) -> Void) {
+        last = nil
+        onChange()
+        let apart = before.map { (before: $0, after: shelf.apart) }
         made += 1
         let (number, place, present) = (made, place, present)
         waiting.append(Change(number: number, place: place, does: does))
@@ -528,12 +540,19 @@ enum WhoHears: Equatable {
                 kept.arrangement = kept.arrangement.seating(present)
                 does(&kept.arrangement)
                 self.kept[place] = kept
+                if let number = reply["step"] as? Int {
+                    let step = Step(number: number, says: reply["says"] as? String ?? "", place: place, apart: apart)
+                    done = done.suffix(Self.stepsKept - 1) + [step]
+                    undone.removeAll { $0.place == place }
+                    // A name, a colour or a pin shows where it is. Where somebody went may be out of sight.
+                    if Self.movesSomebody.contains(verb), isOpen { last = step }
+                }
             case .no(let words):
                 if let group {
                     if naming == group { naming = nil }
                     shelf.used = shelf.used.filter { $0.value != group }
                 }
-                ifNot(self)
+                if let before { back(to: before) }
                 onRefused(words)
             }
             draw()
@@ -547,23 +566,53 @@ enum WhoHears: Equatable {
     func heard(_ message: [String: Any]) {
         let lists = ["rows", "gone"].flatMap { (message[$0] as? [[String: Any]] ?? []).compactMap { $0["list"] as? String } }
             + (message["lists"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
-        if let step = message["step"] as? Int, let by = message["by"] as? String, by != "You", let says = message["says"] as? String {
-            theirs = TheirStep(step: step, says: says, lists: Set(lists))
+        if let number = message["step"] as? Int, let by = message["by"] as? String, by != "You", let says = message["says"] as? String,
+           kept[place]?.id.map(lists.contains) ?? true {
+            last = Step(number: number, says: says, place: place)
         }
         ask()
     }
 
-    /// The step of somebody else that stands above the list, when it was in this one.
-    var theirStep: TheirStep? {
-        theirs.flatMap { step in kept[place]?.id.map { step.lists.contains($0) } ?? true ? step : nil }
+    // MARK: Back, and again
+
+    private static let stepsKept = 50
+    private static let movesSomebody: Set<String> = ["move", "group", "ungroup", "also", "remove"]
+
+    /// What was done last in this list, by the person or by somebody else.
+    var lastStep: Step? { last?.place == place ? last : nil }
+
+    /// The button beside `lastStep`.
+    func undoLastStep() {
+        guard let step = lastStep else { return }
+        turn(again: false) { $0.done.removeAll { $0 == step }; return step }
     }
 
-    func undoTheirStep() {
-        guard let step = theirStep else { return }
-        theirs = nil
+    /// ⌘Z takes back what the person did last in this list, ⇧⌘Z does it again. False when there is nothing.
+    @discardableResult func takeBack(again: Bool = false) -> Bool {
+        let place = place
+        let isHere = { (step: Step) in step.place == place }
+        guard (again ? undone : done).contains(where: isHere) || (!again && waiting.contains { $0.place == place }) else { return false }
+        turn(again: again) { list in
+            if again { return list.undone.lastIndex(where: isHere).map { list.undone.remove(at: $0) } }
+            return list.done.lastIndex(where: isHere).map { list.done.remove(at: $0) }
+        }
+        return true
+    }
+
+    /// `which` is asked when its turn comes: by then what was done just before has its number.
+    private func turn(again: Bool, _ which: @escaping (AIList) -> Step?) {
+        last = nil
+        // The group whose name is being typed may be the one that goes.
+        naming = nil
         inLine { [weak self] in
-            guard let self else { return }
-            if case .no(let words) = await answer(to: ["op": "lists_undo", "step": step.step]) { onRefused(words) }
+            guard let self, let step = which(self) else { return }
+            switch await answer(to: ["op": again ? "lists_redo" : "lists_undo", "step": step.number]) {
+            case .yes:
+                if let apart = step.apart { back(to: again ? apart.after : apart.before) }
+                if again { done.append(step) } else { undone.append(step) }
+                last = again && isOpen ? step : nil
+            case .no(let words): onRefused(words)
+            }
             ask()
         }
     }
@@ -616,9 +665,9 @@ enum WhoHears: Equatable {
         keepShelf()
     }
 
-    /// The service said no, so the helpers stand where they stood.
-    private func back(to before: Set<String>) {
-        shelf.apart = before
+    /// The helpers stand where they stood then.
+    private func back(to then: Set<String>) {
+        shelf.apart = then
         keepShelf()
     }
 
@@ -633,7 +682,7 @@ enum WhoHears: Equatable {
         let ids = ids.map(plain)
         let before = shelf.apart
         apart(ids, false)
-        send(ids, to: .after(starter)) { $0.back(to: before) }
+        send(ids, to: .after(starter), apart: before)
     }
 
     /// Pinned after the ones that are, or first of those that aren't. The service would put it by the place it once had, which
@@ -691,14 +740,14 @@ enum WhoHears: Equatable {
         case .after(let id), .onto(let id): spot = .after(plain(id))
         case .into: break
         }
-        send(own.topmost(ids.map(plain)), to: spot) { $0.back(to: before) }
+        send(own.topmost(ids.map(plain)), to: spot, apart: before)
     }
 
-    private func send(_ ids: [String], to spot: ReorderSpot<String>, ifNot: @escaping (AIList) -> Void = { _ in }) {
+    private func send(_ ids: [String], to spot: ReorderSpot<String>, apart before: Set<String>? = nil) {
         guard !ids.isEmpty else { return }
         // To the end is after the last one: ones without a place of their own would come after it otherwise.
         if spot == .into(nil), let last = own.siblings(of: nil).last(where: { !ids.contains($0) }), own.row(last)?.isPinned == false {
-            return send(ids, to: .after(last), ifNot: ifNot)
+            return send(ids, to: .after(last), apart: before)
         }
         change("move", { [weak self] in
             guard let self else { return [:] }
@@ -709,7 +758,7 @@ enum WhoHears: Equatable {
             case .into(let id): request["into"] = id.map { self.real([$0])[0] } ?? ""
             }
             return request
-        }, ifNot: ifNot) { $0.move(ids, to: spot) }
+        }, apart: before) { $0.move(ids, to: spot) }
     }
 
     /// Makes a group of them, with its name ready to be typed over.
@@ -728,7 +777,7 @@ enum WhoHears: Equatable {
         let id = "new-group-\(UUID().uuidString)"
         change("group", { [weak self] in
             ["rows": self?.real(ids) ?? ids, "name": name].merging(["colour": colour, "icon": icon].compactMapValues { $0 }) { $1 }
-        }, makes: id, ifNot: { $0.back(to: before) }) { $0.group(ids, as: ListRow(id: id, isGroup: true, name: name, colour: colour, icon: icon)) }
+        }, makes: id, apart: before) { $0.group(ids, as: ListRow(id: id, isGroup: true, name: name, colour: colour, icon: icon)) }
         return id
     }
 
@@ -938,6 +987,29 @@ enum WhoHears: Equatable {
     func parent(of id: String) -> String? {
         let parent = arrangement.row(id)?.parent
         return parent == AIArrangement.nest + id ? parent.flatMap(arrangement.row)?.parent : parent
+    }
+
+    /// What letting go would do now, in words. Nil when nothing is dragged, and where it would only go back.
+    var landing: String? {
+        guard let drag = [names, lines].first(where: \.isDragging), let ids = drag.now?.ids, let spot = drag.landing else { return nil }
+        let isGroup = ids.contains { arrangement.row($0).map { $0.isGroup && $0.starter == nil } ?? false }
+        switch drag === lines && spot == .into(nil) ? .into(inside) : spot {
+        case .onto(let id) where ids.allSatisfy { starters[plain($0)] == plain(id) }: return "Back to \(spoken(id))"
+        case .onto(let id): return "A new group with \(spoken(id))"
+        case .into(let id?) where arrangement.row(id)?.starter != nil: return "A new group with \(spoken(id))"
+        case .into(let id?) where id.hasPrefix(Self.offer): return "Into “\(ReadyMadeGroup.all.first { Self.offerID($0) == id }?.name ?? "")”"
+        case .into(let id?): return "Into “\(spoken(id))”" + (isGroup && !ids.contains { parent(of: $0) == id } ? ", still a group of its own" : "")
+        case .into(nil): return "Last in the list"
+        case .before(let id): return "Above \(spoken(id))"
+        case .after(let id): return "Below \(spoken(id))"
+        }
+    }
+
+    /// What a row of any kind is called.
+    private func spoken(_ id: String) -> String {
+        let row = arrangement.row(id)
+        if let row, row.isGroup, row.starter == nil { return name(of: row) }
+        return called[row?.key ?? id] ?? called[plain(id)] ?? "somebody"
     }
 
     /// What letting go does, and a menu that says the same in words.

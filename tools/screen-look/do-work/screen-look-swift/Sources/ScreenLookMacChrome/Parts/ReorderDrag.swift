@@ -205,33 +205,36 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
         animated(look().makeRoom) { now = next }
     }
 
+    /// Where letting go would put it now. Nil when it would only go back.
+    public var landing: ReorderSpot<ID>? {
+        guard let now, !now.isLanding, let spots else { return nil }
+        let direct = direct(now)
+        if direct.counts {
+            guard let row = direct.row, now.lit == row.id else { return nil }
+            return row.kind == .thing ? .onto(row.id) : .into(row.id)
+        }
+        if let lit = now.lit, let row = spots.rows.first(where: { $0.id == lit }) { return row.kind == .thing ? .onto(lit) : .into(lit) }
+        return spots.spot(gap: now.gap, isPinned: isPinned)
+    }
+
     /// Let go: it goes to the gap, or into the one that is lit.
     public func end() {
         guard var next = now, !next.isLanding, let spots else { return }
         hold?.cancel()
-        // Into the list next to this one, or from a row into another: it is gone where it was let go.
-        let direct = direct(next)
-        if direct.counts {
-            guard let row = direct.row, next.lit == row.id else { return cancel() }
-            next.isLanding = true
-            now = next
-            drop(next.ids, row.kind == .thing ? .onto(row.id) : .into(row.id))
-            return land(at: CGPoint(x: place.start, y: place.across))
-        }
-        let spot: ReorderSpot<ID>
-        let target: CGFloat
-        if let lit = next.lit, let index = spots.rows.firstIndex(where: { $0.id == lit }) {
-            spot = spots.rows[index].kind == .thing ? .onto(lit) : .into(lit)
-            target = spots.starts(gap: next.gap)[index] + (spots.rows[index].length - next.length) / 2
+        guard let spot = landing else { return cancel() }
+        let target: CGPoint
+        if direct(next).counts {
+            // Into the list next to this one, or from a row into another: it is gone where it was let go.
+            target = CGPoint(x: place.start, y: place.across)
+        } else if let lit = next.lit, let index = spots.rows.firstIndex(where: { $0.id == lit }) {
+            target = CGPoint(x: spots.starts(gap: next.gap)[index] + (spots.rows[index].length - next.length) / 2, y: 0)
         } else {
-            spot = spots.spot(gap: next.gap, isPinned: isPinned)
-            target = spots.start(ofGap: next.gap)
+            target = CGPoint(x: spots.start(ofGap: next.gap), y: 0)
         }
-        let ids = next.ids
         next.isLanding = true
         now = next
-        drop(ids, spot)
-        land(at: CGPoint(x: target, y: 0))
+        drop(next.ids, spot)
+        land(at: target)
     }
 
     /// Back to where it was.

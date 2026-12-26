@@ -970,6 +970,62 @@ extension ActorListScrollTests {
         try stage.picture("undo-\(side)")
     }
 
+    @Test(arguments: [false, true]) func aGroupDroppedIntoAnotherSaysSoAndGoesBack(_ dark: Bool) async throws {
+        let side = dark ? "dark" : "light"
+        let stage = try await Stage(Made.ais(14), dark: dark) { twoGroups($0) }
+        defer { stage.close() }
+        let before = order(stage)
+        let to = try await stage.carry("g100", to: "g101")
+        try await stage.wait(900)
+        let one = stage.list.name(of: try #require(stage.list.arrangement.row("g101")))
+        #expect(stage.list.landing == "Into “\(one)”, still a group of its own")
+        try stage.picture("list-into-a-group-\(side)")
+        try await stage.letGo(to)
+        #expect(stage.list.landing == nil && stage.list.arrangement.row("g100")?.parent == "g101")
+        let after = order(stage)
+        #expect(stage.list.lastStep != nil)
+        try await stage.wait(700)
+        try stage.picture("list-went-in-\(side)")
+        #expect(stage.list.takeBack())
+        await stage.list.settled()
+        #expect(order(stage) == before && stage.list.lastStep == nil)
+        #expect(stage.list.takeBack(again: true))
+        await stage.list.settled()
+        #expect(order(stage) == after)
+    }
+
+    @Test func commandZIsForWhatIsNewest() throws {
+        let panel = PopoverPanel(contentRect: CGRect(x: 0, y: 0, width: 200, height: 80), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let text = NSTextView(frame: CGRect(x: 0, y: 0, width: 200, height: 80))
+        text.allowsUndo = true
+        panel.contentView = text
+        panel.makeFirstResponder(text)
+        var heard: [Bool] = []
+        panel.onTakeBack = { heard.append($0); return true }
+        func press(_ keys: NSEvent.ModifierFlags) throws -> Bool {
+            let letter = keys.contains(.shift) ? "Z" : "z"
+            return panel.performKeyEquivalent(with: try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: keys, timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: 6
+            )))
+        }
+        #expect(try press(.command) && press([.command, .shift]) && heard == [false, true])
+        // Typed since: that is the field's own.
+        text.insertText("hello", replacementRange: NSRange(location: 0, length: 0))
+        #expect(text.undoManager?.canUndo == true)
+        _ = try press(.command)
+        #expect(heard.count == 2)
+        // The list changed after that.
+        panel.forgetsWhatWasTyped()
+        #expect(try press([.command, .capsLock]) && heard == [false, true, false] && text.string == "hello")
+        text.insertText("!", replacementRange: NSRange(location: 5, length: 0))
+        _ = try press(.command)
+        #expect(heard.count == 3, "what is typed next is the newest again")
+        #expect(try !press([.command, .option]) && heard.count == 3)
+    }
+
     @Test(arguments: [false, true]) func picturesOfNestedGroups(_ dark: Bool) async throws {
         guard pictures != nil else { return }
         let side = dark ? "dark" : "light"

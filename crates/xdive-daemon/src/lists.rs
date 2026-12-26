@@ -5,7 +5,7 @@
 //!
 //! There are three ways in, to the same lists, and each change is told in `lists:changed`:
 //! - The app's screens ask on the control socket: `lists_show`, `lists_add`, `lists_also`, `lists_move`, `lists_name`, `lists_colour`,
-//!   `lists_icon`, `lists_says`, `lists_place`, `lists_picture`, `lists_fold`, `lists_pin`, `lists_close`, `lists_group`, `lists_ungroup`, `lists_remove` and `lists_undo`. They go by
+//!   `lists_icon`, `lists_says`, `lists_place`, `lists_picture`, `lists_fold`, `lists_pin`, `lists_close`, `lists_group`, `lists_ungroup`, `lists_remove`, `lists_undo` and `lists_redo`. They go by
 //!   row id or key, and get `{ ok, list, … }`.
 //! - An AI that comes new goes into its group by itself (`arrive.rs`).
 //! - An AI has one tool, `xdive_organize` (`organize.rs`). It goes by names and answers in words.
@@ -180,6 +180,7 @@ pub(crate) fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client
             return Ok(json!({ "ok": true, "list": list, "rows": rows, "lists": lists.lists(), "steps": lists.steps(), "problem": lists.problem() }));
         }
         "undo" => lists.undo(args["step"].as_i64(), named.as_deref(), &by),
+        "redo" => args["step"].as_i64().ok_or_else(|| "Say which step.".to_string()).and_then(|step| lists.redo(step, &by)),
         // A whole list goes only when it is named: an empty call must not clear the room in use.
         "remove" if named.is_none() && args.get("rows").or_else(|| args.get("row")).is_none() => {
             return Err(DaemonError::BadRequest("Say which rows, or name the list to remove.".to_string()));
@@ -193,7 +194,7 @@ pub(crate) fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client
     // Under the lock, so that the messages come in the order of the steps.
     tell(state, &changed);
     // A step from before two names became one brings the old name back.
-    if verb == "undo" {
+    if verb == "undo" || verb == "redo" {
         tell(state, &lists.rekey(None, &same).map_err(DaemonError::Internal)?);
     }
     let mut reply = changed.json();
@@ -335,7 +336,7 @@ mod tests {
         let empty = crate::socket::dispatch_op(&state, "lists_remove", &Map::new(), None, None);
         assert_eq!(empty.unwrap_err().message(), "Say which rows, or name the list to remove.");
         // An AI takes back nothing here, and takes nobody out: not a row, not the whole list.
-        for (op, ask) in [("lists_undo", json!({ "step": done["step"] })), ("lists_remove", json!({ "row": keys[0] })), ("lists_remove", json!({ "list": "ais" }))] {
+        for (op, ask) in [("lists_undo", json!({ "step": done["step"] })), ("lists_redo", json!({ "step": done["step"] })), ("lists_remove", json!({ "row": keys[0] })), ("lists_remove", json!({ "list": "ais" }))] {
             let refused = crate::socket::dispatch_op(&state, op, ask.as_object().unwrap(), Some("mcp_7"), None);
             assert!(matches!(refused, Err(DaemonError::Forbidden(_))), "{op}");
         }
@@ -345,6 +346,12 @@ mod tests {
         assert_eq!(told()[0]["says"], "You undid: Ada put 4 AIs into 2 groups");
         let shown = call(&state, "lists_show", None, json!({}));
         assert_eq!(shown["rows"].as_array().unwrap().iter().find(|row| row["key"] == keys[0].as_str()).unwrap()["colour"], "#0cf");
+
+        // Done again it is the same step, told like the first time.
+        let again = call(&state, "lists_redo", None, json!({ "step": done["step"] }));
+        assert_eq!((&again["step"], &again["says"]), (&done["step"], &done["says"]));
+        assert_eq!(reads(&state, json!({}), &ours), ["One", "  Ann", "  Cy", "Two", "  Bo", "  Dee"]);
+        assert_eq!(told()[0]["step"], done["step"]);
         let _ = std::fs::remove_dir_all(folder);
     }
 

@@ -16,7 +16,7 @@ import XdiveCore
     /// Which screens can hear `lists:changed`.
     var hears: [AIList] = []
     private(set) var asked: [[String: Any]] = []
-    private var steps: [Int: (list: String, before: AIArrangement)] = [:]
+    private var steps: [Int: (list: String, before: AIArrangement, after: AIArrangement)] = [:]
     private var made = 0
 
     static func id(of request: [String: Any]) -> String {
@@ -53,6 +53,10 @@ import XdiveCore
             guard let step = request["step"] as? Int, let was = steps[step] else { return ["error": "That step is no longer kept."] }
             lists[was.list] = was.before
             return ["ok": true]
+        case "redo":
+            guard let step = request["step"] as? Int, let was = steps[step] else { return ["error": "That step can't be done again."] }
+            lists[was.list] = was.after
+            return ["ok": true, "step": step]
         case "also":
             guard let group = request["into"] as? String, let key = rows.first else { return ["error": "Choose a group."] }
             let base = "also:" + key
@@ -82,9 +86,9 @@ import XdiveCore
             list.group(rows, as: look)
         default: return ["error": "There is no “\(verb)” for lists."]
         }
-        steps[steps.count + 1] = (id, before)
+        steps[steps.count + 1] = (id, before, list)
         lists[id] = list
-        return ["ok": true, "made": groups]
+        return ["ok": true, "made": groups, "step": steps.count, "says": "\(by) \(verb)"]
     }
 
     private static func said(_ row: ListRow) -> [String: Any] {
@@ -184,24 +188,96 @@ import XdiveCore
         service.change("group", ["room": "main", "rows": ["ai:ann", "ai:cy"], "name": "One"], by: "Axel", says: "Axel put 2 AIs into “One”")
         await list.settled()
         #expect(reads(list) == ["dee", "One", "  ann", "  cy", "bo"])
-        #expect(list.theirStep?.says == "Axel put 2 AIs into “One”")
-        list.undoTheirStep()
+        #expect(list.lastStep?.says == "Axel put 2 AIs into “One”")
+        list.undoLastStep()
         await list.settled()
-        #expect(reads(list) == ["dee", "ann", "bo", "cy"] && list.theirStep == nil)
+        #expect(reads(list) == ["dee", "ann", "bo", "cy"] && list.lastStep == nil)
 
         // Something else done, the menu closed, or a step in another list: no line.
         service.change("pin", ["room": "main", "rows": ["ai:bo"]], by: "Axel", says: "Axel pinned 1 AI")
         await list.settled()
-        #expect(list.theirStep != nil)
+        #expect(list.lastStep != nil)
         list.pin(["ai:bo"], false)
-        #expect(list.theirStep == nil)
+        #expect(list.lastStep == nil)
         await list.settled()
         service.change("pin", ["all": true, "rows": ["ai:bo"], "present": ["ai:bo"]], by: "Axel", says: "Axel pinned 1 AI")
         await list.settled()
-        #expect(list.theirStep == nil, "that was the list of all rooms")
+        #expect(list.lastStep == nil, "that was the list of all rooms")
         service.change("pin", ["room": "main", "rows": ["ai:bo"]], by: "Axel", says: "Axel pinned 1 AI")
         list.close()
-        #expect(list.theirStep == nil)
+        #expect(list.lastStep == nil)
+    }
+
+    @Test func whatThePersonDidIsTakenBackAndDoneAgain() async throws {
+        let list = try await list(people("ann", "bo", "cy", "dee", "eve"))
+        list.group(["ai:ann", "ai:bo"])
+        await list.settled()
+        list.naming = nil
+        list.group(["ai:cy"])
+        await list.settled()
+        list.naming = nil
+        let groups = list.arrangement.rows.filter(\.isGroup).map(\.id)
+        let before = reads(list)
+
+        // A whole group into another one, then one AI.
+        list.dropped([groups[0]], at: .into(groups[1]))
+        list.dropped(["ai:dee"], at: .into(groups[1]))
+        await list.settled()
+        let after = reads(list)
+        #expect(after.contains("    ann") && after.contains("  dee"), "\(after)")
+        #expect(list.lastStep?.says == "You move")
+
+        #expect(list.takeBack() && list.takeBack())
+        await list.settled()
+        #expect(reads(list) == before && list.lastStep == nil)
+        // Closed and opened in between.
+        list.close()
+        list.open()
+        await list.settled()
+        #expect(list.takeBack(again: true) && list.takeBack(again: true))
+        await list.settled()
+        #expect(reads(list) == after && list.lastStep?.says == "You move")
+        #expect(!list.takeBack(again: true), "nothing is left to do again")
+
+        // The button does the same as the keys, and something new ends what could be done again.
+        list.undoLastStep()
+        await list.settled()
+        #expect(list.arrangement.row("ai:dee")?.parent == nil)
+        list.move(["ai:eve"], to: .before("ai:dee"))
+        #expect(list.takeBack(), "right away, before the service has answered")
+        await list.settled()
+        #expect(list.arrangement.siblings(of: nil).suffix(2) == ["ai:dee", "ai:eve"])
+        #expect(list.takeBack(again: true) && !list.takeBack(again: true))
+    }
+
+    @Test func takingBackStaysInItsListAndANameSaysNothing() async throws {
+        let list = try await list(people("ann", "bo"))
+        #expect(!list.takeBack() && !list.takeBack(again: true))
+        list.move(["ai:bo"], to: .before("ai:ann"))
+        await list.settled()
+        list.go(to: .allRooms)
+        await list.settled()
+        #expect(!list.takeBack() && list.lastStep == nil, "that was in another list")
+        list.pin(["ai:bo"], true)
+        await list.settled()
+        #expect(list.lastStep == nil && list.takeBack(), "a pin shows where it is, and goes back too")
+    }
+
+    @Test func aHelperGoesBackToTheOneThatStartedIt() async throws {
+        var ais = people("ann", "helper", "cy")
+        ais[1].parent = "ann"
+        let list = try await list(ais)
+        let before = reads(list)
+        list.move(["ai:helper"], to: .after("ai:cy"))
+        await list.settled()
+        let after = reads(list)
+        #expect(after != before)
+        list.takeBack()
+        await list.settled()
+        #expect(reads(list) == before)
+        list.takeBack(again: true)
+        await list.settled()
+        #expect(reads(list) == after)
     }
 
     @Test func allRoomsHaveAnOrderOfTheirOwn() async throws {
@@ -233,7 +309,7 @@ import XdiveCore
         list.open()
         await list.settled()
         #expect(reads(list) == ["*bo", "ann", "cy"])
-        #expect(list.theirStep?.says == "Axel pinned 1 AI", "what happened while it was closed is said when it opens")
+        #expect(list.lastStep?.says == "Axel pinned 1 AI", "what happened while it was closed is said when it opens")
     }
 
     @Test func aReadyMadeGroupIsRealOnceSomebodyIsInIt() async throws {

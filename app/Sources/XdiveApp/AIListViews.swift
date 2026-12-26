@@ -5,7 +5,7 @@ import XdiveClient
 import XdiveCore
 
 // What belongs to the list of the person's AIs beside its rows: the menus of a right click, the search, and the line that
-// says what somebody else did. The rows are in `AIRooms.swift` and `AIRoomsRow.swift`.
+// says what was done. The rows are in `AIRooms.swift` and `AIRoomsRow.swift`.
 
 /// What can be done with an AI, or with everybody who was picked when it is one of them. The groups come first: a check mark
 /// says where it is, and one press puts it there or takes it out.
@@ -208,22 +208,39 @@ struct GroupNameField: View {
     }
 }
 
-/// What somebody else did to the list, until the menu closes or something else is done.
-struct TheirStepLine: View {
-    let says: String
-    let undo: () -> Void
+/// Under the list: what letting go will do while somebody drags, then what was done, with the way back. It goes when the menu
+/// closes or something else is done.
+struct AIListLine: View {
+    @ObservedObject private var list: AIList
+    @ObservedObject private var names: ReorderDrag<String>
+    @ObservedObject private var lines: ReorderDrag<String>
+
+    init(_ list: AIList) {
+        self.list = list
+        names = list.names
+        lines = list.lines
+    }
 
     var body: some View {
-        HStack(spacing: Theme.Space.s8) {
-            Text(says)
-                .font(Theme.Typography.callout)
-                .foregroundStyle(P.ink)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            ScreenLookTactileButton(title: "Undo", symbol: "arrow.uturn.backward", variant: .secondary, action: undo)
-            Spacer(minLength: 0)
+        let landing = list.landing
+        if let says = landing ?? list.lastStep?.says {
+            HStack(spacing: Theme.Space.s8) {
+                Text(says)
+                    .font(Theme.Typography.callout)
+                    .foregroundStyle(P.ink)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                // It keeps its room while something is dragged, so nothing jumps when it is let go.
+                ScreenLookTactileButton(title: "Undo", symbol: "arrow.uturn.backward", variant: .secondary) { list.undoLastStep() }
+                    .xdiveTooltip("Undo", shortcut: "⌘Z")
+                    .opacity(landing == nil ? 1 : 0)
+                    .disabled(landing != nil)
+                    .accessibilityHidden(landing != nil)
+            }
+            .accessibilityElement(children: .contain)
+            .transition(.opacity)
         }
-        .accessibilityElement(children: .contain)
     }
 }
 

@@ -33,6 +33,8 @@ const SCHEMA: [&str; 6] = [
     "PRAGMA user_version = 1",
     "COMMIT",
 ];
+/// Steps that were taken back, with what brings each one again. Not in `SCHEMA`: files from before have none.
+const UNDONE: &str = "CREATE TABLE IF NOT EXISTS undone (n INTEGER PRIMARY KEY, who TEXT NOT NULL, whose TEXT NOT NULL, says TEXT NOT NULL, at_ms INTEGER NOT NULL, lists TEXT NOT NULL, changes TEXT NOT NULL)";
 
 /// What a row says in words of its own: its name, how it looks, and of a group what it is for, what you see when you open its
 /// door, and the picture of that. Each with its label in Trillion.
@@ -252,7 +254,10 @@ enum How<'a> {
     Step(&'a str),
     /// Not something a person did, so not something to undo.
     Quiet,
+    /// This step was taken back.
     Undid(i64),
+    /// It was, and is done again.
+    Redid(i64),
 }
 
 pub struct Lists {
@@ -410,6 +415,7 @@ impl Lists {
                 db.run(sql, &[])?;
             }
         }
+        db.run(UNDONE, &[])?;
         for list in lists.values_mut() {
             lead_to_the_top(&mut list.rows);
         }
@@ -524,7 +530,7 @@ impl Lists {
         }
         edit.rows.retain(|(list, id), before| self.row(list, id) != before.as_ref());
         edit.heads.retain(|list, before| self.lists.get(list).map(|list| &list.head) != before.as_ref());
-        if edit.rows.is_empty() && edit.heads.is_empty() && !matches!(how, How::Undid(_)) {
+        if edit.rows.is_empty() && edit.heads.is_empty() && !matches!(how, How::Undid(_) | How::Redid(_)) {
             return Ok(Changed::default());
         }
         let written = self.db.run("BEGIN IMMEDIATE", &[]).and_then(|_| self.write(&edit, by, &says, &how)).and_then(|step| self.db.run("COMMIT", &[]).map(|_| step));
@@ -572,24 +578,32 @@ impl Lists {
                 None => self.db.run("DELETE FROM rows WHERE list = ?1 AND id = ?2", &[list, id])?,
             };
         }
+        // What was before, and what is now.
+        let changes = || {
+            let heads: Vec<Value> = edit.heads.iter().map(|(list, before)| {
+                json!([list, before.as_ref().map(|head| head.record(list)), self.lists.get(list).map(|there| there.head.record(list))])
+            }).collect();
+            let rows: Vec<Value> = edit.rows.iter().map(|((list, id), before)| {
+                json!([list, id, before.as_ref().map(Row::values), self.row(list, id).map(Row::values)])
+            }).collect();
+            json!({ "heads": heads, "rows": rows }).to_string()
+        };
+        // Taken back or done again, a step keeps its number, and next to it stands what turns it round once more.
+        let turned = |n: &i64, from: &str, to: &str| {
+            let n = n.to_string();
+            self.db.run(&format!("INSERT OR REPLACE INTO {to} SELECT n, who, whose, says, at_ms, lists, ?2 FROM {from} WHERE n = ?1"), &[&n, &changes()])?;
+            self.db.run(&format!("DELETE FROM {from} WHERE n = ?1"), &[&n])?;
+            self.db.run(&format!("DELETE FROM {to} WHERE n NOT IN (SELECT n FROM {to} ORDER BY n DESC LIMIT {STEPS_KEPT})"), &[])
+        };
         match how {
             How::Quiet => Ok(None),
-            How::Undid(step) => {
-                self.db.run("DELETE FROM steps WHERE n = ?1", &[&step.to_string()])?;
-                Ok(None)
-            }
+            How::Undid(n) => turned(n, "steps", "undone").map(|_| None),
+            How::Redid(n) => turned(n, "undone", "steps").map(|_| Some(*n)),
             How::Step(whose) => {
-                let heads: Vec<Value> = edit.heads.iter().map(|(list, before)| {
-                    json!([list, before.as_ref().map(|head| head.record(list)), self.lists.get(list).map(|there| there.head.record(list))])
-                }).collect();
-                let rows: Vec<Value> = edit.rows.iter().map(|((list, id), before)| {
-                    json!([list, id, before.as_ref().map(Row::values), self.row(list, id).map(Row::values)])
-                }).collect();
                 let touched: HashSet<&String> = edit.heads.keys().chain(edit.rows.keys().map(|(list, _)| list)).collect();
                 let touched = touched.iter().fold("\n".to_string(), |all, list| all + list + "\n");
-                let changes = json!({ "heads": heads, "rows": rows }).to_string();
                 self.db.run("INSERT INTO steps (who, whose, says, at_ms, lists, changes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    &[by, whose, says, &now().as_millis().to_string(), &touched, &changes])?;
+                    &[by, whose, says, &now().as_millis().to_string(), &touched, &changes()])?;
                 let step = self.db.run("SELECT last_insert_rowid()", &[])?.first().and_then(|row| row[0].parse().ok());
                 self.db.run(&format!("DELETE FROM steps WHERE n NOT IN (SELECT n FROM steps ORDER BY n DESC LIMIT {STEPS_KEPT})"), &[])?;
                 Ok(step)
@@ -676,7 +690,19 @@ impl Lists {
             return Err(if step.is_some() { "That step is no longer kept." } else { "There is nothing to undo." }.to_string());
         };
         let n: i64 = found[0].parse().map_err(|_| "That step can't be read.")?;
-        let changes: Value = serde_json::from_str(&found[2]).map_err(|_| "That step can't be read.")?;
+        self.turn(&found[2], by, format!("{by} undid: {}", found[1]), How::Undid(n))
+    }
+
+    /// Does a step again that was taken back. It is the same step as before, and can be taken back again.
+    pub fn redo(&mut self, step: i64, by: &str) -> Result<Changed, String> {
+        let found = self.db.run("SELECT says, changes FROM undone WHERE n = ?1", &[&step.to_string()]).map_err(words)?;
+        let Some(found) = found.into_iter().next() else { return Err("That step can't be done again.".to_string()) };
+        self.turn(&found[1], by, found[0].clone(), How::Redid(step))
+    }
+
+    /// Gives everything in `changes` back what it had before them.
+    fn turn(&mut self, changes: &str, by: &str, says: String, how: How) -> Result<Changed, String> {
+        let changes: Value = serde_json::from_str(changes).map_err(|_| "That step can't be read.")?;
         let none = Vec::new();
         let heads: Vec<(&str, Option<Head>, Option<Head>)> = changes["heads"].as_array().unwrap_or(&none).iter()
             .filter_map(|change| Some((change[0].as_str()?, Head::read(&change[1]), Head::read(&change[2])))).collect();
@@ -787,7 +813,7 @@ impl Lists {
                 self.set_head(&mut edit, list, before.clone());
             }
         }
-        self.save(edit, by, format!("{by} undid: {}", found[1]), How::Undid(n))
+        self.save(edit, by, says, how)
     }
 
     /// Every list, in order.
