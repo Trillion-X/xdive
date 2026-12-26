@@ -24,6 +24,7 @@ import XdiveCore
     private(set) var dark: [DarkScreen] = []
     var macSwitch: CGRect?
     var macWindows: [CGRect] = []
+    var asksWhichApps = false
     var icon: CGRect? = CGRect(x: 1180, y: 5, width: 30, height: 24)
     var popover: CGRect?
     var screens = [GuideScreen(all: CGRect(x: 0, y: 0, width: 1470, height: 956), free: CGRect(x: 0, y: 37, width: 1470, height: 860))]
@@ -88,7 +89,8 @@ import XdiveCore
         guide.begin(now: 0)
         arrive(guide)
         switch then {
-        case "on":
+        case "on", "apps":
+            world.asksWhichApps = then == "apps"
             (world.macSwitch, world.macWindows) = (CGRect(x: 900, y: 300, width: 38, height: 22), [CGRect(x: 500, y: 200, width: 480, height: 400)])
             guide.press()
         case "yes": guide.press()

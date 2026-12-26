@@ -114,6 +114,8 @@ enum OnStage: Equatable {
     func ask(for beat: FirstMinute.Beat)
     /// The switch, or the window it is in, while macOS shows it.
     var macSwitch: CGRect? { get }
+    /// From macOS 27.3 on there is no switch for `hands`: xdive is added with +, and macOS asks which apps your AIs may use.
+    var asksWhichApps: Bool { get }
     /// Everything macOS has put on the screen since it was asked.
     var macWindows: [CGRect] { get }
     /// What macOS put there goes away again.
@@ -461,6 +463,7 @@ enum OnStage: Equatable {
         case .hello: apps.isEmpty ? "hello-none" : coming.isEmpty && !isBusy ? "hello-ready" : "hello"
         case .call: call
         case .hi: world.isWriting ? nil : said == nil ? "hi" : answered ? "hi-answered" : "hi-done"
+        case .hands where macSwitch != nil && world.asksWhichApps: "hands-apps"
         case .hands, .eyes: macSwitch != nil ? "\(beat.rawValue)-on" : isAsking ? nil : beat.rawValue
         case .voice, .you, .ready, .bye: beat.rawValue
         case .round: nil

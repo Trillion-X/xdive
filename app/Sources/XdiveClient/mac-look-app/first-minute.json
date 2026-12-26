@@ -44,6 +44,7 @@
       "later": "Later"
     },
     "hands-on": { "title": "Switch xdive on here.", "later": "Later" },
+    "hands-apps": { "title": "Press the + under the list and choose xdive.", "text": "“Choose Apps” lets you pick the apps your AIs may use. “Override System Protections” gives them your whole Mac.", "later": "Later" },
     "eyes": { "title": "May your AIs see your screen?", "text": "{sent}", "press": "Allow", "later": "Later" },
     "eyes-on": { "title": "Switch xdive on here.", "text": "If your Mac wants to quit xdive and open it again, say yes. We go on right here.", "later": "Later" },
     "voice": { "title": "How should {who or your AIs} sound?", "text": "Click a voice and listen.", "press": "That’s the one", "later": "Later" },

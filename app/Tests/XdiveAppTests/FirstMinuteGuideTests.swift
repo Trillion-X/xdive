@@ -600,6 +600,23 @@ import XdiveCore
         #expect(guide.card?.id == "eyes" && world.did.suffix(2) == ["tidy", "remember eyes"], "what macOS put there goes again")
     }
 
+    /// From macOS 27.3 on the page for `hands` has no switch: xdive is added with +. The one for `eyes` still has its switch.
+    @Test func itSaysWhatIsReallyThereOnTheNewestMacOS() {
+        world.asksWhichApps = true
+        world.macSwitch = CGRect(x: 500, y: 200, width: 480, height: 400)
+        let guide = guide(at: .hands)
+        guide.press()
+        SampleFirstMinute.arrive(guide)
+        #expect(guide.card?.id == "hands-apps" && guide.card?.words.title.contains("+") == true)
+        for button in ["Override System Protections", "Choose Apps"] { #expect(guide.card?.words.text?.contains(button) == true, "macOS's own word for it") }
+        world.facts.hands = true
+        guide.look(now: 1)
+        let now = SampleFirstMinute.arrive(guide, from: 1)
+        guide.press()
+        SampleFirstMinute.arrive(guide, from: now)
+        #expect(guide.card?.id == "eyes-on")
+    }
+
     @Test func youAgreeToTheWordsYouRead() {
         let guide = guide(at: .eyes)
         #expect(guide.card?.words.text == world.sent)

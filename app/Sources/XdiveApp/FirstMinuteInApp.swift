@@ -259,6 +259,8 @@ import XdiveCore
         return switchAt.flatMap { window.contains(CGPoint(x: $0.midX, y: $0.midY)) ? $0 : nil } ?? window
     }
 
+    var asksWhichApps: Bool { ControlPermission.note() != nil }
+
     // MARK: What the person does with it
 
     /// The tour that has the trigger `first-minute-ended`. By then they agreed to what is sent, or not: that is the tour's to look at.
