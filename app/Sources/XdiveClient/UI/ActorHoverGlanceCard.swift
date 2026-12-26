@@ -1062,23 +1062,11 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
         let brandName = slug.flatMap { ProviderBrand.resolve($0) }.flatMap { $0 == .custom ? nil : $0.displayName }
         let onCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
         let status = ActiveActors.status(for: actor, needsAttention: needsAttention)
-        let trimmedWork = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedTitle = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedApp = windowAppName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        let statusLabel: String = {
-            switch status {
-            case .speaking:
-                return "Speaking"
-            case .needsYou:
-                return "Waiting for you"
-            case .working:
-                if !trimmedWork.isEmpty { return "Working" }
-                return onCall ? "On the call" : "Working"
-            case .idle:
-                return onCall ? "On the call" : "Standing by"
-            }
-        }()
+        let statusLabel = ActiveActors.activityLine(for: actor, needsAttention: needsAttention)
+            ?? (onCall ? "On the call" : "Standing by")
 
         let selectedProvider = registry.selectProvider(
             hasVirtualDisplay: hasVirtualDisplay,
@@ -1547,10 +1535,10 @@ public struct ActorHoverGlanceCard: View {
                             .truncationMode(.tail)
                     }
 
-                    if let doing = Self.doing(actor.working_on, title: sessionTitle, hasPicture: hasPicture, isAtWork: Self.isAtWork(actor)) {
+                    if let doing = ActiveActors.activityLine(for: actor, needsAttention: needsAttention) ?? Self.doing(actor.working_on, title: sessionTitle, hasPicture: hasPicture, isAtWork: Self.isAtWork(actor)) {
                         Text(doing)
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(Theme.Palette.ink3)
+                            .font(Theme.Typography.caption.weight(model.status == .needsYou ? .semibold : .regular))
+                            .foregroundStyle(model.status == .needsYou ? Theme.Palette.ink : Theme.Palette.ink2)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }

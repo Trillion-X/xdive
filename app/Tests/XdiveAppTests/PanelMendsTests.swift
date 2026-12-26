@@ -95,3 +95,54 @@ extension PanelMendsTests {
         #expect(!panel.connectionAlone)
     }
 }
+
+extension PanelMendsTests {
+    @Test func oneLineBesideTheFaceAndPrivateQuestionsStayHere() throws {
+        let state = onboardingState()
+        var actor = EveryScreenPictures.theo
+        actor.sessionId = "chat"
+        state.actors = [actor]
+        func line() throws -> String? {
+            let displayed = try #require(state.displayedActors.first)
+            let row = AIInList(key: actor.id, actor: displayed, face: actor.name)
+            #expect(row.title == ActiveActors.activityLine(for: displayed))
+            return row.title
+        }
+        func hear(_ status: String, _ words: String) {
+            state.handleCoordinatorActivityEvent(type: "ais:doing", payload: ["rows": [
+                ["id": "chat", "state": status, "kind": "code", "say": words, "since_ms": 0] as [String: Any]
+            ]])
+        }
+        hear("working", "Editing")
+        #expect(try line() == "Editing")
+        actor.speaking = true
+        state.actors = [actor]
+        #expect(try line() == "Speaking")
+        hear("needs-you", "Needs you")
+        #expect(try line() == "Waiting for you")
+        state.pendingDecisions = [.init(id: "pick", title: "Which cut should I take?", madeBy: actor.name)]
+        #expect(try line() == "Which cut should I take?")
+        let encoded = try JSONEncoder().encode(state.displayedActors)
+        #expect(try JSONDecoder().decode([ActorSeen].self, from: encoded) == [actor])
+        state.pendingDecisions = []
+        actor.speaking = false
+        state.actors = [actor]
+        hear("failed", "The page didn't answer.")
+        #expect(try line() == "The page didn't answer.")
+        hear("failed", "Got stuck")
+        #expect(try line() == "The task stopped before it finished.")
+        hear("finished", "Finished")
+        #expect(try line() == "Done")
+        state.handleCoordinatorActivityEvent(type: "ais:doing", payload: ["rows": []])
+        #expect(try line() == "Running the tests")
+    }
+}
+
+extension PanelMendsTests {
+    @Test func aSpeakingNoticeUsesTheSpaceOfTheSessionName() {
+        let speaking = RoomToastMessage(EveryScreenPictures.ada, text: "It is ready.")
+        let quiet = RoomToastMessage(EveryScreenPictures.theo, text: "It is ready.")
+        #expect(speaking.caption == "Speaking")
+        #expect(quiet.caption == quiet.sessionTitle && quiet.caption != nil)
+    }
+}

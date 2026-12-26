@@ -224,7 +224,7 @@ import XdiveCore
     let idle = ActorSeen(id: "a3", name: "Codex", voice: "am_adam", working_on: "   ", speaking: false, provider: "openai")
 
     #expect(ActiveActors.status(for: speaking) == .speaking)
-    #expect(ActiveActors.status(for: speaking, needsAttention: true) == .speaking)
+    #expect(ActiveActors.status(for: speaking, needsAttention: true) == .needsYou)
     #expect(ActiveActors.status(for: working, needsAttention: true) == .needsYou)
     #expect(ActiveActors.status(for: working) == .working)
     #expect(ActiveActors.status(for: idle) == .idle)

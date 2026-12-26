@@ -190,7 +190,10 @@ struct TeammatesView: View {
             .onChange(of: inviteCopied, initial: true) { _, next in hoverGlance.state.inviteCopied = next }
             .onChange(of: mutedActorIDs, initial: true) { _, next in hoverGlance.state.mutedActorIDs = next }
             .onChange(of: actors) { _, next in
-                if let shown = hoverGlance.state.actor?.id, let updated = next.first(where: { $0.id == shown }) { hoverGlance.state.actor = updated }
+                if let shown = hoverGlance.state.actor?.id, let updated = next.first(where: { $0.id == shown }) {
+                    hoverGlance.state.actor = updated
+                    hoverGlance.state.needsAttention = needing.contains(shown) || attentionActorID == shown
+                }
             }
             .onDisappear { hoverGlance.dismissImmediately() }
         }

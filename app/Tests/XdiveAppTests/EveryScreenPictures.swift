@@ -308,10 +308,20 @@ struct EveryScreenPictures {
         let suite = "ai.xdive.faces.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        for needs in [false, true] {
-            var actor = needs ? Self.theo : Self.ada
+        for (word, state, say, question) in [
+            ("needs-you", "needs-you", "Needs you", nil as String?),
+            ("needs-you-question", "needs-you", "Needs you", "Which cut should I take?"),
+            ("speaking", "working", "Editing", nil),
+            ("broken", "failed", "The page didn’t answer.", nil),
+            ("finished", "finished", "Done", nil)
+        ] {
+            let needs = state == "needs-you"
+            var actor = word == "speaking" ? Self.ada : Self.theo
             actor.sessionId = "chat"
-            let word = needs ? "needs-you" : "speaking"
+            let work = AIAtWork(id: "chat", state: state, kind: needs ? "ask" : "code", say: say, windows: ["Chat"])
+            actor.question = question
+            actor.activity = work
+            try await draw("actor-hover-card--\(word)") { ActorHoverGlanceCard(actor: actor, connectedNames: [actor.name], needsAttention: needs) }
             var ai = AIInList(key: actor.id, actor: actor, face: actor.name)
             ai.needs = needs
             ai.marks = [actor.harnessId ?? "codex"]
@@ -323,11 +333,15 @@ struct EveryScreenPictures {
             let bounds = CGRect(x: 0, y: 0, width: 1600, height: 1000)
             cursors.saw(CursorDesk(screens: [.init(bounds: bounds, free: bounds)],
                 windows: [.init(id: 1, pid: 10, owner: "Chat", frame: CGRect(x: 100, y: 100, width: 900, height: 700))], controls: []), now: 1000)
-            cursors.hear([AIAtWork(id: "chat", state: needs ? "needs-you" : "working", kind: needs ? "ask" : "code",
-                                    say: needs ? "Needs you" : "Editing", windows: ["Chat"])], now: 1000)
+            if work.isDone {
+                cursors.hear([AIAtWork(id: "chat", say: "Editing", windows: ["Chat"])], now: 999)
+                cursors.step(pointer: CGPoint(x: 20, y: 980), now: 999)
+            }
+            cursors.hear([work], now: 1000)
             for i in 1...30 { cursors.step(pointer: CGPoint(x: 20, y: 980), now: 1000 + Double(i) / 60) }
             let cursor = try #require(cursors.shown.first)
-            #expect(cursor.status == (needs ? .needsYou : .speaking))
+            #expect(cursor.status == ActiveActors.status(for: actor))
+            #expect(cursor.displayedWord == ai.title)
             try await draw("ai-cursor--\(word)", .none, size: CGSize(width: 360, height: 140)) {
                 LiveCursorFigure(cursor: cursor, chosen: true)
                     .environment(\.motionMoment, 1000)
@@ -341,7 +355,6 @@ struct EveryScreenPictures {
         let quiet = Self.mina, busy = Self.theo
         try await draw("actor-hover-card") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], installedHarnesses: OpenInHoverTests.harnesses) }
         try await draw("actor-hover-card--quiet") { ActorHoverGlanceCard(actor: quiet, connectedNames: ["Mina"]) }
-        try await draw("actor-hover-card--needs-you") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], needsAttention: true) }
         try await draw("actor-hover-card--window") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], thumbnail: PretendMac.picture("Build"), windowAppName: "Terminal", windowTitle: "Release build") }
         try await draw("actor-hover-card--writing") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], messageExpanded: .constant(true), onSendMessage: { _, _ in true }) }
         try await draw("actor-hover-card--sound") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], audioMixerExpanded: .constant(true), onToggleMute: { _ in }) }

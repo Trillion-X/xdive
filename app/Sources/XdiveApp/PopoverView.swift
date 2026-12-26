@@ -575,7 +575,8 @@ struct PopoverView: View {
     }
 
     private var liveAgents: ActiveActors.Strip {
-        ActiveActors.strip(from: state.shownActors, connectedNames: connectedActorNames)
+        let ids = Set(state.shownActors.map(\.id))
+        return ActiveActors.strip(from: state.displayedActors.filter { ids.contains($0.id) }, connectedNames: connectedActorNames)
     }
 
     private var hasConnectedLiveAgents: Bool {
@@ -1858,18 +1859,12 @@ struct PopoverView: View {
     private var equalPeerRoomMiddleContent: some View {
         let filtered = RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter)
         let visible = RoomKindFilter.orderedForVoiceMode(filtered, mode: state.voiceCaptureMode)
-        let pendingActorKeys = Set(state.pendingDecisions.flatMap { decision in
-            [decision.madeBy, decision.workerID]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty }
-        })
-
-        let waiting = Set(visible.filter { pendingActorKeys.contains($0.id.lowercased()) || pendingActorKeys.contains($0.name.lowercased()) }.map(\.id))
+        let waiting = Set(visible.filter { $0.question != nil || $0.activity?.needsYou == true }.map(\.id))
         let place: AIList.Place = state.showsAllRooms ? .allRooms : .room(state.activeRoomID)
 
         // One tile layout for any number of peers, so what tests render is what people see.
         let attentionActorID = (state.hasPendingApproval ? activeTaskActor?.id : nil)
-            ?? visible.first { pendingActorKeys.contains($0.id.lowercased()) || pendingActorKeys.contains($0.name.lowercased()) }?.id
+            ?? visible.first { waiting.contains($0.id) }?.id
 
         VStack(alignment: .leading, spacing: 6) {
             if showRoomSwitcherCard {
@@ -1979,8 +1974,7 @@ struct PopoverView: View {
 
     /// The AI in the list who asks this. Without one, the question has a card of its own.
     private func asker(of decision: PeerDecisionItem) -> ActorSeen? {
-        let names = [decision.madeBy, decision.workerID].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
-        return RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter).first { names.contains($0.id.lowercased()) || names.contains($0.name.lowercased()) }
+        RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter).first { decision.asked(by: $0) }
     }
 
     /// What each AI asks, by its id: the first question first.

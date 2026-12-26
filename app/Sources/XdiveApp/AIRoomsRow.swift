@@ -78,7 +78,7 @@ struct AIRoomsRow: Identifiable, Equatable {
     @MainActor var plate: CGFloat {
         switch (thing, side) {
         case (.ai(let ai), .line), (.ai(let ai), .found):
-            guard let title = ai.title, TextWidth.of(title, size: 12, weight: .regular) > wide - beside(ai) else { return AIRoomsMeasure.plate }
+            guard let title = ai.title, TextWidth.of(title, size: 12, weight: ai.activityLine == nil ? .regular : .semibold) > wide - beside(ai) else { return AIRoomsMeasure.plate }
             return AIRoomsMeasure.plate + 15
         case (.group, .whole), (.group, .name), (.group, .line): return max(AIRoomsMeasure.plate, (crowd?.height ?? 0) + 2)
         default: return AIRoomsMeasure.plate
@@ -182,7 +182,7 @@ struct AIRoomsRowView: View {
         let words = HStack(spacing: Theme.Space.s8) {
             AISign(group: group).frame(width: AIRoomsMeasure.post)
             if row.isNaming { GroupNameField(list, id: group.id, name: group.name).font(Theme.Typography.headline).foregroundStyle(P.ink) } else { AIName(group.name, isFaint: isEmpty) }
-            if row.hasNews { Circle().fill(ActorAvatarStatus.needsYou.ringColor).frame(width: 8, height: 8) }
+            if row.hasNews { Text("Waiting for you").font(Theme.Typography.caption.weight(.semibold)).foregroundStyle(P.ink).lineLimit(2) }
         }
         // On top of its lines the plate is only as wide as the name, with the same air at both ends.
         .padding(.trailing, row.side == .head ? Theme.Space.s8 : 0)
@@ -208,7 +208,7 @@ struct AIRoomsRowView: View {
             if let question = ai.question { AIQuestion(ai: ai, question: question, width: row.measure.right, showsWho: false, answer: hands.answer) } else {
                 HStack(spacing: Theme.Space.s8) {
                     if let title = ai.title {
-                        Text(title).font(Theme.Typography.callout).foregroundStyle(P.ink2).lineLimit(2)
+                        Text(title).font(Theme.Typography.callout.weight(ai.activityLine == nil ? .regular : .semibold)).foregroundStyle(ai.activityLine == nil ? P.ink2 : P.ink).lineLimit(2)
                     }
                     Spacer(minLength: 0)
                     ends(of: ai)
@@ -268,7 +268,7 @@ struct AIRoomsRowView: View {
                         AIFace(ai: ai).walks(isInTheAir ? nil : into.map { $0 + "/" + ai.key }, in: walk).frame(width: AIRoomsMeasure.post)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(ai.name).font(Theme.Typography.headline).foregroundStyle(P.ink).lineLimit(1)
-                            if let title = ai.title { Text(title).font(Theme.Typography.callout).foregroundStyle(P.ink2).lineLimit(2).multilineTextAlignment(.leading) }
+                            if let title = ai.title { Text(title).font(Theme.Typography.callout.weight(ai.activityLine == nil ? .regular : .semibold)).foregroundStyle(ai.activityLine == nil ? P.ink2 : P.ink).lineLimit(2).multilineTextAlignment(.leading) }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -472,7 +472,7 @@ private struct AIButton<Label: View>: View {
         }
         .contextMenu { AIMenu(list: list, ai: ai, groups: choices, hands: hands) }
         .accessibilityLabel(ai.name)
-        .accessibilityValue([ai.needs ? "needs you" : ai.actor.speaking ? "speaking" : ai.actor.atWork.map { $0 ? "at work" : "resting" }, ai.title].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(ai.question?.displayQuestion ?? ai.title ?? "")
         .accessibilityAddTraits(ai.isPicked ? .isSelected : [])
         .accessibilityActions { AIListActions(list: list, id: ai.id, isPinned: ai.isPinned, isInside: !ai.groups.isEmpty) }
     }
@@ -528,7 +528,7 @@ struct AIQuestion: View {
             VStack(alignment: .leading, spacing: Theme.Space.s8) {
                 VStack(alignment: .leading, spacing: 2) {
                     if showsWho { Text(ai.name).font(Theme.Typography.headline).lineLimit(1) }
-                    Text(question.title).font(Theme.Typography.body)
+                    Text(question.displayQuestion).font(Theme.Typography.body.weight(.semibold))
                     if let more = question.distinctSummary { Text(more).font(Theme.Typography.callout).foregroundStyle(P.ink2) }
                 }
                 .foregroundStyle(P.ink)
@@ -557,7 +557,7 @@ struct AIQuestion: View {
         guard let question = ai.question else { return 0 }
         // A little less than there is: SwiftUI may break a line a point earlier.
         let wide = width - (isUnder ? AIRoomsMeasure.words : showsWho ? face + Theme.Space.s8 : 0) - 4
-        var words = TextWidth.height(of: question.title, size: 13, width: wide)
+        var words = TextWidth.height(of: question.displayQuestion, size: 13, weight: .semibold, width: wide)
         if showsWho { words += 16 + 2 }
         if let more = question.distinctSummary { words += 2 + TextWidth.height(of: more, size: 12, width: wide) }
         var lines = 1, at: CGFloat = 0

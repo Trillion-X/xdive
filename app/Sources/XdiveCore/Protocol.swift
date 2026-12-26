@@ -750,6 +750,9 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var connections: [String]?
     /// Whether it is working right now, or resting. Nil when nobody can tell.
     public var atWork: Bool?
+    /// Joined locally from the activity and decision feeds. These never travel in an actor record.
+    public var activity: AIAtWork? = nil
+    public var question: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id

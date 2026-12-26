@@ -45,8 +45,12 @@ struct AIInList: Identifiable, Equatable {
         return rows.label ?? rows.title ?? ActiveActors.shortName(for: actor.name)
     }
 
-    /// What its chat is called.
+    var activityLine: String? { ActiveActors.activityLine(for: actor, needsAttention: needs) }
+
+    /// The question has its own answers directly below the name in an open group.
     var title: String? {
+        if question != nil { return nil }
+        if let activityLine { return activityLine }
         let rows = ActiveActors.tileRows(for: actor)
         return rows.label == nil ? nil : rows.title
     }

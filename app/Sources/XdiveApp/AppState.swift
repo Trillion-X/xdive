@@ -843,7 +843,7 @@ final class AppState: ObservableObject {
     var onHandsFreeAutoEndpoint: (() -> Void)?
 
     /// Live pending peer decisions auto-polled from `GET /api/decisions`.
-    @Published var pendingDecisions: [CoordinatorDecisionItem] = []
+    @Published var pendingDecisions: [CoordinatorDecisionItem] = [] { didSet { syncOverlayActors() } }
     @Published var respondingDecisionIDs: Set<String> = []
     /// Lightweight room transcript feed (user messages steered to peers + peer replies).
     @Published var coordinatorMessages: [CoordinatorChatMessage] = []
@@ -1150,9 +1150,28 @@ final class AppState: ObservableObject {
             .appendingPathComponent(".xdive/control-\(controlSocketPort).sock").path
     }
 
-    private func syncOverlayActors() {
+    private var currentWork: [AIAtWork] = []
+    @Published private(set) var displayedActors: [ActorSeen] = []
+
+    private func workChanged(_ rows: [AIAtWork]) {
+        currentWork = rows
+        syncOverlayActors()
         MainActor.assumeIsolated {
-            overlay.cursors.know(actors, connected: connectedActorNames)
+            overlay.cursors.hear(rows, now: BuddyModel.now)
+            NoticeFeed.shared.aisAtWork(rows)
+        }
+    }
+
+    private func syncOverlayActors() {
+        let next = actors.map { actor in
+            var shown = actor
+            shown.activity = currentWork.first { $0.isWork(of: actor) }
+            shown.question = pendingDecisions.first { $0.asked(by: actor) }?.displayQuestion
+            return shown
+        }
+        if next != displayedActors { displayedActors = next }
+        MainActor.assumeIsolated {
+            overlay.cursors.know(displayedActors, connected: connectedActorNames)
             overlay.updateReceiver()
         }
     }
@@ -2526,10 +2545,7 @@ final class AppState: ObservableObject {
 
         case "ais:doing":
             let rows = AIAtWork.rows(in: payload)
-            MainActor.assumeIsolated {
-                overlay.cursors.hear(rows, now: BuddyModel.now)
-                NoticeFeed.shared.aisAtWork(rows)
-            }
+            workChanged(rows)
             meetNewcomers(in: rows)
 
         case "ai:wants":
@@ -2789,7 +2805,7 @@ final class AppState: ObservableObject {
                     guard let self, self.daemonActivityWSTask === wsTask else { return }
                     self.stopDaemonActivityWebSocket()
                     self.serviceIs(there: false)
-                    MainActor.assumeIsolated { self.overlay.cursors.hear([], now: BuddyModel.now) }  // nobody says any more what they do
+                    self.workChanged([])  // nobody says any more what they do
                     self.comeBack()
                 }
             }
@@ -5324,5 +5340,18 @@ struct LocketDropItem: Identifiable, Equatable, Sendable {
         if hasImage { return "Photo drop" }
         if strokeCount > 0 { return "Sketch drop (\(strokeCount) stroke(s))" }
         return payloadKind.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+}
+
+extension CoordinatorDecisionItem {
+    var displayQuestion: String {
+        let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "Waiting for you" : text
+    }
+
+    func asked(by actor: ActorSeen) -> Bool {
+        [madeBy, workerID].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.contains {
+            !$0.isEmpty && (actor.id.caseInsensitiveCompare($0) == .orderedSame || actor.name.caseInsensitiveCompare($0) == .orderedSame)
+        }
     }
 }

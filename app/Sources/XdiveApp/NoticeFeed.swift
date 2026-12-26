@@ -133,18 +133,30 @@ final class NoticeFeed {
     /// Brings every AI's row to what both lists say now. Working and idle are no news. A finish and a question are.
     private func refresh() {
         var next: [NoticeRecord] = []
+        let pending = unanswered("needs:")
+        func question(for actor: ActorSeen?) -> String? {
+            guard let actor else { return nil }
+            return pending.first { $0.face?.id == actor.id }?.title
+        }
         for work in atWork ?? [] where work.parent == nil { // one that another AI started for itself has no row
             let actor = actors.first(where: work.isWork)
             let title = actor.map { self.title($0, chat: work.title) } ?? clean(work.title ?? "")
             guard !title.isEmpty else { continue } // one the app doesn't show, in a chat nobody named
-            let asksHere = work.needsYou && unanswered("needs:").contains { $0.face?.id != nil && $0.face?.id == actor?.id }
-            next.append(ai(Self.rowID(of: work), work.state, title: title, say: work.isWorking ? work.say : nil,
+            let ask = question(for: actor)
+            let state = ask == nil ? work.state : "needs-you"
+            let words = ask ?? (work.needsYou ? "Waiting for you" : actor?.speaking == true ? "Speaking" : work.outcome ?? work.say)
+            next.append(ai(Self.rowID(of: work), state, title: title, say: words,
                            face: actor.map(face) ?? NoticeFace(name: title, id: "session:\(work.id)", provider: work.provider),
-                           news: !work.isWorking && !asksHere, quiet: actor.map(isMuted) ?? muted.contains(title.lowercased())))
+                           news: !work.isWorking && ask == nil, quiet: actor.map(isMuted) ?? muted.contains(title.lowercased())))
         }
         for actor in actors where !next.contains(where: { $0.id == Self.rowID(of: actor) }) {
             let work = clean(actor.working_on ?? "")
-            if !work.isEmpty { next.append(ai(Self.rowID(of: actor), "working", title: title(actor), face: face(actor), detail: work, news: false, quiet: isMuted(actor))) }
+            if let ask = question(for: actor) {
+                next.append(ai(Self.rowID(of: actor), "needs-you", title: title(actor), say: ask, face: face(actor), news: false, quiet: isMuted(actor)))
+            } else if !work.isEmpty || actor.speaking {
+                next.append(ai(Self.rowID(of: actor), "working", title: title(actor), say: actor.speaking ? "Speaking" : nil,
+                               face: face(actor), detail: actor.speaking ? nil : work, news: false, quiet: isMuted(actor)))
+            }
         }
         let told = Set(next.map(\.id)), here = Set(actors.map(Self.rowID))
         for old in records("ai:") where !told.contains(old.id) && old.kind != "ai-joined" {
@@ -165,16 +177,17 @@ final class NoticeFeed {
         let kind = "ai-\(state)"
         var face = face
         face?.tone = state == "needs-you" ? "hold" : nil
-        return NoticeRecord(id: id, kind: kind, title: title, detail: detail, face: face,
-                            chips: [NoticeChip(text: say ?? kinds.stateWords[state] ?? state, tone: kinds.look(for: kind).rawTone)],
+        // NoticeCenter merges updates. Omitting the field would keep the previous task under the question.
+        return NoticeRecord(id: id, kind: kind, title: title, detail: state == "needs-you" ? "" : detail, face: face,
+                            chips: [NoticeChip(text: say ?? (state == "finished" ? "Done" : kinds.stateWords[state] ?? state), tone: kinds.look(for: kind).rawTone)],
                             running: state == "working", actions: [Self.press], at: now(), read: !news, quiet: quiet)
     }
 
     private func question(_ item: CoordinatorDecisionItem) -> NoticeRecord {
-        let asker = actors.first { [item.workerID, item.madeBy].contains($0.id) }
+        let asker = actors.first { item.asked(by: $0) }
         let name = asker.map { title($0) } ?? item.actorName ?? item.workerID
         let id = "needs:\(item.id)"
-        return NoticeRecord(id: id, kind: name == nil ? "needs-you" : "ai-needs-you", title: item.title, detail: item.summary,
+        return NoticeRecord(id: id, kind: name == nil ? "needs-you" : "ai-needs-you", title: item.displayQuestion, detail: item.summary,
                             face: name.map { NoticeFace(name: $0, id: asker?.id ?? item.workerID, provider: asker?.provider, tone: "hold") },
                             chips: held(id)?.chips ?? [], actions: item.choices.map { NoticeAction(id: $0.id, label: $0.label) }, at: now(), about: item.id)
     }

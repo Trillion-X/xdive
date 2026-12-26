@@ -346,6 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     harness: harness,
                     model: model,
                     sessionTitle: sessionTitle,
+                    speaking: self?.state.actors.first { $0.goes(by: speakerID) }?.speaking == true,
                     text: text
                 )
             }

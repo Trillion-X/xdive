@@ -112,6 +112,27 @@ extension Trait where Self == HeldMotion {
         }
     }
 
+    @Test func aQuestionReplacesTheWorkOnTheLocalCursor() throws {
+        let day = try Day()
+        let work = Day.row("Ada", "Running the tests")
+        day.hear(work)
+        day.pass(4)
+        let cursor = try #require(day["Ada"])
+        #expect(!cursor.open)
+        var actor = Day.somebody("Ada")
+        actor.speaking = true
+        day.cursors.know([actor], connected: [])
+        day.pass(4)
+        #expect(cursor.open && cursor.displayedWord == "Speaking")
+        actor.question = "Which cut should I take?"
+        day.cursors.know([actor], connected: [])
+        day.pass(4)
+        #expect(cursor.open && cursor.displayedWord == actor.question)
+        #expect(cursor.word == work.say)
+        day.rest(on: cursor)
+        #expect(cursor.displayedLines.isEmpty && cursor.displayedPast.isEmpty)
+    }
+
     @Test func aCursorFollowsRealWorkAndNothingElse() throws {
         let day = try Day()
         day.pass(1)

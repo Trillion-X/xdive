@@ -103,7 +103,7 @@ struct LiveCursorFigure: View {
         let isBesideWords = (open || cursor.parts.contains(.name)) && (cursor.onLeft || face.badgeCount == 0)
         CursorWithCard(
             pointer: cursor.parts.contains(.arrow) ? CursorPointer(colour: colour, plays: cursor.arrow, clicks: cursor.clicks) : nil,
-            card: CursorCard(name: cursor.name, word: cursor.word.isEmpty ? nil : cursor.word, says: cursor.says, lines: cursor.lines, past: cursor.past,
+            card: CursorCard(name: cursor.name, word: cursor.displayedWord, says: cursor.says, lines: cursor.displayedLines, past: cursor.displayedPast,
                              open: open, showsName: cursor.parts.contains(.name),
                              faceWidth: cursor.parts.contains(.face) ? face.totalWidth + (isBesideWords ? face.overhang : 0) : 0,
                              onLeft: cursor.onLeft, plays: cursor.face, light: colour) {

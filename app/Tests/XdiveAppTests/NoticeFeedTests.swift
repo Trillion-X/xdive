@@ -64,7 +64,7 @@ import XdiveCore
         f.aisAtWork([work("a", say: "Editing code")])
         #expect(state(f, "ai:a") == ["ai-working", "Editing code", "read", "running"])
         f.aisAtWork([work("a", state: "finished", say: "Done")])
-        #expect(state(f, "ai:a") == ["ai-finished", "Finished", "new", "settled"])
+        #expect(state(f, "ai:a") == ["ai-finished", "Done", "new", "settled"])
         f.aisAtWork([])
         #expect(state(f, "ai:a")?[2] == "new", "a finish stays news until the person reads it")
         f.center.markAllRead()
@@ -158,7 +158,7 @@ import XdiveCore
         f.aiSaid(actor("live:a", "Atlas"), text: "Half way.")
         #expect(state(f, "ai:live:a")?[2...] == ["read", "running"], "its words while it works call nobody")
         f.actorsSeen([actor("live:a", "Atlas"), actor("live:b", "Juno")], muted: [])
-        #expect(state(f, "ai:live:a") == ["ai-finished", "Finished", "new", "settled"])
+        #expect(state(f, "ai:live:a") == ["ai-finished", "Done", "new", "settled"])
         #expect(record(f, "ai:live:a")?.detail == "Half way.")
         f.actorsSeen([actor("live:a", "Atlas", work: "Fixing")], muted: [])
         #expect(f.center.unreadCount == 0, "whoever answered it has seen the finish")
@@ -184,6 +184,18 @@ import XdiveCore
 
     // MARK: - Questions, words and files
 
+    @Test func aQuestionComesBeforeTheNextActivityUpdate() {
+        let f = feed()
+        f.actorsSeen([actor("mcp_1", "Atlas", session: "a", work: "Running the tests")], muted: [])
+        f.decisionsPending([.init(id: "pick", title: "Which cut?", madeBy: "Atlas")])
+        #expect(record(f, "ai:a")?.detail == "", "the previous task is cleared in the notification list")
+        #expect(state(f, "ai:a")?[1] == "Which cut?")
+        f.aisAtWork([work("a")])
+        #expect(state(f, "ai:a")?[1] == "Which cut?")
+        f.decisionsPending([])
+        #expect(state(f, "ai:a")?[1] == "Running tests")
+    }
+
     @Test func aQuestionShowsWhoAsksAndCountsOnce() {
         let f = feed()
         f.actorsSeen([actor("mcp_1", "Atlas", session: "a")], muted: [])
@@ -193,7 +205,7 @@ import XdiveCore
         #expect(record(f, "needs:d1")?.actions.map(\.label) == ["Yes"])
         #expect(record(f, "needs:d2")?.kind == "needs-you")
         #expect(record(f, "needs:d3")?.kind == "ai-needs-you")
-        #expect(state(f, "ai:a") == ["ai-needs-you", "Needs you", "read", "settled"], "its question already has a row")
+        #expect(state(f, "ai:a") == ["ai-needs-you", "Ship?", "read", "settled"], "its question already has a row")
         #expect(f.center.unreadCount == 3)
         f.aisAtWork([work("b", state: "needs-you", say: "Needs you")])
         #expect(state(f, "ai:b")?[2] == "new", "a question asked in its own chat")

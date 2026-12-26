@@ -137,6 +137,17 @@ public final class LiveCursor: ObservableObject, Identifiable {
     }
 
     public var name: String { ActiveActors.shortName(for: actor.name) }
+
+    var displayedLines: [String] { status == .needsYou ? [] : lines }
+    var displayedPast: [String] { status == .needsYou ? [] : past }
+
+    /// Only the local card reads the person's question. Shared cursors still send the service's public word.
+    var displayedWord: String? {
+        if status == .needsYou { return ActiveActors.activityLine(for: actor, needsAttention: true) }
+        if status == .speaking { return "Speaking" }
+        if let result = actor.activity?.outcome { return result }
+        return word.isEmpty ? nil : word
+    }
     /// What you choose for this one is kept under it.
     var key: String { CursorSettings.key(actor.lastingKey) }
     var isMoving: Bool { place.glide.isMoving }
@@ -196,7 +207,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
             work = row.say
         }
         let isNew = said != word || now - wordSince < seconds.word || says != nil
-        set(\.open, parts.contains(.words) || resting || parts.contains(.news) && (held || isNew))
+        set(\.open, parts.contains(.words) || resting || parts.contains(.news) && (held || isNew || status == .speaking || status == .needsYou))
         set(\.awake, isSeen && (resting || isNew || status == .needsYou && now - wordSince < seconds.toYou))
         set(\.past, resting || parts.contains(.past) ? before.map { "\($0.word) · \(Self.ago(now - $0.until))" } : [])
         return isElse
@@ -814,7 +825,7 @@ public final class LiveCursors: ObservableObject {
         cursor.set(\.parts, one.choice.parts ?? Self.usualParts)
         cursor.set(\.size, size(one.choice))
         cursor.set(\.says, says[one.row.id]?.words)
-        cursor.set(\.status, one.friend?.state ?? (one.actor.speaking ? .speaking : one.row.needsYou ? .needsYou : one.row.isWorking ? .working : .idle))
+        cursor.set(\.status, one.friend?.state ?? (one.row.needsYou || one.actor.question != nil ? .needsYou : one.actor.speaking ? .speaking : one.row.isWorking ? .working : .idle))
         if resting != cursor.id {
             cursor.set(\.lines, others.first.map { ["Same file as \(ActiveActors.shortName(for: $0.actor.name))"] } ?? [])
         }

@@ -306,10 +306,11 @@ final class SurfaceViewerController: ObservableObject {
     }
 
     private func bindActors(_ state: AppState) {
-        state.$actors
+        state.$displayedActors
             .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] actors in
+                self?.objectWillChange.send()
                 self?.surfaceHub.desktops.follow(actors)
                 guard let self, self.isVisible else { return }
                 self.syncActiveStreams()
@@ -320,13 +321,13 @@ final class SurfaceViewerController: ObservableObject {
 
     func activeStrip() -> ActiveActors.Strip {
         guard let state = appState else { return ActiveActors.Strip(visible: [], overflowCount: 0) }
-        return ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
+        return ActiveActors.strip(from: state.displayedActors, connectedNames: state.connectedActorNames)
     }
 
     // MARK: What is on the wall
 
     private func owner(of desktop: AIDesktop) -> ActorSeen? {
-        guard let id = desktop.ownerID, let actors = appState?.actors else { return nil }
+        guard let id = desktop.ownerID, let actors = appState?.displayedActors else { return nil }
         return actors.first { $0.id == id || $0.id == desktop.shownAs } ?? actors.first { $0.name == id || ActiveActors.shortName(for: $0.name) == id }
     }
 

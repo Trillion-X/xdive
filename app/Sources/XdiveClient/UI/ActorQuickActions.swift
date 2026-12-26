@@ -274,10 +274,30 @@ public enum ActiveActors {
         return short
     }
 
+    /// One line beside the face. A question replaces even a still-running task description.
+    public static func activityLine(for actor: ActorSeen, needsAttention: Bool = false) -> String? {
+        let status = status(for: actor, needsAttention: needsAttention)
+        if status == .needsYou {
+            if let question = actor.question?.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty { return question }
+            if let question = actor.activity?.say.trimmingCharacters(in: .whitespacesAndNewlines), question.hasSuffix("?") { return question }
+            return "Waiting for you"
+        }
+        if status == .speaking { return "Speaking" }
+        if let result = actor.activity?.outcome { return result }
+        if let work = actor.activity, work.isWorking { return work.say.isEmpty ? "Working" : work.say }
+        if status == .working {
+            let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return work.isEmpty ? (actor.atWork == true ? "Working" : "On the call") : work
+        }
+        return nil
+    }
+
     /// Resolves the avatar status for an actor.
     public static func status(for actor: ActorSeen, needsAttention: Bool = false) -> ActorAvatarStatus {
+        if needsAttention || actor.question != nil || actor.activity?.needsYou == true { return .needsYou }
         if actor.speaking { return .speaking }
-        if needsAttention { return .needsYou }
+        if actor.activity?.outcome != nil { return .idle }
+        if actor.activity?.isWorking == true || actor.atWork == true { return .working }
         if let explicitOnCall = actor.on_call {
             return explicitOnCall ? .working : .idle
         }

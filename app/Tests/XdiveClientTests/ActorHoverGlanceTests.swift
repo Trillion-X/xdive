@@ -114,7 +114,7 @@ import XdiveCore
         )
         #expect(cliProj.spokenName == "xdive")
         #expect(cliProj.status == .working)
-        #expect(cliProj.statusLabel == "Working")
+        #expect(cliProj.statusLabel == cliSubagent.working_on)
         #expect(cliProj.surfaceProviderID == "activity_canvas")
 
         // 2. Actor waiting for user approval -> "Waiting for you".
