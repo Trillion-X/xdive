@@ -22,12 +22,12 @@ import Testing
         ActorSeen(id: connections[0], name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "gemini", on_call: true, canonicalKey: "session:chat-1", lifecycle: "active", sessionId: "chat-1", connections: connections)
     }
 
-    /// Juno says it, and the stage is looked at until it stands there. A busy Mac may need long for that.
+    /// Juno says it, and the stage is looked at until it stands there. Looks are counted and not seconds: on a busy Mac a minute can lie
+    /// between two of them.
     private func says(_ words: String, over connection: String, _ state: AppState, _ world: FirstMinuteInApp) async throws -> String? {
         state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": words, "mine": false, "speaker_id": connection, "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
         try await Task.sleep(for: .milliseconds(50))  // nobody has looked since the list changed
-        let end = ContinuousClock.now + .seconds(60)
-        while world.somebody?.says != words, ContinuousClock.now < end {
+        for _ in 0..<2000 where world.somebody?.says != words {
             world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
             state.overlay.cursors.step(pointer: CGPoint(x: 20, y: 900), now: BuddyModel.now)
             try await Task.sleep(for: .milliseconds(5))

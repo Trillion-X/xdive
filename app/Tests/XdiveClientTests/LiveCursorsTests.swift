@@ -1254,6 +1254,29 @@ extension Trait where Self == HeldMotion {
         #expect(day["Neon"]?.here == true && day["Neon"]?.place.tip == CGPoint(x: 500, y: 300))
     }
 
+    /// A busy Mac draws nothing for half a minute. What somebody said meanwhile stands there when the next picture comes, and as long as
+    /// it takes to read. What they say right after it has no more time than usual.
+    @Test func whatNobodyCouldSeeYetIsStillThereToRead() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada"))
+        day.pass(3)
+        let ada = try #require(day["Ada"])
+        func reads(_ words: String) -> Double {
+            let began = day.now
+            while ada.says == words, day.now - began < 60 { day.pass(0.1) }
+            return day.now - began
+        }
+        day.cursors.say("Hi Sam!", by: "present:Ada", now: day.now)
+        let usual = reads("Hi Sam!")
+        #expect(usual > 1 && usual < 30)
+        day.cursors.say("Hi Sam!", by: "present:Ada", now: day.now)
+        day.now += 30
+        #expect(abs(reads("Hi Sam!") - usual) < 0.5)
+        day.now += 30
+        day.cursors.say("Hi Sam!", by: "present:Ada", now: day.now)
+        #expect(abs(reads("Hi Sam!") - usual) < 0.5)
+    }
+
     /// An AI that xdive starts anew for each answer comes over another connection every time. It is the same chat, so it is the same
     /// cursor, and what it says stands there. A program whose chats xdive can't read has no row of its work meanwhile, and one that
     /// doesn't tell which chat it is goes by the connections of that chat.
