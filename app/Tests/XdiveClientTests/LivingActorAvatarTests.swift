@@ -202,24 +202,38 @@ import Testing
     @MainActor @Test func logosKeepTheirOwnShape() async throws {
         for provider in ["qwen", "antigravity", "claude", "openai", "t3-code"] {
             for scheme in [ColorScheme.light, .dark] {
-                let mark = ProviderLogoView(provider: provider, size: 18)
-                _ = try AvatarCutOutTests.pixels(mark, scheme)
-                await AppIcons.shared.settle()
-                let bare = try AvatarCutOutTests.pixels(mark.frame(width: 28, height: 33), scheme)
+                // Start from the asset, so a disc added to ProviderLogoView itself also fails.
+                let original: NSImage
+                switch AppIcons.shared.source(of: provider) {
+                case .logo(let brand):
+                    original = try #require(ProviderLogoAssets.image(for: brand, isDark: scheme == .dark))
+                case .app(let path):
+                    _ = AppIcons.shared.picture(ofAppAt: path, size: 18)
+                    await AppIcons.shared.settle()
+                    original = try #require(AppIcons.shared.picture(ofAppAt: path, size: 18))
+                case .symbol:
+                    Issue.record("Missing logo for \(provider)")
+                    continue
+                }
+                let mask = Image(nsImage: original).renderingMode(.template).resizable().interpolation(.high)
+                    .scaledToFit().foregroundStyle(.black).frame(width: 18, height: 18)
+                let bare = try AvatarCutOutTests.pixels(mask.frame(width: 28, height: 33), scheme)
                 for status in ActorAvatarStatus.allCases {
                     let stack = ActorIdentityStack(actorId: "test", size: 25, status: status, harness: provider)
                     try #require(stack.badgeCount == 1)
                     let actual = try AvatarCutOutTests.pixels(stack.padding(4).environment(\.avatarStyleOverride, .illustratedCharacter), scheme)
                     // The stack is 25 + 5 + 18, padded by 4. In the rightmost 25pt the icon is centred at x = 43.
                     try #require(actual.count == 112 * 66 * 4 && bare.count == 56 * 66 * 4)
-                    var different = 0
+                    var different = 0, visible = 0
                     for y in 0..<66 {
                         for x in 0..<50 {
                             let i = (y * 112 + x + 62) * 4, j = (y * 56 + x + 4) * 4
-                            if (0..<3).contains(where: { abs(Int(actual[i+$0]) - Int(bare[j+$0])) > 15 }) { different += 1 }
+                            let ink = actual[i] < 228 || actual[i+1] > 27 || actual[i+2] < 228
+                            if ink && bare[j] > 250 { different += 1 }
+                            if ink && bare[j] < 30 { visible += 1 }
                         }
                     }
-                    #expect(different < 8, "\(provider) \(scheme) \(status): \(different) pixels")
+                    #expect(different < 8 && visible > 10, "\(provider) \(scheme) \(status): \(different) pixels")
                 }
             }
         }

@@ -8,17 +8,15 @@ import Testing
 @testable import XdiveClient
 import XdiveCore
 
-private let shotsFolder = ProcessInfo.processInfo.environment["XDIVE_SHOTS"] ?? ProcessInfo.processInfo.environment["XDIVE_DESKTOPS_PICTURES"]
-
 /// Every screen xdive can show, in its states, light and dark, drawn into the folder that XDIVE_SHOTS names:
 ///
 ///     XDIVE_SHOTS=/some/folder swift test --filter EveryScreenPictures
 ///
 /// Each file is named after the screen's address: `task-card--asks--dark.png`. No window opens, nothing is captured, and
 /// every name in them is made up.
-@MainActor @Suite(.serialized, .enabled(if: shotsFolder != nil, "Draws only when XDIVE_SHOTS names a folder"))
+@MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["XDIVE_SHOTS"] != nil, "Draws only when XDIVE_SHOTS names a folder"))
 struct EveryScreenPictures {
-    static let folder = shotsFolder.map { URL(fileURLWithPath: $0) }
+    static let folder = ProcessInfo.processInfo.environment["XDIVE_SHOTS"].map { URL(fileURLWithPath: $0) }
     /// Draws only the screens whose name starts so.
     static let only = ProcessInfo.processInfo.environment["XDIVE_SHOTS_ONLY"] ?? ""
 
@@ -304,14 +302,6 @@ struct EveryScreenPictures {
             }
         }
 
-        for id in ["hello", "hello-left-out", "hello-ready"] where "first-minute--\(id)".hasPrefix(Self.only) {
-            for dark in [false, true] {
-                let size = CGSize(width: 1280, height: 832)
-                let photo = try #require(SampleFirstMinute.picture(showing: id, on: size, isDark: dark, scale: 2))
-                try write(NSBitmapImageRep(cgImage: photo), "first-minute--\(id)--\(dark ? "dark" : "light")")
-            }
-        }
-
         let suite = "ai.xdive.faces.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -440,9 +430,9 @@ struct EveryScreenPictures {
         try await draw(window: "default-window") { AppWindows.make("no such window", state: state) }
         // As a person sees them: over a desktop, in the light of the stage.
         let minute: FirstMinuteLook = MacLook.current.rows()
-        for id in minute.cards.keys.sorted() where minute.cards[id]?.title != "" && Self.folder != nil && "first-minute--\(id)".hasPrefix(Self.only) {
+        for id in (Array(minute.cards.keys) + ["hello-left-out"]).sorted() where minute.cards[id]?.title != "" && Self.folder != nil && "first-minute--\(id)".hasPrefix(Self.only) {
             for dark in [false, true] {
-                let picture = try #require(SampleFirstMinute.picture(showing: id, on: CGSize(width: 1470, height: 956), isDark: dark), "\(id)")
+                let picture = try #require(SampleFirstMinute.picture(showing: id, on: CGSize(width: 1470, height: 956), isDark: dark, scale: id.hasPrefix("hello") ? 2 : 1), "\(id)")
                 try write(NSBitmapImageRep(cgImage: picture), "first-minute--\(id)--\(dark ? "dark" : "light")")
             }
         }

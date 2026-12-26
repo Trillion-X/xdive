@@ -86,12 +86,12 @@ import Testing
         #expect(told > 0 && ImagePackAvatarCache.shared.cutOut(face, edge: 0.1)?.box.width == 0.5)
     }
 
-    nonisolated static var packs: [AvatarStyleDefinition] {
+    nonisolated static let packs: [AvatarStyleDefinition] = {
         guard let ours = AvatarStyleRegistry.bundledPacksDirectoryURL()?.resolvingSymlinksInPath().path else { return [] }
-        return AvatarStyleRegistry.shared.styles.filter { set in
+        return AvatarStyleRegistry(userCustomPackURL: nil, userCustomPacksDirectoryURL: nil).styles.filter { set in
             set.packAvatarURLs.first.map { $0.resolvingSymlinksInPath().path.hasPrefix(ours + "/") } == true
         }
-    }
+    }()
 
     nonisolated static let drawings: [AvatarStyleDefinition] = [AvatarStyleKind.illustratedCharacter, .globs, .generated, .custom("custom"), .vrm].map {
         AvatarStyleDefinition(id: $0.rawValue, kind: $0, title: $0.rawValue, subtitle: "")
@@ -180,14 +180,16 @@ import Testing
         return (tested, wrong)
     }
 
-    @Test(arguments: batches)
-    func whatWeShipIsCutOut(_ batch: String) throws {
+    @Test(.serialized, arguments: batches)
+    func whatWeShipIsCutOut(_ batch: String) async throws {
         let parts = batch.split(separator: "/")
         let set = try #require((Self.packs + Self.drawings).first { $0.id == parts[0] })
         let files = set.packAvatarURLs.dropFirst(Int(parts[1])!).prefix(24)
         let names = set.kind == .imagePack ? files.map { $0.deletingPathExtension().lastPathComponent } : representatives(set.kind)
         #expect(!names.isEmpty)
         for name in names {
+            // The live animation tests also need the main thread between pictures.
+            await Task.yield()
             for scheme in [ColorScheme.light, .dark] {
                 for status in [nil, .working, .needsYou, .speaking] as [ActorAvatarStatus?] {
                     try autoreleasepool {
@@ -240,8 +242,7 @@ import Testing
 
 extension AvatarCutOutTests {
     @Test func characterSheet() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard let folder = env["XDIVE_SHOTS"] ?? env["XDIVE_DESKTOPS_PICTURES"] else { return }
+        guard let folder = ProcessInfo.processInfo.environment["XDIVE_SHOTS"] else { return }
         let sets = Self.packs + Self.drawings
         let sheet = HStack(spacing: 0) {
             ForEach([ColorScheme.light, .dark], id: \.self) { scheme in

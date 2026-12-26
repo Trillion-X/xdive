@@ -98,7 +98,7 @@ struct SignMove: Equatable {
 }
 
 /// The AI apps of this Mac. Their signs fall out of the lamp one after another, and look at your pointer. Touched, one says that it can
-/// stay out; pressed, it lies down. As soon as one is in, its cursor comes out from behind its sign. The one that is being started
+/// stay out; pressed, it fades. As soon as one is in, its cursor comes out from behind its sign. The one that is being started
 /// stands alone in the light, and at the end all that came in are round you. The one you met goes by its name, and its cursor is out.
 /// Nobody needs the others yet, so they nod off behind their signs. Touched, one wakes up, and its cursor comes out.
 struct StepsApps: View {
