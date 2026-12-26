@@ -199,7 +199,8 @@ final class StepBack: ObservableObject {
         overlay.away = here.frame
         if Theme.Motion.reduce { place = .room }
         show(on: here)
-        later(0.02) { if $0.isShown, $0.place == .home { $0.fly(to: .room) } }
+        let number = flight  // on a busy Mac they may have gone home again by then
+        later(0.02) { if $0.flight == number, $0.place == .home { $0.fly(to: .room) } }
     }
 
     /// `to`: a window of yours. It is in front when you are there.

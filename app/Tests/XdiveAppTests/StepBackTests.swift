@@ -155,6 +155,21 @@ import XdiveCore
         #expect(both == .number(1))
     }
 
+    /// A busy Mac is so late that the room is closed again before the camera has left your screen. Then it stays closed.
+    @Test func theRoomStaysClosedWhenTheCameraHadNotLeftYet() async throws {
+        let day = Day(["Nova"])
+        day.step.open()
+        let here = try #require(day.screens.all.first), appears = here.onSeen
+        here.onSeen = {
+            appears?()
+            #expect(day.state.overlay.away != nil && day.step.place == .home, "its picture lies over your screen, and nothing moves yet")
+            day.step.goHome()
+        }
+        await day.until("you are home") { day.asked.count == 1 && day.isHome }
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(day.isHome && day.state.overlay.away == nil, "and you stay there")
+    }
+
     @Test func aShortPressStaysUntilYouPressAgain() async {
         let day = Day(["Nova"])
         day.step.keysDown()
