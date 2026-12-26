@@ -183,6 +183,11 @@ fn install(files: &[File], mut progress: impl FnMut(f64)) -> Result<(), String> 
     Ok(())
 }
 
+/// 100 is said when all of it is here, and not a moment earlier: the last 35 KB of 700 MB are missing at 99.995.
+fn percent(p: f64) -> i32 {
+    (p * 100.0 + 1e-8).floor() as i32
+}
+
 /// Runs the subcommand and returns the exit code.
 pub fn run(args: &[String]) -> i32 {
     let all: Value = serde_json::from_str(FILES).expect("voice-model-files.json is checked by a test");
@@ -212,8 +217,7 @@ pub fn run(args: &[String]) -> i32 {
             });
             let mut last = -1;
             let mut progress = |p: f64| {
-                // 1.00 is said when all of it is here, and not a moment earlier.
-                let percent = (p * 10_000.0).round() as i32 / 100;
+                let percent = percent(p);
                 if percent > last {
                     last = percent;
                     say(format!("progress {:.2}", f64::from(percent) / 100.0));
@@ -370,6 +374,11 @@ mod tests {
             assert_eq!(went, Some(tries), "{}", String::from_utf8_lossy(wrong));
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn it_says_100_only_when_all_of_it_is_here() {
+        assert_eq!([0.0, 0.29, 0.99995, 1.0 - 1e-8, 1.0].map(percent), [0, 29, 99, 99, 100]);
     }
 
     #[test]
