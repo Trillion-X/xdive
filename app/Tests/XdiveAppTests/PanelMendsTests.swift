@@ -17,3 +17,14 @@ import XdiveCore
         #expect(menu.isOpen)
     }
 }
+
+extension PanelMendsTests {
+    @Test func moreAndTheAppsStandOnTheSameLine() {
+        func height(_ size: CGFloat) -> CGFloat {
+            NSHostingView(rootView: JoinChoice(title: "More", spoken: "More apps", action: {}) {
+                Image(systemName: "plus").frame(width: size, height: size)
+            }.fixedSize()).fittingSize.height
+        }
+        #expect(height(18) == height(36))
+    }
+}

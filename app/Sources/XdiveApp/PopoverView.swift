@@ -1803,18 +1803,13 @@ struct PopoverView: View {
                 if !ready.isEmpty {
                     PictureTileGrid(size: .small) {
                         ForEach(ready.prefix(5)) { item in
-                            Button { join(item) } label: {
-                                VStack(spacing: 4) {
-                                    if joining == item.id { WaitRing() } else { ProviderLogoView(provider: item.id, maker: item.provider, size: 36) }
-                                    Text(item.shortName).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .contentShape(Rectangle())
+                            JoinChoice(title: item.shortName, spoken: "Add \(item.shortName) to the room", action: { join(item) }) {
+                                if joining == item.id { WaitRing() } else { ProviderLogoView(provider: item.id, maker: item.provider, size: JoinChoiceSize.icon) }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Add \(item.shortName) to the room")
                         }
-                        PictureTile(title: "More", size: .small, action: toggleAddPeer) { _ in Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(P.ink2) }
+                        JoinChoice(title: "More", spoken: "More apps", action: toggleAddPeer) {
+                            Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(P.ink2)
+                        }
                     }
                 }
             } else {
@@ -3488,5 +3483,27 @@ struct FluidBlurStreamingText: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(text)
         }
+    }
+}
+
+enum JoinChoiceSize { static let icon: CGFloat = 36 }
+
+struct JoinChoice<Icon: View>: View {
+    let title: String
+    let spoken: String
+    let action: () -> Void
+    @ViewBuilder var icon: () -> Icon
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                icon().frame(width: JoinChoiceSize.icon, height: JoinChoiceSize.icon)
+                Text(title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(spoken)
     }
 }
