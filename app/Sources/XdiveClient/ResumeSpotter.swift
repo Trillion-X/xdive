@@ -27,21 +27,18 @@ public final class ResumeSpotter {
     private var task: SFSpeechRecognitionTask?
     private var phrases: [String] = []
 
+    /// Whether macOS lets this app hear words. Only looked at here, never asked for.
+    var isAllowed: () -> Bool = { SFSpeechRecognizer.authorizationStatus() == .authorized }
+
     public init() {}
 
     public var listening: Bool { request != nil }
 
-    /// Starts listening for `phrases` on this device. Asks for speech permission the first time.
+    /// Starts listening for `phrases` on this device, where macOS allows it already. Whoever has just switched the microphone off isn't
+    /// asked whether xdive may listen: the menu and the button switch it on again as well.
     public func start(phrases: [String]) {
-        guard request == nil, !phrases.isEmpty else { return }
+        guard request == nil, !phrases.isEmpty, isAllowed() else { return }
         self.phrases = phrases
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
-            SFSpeechRecognizer.requestAuthorization { [weak self] status in
-                guard status == .authorized else { return }
-                DispatchQueue.main.async { self?.start(phrases: self?.phrases ?? []) }
-            }
-            return
-        }
         guard let recognizer, recognizer.supportsOnDeviceRecognition else { return }
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
