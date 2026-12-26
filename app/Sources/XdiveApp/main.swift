@@ -14,6 +14,8 @@ import TrillionScreens
 //   XdiveApp --shot popover|first-minute|settings|history [--theme light|dark] --out FILE
 //                                     draw one window with sample data to a file, never on screen
 //                                     (no brain connection, no microphone, no prompts)
+//   XdiveApp --shot popover --live [--whole-list] [--open Favorites,Resting] --out FILE
+//                                     the same with who is here now and the person's own folders, only read
 //   XdiveApp --shot settings-speed --out DIR
 //                                     click through every Settings page and back: the milliseconds until
 //                                     each page was drawn, and what it looked like right then

@@ -47,13 +47,14 @@ struct AIWholeList: View {
     var onRename: ((ActorSeen) -> Void)?
     var onGoToRoom: ((RoomSummary) -> Void)?
     @ViewState private var search = ""
+    @Environment(\.popoverShotStatic) private var shotStatic
 
     var body: some View {
         let lines = lines
         VStack(alignment: .leading, spacing: Theme.Space.s8) {
             HStack(spacing: Theme.Space.s6) {
                 WholeListButton(list: list)
-                ScreenLookSearchField(prompt: "Search", text: $search)
+                ScreenLookSearchField(prompt: "Search", text: $search, isStatic: shotStatic)
             }
             LinesInMotion(drag: list.inList, lines: lines, resting: lines.map { $0.item.forDragging(length: $0.length) }, isOn: words.isEmpty) { line($0, order: lines) } inTheAir: { floating($0) }
             if !list.chosen.isEmpty { chosenBar.transition(.opacity) }

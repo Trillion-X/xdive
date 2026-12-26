@@ -57,7 +57,7 @@ enum Shots {
              "popover-chat-typing", "popover-chat-voice", "popover-chat-working":
             configurePopoverShot(name: name, state: state)
             let live = argv.contains("--live")
-            if live { useLiveRoom(state) }
+            if live { useLiveRoom(state, isWhole: argv.contains("--whole-list"), opens: option("--open")?.components(separatedBy: ",") ?? []) }
             draw(popoverPreviewCanvas(
                 state: state,
                 isDark: isDark,
@@ -406,7 +406,7 @@ enum Shots {
 
     /// Fills the state with the peers connected to this Mac's running daemon, through the same
     /// parser and naming the app uses. Exits when the daemon does not answer: never falls back to samples.
-    private static func useLiveRoom(_ state: AppState) {
+    @MainActor private static func useLiveRoom(_ state: AppState, isWhole: Bool, opens: [String]) {
         let url = ScreenLayerHostController.daemonURL().appendingPathComponent("api/actors")
         guard let data = try? Data(contentsOf: url),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -421,6 +421,20 @@ enum Shots {
         state.tasks = []
         state.answer = nil
         state.overlay.model.micLevel = 0
+        // The person's own order, folders and pins, read the way the menu reads them.
+        state.aiList.know(state.actors)
+        state.aiList.open()
+        state.aiList.isWhole = isWhole
+        var isRead = false
+        Task { @MainActor in
+            await state.aiList.settled()
+            isRead = true
+        }
+        let end = Date(timeIntervalSinceNow: 5)
+        while !isRead, Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        // Nothing reaches the service from here on: a folder opened for a picture stays folded for the person.
+        state.controlSocketSend = { _, _, _ in throw URLError(.cannotConnectToHost) }
+        for group in state.aiList.groups where opens.contains(group.name) { state.aiList.fold(group.id, false) }
     }
 
     /// High-resolution 3x close-up of the top-center popover region:
