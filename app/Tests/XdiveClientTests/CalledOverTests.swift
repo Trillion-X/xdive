@@ -1,5 +1,5 @@
 import CoreGraphics
-import ScreenLookMacChrome
+@testable import ScreenLookMacChrome
 import Testing
 import XdiveCore
 @testable import XdiveClient
@@ -37,7 +37,7 @@ import XdiveCore
         }
         func wave(at point: CGPoint = CalledOverTests.there) {
             waves += 1
-            point(at: point, did: .init(what: "waves", run: waves))
+            self.point(at: point, did: .init(what: "waves", run: waves))
         }
         func point(at point: CGPoint, did: SharedCursor.Did? = nil) {
             day.cursors.show(SharedCursor(id: "hand", name: "Sam", whose: "sam", isPerson: true, colour: "#12A150", tip: point, did: did), now: day.now)
