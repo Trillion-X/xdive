@@ -6070,6 +6070,32 @@ mod tests {
     }
 
     #[test]
+    fn live_opens_the_selected_socket_even_without_a_client_override() {
+        let (connected, proof) = mpsc::channel();
+        let (url, server) = realtime::tests::start_mock_ws(move |mut socket, request| {
+            assert!(request.starts_with("GET /v1/realtime "));
+            let (_, frame) = realtime::tests::server_read_client_frame(&mut socket).unwrap();
+            let setup: Value = serde_json::from_slice(&frame).unwrap();
+            connected.send(setup["type"].clone()).unwrap();
+            let _ = realtime::tests::server_read_client_frame(&mut socket);
+        });
+        let mut talk = Talk::new("Hello");
+        let settings = json!({ "kind": "voice_engine", "id": "chosen", "base_url": url,
+            "wire_dialect": "openai_realtime_ws", "select": true });
+        talk.state.voice_runtime().register_custom_voice_engine(settings.as_object().unwrap(), true).unwrap();
+        talk.gets("session.create", json!({}));
+        let hello = talk.sent("session.created");
+        assert_eq!(hello[0]["live_adapter"], "chosen");
+        assert_eq!(hello[0]["voice_local"], true);
+        talk.gets("live.start", json!({}));
+        let started = talk.sent("live.state");
+        assert_eq!(started[0]["adapter_id"], "chosen", "{started:?}");
+        assert_eq!(proof.recv_timeout(Duration::from_secs(2)).unwrap(), "session.update");
+        talk.gets("live.stop", json!({}));
+        server.join().unwrap();
+    }
+
+    #[test]
     fn live_and_disclosure_follow_the_same_pick() {
         let mut talk = Talk::new("Hello");
         let pick = |id: Value| json!({ "voice_engine_id": id }).as_object().unwrap().clone();
