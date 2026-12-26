@@ -667,7 +667,7 @@ final class LiveSurfaceShareController: ObservableObject {
             return isSharing
         } catch {
             isOffline = true
-            statusNote = "Could not start sharing. Make sure xdive is connected."
+            statusNote = AppState.noService
             return false
         }
     }
@@ -1467,7 +1467,7 @@ struct LiveSurfaceShareView: View {
                     }
                 } else {
                     ScreenLookTactileButton(
-                        title: "Start sharing",
+                        title: controller.statusNote == AppState.noService ? "Try again" : "Start sharing",
                         symbol: "rectangle.on.rectangle",
                         isBusy: controller.isBusy
                     ) {

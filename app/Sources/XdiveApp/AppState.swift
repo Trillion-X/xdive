@@ -880,7 +880,7 @@ final class AppState: ObservableObject {
     var pressedByAnAI: () -> Bool = { InjectedInput.pressed() }
     static let turnedOff = "You turned the microphone off, so nobody hears you."
     static let notYou = "That didn't sound like you, so nobody got it."
-    static let noService = "xdive's service isn't running, so nobody can hear you."
+    static let noService = "xdive isn't answering."
     /// Open-DATA peer catalog fetched from `GET /api/peer-catalog`.
     /// Persistent open/tab state for the inline Add Peer launcher so clicking away never resets it.
     @Published var addPeerLauncherOpen: Bool = false
@@ -2188,6 +2188,7 @@ final class AppState: ObservableObject {
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
+            self.brainNote = nil  // A launch note no longer describes a disconnected session.
             self.status = .unreachable(why)
             self.stopDaemonActivityWebSocket()
             if lost { self.triggerSoundCue(.agentError) }

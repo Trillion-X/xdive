@@ -139,7 +139,7 @@ struct SettingsHistoryPane: View {
         if state.status == .connected {
             EmptyPlace("Nothing yet", symbol: "clock.arrow.circlepath")
         } else {
-            EmptyPlace("xdive isn't answering.", symbol: "moon.zzz", press: "Try again", isBusy: state.status == .connecting) { state.connect() }
+            EmptyPlace(AppState.noService, symbol: "moon.zzz", press: "Try again", isBusy: state.status == .connecting) { state.connect() }
         }
     }
 

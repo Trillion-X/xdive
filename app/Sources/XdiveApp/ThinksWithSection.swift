@@ -127,8 +127,11 @@ struct ThinksWithSection: View {
     var body: some View {
         SettingsSection(title: "When you talk to xdive") {
             SettingsRow(title: "Thinks with", subtitle: (isAdding ? nil : store.errorMessage) ?? store.thinkers?.trouble, subtitleColor: P.cutaway) {
-                if active == nil, store.errorMessage != nil {
-                    ScreenLookTactileButton(title: "Retry", variant: .secondary) { Task { await load() } }
+                if store.errorMessage == AppState.noService || (active == nil && store.errorMessage != nil) {
+                    ScreenLookTactileButton(title: "Try again", variant: .secondary) {
+                        if case .unreachable = state.status { state.connect() }
+                        Task { await load() }
+                    }
                 } else {
                     ScreenLookDropdown(
                         selection: Binding(get: { picking ?? active?.pick ?? "" }, set: choose),

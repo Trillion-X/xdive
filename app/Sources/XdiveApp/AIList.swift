@@ -456,7 +456,7 @@ enum WhoHears: Equatable {
         } catch BrainControlSocketError.serverError(let words) {
             return .no(words)
         } catch {
-            return .no("That wasn't kept. xdive's service doesn't answer.")
+            return .no(AppState.noService)
         }
     }
 

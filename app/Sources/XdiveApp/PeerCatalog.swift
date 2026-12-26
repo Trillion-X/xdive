@@ -1090,7 +1090,7 @@ extension AppState {
             }
             return spawned
         } catch {
-            peerDispatchError = "xdive isn't answering, so nobody could join."
+            peerDispatchError = AppState.noService
             return nil
         }
     }
@@ -1350,7 +1350,7 @@ extension AppState {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.httpBody = body
         guard let (data, resp) = try? await performPeerHTTPRequest(req) else {
-            return "xdive's service isn't answering, so nothing was saved. Try again."
+            return AppState.noService
         }
         let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard (200..<300).contains((resp as? HTTPURLResponse)?.statusCode ?? 0), reply?["ok"] as? Bool != false else {

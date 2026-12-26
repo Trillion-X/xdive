@@ -175,7 +175,7 @@ enum TourFact: Equatable, Sendable {
         let answer = await world.ask(["op": "tour", "start": tour.id, "facts": world.facts.mapValues(\.said)])
         guard isStarting else { return nil }
         isStarting = false
-        guard let answer, answer["ok"] as? Bool == true else { return answer?["error"] as? String ?? "xdive’s service doesn’t answer. Try again in a moment." }
+        guard let answer, answer["ok"] as? Bool == true else { return answer?["error"] as? String ?? AppState.noService }
         (self.tour, self.now, isFirst) = (tour, now, true)
         pointer.onArrive = { [weak self] in self?.settle() }
         (pointer.onPress, pointer.onLater) = ({ [weak self] in self?.press() }, { [weak self] in self?.stop() })

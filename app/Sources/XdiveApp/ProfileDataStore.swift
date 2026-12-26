@@ -329,7 +329,7 @@ final class PartyPresenceController: ObservableObject {
             statusNote = nil
         } else {
             (mode, effectiveMode) = before
-            statusNote = "Not changed. xdive's service didn't answer."
+            statusNote = AppState.noService
         }
     }
 

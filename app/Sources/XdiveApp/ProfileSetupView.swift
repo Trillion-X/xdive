@@ -150,13 +150,13 @@ enum VoiceEnrollmentPhase: Equatable, Sendable {
 // MARK: - Control Socket & Audio Helpers
 
 enum BrainControlSocketError: LocalizedError {
-    case socketUnavailable(String)
+    case socketUnavailable
     case invalidResponse
     case serverError(String)
 
     var errorDescription: String? {
         switch self {
-        case .socketUnavailable(let msg): return msg
+        case .socketUnavailable: return AppState.noService
         case .invalidResponse: return "xdive's service gave an answer that can't be read. Try again."
         case .serverError(let msg): return msg
         }
@@ -186,7 +186,7 @@ enum BrainControlSocketClient {
     private static func sendSync(socketPath: String, requestData: Data, timeoutSeconds: Double) throws -> [String: Any] {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
-            throw BrainControlSocketError.socketUnavailable("Could not open local brain socket.")
+            throw BrainControlSocketError.socketUnavailable
         }
         defer { Darwin.close(fd) }
 
@@ -212,7 +212,7 @@ enum BrainControlSocketClient {
             }
         }
         guard connected == 0 else {
-            throw BrainControlSocketError.socketUnavailable("xdive isn't connected yet.")
+            throw BrainControlSocketError.socketUnavailable
         }
 
         var framed = requestData
@@ -228,7 +228,7 @@ enum BrainControlSocketClient {
             return true
         }
         guard sentOk else {
-            throw BrainControlSocketError.socketUnavailable("Could not write to brain control socket.")
+            throw BrainControlSocketError.socketUnavailable
         }
 
         var response = Data()

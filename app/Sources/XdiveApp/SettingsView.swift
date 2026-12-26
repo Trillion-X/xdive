@@ -763,11 +763,12 @@ struct SettingsModelsPane: View {
     @ObservedWhileSeen var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
+    @StateObject private var voice = VoiceStackStore()
     @ViewState private var showingAdvancedBrain = false
 
     var body: some View {
         SettingsPaneScroll(pane: .models, onCompactTitleChange: onCompactTitleChange) {
-            ThinksWithSection(state: state)
+            ThinksWithSection(state: state, store: voice)
             APIKeysSection(state: state)
             advancedBrainSection
         }
@@ -780,9 +781,11 @@ struct SettingsModelsPane: View {
                 help: SettingsHelpCatalog.brainConnection
             ) {
                 HStack(spacing: 8) {
-                    statusDot
-                    if case .unreachable = state.status {
-                        ScreenLookTactileButton(title: "Retry", variant: .secondary) { state.connect() }
+                    if voice.errorMessage != AppState.noService {
+                        statusDot
+                        if case .unreachable = state.status {
+                            ScreenLookTactileButton(title: "Try again", variant: .secondary) { state.connect() }
+                        }
                     }
                     ScreenLookTactileButton(title: showingAdvancedBrain ? "Hide" : "Show", variant: .secondary) {
                         withAnimation(Theme.Motion.snappy) { showingAdvancedBrain.toggle() }
@@ -815,7 +818,7 @@ struct SettingsModelsPane: View {
             switch state.status {
             case .connected: return ("Connected", P.landed)
             case .connecting: return ("Connecting", P.hold)
-            case .unreachable: return ("Offline", P.cutaway)
+            case .unreachable: return (AppState.noService, P.cutaway)
             case .off: return ("Off", P.ink3)
             }
         }()

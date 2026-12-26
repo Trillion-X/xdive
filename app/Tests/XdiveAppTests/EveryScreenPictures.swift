@@ -199,7 +199,7 @@ struct EveryScreenPictures {
         listener.hasStreamSlot = true
         try await panel("menu-bar-popover--live", people: [listener]) { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .liveDuplex, 0.5) }
         try await panel("floating-command-panel", arrow: false)
-        try await panel("connection-notice--failed", people: []) { ($0.status, $0.brainNote) = (.unreachable("xdive isn't running"), "xdive isn't running") }
+        try await panel("connection-notice--failed", people: []) { $0.status = .unreachable(AppState.noService) }
         try await panel("connection-notice--port", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote()) }
         try await panel("connection-notice--named", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote(program: "Studio")) }
         try await panel("connection-notice--starting", people: [], waits: 1.2) { ($0.status, $0.brainNote) = (.connecting, "Starting xdive") }
@@ -511,7 +511,7 @@ struct EveryScreenPictures {
                     app.tasks = [Self.task("Search for Jev", Self.steps.prefix(3) + [], state: "done", began: -600, ended: -591), Self.task("Rename the Q4 deck in Finder", [], state: "done", began: -7200, ended: -7186),
                                  Self.task("Book Thursday 3 pm with Sam", [], state: "stopped", began: -90000, ended: -89991)]
                 } else {
-                    app.status = .unreachable("xdive isn't running")
+                    app.status = .unreachable(AppState.noService)
                 }
                 let name = String(pane.address.dropFirst("screen:xdive/".count))
                 try await draw("\(name)\(state)", .none, size: CGSize(width: 820, height: 1500), turns: 20, still: false) {
