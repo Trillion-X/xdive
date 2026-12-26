@@ -7,16 +7,19 @@ public struct Keycap: View {
     public var lit: Bool
     public var raised: Bool
     public var size: CGFloat
+    /// Single-line shortcuts use the height of Esc even for one sign or letter.
+    public var compact: Bool
 
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(text: String, lit: Bool = false, raised: Bool = false, size: CGFloat = 1) {
+    public init(text: String, lit: Bool = false, raised: Bool = false, size: CGFloat = 1, compact: Bool = false) {
         self.text = text
         self.lit = lit
         self.raised = raised
         self.size = size
+        self.compact = compact
     }
 
     public var body: some View {
@@ -29,8 +32,9 @@ public struct Keycap: View {
             let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
             let word = parts.count == 2 && parts[0].count == 1 && !parts[0].allSatisfy { $0.isLetter || $0.isNumber } ? face.word : nil
             // Every key of a keyboard is as high as the one beside it, so a letter by itself is, too.
-            let isLetter = word == nil && text.count == 1, like = isLetter ? face.word : word
-            let least = CGSize(width: isLetter ? like?.minHeight ?? face.minWidth : like?.minWidth ?? face.minWidth, height: like?.minHeight ?? face.minHeight)
+            let isLetter = word == nil && text.count == 1, like = isLetter && !compact ? face.word : word
+            let height = like?.minHeight ?? face.minHeight
+            let least = CGSize(width: isLetter ? height : like?.minWidth ?? face.minWidth, height: height)
             let design: Font.Design = face.rounded ? .rounded : .default
             VStack(alignment: .trailing, spacing: word.map { CGFloat($0.gap) * size }) {
                 Text(word == nil ? text : parts[0])

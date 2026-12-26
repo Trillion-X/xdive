@@ -9,6 +9,48 @@ import XdiveCore
 @testable import XdiveApp
 
 @Suite(.serialized) struct SettingsHelpAndStylesTests {
+    @MainActor @Test func unavailableActionsUseTheNeutralButton() {
+        for tone in [IconButton.Variant.primary, .destructive] {
+            let button = IconButton(name: "Send", symbol: "arrow.up", variant: tone, tint: .red) {}
+            #expect(button.appearance(disabled: true).variant == .secondary)
+            #expect(button.appearance(disabled: true).tint == nil)
+            #expect(button.appearance(disabled: false).variant == tone)
+        }
+    }
+
+    @MainActor @Test func shortcutWordsOnlyChangeTheWidth() {
+        func size(_ key: String) -> CGSize { NSHostingView(rootView: ShortcutKeys([key])).fittingSize }
+        for look in [MacLook.current, .stage] {
+            for key in ["⌃ control", "⌥ option", "⌘ command", "⌘", "V"] {
+                let cap = Keycap(text: key, raised: true).environment(\.macLook, look)
+                #expect(NSHostingView(rootView: cap).fittingSize.height == 46)
+            }
+        }
+        let command = size("⌘")
+        #expect(command.height == 32)
+        for key in ["A", "Esc", "Space", "Return"] {
+            #expect(size(key).height == command.height)
+        }
+        #expect(size("Return").width > command.width)
+    }
+
+    @MainActor @Test func facesAreFindableByBothNames() {
+        #expect(SettingsHelpCatalog.agentAvatars.title == "Faces")
+        for term in ["Faces", "Agent avatars"] {
+            #expect(SettingsView.Pane.matching(term).contains(.general))
+        }
+    }
+
+    @MainActor @Test func iconsHaveNoTileBehindThem() throws {
+        for pane in SettingsView.Pane.allCases { #expect(!pane.iconSymbol.split(separator: ".").contains("circle")) }
+        for scheme in [ColorScheme.light, .dark] {
+            let view = SettingsIcon(symbol: "minus", selected: true).environment(\.colorScheme, scheme)
+            let image = try #require(ImageRenderer(content: view).cgImage)
+            let pixels = NSBitmapImageRep(cgImage: image)
+            #expect(pixels.colorAt(x: image.width / 2, y: 3)?.alphaComponent == 0)
+        }
+    }
+
     /// As a window draws it, not as `ImageRenderer` does: macOS 15 squeezed the strip of colour into the track there, so on and off
     /// looked alike.
     @MainActor @Test func aSwitchIsRedAllOverWhenItIsOnAndNowhereWhenItIsOff() throws {
@@ -135,60 +177,16 @@ import XdiveCore
         #expect(status.statusNote == "Streams via 3D stage")
     }
 
-    // MARK: - 3. SettingHelpButton Hover/Click State Machine, Cubic-Bezier Curves & Grade-5 Copy
+    // MARK: - 3. What the `?` beside a setting says
 
     @MainActor
-    @Test func settingHelpControllerHandlesHoverIntentClickPinAndGrade5Content() async throws {
-        // Verify exact Emil Kowalski / Apple cubic-bezier enter & exit curves
-        #expect(SettingHelpMotion.enterControlPoints == (0.22, 1.0, 0.36, 1.0))
-        #expect(SettingHelpMotion.enterDuration == 0.22)
-        #expect(SettingHelpMotion.exitControlPoints == (0.4, 0.0, 1.0, 1.0))
-        #expect(SettingHelpMotion.exitDuration == 0.14)
-        #expect(SettingHelpMotion.hoverOpenDelayMs == 120)
-        #expect(SettingHelpMotion.hoverCloseGraceMs == 160)
-
-        // Fast zero-delay controller for deterministic state-machine verification
-        let controller = SettingHelpController(openDelayMs: 0, closeGraceMs: 0)
-        #expect(!controller.isPresented)
-        #expect(!controller.isPinned)
-
-        // Hover opens popover
-        controller.hoverTriggerChanged(true)
-        #expect(controller.isPresented)
-        #expect(!controller.isPinned)
-
-        // Moving pointer from trigger into popover keeps it open without closing
-        controller.hoverPopoverChanged(true)
-        controller.hoverTriggerChanged(false)
-        #expect(controller.isPresented)
-
-        // Leaving popover closes it when not pinned
-        controller.hoverPopoverChanged(false)
-        #expect(!controller.isPresented)
-
-        // Click pins popover open even when not hovered; second click toggles closed
-        controller.toggleClick()
-        #expect(controller.isPresented && controller.isPinned)
-        controller.hoverTriggerChanged(false)
-        #expect(controller.isPresented)
-        controller.toggleClick()
-        #expect(!controller.isPresented && !controller.isPinned)
-
-        // Hover-intent open delay prevents stray flicker on quick pointer pass-through
-        let delayed = SettingHelpController(openDelayMs: 60, closeGraceMs: 60)
-        delayed.hoverTriggerChanged(true)
-        #expect(!delayed.isPresented)
-        delayed.hoverTriggerChanged(false)
-        try await Task.sleep(nanoseconds: 90_000_000)
-        #expect(!delayed.isPresented)
-
-        // Verify Grade-5 plain-English content for Input mode + all General controls
+    @Test func everyHelpCardSaysSomethingAndInputModeShowsItsThreeChoices() {
         let inputHelp = SettingsHelpCatalog.inputMode
         #expect(inputHelp.title == "Input mode")
         #expect(inputHelp.items.count == 3)
-        #expect(inputHelp.items.map(\.label) == ["Keep mouse", "Guide", "Take over"])
+        #expect(inputHelp.items.map(\.label) == ["In the background", "Guide", "Take over"])
         #expect(inputHelp.items[0].detail.localizedCaseInsensitiveContains("background"))
-        #expect(inputHelp.items[1].detail.localizedCaseInsensitiveContains("clicking"))
+        #expect(inputHelp.items[1].detail.localizedCaseInsensitiveContains("you click"))
         #expect(inputHelp.items[2].detail.localizedCaseInsensitiveContains("real mouse"))
 
         #expect(SettingsHelpCatalog.allGeneral.count >= 5)
@@ -278,10 +276,10 @@ import XdiveCore
         }
     }
 
-    // MARK: - 6. Native macOS 26 Tahoe Settings Window Chrome, Hero Subtitles, Back/Forward Stack & Zero Row Hover
+    // MARK: - 6. Native macOS 26 Tahoe Settings Window Chrome, Back/Forward Stack & Zero Row Hover
 
     @MainActor
-    @Test func settingsNativeWindowChromeHeroSubtitlesHistoryStackAndZeroRowHover() throws {
+    @Test func settingsNativeWindowChromeHistoryStackAndZeroRowHover() throws {
         _ = NSApplication.shared
 
         // 1. SettingsRow must carry ZERO hover background state (non-clickable rows never turn gray on hover).
@@ -291,27 +289,7 @@ import XdiveCore
         #expect(!rowFieldNames.contains("_hovered"), "SettingsRow must not track hover state")
         #expect(!rowFieldNames.contains("hovered"), "SettingsRow must not track hover state")
 
-        // 2. Every Pane has a concise 1-line plain-English subtitle.
-        let expectedSubtitles: [SettingsView.Pane: String] = [
-            .general: "Appearance, avatars, and how xdive behaves on this computer.",
-            .screen: "What you and your AIs drew, stuck and wrote on top of your apps.",
-            .sharing: "Share your screen, a display, or one app, and choose who can join.",
-            .history: "Recent tasks, steps, and timings from this computer.",
-            .profiles: "Voiceprint, face, silent speech, and custom gestures.",
-            .voice: "Microphone, on-device speech, and spoken replies.",
-            .harnesses: "Connected harnesses, streaming engines, custom adapters, and context pointers.",
-            .models: "Providers, custom models, harnesses, and agent names.",
-            .safety: "Confirmations, emergency stop, and direct control.",
-            .shortcuts: "Hotkeys for talking, typing, and stopping everything.",
-            .privacy: "Screen sharing scope, local memory, and permissions.",
-            .about: "Version, membership card, and diagnostics.",
-        ]
-        for pane in SettingsView.Pane.allCases {
-            #expect(!pane.subtitle.isEmpty)
-            #expect(pane.subtitle == expectedSubtitles[pane])
-        }
-
-        // 3. Back / Forward pane navigation stack works cleanly (visit, dedupe, back, forward, branch truncate).
+        // 2. Back / Forward pane navigation stack works cleanly (visit, dedupe, back, forward, branch truncate).
         var history = SettingsPaneHistory(initial: .general)
         #expect(history.current == .general)
         #expect(!history.canGoBack)
@@ -377,8 +355,6 @@ import XdiveCore
         defer { store.removePersistentDomain(forName: suite) }
         let state = AppState(store: store)
         state.keyIsSaved = { _ in true }
-        state.provider = "OpenAI"
-        state.model = "gpt-5.4"
         state.status = .connected
         state.activeProfileName = "Alex Mercer"
 
@@ -696,7 +672,7 @@ private struct SettingsRaycastWindowProof: View {
                 }
             }
             SettingsSection(title: "Direct control") {
-                SettingsToggleRow(title: "Allow Drive mode", help: SettingsHelpCatalog.allowDrive, isOn: .constant(false))
+                SettingsToggleRow(title: "Let them take over the mouse", help: SettingsHelpCatalog.allowDrive, isOn: .constant(false))
                 SettingsRow(title: "Emergency stop") {
                     HStack(spacing: 8) {
                         Text("Always on").font(T.caption).foregroundStyle(P.ink3)
@@ -718,7 +694,7 @@ private struct SettingsRaycastWindowProof: View {
                     XdiveMark(size: 36)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("xdive").font(.system(size: 15, weight: .semibold)).foregroundStyle(P.ink)
-                        Text("Version \(Xdive.version) · Open source, model-agnostic").font(T.callout).foregroundStyle(P.ink2)
+                        Text("Version \(Xdive.version) · Open source · Works with every AI").font(T.callout).foregroundStyle(P.ink2)
                     }
                     Spacer(minLength: 12)
                     ScreenLookTactileButton(title: "Membership Card", variant: .secondary) {}
@@ -870,7 +846,6 @@ private struct SettingsHelpAndStylesProofSheet: View {
                     SettingHelpPopoverCard(content: SettingsHelpCatalog.inputMode)
                         .offset(x: 326, y: 446)
                 }
-                .environment(\.settingHelpPreviewId, SettingsHelpCatalog.inputMode.id)
 
                 // 2. Unified 4-Style Live Identity Stack Proof (Characters, Globs, Geometric, 3D VRM from styles.json)
                 VStack(alignment: .leading, spacing: 8) {

@@ -49,6 +49,8 @@ struct Aim {
     wire: String,
     /// The app's own list and number of the thing. The app does it only while the thing is still what that list says.
     handle: Option<(String, u32)>,
+    /// The read that named the target, also when it was found by position.
+    read: Option<String>,
     /// `el_press` and the like for a thing, empty for a place.
     action: &'static str,
     on: Vec<AxElementRecord>,
@@ -355,6 +357,7 @@ impl Call<'_> {
     fn aim(&mut self, line: &Line) -> Result<Aim, NoThing> {
         let mut places: Vec<(i32, i32)> = Vec::new();
         let mut on: Vec<AxElementRecord> = Vec::new();
+        let mut read = None;
         let (mut handle, mut is_alone) = (None, true);
         for (at, what) in line.on.iter().enumerate() {
             if let On::Place(x, y) = what {
@@ -367,6 +370,7 @@ impl Call<'_> {
                 _ => For::Action,
             };
             let found = self.hub.meant(Asking { state: self.state, who: &self.who, policy: &self.policy }, what, want, None)?;
+            read = found.table_id.clone();
             handle = found.handle();
             is_alone &= found.is_alone;
             self.attempts.extend(found.attempts);
@@ -390,6 +394,7 @@ impl Call<'_> {
                 let here = at.map(|(x, y)| things_at((x.into(), y.into()), &list, &self.policy)).unwrap_or_default();
                 if let Some((el, is_risky)) = self.riskiest(&here, |_| check.clone()) {
                     lies_over_another = !is_risky && at.is_some_and(|at| list.lies_over_another(at));
+                    read = Some(list.table_id.clone());
                     on.push(el.clone());
                 }
             }
@@ -427,7 +432,7 @@ impl Call<'_> {
             Some((_, n)) => line.for_thing(*n),
             None => (line.for_places(&places), ""),
         };
-        Ok(Aim { wire, handle, action, on, is_alone, key, window, is_unknown, lies_over_another, place })
+        Ok(Aim { wire, handle, read, action, on, is_alone, key, window, is_unknown, lies_over_another, place })
     }
 
     /// What xDive's own check says about something that is done to these things.
@@ -539,7 +544,7 @@ impl Call<'_> {
             reason = format!("your rule: {rule}");
         }
 
-        let finished = |outcome: &str, reason: &str| json!({ "cmd_id": id, "outcome": outcome, "risk": risk, "reason": reason, "withdrawn": outcome == "block" && [DECLINED, NOBODY_ANSWERED].contains(&reason) });
+        let finished = |outcome: &str, reason: &str| json!({ "by": shown_as(self.state, &self.who), "cmd_id": id, "outcome": outcome, "risk": risk, "reason": reason, "withdrawn": outcome == "block" && [DECLINED, NOBODY_ANSWERED].contains(&reason) });
         if action == "deny" {
             self.tell("computer.safety.finished", finished("block", &reason));
             return Ok(Some(Did::not(format!("blocked: {reason}"))));
@@ -550,7 +555,21 @@ impl Call<'_> {
                 "type" => aim.on.last().map(|el| el.display_name()),
                 _ => (aim.is_unknown || !aim.on.is_empty() || pressed.is_some()).then_some(name),
             };
-            let question = question(line, aim, on, apps.first(), &reason);
+            let short = question(line, aim, on, apps.first(), &reason);
+            // Only the person's copy gets the window contents. The same question, including those details,
+            // goes into Yes, so a retry with a changed recipient or total asks again.
+            let mut question = short.clone();
+            if !aim.is_unknown && aim.key.is_none() && line.is(&["click", "press", "double"]) {
+                if let (Some(read), [target]) = (&aim.read, aim.on.as_slice()) {
+                    let screen = self.hub.lock();
+                    if let Some(table) = screen.element_store.lookup_table(read) {
+                        for detail in window_details(target, table, &self.policy.redact_secure_roles) {
+                            question.push('\n');
+                            question.push_str(&detail);
+                        }
+                    }
+                }
+            }
             let tier = judged["confirmation_tier"].as_str().unwrap_or("standard");
             let one = |el: &AxElementRecord, of: [Option<&String>; 2]| [el.role.clone(), el.display_name().to_string(), el.dialog.clone().unwrap_or_default(), of[0].cloned().unwrap_or_default(), of[1].cloned().unwrap_or_default()];
             let yes = Yes {
@@ -563,7 +582,7 @@ impl Call<'_> {
             let answer = if self.allowed.as_ref() == Some(&yes) { Some(true) } else { self.ask(id, &question, tier) };
             if answer != Some(true) {
                 self.tell("computer.safety.finished", finished("block", if answer.is_some() { DECLINED } else { NOBODY_ANSWERED }));
-                let why = self.stopped.get().map_or_else(|| not_allowed(&question, answer), |why| why.to_string());
+                let why = self.stopped.get().map_or_else(|| not_allowed(&short, answer), |why| why.to_string());
                 return Ok(Some(Did::not(why)));
             }
             self.allowed = Some(yes);
@@ -721,6 +740,62 @@ fn went_to(line: &Line, on: Option<&AxElementRecord>, observed: &Value, is_sent:
         _ => return place,
     };
     format!("{place}, but {doubts}")
+}
+
+/// Show only explicitly labelled values in the very same window or sheet. A second match is ambiguous.
+/// Never copy the rest of the window, a hidden value, or another line into the question.
+fn window_details(target: &AxElementRecord, table: &AxSnapshotTable, secure: &[String]) -> Vec<String> {
+    let Some(group) = target.window_group.as_ref() else { return vec![] };
+    if table.truncated || target.role != "AXButton" { return vec![] }
+    let name = target.display_name();
+    let labels: &[(&str, &[&str])] = if crate::owner_rules::matches_kind(name, "payments") {
+        &[("Total", &["total", "order total", "amount due"]), ("Shop", &["shop", "merchant", "store"])]
+    } else if crate::owner_rules::only_sends(name) {
+        &[("To", &["to", "recipient", "recipients"]), ("First line", &["body", "message", "message body"])]
+    } else if name.eq_ignore_ascii_case("delete") || name.eq_ignore_ascii_case("move to trash") {
+        &[("Item", &["item", "file name", "item name", "file"])]
+    } else {
+        return vec![]
+    };
+    let mut details = Vec::new();
+    for (caption, fields) in labels {
+        let mut matching = table.elements.iter().filter(|el| {
+            el.window_group.as_ref() == Some(group) && el.app == target.app && el.dialog == target.dialog
+                && matches!(el.role.as_str(), "AXStaticText" | "AXTextArea" | "AXTextField" | "AXComboBox")
+                && !el.is_secure(secure)
+                && el.title.as_ref().or(el.label.as_ref()).is_some_and(|label|
+                    fields.iter().any(|field| label.trim().trim_end_matches(':').eq_ignore_ascii_case(field)))
+        });
+        let Some(value) = matching.next().and_then(|el| el.value.as_deref()) else { continue };
+        if matching.next().is_some() { continue }
+        let first = value.lines().next().unwrap_or("").trim();
+        if first.is_empty() || (*caption != "First line" && value.lines().count() > 1) { continue }
+        let mut chars = first.chars().filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+        let mut shown: String = chars.by_ref().take(100).collect();
+        if chars.next().is_some() { shown.push('…') }
+        details.push(format!("{caption}: {shown}"));
+    }
+    details
+}
+
+#[test]
+fn details_belong_to_one_window_and_only_to_the_question() {
+    let element = |title: &str, value: &str| AxElementRecord {
+        role: "AXTextField".into(), title: Some(title.into()), value: Some(value.into()), window_group: Some("one".into()), ..Default::default()
+    };
+    let button = |name: &str| AxElementRecord { role: "AXButton".into(), ..element(name, "") };
+    let mut table = AxSnapshotTable {
+        elements: vec![element("To:", "a@example.com"), element("Body", "Hi!\nPrivate"), element("Total", "$15"), element("Shop", "Books"),
+            element("File name", "Notes.txt"), AxElementRecord { window_group: Some("two".into()), ..element("To", "b@example.com") }],
+        ..Default::default()
+    };
+    assert_eq!(window_details(&button("Send"), &table, &[]), ["To: a@example.com", "First line: Hi!"]);
+    assert_eq!(window_details(&button("Buy"), &table, &[]), ["Total: $15", "Shop: Books"]);
+    assert_eq!(window_details(&button("Delete"), &table, &[]), ["Item: Notes.txt"]);
+    assert!(window_details(&button("Next"), &table, &[]).is_empty());
+    table.elements.push(element("To", "somebody else"));
+    table.elements[1].role = "AXSecureTextField".into();
+    assert!(window_details(&button("Send"), &table, &[]).is_empty());
 }
 
 /// What the person is asked, in their words: `Press "Delete account" in Bank`, `Type "hello" into "Notes"`. `on`: the name of

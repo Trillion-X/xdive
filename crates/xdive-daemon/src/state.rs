@@ -121,8 +121,7 @@ static NEXT_SPAWNED_PEER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 // ------------------------------------------------------------------ POSIX dynamic library loader
 
-const RTLD_LOCAL: c_int = libc::RTLD_LOCAL;
-const RTLD_NOW: c_int = 0x2;
+use libc::{RTLD_LOCAL, RTLD_NOW};
 
 extern "C" {
     fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
@@ -1926,7 +1925,6 @@ pub struct DaemonConfig {
     pub actor_discovery_dylib: Option<PathBuf>,
     pub token: Option<String>,
     pub owner_token: Option<String>,
-    pub app_provider: Option<String>,
     pub screen_layer_dir: Option<PathBuf>,
     pub screen_layer_url_file: Option<PathBuf>,
     pub enable_native_engines: bool,
@@ -1955,7 +1953,6 @@ impl Default for DaemonConfig {
             actor_discovery_dylib: None,
             token: None,
             owner_token: None,
-            app_provider: None,
             screen_layer_dir: None,
             screen_layer_url_file: None,
             enable_native_engines: true,
@@ -2170,7 +2167,6 @@ struct InnerState {
     profiles: Map<String, Value>,
     active_profile_id: Option<String>,
     voice_gate_enabled: bool,
-    byo_models_store: Value,
 }
 
 pub struct DaemonState {
@@ -2274,10 +2270,6 @@ impl DaemonState {
                 (p, a, vg)
             })
             .unwrap_or_else(|| (Map::new(), None, true));
-        let init_byo_store = data_dir
-            .as_deref()
-            .and_then(|d| crate::hub_ops::byo_models_load_file(&d.join("byo-models.json")).ok())
-            .unwrap_or_else(|| json!({ "schema_version": 1, "models": [] }));
         let resolved_data_dir = data_dir.clone().unwrap_or_else(|| {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -2360,7 +2352,6 @@ impl DaemonState {
                 profiles: init_profiles,
                 active_profile_id: init_active_profile,
                 voice_gate_enabled: init_voice_gate,
-                byo_models_store: init_byo_store,
             })),
             litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             room: Default::default(),
@@ -2637,8 +2628,8 @@ impl DaemonState {
         self.voice_runtime.hear(&self.chats().names_of_listener(called, client), most, stop)
     }
 
-    pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
-        let updated = self.voice_runtime.configure_voice_stack(patch)?;
+    pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+        let updated = self.voice_runtime.configure_voice_stack(patch, by_person)?;
         self.broadcast_ws(&json!({
             "type": "voice_stack:updated",
             "voice_stack": updated,
@@ -2646,8 +2637,8 @@ impl DaemonState {
         Ok(updated)
     }
 
-    pub fn register_voice_engine(&self, payload: &Map<String, Value>) -> Result<Value, String> {
-        let updated = self.voice_runtime.register_custom_voice_engine(payload)?;
+    pub fn register_voice_engine(&self, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+        let updated = self.voice_runtime.register_custom_voice_engine(payload, by_person)?;
         self.broadcast_ws(&json!({
             "type": "voice_stack:updated",
             "voice_stack": updated,
@@ -2687,7 +2678,6 @@ impl DaemonState {
             "uptime_ms": self.started_at.elapsed().as_millis() as u64,
             "http_url": self.http_url(),
             "socket_path": self.config.socket_path.display().to_string(),
-            "app_provider": self.config.app_provider,
             "native_engines": status["native_engines"],
             "actors_count": status["actors"],
             "decisions_count": self.list_decisions(None)["decisions"].as_array().map(|a| a.len()).unwrap_or(0),
@@ -4043,55 +4033,6 @@ impl DaemonState {
             "spawned": spawned,
             "count": spawned.len(),
         }))
-    }
-
-    pub fn get_selected_harnesses(&self) -> Value {
-        let path = self.data_dir_resolved().join("selected-harnesses.json");
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                if val.is_object() {
-                    return val;
-                }
-            }
-        }
-        json!({
-            "schema_version": 1,
-            "completed_onboarding_multiselect": false,
-            "selected_turn_ids": [],
-            "selected_stream_ids": [],
-            "hidden_ids": [],
-            "imported_catalog_packs": [],
-        })
-    }
-
-    pub fn set_selected_harnesses(&self, body: &Value) -> Result<Value, DaemonError> {
-        if let Some(bad) = contains_forbidden_secret_key(body) {
-            return Err(DaemonError::BadRequest(format!(
-                "selected harnesses contains forbidden key '{bad}'"
-            )));
-        }
-        let mut doc = self.get_selected_harnesses();
-        if let (Some(dst), Some(src)) = (doc.as_object_mut(), body.as_object()) {
-            dst.insert("schema_version".into(), json!(1));
-            for k in [
-                "completed_onboarding_multiselect",
-                "selected_turn_ids",
-                "selected_stream_ids",
-                "hidden_ids",
-                "imported_catalog_packs",
-                "default_streaming_id",
-                "default_turn_id",
-            ] {
-                if let Some(v) = src.get(k) {
-                    dst.insert(k.to_string(), v.clone());
-                }
-            }
-        }
-        let path = self.data_dir_resolved().join("selected-harnesses.json");
-        let serialized = serde_json::to_string_pretty(&doc).map_err(|e| DaemonError::Internal(e.to_string()))? + "\n";
-        crate::harness_attach::atomic_write_text(&path, &serialized, 0o600)
-            .map_err(DaemonError::Internal)?;
-        Ok(json!({ "ok": true, "selected": doc }))
     }
 
     pub fn add_custom_adapter(&self, body: &Value) -> Result<Value, DaemonError> {
@@ -6247,7 +6188,9 @@ impl DaemonState {
                                 let (res, failed) = if has_it { (None, None) } else {
                                     voice_bg.send_as_message(&key_bg, &w, || {
                                         let (res, failed) = crate::wake::go_on(&todo_argv, anew.as_ref(), |argv| {
-                                            let res = crate::wake::run_for(argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref(), peer_id.as_deref(), own.as_ref());
+                                            let is_here = || peer_id.as_ref().is_none_or(|id| inner.read().unwrap_or_else(|e| e.into_inner()).spawned_peers.contains_key(id));
+                                            let who = peer_id.as_deref().map(|id| (id, &is_here as &dyn Fn() -> bool));
+                                            let res = crate::wake::run_for(argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref(), who, own.as_ref());
                                             let failed = res.why_not(&ok_codes, &rules_bg);
                                             (res, failed)
                                         });
@@ -9609,7 +9552,7 @@ impl DaemonState {
         )
     }
 
-    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, BYO)
+    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate)
 
     fn data_dir_path(&self) -> Option<PathBuf> {
         self.config
@@ -9702,28 +9645,6 @@ impl DaemonState {
             "voice_gate_enabled": enabled,
             "updated_sessions": 0,
         }))
-    }
-
-    pub fn byo_models_stateful_op(
-        &self,
-        action: &str,
-        req: &Map<String, Value>,
-    ) -> Result<Value, DaemonError> {
-        let mut guard = self.inner.write().unwrap();
-        let out = crate::hub_lifecycle::byo_state_op(action, &guard.byo_models_store, req, None)
-            .map_err(DaemonError::BadRequest)?;
-        if out.get("changed").and_then(|v| v.as_bool()) == Some(true) {
-            if let Some(next_store) = out.get("store") {
-                guard.byo_models_store = next_store.clone();
-                if let Some(dir) = self.data_dir_path() {
-                    let _ = crate::hub_ops::byo_models_save_file(
-                        &dir.join("byo-models.json"),
-                        &guard.byo_models_store,
-                    );
-                }
-            }
-        }
-        Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
     }
 }
 

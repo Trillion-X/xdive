@@ -26,7 +26,7 @@ import XdiveCore
         #expect(!Theme.Radius.isConcentric(outer: 14, inner: 12, insetX: 10, insetY: 10))
     }
 
-    @Test func settingsSidebarAndTahoeWindowFormTripleConcentricLadder() {
+    @Test func settingsSidebarRowsFitTheWindowCorners() {
         // Level 1: macOS 26 Tahoe unified window (26pt) -> 8pt symmetric inset -> floating sidebar (18pt).
         #expect(Theme.Radius.tahoeWindow == 26)
         #expect(Theme.Radius.tahoeSidebarInset == 8)
@@ -51,18 +51,8 @@ import XdiveCore
             )
         )
 
-        // Level 3: Sidebar row (10pt) -> equal 4pt leading/vertical inset -> icon tile (6pt).
         #expect(SettingsMetrics.sidebarIconSize == 22)
-        #expect(SettingsMetrics.sidebarIconCornerRadius == 6)
         #expect(SettingsMetrics.sidebarRowCornerInset == 4)
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: SettingsMetrics.sidebarRowCornerRadius,
-                inner: SettingsMetrics.sidebarIconCornerRadius,
-                insetX: SettingsMetrics.sidebarRowCornerInset,
-                insetY: SettingsMetrics.sidebarRowCornerInset
-            )
-        )
     }
 
     @Test func sharedControlsSatisfyConcentricInvariants() {

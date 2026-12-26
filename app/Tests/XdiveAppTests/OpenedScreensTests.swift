@@ -47,9 +47,9 @@ import XdiveCore
         }
     }
 
-    func sampleState() throws -> AppState {
+    /// It empties the settings kept under `suite`, so tests that run at the same time each name their own.
+    func sampleState(in suite: String = "ai.xdive.tests.opened-screens") throws -> AppState {
         _ = NSApplication.shared
-        let suite = "ai.xdive.tests.opened-screens"
         let store = try #require(UserDefaults(suiteName: suite))
         store.removePersistentDomain(forName: suite)
         let state = AppState(store: store)

@@ -186,6 +186,22 @@ extension OpenedScreensTests {
         }
     }
 
+    /// Whoever said no has nothing to choose about what is seen.
+    @Test func whatTheySeeIsOnlyThereWithAYes() async throws {
+        let state = try sampleState()
+        state.ensureBrain = { _, _ in }  // never the real service
+        let window = hidden(SettingsView(state: state, initialPane: .privacy), size: CGSize(width: 820, height: 600))
+        try await withAScreenReader {
+            for yes in [true, false, true] {
+                state.letAIsSee(yes)
+                try await settle(window)
+                let words = labels(in: window.contentView)
+                #expect(words.contains("AIs can see your screen"))
+                #expect(words.contains("What they see") == yes && words.contains("They also see xdive") == yes)
+            }
+        }
+    }
+
     @Test func privacyNeverAsksMacOSWhileItDraws() async throws {
         let state = try sampleState()
         let asked = Asked()
@@ -217,7 +233,7 @@ extension OpenedScreensTests {
     @Test(arguments: [ColorScheme.dark, .light]) func cardsHaveNoBorder(scheme: ColorScheme) throws {
         let cards: [(name: String, view: AnyView)] = [
             ("group", AnyView(SettingsGroupCard { Color.clear.frame(height: 76) })),
-            ("create your own", AnyView(CreateCustomAvatarsCard().frame(height: 120))),
+            ("create your own", AnyView(CreateCustomAvatarsCard())),
         ]
         for card in cards {
             let ground: Color = scheme == .dark ? .black : .white
@@ -322,4 +338,52 @@ private final class Asked: @unchecked Sendable {
     var count: Int { lock.withLock { answers.count } }
     var onMain: Bool { lock.withLock { answers.contains(true) } }
     func add(onMain: Bool) { lock.withLock { answers.append(onMain) } }
+}
+
+extension EveryScreenPictures {
+    /// Exercise the real controls against a disposable file and a stand-in for the service.
+    @Test func privacyWithSavedMemory() async throws {
+        guard "pane-privacy--saved".hasPrefix(Self.only) else { return }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = try #require(UserDefaults(suiteName: dir.lastPathComponent))
+        let old = ProcessInfo.processInfo.environment["XDIVE_SCREEN_LAYER_URL"]
+        defer {
+            if let old { setenv("XDIVE_SCREEN_LAYER_URL", old, 1) } else { unsetenv("XDIVE_SCREEN_LAYER_URL") }
+            try? FileManager.default.removeItem(at: dir)
+            store.removePersistentDomain(forName: dir.lastPathComponent)
+        }
+        let service = try MadeUpService { Self.service($0.line) }
+        try await withAScreenReader {
+            for dark in [false, true] {
+                setenv("XDIVE_SCREEN_LAYER_URL", "http://127.0.0.1:9/", 1)
+                let app = AppState(store: store, memory: MemoryStore(directory: dir))
+                try Data(#"{"version":1,"tasks":[{"text":"Open Mail"}],"preferences":[{"text":"Use dark mode"}]}"#.utf8).write(to: app.memory.url)
+                app.consent = Disclosure.Consent(accepted: Set(app.recipients))
+                app.status = .unreachable("Offline")
+                var starts = 0
+                app.ensureBrain = { _, _ in starts += 1 }
+                let pane = SettingsPrivacyPane(state: app).environment(\.colorScheme, dark ? .dark : .light)
+                let window = hidden(pane, size: CGSize(width: 620, height: 920))
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let view = try #require(window.contentView)
+                for _ in 0..<60 where !labels(in: view).contains("Try again") { try await settle(window, 1) }
+                try press("View memory", in: view)
+                try await settle(window, 10)
+                try save(view, "pane-privacy--saved--\(dark ? "dark" : "light")")
+                try press("Clear memory", in: view)
+                try await settle(window)
+                #expect(!FileManager.default.fileExists(atPath: app.memory.url.path))
+                #expect(!labels(in: view).contains("Clear memory"))
+                try press("Try again", in: view)
+                try await settle(window)
+                #expect(starts == 1)
+                let before = service.questions.count
+                setenv("XDIVE_SCREEN_LAYER_URL", service.url.absoluteString + "/", 1)
+                app.status = .connected
+                try await settle(window, 10)
+                #expect(service.questions.dropFirst(before).contains { $0.line.hasSuffix("app-notes") })
+            }
+        }
+    }
 }

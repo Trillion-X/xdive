@@ -97,13 +97,13 @@ struct LiveCursorFigure: View {
         let open = cursor.open || chosen
         // Which program it lives in is said with its name. Closed there is only its face, on its own.
         let face = ActorIdentityStack(actorId: cursor.name, size: card.face, status: cursor.status,
-                                      provider: cursor.isPerson ? nil : ActiveActors.provider(for: cursor.actor), showsLogos: open, bareLogos: true,
+                                      provider: cursor.isPerson ? nil : ActiveActors.provider(for: cursor.actor), showsLogos: open,
                                       cutOut: FaceCutOut(card.figure, status: cursor.status, look: look))
         // The face reaches out of its room, so words right beside it stand that much farther away.
         let isBesideWords = (open || cursor.parts.contains(.name)) && (cursor.onLeft || face.badgeCount == 0)
         CursorWithCard(
             pointer: cursor.parts.contains(.arrow) ? CursorPointer(colour: colour, plays: cursor.arrow, clicks: cursor.clicks) : nil,
-            card: CursorCard(name: cursor.name, word: cursor.word.isEmpty ? nil : cursor.word, says: cursor.says, lines: cursor.lines, past: cursor.past,
+            card: CursorCard(name: cursor.name, word: cursor.displayedWord, says: cursor.says, lines: cursor.displayedLines, past: cursor.displayedPast,
                              open: open, showsName: cursor.parts.contains(.name),
                              faceWidth: cursor.parts.contains(.face) ? face.totalWidth + (isBesideWords ? face.overhang : 0) : 0,
                              onLeft: cursor.onLeft, plays: cursor.face, light: colour) {
@@ -152,7 +152,7 @@ public extension FaceCutOut {
     /// the edge has one when somebody needs you, or speaks.
     init(_ rows: CursorFigureRows, status: ActorAvatarStatus, look: MacLook) {
         let calls = status == .needsYou || status == .speaking
-        self.init(longest: rows.longest, round: rows.round, edge: calls ? rows.callingEdge : rows.edge,
+        self.init(longest: rows.longest, edge: calls ? rows.callingEdge : rows.edge,
                   colour: calls ? status.ringColor : look.colour(rows.colour, scheme: .light))
     }
 }

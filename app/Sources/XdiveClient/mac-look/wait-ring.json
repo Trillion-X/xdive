@@ -1,0 +1,9 @@
+{
+  "_about": "Something is on its way (WaitRing). `after`: so many seconds nobody feels a wait, and nothing shows.",
+  "size": 18,
+  "width": 2,
+  "arc": 0.75,
+  "secondsATurn": 0.9,
+  "after": 1,
+  "ink": "ink_2"
+}

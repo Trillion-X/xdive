@@ -25,15 +25,12 @@ public enum VrmLocalAssetStatus: Sendable, Equatable {
 /// Deterministic traits for a 3D VRM avatar backed by `styles.json` (`seed-san`, `vrm1-constraint-twist`, etc.).
 public struct VrmActorTraits: Sendable, Equatable {
     public struct Palette: Sendable, Equatable {
-        public let backdropLight: UInt32
-        public let backdropDark: UInt32
         public let hairPrimary: UInt32
         public let hairHighlight: UInt32
         public let hairShadow: UInt32
         public let outfitPrimary: UInt32
         public let outfitAccent: UInt32
         public let irisHex: UInt32
-        public let rimHex: UInt32
     }
 
     public enum HairStyle: String, CaseIterable, Sendable, Equatable {
@@ -62,99 +59,75 @@ public struct VrmActorTraits: Sendable, Equatable {
     public let blink: LivingCharacterTraits.BlinkSchedule
 
     public static let seedSanPalette = Palette(
-        backdropLight: 0xE2F3F0,
-        backdropDark: 0x182B2E,
         hairPrimary: 0x359691,
         hairHighlight: 0x7CE0D3,
         hairShadow: 0x1D5C5C,
         outfitPrimary: 0x263445,
         outfitAccent: 0x52D1B8,
-        irisHex: 0x2A8A88,
-        rimHex: 0x8EF5E8
+        irisHex: 0x2A8A88
     )
 
     public static let vrm1Palette = Palette(
-        backdropLight: 0xE4E9FB,
-        backdropDark: 0x1B2138,
         hairPrimary: 0x4A63B8,
         hairHighlight: 0x90AAFF,
         hairShadow: 0x27356E,
         outfitPrimary: 0x2B2F44,
         outfitAccent: 0x7A9BFF,
-        irisHex: 0x4360CC,
-        rimHex: 0xA8C0FF
+        irisHex: 0x4360CC
     )
 
     public static let coralStagePalette = Palette(
-        backdropLight: 0xF9E8EC,
-        backdropDark: 0x301D28,
         hairPrimary: 0xB85A77,
         hairHighlight: 0xF29BB4,
         hairShadow: 0x6E2D45,
         outfitPrimary: 0x33273A,
         outfitAccent: 0xF2849E,
-        irisHex: 0xA84569,
-        rimHex: 0xFFB8CE
+        irisHex: 0xA84569
     )
 
     public static let amberGoldPalette = Palette(
-        backdropLight: 0xFBF0D9,
-        backdropDark: 0x332716,
         hairPrimary: 0xC9882C,
         hairHighlight: 0xF7CF79,
         hairShadow: 0x784B12,
         outfitPrimary: 0x2F2924,
         outfitAccent: 0xF4B942,
-        irisHex: 0xB56E18,
-        rimHex: 0xFFE29E
+        irisHex: 0xB56E18
     )
 
     public static let violetPlumPalette = Palette(
-        backdropLight: 0xEFE7FB,
-        backdropDark: 0x261B3B,
         hairPrimary: 0x7B56B8,
         hairHighlight: 0xC4A2FF,
         hairShadow: 0x452B75,
         outfitPrimary: 0x29243B,
         outfitAccent: 0xB58CFF,
-        irisHex: 0x6D45B5,
-        rimHex: 0xD8C2FF
+        irisHex: 0x6D45B5
     )
 
     public static let emeraldSagePalette = Palette(
-        backdropLight: 0xE2F4E8,
-        backdropDark: 0x172D21,
         hairPrimary: 0x3A8E5B,
         hairHighlight: 0x82DFA6,
         hairShadow: 0x1E5634,
         outfitPrimary: 0x23332C,
         outfitAccent: 0x5AD48A,
-        irisHex: 0x2D7E4C,
-        rimHex: 0x9FF2BF
+        irisHex: 0x2D7E4C
     )
 
     public static let crimsonRubyPalette = Palette(
-        backdropLight: 0xFBE6E4,
-        backdropDark: 0x341B1E,
         hairPrimary: 0xB64642,
         hairHighlight: 0xF5958E,
         hairShadow: 0x6B2220,
         outfitPrimary: 0x332328,
         outfitAccent: 0xF06A65,
-        irisHex: 0xA43734,
-        rimHex: 0xFFB3AE
+        irisHex: 0xA43734
     )
 
     public static let silverSkyPalette = Palette(
-        backdropLight: 0xE7F0FA,
-        backdropDark: 0x1B2636,
         hairPrimary: 0x6C82A3,
         hairHighlight: 0xBED4F2,
         hairShadow: 0x3C4D69,
         outfitPrimary: 0x252D3D,
         outfitAccent: 0x7CC5F5,
-        irisHex: 0x4D80B8,
-        rimHex: 0xB5E2FF
+        irisHex: 0x4D80B8
     )
 
     public static let studioPalettes: [Palette] = [
@@ -282,10 +255,6 @@ public struct VrmAvatarView: View {
     public let blinkOverride: Double?
     public let mouthOverride: Double?
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.livingAvatarStatic) private var staticShot
-
     public init(
         actorId: String,
         modelIdOverride: String? = nil,
@@ -311,55 +280,18 @@ public struct VrmAvatarView: View {
     }
 
     public var body: some View {
-        let paused = reduceMotion || staticShot
-        let activeTraits = traits
-        return TimelineWhileSeen(paused: paused) { date in
-            let now = date.timeIntervalSinceReferenceDate
-            let look = lookOverride ?? (paused ? CGPoint(x: 0.08, y: -0.04) : CGPoint(
-                x: 0.22 * sin(now * 0.45 + Double(activeTraits.hash & 0xFF) * 0.05),
-                y: 0.10 * cos(now * 0.35 + Double((activeTraits.hash >> 8) & 0xFF) * 0.05)
-            ))
-            let blink = blinkOverride ?? (paused ? 0 : LivingCharacterMotion.blinkWeight(
-                at: abs(now.truncatingRemainder(dividingBy: 3600)),
-                schedule: activeTraits.blink
-            ))
-            let mouth = mouthOverride ?? (speaking ? (paused ? 0.48 : LivingCharacterMotion.mouthAperture(
-                speaking: true,
-                speechLevel: speechLevel,
-                time: now,
-                seed: activeTraits.hash,
-                reduceMotion: reduceMotion
-            )) : 0)
-
-            Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: false) { context, canvasSize in
-                Self.drawVrmBust(
-                    in: &context,
-                    size: canvasSize,
-                    traits: activeTraits,
-                    isDark: colorScheme == .dark,
-                    look: look,
-                    blink: blink,
-                    mouthOpen: mouth,
-                    speaking: speaking,
-                    suppressInternalBorder: false
-                )
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .accessibilityHidden(true)
+        LivingActorAvatar(actorId: actorId, size: size, speaking: speaking, speechLevel: speechLevel,
+                          lookOverride: lookOverride, blinkOverride: blinkOverride, mouthOverride: mouthOverride,
+                          styleOverride: .vrm).showing(.bust(traits))
     }
 
     public static func drawVrmBust(
         in context: inout GraphicsContext,
         size: CGSize,
         traits: VrmActorTraits,
-        isDark: Bool,
         look: CGPoint,
         blink: Double,
-        mouthOpen: Double,
-        speaking: Bool,
-        suppressInternalBorder: Bool = false
+        mouthOpen: Double
     ) {
         let side = min(size.width, size.height)
         guard side > 1 else { return }
@@ -375,28 +307,7 @@ public struct VrmAvatarView: View {
         }
 
         let p = traits.palette
-        let ringInset: CGFloat = suppressInternalBorder ? 0.0 : (speaking ? 3.5 : 2.0)
-        let circleRect = rect(ringInset, ringInset, 100 - ringInset * 2, 100 - ringInset * 2)
-        let circlePath = Path(ellipseIn: circleRect)
-
-        // 1. Studio 3D stage radial backdrop
-        let bgOuter = srgb(isDark ? p.backdropDark : p.backdropLight)
-        let bgInner = srgb(p.rimHex, opacity: isDark ? 0.28 : 0.42)
-        context.fill(circlePath, with: .color(bgOuter))
-        context.fill(
-            circlePath,
-            with: .radialGradient(
-                Gradient(colors: [bgInner, Color.clear]),
-                center: pt(36, 28),
-                startRadius: 2 * s,
-                endRadius: 58 * s
-            )
-        )
-
-        // 2. Sculpted 3D humanoid bust clipped inside studio sphere
         context.drawLayer { layer in
-            layer.clip(to: circlePath)
-
             // Back hair volume with 3D specular gradient (4 distinct silhouettes)
             let hairGradient = GraphicsContext.Shading.linearGradient(
                 Gradient(colors: [srgb(p.hairHighlight), srgb(p.hairPrimary), srgb(p.hairShadow)]),
@@ -607,17 +518,6 @@ public struct VrmAvatarView: View {
             }
         }
 
-        // 3. Crisp studio sphere rim border
-        if !suppressInternalBorder {
-            let rim = speaking
-                ? srgb(p.outfitAccent, opacity: 0.92)
-                : (isDark ? srgb(p.rimHex, opacity: 0.32) : srgb(p.hairShadow, opacity: 0.24))
-            context.stroke(
-                circlePath,
-                with: .color(rim),
-                lineWidth: speaking ? max(1.0, side * 0.055) : max(0.65, side * 0.028)
-            )
-        }
     }
 
     private static func srgb(_ hex: UInt32, opacity: Double = 1.0) -> Color {

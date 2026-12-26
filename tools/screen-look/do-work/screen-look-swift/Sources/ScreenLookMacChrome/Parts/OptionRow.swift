@@ -10,8 +10,6 @@ public struct OptionRowSize: Codable, Sendable, Equatable {
     public var symbolWeight: PartTextWeight
     public var symbolFrame: Double
     public var labelSize: Double
-    public var checkSize: Double
-    public var checkWeight: PartTextWeight
 }
 
 public struct OptionRowSizes: Codable, Sendable, Equatable {
@@ -31,7 +29,7 @@ public struct OptionRowTagRows: Codable, Sendable, Equatable {
 public struct OptionRowFills: Codable, Sendable, Equatable {
     public var rest: LookColour
     public var hover: LookColour
-    /// The fill of the chosen row. It wins over hover.
+    /// The fill of the chosen row, and all that says it is chosen beside its bolder words. It wins over hover.
     public var selected: LookColour
 }
 
@@ -41,12 +39,11 @@ public struct OptionRowLook: LookRows {
 
     public var sizes: OptionRowSizes
     public var cornerRadius: Double
-    /// The least space between the words and the check mark or the trailing control.
+    /// The least space between the words and the trailing control.
     public var spacerMinimum: Double
     public var labelWeight: PartTextWeight
     public var selectedLabelWeight: PartTextWeight
     public var labelColour: LookColour
-    public var checkColour: LookColour
     public var fill: OptionRowFills
     public var tag: OptionRowTagRows
     public var hoverMotion: AnimationLook
@@ -70,7 +67,7 @@ public struct OptionRowTag: Sendable {
     }
 }
 
-/// One choosable row: a symbol, its words, an optional tag, a check mark when chosen, and an optional trailing control.
+/// One choosable row: a symbol, its words, an optional tag, and an optional trailing control. The chosen one is filled.
 /// `accessory` is given whether the row is lit (hovered or chosen), so the control's well can follow the row.
 public struct ScreenLookOptionRow: View {
     public var label: String
@@ -141,12 +138,6 @@ public struct ScreenLookOptionRow: View {
                     }
 
                     Spacer(minLength: CGFloat(rows.spacerMinimum))
-
-                    if isSelected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: CGFloat(row.checkSize), weight: row.checkWeight.value))
-                            .foregroundStyle(look.colour(rows.checkColour, scheme: scheme))
-                    }
                 }
                 // The whole row up to the trailing control can be clicked, its edges too
                 .padding(.leading, CGFloat(row.horizontalPadding))
@@ -155,6 +146,7 @@ public struct ScreenLookOptionRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             if let accessory {
                 accessory(hovered || isSelected)

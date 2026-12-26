@@ -5,7 +5,6 @@
   "subtitle": "Every emoji",
   "kind": "image-pack",
   "every_emoji": true,
-  "picture_scale": 0.8,
   "default_emotion": "neutral",
   "licence": {
     "name": "MIT",

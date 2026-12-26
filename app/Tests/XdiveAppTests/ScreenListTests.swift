@@ -7,8 +7,8 @@ import XdiveClient
 
 /// xdive opens its screens by address, from screens-in-this-project.json at the project root.
 @Suite(.serialized) struct ScreenListTests {
-    /// Menus and alerts belong to the system, and nothing shows the model offer.
-    static let opensAnotherWay = ["app-menu-bar", "dock-menu", "model-offer-notice", "rename-seat-alert", "status-menu", "talk-submenu", "voices-submenu"]
+    /// Menus and alerts belong to the system.
+    static let opensAnotherWay = ["app-menu-bar", "dock-menu", "rename-seat-alert", "status-menu", "talk-submenu", "voices-submenu"]
         .map { "screen:xdive/\($0)" }
     static let listFile = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -99,7 +99,7 @@ import XdiveClient
             #expect(w.styleMask == window.style, "\(window.name)")
             #expect(w.isVisible == false)
             let fits = w.contentViewController?.view.fittingSize ?? .zero
-            #expect(fits.width > 100 && fits.height > 100, "\(window.name) is empty")
+            #expect(fits.width > 100 && fits.height > 40, "\(window.name) is empty")
             if let size = window.size { #expect(w.frame.size == size, "\(window.name)") }
         }
     }

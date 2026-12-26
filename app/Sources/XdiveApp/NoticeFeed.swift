@@ -32,6 +32,9 @@ final class NoticeFeed {
     /// (an id or a lowercased name).
     private var atWork: [AIAtWork]?
     private var actors: [ActorSeen] = []
+    private var roster: [ActorSeen] = []
+    private var decisions: [CoordinatorDecisionItem] = []
+    private var questions: [String: String] = [:]
     private var muted: Set<String> = []
 
     /// Who works now is told again after a restart, so it is not saved.
@@ -51,10 +54,11 @@ final class NoticeFeed {
     }
 
     /// The AIs the app shows now, and whom the person muted.
-    func actorsSeen(_ list: [ActorSeen], muted: Set<String>) {
+    func actorsSeen(_ list: [ActorSeen], muted: Set<String>, roster: [ActorSeen]? = nil) {
+        self.roster = roster ?? list
         actors = list
         self.muted = muted
-        refresh()
+        if decisions.isEmpty { refresh() } else { decisionsPending(decisions) }
     }
 
     /// An AI came. That calls nobody: its row says so until the AI does something.
@@ -95,8 +99,16 @@ final class NoticeFeed {
 
     /// The answers the app is waiting for, as the service lists them. One that has gone was answered, or its time ran out.
     func decisionsPending(_ items: [CoordinatorDecisionItem]) {
-        bring(items.map(question), closing: "needs:")
-        refresh()
+        decisions = items
+        let before = Set(questions.keys)
+        questions = [:]
+        let notices = items.map { item in
+            let asker = item.asker(in: roster)
+            if let asker, questions[Self.rowID(of: asker)] == nil { questions[Self.rowID(of: asker)] = item.displayQuestion }
+            return question(item, asker: asker)
+        }
+        bring(notices, closing: "needs:")
+        refresh(previouslyAsked: before)
     }
 
     /// The person's answer was not taken: somebody was faster, its time ran out, or it did not reach the service.
@@ -107,6 +119,7 @@ final class NoticeFeed {
             put([row])
         } else {
             put([closed(row, "Already answered, or out of time")])
+            decisionsPending(decisions.filter { $0.id != id })
         }
     }
 
@@ -131,25 +144,32 @@ final class NoticeFeed {
     static func rowID(of ai: AIAtWork) -> String { "ai:" + (ai.session ?? ai.id) }
 
     /// Brings every AI's row to what both lists say now. Working and idle are no news. A finish and a question are.
-    private func refresh() {
+    private func refresh(previouslyAsked: Set<String> = []) {
         var next: [NoticeRecord] = []
         for work in atWork ?? [] where work.parent == nil { // one that another AI started for itself has no row
             let actor = actors.first(where: work.isWork)
             let title = actor.map { self.title($0, chat: work.title) } ?? clean(work.title ?? "")
             guard !title.isEmpty else { continue } // one the app doesn't show, in a chat nobody named
-            let asksHere = work.needsYou && unanswered("needs:").contains { $0.face?.id != nil && $0.face?.id == actor?.id }
-            next.append(ai(Self.rowID(of: work), work.state, title: title, say: work.isWorking ? work.say : nil,
+            let ask = actor.flatMap { questions[Self.rowID(of: $0)] }
+            let state = ask == nil ? work.state : "needs-you"
+            let words = ask ?? (work.needsYou ? "Waiting for you" : actor?.speaking == true ? "Speaking" : work.outcome ?? work.say)
+            next.append(ai(Self.rowID(of: work), state, title: title, say: words,
                            face: actor.map(face) ?? NoticeFace(name: title, id: "session:\(work.id)", provider: work.provider),
-                           news: !work.isWorking && !asksHere, quiet: actor.map(isMuted) ?? muted.contains(title.lowercased())))
+                           news: !work.isWorking && ask == nil, quiet: actor.map(isMuted) ?? muted.contains(title.lowercased())))
         }
         for actor in actors where !next.contains(where: { $0.id == Self.rowID(of: actor) }) {
             let work = clean(actor.working_on ?? "")
-            if !work.isEmpty { next.append(ai(Self.rowID(of: actor), "working", title: title(actor), face: face(actor), detail: work, news: false, quiet: isMuted(actor))) }
+            if let ask = questions[Self.rowID(of: actor)] {
+                next.append(ai(Self.rowID(of: actor), "needs-you", title: title(actor), say: ask, face: face(actor), news: false, quiet: isMuted(actor)))
+            } else if !work.isEmpty || actor.speaking {
+                next.append(ai(Self.rowID(of: actor), "working", title: title(actor), say: actor.speaking ? "Speaking" : nil,
+                               face: face(actor), detail: actor.speaking ? nil : work, news: false, quiet: isMuted(actor)))
+            }
         }
         let told = Set(next.map(\.id)), here = Set(actors.map(Self.rowID))
         for old in records("ai:") where !told.contains(old.id) && old.kind != "ai-joined" {
             let asked = old.kind == "ai-needs-you"
-            guard !asked || atWork != nil else { continue } // the service has not told yet who still asks
+            guard !asked || atWork != nil || previouslyAsked.contains(old.id) else { continue } // the service has not told yet who still asks
             // Nobody says any more that it works or asks: it has finished, or it left. A finish the person has read is an AI
             // that is idle now.
             let ended = old.running || asked, finished = ended && here.contains(old.id)
@@ -163,17 +183,19 @@ final class NoticeFeed {
     private func ai(_ id: String, _ state: String, title: String, say: String? = nil, face: NoticeFace?, detail: String? = nil, news: Bool,
                     quiet: Bool) -> NoticeRecord {
         let kind = "ai-\(state)"
-        return NoticeRecord(id: id, kind: kind, title: title, detail: detail, face: face,
-                            chips: [NoticeChip(text: say ?? kinds.stateWords[state] ?? state, tone: kinds.look(for: kind).rawTone)],
+        var face = face
+        face?.tone = state == "needs-you" ? "hold" : nil
+        // NoticeCenter merges updates. Omitting the field would keep the previous task under the question.
+        return NoticeRecord(id: id, kind: kind, title: title, detail: state == "needs-you" ? "" : detail, face: face,
+                            chips: [NoticeChip(text: say ?? (state == "finished" ? "Done" : kinds.stateWords[state] ?? state), tone: kinds.look(for: kind).rawTone)],
                             running: state == "working", actions: [Self.press], at: now(), read: !news, quiet: quiet)
     }
 
-    private func question(_ item: CoordinatorDecisionItem) -> NoticeRecord {
-        let asker = actors.first { [item.workerID, item.madeBy].contains($0.id) }
+    private func question(_ item: CoordinatorDecisionItem, asker: ActorSeen?) -> NoticeRecord {
         let name = asker.map { title($0) } ?? item.actorName ?? item.workerID
         let id = "needs:\(item.id)"
-        return NoticeRecord(id: id, kind: name == nil ? "needs-you" : "ai-needs-you", title: item.title, detail: item.summary,
-                            face: name.map { NoticeFace(name: $0, id: asker?.id ?? item.workerID, provider: asker?.provider) },
+        return NoticeRecord(id: id, kind: name == nil ? "needs-you" : "ai-needs-you", title: item.displayQuestion, detail: item.summary,
+                            face: name.map { NoticeFace(name: $0, id: asker?.id ?? item.workerID, provider: asker?.provider, tone: "hold") },
                             chips: held(id)?.chips ?? [], actions: item.choices.map { NoticeAction(id: $0.id, label: $0.label) }, at: now(), about: item.id)
     }
 
@@ -192,6 +214,7 @@ final class NoticeFeed {
 
     private func closed(_ row: NoticeRecord, _ words: String) -> NoticeRecord {
         var row = row
+        row.face?.tone = nil
         row.detail = words
         row.actions = []
         row.chips = []
@@ -206,7 +229,9 @@ final class NoticeFeed {
             guard let old = held(row.id) else { return row }
             var row = row
             row.detail = row.detail ?? old.detail
-            if row.kind == old.kind { (row.at, row.read) = (old.at, old.read) }
+            if row.kind == old.kind || row.id.hasPrefix("needs:") { (row.at, row.read) = (old.at, old.read) }
+            // A missing key keeps its old value in NoticeCenter. Drop the stale attribution when a namesake joins.
+            if row.face == nil && old.face != nil && row.id.hasPrefix("needs:") { center.forget(ids: [row.id]) }
             return row == old ? nil : row
         }
         let gone = prefix.map(unanswered)?.filter { old in !rows.contains { $0.id == old.id } } ?? []

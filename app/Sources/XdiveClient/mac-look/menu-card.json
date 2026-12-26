@@ -1,0 +1,15 @@
+{
+  "_about": "What hangs at a button (MenuCard): its name where the button doesn't say it, one control at the end of that line, then what is in it. `side` is the line's edge and the line's own padding (menu.json `horizontalPadding`) together, so all words stand on one edge; a line's corner (menu.json `cornerRadius`) and `lineEdge` make the bubble's corner (14). `apart` stands above lines that do something else than the ones over them.",
+  "wide": 280,
+  "narrow": 208,
+  "side": 14,
+  "end": 12,
+  "lineEdge": 4,
+  "lineGap": 2,
+  "apart": 8,
+  "gap": 12,
+  "nameSize": 13,
+  "nameWeight": "semibold",
+  "nameHeight": 20,
+  "ink": "ink"
+}

@@ -48,12 +48,12 @@ struct AvatarCharacterTests {
 
     /// The face as any view asks for it: by a name alone. The eyes look straight ahead, or each name would look its own way.
     static func face(_ actorId: String) throws -> Data {
-        try pixels(LivingActorAvatar(actorId: actorId, size: 44, showCornerBadge: false, lookOverride: .zero))
+        try pixels(LivingActorAvatar(actorId: actorId, size: 44, lookOverride: .zero))
     }
 
     static func picture(_ character: String) throws -> Data {
         let wanted = try #require(AvatarCharacter(character))
-        return try pixels(LivingActorAvatar(actorId: wanted.name, size: 44, showCornerBadge: false, lookOverride: .zero, styleOverride: wanted.style))
+        return try pixels(LivingActorAvatar(actorId: wanted.name, size: 44, lookOverride: .zero, styleOverride: wanted.style))
     }
 
     @Test func everySetShipsSmallAndIsFoundByItsFolder() throws {
@@ -388,7 +388,12 @@ struct AvatarCharacterTests {
         }
         #expect(kept == ["\(ada.id) bright-badge-animals/alligator"])
         #expect(store.character(for: ada.id)?.text == "bright-badge-animals/alligator" && !glance.state.characterExpanded)
-        let after = try Self.snapshot(glance)
+        // The set folds away and the picture comes in on their own time, which is longer on a busy computer.
+        var after = try Self.snapshot(glance)
+        for _ in 0 ..< 20 where Self.faceDifference(plain, after) <= 0.1 {
+            try await Self.settleCard(glance)
+            after = try Self.snapshot(glance)
+        }
         #expect(Self.faceDifference(plain, after) > 0.1, "the face stays")
         try Self.keep(plain, as: "card-before.png", on: Self.paper)
         try Self.keep(after, as: "card-after.png", on: Self.paper)

@@ -94,6 +94,8 @@ public final class BuddyModel: ObservableObject {
     }
 
     public struct Confirm: Equatable {
+        public static let noAnswer = "Nothing happens if you don't answer."
+        public static func seconds(_ count: Int) -> String { "\(count) s" }
         public var id: String
         public var summary: String
         /// What would happen, word for word: the command, the file, the page.
@@ -156,13 +158,13 @@ public final class BuddyModel: ObservableObject {
 
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
+    /// Who owns this event. The name of the voice recognized by the microphone belongs to the person.
+    @Published public private(set) var labelActor: ActorSeen?
     /// Active turn ID mirrored from daemon stream (if any) so floating pill Stop cancels it cleanly.
     @Published public var coordinatorActiveTurnID: String? = nil
     /// Active speaker identity mirrored across all 6 surfaces (Menu Bar, Popover, Floating Pill, Settings, Desk).
     @Published public var activeSpeakerName: String? = nil
     @Published public var activeSpeakerVerified: Bool = false
-    /// True while voice was actively heard for the current turn (aligned with Menu Bar, Popover, and Settings).
-    @Published public var heardVoiceActive: Bool = false
     /// Which AIs' cursors you chose to see.
     public let cursorSettings: CursorSettings
     @Published public private(set) var pose = Pose()
@@ -377,20 +379,21 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Commands from the session
 
-    public func setLabel(_ label: String, detail: String? = nil) {
+    public func setLabel(_ label: String, detail: String? = nil, actor: ActorSeen? = nil) {
         let s = BuddyState(label: label)
-        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label), actor: actor)
     }
 
-    public func set(state s: BuddyState, text: String? = nil) {
+    public func set(state s: BuddyState, text: String? = nil, actor: ActorSeen? = nil) {
         // A question stays until it is answered, whatever other AIs do meanwhile.
         if confirm != nil, s != .waiting { return }
-        let changed = s != state
+        let changed = s != state || labelActor?.id != actor?.id
+        labelActor = actor
         state = s
         labelText = text ?? s.word
         if changed {
             lastStateChange = Self.now
-            Announcer.shared.announce("xdive is \(labelText.isEmpty ? "idle" : labelText)")
+            Announcer.shared.announce("\(actor?.name ?? "xdive"): \(labelText.isEmpty ? "idle" : labelText)")
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
@@ -410,7 +413,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     /// A few plain words on the pill: 40 characters at most, never cut mid-word.
-    public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
+    public func showError(_ text: String, actor: ActorSeen? = nil) { set(state: .error, text: CompanionNotice.fit(text), actor: actor) }
 
     public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
@@ -499,7 +502,7 @@ public final class BuddyModel: ObservableObject {
 
     /// For screen readers. No answer means no, so it must not sound like it goes ahead by itself.
     static func confirmWords(_ summary: String, seconds: Int) -> String {
-        "xdive needs your OK. \(summary)\(summary.hasSuffix(".") ? "" : ".") It is canceled in \(seconds) seconds if you do nothing."
+        "xdive needs your OK. \(summary)\(summary.hasSuffix(".") ? "" : ".") \(seconds) seconds. \(Confirm.noAnswer)"
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the

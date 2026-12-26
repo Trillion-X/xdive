@@ -100,18 +100,23 @@ import XdiveCore
         #expect(connectedStatus.isPositive == true)
     }
 
-    @Test func audioFormatLabelIsDynamicAndNotHardcodedStaticString() {
-        let state = makeTestState()
-        state.voiceOn = false
-        state.companion.microphoneUID = nil
-        let idleLabel = SettingsView.audioFormatLabel(for: state)
-        #expect(idleLabel == "Live mic stream")
-        #expect(idleLabel != "24 kHz mono · 40 ms")
-
-        state.voiceOn = true
-        let liveLabel = SettingsView.audioFormatLabel(for: state)
-        #expect(liveLabel.contains("Live mic stream"))
-        #expect(liveLabel != "24 kHz mono · 40 ms")
+    @Test func renamedSettingsKeepTheirAddressAndOldSearchTerms() {
+        typealias Pane = SettingsView.Pane
+        #expect(Pane.harnesses.address == "screen:xdive/pane-harnesses")
+        let aliases: [Pane: [String]] = [
+            .general: ["Keep mouse", "In the background", "Cool Flat Animals", "Vibrant Critters"], .safety: ["Allow Drive mode"],
+            .profiles: ["Reticle", "Dock popover to menu bar", "Not enrolled"],
+            .harnesses: ["Harnesses", "Custom A2A Peer", "HarnessRouter (UHP)", "Your AI apps"],
+            .voice: ["Voice & Ears Stack", "Audio format: Live mic stream", "How xdive hears you"],
+            .privacy: ["System & App Protection Override"], .about: ["model-agnostic"]
+        ]
+        for (pane, terms) in aliases {
+            for term in terms { #expect(Pane.matching(term).contains(pane)) }
+        }
+        var trigger = ProfileTriggerBinding(id: "starter-undock", label: "Float popover", match_key: "undock", operation: "undock")
+        #expect(trigger.displayLabel == "Keep xdive on the screen")
+        trigger.label = "My shortcut"
+        #expect(trigger.displayLabel == trigger.label)
     }
 
     // MARK: - Open at login

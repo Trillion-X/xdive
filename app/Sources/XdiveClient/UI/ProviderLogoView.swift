@@ -149,9 +149,7 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
         "custom-mcp": "custom",
         "custom-acp": "custom",
         "custom-openai-compatible": "custom",
-        "cline": "custom",
-        "roo-code": "custom",
-        "mastra": "custom",
+        "github-copilot-cli": "github-copilot",
     ]
 
     private static let tokenAliases: [(tokens: Set<String>, canonical: String)] = [
@@ -175,7 +173,7 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
         (["t3", "t3code"], "t3-code"),
         (["pi"], "pi"),
         (["lmstudio", "glimmer"], "local"),
-        (["mcp", "acp", "custom", "cline", "roo", "mastra"], "custom"),
+        (["mcp", "acp", "custom"], "custom"),
     ]
 
     private static let displayNames: [String: String] = [
@@ -648,6 +646,16 @@ public struct ProviderLogoView: View {
         appPath = item.app_path
     }
 
+    private var fallbackSymbol: String {
+        switch ProviderBrand.normalizeSlug(name) {
+        case "harnessrouter-uhp": "arrow.triangle.branch"
+        case "custom-a2a": "server.rack"
+        case "custom-mcp": "powerplug"
+        case "custom-acp": "link"
+        default: "sparkles"
+        }
+    }
+
     private var isDark: Bool { colorScheme == .dark }
 
     private static func srgb(_ hex: UInt32, opacity: Double = 1.0) -> Color {
@@ -707,46 +715,14 @@ public struct ProviderLogoView: View {
             case .logo(let logo):
                 picture(of: logo)
             case .symbol:
-                Image(systemName: "app.dashed")
+                Image(systemName: fallbackSymbol)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .padding(size * 0.08)
-                    .foregroundStyle(foreground ?? Theme.Palette.ink3)
+                    .foregroundStyle(foreground ?? Theme.Palette.ink2)
             }
         }
         .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-}
-/// Full-bleed razor-sharp circular provider badge anchored at `.bottomTrailing` of a `LivingActorAvatar`.
-/// Lets the official bundled mark fill 90% of the circle with only a crisp 1pt cutout halo matching
-/// `Theme.Palette.popoverGlassBacking` (zero thick border ring or wasteful inner padding).
-public struct ProviderCornerBadge: View {
-    public static let logoFillFraction: CGFloat = 0.90
-
-    public let brand: ProviderBrand
-    public let badgeSize: CGFloat
-
-    public init(brand: ProviderBrand, badgeSize: CGFloat) {
-        self.brand = brand
-        self.badgeSize = badgeSize
-    }
-
-    public var body: some View {
-        let logoSize = badgeSize * Self.logoFillFraction
-
-        ZStack {
-            Circle()
-                .fill(Theme.Palette.surface)
-            ProviderLogoView(brand: brand, size: logoSize)
-        }
-        .frame(width: badgeSize, height: badgeSize)
-        .clipShape(Circle())
-        .background(
-            // Centered 2pt stroke behind the opaque badge circle yields an exact 1pt outer cutout halo.
-            Circle()
-                .stroke(Theme.Palette.popoverGlassBacking, lineWidth: 2)
-        )
         .accessibilityHidden(true)
     }
 }

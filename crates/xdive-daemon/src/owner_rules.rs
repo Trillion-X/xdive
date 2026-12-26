@@ -46,8 +46,11 @@ pub fn return_sends(field: &str, with_cmd: bool) -> bool {
 
 /// A button that sends a message and pays nothing. Return in a chat presses it all the time.
 pub fn only_sends(label: &str) -> bool {
-    let is = |kind: &str| data()["kinds"][kind].as_array().into_iter().flatten().filter_map(Value::as_str).any(|word| says(label, word));
-    is("message_send") && !is("payments")
+    matches_kind(label, "message_send") && !matches_kind(label, "payments")
+}
+
+pub(crate) fn matches_kind(label: &str, kind: &str) -> bool {
+    data()["kinds"][kind].as_array().into_iter().flatten().filter_map(Value::as_str).any(|word| says(label, word))
 }
 
 fn is_all(typed: &str) -> bool {

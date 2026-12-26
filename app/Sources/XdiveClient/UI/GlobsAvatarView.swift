@@ -211,7 +211,7 @@ public enum GlobCharacterKind: String, CaseIterable, Identifiable, Sendable, Equ
         }
     }
 
-    /// Visual center `(x, y)` used for balanced framing inside circular avatars.
+    /// Visual center `(x, y)` used for balanced framing in the drawing.
     public var framingCenter: CGPoint {
         switch self {
         case .nimbus: return CGPoint(x: 128, y: 148)
@@ -356,24 +356,6 @@ public enum GlobsGeometry {
                            blue: max(0.0, b * 0.90),
                            opacity: 1.0)
         return (top, mid, bottom)
-    }
-
-    /// Soft circular framing backdrop tint harmonizing with the Glob's silhouette in Light and Dark mode.
-    public static func circularBackdropColor(_ hex: UInt32, isDark: Bool) -> Color {
-        let (r, g, b) = rgbComponents(legibleHex(hex))
-        if isDark {
-            return Color(.sRGB,
-                         red: 0.12 + r * 0.14,
-                         green: 0.12 + g * 0.14,
-                         blue: 0.14 + b * 0.14,
-                         opacity: 1.0)
-        } else {
-            return Color(.sRGB,
-                         red: 0.96 - (1.0 - r) * 0.06,
-                         green: 0.96 - (1.0 - g) * 0.06,
-                         blue: 0.96 - (1.0 - b) * 0.06,
-                         opacity: 1.0)
-        }
     }
 
     // MARK: - Hull Tangent Builder (exact port of `hullPath` in show/globs/globs.js)
@@ -859,32 +841,6 @@ public enum GlobsGeometry {
     }
 }
 
-/// Zero-overhead AppKit anchor for standalone `GlobsAvatarView` cursor tracking.
-private final class GlobWindowAnchor {
-    weak var view: NSView?
-
-    @MainActor
-    func screenCenter() -> CGPoint? {
-        guard let view, let window = view.window else { return nil }
-        let inWindow = view.convert(view.bounds, to: nil)
-        let onScreen = window.convertToScreen(inWindow)
-        return CGPoint(x: onScreen.midX, y: onScreen.midY)
-    }
-}
-
-private struct GlobAnchorRepresentable: NSViewRepresentable {
-    let anchor: GlobWindowAnchor
-    func makeNSView(context: Context) -> NSView {
-        let v = NSView(frame: .zero)
-        v.wantsLayer = false
-        anchor.view = v
-        return v
-    }
-    func updateNSView(_ nsView: NSView, context: Context) {
-        anchor.view = nsView
-    }
-}
-
 /// Dedicated native SwiftUI renderer for organic soft-blob **Globs** characters (Avatar Style #2).
 /// Supports exact Kliourr fluid silhouettes, soft luminosity gradients, cursor-tracking eyes,
 /// natural periodic blinking, idle breathing, and syllable speech lip-sync.
@@ -895,16 +851,9 @@ public struct GlobsAvatarView: View {
     public let size: CGFloat
     public let speaking: Bool
     public let speechLevel: Double
-    public let circularFrame: Bool
     public let lookOverride: CGPoint?
     public let blinkOverride: Double?
     public let mouthOverride: Double?
-
-    @ViewState private var anchor = GlobWindowAnchor()
-    @ViewState private var gazeSmoother = LivingGazeSmoother()
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.livingAvatarStatic) private var staticShot
 
     public init(
         actorId: String = "nimbus",
@@ -913,7 +862,6 @@ public struct GlobsAvatarView: View {
         size: CGFloat = 44,
         speaking: Bool = false,
         speechLevel: Double = 0,
-        circularFrame: Bool = false,
         lookOverride: CGPoint? = nil,
         blinkOverride: Double? = nil,
         mouthOverride: Double? = nil
@@ -924,7 +872,6 @@ public struct GlobsAvatarView: View {
         self.size = size
         self.speaking = speaking
         self.speechLevel = speechLevel
-        self.circularFrame = circularFrame
         self.lookOverride = lookOverride
         self.blinkOverride = blinkOverride
         self.mouthOverride = mouthOverride
@@ -943,104 +890,37 @@ public struct GlobsAvatarView: View {
     }
 
     public var body: some View {
-        let paused = reduceMotion || staticShot
-        let traits = resolvedTraits
-
-        return TimelineWhileSeen(paused: paused) { date in
-            let now = date.timeIntervalSinceReferenceDate
-            let gaze = resolvedGaze(traits: traits, now: now, paused: paused)
-            let blink = resolvedBlink(traits: traits, now: now, paused: paused)
-            let mouth = resolvedMouth(traits: traits, now: now, paused: paused)
-
-            Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: false) { context, canvasSize in
-                Self.drawGlob(
-                    in: &context,
-                    size: canvasSize,
-                    traits: traits,
-                    emotion: emotion,
-                    isDark: colorScheme == .dark,
-                    look: gaze,
-                    blink: blink,
-                    mouthOpen: mouth,
-                    speaking: speaking,
-                    time: paused ? 0 : now,
-                    circularFrame: circularFrame,
-                    suppressInternalBorder: false
-                )
-            }
-        }
-        .frame(width: size, height: size)
-        .background {
-            if !staticShot {
-                GlobAnchorRepresentable(anchor: anchor)
-                    .allowsHitTesting(false)
-            }
-        }
-        .accessibilityHidden(true)
+        LivingActorAvatar(actorId: actorId, size: size, speaking: speaking, speechLevel: speechLevel,
+                          lookOverride: lookOverride, blinkOverride: blinkOverride, mouthOverride: mouthOverride,
+                          styleOverride: .globs).showing(.glob(resolvedTraits, emotion))
     }
 
-    @MainActor
-    private func resolvedGaze(traits: GlobCharacterTraits, now: Double, paused: Bool) -> CGPoint {
-        if let override = lookOverride {
-            return LivingCharacterMotion.clampedGaze(x: Double(override.x), y: Double(override.y))
-        }
-        if reduceMotion { return .zero }
-        if staticShot { return traits.staticPreviewGaze }
-        if paused { return .zero }
-
-        let target: CGPoint
-        if let center = anchor.screenCenter() {
-            let mouse = NSEvent.mouseLocation
-            let dx = Double(mouse.x - center.x)
-            let dy = -Double(mouse.y - center.y)
-            target = LivingCharacterMotion.gazeFromScreenDelta(dx: dx, dy: dy, radius: 220.0)
-        } else {
-            let driftX = 0.24 * sin(now * 0.45 + Double(traits.hash & 0xFF) * 0.05)
-            let driftY = 0.14 * cos(now * 0.35 + Double((traits.hash >> 8) & 0xFF) * 0.05)
-            target = LivingCharacterMotion.clampedGaze(x: driftX, y: driftY)
-        }
-        return gazeSmoother.sample(target: target, now: now, reduceMotion: reduceMotion)
+    /// Move the outline with the body, including the lean toward the pointer and the bounce of speech.
+    static func move(_ context: inout GraphicsContext, size: CGSize, longest: CGFloat, traits: GlobCharacterTraits,
+                     look: CGPoint, mouth: Double, time: Double) {
+        let phase = Double(traits.hash & 0xFF) * 0.04
+        let breath = time > 0 ? sin((time + phase) * Double.pi * 2 * 0.22) * 0.012 : 0
+        let squash = breath + mouth * 0.048
+        let x = size.width / 2, y = size.height / 2 + longest * 0.42
+        context.translateBy(x: x + look.x * longest * 0.02, y: y + (look.y * 0.01 - mouth * 0.017) * longest)
+        context.rotate(by: .degrees(look.x * 2.2))
+        context.scaleBy(x: 1 + squash * 0.6, y: 1 - squash)
+        context.translateBy(x: -x, y: -y)
     }
 
-    private func resolvedBlink(traits: GlobCharacterTraits, now: Double, paused: Bool) -> Double {
-        if let override = blinkOverride {
-            return LivingCharacterMotion.clamp(override, min: 0, max: 1)
-        }
-        if reduceMotion || staticShot || paused { return 0 }
-        let positiveT = abs(now.truncatingRemainder(dividingBy: 3600.0))
-        return LivingCharacterMotion.blinkWeight(at: positiveT, schedule: traits.blink)
-    }
+    private static let bodies = Dictionary(uniqueKeysWithValues: GlobCharacterKind.allCases.map { kind in
+        (kind, (GlobsGeometry.bodyPath(for: kind), GlobsGeometry.partGeometries(for: kind)))
+    })
 
-    private func resolvedMouth(traits: GlobCharacterTraits, now: Double, paused: Bool) -> Double {
-        if let override = mouthOverride {
-            return LivingCharacterMotion.clamp(override, min: 0, max: 1)
-        }
-        if !speaking { return 0 }
-        if staticShot { return 0.56 }
-        return LivingCharacterMotion.mouthAperture(
-            speaking: speaking,
-            speechLevel: speechLevel,
-            time: paused ? 0 : now,
-            seed: traits.hash,
-            reduceMotion: reduceMotion
-        )
-    }
-
-    // MARK: - Unified Vector Canvas Renderer (used by both `GlobsAvatarView` and `LivingActorAvatar`)
-
-    public static func drawGlob(
+    static func drawGlob(
         in context: inout GraphicsContext,
         size: CGSize,
         traits: GlobCharacterTraits,
         emotion: GlobEmotion = .neutral,
-        isDark: Bool,
         look: CGPoint,
         blink: Double,
         mouthOpen: Double,
-        speaking: Bool,
-        time: Double = 0,
-        circularFrame: Bool = true,
-        suppressInternalBorder: Bool = false
+        time: Double
     ) {
         let side = min(size.width, size.height)
         guard side > 1 else { return }
@@ -1051,63 +931,19 @@ public struct GlobsAvatarView: View {
         let tongueColor = Color(.sRGB, red: 0.85, green: 0.42, blue: 0.42, opacity: 1.0)
         let grad = GlobsGeometry.softBodyGradientColors(traits.bodyHex)
 
-        let ringInset: CGFloat = circularFrame ? (suppressInternalBorder ? 0.0 : (speaking ? side * 0.045 : side * 0.025)) : 0
-        let circleRect = CGRect(
-            x: ox + ringInset,
-            y: oy + ringInset,
-            width: side - ringInset * 2,
-            height: side - ringInset * 2
-        )
-        let circlePath = Path(ellipseIn: circleRect)
-
-        if circularFrame {
-            if speaking && !suppressInternalBorder {
-                let haloAlpha = 0.28 + 0.26 * mouthOpen
-                let haloInset = side * 0.012
-                context.stroke(
-                    Path(ellipseIn: CGRect(x: ox + haloInset, y: oy + haloInset, width: side - haloInset * 2, height: side - haloInset * 2)),
-                    with: .color(grad.mid.opacity(haloAlpha)),
-                    lineWidth: max(1.2, side * 0.075)
-                )
-            }
-            context.fill(circlePath, with: .color(GlobsGeometry.circularBackdropColor(traits.bodyHex, isDark: isDark)))
-        }
-
         context.drawLayer { layer in
-            if circularFrame {
-                layer.clip(to: circlePath)
-            }
-
             // Transform canonical 256x256 Glob coordinates into the target frame.
             let kind = traits.kind
-            let framingSpan = circularFrame ? kind.framingSpan * 1.12 : kind.framingSpan * 1.06
+            let framingSpan = kind.framingSpan * 1.06
             let scale = Double(side) / framingSpan
             let fc = kind.framingCenter
             let centerX = Double(ox) + Double(side) * 0.5
-            let centerY = Double(oy) + Double(side) * (circularFrame ? 0.52 : 0.50)
-
-            // Gentle organic breathing + gaze lean + joyful speech bounce (pivoted at baseline).
-            let phase = Double(traits.hash & 0xFF) * 0.04
-            let breathe = time > 0 ? sin((time + phase) * Double.pi * 2.0 * 0.22) * 0.012 : 0.0
-            let speechSquash = speaking ? (mouthOpen * 0.048) : 0.0
-            let sq = breathe + speechSquash
-            let leanDeg = Double(look.x) * 2.2
-            let leanDx = Double(look.x) * 3.8
-            let leanDy = Double(look.y) * 2.0 - (speaking ? mouthOpen * 3.2 : 0.0)
-
-            let rigOriginX = Double(kind.faceCenter.x)
-            let rigOriginY = GlobsGeometry.baseline
+            let centerY = Double(oy) + Double(side) * 0.5
 
             var xform = CGAffineTransform.identity
             xform = xform.translatedBy(x: centerX, y: centerY)
             xform = xform.scaledBy(x: scale, y: scale)
             xform = xform.translatedBy(x: -Double(fc.x), y: -Double(fc.y))
-            // Rig pivot transform around baseline (mirrors globs.js rig transform)
-            xform = xform.translatedBy(x: rigOriginX + leanDx, y: rigOriginY + leanDy)
-            xform = xform.rotated(by: leanDeg * Double.pi / 180.0)
-            xform = xform.scaledBy(x: 1.0 + sq * 0.6, y: 1.0 - sq)
-            xform = xform.translatedBy(x: -rigOriginX, y: -rigOriginY)
-
             layer.concatenate(xform)
 
             let bodyGradient = GraphicsContext.Shading.linearGradient(
@@ -1121,7 +957,7 @@ public struct GlobsAvatarView: View {
             )
 
             // 1. Secondary parts behind the body (floppy ears, antennae, flippers, bolts)
-            let parts = GlobsGeometry.partGeometries(for: kind)
+            guard let (body, parts) = bodies[kind] else { return }
             for (idx, part) in parts.enumerated() {
                 layer.drawLayer { partLayer in
                     if part.swayDegrees > 0 {
@@ -1139,7 +975,6 @@ public struct GlobsAvatarView: View {
             }
 
             // 2. Main organic soft-blob body silhouette
-            let body = GlobsGeometry.bodyPath(for: kind)
             layer.fill(body, with: bodyGradient)
 
             // Whisper-soft top specular catchlight clipped inside the body for plush sculptural depth
@@ -1199,15 +1034,5 @@ public struct GlobsAvatarView: View {
             }
         }
 
-        if circularFrame && !suppressInternalBorder {
-            let borderColor = speaking
-                ? grad.mid.opacity(0.92)
-                : (isDark ? Color.white.opacity(0.20) : inkColor.opacity(0.16))
-            context.stroke(
-                circlePath,
-                with: .color(borderColor),
-                lineWidth: speaking ? max(1.0, side * 0.055) : max(0.6, side * 0.028)
-            )
-        }
     }
 }

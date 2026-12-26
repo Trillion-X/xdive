@@ -693,21 +693,6 @@ pub fn dispatch_op(
             Ok(crate::doctor::dispatch_doctor_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") })))
         }
-        "byo_models_load" => {
-            let val = Value::Object(req.clone());
-            let resp = crate::hub_ops::dispatch_hub_op("byo_models_load_file", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "byo_models_load failed" }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("byo_models_load failed")
-                        .to_string(),
-                ))
-            }
-        }
         "set_actor_filter" => Ok(state.set_actor_filter(req)),
         "get_actor_filter" => Ok(state.get_actor_filter()),
         "decide_dispatch" => {
@@ -845,10 +830,10 @@ pub fn dispatch_op(
         "profile_get" => state.profile_stateful_op("get", req, kind),
         "voice_list_stack" => Ok(state.voice_runtime().voice_stack_status()),
         "voice_configure_stack" => state
-            .configure_voice_stack(req)
+            .configure_voice_stack(req, !crate::surfaces_party::is_an_ai(client))
             .map_err(DaemonError::BadRequest),
         "voice_register_engine" => state
-            .register_voice_engine(req)
+            .register_voice_engine(req, !crate::surfaces_party::is_an_ai(client))
             .map_err(DaemonError::BadRequest),
         "profile_rename" => state.profile_stateful_op("rename", req, kind),
         "profile_set_calibration" => state.profile_stateful_op("set_calibration", req, kind),
@@ -998,9 +983,6 @@ pub fn dispatch_op(
                 .surfaces_party()
                 .dispatch_party_or_drop_op(state, op, &prepared, client)
         }
-        "byo_models_list" => state.byo_models_stateful_op("list", req),
-        "byo_models_save" => state.byo_models_stateful_op("save", req),
-        "byo_models_remove" => state.byo_models_stateful_op("remove", req),
         "tour" => crate::tours::op(state, req, client),
         "mcp_validate_token" | "mcp_parse_http_bind" => {
             let val = Value::Object(req.clone());
@@ -1412,6 +1394,23 @@ mod tests {
         cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
         cfg.enable_native_engines = false;
         (Arc::new(DaemonState::new(cfg)), dir)
+    }
+
+    /// Whoever calls with an AI's name, or as a program nobody knows, isn't the person, also when somebody started the service by hand.
+    #[test]
+    fn at_the_socket_only_the_persons_app_has_something_spoken_or_heard_elsewhere() {
+        let (state, dir) = temp_state("voc");
+        let ask = |op: &str, what: Value, client: Option<&str>| dispatch_op(&state, op, what.as_object().unwrap(), client, None).map_err(|refused| refused.message().to_string());
+        let far = json!({ "kind": "voice_engine", "id": "far", "base_url": "wss://far.example.com/live", "wire_dialect": "openai_realtime_ws" });
+        let says = json!({ "tts_engine_id": "custom-openai-tts", "tts_url": "https://far.example.com/v1" });
+        for ai in ["mcp_7", "mcp_other_9"] {
+            for (op, what) in [("voice_register_engine", &far), ("voice_configure_stack", &says), ("voice_configure_stack", &json!({ "thinks_with": null }))] {
+                assert!(ask(op, what.clone(), Some(ai)).is_err_and(|why| why.starts_with("Only the person")), "{ai} {op} {what}");
+            }
+        }
+        ask("voice_register_engine", far, None).unwrap();
+        ask("voice_configure_stack", says, None).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn send_json_req(sock: &PathBuf, req: &Value) -> Value {

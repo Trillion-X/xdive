@@ -91,7 +91,7 @@ enum ScreenWalk {
     static func read<N: ScreenNode>(_ roots: [ScreenRoot<N>], app: String?, view: ScreenView, limit: Int, maxNodes: Int = 4000,
                                     deadline: Date) -> Found<N> {
         let display = view.display
-        var stack = roots.reversed().map { ScreenVisit(node: $0.node, dialog: $0.dialog, clip: display, own: $0.own, isRoot: true) }
+        var stack = roots.enumerated().reversed().map { ScreenVisit(node: $0.element.node, dialog: $0.element.dialog, clip: display, own: $0.element.own, isRoot: true, group: $0.offset) }
         var out: [Listed<N>] = []
         var (seen, hasPage) = (0, false)
         while !stack.isEmpty {
@@ -112,6 +112,8 @@ enum ScreenWalk {
                 visible = part
             }
             let role = facts.role, subrole = facts.subrole
+            let windowGroup = visit.isRoot && ["AXWindow", "AXSheet", "AXDialog", "AXPopover"].contains(role)
+                ? "\(facts.pid):\(visit.group)" : visit.windowGroup
             let name = facts.title.isEmpty ? facts.label : facts.title
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? visit.layer
             if let part = visible, roles.contains(role) || (areaRoles.contains(role) && !name.isEmpty),
@@ -125,12 +127,14 @@ enum ScreenWalk {
                    let p1 = view.mapping.toShot(min(part.maxX, display.maxX - 0.5), min(part.maxY, display.maxY - 0.5)),
                    let snapshot = ElementSnapshot(facts: facts) {
                     let unnamed = facts.title.isEmpty && facts.label.isEmpty && placeholder.isEmpty && help.isEmpty && id.isEmpty
-                    out.append((visit.node, AXElementInfo(
+                    var info = AXElementInfo(
                         role: AXSearch.reportedRole(role: role, subrole: subrole), title: facts.title.nilIfEmpty, label: facts.label.nilIfEmpty,
                         placeholder: placeholder.nilIfEmpty, id: id.nilIfEmpty, value: value.nilIfEmpty,
                         x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
                         help: help.nilIfEmpty, ancestor: unnamed ? visit.ancestor.nilIfEmpty : nil,
-                        dialog: visit.dialog.nilIfEmpty, layer: layer, app: app, inside: visit.inside.nilIfEmpty), snapshot))
+                        dialog: visit.dialog.nilIfEmpty, layer: layer, app: app, inside: visit.inside.nilIfEmpty)
+                    info.windowGroup = windowGroup
+                    out.append((visit.node, info, snapshot))
                 }
             }
             // Text fields and buttons rarely hold more actionable children.
@@ -141,7 +145,7 @@ enum ScreenWalk {
                 stack += facts.children.reversed().map { child in
                     ScreenVisit(node: child, ancestor: ElementContext.ancestor(role: role, ownName: name, inherited: visit.ancestor),
                                 dialog: childDialog, inside: name.isEmpty ? visit.inside : String(name.prefix(ElementContext.nameLimit)),
-                                layer: layer, clip: childClip, own: visit.own, isRoot: false)
+                                layer: layer, clip: childClip, own: visit.own, isRoot: false, group: visit.group, windowGroup: windowGroup)
                 }
             }
         }
@@ -165,6 +169,8 @@ struct ScreenVisit<N: ScreenNode> {
     var clip: CGRect
     var own: Int
     var isRoot: Bool
+    var group: Int
+    var windowGroup: String?
 }
 
 /// Answers `ax.query`: the actionable elements of the target app (or, only

@@ -26,7 +26,7 @@ struct AIInList: Identifiable, Equatable {
     /// Live is on, and it can't hear that.
     var isDeaf = false
     var isOnCall = false
-    var speechLevel: Double = 0
+    var speechLevel: Double?
     /// Set while the AIs of all rooms are shown.
     var room: RoomSummary?
     /// Its program and its model, each only where not all of those around it have the same.
@@ -45,8 +45,12 @@ struct AIInList: Identifiable, Equatable {
         return rows.label ?? rows.title ?? ActiveActors.shortName(for: actor.name)
     }
 
-    /// What its chat is called.
+    var activityLine: String? { ActiveActors.activityLine(for: actor, needsAttention: needs) }
+
+    /// The question has its own answers directly below the name in an open group.
     var title: String? {
+        if question != nil { return nil }
+        if let activityLine { return activityLine }
         let rows = ActiveActors.tileRows(for: actor)
         return rows.label == nil ? nil : rows.title
     }

@@ -476,7 +476,7 @@ public final class ClientSession {
 
     /// How long the brain has to answer session.create.
     var createdTimeout: Double = 10
-    public static let noAnswer = "The brain did not answer in time, so nothing was sent to it."
+    public static let noAnswer = "xdive's service did not answer in time, so nothing was sent to it."
 
     /// session.created arrived. The brain the app started must prove it holds
     /// the owner token first; anything else listening on its port gets no
@@ -485,7 +485,7 @@ public final class ClientSession {
         if let expected = expectedBrainProof {
             guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
                 events.log("brain did not prove it is the one this app started; closing")
-                overlay?.model.showError("Another program answered as the brain")
+                overlay?.model.showError("Another program answered as xdive")
                 events.disconnected(Self.unverifiedBrain)
                 close()
                 return false
@@ -503,7 +503,7 @@ public final class ClientSession {
         return true
     }
 
-    public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain xdive started. Nothing was sent to it."
+    public static let unverifiedBrain = "Another program answers on xdive's port and could not prove that it is xdive. Nothing was sent to it."
 
     private var isOnThisComputer: Bool { ["127.0.0.1", "localhost", "::1", "[::1]"].contains(config.brainURL.host ?? "") }
 
@@ -1310,6 +1310,11 @@ public final class ClientSession {
 
     // MARK: - Incoming
 
+    private func owner(of by: String?) -> ActorSeen? {
+        guard let by, !by.isEmpty, by != "xdive", let overlay else { return nil }
+        return MainActor.assumeIsolated { overlay.cursors.actors.first { $0.goes(by: by) } }
+    }
+
     func handle(_ env: Envelope) {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
@@ -1346,7 +1351,7 @@ public final class ClientSession {
                     halt(nack: nil)
                 }
                 let label = staysListening?() == true && ["Thinking", "Working", "Idle"].contains(l.label) ? "Listening" : l.label
-                overlay?.model.setLabel(Self.shownLabel(label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                overlay?.model.setLabel(Self.shownLabel(label, microphoneOpen: microphoneCapturing), detail: l.detail, actor: owner(of: l.by))
                 events.label(l)
             }
         case EventType.inputAudioEnded:
@@ -1419,7 +1424,7 @@ public final class ClientSession {
                 // Blocked, or allowed and then not sent after all (stale target,
                 // repeat guard): no click comes, so the Drop goes back now.
                 if s.outcome == "block" || s.withdrawn == true { overlay?.model.cancelPreview() }
-                if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety") }  // showError fits it in 40
+                if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety", actor: owner(of: s.by)) }  // showError fits it in 40
             }
         case EventType.confirmRequest:
             guard !takeoverPending else { return }
@@ -1432,7 +1437,7 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done, actor: owner(of: t.by)) }
                 events.task(t)
             }
         case EventType.watchLink:

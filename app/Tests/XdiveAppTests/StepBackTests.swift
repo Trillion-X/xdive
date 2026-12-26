@@ -9,7 +9,7 @@ import XdiveCore
 
 /// You step back from your screen, see everybody, go to somebody, and are home again. No window opens and nothing real is captured.
 @MainActor @Suite(.serialized) struct StepBackRoomTests {
-    @MainActor private final class Day {
+    @MainActor final class Day {
         let state: AppState
         let desktops: SurfaceViewerController
         let mac = PretendMac()
@@ -261,6 +261,18 @@ import XdiveCore
     }
 
     // MARK: Going around
+
+    @Test func theEmptyRoomButtonTakesMeHome() async throws {
+        let day = Day([])
+        day.step.open()
+        await day.until("you are in the room") { day.room }
+        try await withAScreenReader {
+            let window = hidden(RoomView(day.step), size: CGSize(width: 1024, height: 720))
+            try await settle(window)
+            try press("Back to my screen", in: window.contentView)
+            await day.until("you are home") { day.isHome }
+        }
+    }
 
     @Test func escapeIsOneStepBack() async throws {
         let day = Day(["Nova", "Kai"])

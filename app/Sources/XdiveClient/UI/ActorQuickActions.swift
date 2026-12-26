@@ -274,10 +274,30 @@ public enum ActiveActors {
         return short
     }
 
-    /// Resolves the avatar status ring state for an actor.
+    /// One line beside the face. A question replaces even a still-running task description.
+    public static func activityLine(for actor: ActorSeen, needsAttention: Bool = false) -> String? {
+        let status = status(for: actor, needsAttention: needsAttention)
+        if status == .needsYou {
+            if let question = actor.question?.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty { return question }
+            if let question = actor.activity?.say.trimmingCharacters(in: .whitespacesAndNewlines), question.hasSuffix("?") { return question }
+            return "Waiting for you"
+        }
+        if status == .speaking { return "Speaking" }
+        if let result = actor.activity?.outcome { return result }
+        if let work = actor.activity, work.isWorking { return work.say.isEmpty ? "Working" : work.say }
+        if status == .working {
+            let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return work.isEmpty ? (actor.atWork == true ? "Working" : "On the call") : work
+        }
+        return nil
+    }
+
+    /// Resolves the avatar status for an actor.
     public static func status(for actor: ActorSeen, needsAttention: Bool = false) -> ActorAvatarStatus {
+        if needsAttention || actor.question != nil || actor.activity?.needsYou == true { return .needsYou }
         if actor.speaking { return .speaking }
-        if needsAttention { return .needsYou }
+        if actor.activity?.outcome != nil { return .idle }
+        if actor.activity?.isWorking == true || actor.atWork == true { return .working }
         if let explicitOnCall = actor.on_call {
             return explicitOnCall ? .working : .idle
         }
@@ -524,6 +544,14 @@ public enum ActiveActors {
 
 // MARK: - Shared Open-In Popover (Menu Bar + Floating Cursor)
 
+private extension InstalledHarnessItem {
+    var appName: String {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty { return id }
+        return title.hasSuffix(" CLI") ? String(title.dropLast(4)) : title
+    }
+}
+
 /// The list of apps and terminals installed on this Mac that an AI's chat can open in, the one it is in now first.
 /// Only the list: the panel and its triangle around it are the shared hover popover's.
 public struct AgentOpenInPopover: View {
@@ -554,7 +582,7 @@ public struct AgentOpenInPopover: View {
         onSelect: @escaping (InstalledHarnessItem) -> Void
     ) {
         self.actorName = actorName
-        self.harnesses = harnesses
+        self.harnesses = Self.apps(harnesses)
         self.loading = loading
         self.staticRender = staticRender
         self.onToggleFavorite = onToggleFavorite
@@ -563,7 +591,21 @@ public struct AgentOpenInPopover: View {
         self.onSelect = onSelect
     }
 
-    /// Clean single-word precision badge derived from DATA `openPrecision` (with fallback to host/CLI).
+    /// Keep the supplied order. If two launch methods share a name, prefer the live chat.
+    public static func apps(_ items: [InstalledHarnessItem]) -> [InstalledHarnessItem] {
+        var positions: [String: Int] = [:], apps: [InstalledHarnessItem] = []
+        for item in items {
+            let key = item.appName.lowercased()
+            if let index = positions[key] {
+                if item.is_host { apps[index] = item }
+            } else {
+                positions[key] = apps.count
+                apps.append(item)
+            }
+        }
+        return apps
+    }
+
     public static func precisionBadge(for item: InstalledHarnessItem) -> (label: String, highlighted: Bool)? {
         if let raw = item.openPrecision?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            !raw.isEmpty {
@@ -573,7 +615,7 @@ public struct AgentOpenInPopover: View {
             case "workspace_window", "workspace_app", "workspace", "folder":
                 return ("Folder", item.is_host)
             case "terminal_resume", "terminal", "cli":
-                return ("CLI", item.is_host)
+                return item.is_host ? ("Live", true) : nil
             case "app_clipboard_fallback", "app":
                 return ("App", item.is_host)
             default:
@@ -582,9 +624,6 @@ public struct AgentOpenInPopover: View {
         }
         if item.is_host {
             return ("Live", true)
-        }
-        if item.launch_kind == "terminal" {
-            return ("CLI", false)
         }
         return nil
     }
@@ -665,7 +704,7 @@ public struct AgentOpenInPopover: View {
                     .foregroundStyle(Theme.Palette.ink2)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if let onChatHere {
+                if let onChatHere, !harnesses.isEmpty {
                     ScreenLookTactileButton(
                         title: "Chat here",
                         symbol: "bubble.left",
@@ -679,20 +718,9 @@ public struct AgentOpenInPopover: View {
             .padding(.top, 2)
 
             if loading && harnesses.isEmpty {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Checking installed apps…")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(Theme.Palette.ink3)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                WaitRing().frame(maxWidth: .infinity, minHeight: 72)
             } else if harnesses.isEmpty {
-                Text("No installed harnesses found")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Palette.ink3)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                EmptyPlace("Apps that can open \(ActiveActors.shortName(for: actorName))’s chat appear here.", symbol: "macwindow", press: onChatHere == nil ? nil : "Chat here", isSmall: true) { onChatHere?() }
             } else if harnesses.count <= Self.rowsBeforeScrolling {
                 // No scroll view for a short list: it would take its full height and leave a gap under the rows.
                 harnessList
@@ -724,6 +752,7 @@ public struct OpenInButton: View {
     @Binding private var isPresented: Bool
     @ObservedObject private var group: ScreenLookHoverPopoverGroup
     private let onLoad: (() -> Void)?
+    private let onChatHere: (() -> Void)?
     private let onSelect: (InstalledHarnessItem) -> Void
 
     @Environment(\.livingAvatarStatic) private var avatarStatic
@@ -737,6 +766,7 @@ public struct OpenInButton: View {
         isPresented: Binding<Bool>,
         group: ScreenLookHoverPopoverGroup,
         onLoad: (() -> Void)? = nil,
+        onChatHere: (() -> Void)? = nil,
         onSelect: @escaping (InstalledHarnessItem) -> Void
     ) {
         self.actorName = actorName
@@ -746,6 +776,7 @@ public struct OpenInButton: View {
         self._isPresented = isPresented
         self.group = group
         self.onLoad = onLoad
+        self.onChatHere = onChatHere
         self.onSelect = onSelect
     }
 
@@ -771,7 +802,10 @@ public struct OpenInButton: View {
             contentStamp: contentStamp
         ) {
             ScreenOpener.open("screen:xdive/actor-open-in-popover") {
-                AgentOpenInPopover(actorName: actorName, harnesses: harnesses, loading: loading) { chosen in
+                AgentOpenInPopover(actorName: actorName, harnesses: harnesses, loading: loading,
+                                   onChatHere: harnesses.isEmpty ? onChatHere.map { chat in
+                                       { group.dismissAll(recordWarmTimestamp: false); chat() }
+                                   } : nil) { chosen in
                     group.dismissAll(recordWarmTimestamp: false)
                     onSelect(chosen)
                 }
@@ -805,7 +839,7 @@ private struct HarnessPickerRow: View {
                 HStack(spacing: 8) {
                     ProviderLogoView(harness: item, size: 15)
                         .frame(width: 16, height: 16)
-                    Text(item.name)
+                    Text(item.appName)
                         .font(.system(size: 12, weight: item.is_host ? .semibold : .medium))
                         .foregroundStyle(Theme.Palette.ink)
                         .lineLimit(1)
@@ -832,7 +866,7 @@ private struct HarnessPickerRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(TactilePressStyle())
-            .accessibilityLabel("Open in \(item.name)")
+            .accessibilityLabel("Open in \(item.appName)")
 
             if hovered && (canMoveUp || canMoveDown) {
                 HStack(spacing: ScreenLookControlMetrics.gap) {
@@ -840,7 +874,7 @@ private struct HarnessPickerRow: View {
                         ScreenLookTactileButton(
                             symbol: "chevron.up",
                             variant: .subtle,
-                            accessibilityLabelText: "Move \(item.name) up",
+                            accessibilityLabelText: "Move \(item.appName) up",
                             action: onMoveUp
                         )
                     }
@@ -848,7 +882,7 @@ private struct HarnessPickerRow: View {
                         ScreenLookTactileButton(
                             symbol: "chevron.down",
                             variant: .subtle,
-                            accessibilityLabelText: "Move \(item.name) down",
+                            accessibilityLabelText: "Move \(item.appName) down",
                             action: onMoveDown
                         )
                     }
@@ -860,7 +894,7 @@ private struct HarnessPickerRow: View {
                     symbol: item.isFavorite ? "star.fill" : "star",
                     variant: .subtle,
                     tint: item.isFavorite ? Theme.Palette.hold : nil,
-                    accessibilityLabelText: item.isFavorite ? "Unfavorite \(item.name)" : "Favorite \(item.name)",
+                    accessibilityLabelText: item.isFavorite ? "Unfavorite \(item.appName)" : "Favorite \(item.appName)",
                     action: onToggleFavorite
                 )
             }
@@ -901,314 +935,5 @@ public struct FloatingActorActionHandlers {
         self.onInvite = onInvite
         self.onLeave = onLeave
         self.onRename = onRename
-    }
-}
-
-// MARK: - Pre-Click Ambient Activity Ring (Zero-Clutter Peripheral Presence)
-
-/// Pure deterministic motion & visual parameters for an actor chip's peripheral avatar ring.
-/// Communicates 4 distinct pre-click states with ZERO text badges or noisy `"LIVE"` pills:
-/// - `idle`     -> calm neutral hairline ring (0 Hz, zero outer halo)
-/// - `working`  -> subtle smooth living emerald pulse + rotating orbital activity sheen
-/// - `needsYou` -> warm amber breathing pulse (peripheral attention without focus steal)
-/// - `speaking` -> crisp canopy audio-reactive ring + acoustic wave echo
-public struct ActorAmbientRingSpec: Equatable, Sendable {
-    public let status: ActorAvatarStatus
-    public let isAnimated: Bool
-    public let frameInterval: TimeInterval
-    public let innerStrokeWidth: CGFloat
-    public let orbitalAngleDegrees: Double
-    public let pulseScale: CGFloat
-    public let haloOpacity: Double
-    public let showsOrbitalSheen: Bool
-    public let showsAmberPulse: Bool
-    public let showsAudioEchoRing: Bool
-
-    public static let workingOrbitPeriod: Double = 2.6
-    public static let needsYouBreathPeriod: Double = 1.8
-    public static let speakingWavePeriod: Double = 0.72
-
-    public static func sample(
-        status: ActorAvatarStatus,
-        time: Double,
-        speechLevel: Double = 0,
-        reduceMotion: Bool = false
-    ) -> ActorAmbientRingSpec {
-        let safeTime = time.isFinite ? max(0, time) : 0
-        let clampedSpeech = speechLevel.isFinite ? min(1.0, max(0.0, speechLevel)) : 0
-
-        switch status {
-        case .idle:
-            return ActorAmbientRingSpec(
-                status: .idle,
-                isAnimated: false,
-                frameInterval: 0,
-                innerStrokeWidth: 1.0,
-                orbitalAngleDegrees: 0,
-                pulseScale: 1.0,
-                haloOpacity: 0,
-                showsOrbitalSheen: false,
-                showsAmberPulse: false,
-                showsAudioEchoRing: false
-            )
-
-        case .working:
-            if reduceMotion {
-                return ActorAmbientRingSpec(
-                    status: .working,
-                    isAnimated: false,
-                    frameInterval: 0,
-                    innerStrokeWidth: 1.5,
-                    orbitalAngleDegrees: 45,
-                    pulseScale: 1.04,
-                    haloOpacity: 0.24,
-                    showsOrbitalSheen: true,
-                    showsAmberPulse: false,
-                    showsAudioEchoRing: false
-                )
-            }
-            let orbitPhase = (safeTime.truncatingRemainder(dividingBy: workingOrbitPeriod)) / workingOrbitPeriod
-            let breath = 0.5 - 0.5 * cos(orbitPhase * 2.0 * .pi)
-            return ActorAmbientRingSpec(
-                status: .working,
-                isAnimated: true,
-                frameInterval: 1.0 / 24.0,
-                innerStrokeWidth: 1.5,
-                orbitalAngleDegrees: orbitPhase * 360.0,
-                pulseScale: CGFloat(1.02 + 0.08 * breath),
-                haloOpacity: 0.18 + 0.24 * (1.0 - breath * 0.45),
-                showsOrbitalSheen: true,
-                showsAmberPulse: false,
-                showsAudioEchoRing: false
-            )
-
-        case .needsYou:
-            if reduceMotion {
-                return ActorAmbientRingSpec(
-                    status: .needsYou,
-                    isAnimated: false,
-                    frameInterval: 0,
-                    innerStrokeWidth: 1.75,
-                    orbitalAngleDegrees: 0,
-                    pulseScale: 1.08,
-                    haloOpacity: 0.42,
-                    showsOrbitalSheen: false,
-                    showsAmberPulse: true,
-                    showsAudioEchoRing: false
-                )
-            }
-            let phase = (safeTime.truncatingRemainder(dividingBy: needsYouBreathPeriod)) / needsYouBreathPeriod
-            let wave = 0.5 - 0.5 * cos(phase * 2.0 * .pi)
-            return ActorAmbientRingSpec(
-                status: .needsYou,
-                isAnimated: true,
-                frameInterval: 1.0 / 24.0,
-                innerStrokeWidth: 1.75,
-                orbitalAngleDegrees: 0,
-                pulseScale: CGFloat(1.0 + 0.16 * wave),
-                haloOpacity: 0.18 + 0.46 * (1.0 - wave * 0.65),
-                showsOrbitalSheen: false,
-                showsAmberPulse: true,
-                showsAudioEchoRing: false
-            )
-
-        case .speaking:
-            let harmonic = 0.5 + 0.5 * sin((safeTime / speakingWavePeriod) * 2.0 * .pi)
-            let organicFloor = reduceMotion ? 0.42 : (0.34 + 0.36 * harmonic)
-            let drive = max(clampedSpeech, organicFloor)
-            if reduceMotion {
-                return ActorAmbientRingSpec(
-                    status: .speaking,
-                    isAnimated: false,
-                    frameInterval: 0,
-                    innerStrokeWidth: 1.85,
-                    orbitalAngleDegrees: 0,
-                    pulseScale: 1.08,
-                    haloOpacity: 0.44,
-                    showsOrbitalSheen: false,
-                    showsAmberPulse: false,
-                    showsAudioEchoRing: true
-                )
-            }
-            return ActorAmbientRingSpec(
-                status: .speaking,
-                isAnimated: true,
-                frameInterval: 1.0 / 30.0,
-                innerStrokeWidth: CGFloat(1.75 + 0.45 * drive),
-                orbitalAngleDegrees: 0,
-                pulseScale: CGFloat(1.03 + 0.15 * drive),
-                haloOpacity: 0.24 + 0.48 * drive,
-                showsOrbitalSheen: false,
-                showsAmberPulse: false,
-                showsAudioEchoRing: true
-            )
-        }
-    }
-}
-
-/// Peripheral activity ring rendered strictly around the avatar circle.
-/// Creates zero `TimelineView` overhead when `status == .idle` or when motion is paused.
-public struct AmbientAvatarActivityRing: View {
-    public let size: CGFloat
-    public let status: ActorAvatarStatus
-    public let speechLevel: Double
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.livingAvatarStatic) private var avatarStatic
-
-    public init(size: CGFloat, status: ActorAvatarStatus, speechLevel: Double = 0) {
-        self.size = size
-        self.status = status
-        self.speechLevel = speechLevel
-    }
-
-    public var body: some View {
-        let paused = reduceMotion || avatarStatic
-        let staticSpec = ActorAmbientRingSpec.sample(
-            status: status,
-            time: 0,
-            speechLevel: speechLevel,
-            reduceMotion: true
-        )
-
-        if status == .idle {
-            EmptyView()
-        } else if paused || !staticSpec.isAnimated && paused {
-            ringLayer(for: staticSpec)
-        } else {
-            let interval = ActorAmbientRingSpec.sample(
-                status: status,
-                time: 0,
-                speechLevel: speechLevel,
-                reduceMotion: false
-            ).frameInterval
-            TimelineWhileSeen(framesPerSecond: min(30, 1 / interval)) { date in
-                let spec = ActorAmbientRingSpec.sample(
-                    status: status,
-                    time: date.timeIntervalSinceReferenceDate,
-                    speechLevel: speechLevel,
-                    reduceMotion: false
-                )
-                ringLayer(for: spec)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func ringLayer(for spec: ActorAmbientRingSpec) -> some View {
-        ZStack {
-            if spec.showsOrbitalSheen {
-                let emerald = Theme.Palette.landed
-                let mintHighlight = colorScheme == .dark
-                    ? Color(.sRGB, red: 0.62, green: 0.98, blue: 0.80, opacity: 1.0)
-                    : Color(.sRGB, red: 0.20, green: 0.86, blue: 0.60, opacity: 1.0)
-
-                Circle()
-                    .stroke(emerald.opacity(spec.haloOpacity), lineWidth: 1.25)
-                    .frame(width: size, height: size)
-                    .scaleEffect(spec.pulseScale)
-
-                Circle()
-                    .strokeBorder(
-                        AngularGradient(
-                            gradient: Gradient(stops: [
-                                .init(color: emerald.opacity(0.18), location: 0.0),
-                                .init(color: emerald.opacity(0.45), location: 0.58),
-                                .init(color: mintHighlight, location: 0.88),
-                                .init(color: emerald.opacity(0.18), location: 1.0),
-                            ]),
-                            center: .center,
-                            angle: .degrees(spec.orbitalAngleDegrees)
-                        ),
-                        lineWidth: spec.innerStrokeWidth
-                    )
-                    .frame(width: size, height: size)
-            } else if spec.showsAmberPulse {
-                let amber = ActorAvatarStatus.needsYou.ringColor
-                Circle()
-                    .stroke(amber.opacity(spec.haloOpacity), lineWidth: 1.75)
-                    .frame(width: size, height: size)
-                    .scaleEffect(spec.pulseScale)
-
-                Circle()
-                    .strokeBorder(amber, lineWidth: spec.innerStrokeWidth)
-                    .frame(width: size, height: size)
-            } else if spec.showsAudioEchoRing {
-                let canopy = Theme.Palette.canopy
-                Circle()
-                    .stroke(canopy.opacity(spec.haloOpacity), lineWidth: 1.4)
-                    .frame(width: size, height: size)
-                    .scaleEffect(spec.pulseScale)
-
-                Circle()
-                    .strokeBorder(canopy, lineWidth: spec.innerStrokeWidth)
-                    .frame(width: size, height: size)
-            }
-        }
-        .frame(width: size, height: size)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
-/// Drop-in identity stack combining `ActorIdentityStack` (`[Avatar]⫘[Harness]⫘[Model]`)
-/// with the live pre-click `AmbientAvatarActivityRing` aligned strictly onto the avatar circle.
-public struct AmbientActorIdentityStack: View {
-    public let actorId: String
-    public let size: CGFloat
-    public let status: ActorAvatarStatus
-    public let speechLevel: Double
-    public let provider: String?
-    public let harness: String?
-    public let model: String?
-    public let lookOverride: CGPoint?
-    public let blinkOverride: Double?
-    public let mouthOverride: Double?
-
-    public init(
-        actorId: String,
-        size: CGFloat = 22,
-        status: ActorAvatarStatus = .idle,
-        speechLevel: Double = 0,
-        provider: String? = nil,
-        harness: String? = nil,
-        model: String? = nil,
-        lookOverride: CGPoint? = nil,
-        blinkOverride: Double? = nil,
-        mouthOverride: Double? = nil
-    ) {
-        self.actorId = actorId
-        self.size = size
-        self.status = status
-        self.speechLevel = speechLevel
-        self.provider = provider
-        self.harness = harness
-        self.model = model
-        self.lookOverride = lookOverride
-        self.blinkOverride = blinkOverride
-        self.mouthOverride = mouthOverride
-    }
-
-    public var body: some View {
-        ActorIdentityStack(
-            actorId: actorId,
-            size: size,
-            status: status,
-            speechLevel: speechLevel,
-            provider: provider,
-            harness: harness,
-            model: model,
-            lookOverride: lookOverride,
-            blinkOverride: blinkOverride,
-            mouthOverride: mouthOverride
-        )
-        .overlay(alignment: .leading) {
-            AmbientAvatarActivityRing(
-                size: size,
-                status: status,
-                speechLevel: speechLevel
-            )
-        }
     }
 }

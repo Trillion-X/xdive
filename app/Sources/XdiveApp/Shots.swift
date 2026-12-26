@@ -53,7 +53,7 @@ enum Shots {
 
         let w: NSWindow
         switch name {
-        case "popover", "popover-demo", "popover-idle", "popover-8-actors",
+        case "popover", "popover-idle", "popover-8-actors",
              "popover-chat-typing", "popover-chat-voice", "popover-chat-working":
             configurePopoverShot(name: name, state: state)
             let live = argv.contains("--live")
@@ -142,11 +142,12 @@ enum Shots {
             exit(0)
         case _ where name.hasPrefix("ask-to-see"):
             // The question in small: ask-to-see (the first time), -new (one more company), -app (only one app, none picked), -picked,
-            // -long (three companies at once) and -wants (an AI wants to look).
+            // -long (everything goes somewhere) and -wants (an AI wants to look).
             let how = name.dropFirst("ask-to-see".count)
             state.status = .off
             state.consent = .init(accepted: how == "-new" ? ["OpenAI"] : how == "-long" ? [] : nil)
-            state.brainReportsSpecs = ["anthropic:claude-opus-5-6", "openrouter:google/gemini-3.1-flash-lite"].suffix(how == "-long" ? 2 : 0) + (how == "-new" ? ["anthropic:claude-opus-5-6"] : [])
+            state.brainGoesTo = how == "-new" ? ["words": "Anthropic"]
+                : how == "-long" ? ["words": "Anthropic", "pictures": "your server at studio.example.com", "speech": "OpenAI", "voice": "OpenAI"] : [:]
             let question = AskToSee(state: state)
             if how == "-wants" {
                 state.handleCoordinatorActivityEvent(type: "actors:updated", payload: ["actors": [["id": "juno", "name": "Juno", "provider": "claude"]]])
@@ -160,7 +161,7 @@ enum Shots {
             let long = (1...24).map { "rm ~/Downloads/holiday-\($0).zip" }.joined(separator: "\n")
             w = NSWindow(contentViewController: NSHostingController(rootView: ConfirmPill(
                 summary: name.hasSuffix("long") ? "Juno wants to tidy up Downloads." : "Juno wants to list files in Downloads.", exactly: name.hasSuffix("long") ? long : "ls -lt ~/Downloads",
-                remaining: 104, total: 120, onApprove: { _ in }, onCancel: {}
+                remaining: 104, who: "Juno", onApprove: { _ in }, onCancel: {}
             ).padding(40).background(isDark ? srgb(0x1B1D22) : srgb(0xC9D3DE)).environment(\.colorScheme, scheme)))
             w.styleMask = [.borderless]
             w.appearance = appearance
@@ -290,14 +291,7 @@ enum Shots {
     }
 
     private static func configurePopoverShot(name: String, state: AppState) {
-        if name == "popover-demo" {
-            state.provider = "Demo"
-            state.model = "demo"
-            state.tasks = []
-            state.chatgptSignIn = .chatgpt
-            state.keyIsSaved = { _ in false }
-            state.overlay.model.micLevel = 0.0
-        } else if name == "popover-idle" {
+        if name == "popover-idle" {
             state.label = .idle
             state.tasks = state.tasks.filter { $0.state != "active" }
             state.overlay.model.micLevel = 0.0
@@ -519,8 +513,8 @@ enum Shots {
             .background(isDark ? srgb(0x121520) : srgb(0xE8E2D6))
     }
 
-    /// High-resolution close-up of the overlapping `[Avatar(ring)]⫘[ModelLogo]` chips,
-    /// status ring states, and 26pt approval-header stack in dark & light Liquid Glass.
+    /// High-resolution close-up of the faces and logos,
+    /// status outlines, and 26pt approval-header stack in dark & light Liquid Glass.
     @MainActor private static func chipsZoomPreviewCanvas(isDark: Bool) -> some View {
         let backdrop = LinearGradient(
             colors: isDark
@@ -540,7 +534,7 @@ enum Shots {
 
         let sampleActors: [ActorSeen] = [
             ActorSeen(id: "ai:antigravity:neon", name: "Neon", voice: "am_michael", working_on: "Reviewing actor stack", speaking: true, provider: "antigravity"),
-            ActorSeen(id: "live:claude:1", name: "Claude Code · ai-command-center", voice: "af_heart", working_on: "Updating avatar ring", speaking: false, provider: "claude"),
+            ActorSeen(id: "live:claude:1", name: "Claude Code · ai-command-center", voice: "af_heart", working_on: "Updating avatar outline", speaking: false, provider: "claude"),
             ActorSeen(id: "live:t3:2", name: "T3 Code", voice: "af_bella", working_on: "Building release", speaking: false, provider: "t3-code"),
             ActorSeen(id: "live:codex:3", name: "Codex", voice: "am_adam", working_on: nil, speaking: false, provider: "openai"),
             ActorSeen(id: "ai:claude:ada", name: "Ada", voice: "bf_emma", working_on: "Waiting on Press Search", speaking: false, provider: "claude"),
@@ -566,7 +560,7 @@ enum Shots {
                 Divider().overlay(P.hairline)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("STATUS RINGS (NO FLOATING DOTS)")
+                    Text("STATUS OUTLINES")
                         .font(.system(size: 9.5, weight: .semibold))
                         .tracking(0.6)
                         .foregroundStyle(P.ink3)
@@ -715,7 +709,7 @@ enum Shots {
 
     /// Visual proof showcase for V80-16M:
     /// 1. Raycast-craft Settings window (`Search settings…` + Active Profile row + 2-card `Characters` vs `Globs` picker).
-    /// 2. Side-by-side live `ActorIdentityStack` strip comparing Characters vs Globs (status rings + lip-sync + provider overlap).
+    /// 2. Side-by-side live `ActorIdentityStack` strip comparing Characters vs Globs (status outlines, speech and logos).
     /// 3. Native Kliourr Globs silhouettes & expressive eye emotions strip.
     private static func globsVsCharactersPreviewCanvas(state: AppState, isDark: Bool) -> some View {
         let backdrop = LinearGradient(
@@ -798,7 +792,6 @@ enum Shots {
                         SettingsSection(title: "Behavior") {
                             SettingsRow(title: "Input mode") {
                                 ModeSegments(mode: .constant(.background), driveAllowed: true)
-                                    .frame(width: 290)
                             }
                             SettingsToggleRow(title: "Show the buddy", isOn: .constant(true))
                             SettingsToggleRow(title: "Follow my cursor when idle", isOn: .constant(true))
@@ -893,7 +886,6 @@ enum Shots {
                                         size: 42,
                                         speaking: spec.speaking,
                                         speechLevel: spec.speaking ? 0.7 : 0,
-                                        circularFrame: false,
                                         lookOverride: CGPoint(x: 0.25, y: -0.05),
                                         mouthOverride: spec.speaking ? 0.55 : nil
                                     )
@@ -925,10 +917,7 @@ enum Shots {
     /// Sample tasks shaped like the design mock. Never saved to disk.
     static func sample() -> AppState {
         let s = AppState.shared
-        s.keyIsSaved = { _ in true }  // the sample has a working model: no Keychain read, no offer
-        s.provider = "OpenAI"
-        s.model = "gpt-6-luna"
-        s.chatgptSignIn = .missing  // and the Codex CLI is never run for a shot
+        s.keyIsSaved = { _ in true }  // no Keychain read
         s.status = .connected
         s.label = .waiting
         s.mode = .background

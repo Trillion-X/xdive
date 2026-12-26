@@ -76,12 +76,12 @@ struct JoinedCard: View {
 
     @ViewBuilder private var faces: some View {
         if let only {
-            let (harness, model) = ActiveActors.harnessAndModel(for: only)
-            ActorIdentityStack(actorId: only.id, size: Self.face, provider: only.provider, harness: harness, model: model)
+            let harness = ActiveActors.harnessAndModel(for: only).harness
+            ActorIdentityStack(actorId: only.id, size: Self.face, provider: only.provider, harness: harness)
         } else {
-            HStack(spacing: -10) {
+            HStack(spacing: -3) {
                 ForEach(arrivals.actors.prefix(Self.mostFaces)) { actor in
-                    LivingActorAvatar(actorId: actor.id, size: Self.face, showCornerBadge: false)
+                    LivingActorAvatar(actorId: actor.id, size: Self.face)
                         .transition(.scale(scale: Theme.Motion.reduce ? 1 : 0.5).combined(with: .opacity))
                 }
             }

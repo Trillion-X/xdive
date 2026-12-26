@@ -54,7 +54,7 @@ import Testing
 
     @Test func whatThePersonPicksInSettingsBeginsAtOnce() {
         let (state, starts) = app(.background)
-        state.consent.accept(state.shownRecipients)
+        state.consent.accept(state.recipients)
         (state.privateApp, state.captureMode) = ("Notes", .app)
         for change in [{ state.captureMode = .screen }, { state.captureMode = .app }, { state.privateApp = "Mail" }] {
             state.session = session(.background, .app, "Notes")
@@ -78,7 +78,6 @@ import Testing
         store.removePersistentDomain(forName: suite)
         let state = AppState(store: store)
         state.keyIsSaved = { _ in false }
-        state.chatgptSignIn = .chatgpt  // no `codex` process in tests
         state.mode = mode
         state.brainURL = "ws://127.0.0.1:8765/v1/session"
         state.autoStartBrain = true
@@ -90,13 +89,14 @@ import Testing
 
     @Test func thePersonHearsItOnceAndTheirPressLetsAIsWorkAgain() throws {
         let (state, starts) = app(.dryRun)
-        state.consent.accept(state.shownRecipients)
+        state.consent.accept(state.recipients)
         let session = self.session(.dryRun)
         state.session = session
         state.wire(session)
         session.handle(try heard(#"{"type":"mode.held","id":"evt_1","ts":1,"data":{"mode":"dry-run"}}"#))
         let model = state.overlay.model, notice = try #require(model.notice)
-        #expect(notice.button == "Keep mouse")
+        #expect(notice.text == "Your AIs can't click or type right now.")
+        #expect(notice.button == "Let them")
         model.answerNotice(true)
         #expect(model.notice != nil && state.mode == .dryRun, "a press that was already on its way counts for nothing")
         model.clock = { BuddyModel.now + 1 }
@@ -136,7 +136,7 @@ import Testing
     }
 
     @Test func settingsSaysWhyOnlyInPreview() {
-        #expect(SettingsGeneralPane.whyNothingIsClicked(in: .dryRun)?.contains("Choose Keep mouse") == true)
+        #expect(SettingsGeneralPane.whyNothingIsClicked(in: .dryRun)?.contains("Choose In the background") == true)
         for mode in [InputMode.background, .guide, .drive] { #expect(SettingsGeneralPane.whyNothingIsClicked(in: mode) == nil) }
     }
 
@@ -147,23 +147,13 @@ import Testing
         for start in ["state.ask(", "sendText(", "steerPeers(", "state.mode", "replay"] { #expect(!history.contains(start), "\(start)") }
     }
 
-    /// With no key, no plan and no local model xDive picks the Demo model itself. Settings showed "Keep mouse", and the session got Preview.
-    @Test func aNewcomerWithTheDemoModelGetsTheModeSettingsShows() {
+    @Test func theSessionGetsTheModeSettingsShows() {
         let (state, _) = app(.background)
-        state.useDemoModel()
         for mode in [InputMode.background, .guide, .dryRun] {
             state.mode = mode
             #expect(state.effectiveMode == mode)
         }
         #expect(state.confirmRisky, "risky steps still ask")
-    }
-
-    @Test func theDemoStillOnlyPlans() {
-        let (state, _) = app(.background)
-        state.useDemoModel()
-        state.consent = Disclosure.Consent()
-        state.runDemo()
-        #expect(state.effectiveMode == .dryRun && state.mode == .background)
     }
 
     /// Who had 2 saved, when it was how long a question flashed up, gets the 20 seconds too.

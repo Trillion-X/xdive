@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ScreenLookMacChrome
 import CoreGraphics
 import Foundation
@@ -1314,7 +1315,7 @@ public final class StickerDirectOverlayController: ObservableObject {
 
     public private(set) var windows: [StickerOverlayWindow] = []
     private(set) var monitors: [Any] = []
-    private(set) var screenObserver: NSObjectProtocol?
+    private(set) var screenObserver: AnyCancellable?
     private let transport: HTTPTransport
 
     /// What this Mac is asked. Tests answer for it.
@@ -1468,19 +1469,14 @@ public final class StickerDirectOverlayController: ObservableObject {
                     return event
                 },
             ].compactMap { $0 }
-            screenObserver = NotificationCenter.default.addObserver(
-                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    for window in self.windows { self.close(window) }
-                    self.settle()
-                }
+            screenObserver = Displays.onMove { [weak self] in
+                guard let self else { return }
+                for window in self.windows { self.close(window) }
+                self.settle()
             }
         } else if !on {
             monitors.forEach(NSEvent.removeMonitor)
             monitors = []
-            if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
             screenObserver = nil
         }
     }
@@ -1677,7 +1673,7 @@ public final class StickerDirectOverlayController: ObservableObject {
 
 }
 
-private struct StickerDirectOverlaySurfaceView: View {
+struct StickerDirectOverlaySurfaceView: View {
     @ObservedObject var controller: StickerDirectOverlayController
     let display: DisplayGeometry
 
@@ -1842,7 +1838,7 @@ public final class StickerMediaPickerModel: ObservableObject {
             guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 remoteResults = []
                 isLoading = false
-                errorMessage = "Could not load live \(kind)s right now."
+                errorMessage = "The \(kind)s didn't load"
                 return
             }
             let decoded = try JSONDecoder().decode(StickerSearchEnvelope.self, from: data)
@@ -1854,7 +1850,7 @@ public final class StickerMediaPickerModel: ObservableObject {
             if !Task.isCancelled, fetchGeneration == generation {
                 remoteResults = []
                 isLoading = false
-                errorMessage = "Live \(kind) search unavailable."
+                errorMessage = "The \(kind)s didn't load"
             }
         }
     }
@@ -1906,10 +1902,6 @@ public struct StickerGifMemePickerView: View {
                     .foregroundStyle(Theme.Palette.ink3)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-
-            Text("Click one and it's on your screen. Point at it there to move it, change its size or take it off.")
-                .font(.system(size: 10.5))
-                .foregroundStyle(Theme.Palette.ink3)
         }
         .onAppear {
             model.scheduleFetch(immediate: true)
@@ -1972,19 +1964,12 @@ public struct StickerGifMemePickerView: View {
                 }
             }
         } else if model.isLoading {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Loading \(model.selectedTab == .gifs ? "animated GIFs" : "viral memes")...")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.Palette.ink3)
-            }
-            .frame(maxWidth: .infinity, minHeight: 120)
+            WaitRing().frame(maxWidth: .infinity, minHeight: 236)
         } else if model.remoteResults.isEmpty {
-            Text(nothingFound)
-                .multilineTextAlignment(.center)
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.Palette.ink3)
-                .frame(maxWidth: .infinity, minHeight: 120)
+            EmptyPlace(model.errorMessage ?? "Nothing found", symbol: model.errorMessage == nil ? "magnifyingglass" : "wifi.slash", press: model.errorMessage == nil ? nil : "Try again", isSmall: true) {
+                model.scheduleFetch(immediate: true)
+            }
+            .frame(minHeight: 236)
         } else {
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(model.remoteResults) { item in
@@ -1992,11 +1977,6 @@ public struct StickerGifMemePickerView: View {
                 }
             }
         }
-    }
-
-    private var nothingFound: String {
-        let q = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.errorMessage ?? (q.isEmpty ? "No results." : "No results for \"\(q)\".")
     }
 
     private func name(_ words: String) -> some View {

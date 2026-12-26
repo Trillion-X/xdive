@@ -134,7 +134,7 @@ import Testing
         #expect(loudSpeech <= 1.0)
     }
 
-    @Test func providerBrandResolvesAllOfficialProvidersAndAvatarCornerBadges() {
+    @Test func providerBrandResolvesAllOfficialProviders() {
         #expect(ProviderBrand.resolve("OpenAI") == .openai)
         #expect(ProviderBrand.resolve("ChatGPT plan") == .openai)
         #expect(ProviderBrand.resolve("codex") == .openai)
@@ -157,35 +157,17 @@ import Testing
         #expect(ProviderBrand.infer(actorId: "ai:gemini:c", actorName: "Mina") == .gemini)
         #expect(ProviderBrand.infer(actorId: "actor:opencode:1", actorName: "OpenCode in xdive") == .opencode)
 
-        let ada = LivingActorAvatar(actorId: "Ada", size: 22, provider: "claude")
-        let theo = LivingActorAvatar(actorId: "Theo", size: 22, provider: "openai")
-        let mina = LivingActorAvatar(actorId: "Mina", size: 22, provider: "gemini")
-        #expect(ada.resolvedBrand == .anthropic)
-        #expect(theo.resolvedBrand == .openai)
-        #expect(mina.resolvedBrand == .gemini)
-        #expect(ada.showCornerBadge == true)
-        #expect(ada.statusRing == nil)
     }
 
     @MainActor
-    @Test func statusRingAndOverlappingActorIdentityStackRenderCleanlyAcrossStates() throws {
-        // Explicit status ring widths enforce a clear visual hierarchy across states.
-        #expect(ActorAvatarStatus.speaking.ringWidth == 1.75)
-        #expect(ActorAvatarStatus.needsYou.ringWidth == 1.75)
-        #expect(ActorAvatarStatus.working.ringWidth == 1.5)
-        #expect(ActorAvatarStatus.idle.ringWidth == 1.0)
-
-        // Overlap geometry: 30% of diameter -> 7pt at 22pt chips, 8pt at 26pt approval headers.
-        #expect(ActorIdentityStack.overlap(for: 22) == 7)
-        #expect(ActorIdentityStack.overlap(for: 26) == 8)
-
+    @Test func aLogoHasItsOwnSpaceBesideTheFace() throws {
         let claudeStack = ActorIdentityStack(actorId: "Claude Code", size: 22, status: .working, provider: "claude")
         #expect(claudeStack.resolvedBrand == .anthropic)
-        #expect(claudeStack.totalWidth == 37)
+        #expect(abs(claudeStack.totalWidth - claudeStack.size * 1.92) < 0.001)
 
         let neonStack = ActorIdentityStack(actorId: "Neon", size: 26, status: .speaking, speechLevel: 0.6, provider: "antigravity")
         #expect(neonStack.resolvedBrand == .antigravity)
-        #expect(neonStack.totalWidth == 44)
+        #expect(abs(neonStack.totalWidth - neonStack.size * 1.92) < 0.001)
 
         let unknownStack = ActorIdentityStack(actorId: "MysteryBot", size: 22, status: .idle, provider: nil)
         #expect(unknownStack.resolvedBrand == nil)
@@ -195,18 +177,6 @@ import Testing
         #expect(customStack.resolvedBrand == nil)
         #expect(customStack.totalWidth == 22)
 
-        let ringedAvatar = LivingActorAvatar(
-            actorId: "Ada",
-            size: 22,
-            speaking: true,
-            provider: "claude",
-            showCornerBadge: false,
-            statusRing: .speaking
-        )
-        #expect(ringedAvatar.showCornerBadge == false)
-        #expect(ringedAvatar.statusRing == .speaking)
-
-        // Render all 4 status rings + overlapping stacks in dark and light modes via ImageRenderer.
         let specimens: [(String, String?, ActorAvatarStatus, CGFloat)] = [
             ("Neon", "antigravity", .speaking, 22),
             ("Ada", "claude", .needsYou, 26),
@@ -224,6 +194,47 @@ import Testing
                 renderer.scale = 2
                 let cg = try #require(renderer.cgImage, "failed to render ActorIdentityStack(\(actorId), \(status)) in \(scheme)")
                 #expect(cg.width >= Int(size * 2) && cg.height >= Int(size * 2))
+            }
+        }
+    }
+
+    /// Compare the entire logo column with the maker's own image, including all its clear space.
+    @MainActor @Test func logosKeepTheirOwnShape() async throws {
+        for provider in ["qwen", "antigravity", "claude", "openai", "t3-code"] {
+            for scheme in [ColorScheme.light, .dark] {
+                // Start from the asset, so a disc added to ProviderLogoView itself also fails.
+                let original: NSImage
+                switch AppIcons.shared.source(of: provider) {
+                case .logo(let brand):
+                    original = try #require(ProviderLogoAssets.image(for: brand, isDark: scheme == .dark))
+                case .app(let path):
+                    _ = AppIcons.shared.picture(ofAppAt: path, size: 18)
+                    await AppIcons.shared.settle()
+                    original = try #require(AppIcons.shared.picture(ofAppAt: path, size: 18))
+                case .symbol:
+                    Issue.record("Missing logo for \(provider)")
+                    continue
+                }
+                let mask = Image(nsImage: original).renderingMode(.template).resizable().interpolation(.high)
+                    .scaledToFit().foregroundStyle(.black).frame(width: 18, height: 18)
+                let bare = try AvatarCutOutTests.pixels(mask.frame(width: 28, height: 33), scheme)
+                for status in ActorAvatarStatus.allCases {
+                    let stack = ActorIdentityStack(actorId: "test", size: 25, status: status, harness: provider)
+                    try #require(stack.badgeCount == 1)
+                    let actual = try AvatarCutOutTests.pixels(stack.padding(4).environment(\.avatarStyleOverride, .illustratedCharacter), scheme)
+                    // The stack is 25 + 5 + 18, padded by 4. In the rightmost 25pt the icon is centred at x = 43.
+                    try #require(actual.count == 112 * 66 * 4 && bare.count == 56 * 66 * 4)
+                    var different = 0, visible = 0
+                    for y in 0..<66 {
+                        for x in 0..<50 {
+                            let i = (y * 112 + x + 62) * 4, j = (y * 56 + x + 4) * 4
+                            let ink = actual[i] < 228 || actual[i+1] > 27 || actual[i+2] < 228
+                            if ink && bare[j] > 250 { different += 1 }
+                            if ink && bare[j] < 30 { visible += 1 }
+                        }
+                    }
+                    #expect(different < 8 && visible > 10, "\(provider) \(scheme) \(status): \(different) pixels")
+                }
             }
         }
     }
@@ -312,7 +323,6 @@ import Testing
                 size: 48,
                 speaking: true,
                 speechLevel: 0.7,
-                circularFrame: false,
                 lookOverride: CGPoint(x: 0.35, y: -0.15),
                 mouthOverride: 0.55
             )
@@ -345,13 +355,13 @@ import Testing
     }
 
     @MainActor
-    @Test func actorIdentityStackRendersQwenPurpleOverlappingSecondCircleWithIdenticalGeometry() throws {
+    @Test func qwenHasTheSameSpaceAndKeepsItsPurple() throws {
         // Explicit "qwen" and Qwen4 MLX model IDs must resolve the shared Qwen logo
-        // with the exact same 2-circle overlapping width as Claude/Antigravity/OpenAI.
+        // with the exact same width as Claude/Antigravity/OpenAI.
         let qwenStack = ActorIdentityStack(actorId: "Coordinator", size: 22, status: .idle, provider: "qwen")
         #expect(qwenStack.resolvedBrand == ProviderBrand("qwen"))
         #expect(qwenStack.hasProviderBadge == true)
-        #expect(qwenStack.totalWidth == 37)
+        #expect(abs(qwenStack.totalWidth - qwenStack.size * 1.92) < 0.001)
 
         let qwenModelStack = ActorIdentityStack(
             actorId: "Coordinator",
@@ -362,7 +372,7 @@ import Testing
         )
         #expect(qwenModelStack.resolvedBrand == ProviderBrand("qwen"))
         #expect(qwenModelStack.hasProviderBadge == true)
-        #expect(qwenModelStack.totalWidth == 44)
+        #expect(abs(qwenModelStack.totalWidth - qwenModelStack.size * 1.92) < 0.001)
 
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let view = ActorIdentityStack(actorId: "Coordinator", size: 22, status: .idle, provider: "qwen")
@@ -371,11 +381,9 @@ import Testing
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2
             let cg = try #require(renderer.cgImage, "failed to render Qwen ActorIdentityStack in \(scheme)")
-            // 37pt @2x = 74px wide (two overlapping 22pt circles, NOT single 22pt = 44px circle!)
-            #expect(cg.width >= 72, "expected 2-circle width (~74px @2x), got \(cg.width)")
+            #expect(abs(CGFloat(cg.width) - qwenStack.totalWidth * 2) <= 1)
             #expect(cg.height >= 44)
 
-            // Verify Qwen purple (#615CED) pixels actually render inside the right overlapping circle
             let rep = NSBitmapImageRep(cgImage: cg)
             var purplePixels = 0
             for y in 0..<cg.height {
@@ -390,7 +398,7 @@ import Testing
                     }
                 }
             }
-            #expect(purplePixels >= 12, "expected visible Qwen purple mark pixels in right circle (\(scheme)), found \(purplePixels)")
+            #expect(purplePixels >= 12, "expected visible Qwen purple mark pixels beside the face (\(scheme)), found \(purplePixels)")
         }
     }
 

@@ -8,6 +8,22 @@ import XdiveCore
 
 /// In the same suite as the other window tests, because two windows that take the focus at once disturb each other.
 extension OpenedScreensTests {
+    @Test func checkAgainFetchesTheInbox() async throws {
+        let state = try sampleState()
+        state.controlSocketSend = { _, request, _ in
+            guard request["op"] as? String == "drop_list" else { return ["ok": false] }
+            return ["ok": true, "drops": [["drop_id": "fresh", "from_actor_id": "actor:maya", "to_actor_id": "actor:local",
+                     "payload_kind": "note", "delivered_channel": "inbox", "acked": false, "payload": ["text": "Hello"]]]]
+        }
+        try await withAScreenReader {
+            let window = hidden(PopoverView(state: state).dropsInboxPopoverView, size: CGSize(width: 320, height: 240))
+            try await settle(window)
+            try press("Check again", in: window.contentView)
+            try await settle(window)
+            #expect(state.dropsInbox.first?.id == "fresh")
+        }
+    }
+
     /// Reads the heading each pane draws, not the name of the pane that was asked for.
     @Test func everyPaneOpensAsItself() async throws {
         try await withAScreenReader {
@@ -16,9 +32,8 @@ extension OpenedScreensTests {
             for pane in SettingsView.Pane.allCases {
                 navigation.navigate(to: pane)
                 try await settle(window, 12)
-                let words = labels(in: window.contentView)
-                let drawn = SettingsView.Pane.allCases.filter { heading in words.contains { $0.contains(heading.subtitle) } }
-                #expect(drawn == [pane])
+                let headings = labels(in: window.contentView, role: "AXHeading")
+                #expect(SettingsView.Pane.allCases.filter { headings.contains($0.rawValue) } == [pane])
                 #expect(ScreenOpener().row(pane.address)?.title == pane.rawValue)
             }
         }
@@ -29,7 +44,8 @@ extension OpenedScreensTests {
         let navigation = SettingsNavigationState(selectedPane: .privacy)
         let window = hidden(SettingsView(state: state, navigation: navigation), size: CGSize(width: 820, height: 600))
         try await settle(window, 12)
-        func note() -> NSTextField? { views(NSTextField.self, in: window.contentView).first { $0.placeholderString?.hasPrefix("One line") == true } }
+        // The page's only field; the other one is the search in the sidebar.
+        func note() -> NSTextField? { views(NSTextField.self, in: window.contentView).first { $0.convert($0.bounds, to: nil).minX > 300 } }
         let field = try #require(note())
         window.makeFirstResponder(field)
         let editor = try #require(window.firstResponder as? NSTextView)
@@ -37,12 +53,14 @@ extension OpenedScreensTests {
         let scroll = try #require(field.enclosingScrollView)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: 200))
         try await settle(window)
-        for _ in 0..<3 {
-            state.objectWillChange.send()
-            try await settle(window)
+        let kept = try await keepsTheFocus(field, in: window) {
+            for _ in 0..<3 {
+                state.objectWillChange.send()
+                try await settle(window)
+            }
         }
+        #expect(kept)
         #expect(note() === field && field.stringValue == "remember this")
-        #expect(window.firstResponder === editor)
         #expect(scroll.contentView.bounds.origin.y == 200)
 
         // Another pane and back: what was typed belongs to Settings and stays.
@@ -74,16 +92,30 @@ extension OpenedScreensTests {
             ("problem", { (state.answer, state.answerIsProblem) = ("It broke", true) }, { (state.answer, state.answerIsProblem) = (nil, false) }),
         ]
         for card in cards {
-            card.show()
-            try await settle(window)
-            #expect(view.fittingSize.height > quiet + 10, "\(card.name) did not show")
-            card.hide()
-            try await settle(window, 12)
-            #expect(view.fittingSize.height == quiet, "\(card.name) stayed")
+            let kept = try await keepsTheFocus(field, in: window) {
+                card.show()
+                try await settle(window)
+                #expect(view.fittingSize.height > quiet + 10, "\(card.name) did not show")
+                card.hide()
+                try await settle(window, 12)
+                #expect(view.fittingSize.height == quiet, "\(card.name) stayed")
+            }
+            #expect(kept, "\(card.name) took the focus")
             #expect(views(NSTextField.self, in: view).first === field && field.stringValue == "hello there", "\(card.name)")
-            #expect(window.firstResponder === editor, "\(card.name) took the focus")
         }
     }
+}
+
+/// Whether the field still has the focus after `happening`. A text field that gets it in another window takes it away from this
+/// one, and tests run side by side, so losing it once proves nothing. What `happening` takes away, it takes every time.
+@MainActor private func keepsTheFocus(_ field: NSTextField, in window: NSWindow, while happening: () async throws -> Void) async throws -> Bool {
+    for _ in 0..<5 {
+        if (window.firstResponder as? NSTextView)?.delegate !== field { window.makeFirstResponder(field) }
+        let editor = try #require(window.firstResponder as? NSTextView)
+        try await happening()
+        if window.firstResponder === editor { return true }
+    }
+    return false
 }
 
 /// SwiftUI describes its views only while something like a screen reader asks. It is one switch for the whole run and
@@ -102,12 +134,12 @@ extension OpenedScreensTests {
 }
 
 /// What a screen reader would say for each thing in the view.
-@MainActor func labels(in element: Any?, depth: Int = 0) -> [String] {
+@MainActor func labels(in element: Any?, role: String? = nil, depth: Int = 0) -> [String] {
     guard let element = element as? NSObject, depth < 60 else { return [] }
     func ask(_ name: String) -> Any? {
         let question = NSSelectorFromString(name)
         return element.responds(to: question) ? element.perform(question)?.takeUnretainedValue() : nil
     }
-    let own = ["accessibilityLabel", "accessibilityValue"].compactMap { ask($0) as? String }
-    return own + ((ask("accessibilityChildren") as? [Any]) ?? []).flatMap { labels(in: $0, depth: depth + 1) }
+    let own = role == nil || ask("accessibilityRole") as? String == role ? ["accessibilityLabel", "accessibilityValue"].compactMap { ask($0) as? String } : []
+    return own + ((ask("accessibilityChildren") as? [Any]) ?? []).flatMap { labels(in: $0, role: role, depth: depth + 1) }
 }

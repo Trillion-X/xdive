@@ -907,6 +907,18 @@ fn the_owners_rules_count_when_xdives_own_questions_are_off() {
 }
 
 #[test]
+fn the_person_sees_the_draft_but_the_caller_does_not_get_it_back() {
+    let mut send = thing("AXButton", "Send", 20, 20, 70, 20);
+    send["windowGroup"] = json!("1:0");
+    let mut to = thing("AXTextField", "To", 20, 60, 70, 20);
+    to["windowGroup"] = json!("1:0");
+    to["value"] = json!("ana@example.com");
+    let app = App::with_rules(vec![send, to], r#"{"rules":[{"tool_id":"message_send","label":"Mail","decision":"ask"}]}"#);
+    assert_eq!(app.act("click Send"), declined("Press \"Send\" (your rule: Mail)"));
+    assert_eq!(app.seen(), ["Press \"Send\" (your rule: Mail)\nTo: ana@example.com?"]);
+}
+
+#[test]
 fn a_question_is_short_whatever_is_typed() {
     let app = App::open(bank());
     app.state.computer_rpc().sync_session_config(Some("background"), Some("Mail"), None);
@@ -1577,7 +1589,7 @@ fn an_ai_cannot_end_the_persons_preview_or_guide() {
         for wanted in ["background", "drive"] {
             let ask = json!({ "mode": wanted, "drive_consent": true }).as_object().unwrap().clone();
             let Err(DaemonError::Forbidden(why)) = hub.op_mode(&ask) else { panic!("{picked} became {wanted}") };
-            assert!(why.contains(name) && why.contains("General, Input mode") && why.contains("\"Keep mouse\""), "{why}");
+            assert!(why.contains(name) && why.contains("General, Input mode") && why.contains("\"In the background\""), "{why}");
         }
         assert_eq!(hub.op_mode(&Map::new()).unwrap()["mode"], picked);
         assert_eq!(hub.op_mode(&json!({ "mode": picked }).as_object().unwrap().clone()).unwrap()["mode"], picked);

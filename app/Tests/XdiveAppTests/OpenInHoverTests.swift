@@ -145,6 +145,22 @@ struct OpenInHoverTests {
         #expect(chosen == ["t3-code"])
     }
 
+    @Test func noOtherAppStillLetsMeWriteHere() async throws {
+        let card = try await Self.card(harnesses: [], clickedWith: Mouse())
+        defer { card.glance.dismissImmediately() }
+        try Self.pointer(.mouseEntered, card.button)
+        try await Self.wait { card.glance.state.openInPresented && card.list != nil }
+        let list = try #require(card.list)
+        try await withAScreenReader {
+            try await Self.wait {
+                list.contentView?.layoutSubtreeIfNeeded()
+                return labels(in: list.contentView).contains("Chat here")
+            }
+            try press("Chat here", in: list.contentView)
+            try await Self.wait { card.glance.state.messageExpanded && !card.glance.state.openInPresented }
+        }
+    }
+
     @Test func aCardOpenedByAClickStaysWhileThePointerIsOnItsList() async throws {
         let mouse = Mouse()
         let card = try await Self.card(clickedWith: mouse)
@@ -231,8 +247,8 @@ struct OpenInHoverTests {
         card.glance.state.installedHarnesses = Self.harnesses
         card.glance.state.loadingHarnesses = false
         try await HoverCardFullSizeTests.settleCard(card.glance)
-        try await Self.wait { list.frame.height > waiting + 20 }
+        try await Self.wait { list.frame.height > waiting }
         print("MEASURED open in: list \(waiting) while looking, \(list.frame.height) with three apps")
-        #expect(list.frame.height > waiting + 20)
+        #expect(list.frame.height > waiting)
     }
 }

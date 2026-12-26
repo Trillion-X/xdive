@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon
+import Combine
 import Foundation
 import XdiveCore
 
@@ -1013,6 +1014,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         private let lock = NSLock()
         private var strips: [CGRect] = []
         private var watching = false
+        @MainActor private var screens: AnyCancellable?
 
         var current: [CGRect] {
             lock.lock()
@@ -1026,10 +1028,7 @@ public final class SecureFieldMask: @unchecked Sendable {
 
         @MainActor private func watch() {
             refresh()
-            NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
-                                                   object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { self.refresh() }
-            }
+            screens = Displays.onMove { self.refresh() }
         }
 
         @MainActor private func refresh() {

@@ -89,8 +89,9 @@ import Testing
         #expect(try #require(model.pillRect ?? taken(model).first).intersects(bar))
         model.isPenOut = true
         model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20, who: "Kai")
-        let places = taken(model, atLeast: 2)
-        #expect(places.count == 2 && places.allSatisfy { !$0.intersects(bar) && $0.minY > 0 }, "\(places)")
+        let places = taken(model)
+        let card = try #require(model.cardRect)
+        #expect(places == [card] && !card.intersects(bar) && card.minY > 0, "\(places)")
     }
 
     @Test func twoAtOnceAreBothAnswered() {

@@ -22,6 +22,7 @@ part, on every pull request (macOS and Linux). It stops at the first problem:
 | Lint | `make ci-lint` | `ruff check`, `ruff format --check` |
 | Schema | `make ci-schema` | the protocol schema is valid, its examples validate, the Swift client agrees with it |
 | Python | `make ci-python` | the tests of the build scripts and tools |
+| Service | `make ci-service` | the engines are built, then `cargo test` of the service runs (CI does it on Linux) |
 | Swift | `make ci-swift` | `swift build` and `swift test` (macOS only) |
 | Security | `make ci-security` | gitleaks on the full history; pip-audit on the check tools' lock; cargo-deny (advisories, licenses, crates.io only); actionlint, zizmor and the workflow policy; the leak scan |
 

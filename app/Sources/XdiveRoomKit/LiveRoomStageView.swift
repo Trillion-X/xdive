@@ -250,7 +250,7 @@ private struct RoomOver: View {
         VStack(spacing: 32) {
             Spacer()
             HStack(spacing: 12) {
-                ForEach(room.people.prefix(4)) { RingedFace(room: room, peer: $0, mood: .asleep, size: 56) }
+                ForEach(room.people.prefix(4)) { PeerFace(room: room, peer: $0, mood: .asleep, size: 56) }
             }
             .accessibilityHidden(true)
             Text(line).font(look.font(.display)).foregroundStyle(look.inkColor).multilineTextAlignment(.center).padding(.horizontal, 32)

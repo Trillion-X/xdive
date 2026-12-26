@@ -26,70 +26,6 @@ import XdiveCore
         return try #require(ctx.makeImage())
     }
 
-    @Test func ambientRingSpecDifferentiatesIdleWorkingNeedsYouAndSpeakingAndHonorsReduceMotion() {
-        // 1. Idle: calm hairline ring, strictly 0 Hz, zero halo.
-        let idle = ActorAmbientRingSpec.sample(status: .idle, time: 1.25, speechLevel: 0.8, reduceMotion: false)
-        #expect(idle.isAnimated == false)
-        #expect(idle.frameInterval == 0)
-        #expect(idle.innerStrokeWidth == 1.0)
-        #expect(idle.pulseScale == 1.0)
-        #expect(idle.haloOpacity == 0)
-        #expect(idle.showsOrbitalSheen == false)
-        #expect(idle.showsAmberPulse == false)
-        #expect(idle.showsAudioEchoRing == false)
-
-        // 2. Working: subtle smooth living pulse + rotating orbital activity sheen.
-        let workStart = ActorAmbientRingSpec.sample(status: .working, time: 0.0, reduceMotion: false)
-        let workHalf = ActorAmbientRingSpec.sample(
-            status: .working,
-            time: ActorAmbientRingSpec.workingOrbitPeriod * 0.5,
-            reduceMotion: false
-        )
-        #expect(workStart.isAnimated == true)
-        #expect(workStart.frameInterval > 0)
-        #expect(workStart.showsOrbitalSheen == true)
-        #expect(workStart.orbitalAngleDegrees < 1.0)
-        #expect(abs(workHalf.orbitalAngleDegrees - 180.0) < 1.0)
-        #expect(workHalf.pulseScale > workStart.pulseScale)
-        #expect(workStart.haloOpacity > 0 && workHalf.haloOpacity > 0)
-
-        let workReduced = ActorAmbientRingSpec.sample(status: .working, time: 1.0, reduceMotion: true)
-        #expect(workReduced.isAnimated == false)
-        #expect(workReduced.frameInterval == 0)
-        #expect(workReduced.showsOrbitalSheen == true)
-
-        // 3. NeedsYou: warm amber breathing pulse.
-        let attnStart = ActorAmbientRingSpec.sample(status: .needsYou, time: 0.0, reduceMotion: false)
-        let attnPeak = ActorAmbientRingSpec.sample(
-            status: .needsYou,
-            time: ActorAmbientRingSpec.needsYouBreathPeriod * 0.5,
-            reduceMotion: false
-        )
-        #expect(attnStart.isAnimated == true)
-        #expect(attnStart.showsAmberPulse == true)
-        #expect(attnPeak.pulseScale > attnStart.pulseScale + 0.10)
-        #expect(attnStart.haloOpacity > attnPeak.haloOpacity)
-
-        let attnReduced = ActorAmbientRingSpec.sample(status: .needsYou, time: 0.9, reduceMotion: true)
-        #expect(attnReduced.isAnimated == false)
-        #expect(attnReduced.showsAmberPulse == true)
-
-        // 4. Speaking: crisp audio-reactive ring driven by speechLevel (and resilient to NaN).
-        let speakQuiet = ActorAmbientRingSpec.sample(status: .speaking, time: 0.0, speechLevel: 0.05, reduceMotion: false)
-        let speakLoud = ActorAmbientRingSpec.sample(status: .speaking, time: 0.0, speechLevel: 0.95, reduceMotion: false)
-        let speakNaN = ActorAmbientRingSpec.sample(status: .speaking, time: .nan, speechLevel: .infinity, reduceMotion: false)
-        #expect(speakQuiet.isAnimated == true)
-        #expect(speakQuiet.showsAudioEchoRing == true)
-        #expect(speakLoud.innerStrokeWidth > speakQuiet.innerStrokeWidth)
-        #expect(speakLoud.pulseScale > speakQuiet.pulseScale)
-        #expect(speakLoud.haloOpacity > speakQuiet.haloOpacity)
-        #expect(speakNaN.pulseScale.isFinite && speakNaN.haloOpacity.isFinite)
-
-        let speakReduced = ActorAmbientRingSpec.sample(status: .speaking, time: 0.2, speechLevel: 0.9, reduceMotion: true)
-        #expect(speakReduced.isAnimated == false)
-        #expect(speakReduced.showsAudioEchoRing == true)
-    }
-
     @Test func surfaceProvidersDataContractLoadsCanonicalFourProvidersAndDemandTiersFromDisk() throws {
         let discoveredURL = try #require(
             ActorSurfaceProviderRegistry.discoverToolDataURL(),
@@ -178,7 +114,7 @@ import XdiveCore
         )
         #expect(cliProj.spokenName == "xdive")
         #expect(cliProj.status == .working)
-        #expect(cliProj.statusLabel == "Working")
+        #expect(cliProj.statusLabel == cliSubagent.working_on)
         #expect(cliProj.surfaceProviderID == "activity_canvas")
 
         // 2. Actor waiting for user approval -> "Waiting for you".
@@ -495,9 +431,9 @@ import XdiveCore
             #expect(thumbImg.height >= Int(ActorHoverGlanceCard.previewHeight * 2))
         }
 
-        // Render AmbientActorIdentityStack across all 4 states cleanly.
+        // Render ActorIdentityStack across all 4 states cleanly.
         for status in ActorAvatarStatus.allCases {
-            let stack = AmbientActorIdentityStack(
+            let stack = ActorIdentityStack(
                 actorId: "Neon",
                 size: 22,
                 status: status,

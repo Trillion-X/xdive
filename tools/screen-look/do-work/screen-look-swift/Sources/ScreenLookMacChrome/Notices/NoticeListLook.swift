@@ -82,7 +82,6 @@ public struct NoticeListLook: LookRows {
     public var header: NoticeTextLook
     /// The word for what somebody does now, beside their name.
     public var state: NoticeTextLook
-    public var empty: NoticeTextLook
     public var bell: NoticeTextLook
     public var badge: NoticeTextLook
     public var tile: Tile

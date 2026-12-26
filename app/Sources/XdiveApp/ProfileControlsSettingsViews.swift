@@ -50,64 +50,23 @@ struct PartyPresencePill: View {
     }
 }
 
-/// Reusable Screen Access mode selector body shared by `PartyPresencePill` and
-/// `PopoverView`'s `.screenLookHoverPopover(id: "hand", ...)` hover trigger.
+/// Who may come onto the screen: the same card at the hand in the menu and in Settings.
 struct PartyPresenceHoverContent: View {
     @ObservedObject var controller: PartyPresenceController
     var onSelectMode: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Screen access")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(P.ink3)
-                .padding(.horizontal, 8)
-                .padding(.top, 2)
-
-            ForEach(controller.availableModes) { item in
-                let selected = controller.mode == item.id
-                Button {
-                    onSelectMode?()
-                    Task { await controller.setMode(item.id) }
-                } label: {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: item.symbol)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(selected ? P.canopy : P.ink2)
-                            .frame(width: 16)
-                            .padding(.top, 2)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.plainLabel)
-                                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                                .foregroundStyle(P.ink)
-                            if !item.summary.isEmpty {
-                                Text(item.summary)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(P.ink3)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        Spacer(minLength: 6)
-                        if selected {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(P.canopy)
-                                .padding(.top, 2)
-                        }
+        MenuCard("Screen access", isNarrow: true) {
+            MenuCardLines {
+                ForEach(controller.availableModes) { mode in
+                    ScreenLookMenuRow(label: mode.plainLabel, symbol: mode.symbol, isSelected: controller.mode == mode.id) {
+                        onSelectMode?()
+                        Task { await controller.setMode(mode.id) }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
-                            .fill(selected ? P.glassWell : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous))
+                    .accessibilityHint(mode.summary)
                 }
-                .buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .frame(width: 248)
     }
 }
 
@@ -506,7 +465,7 @@ struct ProfileTriggersSettingsSection: View {
                     triggerEditorRow(isNew: false, itemID: item.id)
                 } else {
                     SettingsRow(
-                        title: item.label,
+                        title: item.displayLabel,
                         subtitle: "\(ScreenLookLabels.triggerModality(item.modality)) · \(Self.displayTriggerMatchKey(item.match_key, modality: item.modality)) → \(Self.displayTriggerOperation(item.operation))"
                     ) {
                         HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
@@ -516,7 +475,7 @@ struct ProfileTriggersSettingsSection: View {
                                 tooltip: "Edit trigger binding"
                             ) {
                                 editingID = item.id
-                                draftLabel = item.label
+                                draftLabel = item.displayLabel
                                 draftModality = item.modality
                                 draftKey = item.match_key
                                 draftOperation = item.operation
@@ -530,7 +489,7 @@ struct ProfileTriggersSettingsSection: View {
                                     symbol: "trash",
                                     variant: .destructive,
                                     tooltip: "Remove custom trigger",
-                                    accessibilityLabelText: "Remove \(item.label)"
+                                    accessibilityLabelText: "Remove \(item.displayLabel)"
                                 ) {
                                     store.remove(id: item.id)
                                 }
@@ -541,7 +500,7 @@ struct ProfileTriggersSettingsSection: View {
                                     get: { item.enabled },
                                     set: { store.setEnabled(item.id, enabled: $0) }
                                 ),
-                                accessibilityLabel: "Enable \(item.label)"
+                                accessibilityLabel: "Enable \(item.displayLabel)"
                             )
                         }
                     }
@@ -552,8 +511,7 @@ struct ProfileTriggersSettingsSection: View {
                 triggerEditorRow(isNew: true, itemID: nil)
             } else {
                 SettingsRow(
-                    title: "Custom trigger",
-                    subtitle: "Bind any phrase, gesture, sound, or hotkey to any operation"
+                    title: "Custom trigger"
                 ) {
                     ScreenLookTactileButton(
                         title: "Add trigger",
@@ -580,16 +538,16 @@ struct ProfileTriggersSettingsSection: View {
     private func triggerEditorRow(isNew: Bool, itemID: String?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                ScreenLookTextField(placeholder: "Name (e.g. Float bar)", text: $draftLabel)
+                ScreenLookTextField(placeholder: "Name", text: $draftLabel)
                 ScreenLookTextField(placeholder: "Input (e.g. Voice phrase)", text: $draftModality)
                     .frame(width: 156)
             }
             HStack(spacing: 8) {
                 ScreenLookTextField(
-                    placeholder: isSoundModality ? "Sound name (e.g. Single snap)" : "When (e.g. Float bar)",
+                    placeholder: isSoundModality ? "Sound name (e.g. Single snap)" : "What you say or do",
                     text: $draftKey
                 )
-                ScreenLookTextField(placeholder: "Action (e.g. Float popover)", text: $draftOperation)
+                ScreenLookTextField(placeholder: "Action", text: $draftOperation)
             }
 
             if isSoundModality {
@@ -722,7 +680,7 @@ struct ProfileTriggersSettingsSection: View {
                         resetSoundRecording()
                     }
                 }
-                .disabled(draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draftOperation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabledWhen(draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draftOperation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
@@ -867,13 +825,10 @@ struct ChimesAndSchedulesSettingsSection: View {
     }
 
     private func perEventRuleOptions() -> [ScreenLookDropdownOption<SoundCueEventRuleSelection>] {
-        let globalDesc = engine.catalogPlayRuleDescriptor(for: engine.globalPlayRule)
-        let globalLabel = SoundEffectsSettingsActions.cleanPlayRuleLabel(globalDesc)
         var opts: [ScreenLookDropdownOption<SoundCueEventRuleSelection>] = [
             ScreenLookDropdownOption(
                 value: .inheritGlobal,
                 label: "Same as above",
-                subtitle: "Matches your global Sound Effects setting (\(globalLabel))",
                 symbol: "arrow.uturn.backward"
             )
         ]
@@ -930,8 +885,7 @@ struct ChimesAndSchedulesSettingsSection: View {
             )
 
             SettingsRow(
-                title: "Sound pack",
-                subtitle: "Built-in packs or your own audio files"
+                title: "Sound pack"
             ) {
                 ScreenLookDropdown(
                     selection: Binding(
@@ -965,8 +919,7 @@ struct ChimesAndSchedulesSettingsSection: View {
             .opacity(isMuted ? 0.52 : 1.0)
 
             SettingsRow(
-                title: "When sounds play",
-                subtitle: engine.catalogPlayRuleDescriptor(for: engine.globalPlayRule).description
+                title: "When sounds play"
             ) {
                 ScreenLookDropdown(
                     selection: $engine.globalPlayRule,
@@ -1024,8 +977,7 @@ struct ChimesAndSchedulesSettingsSection: View {
             }
 
             SettingsRow(
-                title: "Custom sounds folder",
-                subtitle: "Drop your own audio files here"
+                title: "Custom sounds folder"
             ) {
                 HStack(spacing: ScreenLookControlMetrics.gap) {
                     ScreenLookTactileButton(
@@ -1188,15 +1140,14 @@ struct ChimesAndSchedulesSettingsSection: View {
                             chimeEventDraft = ""
                             showingAddChime = false
                         }
-                        .disabled(chimeEventDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabledWhen(chimeEventDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
                 .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
                 .padding(.vertical, 10)
             } else {
                 SettingsRow(
-                    title: "Custom event chime",
-                    subtitle: "Play a sound when your AIs say something happened, such as \"Build failed\""
+                    title: "Custom event chime"
                 ) {
                     ScreenLookTactileButton(
                         title: "Add chime",
@@ -1275,7 +1226,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                             schedLabelDraft = ""
                             showingAddSchedule = false
                         }
-                        .disabled(
+                        .disabledWhen(
                             schedLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 || AvailabilityScheduleWindow.minutes(schedStartDraft) == nil
                                 || AvailabilityScheduleWindow.minutes(schedEndDraft) == nil
@@ -1286,8 +1237,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                 .padding(.vertical, 10)
             } else {
                 SettingsRow(
-                    title: "Do Not Disturb & Out of Office",
-                    subtitle: "Automatically mute chimes and route drops to inbox"
+                    title: "Quiet hours"
                 ) {
                     ScreenLookTactileButton(
                         title: "Add schedule",
@@ -1306,136 +1256,31 @@ struct ChimesAndSchedulesSettingsSection: View {
         }
     }
 
-    private func soundLibraryPopover(for rule: ChimeRuleItem) -> some View {
+    /// Every sound a chime can have. A press takes it, and it plays.
+    func soundLibraryPopover(for rule: ChimeRuleItem) -> some View {
         let canonical = engine.chimeURI(forSavedName: rule.sound_asset) ?? rule.sound_asset
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Sound library")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(P.ink)
-                Spacer()
-                ScreenLookTactileButton(title: "Browse file…", symbol: "folder", variant: .secondary) {
-                    soundPickerRuleID = nil
-                    pickAudioFile { path in
-                        var updated = rule
-                        updated.sound_mode = "custom_file"
-                        updated.sound_asset = path
-                        store.updateChime(updated)
-                        previewChime(updated)
-                    }
-                }
-            }
-
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Built-in chimes")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(P.ink3)
-                        .padding(.horizontal, 6)
-
-                    ForEach(presets) { preset in
-                        let selected = rule.sound_mode == "preconfigured" && canonical == preset.id
-                        HStack(spacing: 6) {
-                            Button {
-                                var updated = rule
-                                updated.sound_mode = "preconfigured"
-                                updated.sound_asset = preset.id
-                                store.updateChime(updated)
-                                previewChime(updated)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(preset.label)
-                                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                                            .foregroundStyle(P.ink)
-                                        if !preset.description.isEmpty {
-                                            Text(preset.description)
-                                                .font(.system(size: 10))
-                                                .foregroundStyle(P.ink3)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer(minLength: 6)
-                                    if selected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(P.canopy)
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: ScreenLookMetrics.nestedCornerRadius, style: .continuous)
-                                        .fill(selected ? P.glassWell : Color.clear)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: ScreenLookMetrics.nestedCornerRadius, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-
-                            ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, accessibilityLabelText: "Preview \(preset.label)") {
-                                _ = engine.preview(rule: ChimeRuleItem(event_kind: "preview", sound_asset: preset.id))
-                            }
-                        }
-                    }
-
-                    if !localSoundFiles.isEmpty {
-                        Text("Local audio files")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(P.ink3)
-                            .padding(.horizontal, 6)
-                            .padding(.top, 6)
-
-                        ForEach(localSoundFiles.prefix(8)) { file in
-                            let selected = rule.sound_mode == "custom_file" && rule.sound_asset == file.path
-                            HStack(spacing: 6) {
-                                Button {
-                                    var updated = rule
-                                    updated.sound_mode = "custom_file"
-                                    updated.sound_asset = file.path
-                                    store.updateChime(updated)
-                                    _ = engine.preview(rule: ChimeRuleItem(event_kind: "preview", sound_asset: file.path))
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "waveform")
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(P.ink2)
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(file.name)
-                                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                                                .foregroundStyle(P.ink)
-                                                .lineLimit(1)
-                                            Text(file.source)
-                                                .font(.system(size: 10))
-                                                .foregroundStyle(P.ink3)
-                                        }
-                                        Spacer()
-                                        if selected {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(P.canopy)
-                                        }
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: ScreenLookMetrics.nestedCornerRadius, style: .continuous)
-                                            .fill(selected ? P.glassWell : Color.clear)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-
-                                ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, accessibilityLabelText: "Preview \(file.name)") {
-                                    _ = engine.preview(rule: ChimeRuleItem(event_kind: "preview", sound_asset: file.path))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .frame(maxHeight: 210)
+        func take(_ asset: String, as mode: String) {
+            var updated = rule
+            (updated.sound_mode, updated.sound_asset) = (mode, asset)
+            store.updateChime(updated)
+            previewChime(updated)
         }
-        .padding(12)
-        .frame(width: 312)
+        return MenuCard(isNarrow: true) {
+            MenuCardLines(high: 300) {
+                ForEach(presets) { sound in
+                    ScreenLookMenuRow(label: sound.label, isSelected: rule.sound_mode == "preconfigured" && canonical == sound.id) { take(sound.id, as: "preconfigured") }
+                }
+                ForEach(localSoundFiles.prefix(8)) { file in
+                    ScreenLookMenuRow(label: file.name, isSelected: rule.sound_mode == "custom_file" && rule.sound_asset == file.path) { take(file.path, as: "custom_file") }
+                }
+            }
+            MenuCardLines(isApart: true) {
+                ScreenLookMenuRow(label: "Choose a file…") {
+                    soundPickerRuleID = nil
+                    pickAudioFile { take($0, as: "custom_file") }
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -1606,15 +1451,14 @@ struct ToolRulesSettingsSection: View {
                                 ruleLabelDraft = ""
                                 showingAddRule = false
                             }
-                            .disabled(ruleToolDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabledWhen(ruleToolDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                     .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
                     .padding(.vertical, 10)
                 } else {
                     SettingsRow(
-                        title: "Custom rule",
-                        subtitle: "Auto, Ask or Off when an AI clicks or types in an app"
+                        title: "Custom rule"
                     ) {
                         ScreenLookTactileButton(
                             title: "Add rule",

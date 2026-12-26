@@ -74,6 +74,7 @@ enum DesktopWall {
     /// What it is doing, in a few words. Nil when there is nothing true to say.
     static func doing(_ tile: SurfaceTile) -> String? {
         if case .failed(let why) = tile.desktop?.state { return why }
+        if let activity = ActiveActors.activityLine(for: tile.actor) { return activity }
         let work = tile.actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return work.isEmpty || work == tile.title ? nil : work
     }
@@ -109,7 +110,7 @@ struct DesktopWallView: View {
                 .padding(.vertical, Theme.Space.s16)
                 .frame(minWidth: room.size.width, alignment: .topLeading)
             }
-            .overlay { if columns.isEmpty && quiet.isEmpty { nothingHere } }
+            .overlay { if columns.isEmpty { nothingHere(nobody: quiet.isEmpty) } }
         }
     }
 
@@ -121,7 +122,10 @@ struct DesktopWallView: View {
                 Button { controller.focusActor(actor) } label: {
                     HStack(spacing: Theme.Space.s8) {
                         ActorIdentityStack(actorId: avatarKeys[actor.id] ?? actor.id, size: 20, status: status(actor), provider: ActiveActors.provider(for: actor))
-                        Text(name).font(T.callout).foregroundStyle(P.ink2).lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name).font(T.callout).foregroundStyle(P.ink2).lineLimit(1)
+                            if let line = ActiveActors.activityLine(for: actor) { Text(line).font(T.caption).foregroundStyle(P.ink).lineLimit(2) }
+                        }
                     }
                     .padding(.vertical, Theme.Space.s4)
                     .contentShape(Rectangle())
@@ -132,12 +136,13 @@ struct DesktopWallView: View {
         }
     }
 
-    private var nothingHere: some View {
-        VStack(spacing: Theme.Space.s12) {
-            Text(controller.query.isEmpty ? (controller.showsOnlyFriends ? "Nobody shares a screen now" : "No AI is here yet") : "Nothing matches “\(controller.query)”").font(T.title).foregroundStyle(P.ink)
-            if controller.query.isEmpty, controller.canOpenDesktops {
-                ScreenLookTactileButton(title: "New desktop", symbol: "plus", variant: .primary) { controller.makingNew = true }
-            }
+    @ViewBuilder
+    private func nothingHere(nobody: Bool) -> some View {
+        if !controller.query.isEmpty {
+            if nobody { EmptyPlace("Nothing matches “\(controller.query)”", symbol: "magnifyingglass") }
+        } else {
+            EmptyPlace(controller.showsOnlyFriends ? "Nobody shares a screen now" : nobody ? "No AI is here yet" : "Nobody has a desktop yet", symbol: "macwindow",
+                       press: controller.canOpenDesktops ? "New desktop" : nil) { controller.makingNew = true }
         }
     }
 }
@@ -200,7 +205,7 @@ private struct DesktopTileView: View {
                     ActorIdentityStack(actorId: avatarKey, size: 20, status: status, speechLevel: tile.actor.speaking ? 0.5 : 0, provider: ActiveActors.provider(for: tile.actor))
                     Text(tile.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1).layoutPriority(1)
                     if let doing = words ?? DesktopWall.doing(tile) {
-                        Text(doing).font(T.callout).foregroundStyle(P.ink3).lineLimit(1)
+                        Text(doing).font(T.callout).foregroundStyle(P.ink2).lineLimit(2).layoutPriority(2)
                     }
                     Spacer(minLength: 0)
                 }
@@ -240,10 +245,7 @@ struct DesktopPicture: View {
             } else if case .failed = tile.desktop?.state {
                 Image(systemName: "exclamationmark.triangle").font(T.display).foregroundStyle(P.hold)
             } else if tile.desktop?.state == .starting || tile.feedState.status == .waitingForFirstFrame {
-                VStack(spacing: Theme.Space.s12) {
-                    ProgressView().controlSize(.small)
-                    Text("Starting").font(T.headline).foregroundStyle(P.ink2)
-                }
+                WaitRing()
             } else if case .noAttachedSurface(let why) = tile.feedState.status {
                 Text(why).font(T.callout).foregroundStyle(P.ink3).multilineTextAlignment(.center).padding(Theme.Space.s16)
             }

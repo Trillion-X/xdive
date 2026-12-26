@@ -713,9 +713,14 @@ final class LiveSurfaceShareController: ObservableObject {
         }
     }
 
+    private var isStopping = false
+
     @discardableResult
     func stopSharing() async -> Bool {
-        guard !isBusy else { return false }
+        isStopping = true  // from here on nothing begins to be sent, whatever is still on its way
+        defer { isStopping = false }
+        videoSender.stop()
+        while isBusy { try? await Task.sleep(for: .milliseconds(20)) }
         isBusy = true
         defer { isBusy = false }
 
@@ -739,7 +744,8 @@ final class LiveSurfaceShareController: ObservableObject {
         activeE2EEKey = nil
 
         do {
-            _ = try await send(["op": "surface_stop"])
+            let reply = try await send(["op": "surface_stop"])
+            guard reply["ok"] as? Bool != false else { throw CancellationError() }
             isSharing = false
             isLinkOnly = false
             roomID = nil
@@ -756,13 +762,13 @@ final class LiveSurfaceShareController: ObservableObject {
             statusNote = "Sharing stopped."
             return true
         } catch {
-            statusNote = "Could not stop sharing."
+            statusNote = Self.stillOpen
             return false
         }
     }
 
     private func startMediaProducerIfReady() async {
-        guard isSharing,
+        guard isSharing, !isStopping,
               let roomID, !roomID.isEmpty,
               let originStr = activeSignalOrigin,
               let signalOrigin = URL(string: originStr),
@@ -780,6 +786,7 @@ final class LiveSurfaceShareController: ObservableObject {
             await endSharing("Nothing was shared. The link has no key.")
             return
         }
+        guard mayBeSeen() else { return await endSharing(Self.notYet) }
         let shared = selectedScopeTarget
         let name = ownerShareLabel
         let target = RoomVideoSender.Target(
@@ -879,10 +886,31 @@ final class LiveSurfaceShareController: ObservableObject {
         await refreshMoreToShare()
     }
 
+    /// The person took back their yes to being seen: this screen ends here and in a friend's room. The friend's screen stays.
+    func stopShowingThisScreen() async {
+        videoSender.stop()  // at once, also while a share is still starting
+        guestRoom.stopSharing()
+        sharedInRoom = nil
+        await endSharing(Self.nobodySees)
+    }
+
+    /// Nobody sees this screen without the person's yes. When it's missing they are asked for it, and nothing goes out.
+    private func mayBeSeen() -> Bool {
+        if saidYes { return true }
+        appState?.askForDisclosure()
+        return false
+    }
+
+    private var saidYes: Bool { appState.map { $0.consent.accepted != nil } ?? true }
+
+    private static let notYet = "Nothing was shared yet. Say yes first, then share again."
+    private static let stillOpen = "Nothing is being sent, but the link could not be closed. Press Stop sharing."
+    private static let nobodySees = "Sharing stopped, because nobody can see your screen now."
+
     /// Stops a share the person did not stop, and says why.
     private func endSharing(_ why: String) async {
         guard isSharing else { return }
-        statusNote = await stopSharing() ? why : "Nothing is being sent, but the link could not be closed. Press Stop sharing."
+        statusNote = await stopSharing() ? why : Self.stillOpen
     }
 
     /// The relay's passes run out at this time; stop here too, so the screen says so.
@@ -1003,6 +1031,7 @@ final class LiveSurfaceShareController: ObservableObject {
             sharedInRoom = nil
             return
         }
+        guard mayBeSeen() else { return joinError = Self.notYet }
         let name = ownerShareLabel
         let id = await guestRoom.share(
             scopeID: selectedScopeID, scopeTarget: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget,
@@ -1014,7 +1043,7 @@ final class LiveSurfaceShareController: ObservableObject {
         }
         guard isInFriendsRoom else { return }
         sharedInRoom = id
-        joinError = id != nil ? nil : guestRoom.mayPoint ? whyNothing(name)
+        joinError = id != nil ? nil : !saidYes ? Self.nobodySees : guestRoom.mayPoint ? whyNothing(name)
             : "Your link only lets you watch and listen. Ask for one that lets you join in."
     }
 
@@ -1382,7 +1411,7 @@ struct LiveSurfaceShareView: View {
         shareYourScreenSection
         everyoneWithLinkSection
         customAccessSection
-        crossDeviceContinuitySection
+        spokenRepliesSection
         joinSharedScreenSection
         advancedConnectionRouteSection
     }
@@ -1435,7 +1464,6 @@ struct LiveSurfaceShareView: View {
                         ) {
                             Task { await controller.stopSharing() }
                         }
-                        .disabled(controller.isBusy)
                     }
                 } else {
                     ScreenLookTactileButton(
@@ -1530,7 +1558,7 @@ struct LiveSurfaceShareView: View {
     /// "Keep out of the picture": the open apps and their windows, each with a switch.
     private var keepOutSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingsRow(title: "Keep out of the picture", help: LiveShareHelp.keepOut) { EmptyView() }
+            if !controller.keepOutRows.isEmpty { SettingsRow(title: "Keep out of the picture", help: LiveShareHelp.keepOut) { EmptyView() } }
             ForEach(controller.keepOutRows) { app in
                 if app.bundleID != nil {
                     SettingsToggleRow(title: app.name, isOn: Binding(
@@ -1641,7 +1669,7 @@ struct LiveSurfaceShareView: View {
 
             if controller.actorGrants.isEmpty {
                 HStack(spacing: 10) {
-                    SettingsSidebarIconTile(symbol: "person.2", selected: false, size: 28)
+                    SettingsIcon(symbol: "person.2", selected: false, size: 28)
                     Text("Everyone with a link uses the default permissions above.")
                         .font(T.callout)
                         .foregroundStyle(P.ink2)
@@ -1727,11 +1755,10 @@ struct LiveSurfaceShareView: View {
 
     // MARK: - Section 4: Cross-Device Continuity (Mac / Phone / Watch attention handoff)
 
-    private var crossDeviceContinuitySection: some View {
-        SettingsSection(title: "Cross-device continuity") {
+    private var spokenRepliesSection: some View {
+        SettingsSection(title: "Spoken replies") {
             SettingsRow(
-                title: "Active device",
-                subtitle: "Replies and synced layers follow whichever device has your attention."
+                title: "Preferred device"
             ) {
                 ScreenLookSegmentedControl(
                     selection: Binding(
@@ -1745,7 +1772,7 @@ struct LiveSurfaceShareView: View {
                         ("phone", "Phone"),
                         ("watch", "Watch"),
                     ],
-                    accessibilityLabel: "Active continuity device"
+                    accessibilityLabel: "Preferred device for spoken replies"
                 )
                 .frame(width: 224)
             }
@@ -2009,7 +2036,7 @@ private struct ActorAccessRuleRow: View {
                         provider: provider
                     )
                 } else {
-                    SettingsSidebarIconTile(
+                    SettingsIcon(
                         symbol: rule.audienceKind == .group ? "person.3.fill" : (rule.audienceKind == .anyone ? "globe" : "person.fill"),
                         selected: false,
                         size: 24
@@ -2100,35 +2127,19 @@ struct ShareQRCodePopoverContent: View {
     let link: String
 
     var body: some View {
-        VStack(spacing: 10) {
-            if let qrImage = ShareQRCodeGenerator.makeNSImage(from: link, pixelSize: 220) {
-                Image(nsImage: qrImage)
+        VStack(spacing: Theme.Space.s12) {
+            if let code = ShareQRCodeGenerator.makeNSImage(from: link, pixelSize: 220) {
+                Image(nsImage: code)
                     .interpolation(.none)
                     .resizable()
                     .scaledToFit()
                     .frame(width: 200, height: 200)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            } else {
-                Text("No active share link")
-                    .font(T.callout)
-                    .foregroundStyle(P.ink2)
-                    .frame(width: 200, height: 120)
-            }
-
-            Text("Scan with your phone to join")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(P.ink)
-
-            if !link.isEmpty {
-                Text(link)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(P.ink3)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 200)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
+                    .accessibilityLabel("QR code")
+                Text("Scan to join").font(T.headline).foregroundStyle(P.ink)
             }
         }
-        .padding(14)
+        .padding(Theme.Space.s16)
         .background(P.surface)
     }
 }

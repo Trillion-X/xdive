@@ -2,6 +2,7 @@ import AppKit
 import QuartzCore
 import ScreenLookMacChrome
 import SwiftUI
+import XdiveCore
 
 private struct AvatarStyleOverrideKey: EnvironmentKey { static let defaultValue: AvatarStylePreference? = nil }
 
@@ -25,28 +26,6 @@ public extension EnvironmentValues {
 public struct LivingCharacterTraits: Sendable, Equatable {
     public enum Backdrop: String, CaseIterable, Sendable, Equatable {
         case apricot, sage, lavender, sky, butter, blush
-
-        public var lightHex: UInt32 {
-            switch self {
-            case .apricot: return 0xFAE6CF
-            case .sage: return 0xDCECDF
-            case .lavender: return 0xE7E1F7
-            case .sky: return 0xDCEBFA
-            case .butter: return 0xF8EFC9
-            case .blush: return 0xF9DFE5
-            }
-        }
-
-        public var darkHex: UInt32 {
-            switch self {
-            case .apricot: return 0x4A3728
-            case .sage: return 0x2B4233
-            case .lavender: return 0x393152
-            case .sky: return 0x283B50
-            case .butter: return 0x483F24
-            case .blush: return 0x4B2D37
-            }
-        }
 
         public var accentHex: UInt32 {
             switch self {
@@ -298,59 +277,47 @@ private struct AvatarAnchorRepresentable: NSViewRepresentable {
     }
 }
 
-/// Visual status ring state subsumed directly around `LivingActorAvatar`
-/// (replaces floating top-trailing status dots with a single clean status ring).
 public enum ActorAvatarStatus: String, CaseIterable, Sendable, Equatable {
     case idle
     case working
     case needsYou
     case speaking
 
-    /// Stroke width of the status ring around the avatar circle.
-    public var ringWidth: CGFloat {
-        switch self {
-        case .speaking: return 1.75
-        case .needsYou: return 1.75
-        case .working: return 1.5
-        case .idle: return 1.0
-        }
-    }
-
-    /// Ring color tuned for crisp contrast in both light and dark Liquid Glass modes.
     public var ringColor: Color {
         switch self {
         case .speaking: return Theme.Palette.canopy
         case .needsYou: return Theme.dynamic(0xEA580C, 0xFF7A45)
-        case .working: return Theme.Palette.landed
-        case .idle: return Theme.Palette.hairlineStrong
+        case .working, .idle: return .clear
         }
     }
 }
 
-/// Charming Notion-style minimalist hand-drawn ink character avatar with:
-/// - Deterministic FNV-1a traits matching `show-an-ai-as-a-living-face`
-/// - Smooth 60fps cursor-tracking pupils
-/// - Natural staggered periodic blinking
-/// - Live audio lip-sync mouth aperture + single clean status ring
-/// - Automatic Reduce Motion & static screenshot fallbacks
+/// A decision has its own ID. A question asked in a chat has the time that step began.
+public enum QuestionMotion {
+    static let name = "bounce"
+
+    public static func call(id: String?, work: AIAtWork?) -> MotionCall? {
+        if let id { return MotionCall(name, run: id.hashValue) }
+        guard let work, work.needsYou else { return nil }
+        return MotionCall(name, run: work.since_ms.hashValue)
+    }
+}
+
+/// A character and its live expression. Only speech and calls for attention colour its outline.
 public struct LivingActorAvatar: View {
     public let actorId: String
     public let size: CGFloat
     public let speaking: Bool
-    public let speechLevel: Double
-    public let provider: String?
-    public let showCornerBadge: Bool
-    public let statusRing: ActorAvatarStatus?
-    /// Without it nothing is drawn around the face, and it still does what its status says.
-    public let showsRing: Bool
+    public let speechLevel: Double?
+    public let status: ActorAvatarStatus?
     public let lookOverride: CGPoint?
     public let blinkOverride: Double?
     public let mouthOverride: Double?
     public let styleOverride: AvatarStylePreference?
     public let definitionOverride: AvatarStyleDefinition?
-    /// It stands on its own instead of in a circle, and may reach out of its room.
-    public let cutOut: FaceCutOut?
-
+    public let cutOut: FaceCutOut
+    private var preview: Drawing?
+    @ViewState private var revision = 0
     @ViewState private var anchor = AvatarWindowAnchor()
     @ViewState private var gazeSmoother = LivingGazeSmoother()
     @ObservedObject private var styleStore = AvatarStyleStore.shared
@@ -366,11 +333,8 @@ public struct LivingActorAvatar: View {
         actorId: String,
         size: CGFloat = 20,
         speaking: Bool = false,
-        speechLevel: Double = 0,
-        provider: String? = nil,
-        showCornerBadge: Bool = true,
-        statusRing: ActorAvatarStatus? = nil,
-        showsRing: Bool = true,
+        speechLevel: Double? = nil,
+        status: ActorAvatarStatus? = nil,
         lookOverride: CGPoint? = nil,
         blinkOverride: Double? = nil,
         mouthOverride: Double? = nil,
@@ -378,15 +342,17 @@ public struct LivingActorAvatar: View {
         definitionOverride: AvatarStyleDefinition? = nil,
         cutOut: FaceCutOut? = nil
     ) {
-        self.cutOut = cutOut
         self.actorId = actorId
         self.size = size
-        self.speaking = speaking
+        self.speaking = speaking || status == .speaking
         self.speechLevel = speechLevel
-        self.provider = provider
-        self.showCornerBadge = showCornerBadge
-        self.statusRing = statusRing
-        self.showsRing = showsRing
+        self.status = status ?? (speaking ? .speaking : nil)
+        var face = cutOut ?? FaceCutOut(longest: size)
+        if let call = self.status, call == .needsYou || call == .speaking {
+            if face.edge == 0 { face.edge = min(1.75, face.longest * 0.1) }
+            face.colour = call.ringColor
+        }
+        self.cutOut = face
         self.lookOverride = lookOverride
         self.blinkOverride = blinkOverride
         self.mouthOverride = mouthOverride
@@ -412,118 +378,119 @@ public struct LivingActorAvatar: View {
         definitionOverride ?? styleStore.registry.definition(for: effectiveStyle)
     }
 
-    private var traits: LivingCharacterTraits {
-        LivingCharacterTraits.forActor(drawnAs)
-    }
+    @MainActor enum Drawing {
+        case character(LivingCharacterTraits)
+        case glob(GlobCharacterTraits, GlobEmotion)
+        case shape(GeometricActorTraits)
+        case bust(VrmActorTraits)
 
-    private var globTraits: GlobCharacterTraits {
-        GlobCharacterTraits.forActor(drawnAs)
-    }
+        var key: String {
+            switch self {
+            case .character(let t): "ink \(t.actorId)"
+            case .glob(let t, _): "glob \(t.actorId) \(t.kind)"
+            case .shape(let t): "shape \(t.actorId) \(t.shape.id)"
+            case .bust(let t): "bust \(t.actorId) \(t.hairStyle) \(t.accessory)"
+            }
+        }
 
-    private var geometricTraits: GeometricActorTraits {
-        GeometricActorTraits.forActor(drawnAs)
-    }
+        func draw(_ context: inout GraphicsContext, _ size: CGSize, dark: Bool, at m: Moment) {
+            switch self {
+            case .character(let t):
+                LivingActorAvatar.drawCharacter(in: &context, size: size, traits: t, isDark: dark,
+                                                look: m.gaze, blink: m.blink, mouthOpen: m.mouth)
+            case .glob(let t, let emotion):
+                GlobsAvatarView.drawGlob(in: &context, size: size, traits: t, emotion: emotion,
+                                         look: m.gaze, blink: m.blink, mouthOpen: m.mouth, time: m.time)
+            case .shape(let t):
+                GeometricAvatarView.drawShape(in: &context, size: size, traits: t, isDark: dark,
+                                              look: m.gaze, blink: m.blink, mouthOpen: m.mouth)
+            case .bust(let t):
+                VrmAvatarView.drawVrmBust(in: &context, size: size, traits: t, look: m.gaze, blink: m.blink, mouthOpen: m.mouth)
+            }
+        }
 
-    private var vrmTraits: VrmActorTraits {
-        let requestedModel = effectiveStyle.canonicalId
-        let overrideId = requestedModel == "vrm" ? nil : requestedModel
-        return VrmActorTraits.forActor(drawnAs, registry: styleStore.registry, modelIdOverride: overrideId)
-    }
-
-    private var globEmotion: GlobEmotion {
-        switch statusRing {
-        case .speaking: return .happy
-        case .needsYou: return .surprised
-        case .working:  return .neutral
-        case .idle, .none: return speaking ? .happy : .neutral
+        func outline(dark: Bool, edge: CGFloat) -> CutOutPicture? {
+            CutOutPicture.pose("\(key) \(dark)", edge: edge) { context, size in
+                draw(&context, size, dark: dark, at: Moment(gaze: .zero, blink: 0, mouth: 0, time: 0))
+            }
         }
     }
 
-    /// Resolves the provider brand from explicit `provider` metadata or actor identifier tokens.
-    public var resolvedBrand: ProviderBrand? {
-        ProviderBrand.infer(actorId: actorId, actorName: nil, explicitProvider: provider)
+    func showing(_ drawing: Drawing) -> Self {
+        var copy = self
+        copy.preview = drawing
+        return copy
     }
 
-    /// Corner provider badge diameter: 46% of avatar size, minimum 13pt so official marks stay razor-sharp.
-    public static func cornerBadgeSize(for avatarSize: CGFloat) -> CGFloat {
-        max(13, round(avatarSize * 0.46))
+    func drawing(_ kind: AvatarStyleKind, name: String) -> Drawing {
+        if let preview { return preview }
+        switch kind {
+        case .illustratedCharacter: return .character(.forActor(name))
+        case .globs:
+            let emotion: GlobEmotion = status == .needsYou ? .surprised : speaking ? .happy : .neutral
+            return .glob(.forActor(name), emotion)
+        case .generated, .custom, .imagePack: return .shape(.forActor(name))
+        case .vrm:
+            let model = effectiveStyle.canonicalId
+            return .bust(.forActor(name, registry: styleStore.registry, modelIdOverride: model == "vrm" ? nil : model))
+        }
     }
 
     public var body: some View {
-        let paused = reduceMotion || staticShot
-        let tTraits = traits
-        let gTraits = globTraits
-        let geoTraits = geometricTraits
-        let vTraits = vrmTraits
-        let activeDefinition = effectiveStyleDefinition
-        let activeKind = activeDefinition.kind
-        let activeEmotion = globEmotion
-        let badgeBrand = resolvedBrand
-        let badgeSize = Self.cornerBadgeSize(for: size)
-        let drawnAs = drawnAs
-        let picture = cutOut.flatMap { ImagePackAvatarRenderer.cutOut(actorId: drawnAs, definition: activeDefinition, edge: $0.edge / $0.longest) }
-        let side = cutOut.map { picture == nil ? $0.round : $0.longest + $0.edge * 4 } ?? size
+        let definition = effectiveStyleDefinition, name = drawnAs
+        let portrait = definition.kind == .imagePack ? ImagePackAvatarRenderer.resolve(actorId: name, definition: definition) : nil
+        let art = portrait == nil ? drawing(definition.kind, name: name) : nil
+        let edge = cutOut.edge / max(1, cutOut.longest), dark = colorScheme == .dark
+        let _ = revision
+        func pose(_ width: CGFloat) -> CutOutPicture? {
+            portrait.flatMap { ImagePackAvatarCache.shared.cutOut($0, edge: width) } ?? art?.outline(dark: dark, edge: width)
+        }
+        let resting = pose(edge)
+        let lift = edge == 0 && resting?.needsEdge(dark: dark) == true
+        // Keep a point of light along dark hair even on the smallest faces.
+        let rim = max(1.0 / 32, (dark ? 1.15 : 1) / max(20, cutOut.longest))
+        let picture = lift ? pose(rim) : resting
+        let colour = lift ? (dark ? Color.white.opacity(0.74) : Color.black.opacity(0.40)) : cutOut.colour
+        let traits = LivingCharacterTraits.forActor(name)
+        let side = cutOut.longest * 1.16 + cutOut.edge * 2
+        func frame(_ m: Moment, _ picture: CutOutPicture) -> some View {
+            // Five cached widths share the mouth's clock. A measured zero means silence.
+            var outline = picture
+            if status == .speaking && !reduceMotion {
+                let level = LivingSignalMath.clamp01(speechLevel ?? ((m.mouth - 0.14) / 0.42))
+                let step = (level * 4).rounded()
+                if step < 4 { outline = pose(edge * (0.32 + 0.17 * step)) ?? picture }
+            }
+            return avatarCanvas(m, outline, portrait, art, dark: dark, kind: definition.kind, colour: colour)
+        }
         return Group {
-            if paused {
-                avatarCanvas(
-                    moment(tTraits, activeKind, now: nil),
-                    tTraits: tTraits,
-                    gTraits: gTraits,
-                    geoTraits: geoTraits,
-                    vTraits: vTraits,
-                    activeDefinition: activeDefinition,
-                    activeKind: activeKind,
-                    activeEmotion: activeEmotion,
-                    drawnAs: drawnAs,
-                    picture: picture
-                )
-            } else {
-                // Blinks and glances stay smooth at 15 frames a second. A moving mouth needs 30.
-                TimelineWhileSeen(framesPerSecond: speaking ? 30 : 15, look: { moment(tTraits, activeKind, now: $0.timeIntervalSinceReferenceDate) }) {
-                    avatarCanvas(
-                        $0,
-                        tTraits: tTraits,
-                        gTraits: gTraits,
-                        geoTraits: geoTraits,
-                        vTraits: vTraits,
-                        activeDefinition: activeDefinition,
-                        activeKind: activeKind,
-                        activeEmotion: activeEmotion,
-                        drawnAs: drawnAs,
-                        picture: picture
-                    )
+            if let picture {
+                if reduceMotion || staticShot {
+                    frame(moment(traits, definition.kind, now: nil), picture)
+                } else {
+                    TimelineWhileSeen(framesPerSecond: speaking ? 30 : 15, look: {
+                        moment(traits, definition.kind, now: $0.timeIntervalSinceReferenceDate)
+                    }) { frame($0, picture) }
+                }
+            } else if let url = portrait?.imageURL {
+                Color.clear.task(id: url) {
+                    await ImagePackAvatarCache.shared.prepare(url)
+                    revision += 1
                 }
             }
         }
         .frame(width: side, height: side)
-        .clipShape(picture == nil ? AnyShape(Circle()) : AnyShape(Rectangle()))
-        .background {
-            if let cutOut, picture == nil { Circle().inset(by: -cutOut.edge).fill(cutOut.colour) }
-        }
-        .overlay {
-            if let statusRing, showsRing, cutOut == nil {
-                Circle()
-                    .strokeBorder(statusRing.ringColor, lineWidth: statusRing.ringWidth)
-            }
-        }
         .frame(width: size, height: size)
-        .overlay(alignment: .bottomTrailing) {
-            if showCornerBadge, let badgeBrand, size >= 15 {
-                ProviderCornerBadge(brand: badgeBrand, badgeSize: badgeSize)
-                    .offset(x: size * 0.12, y: size * 0.10)
-            }
-        }
         .background {
             if !staticShot {
-                AvatarAnchorRepresentable(anchor: anchor)
-                    .allowsHitTesting(false)
+                AvatarAnchorRepresentable(anchor: anchor).allowsHitTesting(false)
             }
         }
         .accessibilityHidden(true)
     }
 
     /// What moves in a face. While that stays the same, nothing is drawn.
-    private struct Moment: Equatable {
+    struct Moment: Equatable {
         var gaze: CGPoint, blink: Double, mouth: Double
         /// Only a glob moves all over, all the time.
         var time: Double
@@ -544,94 +511,24 @@ public struct LivingActorAvatar: View {
     /// with copies for linear colours beside the usual ones it crashes (RB::TextureCache::use_entry) once graphics memory is short.
     static func colours(for kind: AvatarStyleKind) -> ColorRenderingMode { kind == .imagePack ? .nonLinear : .linear }
 
-    private func avatarCanvas(
-        _ moment: Moment,
-        tTraits: LivingCharacterTraits,
-        gTraits: GlobCharacterTraits,
-        geoTraits: GeometricActorTraits,
-        vTraits: VrmActorTraits,
-        activeDefinition: AvatarStyleDefinition,
-        activeKind: AvatarStyleKind,
-        activeEmotion: GlobEmotion,
-        drawnAs: String,
-        picture: CutOutPicture?
-    ) -> some View {
-        let (gaze, blink, mouth) = (moment.gaze, moment.blink, moment.mouth)
-        return Canvas(opaque: false, colorMode: Self.colours(for: activeKind), rendersAsynchronously: false) { context, canvasSize in
+    private func avatarCanvas(_ m: Moment, _ picture: CutOutPicture, _ portrait: ResolvedImagePackAvatar?,
+                              _ art: Drawing?, dark: Bool, kind: AvatarStyleKind, colour: Color) -> some View {
+        let face = cutOut, broken = status == .needsYou
+        return Canvas(opaque: false, colorMode: Self.colours(for: kind), rendersAsynchronously: false) { context, size in
             #if DEBUG
             let began = CACurrentMediaTime()
             defer { probe?.faces += 1; probe?.faceSeconds += CACurrentMediaTime() - began }
             #endif
-            switch activeKind {
-            case .illustratedCharacter:
-                Self.drawCharacter(
-                    in: &context,
-                    size: canvasSize,
-                    traits: tTraits,
-                    isDark: colorScheme == .dark,
-                    look: gaze,
-                    blink: blink,
-                    mouthOpen: mouth,
-                    speaking: speaking,
-                    suppressInternalBorder: statusRing != nil
-                )
-            case .imagePack:
-                if let picture, let cutOut, let face = ImagePackAvatarRenderer.resolve(actorId: drawnAs, definition: activeDefinition) {
-                    let place = picture.draw(as: cutOut, in: &context, size: canvasSize, look: gaze, mouthOpen: mouth)
-                    return ImagePackAvatarRenderer.drawEyelids(of: face, in: &context, imageRect: place, blink: blink)
+            if let portrait {
+                let place = picture.draw(in: &context, size: size, longest: face.longest, colour: colour, broken: broken, look: m.gaze, mouthOpen: m.mouth)
+                ImagePackAvatarRenderer.drawEyelids(of: portrait, in: &context, imageRect: place, blink: m.blink)
+            } else if let art {
+                if case .glob(let t, _) = art {
+                    GlobsAvatarView.move(&context, size: size, longest: face.longest, traits: t, look: m.gaze, mouth: m.mouth, time: m.time)
                 }
-                ImagePackAvatarRenderer.drawImagePackPortrait(
-                    in: &context,
-                    size: canvasSize,
-                    actorId: drawnAs,
-                    definition: activeDefinition,
-                    isDark: colorScheme == .dark,
-                    look: gaze,
-                    blink: blink,
-                    mouthOpen: mouth,
-                    speaking: speaking,
-                    suppressInternalBorder: statusRing != nil
-                )
-            case .globs:
-                GlobsAvatarView.drawGlob(
-                    in: &context,
-                    size: canvasSize,
-                    traits: gTraits,
-                    emotion: activeEmotion,
-                    isDark: colorScheme == .dark,
-                    look: gaze,
-                    blink: blink,
-                    mouthOpen: mouth,
-                    speaking: speaking,
-                    time: moment.time,
-                    circularFrame: true,
-                    suppressInternalBorder: statusRing != nil
-                )
-            case .generated, .custom:
-                GeometricAvatarView.drawShape(
-                    in: &context,
-                    size: canvasSize,
-                    traits: geoTraits,
-                    isDark: colorScheme == .dark,
-                    look: gaze,
-                    blink: blink,
-                    mouthOpen: mouth,
-                    speaking: speaking,
-                    circularFrame: true,
-                    suppressInternalBorder: statusRing != nil
-                )
-            case .vrm:
-                VrmAvatarView.drawVrmBust(
-                    in: &context,
-                    size: canvasSize,
-                    traits: vTraits,
-                    isDark: colorScheme == .dark,
-                    look: gaze,
-                    blink: blink,
-                    mouthOpen: mouth,
-                    speaking: speaking,
-                    suppressInternalBorder: statusRing != nil
-                )
+                _ = picture.draw(in: &context, size: size, longest: face.longest, colour: colour, broken: broken) { layer, grid in
+                    art.draw(&layer, grid, dark: dark, at: m)
+                }
             }
         }
     }
@@ -678,7 +575,7 @@ public struct LivingActorAvatar: View {
         if staticShot { return 0.56 }
         return LivingCharacterMotion.mouthAperture(
             speaking: speaking,
-            speechLevel: speechLevel,
+            speechLevel: speechLevel ?? 0,
             time: paused ? 0 : now,
             seed: traits.hash,
             reduceMotion: reduceMotion
@@ -702,9 +599,7 @@ public struct LivingActorAvatar: View {
         isDark: Bool,
         look: CGPoint,
         blink: Double,
-        mouthOpen: Double,
-        speaking: Bool,
-        suppressInternalBorder: Bool = false
+        mouthOpen: Double
     ) {
         let side = min(size.width, size.height)
         guard side > 1 else { return }
@@ -723,35 +618,13 @@ public struct LivingActorAvatar: View {
         let inkWidth = max(0.85, side * 0.044)
         let fineWidth = max(0.65, side * 0.032)
 
-        let bgColor = srgb(isDark ? traits.backdrop.darkHex : traits.backdrop.lightHex)
         let accentColor = srgb(traits.backdrop.accentHex)
         let paperColor = srgb(isDark ? 0xF7F2E8 : 0xFFFDF8)
         let inkColor = srgb(0x1C1917)
         let blushColor = srgb(0xE58A8A, opacity: 0.52)
         let tongueColor = srgb(0xD96B6B)
 
-        // When an explicit statusRing owns the outer border, fill edge-to-edge cleanly
-        // with zero internal accent halo or clashing purple border underneath.
-        let ringInset: CGFloat = suppressInternalBorder ? 0.0 : (speaking ? 4.5 : 2.5)
-        let circleRect = rect(ringInset, ringInset, 100 - ringInset * 2, 100 - ringInset * 2)
-        let circlePath = Path(ellipseIn: circleRect)
-
-        if speaking && !suppressInternalBorder {
-            let haloAlpha = 0.28 + 0.26 * mouthOpen
-            context.stroke(
-                Path(ellipseIn: rect(1.2, 1.2, 97.6, 97.6)),
-                with: .color(accentColor.opacity(haloAlpha)),
-                lineWidth: max(1.2, side * 0.075)
-            )
-        }
-
-        // 1. Warm pastel circular backdrop
-        context.fill(circlePath, with: .color(bgColor))
-
-        // 2. Clipped character portrait inside the circular frame
         context.drawLayer { layer in
-            layer.clip(to: circlePath)
-
             let cx: CGFloat = 50
             let cy: CGFloat = 56
             let rx = traits.head.rx
@@ -944,17 +817,6 @@ public struct LivingActorAvatar: View {
             )
         }
 
-        // 3. Crisp outer circular frame border (omitted when an explicit statusRing owns the ring)
-        if !suppressInternalBorder {
-            let borderColor = speaking
-                ? accentColor.opacity(0.92)
-                : (isDark ? Color.white.opacity(0.22) : inkColor.opacity(0.20))
-            context.stroke(
-                circlePath,
-                with: .color(borderColor),
-                lineWidth: speaking ? max(1.0, side * 0.055) : max(0.6, side * 0.028)
-            )
-        }
     }
 
     private static func drawTopperBack(
@@ -1090,98 +952,14 @@ public struct LivingActorAvatar: View {
     }
 }
 
-/// Even-odd crescent cutout shape that carves an exact `cutoutRadius` arc out of the
-/// overlapped right circle so the separation gap shows the real surface underneath.
-private struct AvatarOverlapCutoutShape: Shape {
-    let stepX: CGFloat
-    let cutoutRadius: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.addRect(rect.insetBy(dx: -4, dy: -4))
-        let leftCenter = CGPoint(x: rect.midX - stepX, y: rect.midY)
-        path.addEllipse(in: CGRect(
-            x: leftCenter.x - cutoutRadius,
-            y: leftCenter.y - cutoutRadius,
-            width: cutoutRadius * 2,
-            height: cutoutRadius * 2
-        ))
-        return path
-    }
-}
-
-/// Full-bleed circular provider medallion matching the exact diameter of `LivingActorAvatar`
-/// inside an `ActorIdentityStack`.
-public struct ProviderCircleBadge: View {
-    public let brand: ProviderBrand
-    public let size: CGFloat
-    private let name: String
-
-    public init(brand: ProviderBrand, size: CGFloat) {
-        self.init(name: brand.rawValue, size: size)
-    }
-
-    /// `name` is what `AppIcons` knows the app or the maker by.
-    public init(name: String, size: CGFloat) {
-        self.name = name
-        self.brand = ProviderBrand.resolve(name) ?? .custom
-        self.size = size
-    }
-
-    /// A logo that is its own rounded square sits on its own colour. An app's own icon never does.
-    private func backdropFill(_ logo: ProviderBrand?) -> Color {
-        switch logo?.rawValue {
-        case "t3-code":
-            return Color(.sRGB, red: 0.09, green: 0.09, blue: 0.24, opacity: 1.0)
-        case "aider":
-            return Color(.sRGB, red: 0.02, green: 0.16, blue: 0.08, opacity: 1.0)
-        default:
-            return Theme.Palette.surfaceRaised
-        }
-    }
-
-    public var body: some View {
-        let source = AppIcons.shared.source(of: name)
-        let logo: ProviderBrand? = if case .logo(let found) = source { found } else { nil }
-        // An app's own icon stands whole in what its left neighbour leaves free of the circle. A logo may reach under it.
-        let (share, shift): (CGFloat, CGFloat) = if case .app = source { (0.72, 0.155) }
-            else if logo?.preservesOriginalIconColors == true { (0.90, 0.10) } else { (0.68, 0.06) }
-
-        ZStack {
-            Circle()
-                .fill(backdropFill(logo))
-            ProviderLogoView(provider: name, size: size * share)
-                .offset(x: size * shift)
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay(
-            Circle()
-                .strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 0.75)
-        )
-        .accessibilityHidden(true)
-    }
-}
-
-/// Horizontally level, equal-diameter overlapping identity stack:
-/// `[LivingActorAvatar (with status ring)] ⫘ [HarnessBadge] ⫘ [ModelBadge]`.
-///
-/// - Circle 1 (`zIndex(3)`): `LivingActorAvatar` at full `size`, `showCornerBadge: false`,
-///   wrapped in its single clean `statusRing`.
-/// - Circle 2 (`zIndex(2)`): equal-diameter Harness badge (when known) overlapped by
-///   `overlap(for: size)` (`30%`) with a crisp `1.5pt` negative-space cutout arc.
-/// - Circle 3 (`zIndex(1)`): equal-diameter Model badge (when known and distinct from harness)
-///   overlapped by `overlap(for: size)` (`30%`) with the same `1.5pt` negative-space cutout arc.
+/// A character followed by the app and, when distinct, the model. Each keeps its own shape.
 public struct ActorIdentityStack: View {
-    public static let overlapFraction: CGFloat = 0.30
-    public static let cutoutWidth: CGFloat = 1.5
-    /// A logo without its circle: how big it is beside a face, and how far from it.
     static let bareLogo: CGFloat = 0.72, bareGap: CGFloat = 0.2
 
     public let actorId: String
     public let size: CGFloat
     public let status: ActorAvatarStatus
-    public let speechLevel: Double
+    public let speechLevel: Double?
     public let provider: String?
     public let harness: String?
     public let model: String?
@@ -1190,17 +968,13 @@ public struct ActorIdentityStack: View {
     public let mouthOverride: Double?
     /// Without them it is only the face.
     public let showsLogos: Bool
-    /// The logos stand beside the face as they are, instead of in circles that reach under it.
-    public let bareLogos: Bool
-    public let showsRing: Bool
-    /// The face stands on its own instead of in a circle.
     public let cutOut: FaceCutOut?
 
     public init(
         actorId: String,
         size: CGFloat = 22,
         status: ActorAvatarStatus = .idle,
-        speechLevel: Double = 0,
+        speechLevel: Double? = nil,
         provider: String? = nil,
         harness: String? = nil,
         model: String? = nil,
@@ -1208,14 +982,10 @@ public struct ActorIdentityStack: View {
         blinkOverride: Double? = nil,
         mouthOverride: Double? = nil,
         showsLogos: Bool = true,
-        bareLogos: Bool = false,
-        showsRing: Bool = true,
         cutOut: FaceCutOut? = nil
     ) {
         self.cutOut = cutOut
         self.showsLogos = showsLogos
-        self.bareLogos = bareLogos
-        self.showsRing = showsRing
         self.actorId = actorId
         self.size = size
         self.status = status
@@ -1228,7 +998,6 @@ public struct ActorIdentityStack: View {
         self.mouthOverride = mouthOverride
     }
 
-    /// One overlapping circle: what `AppIcons` is asked for, and the brand that tells two circles apart.
     private struct Badge {
         let name: String
         var brand: ProviderBrand { ProviderBrand.resolve(name) ?? .custom }
@@ -1260,68 +1029,44 @@ public struct ActorIdentityStack: View {
         return badges
     }
 
-    /// The brand of the first logo circle (`nil` when there is none).
+    /// The brand of the first logo (`nil` when there is none).
     public var resolvedBrand: ProviderBrand? { resolvedBadges.first?.brand }
 
-    /// Number of overlapping logo circles rendered beside the living avatar (`0`, `1`, or `2`).
+    /// Number of logos rendered beside the living avatar (`0`, `1`, or `2`).
     public var badgeCount: Int { resolvedBadges.count }
 
-    /// True when at least one overlapping logo circle is rendered alongside the living avatar.
+    /// True when at least one logo is rendered alongside the living avatar.
     public var hasProviderBadge: Bool {
         !resolvedBadges.isEmpty
-    }
-
-    /// Horizontal overlap in points (`round(size * 0.30)` -> 7pt at 22pt, 8pt at 26pt).
-    public static func overlap(for size: CGFloat) -> CGFloat {
-        round(size * overlapFraction)
     }
 
     /// How far a face that stands on its own reaches out of its room, on each side.
     var overhang: CGFloat { cutOut.map { ($0.longest - size) / 2 } ?? 0 }
 
-    /// Combined width of the stack (`size + badgeCount * (size - overlap)`).
     public var totalWidth: CGFloat {
         let count = badgeCount
         guard count > 0 else { return size }
-        return size + overhang + CGFloat(count) * (bareLogos ? size * (Self.bareLogo + Self.bareGap) : size - Self.overlap(for: size))
+        return size + overhang + CGFloat(count) * size * (Self.bareLogo + Self.bareGap)
     }
 
     public var body: some View {
-        let overlap = Self.overlap(for: size)
         let badges = resolvedBadges
 
-        HStack(alignment: .center, spacing: bareLogos ? size * Self.bareGap : -overlap) {
+        HStack(alignment: .center, spacing: size * Self.bareGap) {
             LivingActorAvatar(
                 actorId: actorId,
                 size: size,
                 speaking: status == .speaking,
                 speechLevel: speechLevel,
-                provider: harness ?? provider ?? model,
-                showCornerBadge: false,
-                statusRing: status,
-                showsRing: showsRing,
+                status: status,
                 lookOverride: lookOverride,
                 blinkOverride: blinkOverride,
                 mouthOverride: mouthOverride,
                 cutOut: cutOut
             )
             .padding(.trailing, badges.isEmpty ? 0 : overhang)
-            .zIndex(Double(badges.count + 2))
 
-            if bareLogos {
-                ForEach(badges, id: \.name) { ProviderLogoView(provider: $0.name, size: size * Self.bareLogo) }
-            }
-            ForEach(Array((bareLogos ? [] : badges).enumerated()), id: \.offset) { index, badge in
-                ProviderCircleBadge(name: badge.name, size: size)
-                    .mask(
-                        AvatarOverlapCutoutShape(
-                            stepX: size - overlap,
-                            cutoutRadius: size * 0.5 + Self.cutoutWidth
-                        )
-                        .fill(style: FillStyle(eoFill: true))
-                    )
-                    .zIndex(Double(badges.count + 1 - index))
-            }
+            ForEach(badges, id: \.name) { ProviderLogoView(provider: $0.name, size: size * Self.bareLogo) }
         }
         .frame(height: size)
         .accessibilityHidden(true)

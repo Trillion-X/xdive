@@ -4,9 +4,7 @@ import XdiveCore
 import Testing
 @testable import XdiveApp
 
-/// Decoupled voice transport: local STT (`speechModel` or `voiceLocal`) runs Live
-/// hands-free in local `Cascaded Duplex` mode without sending voice audio to the cloud
-/// or requiring cloud Live disclosure, while cloud Live still gates on disclosure.
+/// Live runs on this Mac when the service says so, and nothing is heard before the yes.
 @MainActor
 @Suite struct LiveRefusedTests {
     final class FakeLiveMic: MicrophoneStreaming {
@@ -20,7 +18,7 @@ import Testing
         func stop() { stops += 1 }
     }
 
-    private func makeState(model: String = "", voiceLocal: Bool = false, brain: Bool? = nil) throws -> (AppState, FakeLiveMic, UserDefaults, String) {
+    private func makeState(brain: Bool) throws -> (AppState, FakeLiveMic, UserDefaults, String) {
         let suite = "ai.xdive.live-transport-tests.\(UUID().uuidString)"
         let store = try #require(UserDefaults(suiteName: suite))
         store.removePersistentDomain(forName: suite)
@@ -29,51 +27,23 @@ import Testing
         state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
         state.startAudioWatch = { _ in {} }
         state.recordReadiness = { _ in }
-        state.speechModel = model
-        state.voiceLocal = voiceLocal
         state.brainReportsVoiceLocal = brain
         state.session = ClientSession(config: SessionConfig())
         state.status = .connected
         return (state, mic, store, suite)
     }
 
-    @Test func aSpeechModelRunsLocalCascadedDuplexWithoutCloudDisclosure() throws {
-        for brain in [nil, false, true] as [Bool?] {
-            let (state, mic, store, suite) = try makeState(model: "parakeet:v3", brain: brain)
+    /// Also when everything stays on this Mac. Nobody is heard before they said yes, whichever way they begin.
+    @Test func noMicrophoneOpensBeforeTheYes() throws {
+        for begin in [{ $0.setLive(true) }, { $0.startTurnDictation() }] as [(AppState) -> Void] {
+            let (state, mic, store, suite) = try makeState(brain: true)
             defer { store.removePersistentDomain(forName: suite) }
-            state.consent = Disclosure.Consent(accepted: [])
-            state.setLive(true)
-            #expect(state.live == true)
-            #expect(state.liveDetail == "Cascaded Duplex")
-            #expect(!state.needsDisclosure)
-            #expect(state.overlay.model.state == .listening)
-            #expect(mic.starts == 1)
-            state.setLive(false)
-            #expect(!state.live && mic.stops == 1)
+            var asked = 0
+            state.showDisclosure = { asked += 1 }
+            state.consent = Disclosure.Consent()
+            begin(state)
+            #expect(mic.starts == 0 && asked == 1 && !state.live && !state.listening && state.needsDisclosure)
         }
-    }
-
-    @Test func localVoiceSwitchRunsLocalCascadedDuplexWithoutError() throws {
-        let (state, mic, store, suite) = try makeState(voiceLocal: true, brain: true)
-        defer { store.removePersistentDomain(forName: suite) }
-        state.consent = Disclosure.Consent(accepted: [])
-        state.setLive(true)
-        #expect(state.live == true)
-        #expect(state.liveDetail == "Cascaded Duplex")
-        #expect(!state.needsDisclosure && !state.answerIsProblem)
-        #expect(mic.starts == 1)
-        state.setLive(false)
-    }
-
-    @Test func bothLocalModelAndSwitchRunLocalCascadedDuplex() throws {
-        let (state, mic, store, suite) = try makeState(model: "parakeet:v3", voiceLocal: true)
-        defer { store.removePersistentDomain(forName: suite) }
-        state.setLive(true)
-        #expect(state.live == true)
-        #expect(state.liveDetail == "Cascaded Duplex")
-        #expect(state.overlay.model.state == .listening)
-        #expect(mic.starts == 1)
-        state.setLive(false)
     }
 
     @Test func brainReportedLocalVoiceRunsCascadedDuplexWhileCloudLiveRequiresConsent() throws {
@@ -88,9 +58,10 @@ import Testing
         #expect(localMic.starts == 1)
         localState.setLive(false)
 
-        // Cloud Live (local STT off) without consent -> still gated behind disclosure before opening mic.
-        let (cloudState, cloudMic, cloudStore, cloudSuite) = try makeState(model: "", voiceLocal: false, brain: false)
+        // A company's live voice without consent -> still gated behind disclosure before opening mic.
+        let (cloudState, cloudMic, cloudStore, cloudSuite) = try makeState(brain: false)
         defer { cloudStore.removePersistentDomain(forName: cloudSuite) }
+        cloudState.brainGoesTo = ["voice": "Google"]
         cloudState.consent = Disclosure.Consent(accepted: [])
         cloudState.setLive(true)
         #expect(cloudState.live == false)

@@ -17,29 +17,18 @@ enum SettingsHelpCatalog {
 
     static let agentAvatars = SettingHelpContent(
         id: "settings.agent-avatars",
-        title: "Agent avatars",
+        title: "Faces",
         summary: "Where your AIs get their characters from. To change one of them, right-click its cursor and choose Character."
     )
 
     static let inputMode = SettingHelpContent(
         id: "settings.input-mode",
         title: "Input mode",
-        summary: "Pick how much control agents have over your mouse and keyboard.",
         items: [
-            SettingHelpItem(
-                label: "Keep mouse",
-                detail: "Agents click and type in the background without touching your cursor."
-            ),
-            SettingHelpItem(
-                label: "Guide",
-                detail: "Agents highlight and point on screen while you do the clicking yourself."
-            ),
-            SettingHelpItem(
-                label: "Take over",
-                detail: "Agents move your real mouse and keyboard when an app needs direct control."
-            ),
-        ],
-        maxWidth: 312
+            SettingHelpItem(symbol: InputMode.background.symbol, label: InputMode.background.plainLabel, detail: "Your AIs work in the background."),
+            SettingHelpItem(symbol: InputMode.guide.symbol, label: InputMode.guide.plainLabel, detail: "They point, and you click."),
+            SettingHelpItem(symbol: InputMode.drive.symbol, label: InputMode.drive.plainLabel, detail: "They use your real mouse and keyboard."),
+        ]
     )
 
     static let actionSpeed = SettingHelpContent(
@@ -112,8 +101,8 @@ enum SettingsHelpCatalog {
 
     static let allowDrive = SettingHelpContent(
         id: "settings.allow-drive",
-        title: "Allow Drive mode",
-        summary: "Lets agents use your real mouse and keyboard when an app needs direct control. Press Esc twice anytime to stop immediately."
+        title: "Let them take over the mouse",
+        summary: "Your AIs can use your mouse and keyboard when you choose Take over. Press Esc twice to stop them."
     )
 
     static let pointerTolerance = SettingHelpContent(
@@ -124,38 +113,20 @@ enum SettingsHelpCatalog {
 
     static let brainConnection = SettingHelpContent(
         id: "settings.brain-connection",
-        title: "Brain connection",
-        summary: "Address of the local or remote xdive brain WebSocket. Default runs privately on this computer."
+        title: "Address",
+        summary: "Where xdive's service runs. It runs on this computer unless you give it another place."
     )
 
     static let autoStartBrain = SettingHelpContent(
         id: "settings.auto-start-brain",
-        title: "Start brain automatically",
-        summary: "Starts a local brain on this computer using your chosen model and Keychain keys whenever nothing is listening at a local brain URL."
-    )
-
-    static let chatgptPlan = SettingHelpContent(
-        id: "settings.chatgpt-plan",
-        title: "Use my ChatGPT plan",
-        summary: ChatGPTPlan.explainer
-    )
-
-    static let agentHarnesses = SettingHelpContent(
-        id: "settings.agent-harnesses",
-        title: "Agent harnesses",
-        summary: "Non-invasive local detection across CLI, IDE, and protocol harnesses installed on this computer."
-    )
-
-    static let customModels = SettingHelpContent(
-        id: "settings.custom-models",
-        title: "Custom models",
-        summary: "Add Ollama, LM Studio, MLX Local, OpenRouter, Groq, DeepSeek, or any OpenAI-compatible, Anthropic, or Gemini endpoint."
+        title: "Start xdive's service by itself",
+        summary: "Starts the service on this computer, with your saved keys, when nothing answers at its address."
     )
 
     static let apiKeys = SettingHelpContent(
         id: "settings.api-keys",
         title: "API keys",
-        summary: "Keys stay in your macOS login Keychain and are passed only to the local brain's environment — never written to files, logs, or sent over the network."
+        summary: "Keys stay in your Mac's Keychain. xdive's service on this Mac uses each one only to ask the company it's from."
     )
 
     static let microphone = SettingHelpContent(
@@ -164,28 +135,10 @@ enum SettingsHelpCatalog {
         summary: "Opens while you hold the push-to-talk shortcut, or stays open while Live is on. Unplugged devices fall back to the system default."
     )
 
-    static let voiceLocal = SettingHelpContent(
-        id: "settings.voice-local",
-        title: "Voice stays on this computer",
-        summary: "Turns your speech into words locally right on this computer so no audio leaves your device. Local speech works with Live streaming (cascaded_duplex) without sending audio off this computer."
-    )
-
     static let voiceLanguage = SettingHelpContent(
         id: "settings.voice-language",
         title: "Spoken language",
         summary: "The language you speak. Used by speech recognition and passed to the model so it reads your requests accurately."
-    )
-
-    static let speechRecognition = SettingHelpContent(
-        id: "settings.speech-recognition",
-        title: "Speech recognition",
-        summary: "Pick an on-device model on this computer, or use Cloud transcription when a cloud speech API key is saved."
-    )
-
-    static let longHorizonMemory = SettingHelpContent(
-        id: "settings.long-horizon-memory",
-        title: "Long-term memory",
-        summary: "Keeps recent context ready right away, lets you search past conversations on this computer, and archives older sessions privately."
     )
 
     static let speakReplies = SettingHelpContent(
@@ -214,21 +167,15 @@ enum SettingsHelpCatalog {
 
     static let shareScope = SettingHelpContent(
         id: "settings.share-scope",
-        title: "What leaves this computer",
-        summary: "Whole screen lets agents help across any open window. Private mode shares only one chosen app and blacks out everything else."
+        title: "What they see",
+        summary: "With the whole screen, AIs can help in any window you have open. With one app they see only that app, and everything else is black."
             + (AIDesktops.areOn ? " An AI with a desktop you gave it still sees that one, and asks you before it opens another app there." : "")
     )
 
     static let modelSeesXdive = SettingHelpContent(
         id: "settings.model-sees-xdive",
-        title: "Let the model see xdive",
-        summary: "Turn this off to hide the buddy, floating pills, and popover from screenshots sent to the model."
-    )
-
-    static let localMemory = SettingHelpContent(
-        id: "settings.local-memory",
-        title: "Local memory",
-        summary: "Saves a short summary of your recent tasks and preferences in ~/.xdive/memory.json (readable only by you) so you don't have to repeat yourself."
+        title: "They also see xdive",
+        summary: "When this is off, xdive's own cursors, pills and panel are left out of the pictures AIs get."
     )
 
     static let appNotes = SettingHelpContent(
@@ -260,18 +207,10 @@ enum SettingsMetrics {
     static let sidebarMinWidth: CGFloat = 212
     static let sidebarIdealWidth: CGFloat = 224
     static let sidebarMaxWidth: CGFloat = 244
-    /// Concentric sidebar row geometry:
-    /// `22pt` icon tile (`r = 6pt`) with equal `4pt` leading/vertical corner inset (`px == py == 4`)
-    /// inside a `10pt` row (`concentricOuter(inner: 6, inset: 4) == 10`), which itself sits `8pt`
-    /// inside macOS 26 Tahoe's `18pt` floating sidebar (`26 - 8 = 18`, `18 - 8 = 10`).
     static let sidebarIconSize: CGFloat = 22
-    static let sidebarIconCornerRadius: CGFloat = SettingsSidebarIconTile.cornerRadius(for: sidebarIconSize)
     static let sidebarRowCornerInset: CGFloat = 4
     static let sidebarRowTrailingPadding: CGFloat = 8
-    static let sidebarRowCornerRadius: CGFloat = Theme.Radius.concentricOuter(
-        inner: sidebarIconCornerRadius,
-        inset: sidebarRowCornerInset
-    )
+    static let sidebarRowCornerRadius = Theme.Radius.concentricInner(outer: Theme.Radius.tahoeSidebar, inset: Theme.Radius.tahoeSidebarInset)
     /// Equal leading & vertical inset around the sidebar profile orb slot (`px == py == 5`).
     static let sidebarProfileRowCornerInset: CGFloat = 5
     static let windowWidth: CGFloat = 820
@@ -353,7 +292,7 @@ struct SettingsView: View {
         case history = "History"
         case profiles = "Profiles"
         case voice = "Voice"
-        case harnesses = "Harnesses"
+        case harnesses = "Your AI apps"
         case models = "Models"
         case safety = "Safety"
         case shortcuts = "Shortcuts"
@@ -362,7 +301,7 @@ struct SettingsView: View {
 
         var id: String { rawValue }
 
-        var address: String { "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
+        var address: String { self == .harnesses ? "screen:xdive/pane-harnesses" : "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
 
         var iconSymbol: String {
             switch self {
@@ -370,49 +309,14 @@ struct SettingsView: View {
             case .screen: return "scribble.variable"
             case .sharing: return "rectangle.on.rectangle"
             case .history: return "clock.arrow.circlepath"
-            case .profiles: return "person.crop.circle.fill"
+            case .profiles: return "person.fill"
             case .voice: return "mic.fill"
             case .harnesses: return "square.stack.3d.up"
             case .models: return "cpu"
             case .safety: return "shield.fill"
             case .shortcuts: return "command"
             case .privacy: return "lock.fill"
-            case .about: return "info.circle.fill"
-            }
-        }
-
-        var badgeTone: TactileIconBadge.Tone {
-            switch self {
-            case .general: return .graphite
-            case .screen: return .cobalt
-            case .sharing: return .emerald
-            case .history: return .teal
-            case .profiles: return .cobalt
-            case .voice: return .crimson
-            case .harnesses: return .indigo
-            case .models: return .indigo
-            case .safety: return .amber
-            case .shortcuts: return .slate
-            case .privacy: return .emerald
-            case .about: return .graphite
-            }
-        }
-
-        /// Concise 1-line Grade-5 plain-English subtitle rendered under the centered Hero Header.
-        var subtitle: String {
-            switch self {
-            case .general: return "Appearance, avatars, and how xdive behaves on this computer."
-            case .screen: return "What you and your AIs drew, stuck and wrote on top of your apps."
-            case .sharing: return "Share your screen, a display, or one app, and choose who can join."
-            case .history: return "Recent tasks, steps, and timings from this computer."
-            case .profiles: return "Voiceprint, face, silent speech, and custom gestures."
-            case .voice: return "Microphone, on-device speech, and spoken replies."
-            case .harnesses: return "Connected harnesses, streaming engines, custom adapters, and context pointers."
-            case .models: return "Providers, custom models, harnesses, and agent names."
-            case .safety: return "Confirmations, emergency stop, and direct control."
-            case .shortcuts: return "Hotkeys for talking, typing, and stopping everything."
-            case .privacy: return "Screen sharing scope, local memory, and permissions."
-            case .about: return "Version, membership card, and diagnostics."
+            case .about: return "info"
             }
         }
 
@@ -420,29 +324,29 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
+                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "faces", "agent avatars", "vibrant critters", "cool flat animals", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
             case .screen:
                 return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
-                return ["sharing", "share screen", "screen share", "viewer link", "join", "collaborate"]
+                return ["sharing", "share screen", "screen share", "viewer link", "join", "collaborate", "spoken replies", "preferred device", "phone", "watch", "cross-device continuity"]
             case .history:
                 return ["history", "tasks", "runs", "log", "logs", "recent", "timing", "conversations"]
             case .profiles:
-                return ["profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
+                return ["not enrolled", "your voice isn't set up", "float popover", "dock popover to menu bar", "keep xdive on the screen", "put xdive back in the menu bar", "reticle", "crosshairs", "profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
-                return ["voice", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
+                return ["voice & ears stack", "ears (speech recognition)", "voice (speech engine)", "live voice engine", "audio format: live mic stream", "how xdive hears you", "how your ais sound", "when you talk live", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
             case .harnesses:
-                return ["harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
+                return ["another ai", "custom a2a peer", "custom mcp", "custom acp", "harnessrouter (uhp)", "harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
             case .models:
-                return ["models", "model", "provider", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "mlx", "byo", "api key", "keychain", "chatgpt", "brain"]
+                return ["models", "model", "thinks with", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "own server", "api key", "keychain", "brain"]
             case .safety:
-                return ["safety", "confirm", "risky", "countdown", "drive", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
+                return ["safety", "confirm", "risky", "countdown", "allow drive mode", "let them take over the mouse", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
-                return ["privacy", "private mode", "screen", "memory", "fts5", "3-tier", "long-horizon", "long-term", "recall", "quiet turns", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
+                return ["system & app protection override", "click and type for you", "privacy", "private mode", "see your screen", "screen", "memory", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
             case .about:
-                return ["about", "version", "diagnostic", "report", "support", "membership"]
+                return ["model-agnostic", "works with every ai", "about", "version", "diagnostic", "report", "support", "membership"]
             }
         }
 
@@ -526,16 +430,6 @@ struct SettingsView: View {
         return ("Not installed", false)
     }
 
-    static func audioFormatLabel(for state: AppState) -> String {
-        let fmt = PCMConverter.outputFormat
-        let khz = Int((fmt.sampleRate / 1000.0).rounded())
-        let channels = fmt.channelCount == 1 ? "mono" : "\(fmt.channelCount) ch"
-        if state.companion.microphoneUID != nil || state.voiceOn {
-            return "\(khz) kHz \(channels) · Live mic stream"
-        }
-        return "Live mic stream"
-    }
-
     var body: some View {
         NavigationSplitView {
             SettingsSidebar(state: state, profiles: profiles, navigation: navigation)
@@ -602,7 +496,6 @@ struct SettingsView: View {
             minHeight: 520,
             idealHeight: SettingsMetrics.windowHeight
         )
-        .settingHelpPopoverOverlay()
     }
 
     func detailContent(
@@ -631,7 +524,7 @@ struct SettingsView: View {
         screens.finished("screen:xdive/pane-safety") { SettingsSafetyPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-shortcuts") { SettingsShortcutsPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-privacy") {
-            SettingsPrivacyPane(state: state, capabilities: capabilities, onCompactTitleChange: onCompactTitleChange)
+            SettingsPrivacyPane(state: state, onCompactTitleChange: onCompactTitleChange)
         }
         screens.finished("screen:xdive/pane-about") { SettingsAboutPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         return screens.marked(selectedPane.address)
@@ -643,7 +536,7 @@ struct SettingsView: View {
 struct SettingsGeneralPane: View {
     /// None of the three to pick from is Preview, so without this line nothing would say why AIs only plan.
     static func whyNothingIsClicked(in mode: InputMode) -> String? {
-        mode == .dryRun ? "AIs can't click or type right now. Choose Keep mouse to let them." : nil
+        mode == .dryRun ? "AIs can't click or type right now. Choose \(InputMode.background.plainLabel) to let them." : nil
     }
 
     @ObservedWhileSeen var state: AppState
@@ -709,7 +602,6 @@ struct SettingsGeneralPane: View {
                     help: SettingsHelpCatalog.inputMode
                 ) {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-                        .frame(width: 296)
                 }
 
                 SettingsRow(
@@ -790,7 +682,7 @@ struct SettingsGeneralPane: View {
         SettingsSection(title: "Startup") {
             SettingsToggleRow(
                 title: "Open xdive at login",
-                subtitle: state.launchAtLoginNote ?? "Keep xdive ready in your Mac menu bar after a restart.",
+                subtitle: state.launchAtLoginNote,
                 isOn: Binding(
                     get: { state.launchAtLoginEnabled },
                     set: { on in state.setLaunchAtLogin(on) }
@@ -836,18 +728,13 @@ struct SettingsSafetyPane: View {
 
             SettingsSection(title: "Direct control") {
                 SettingsToggleRow(
-                    title: "Allow Drive mode",
+                    title: SettingsHelpCatalog.allowDrive.title,
                     help: SettingsHelpCatalog.allowDrive,
                     isOn: $state.driveConsent
                 )
 
                 SettingsRow(title: "Emergency stop") {
-                    HStack(spacing: 8) {
-                        Text("Always on")
-                            .font(T.caption)
-                            .foregroundStyle(P.ink3)
-                        Keycap(text: "Esc Esc")
-                    }
+                    ShortcutKeys(["Esc", "Esc"])
                 }
 
                 SettingsRow(
@@ -870,272 +757,50 @@ struct SettingsSafetyPane: View {
 
 // MARK: - Your AI & Models
 
-extension SettingsView {
-    /// Real selectable model choices per provider (from `ModelPicks.shared` + curated provider defaults),
-    /// so normal users pick from a clean dropdown instead of typing cryptic raw model IDs.
-    static func modelChoices(for providerName: String, currentModel: String, picks: ModelPicks = .shared) -> [String] {
-        let provider = BrainLaunch.provider(named: providerName)
-        var list: [String] = []
-        func add(_ id: String?) {
-            guard let raw = id?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return }
-            if !list.contains(raw) { list.append(raw) }
-        }
-
-        // 1. Measured benchmark picks for this vendor first
-        if let vp = picks.providers[provider.vendor] {
-            add(vp.bestOverall?.model)
-            add(vp.bestValue?.model)
-            add(vp.bestLocal?.model)
-        }
-        for row in picks.models where row.provider == provider.vendor {
-            add(row.model)
-        }
-
-        // 2. Provider default + JSON-declared `suggested_models` from `vendors.json` (zero hardcoded model arrays)
-        add(provider.defaultModel)
-        XdiveDataRegistry.suggestedModels(forVendor: provider.vendor).forEach(add)
-
-        // 3. Preserve any custom/current model the user already has selected
-        add(currentModel)
-        return list
-    }
-}
-
 struct SettingsModelsPane: View {
     @ObservedWhileSeen var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
-    @ViewState private var keyDraft = KeychainDraft()
-    @ViewState private var keyAccount = "OPENAI_API_KEY"
     @ViewState private var showingAdvancedBrain = false
-    @ViewState private var editingCustomModel = false
-    @ViewState private var customModelDraft = ""
 
     var body: some View {
         SettingsPaneScroll(pane: .models, onCompactTitleChange: onCompactTitleChange) {
-            yourAISection
-            HarnessesAndBYOModelsSection()
-            SettingsSection(title: "API keys") {
-                SettingsRow(
-                    title: "Key",
-                    help: SettingsHelpCatalog.apiKeys
-                ) {
-                    ScreenLookDropdown(
-                        selection: $keyAccount,
-                        options: BrainLaunch.keyAccounts.map {
-                            ScreenLookDropdownOption(value: $0, label: $0, symbol: "key")
-                        },
-                        placeholder: "Choose key",
-                        minWidth: 180,
-                        maxWidth: 236,
-                        popoverMinWidth: 236,
-                        accessibilityLabel: "Key"
-                    )
-                    .onChange(of: keyAccount) { _, _ in
-                        keyDraft = KeychainDraft()
-                    }
-                }
-                if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
-                    SettingsRow(title: "Keychain status") {
-                        HStack(spacing: 8) {
-                            Text("Saved")
-                                .font(T.caption)
-                                .foregroundStyle(P.landed)
-                            ScreenLookTactileButton(title: "Replace", variant: .secondary) { keyDraft.beginReplacement() }
-                        }
-                    }
-                } else {
-                    SettingsRow(
-                        title: "Key value",
-                        subtitle: keyDraft.saveFailed ? "Could not save to Keychain. Try again." : nil,
-                        subtitleColor: P.cutaway
-                    ) {
-                        HStack(spacing: 8) {
-                            ScreenLookTextField(placeholder: "Paste API key", text: $keyDraft.value, isSecure: true)
-                                .frame(minWidth: 96, maxWidth: 190)
-                                .accessibilityLabel("API key value")
-                            ScreenLookTactileButton(title: "Save", variant: .primary) {
-                                if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
-                                    state.keySaved(account: keyAccount)
-                                }
-                            }
-                            .disabled(!keyDraft.canSave)
-                        }
-                    }
-                }
-            }
+            ThinksWithSection(state: state)
+            APIKeysSection(state: state)
             advancedBrainSection
         }
-    }
-
-    private static let customModelTag = "__xdive_custom_model__"
-
-    private var yourAISection: some View {
-        let choices = SettingsView.modelChoices(for: state.provider, currentModel: state.model)
-        let modelSelection = Binding<String>(
-            get: { editingCustomModel ? Self.customModelTag : state.model },
-            set: { picked in
-                if picked == Self.customModelTag {
-                    customModelDraft = state.model
-                    editingCustomModel = true
-                } else {
-                    editingCustomModel = false
-                    state.model = picked
-                    state.brainSettingsChanged()
-                }
-            }
-        )
-
-        let providerOptions = BrainLaunch.providers.map {
-            ScreenLookDropdownOption(value: $0.name, label: $0.name)
-        }
-        let modelOptions: [ScreenLookDropdownOption<String>] = choices.map {
-            ScreenLookDropdownOption(value: $0, label: $0)
-        } + [
-            ScreenLookDropdownOption(value: Self.customModelTag, label: "Custom…", symbol: "slider.horizontal.3", isDividerBefore: true)
-        ]
-
-        return SettingsSection(title: "Optional model") {
-            let six = state.sixSurfaceSnapshot
-            let modelSubtitle: String = "\(state.provider) / \(state.model)"
-            SettingsRow(
-                title: "Connection",
-                subtitle: modelSubtitle
-            ) {
-                HStack(spacing: 8) {
-                    if six.speakerVerified, let speaker = six.speakerName, !speaker.isEmpty {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(P.landed)
-                                .frame(width: 5, height: 5)
-                            Text("Verified: \(speaker)")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(P.ink2)
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                .fill(P.landedSoft)
-                        )
-                    } else if six.heardVoiceActive {
-                        HStack(spacing: 4) {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(P.canopy)
-                            Text("Heard")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(P.ink2)
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                .fill(P.glassWell)
-                        )
-                    }
-
-                    HStack(spacing: 5) {
-                        statusDot
-                        Text(six.settingsStatusText)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                    }
-                }
-            }
-            SettingsRow(title: "Provider", subtitle: state.provider == "Local" ? BrainLaunch.localPullHint(model: state.model) : nil) {
-                HStack(spacing: 8) {
-                    ProviderLogoView(provider: state.provider, size: 16)
-                    ScreenLookDropdown(
-                        selection: Binding(get: { state.provider }, set: { name in
-                            editingCustomModel = false
-                            state.chooseModel(name)
-                        }),
-                        options: providerOptions,
-                        placeholder: "Choose provider",
-                        minWidth: 140,
-                        maxWidth: 210,
-                        accessibilityLabel: "Provider"
-                    )
-                }
-            }
-
-            SettingsRow(title: "Model") {
-                ScreenLookDropdown(
-                    selection: modelSelection,
-                    options: modelOptions,
-                    placeholder: "Choose model",
-                    minWidth: 170,
-                    maxWidth: 240,
-                    popoverMinWidth: 230,
-                    accessibilityLabel: "Model"
-                )
-            }
-
-            if editingCustomModel {
-                SettingsRow(title: "Custom model ID") {
-                    HStack(spacing: 8) {
-                        ScreenLookTextField(placeholder: "Model ID", text: $customModelDraft, monospaced: true) {
-                            applyCustomModelDraft()
-                        }
-                        .frame(minWidth: 96, maxWidth: 180)
-                        ScreenLookTactileButton(title: "Apply", variant: .primary) { applyCustomModelDraft() }
-                            .disabled(customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        ScreenLookTactileButton(title: "Cancel", variant: .secondary) { editingCustomModel = false }
-                    }
-                }
-            }
-
-            SettingsRow(
-                title: "Status",
-                subtitle: state.status != .connected ? state.brainNote : nil
-            ) {
-                HStack(spacing: 8) {
-                    statusDot
-                    if case .unreachable = state.status {
-                        ScreenLookTactileButton(title: "Retry", variant: .secondary) { state.connect() }
-                    }
-                }
-            }
-
-            ChatGPTPlanRow(state: state)
-        }
-    }
-
-    private func applyCustomModelDraft() {
-        let trimmed = customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        state.model = trimmed
-        editingCustomModel = false
-        state.brainSettingsChanged()
     }
 
     private var advancedBrainSection: some View {
         SettingsSection(title: "Advanced") {
             SettingsRow(
                 title: "Connection & local engine",
-                subtitle: showingAdvancedBrain ? nil : "Local endpoint and automatic startup",
                 help: SettingsHelpCatalog.brainConnection
             ) {
-                ScreenLookTactileButton(title: showingAdvancedBrain ? "Hide" : "Show", variant: .secondary) {
-                    withAnimation(Theme.Motion.snappy) { showingAdvancedBrain.toggle() }
+                HStack(spacing: 8) {
+                    statusDot
+                    if case .unreachable = state.status {
+                        ScreenLookTactileButton(title: "Retry", variant: .secondary) { state.connect() }
+                    }
+                    ScreenLookTactileButton(title: showingAdvancedBrain ? "Hide" : "Show", variant: .secondary) {
+                        withAnimation(Theme.Motion.snappy) { showingAdvancedBrain.toggle() }
+                    }
                 }
             }
 
             if showingAdvancedBrain {
                 SettingsRow(
-                    title: "Endpoint URL",
+                    title: "Address",
                     subtitle: state.brainNote,
                     help: SettingsHelpCatalog.brainConnection
                 ) {
                     ScreenLookTextField(placeholder: "http://127.0.0.1:8765", text: $state.brainURL, monospaced: true)
                         .frame(width: 220)
-                        .accessibilityLabel("Endpoint URL")
+                        .accessibilityLabel("Address")
                 }
 
                 SettingsToggleRow(
-                    title: "Start engine automatically",
+                    title: "Start xdive's service by itself",
                     help: SettingsHelpCatalog.autoStartBrain,
                     isOn: $state.autoStartBrain
                 )
@@ -1167,7 +832,6 @@ struct SettingsModelsPane: View {
 
 struct SettingsPrivacyPane: View {
     @ObservedWhileSeen var state: AppState
-    @ObservedWhileSeen var capabilities: CapabilitiesSettingsStore
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
     @StateObject private var appNotes = AppNotesModel()
@@ -1183,46 +847,51 @@ struct SettingsPrivacyPane: View {
 
     var body: some View {
         SettingsPaneScroll(pane: .privacy, onCompactTitleChange: onCompactTitleChange) {
-            SettingsSection(title: "Screen sharing") {
-                SettingsRow(
-                    title: "Share",
-                    subtitle: state.sendingText,
-                    help: SettingsHelpCatalog.shareScope
-                ) {
-                    ScreenLookSegmentedControl(
-                        selection: $state.captureMode,
-                        options: [
-                            (CaptureMode.screen, "Whole screen"),
-                            (CaptureMode.app, "One app"),
-                        ],
-                        accessibilityLabel: "Share scope"
-                    )
-                    .frame(width: 216)
-                }
-
-                if state.captureMode == .app {
-                    SettingsRow(title: "App to share") {
-                        ScreenLookDropdown(
-                            selection: $state.privateApp,
-                            options: [ScreenLookDropdownOption(value: "", label: "Pick an app")] + apps.keeping(state.privateApp).map {
-                                ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
-                            },
-                            placeholder: "Pick an app",
-                            minWidth: 160,
-                            maxWidth: 224,
-                            accessibilityLabel: "App to share"
-                        )
-                    }
-                }
-
+            SettingsSection(title: "Your screen") {
                 SettingsToggleRow(
-                    title: "Let the model see xdive",
-                    help: SettingsHelpCatalog.modelSeesXdive,
-                    isOn: $state.letModelSeeXdive
+                    title: "AIs can see your screen",
+                    subtitle: state.disclosureText,
+                    isOn: state.consent.accepted != nil,
+                    onToggle: state.letAIsSee
                 )
+
+                if state.consent.accepted != nil {
+                    SettingsRow(title: "What they see", help: SettingsHelpCatalog.shareScope) {
+                        ScreenLookSegmentedControl(
+                            selection: $state.captureMode,
+                            options: [
+                                (CaptureMode.screen, "Whole screen"),
+                                (CaptureMode.app, "One app"),
+                            ],
+                            accessibilityLabel: "What they see"
+                        )
+                        .frame(width: 216)
+                    }
+
+                    if state.captureMode == .app {
+                        SettingsRow(title: "App they see") {
+                            ScreenLookDropdown(
+                                selection: $state.privateApp,
+                                options: [ScreenLookDropdownOption(value: "", label: "Pick an app")] + apps.keeping(state.privateApp).map {
+                                    ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
+                                },
+                                placeholder: "Pick an app",
+                                minWidth: 160,
+                                maxWidth: 224,
+                                accessibilityLabel: "App they see"
+                            )
+                        }
+                    }
+
+                    SettingsToggleRow(
+                        title: "They also see xdive",
+                        help: SettingsHelpCatalog.modelSeesXdive,
+                        isOn: $state.letModelSeeXdive
+                    )
+                }
             }
 
-            memorySection
+            if !memoryContents.isEmpty { savedMemory }
             appNotesSection
 
             SettingsSection(title: "Permissions") {
@@ -1230,9 +899,9 @@ struct SettingsPrivacyPane: View {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
                 permissionRow(
-                    ControlPermission.name(),
+                    "Click and type for you",
                     allowed?.accessibility,
-                    subtitle: allowed.flatMap { InputReadiness.staleGrantNote($0) } ?? ControlPermission.note()
+                    subtitle: allowed.flatMap { InputReadiness.staleGrantNote($0) } ?? "This lets xdive click and type in other apps."
                 ) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
@@ -1251,13 +920,13 @@ struct SettingsPrivacyPane: View {
                 .disabled(askingForMicrophone)
                 permissionRow(
                     "Camera",
-                    cameraAllowed,
-                    subtitle: "Used for eye gaze, blinks, and face calibration"
+                    cameraAllowed
                 ) {
                     PermissionsModel.open("Privacy_Camera")
                 }
             }
         }
+        .onAppear { memoryContents = state.memory.load() }
         .refreshesWhenSeen(askMacOS)
     }
 
@@ -1298,81 +967,32 @@ struct SettingsPrivacyPane: View {
 
     // MARK: Memory & App Notes
 
-    private var memorySection: some View {
-        let totalCount = memoryContents.preferences.count + memoryContents.tasks.count
-        return SettingsSection(title: "Local memory") {
-            SettingsToggleRow(
-                title: "Remember recent tasks and preferences",
-                help: SettingsHelpCatalog.localMemory,
-                isOn: $state.companion.memoryEnabled
-            )
-
-            SettingsToggleRow(
-                title: "Long-term memory",
-                subtitle: "Recent context, searchable history, and archived sessions stored privately on this computer",
-                help: SettingsHelpCatalog.longHorizonMemory,
-                isOn: Binding(
-                    get: { capabilities.longHorizonFTS5Enabled },
-                    set: { capabilities.setLongHorizonFTS5($0) }
-                )
-            )
-
-            SettingsToggleRow(
-                title: "Remember quiet turns",
-                subtitle: "Index livestream & unaddressed turns so \"act on what I just said\" recalls them instantly",
-                isOn: Binding(
-                    get: { capabilities.rememberQuietTurns },
-                    set: { capabilities.setRememberQuietTurns($0) }
-                )
-            )
-            .disabled(!capabilities.longHorizonFTS5Enabled)
-            .opacity(capabilities.longHorizonFTS5Enabled ? 1.0 : 0.55)
-
-            SettingsRow(
-                title: "Stored memory",
-                subtitle: memoryContents.isEmpty
-                    ? "Nothing remembered yet"
-                    : "\(totalCount) \(totalCount == 1 ? "item" : "items") saved locally"
-            ) {
+    private var savedMemory: some View {
+        SettingsGroupCard {
+            SettingsRow(title: "Saved on this Mac") {
                 HStack(spacing: ScreenLookControlMetrics.gap) {
-                    if !memoryContents.isEmpty {
-                        ScreenLookTactileButton(title: showingMemoryItems ? "Hide items" : "View items", variant: .secondary) {
-                            withAnimation(Theme.Motion.snappy) { showingMemoryItems.toggle() }
-                        }
+                    ScreenLookTactileButton(title: showingMemoryItems ? "Hide memory" : "View memory", variant: .secondary) {
+                        withAnimation(Theme.Motion.snappy) { showingMemoryItems.toggle() }
                     }
                     ScreenLookTactileButton(title: "Clear memory", variant: .destructive) {
                         state.clearMemory()
                         memoryContents = state.memory.load()
                         showingMemoryItems = false
                     }
-                    .disabled(memoryContents.isEmpty)
                 }
             }
-
             if showingMemoryItems {
-                ForEach(memoryContents.preferences) { e in
-                    SettingsRow(title: "Preference") {
-                        Text(e.text)
-                            .font(T.callout)
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .textSelection(.enabled)
-                    }
-                }
-                ForEach(memoryContents.tasks) { e in
-                    SettingsRow(title: "Task") {
-                        Text(e.text)
-                            .font(T.callout)
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                    }
-                }
+                let lines = memoryContents.preferences.map { "Preference: \($0.text)" }
+                    + memoryContents.tasks.map { "Task: \($0.text)" } + [memoryContents.memory].compactMap { $0 }
+                Text(lines.joined(separator: "\n"))
+                    .font(T.callout)
+                    .foregroundStyle(P.ink2)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                    .padding(.bottom, SettingsMetrics.rowVerticalPadding)
             }
         }
-        .onAppear { memoryContents = state.memory.load() }
     }
 
     /// Per-app notes (#143): the brain keeps them and sends an app's notes
@@ -1401,13 +1021,13 @@ struct SettingsPrivacyPane: View {
                     subtitle: (appNotes.answer.apps[app] ?? []).joined(separator: " · ")
                 ) {
                     ScreenLookTactileButton(title: "Remove", variant: .destructive) { remove(app) }
-                        .disabled(appNotes.working)
+                        .disabledWhen(appNotes.working)
                 }
             }
 
             SettingsRow(title: "New note") {
                 HStack(spacing: 8) {
-                    ScreenLookTextField(placeholder: "One line, up to 200 chars", text: $noteText)
+                    ScreenLookTextField(placeholder: "One line, up to 200 characters", text: $noteText)
                         .frame(minWidth: 96, maxWidth: 210)
                         .accessibilityLabel("New note")
                     ScreenLookTactileButton(title: "Add note", variant: .secondary) {
@@ -1416,17 +1036,26 @@ struct SettingsPrivacyPane: View {
                     .disabled(appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
-            if let err = appNotes.error, !err.isEmpty {
-                Text(err)
-                    .font(T.caption)
-                    .foregroundStyle(P.cutaway)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-                    .padding(.bottom, SettingsMetrics.rowVerticalPadding)
+            if appNotes.error == AppNotesModel.unreachable {
+                SettingsRow(title: AppNotesModel.unreachable) {
+                    ScreenLookTactileButton(title: "Try again", variant: .secondary) {
+                        if state.servesOnly || !state.disclosureAccepted {
+                            state.serveOnly()
+                            if state.answersAlone { appNotes.refresh() }
+                        } else {
+                            state.connect()
+                        }
+                    }
+                    .disabled(state.status == .connecting || appNotes.working)
+                }
+            } else if let err = appNotes.error, !err.isEmpty {
+                SettingsRow(title: err) { EmptyView() }
             }
         }
         .onAppear { appNotes.refresh() }
+        .onChange(of: state.letsAIsIn) { _, ready in
+            if ready && appNotes.error == AppNotesModel.unreachable { appNotes.refresh() }
+        }
     }
 
     private func remove(_ app: String) {
@@ -1449,6 +1078,7 @@ struct SettingsShortcutsPane: View {
                     help: SettingsHelpCatalog.shortcuts
                 ) {
                     ShortcutRecorder(
+                        spokenName: "Push to talk",
                         current: state.companion.talk,
                         others: [state.companion.stop, state.companion.open],
                         clearable: false
@@ -1463,6 +1093,7 @@ struct SettingsShortcutsPane: View {
                     subtitleColor: P.cutaway
                 ) {
                     ShortcutRecorder(
+                        spokenName: "Open command box",
                         current: state.companion.open,
                         others: [state.companion.talk, state.companion.stop],
                         clearable: true
@@ -1472,12 +1103,7 @@ struct SettingsShortcutsPane: View {
                 }
 
                 SettingsRow(title: "Stop everything") {
-                    HStack(spacing: 8) {
-                        Text("Always on")
-                            .font(T.caption)
-                            .foregroundStyle(P.ink3)
-                        Keycap(text: "Esc Esc")
-                    }
+                    ShortcutKeys(["Esc", "Esc"])
                 }
 
                 SettingsRow(
@@ -1486,6 +1112,7 @@ struct SettingsShortcutsPane: View {
                     subtitleColor: P.cutaway
                 ) {
                     ShortcutRecorder(
+                        spokenName: "Extra stop shortcut",
                         current: state.companion.stop,
                         others: [state.companion.talk, state.companion.open],
                         clearable: true
@@ -1495,10 +1122,7 @@ struct SettingsShortcutsPane: View {
                 }
 
                 SettingsRow(title: "Confirm or cancel") {
-                    HStack(spacing: 6) {
-                        Keycap(text: "Return")
-                        Keycap(text: "Esc")
-                    }
+                    ShortcutKeys(["Return", "Esc"])
                 }
 
                 if state.companion.talk != .defaultTalk {
@@ -1520,7 +1144,6 @@ struct SettingsVoicePane: View {
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
     @ViewState private var microphoneList: [AudioInputDevice] = []
-    @ViewState private var serverVoices: [VoiceChoice] = []
 
     var body: some View {
         let micOptions: [ScreenLookDropdownOption<String>] = {
@@ -1533,22 +1156,6 @@ struct SettingsVoicePane: View {
             if let uid = state.companion.microphoneUID,
                MicrophoneChoice.resolve(uid: uid, in: microphoneList) == nil {
                 list.append(ScreenLookDropdownOption(value: uid, label: "Not connected (system default)", symbol: "mic.slash"))
-            }
-            return list
-        }()
-
-        let voiceOptions: [ScreenLookDropdownOption<String>] = {
-            var list: [ScreenLookDropdownOption<String>] = [
-                ScreenLookDropdownOption(value: "", label: "Built-in voice", symbol: "waveform")
-            ]
-            if state.voiceEngine == .voiceServer {
-                list.append(contentsOf: serverVoices.map {
-                    ScreenLookDropdownOption(value: $0.id, label: ScreenLookLabels.cleanVoiceLabel($0.label), symbol: "waveform")
-                })
-            } else {
-                list.append(contentsOf: SpeechSettings.cloudVoices.map {
-                    ScreenLookDropdownOption(value: $0, label: $0.capitalized, symbol: "waveform")
-                })
             }
             return list
         }()
@@ -1572,21 +1179,18 @@ struct SettingsVoicePane: View {
                     )
                 }
 
-                SettingsRow(title: "Audio format") {
-                    Text(SettingsView.audioFormatLabel(for: state))
-                        .font(T.mono)
-                        .foregroundStyle(P.ink2)
-                }
             }
 
+            if let problem = state.voiceProblem ?? capabilities.problem {
+                NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true) { (state.voiceProblem, capabilities.problem) = (nil, nil) }
+            }
             VoiceStackSettingsSection(state: state)
 
-            VoiceSpeechPrivacyAndModelsSection(state: state)
+            SpeechModelsOnThisMac()
 
             SettingsSection(title: "Voice & Audio") {
                 SettingsToggleRow(
-                    title: "Livestream & camera quiet mode",
-                    subtitle: "Stay quiet when you talk to viewers, a camera or yourself",
+                    title: "Stay quiet while I talk to a camera",
                     isOn: Binding(
                         get: { capabilities.livestreamCameraQuietMode },
                         set: { capabilities.setLivestreamQuietMode($0) }
@@ -1601,39 +1205,22 @@ struct SettingsVoicePane: View {
                     isOn: Binding(
                         get: { state.voiceOn },
                         set: { enabled in
+                            let before = state.voiceOn
                             state.voiceOn = enabled
-                            state.syncVoiceSettings(speakReplies: enabled)
+                            state.syncVoiceSettings(speakReplies: enabled) { state.voiceOn = before }
                         }
                     )
                 )
-
-                SettingsRow(title: "Voice") {
-                    ScreenLookDropdown(
-                        selection: Binding(
-                            get: { state.voiceName },
-                            set: { picked in
-                                state.voiceName = picked
-                                state.syncVoiceSettings(ttsVoice: picked)
-                            }
-                        ),
-                        options: voiceOptions,
-                        placeholder: "Built-in voice",
-                        minWidth: 160,
-                        maxWidth: 224,
-                        accessibilityLabel: "Voice"
-                    )
-                    .disabled(!state.voiceOn)
-                    .task { serverVoices = await VoiceServerSpeech.voices() }
-                }
 
                 SettingsRow(title: "Speech rate") {
                     ScreenLookSliderRow(
                         value: Binding(
                             get: { state.voiceRate },
                             set: { rate in
+                                let before = state.voiceRate
                                 state.voiceRate = rate
                                 // Map 0...1 UI slider to 0.75...1.35 Kokoro speed
-                                state.syncVoiceSettings(speechRate: 0.75 + (rate * 0.60))
+                                state.syncVoiceSettings(speechRate: 0.75 + (rate * 0.60)) { state.voiceRate = before }
                             }
                         ),
                         minLabel: "Slow",
@@ -1659,8 +1246,7 @@ struct SettingsVoicePane: View {
 
             SettingsSection(title: "Sound effects & chimes") {
                 SettingsRow(
-                    title: "Sound packs, cues & quiet hours",
-                    subtitle: "Manage sound packs, per-event rules, chimes, and quiet hours under Profiles"
+                    title: "Sound packs, cues & quiet hours"
                 ) {
                     ScreenLookTactileButton(
                         title: "Configure…",
@@ -1678,6 +1264,7 @@ struct SettingsVoicePane: View {
         .refreshesWhenSeen {
             let microphones = state.microphones
             microphoneList = await Task.detached { microphones.inputDevices() }.value
+            await state.refreshVoiceSettings()
         }
     }
 }
@@ -1700,7 +1287,7 @@ struct SettingsAboutPane: View {
                         Text("xdive")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(P.ink)
-                        Text("Version \(Xdive.buildIdentity()) · Open source, model-agnostic")
+                        Text("Version \(Xdive.buildIdentity()) · Open source · Works with every AI")
                             .font(T.callout)
                             .foregroundStyle(P.ink2)
                     }
@@ -1735,63 +1322,30 @@ struct SettingsAboutPane: View {
     }
 }
 
-// MARK: - Voice Privacy & Local Models (avoids duplicating VoiceStackSettingsSection STT picker)
+// MARK: - Speech models on this Mac
 
-private struct VoiceSpeechPrivacyAndModelsSection: View {
-    @ObservedWhileSeen var state: AppState
+private struct SpeechModelsOnThisMac: View {
     @StateObject private var models = SpeechModels()
 
     var body: some View {
-        let languageOptions = BrainLaunch.Voice.languages.map {
-            ScreenLookDropdownOption(value: $0.code, label: $0.name, symbol: "globe")
-        }
-
-        VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            SettingsSection(title: "Speech privacy") {
-                SettingsToggleRow(
-                    title: "Voice stays on this computer",
-                    subtitle: LocalSpeechModel.named(state.speechModel).map { "Using \($0.name) on this computer" },
-                    help: SettingsHelpCatalog.voiceLocal,
-                    isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })
-                )
-
-                SettingsRow(
-                    title: "Recognition language",
-                    help: SettingsHelpCatalog.voiceLanguage
-                ) {
-                    ScreenLookDropdown(
-                        selection: Binding(get: { state.voiceLanguage }, set: { code in
-                            state.voiceLanguage = code
-                            state.brainSettingsChanged()
-                        }),
-                        options: languageOptions,
-                        placeholder: "English",
-                        minWidth: 150,
-                        maxWidth: 220,
-                        accessibilityLabel: "Recognition language"
-                    )
+        // The engines above are the models on this Mac; this list needs a downloader to offer.
+        if models.available {
+            SettingsSection(title: "Models on this computer") {
+                if models.needsRuntime {
+                    SettingsRow(
+                        title: "On-device speech runtime",
+                        subtitle: "Reinstall xdive to add it"
+                    ) {
+                        Text("Unavailable")
+                            .font(T.caption)
+                            .foregroundStyle(P.ink3)
+                    }
+                }
+                ForEach(LocalSpeechModel.all) { m in
+                    modelRow(m)
                 }
             }
             .onAppear { models.refresh() }
-
-            // The engines above are the models on this Mac; this list needs a downloader to offer.
-            if models.available {
-                SettingsSection(title: "Models on this computer") {
-                    if models.needsRuntime {
-                        SettingsRow(
-                            title: "On-device speech runtime",
-                            subtitle: "Reinstall xdive to add it"
-                        ) {
-                            Text("Unavailable")
-                                .font(T.caption)
-                                .foregroundStyle(P.ink3)
-                        }
-                    }
-                    ForEach(LocalSpeechModel.all) { m in
-                        modelRow(m)
-                    }
-                }
-            }
         }
     }
 
@@ -1815,10 +1369,10 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
             HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
                 switch models.state(m.id) {
                 case .checking, .unavailable:
-                    ProgressView().controlSize(.small)
+                    WaitRing()
                 case .missing, .failed:
                     ScreenLookTactileButton(title: "Download", variant: .secondary) {
-                        models.install(m.id) { state.speechModel = m.id }
+                        models.install(m.id) {}
                     }
                     .disabled(models.working != nil || models.needsRuntime)
                 case .downloading(let p):
@@ -1830,14 +1384,13 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
                         models.cancel()
                     }
                 case .ready:
-                    if state.speechModel == m.id {
-                        StatusPill("In use", tone: P.landed)
-                    }
                     ScreenLookTactileButton(title: "Remove", variant: .destructive) {
-                        if state.speechModel == m.id { state.speechModel = "" }
-                        models.remove(m.id)
+                        Task {
+                            let words = BigQuestionWords("Remove \(m.name)?", text: "You can download it again.", press: "Remove", later: "Keep it", takesAway: true)
+                            if await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("waveform") }).answer == .press { models.remove(m.id) }
+                        }
                     }
-                    .disabled(models.working != nil)
+                    .disabledWhen(models.working != nil)
                 }
             }
         }
@@ -1846,37 +1399,16 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
 
 // MARK: - Unified Settings Primitives (ONE Card, ONE Row, ONE Segmented Control, ZERO Card-in-Card)
 
-/// Raycast-style large centered Hero Header rendered at the top of every Settings pane:
-/// 52×52 crisp squircle icon (`XdiveMark` for About, `SettingsSidebarIconTile` for all other panes),
-/// 24pt bold centered title, and 13pt `P.ink3` 1-line plain-English subtitle.
+/// The top of a Settings page: what it is about, and its name.
 struct SettingsPaneHeroHeader: View {
     let pane: SettingsView.Pane
 
     var body: some View {
-        VStack(spacing: 10) {
-            if pane == .about {
-                XdiveMark(size: 52)
-            } else {
-                SettingsSidebarIconTile(symbol: pane.iconSymbol, selected: true, size: 52)
-            }
-
-            VStack(spacing: 4) {
-                Text(pane.rawValue)
-                    .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(P.ink)
-                    .multilineTextAlignment(.center)
-
-                Text(pane.subtitle)
-                    .font(.system(size: 13))
-                    .foregroundStyle(P.ink3)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        if pane == .about {
+            PageTop(pane.rawValue) { XdiveMark(size: 40) }
+        } else {
+            PageTop(pane.rawValue, symbol: pane.iconSymbol)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -2084,6 +1616,29 @@ struct SettingsSection<Content: View>: View {
     }
 }
 
+/// Fields for something new, with Cancel and Add under them, and why it didn't work.
+struct SettingsAddForm<Fields: View>: View {
+    let canAdd: Bool
+    let problem: String?
+    let cancel: () -> Void
+    let add: () -> Void
+    @ViewBuilder let fields: () -> Fields
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            fields()
+            HStack(spacing: 8) {
+                Text(problem ?? "").font(T.caption).foregroundStyle(P.cutaway).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                ScreenLookTactileButton(title: "Cancel", variant: .secondary, action: cancel)
+                ScreenLookTactileButton(title: "Add", variant: .primary, action: add).disabled(!canAdd)
+            }
+        }
+        .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+        .padding(.vertical, 10)
+    }
+}
+
 extension SettingsToggleRow {
     /// The shared switch row, with a setting's help behind its question mark.
     init(title: String, subtitle: String? = nil, help: SettingHelpContent, isOn: Binding<Bool>) {
@@ -2091,308 +1646,18 @@ extension SettingsToggleRow {
     }
 }
 
-// MARK: - V80-7 Custom Models (Flat Top-Level SettingsSection, ZERO Card-in-Card)
-
-private struct HarnessesAndBYOModelsSection: View {
-    @ViewState private var providerTemplates: [BYOProviderTemplate] = []
-    @ViewState private var customModels: [BYOModelEntry] = []
-    @ViewState private var showingAddForm = false
-
-    @ViewState private var selectedPresetId = "ollama"
-    @ViewState private var draftDisplayName = ""
-    @ViewState private var draftBaseURL = "http://127.0.0.1:11434/v1"
-    @ViewState private var draftModelId = ""
-    @ViewState private var draftAPIStyle = "openai-compatible"
-    @ViewState private var draftAPIKey = ""
-    @ViewState private var draftError: String?
-
-    private let store = BYOModelStore()
-    private let featuredPresetIds = [
-        "ollama", "lm-studio", "mlx-local", "muse-glimmer-local", "openrouter", "groq", "deepseek", "custom-openai-compatible",
-    ]
-
-    private var quickPresets: [BYOProviderTemplate] {
-        let byId = Dictionary(uniqueKeysWithValues: providerTemplates.map { ($0.id, $0) })
-        let ordered = featuredPresetIds.compactMap { byId[$0] }
-        return ordered.isEmpty ? Array(providerTemplates.prefix(7)) : ordered
-    }
-
-    private var selectedTemplate: BYOProviderTemplate? {
-        providerTemplates.first(where: { $0.id == selectedPresetId })
-    }
-
-    var body: some View {
-        SettingsSection(title: "Custom models") {
-            SettingsRow(
-                title: "Bring your own endpoint",
-                subtitle: customModels.isEmpty ? "Ollama, LM Studio, MLX, OpenRouter, Groq, DeepSeek" : "\(customModels.count) configured",
-                help: SettingsHelpCatalog.customModels
-            ) {
-                ScreenLookTactileButton(
-                    title: showingAddForm ? "Close" : "Add model",
-                    variant: .secondary
-                ) {
-                    withAnimation(Theme.Motion.snappy) {
-                        showingAddForm.toggle()
-                        draftError = nil
-                        if showingAddForm { applyPreset(selectedPresetId) }
-                    }
-                }
-            }
-
-            if showingAddForm {
-                addModelInlineFields
-            }
-
-            ForEach(customModels) { model in
-                byoModelRow(model)
-            }
-        }
-        .onAppear(perform: reloadAll)
-    }
-
-    private var addModelInlineFields: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !quickPresets.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(quickPresets) { preset in
-                            let active = selectedPresetId == preset.id
-                            Button {
-                                applyPreset(preset.id)
-                            } label: {
-                                HStack(spacing: 5) {
-                                    ProviderLogoView(provider: preset.id, size: 12)
-                                    Text(preset.name)
-                                }
-                            }
-                            .buttonStyle(ChipFilterStyle(chosen: active))
-                        }
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                ScreenLookTextField(
-                    placeholder: "e.g. Local Qwen3 or OpenRouter Sonnet",
-                    text: $draftDisplayName
-                )
-                .accessibilityLabel("Display name")
-                ScreenLookTextField(
-                    placeholder: "https://openrouter.ai/api/v1",
-                    text: $draftBaseURL,
-                    monospaced: true
-                )
-                .accessibilityLabel("Base URL")
-                ScreenLookTextField(
-                    placeholder: selectedTemplate?.exampleModels.first ?? "e.g. qwen3:8b",
-                    text: $draftModelId,
-                    monospaced: true
-                )
-                .accessibilityLabel("Model ID")
-
-                HStack(spacing: 8) {
-                    ScreenLookDropdown(
-                        selection: $draftAPIStyle,
-                        simpleOptions: [
-                            ("openai-compatible", "OpenAI-Compatible"),
-                            ("anthropic", "Anthropic"),
-                            ("gemini", "Gemini"),
-                        ],
-                        placeholder: "API style",
-                        minWidth: 156,
-                        maxWidth: 180,
-                        accessibilityLabel: "API style"
-                    )
-
-                    ScreenLookTextField(placeholder: "API key (optional)", text: $draftAPIKey, isSecure: true)
-                }
-
-                if let draftError {
-                    Text(draftError)
-                        .font(T.caption)
-                        .foregroundStyle(P.cutaway)
-                }
-
-                HStack(spacing: ScreenLookControlMetrics.gap) {
-                    Spacer(minLength: 0)
-                    ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
-                        withAnimation(Theme.Motion.snappy) {
-                            showingAddForm = false
-                            draftError = nil
-                            draftAPIKey = ""
-                        }
-                    }
-                    ScreenLookTactileButton(title: "Save model", variant: .primary) { saveDraftModel() }
-                }
-            }
-        }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.vertical, 12)
-    }
-
-    private func byoModelRow(_ model: BYOModelEntry) -> some View {
-        HStack(spacing: Theme.Space.s12) {
-            ProviderLogoView(provider: model.providerId, size: 17)
-                .frame(width: 24, height: 24)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(model.displayName)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(model.enabled ? P.ink : P.ink3)
-                    .lineLimit(1)
-                Text("\(model.modelId) · \(model.baseURL)")
-                    .font(T.caption)
-                    .foregroundStyle(P.ink3)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: Theme.Space.s12)
-            Button {
-                let nextState = !model.enabled
-                if let next = try? store.setEnabled(id: model.id, enabled: nextState) {
-                    customModels = next
-                }
-            } label: {
-                CanopySwitchTrack(isOn: model.enabled)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Enable \(model.displayName)")
-
-            ScreenLookTactileButton(symbol: "trash", variant: .destructive, tooltip: "Remove \(model.displayName)") {
-                removeModel(model)
-            }
-        }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.vertical, SettingsMetrics.rowVerticalPadding)
-        .frame(minHeight: SettingsMetrics.rowMinHeight)
-    }
-
-    private func reloadAll() {
-        providerTemplates = BYOProviderCatalog.loadOrDefault()
-        customModels = store.load()
-    }
-
-    private func applyPreset(_ presetId: String) {
-        selectedPresetId = presetId
-        guard let preset = providerTemplates.first(where: { $0.id == presetId }) else { return }
-        draftBaseURL = preset.defaultBaseURL
-        draftAPIStyle = preset.apiStyle
-        let trimmedName = draftDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let knownPresetNames = Set(providerTemplates.map(\.name))
-        if trimmedName.isEmpty || knownPresetNames.contains(trimmedName) {
-            draftDisplayName = preset.name
-        }
-        let trimmedModel = draftModelId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let knownExampleModels = Set(providerTemplates.flatMap(\.exampleModels))
-        if (trimmedModel.isEmpty || knownExampleModels.contains(trimmedModel)),
-           let sample = preset.exampleModels.first {
-            draftModelId = sample
-        }
-    }
-
-    private func saveDraftModel() {
-        let modelId = draftModelId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayName = draftDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let entryId = BYOModelEntry.makeId(providerId: selectedPresetId, modelId: modelId, displayName: displayName)
-        let rawKey = draftAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let keyAccount = rawKey.isEmpty ? nil : BYOModelEntry.makeKeychainAccount(for: entryId)
-
-        let draft = BYOModelEntry(
-            id: entryId,
-            displayName: displayName,
-            providerId: selectedPresetId,
-            baseURL: draftBaseURL,
-            modelId: modelId,
-            apiStyle: draftAPIStyle,
-            apiKeyRef: keyAccount,
-            enabled: true
-        )
-
-        switch draft.validated() {
-        case .failure(let err):
-            draftError = err.localizedDescription
-        case .success(let valid):
-            if let keyAccount, !rawKey.isEmpty {
-                guard KeychainStore.save(rawKey, account: keyAccount) else {
-                    draftError = "Could not save API key to Keychain. Try again."
-                    return
-                }
-            }
-            do {
-                customModels = try store.upsert(valid)
-                draftDisplayName = ""
-                draftModelId = ""
-                draftAPIKey = ""
-                draftError = nil
-                withAnimation(Theme.Motion.snappy) { showingAddForm = false }
-            } catch {
-                draftError = error.localizedDescription
-            }
-        }
-    }
-
-    private func removeModel(_ model: BYOModelEntry) {
-        if let keyRef = model.apiKeyRef {
-            KeychainStore.delete(account: keyRef)
-        }
-        if let next = try? store.remove(id: model.id) {
-            customModels = next
-        }
-    }
-}
-
-// MARK: - Crisp Monochrome Icon Tile (Pure White in Light Mode, Lifted Neutral in Dark Mode)
-
-/// Crisp monochrome squircle icon tile shared by Settings sidebar rows (`22pt`) and centered
-/// Hero Headers (`52pt`):
-/// - Light mode (both selected & unselected): pure `Color.white` fill + subtle neutral outer border
-///   and ultra-subtle contact shadow — ZERO inverted muddy gray fill.
-/// - Dark mode: clean lifted neutral fill (`Color.white.opacity(0.16 / 0.09)`) + subtle outer hairline.
-struct SettingsSidebarIconTile: View {
+/// Keep a common alignment column even when the symbols have different widths.
+struct SettingsIcon: View {
     let symbol: String
     var selected: Bool = false
     var size: CGFloat = 22
 
-    @Environment(\.colorScheme) private var colorScheme
-
-    static func cornerRadius(for size: CGFloat) -> CGFloat {
-        max(5, round(size * 0.27))
-    }
-
     var body: some View {
-        let isDark = colorScheme == .dark
-        let isHero = size >= 40
-        let corner = Self.cornerRadius(for: size)
-        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
-
-        let fill: Color = isDark
-            ? Color.white.opacity(selected ? 0.16 : 0.09)
-            : Color.white
-
-        let border: Color = isDark
-            ? Color.white.opacity(selected ? 0.18 : 0.11)
-            : Color.black.opacity(selected ? 0.14 : 0.09)
-
-        let shadowOpacity: Double = isDark
-            ? (selected ? 0.24 : 0.14)
-            : (selected ? 0.08 : 0.04)
-
-        ZStack {
-            shape
-                .fill(fill)
-                .shadow(
-                    color: Color.black.opacity(shadowOpacity),
-                    radius: isHero ? 4 : 1,
-                    y: isHero ? 2 : 0.5
-                )
-            shape
-                .strokeBorder(border, lineWidth: isHero ? 0.75 : 0.5)
-            Image(systemName: symbol)
-                .font(.system(size: round(size * 0.48), weight: selected ? .semibold : .medium))
-                .foregroundStyle(selected ? P.ink : P.ink2)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        Image(systemName: symbol)
+            .font(.system(size: round(size * 0.62), weight: .medium))
+            .foregroundStyle(selected ? P.ink : P.ink2)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
 
@@ -2519,6 +1784,10 @@ struct SettingsSidebarProfileRow: View {
     let selected: Bool
     let action: () -> Void
 
+    private var voiceStatus: String {
+        profile.voiceSignature.completed ? "Your voice is set up" : "Your voice isn't set up"
+    }
+
     var body: some View {
         SettingsSidebarRow(selected: selected, cornerInset: SettingsMetrics.sidebarProfileRowCornerInset, action: action) {
             HStack(spacing: 10) {
@@ -2529,10 +1798,12 @@ struct SettingsSidebarProfileRow: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(P.ink)
                         .lineLimit(1)
-                    Text(profile.active ? "Active profile" : "Not enrolled")
+                    Text(voiceStatus)
                         .font(.system(size: 10.5))
                         .foregroundStyle(P.ink3)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
@@ -2540,7 +1811,7 @@ struct SettingsSidebarProfileRow: View {
                     .foregroundStyle(P.ink3)
             }
         }
-        .accessibilityLabel("\(profile.active ? "Active profile" : "Profile"): \(profile.name). Open Profiles settings.")
+        .accessibilityLabel("\(profile.active ? "Active profile" : "Profile"): \(profile.name). \(voiceStatus). Open Profiles settings.")
     }
 }
 
@@ -2552,7 +1823,7 @@ struct SettingsSidebarPaneRow: View {
     var body: some View {
         SettingsSidebarRow(selected: selected, action: action) {
             HStack(spacing: 9) {
-                SettingsSidebarIconTile(symbol: pane.iconSymbol, selected: selected, size: SettingsMetrics.sidebarIconSize)
+                SettingsIcon(symbol: pane.iconSymbol, selected: selected, size: SettingsMetrics.sidebarIconSize)
                 Text(pane.rawValue)
                     .font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? P.ink : P.ink2)
@@ -2841,7 +2112,7 @@ private struct ScreenLookOptionCard: View {
                         .lineLimit(1)
                     Spacer(minLength: 2)
                     if selected {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: "checkmark")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(P.canopy)
                             .accessibilityHidden(true)
@@ -2894,7 +2165,7 @@ struct AvatarStylePickerRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s8) {
             HStack(spacing: 5) {
-                Text("Agent avatars")
+                Text(SettingsHelpCatalog.agentAvatars.title)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(P.ink3)
                 SettingHelpButton(SettingsHelpCatalog.agentAvatars)
@@ -2923,7 +2194,7 @@ struct AvatarStylePickerRow: View {
     }
 }
 
-/// Companion action card in `Settings > General > Agent avatars` that copies an L082 banana-explicit
+/// Companion action card in `Settings > General > Faces` that copies an L082 banana-explicit
 /// self-contained prompt instructing any AI to propose 3 personalized styles, generate 24+ portraits
 /// (with connected tools OR clean Gemini/ChatGPT manual fallback), and drop them into
 /// `~/.xdive/avatar-styles/<style-slug>/` for zero-recompile auto-discovery.
@@ -2933,65 +2204,31 @@ struct CreateCustomAvatarsCard: View {
     @ViewState private var copied = false
     @ViewState private var hovered = false
     @ViewState private var resetTask: Task<Void, Never>?
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let isDark = colorScheme == .dark
+        Button(action: copyPromptToClipboard) {
+            VStack(spacing: Theme.Space.s8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(P.canopy)
+                    .frame(height: 48)
+                    .frame(maxWidth: .infinity)
 
-        VStack(spacing: Theme.Space.s8) {
-            HStack(spacing: -8) {
-                previewDot(color: isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), size: 28)
-                ZStack {
-                    Circle()
-                        .fill(P.canopy.opacity(isDark ? 0.22 : 0.14))
-                        .overlay(
-                            Circle()
-                                .strokeBorder(P.canopy.opacity(isDark ? 0.45 : 0.30), style: StrokeStyle(lineWidth: 1.25, dash: [3, 2.5]))
-                        )
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(P.canopy)
-                }
-                .frame(width: 38, height: 38)
-                .zIndex(1)
-                previewDot(color: isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), size: 28)
-            }
-            .frame(height: 48)
-            .frame(maxWidth: .infinity)
-
-            VStack(spacing: 4) {
-                Text(CustomAvatarPromptCatalog.cardTitle)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(P.ink)
+                Text(copied ? CustomAvatarPromptCatalog.copiedButtonTitle : CustomAvatarPromptCatalog.cardTitle)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(copied ? P.landed : P.ink2)
                     .lineLimit(1)
-
-                ScreenLookTactileButton(
-                    title: copied ? CustomAvatarPromptCatalog.copiedButtonTitle : CustomAvatarPromptCatalog.buttonTitle,
-                    symbol: copied ? "checkmark" : "doc.on.doc",
-                    variant: .subtle,
-                    tint: copied ? P.landed : nil,
-                    tooltip: "Copies a complete prompt for your AI to design and install a custom 24-character avatar pack into ~/.xdive/avatar-styles/"
-                ) {
-                    copyPromptToClipboard()
-                }
             }
+            .padding(.horizontal, Theme.Space.s12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background(GlassSurfaceBackground(hovered: hovered, cornerRadius: Theme.Radius.card))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         }
-        .padding(.horizontal, Theme.Space.s12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .glassControlFace(hovered: hovered, cornerRadius: Theme.Radius.card)
+        .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
         .onDisappear { resetTask?.cancel() }
-    }
-
-    private func previewDot(color: Color, size: CGFloat) -> some View {
-        Circle()
-            .fill(color)
-            .overlay(
-                Circle()
-                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.75)
-            )
-            .frame(width: size, height: size)
+        .xdiveTooltip(CustomAvatarPromptCatalog.buttonTitle)
+        .accessibilityLabel(CustomAvatarPromptCatalog.buttonTitle)
     }
 
     func copyPromptToClipboard() {
@@ -3031,27 +2268,12 @@ private struct AvatarStyleOptionCard: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: Theme.Space.s8) {
-                Group { if let definition { previewTrio(definition) } else { oneOfEach } }
-                    .frame(height: 48)
-                    .frame(maxWidth: .infinity)
-
-                VStack(spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? P.ink : P.ink2)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(P.ink3)
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, Theme.Space.s12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
-            .background(GlassSurfaceBackground(elevated: selected, hovered: hovered, cornerRadius: Theme.Radius.card))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+            Group { if let definition { previewTrio(definition) } else { oneOfEach } }
+                .frame(height: 48)
+                .frame(maxWidth: .infinity)
+                .padding(Theme.Space.s12)
+                .background(GlassSurfaceBackground(elevated: selected, hovered: hovered, cornerRadius: Theme.Radius.card))
+                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
@@ -3067,7 +2289,6 @@ private struct AvatarStyleOptionCard: View {
                     actorId: ImagePackAvatarRenderer.previewAvatars(for: family, preferredStems: [], count: place + 1).last ?? family.id,
                     size: place == 1 ? 40 : 30,
                     speaking: false,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: 0.25 * Double(1 - place), y: -0.04),
                     styleOverride: family.preference,
                     definitionOverride: family
@@ -3085,25 +2306,20 @@ private struct AvatarStyleOptionCard: View {
                     actorId: "Ada",
                     size: 30,
                     speaking: false,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: 0.35, y: -0.05),
                     styleOverride: .illustratedCharacter
                 )
                 LivingActorAvatar(
                     actorId: "Neon",
                     size: 40,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    showCornerBadge: false,
+                    speaking: false,
                     lookOverride: CGPoint(x: 0.0, y: -0.06),
-                    mouthOverride: 0.48,
                     styleOverride: .illustratedCharacter
                 )
                 LivingActorAvatar(
                     actorId: "Theo",
                     size: 30,
                     speaking: false,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: -0.35, y: -0.05),
                     styleOverride: .illustratedCharacter
                 )
@@ -3122,7 +2338,6 @@ private struct AvatarStyleOptionCard: View {
                     actorId: leftId,
                     size: 30,
                     speaking: false,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: 0.25, y: -0.04),
                     styleOverride: definition.preference,
                     definitionOverride: definition
@@ -3130,11 +2345,8 @@ private struct AvatarStyleOptionCard: View {
                 LivingActorAvatar(
                     actorId: centerId,
                     size: 40,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    showCornerBadge: false,
+                    speaking: false,
                     lookOverride: CGPoint(x: 0.0, y: -0.04),
-                    mouthOverride: 0.46,
                     styleOverride: definition.preference,
                     definitionOverride: definition
                 )
@@ -3142,7 +2354,6 @@ private struct AvatarStyleOptionCard: View {
                     actorId: rightId,
                     size: 30,
                     speaking: false,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: -0.25, y: -0.04),
                     styleOverride: definition.preference,
                     definitionOverride: definition
@@ -3156,7 +2367,6 @@ private struct AvatarStyleOptionCard: View {
                     emotion: .neutral,
                     size: 32,
                     speaking: false,
-                    circularFrame: false,
                     lookOverride: CGPoint(x: 0.42, y: -0.06)
                 )
                 GlobsAvatarView(
@@ -3164,11 +2374,8 @@ private struct AvatarStyleOptionCard: View {
                     kindOverride: .nimbus,
                     emotion: .happy,
                     size: 42,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    circularFrame: false,
-                    lookOverride: CGPoint(x: 0.0, y: -0.06),
-                    mouthOverride: 0.50
+                    speaking: false,
+                    lookOverride: CGPoint(x: 0.0, y: -0.06)
                 )
                 GlobsAvatarView(
                     actorId: "Clover",
@@ -3176,7 +2383,6 @@ private struct AvatarStyleOptionCard: View {
                     emotion: .wink,
                     size: 32,
                     speaking: false,
-                    circularFrame: false,
                     lookOverride: CGPoint(x: -0.42, y: -0.06)
                 )
             }
@@ -3188,7 +2394,6 @@ private struct AvatarStyleOptionCard: View {
                     colorIdOverride: "teal",
                     size: 32,
                     speaking: false,
-                    circularFrame: false,
                     lookOverride: CGPoint(x: 0.32, y: -0.05)
                 )
                 GeometricAvatarView(
@@ -3196,11 +2401,8 @@ private struct AvatarStyleOptionCard: View {
                     shapeIdOverride: "flower",
                     colorIdOverride: "clay",
                     size: 42,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    circularFrame: false,
-                    lookOverride: CGPoint(x: 0.0, y: -0.05),
-                    mouthOverride: 0.48
+                    speaking: false,
+                    lookOverride: CGPoint(x: 0.0, y: -0.05)
                 )
                 GeometricAvatarView(
                     actorId: "Theo",
@@ -3208,7 +2410,6 @@ private struct AvatarStyleOptionCard: View {
                     colorIdOverride: "plum",
                     size: 32,
                     speaking: false,
-                    circularFrame: false,
                     lookOverride: CGPoint(x: -0.32, y: -0.05)
                 )
             }
@@ -3225,10 +2426,8 @@ private struct AvatarStyleOptionCard: View {
                     actorId: "Seed-san",
                     modelIdOverride: "seed-san",
                     size: 40,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    lookOverride: CGPoint(x: 0.0, y: -0.04),
-                    mouthOverride: 0.46
+                    speaking: false,
+                    lookOverride: CGPoint(x: 0.0, y: -0.04)
                 )
                 VrmAvatarView(
                     actorId: "Nova",
@@ -3249,11 +2448,6 @@ struct SettingsHarnessesPane: View {
     @ObservedWhileSeen var navigation: SettingsNavigationState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
-    @ViewState private var selectedIDs: Set<String> = []
-    @ViewState private var selectedPayload: SelectedHarnessesPayload = SelectedHarnessesPayload()
-    @ViewState private var isLoadingSelection: Bool = false
-    @ViewState private var selectionStatusNote: String? = nil
-
     @ViewState private var activeKindFilter: String? = nil
     @ViewState private var searchQuery: String = ""
     @ViewState private var expandedItemID: String? = nil
@@ -3265,7 +2459,10 @@ struct SettingsHarnessesPane: View {
     @ViewState private var newPointerURIDraft: String = ""
     @ViewState private var contextSaveNote: String? = nil
 
-    // Section 3: Add Custom Harness / Engine
+    /// Which of the two forms at the end is open.
+    @ViewState private var adding: Adding?
+    private enum Adding { case one, pack }
+
     @ViewState private var customName: String = ""
     @ViewState private var customKind: String = "turn"
     @ViewState private var customDialect: String = ""
@@ -3274,15 +2471,12 @@ struct SettingsHarnessesPane: View {
     @ViewState private var customAPIKeyEnv: String = ""
     @ViewState private var customAPIKeySecret: String = ""
     @ViewState private var customSubmitting: Bool = false
-    @ViewState private var customStatusMessage: String? = nil
-    @ViewState private var customStatusIsError: Bool = false
+    @ViewState private var customProblem: String? = nil
 
-    // Section 4: Import Catalog Pack
-    @ViewState private var importURLDraft: String = ""
-    @ViewState private var importJSONDraft: String = ""
+    /// A link to a pack, or the pack itself.
+    @ViewState private var packDraft: String = ""
     @ViewState private var importSubmitting: Bool = false
-    @ViewState private var importStatusMessage: String? = nil
-    @ViewState private var importStatusIsError: Bool = false
+    @ViewState private var importProblem: String? = nil
 
     /// What is installed on this computer. It fills the lists until the service answers.
     @ViewState private var localCatalogGroups: [PeerCatalogGroup] = []
@@ -3294,11 +2488,6 @@ struct SettingsHarnessesPane: View {
 
     private var allItems: [PeerCatalogItem] {
         catalogGroups.flatMap(\.items)
-    }
-
-    private var detectedItems: [PeerCatalogItem] {
-        let ready = allItems.filter { isItemReady($0) }
-        return ready.isEmpty ? Array(allItems.prefix(8)) : ready
     }
 
     private var filteredItems: [PeerCatalogItem] {
@@ -3314,6 +2503,7 @@ struct SettingsHarnessesPane: View {
         return base.filter { item in
             let fields = [
                 item.name,
+                item.displayName,
                 item.id,
                 item.harnessKind,
                 item.provider ?? "",
@@ -3330,10 +2520,16 @@ struct SettingsHarnessesPane: View {
 
     var body: some View {
         SettingsPaneScroll(pane: .harnesses, onCompactTitleChange: onCompactTitleChange) {
-            selectedHarnessesSection
-            allHarnessesAndEnginesSection
-            addCustomHarnessSection
-            importCatalogPackSection
+            finder
+            let here = filteredItems.filter(isItemReady), others = filteredItems.filter { !isItemReady($0) }
+            if !here.isEmpty { list(here, title: "On this computer") }
+            if !others.isEmpty { list(others, title: "More") }
+            if here.isEmpty && others.isEmpty {
+                EmptyPlace("Nothing found", symbol: "magnifyingglass", press: "Show all", isSmall: true) {
+                    (activeKindFilter, navigation.harnessKindFilter, searchQuery) = (nil, nil, "")
+                }
+            }
+            yourOwn
         }
         .onAppear {
             syncFilterFromNavigation()
@@ -3358,172 +2554,64 @@ struct SettingsHarnessesPane: View {
         if state.peerCatalog?.groups.isEmpty ?? true {
             localCatalogGroups = AppState.fallbackPeerCatalogFromLocalFiles().groups
         }
-        Task { await reloadAll() }
+        Task { await state.refreshPeerCatalog() }
     }
 
-    @MainActor
-    private func reloadAll() async {
-        isLoadingSelection = true
-        await state.refreshPeerCatalog()
-        let saved = await state.fetchSelectedHarnesses()
-        selectedPayload = saved
-        let savedSet = saved.allSelectedIDs
-        if savedSet.isEmpty {
-            let catalogMarked = Set(allItems.filter { $0.selected == true }.map(\.id))
-            if !catalogMarked.isEmpty {
-                selectedIDs = catalogMarked
-            } else {
-                selectedIDs = Set(allItems.filter { isItemReady($0) }.map(\.id))
+    // MARK: - The list: each AI once
+
+    private var finder: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s8) {
+            HStack(spacing: ScreenLookControlMetrics.gap) {
+                ScreenLookSearchField(prompt: "Search", text: $searchQuery)
+                ScreenLookTactileButton(symbol: "arrow.clockwise", variant: .subtle, tooltip: "Look again", accessibilityLabelText: "Look again", action: rescan)
             }
-        } else {
-            selectedIDs = savedSet
-        }
-        isLoadingSelection = false
-    }
-
-    // MARK: - Section 1: Selected Harnesses (multi-select)
-
-    private var selectedHarnessesSection: some View {
-        SettingsSection(title: "Selected harnesses") {
-            SettingsRow(
-                title: "Quick-picker harnesses",
-                subtitle: selectionStatusNote ?? "\(selectedIDs.count) selected across streaming and turn-based peers",
-                help: SettingsHelpCatalog.agentHarnesses
-            ) {
-                HStack(spacing: ScreenLookControlMetrics.gap) {
-                    ScreenLookTactileButton(title: "Select all", variant: .secondary) {
-                        selectedIDs = Set(detectedItems.map(\.id))
-                        persistSelectedHarnesses()
-                    }
-                    .disabled(detectedItems.isEmpty)
-
-                    ScreenLookTactileButton(title: "Rescan", variant: .secondary, action: rescan)
-                }
-            }
-
-            if detectedItems.isEmpty {
-                SettingsRow(title: "No harnesses detected yet") {
-                    Text("Use Rescan or Import below")
-                        .font(T.caption)
-                        .foregroundStyle(P.ink3)
-                }
-            } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(detectedItems) { item in
-                        let isOn = selectedIDs.contains(item.id)
-                        HStack(spacing: Theme.Space.s12) {
-                            ProviderLogoView(provider: item.id, maker: item.provider, size: 17)
-                                .frame(width: 24, height: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(P.ink)
-                                    .lineLimit(1)
-                                Text(item.harnessKind.isEmpty ? "harness" : item.harnessKind)
-                                    .font(T.caption)
-                                    .foregroundStyle(P.ink3)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: Theme.Space.s12)
-                            Button {
-                                if isOn {
-                                    selectedIDs.remove(item.id)
-                                } else {
-                                    selectedIDs.insert(item.id)
-                                }
-                                persistSelectedHarnesses()
-                            } label: {
-                                CanopySwitchTrack(isOn: isOn)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Include \(item.name) in quick-picker")
-                            .accessibilityValue(isOn ? "On" : "Off")
-                        }
-                        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-                        .padding(.vertical, 9)
-                        .frame(minHeight: SettingsMetrics.rowMinHeight)
-                    }
+            if catalogGroups.count > 1 {
+                HStack(spacing: Theme.Space.s4) {
+                    kindFilterChip(kind: nil, label: "All")
+                    ForEach(catalogGroups) { kindFilterChip(kind: $0.kind, label: $0.label) }
                 }
             }
         }
     }
 
-    private func persistSelectedHarnesses() {
-        var turnIDs: [String] = []
-        var streamIDs: [String] = []
-        var otherIDs: [String] = []
-        for item in allItems where selectedIDs.contains(item.id) {
-            let k = item.harnessKind.lowercased()
-            if k == "stream" || k.contains("stream") || k.contains("realtime") || k.contains("duplex") {
-                streamIDs.append(item.id)
-            } else if k == "turn" || k.isEmpty {
-                turnIDs.append(item.id)
-            } else {
-                otherIDs.append(item.id)
-            }
-        }
-        // Preserve any IDs not currently in catalog
-        let known = Set(allItems.map(\.id))
-        for id in selectedIDs where !known.contains(id) {
-            otherIDs.append(id)
-        }
-        let hidden = allItems.map(\.id).filter { !selectedIDs.contains($0) }
-        let payload = SelectedHarnessesPayload(
-            schemaVersion: 1,
-            completedOnboardingMultiselect: true,
-            selectedTurnIDs: turnIDs.sorted(),
-            selectedStreamIDs: streamIDs.sorted(),
-            selectedIDs: Array(selectedIDs).sorted(),
-            hiddenIDs: hidden,
-            importedCatalogPacks: selectedPayload.importedCatalogPacks
-        )
-        selectedPayload = payload
-        Task { @MainActor in
-            let ok = await state.saveSelectedHarnesses(payload)
-            selectionStatusNote = ok ? "Saved (\(selectedIDs.count) selected)" : "Could not save selection"
+    private func list(_ items: [PeerCatalogItem], title: String) -> some View {
+        SettingsSection(title: title) {
+            LazyVStack(alignment: .leading, spacing: 0) { ForEach(items) { row($0) } }
         }
     }
 
-    // MARK: - Section 2: All Harnesses & Engines (Open-DATA Kind Filter + Inline Setup + Context Pointers)
-
-    private var allHarnessesAndEnginesSection: some View {
-        SettingsSection(title: "All harnesses & engines") {
-            VStack(alignment: .leading, spacing: 10) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        kindFilterChip(kind: nil, label: "All (\(allItems.count))")
-                        ForEach(catalogGroups) { group in
-                            kindFilterChip(kind: group.kind, label: "\(group.label) (\(group.items.count))")
-                        }
-                    }
+    @ViewBuilder
+    private func row(_ item: PeerCatalogItem) -> some View {
+        let isReady = isItemReady(item), isOpen = expandedItemID == item.id
+        SettingsRow(title: item.displayName, leading: AnyView(ProviderLogoView(provider: item.id, maker: item.provider, size: 20).frame(width: 24, height: 24))) {
+            Group {
+                if isReady {
+                    ScreenLookTactileButton(symbol: "slider.horizontal.3", variant: .subtle, isOpen: isOpen, tooltip: "Set up", accessibilityLabelText: "Set up \(item.displayName)") { toggle(item) }
+                } else {
+                    ScreenLookTactileButton(title: isOpen ? "Done" : "Set up", variant: .secondary, isOpen: isOpen) { toggle(item) }
                 }
-
-                ScreenLookTextField(
-                    placeholder: "Filter harnesses by name, kind, or protocol",
-                    text: $searchQuery
+            }
+        }
+        if isOpen {
+            VStack(alignment: .leading, spacing: Theme.Space.s8) {
+                InlineHarnessSetupDrawer(
+                    item: item,
+                    state: state,
+                    onRefreshCatalog: { await state.refreshPeerCatalog() },
+                    onKeySaved: { _ in state.keySaved() },
+                    onBecameReady: { withAnimation(Theme.Motion.snappy) { _ = locallyReadyItemIDs.insert(item.id) } }
                 )
-                .accessibilityLabel("Filter harnesses")
+                contextPointersEditor(for: item)
             }
             .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            .padding(.vertical, 10)
+            .padding(.bottom, Theme.Space.s12)
+        }
+    }
 
-            if filteredItems.isEmpty {
-                SettingsRow(title: "No matching harnesses") {
-                    if activeKindFilter != nil || !searchQuery.isEmpty {
-                        ScreenLookTactileButton(title: "Show all", variant: .secondary) {
-                            activeKindFilter = nil
-                            navigation.harnessKindFilter = nil
-                            searchQuery = ""
-                        }
-                    }
-                }
-            } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(filteredItems) { item in
-                        catalogItemExpandedRow(item)
-                    }
-                }
-            }
+    private func toggle(_ item: PeerCatalogItem) {
+        withAnimation(Theme.Motion.snappy) {
+            expandedItemID = expandedItemID == item.id ? nil : item.id
+            if expandedItemID != nil { loadContextEditor(for: item) }
         }
     }
 
@@ -3539,80 +2627,6 @@ struct SettingsHarnessesPane: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    @ViewBuilder
-    private func catalogItemExpandedRow(_ item: PeerCatalogItem) -> some View {
-        let ready = isItemReady(item)
-        let isExpanded = expandedItemID == item.id
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: Theme.Space.s12) {
-                ProviderLogoView(provider: item.id, maker: item.provider, size: 17)
-                    .frame(width: 24, height: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(ready ? P.ink : P.ink2)
-                        .lineLimit(1)
-                    let metaParts = [
-                        item.harnessKind,
-                        item.protocolDialect,
-                        item.defaultModel,
-                    ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                    if !metaParts.isEmpty {
-                        Text(metaParts.joined(separator: " · "))
-                            .font(T.caption)
-                            .foregroundStyle(P.ink3)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: Theme.Space.s8)
-
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(ready ? P.landed : P.ink3.opacity(0.4))
-                        .frame(width: 6, height: 6)
-                    Text(ready ? "Ready" : (item.billingTier == "paid" ? "Key" : "Setup"))
-                        .font(T.caption)
-                        .foregroundStyle(ready ? P.ink2 : P.ink3)
-                }
-
-                ScreenLookTactileButton(
-                    title: isExpanded ? "Done" : "Configure",
-                    variant: .secondary,
-                    isOpen: isExpanded,
-                    opensMenu: true
-                ) {
-                    withAnimation(Theme.Motion.snappy) {
-                        if isExpanded {
-                            expandedItemID = nil
-                        } else {
-                            expandedItemID = item.id
-                            loadContextEditor(for: item)
-                        }
-                    }
-                }
-            }
-
-            if isExpanded {
-                InlineHarnessSetupDrawer(
-                    item: item,
-                    state: state,
-                    onRefreshCatalog: { await state.refreshPeerCatalog() },
-                    onKeySaved: { account in state.keySaved(account: account) },
-                    onBecameReady: {
-                        withAnimation(Theme.Motion.snappy) {
-                            _ = locallyReadyItemIDs.insert(item.id)
-                        }
-                    }
-                )
-
-                contextPointersEditor(for: item)
-            }
-        }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.vertical, 10)
-    }
-
     private func loadContextEditor(for item: PeerCatalogItem) {
         let entry = HarnessOverridesStore.override(for: item.id)
         let profile = entry.contextProfile ?? PeerContextProfile(mode: "none")
@@ -3626,18 +2640,18 @@ struct SettingsHarnessesPane: View {
     private func contextPointersEditor(for item: PeerCatalogItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Optional context pointers")
-                    .font(.system(size: 11.5, weight: .semibold))
+                Text("Reads first")
+                    .font(T.callout.weight(.semibold))
                     .foregroundStyle(P.ink)
                 Spacer(minLength: 8)
                 ScreenLookSegmentedControl(
                     selection: $contextModeDraft,
                     options: [
-                        ("none", "None (0 bytes)"),
-                        ("pointer", "Pointer file or URL"),
-                        ("room_shared", "Room shared"),
+                        ("none", "Nothing"),
+                        ("pointer", "Files and links"),
+                        ("room_shared", "The room"),
                     ],
-                    accessibilityLabel: "Context pointer mode"
+                    accessibilityLabel: "What it reads first"
                 )
                 .frame(width: 320)
             }
@@ -3669,7 +2683,7 @@ struct SettingsHarnessesPane: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 6)
-                        ScreenLookTactileButton(symbol: "xmark", variant: .subtle, tooltip: "Remove pointer") {
+                        ScreenLookTactileButton(symbol: "xmark", variant: .subtle, tooltip: "Remove") {
                             contextPointersDraft.removeAll { $0.id == pointer.id }
                         }
                     }
@@ -3677,7 +2691,7 @@ struct SettingsHarnessesPane: View {
 
                 HStack(spacing: 8) {
                     ScreenLookTextField(
-                        placeholder: "file:///path/to/brief.md or https://…",
+                        placeholder: "A file or a link",
                         text: $newPointerURIDraft,
                         monospaced: true,
                         onSubmit: appendPointerFromDraft
@@ -3695,7 +2709,7 @@ struct SettingsHarnessesPane: View {
                         .foregroundStyle(P.landed)
                 }
                 Spacer(minLength: 4)
-                ScreenLookTactileButton(title: "Save context pointers", variant: .secondary) {
+                ScreenLookTactileButton(title: "Save", variant: .secondary) {
                     saveContextPointers(for: item)
                 }
             }
@@ -3740,88 +2754,48 @@ struct SettingsHarnessesPane: View {
             inheritRoomContext: contextModeDraft == "room_shared"
         )
         let ok = HarnessOverridesStore.upsert(harnessID: item.id, entry: entry)
-        contextSaveNote = ok ? "Saved to ~/.xdive/harness-overrides.json" : "Could not save overrides."
+        contextSaveNote = ok ? "Saved" : "That wasn't saved. Try again."
     }
 
-    // MARK: - Section 3: Add Custom Harness / Engine
+    // MARK: - Your own
 
-    private var addCustomHarnessSection: some View {
-        SettingsSection(title: "Add custom harness or engine") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    ScreenLookTextField(placeholder: "Name (e.g. Local Duplex or Custom A2A)", text: $customName)
-                        .accessibilityLabel("Custom harness name")
-                    ScreenLookTextField(placeholder: "Kind (stream, turn, or any kind)", text: $customKind, monospaced: true)
-                        .frame(width: 190)
-                        .accessibilityLabel("Custom harness kind")
-                }
-
-                if !catalogGroups.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(catalogGroups) { group in
-                                Button {
-                                    customKind = group.kind
-                                } label: {
-                                    Text(group.kind)
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(customKind == group.kind ? P.ink : P.ink2)
-                                        .padding(.horizontal, 8)
-                                        .frame(height: 22)
-                                        .glassControlFace(elevated: customKind == group.kind, cornerRadius: Theme.Radius.chip)
-                                }
-                                .buttonStyle(TactilePressStyle())
-                            }
-                        }
+    private var yourOwn: some View {
+        SettingsSection(title: "Your own") {
+            SettingsRow(title: "An AI of your own") {
+                if adding != .one { ScreenLookTactileButton(title: "Add", variant: .secondary) { adding = .one } }
+            }
+            if adding == .one {
+                SettingsAddForm(canAdd: !customSubmitting && !blank(customName) && !blank(customEndpointOrCommand), problem: customProblem, cancel: { adding = nil }, add: submitCustomAdapter) {
+                    HStack(spacing: Theme.Space.s8) {
+                        ScreenLookTextField(placeholder: "Name", text: $customName)
+                        ScreenLookDropdown(selection: $customKind, simpleOptions: catalogGroups.map { ($0.kind, $0.label) }, placeholder: "Kind", minWidth: 168, maxWidth: 200, accessibilityLabel: "Kind")
                     }
-                }
-
-                HStack(spacing: 8) {
-                    ScreenLookTextField(placeholder: "Protocol / dialect (e.g. mcp, acp, uhp, a2a, ws)", text: $customDialect, monospaced: true)
-                    ScreenLookTextField(placeholder: "Default model (optional)", text: $customDefaultModel, monospaced: true)
-                }
-
-                ScreenLookTextField(
-                    placeholder: "Command to run, with your message added at the end, or a URL (https:// or ws://)",
-                    text: $customEndpointOrCommand,
-                    monospaced: true
-                )
-
-                HStack(spacing: 8) {
-                    ScreenLookTextField(
-                        placeholder: "API Key Env Var (optional, e.g. MY_ADAPTER_KEY)",
-                        text: $customAPIKeyEnv,
-                        monospaced: true
-                    )
-                    ScreenLookTextField(
-                        placeholder: "API Key (Keychain only, optional)",
-                        text: $customAPIKeySecret,
-                        monospaced: true,
-                        isSecure: true
-                    )
-                }
-
-                if let customStatusMessage {
-                    Text(customStatusMessage)
-                        .font(T.caption)
-                        .foregroundStyle(customStatusIsError ? P.cutaway : P.landed)
-                }
-
-                HStack {
-                    Text("Secrets are stored in macOS Keychain only — never written to JSON.")
-                        .font(T.caption)
-                        .foregroundStyle(P.ink3)
-                    Spacer(minLength: 8)
-                    ScreenLookTactileButton(title: customSubmitting ? "Adding…" : "Add harness", variant: .primary) {
-                        submitCustomAdapter()
+                    ScreenLookTextField(placeholder: "Command, or https:// or ws:// address", text: $customEndpointOrCommand, monospaced: true)
+                    HStack(spacing: Theme.Space.s8) {
+                        ScreenLookTextField(placeholder: "Protocol, such as mcp or acp", text: $customDialect, monospaced: true)
+                        ScreenLookTextField(placeholder: "Model", text: $customDefaultModel, monospaced: true)
                     }
-                    .disabled(customSubmitting || customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    HStack(spacing: Theme.Space.s8) {
+                        ScreenLookTextField(placeholder: "Name of its key", text: $customAPIKeyEnv, monospaced: true)
+                        ScreenLookTextField(placeholder: "Key, kept in your Keychain", text: $customAPIKeySecret, monospaced: true, isSecure: true)
+                    }
                 }
             }
-            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            .padding(.vertical, 12)
+            SettingsRow(title: "A pack of AIs") {
+                if adding != .pack { ScreenLookTactileButton(title: "Add", variant: .secondary) { adding = .pack } }
+            }
+            if adding == .pack {
+                SettingsAddForm(canAdd: !importSubmitting && !blank(packDraft), problem: importProblem, cancel: { adding = nil }, add: submitCatalogPackImport) {
+                    HStack(spacing: Theme.Space.s8) {
+                        ScreenLookTextField(placeholder: "Link to the pack, or its JSON", text: $packDraft, monospaced: true)
+                        ScreenLookTactileButton(title: "Choose file…", variant: .secondary, action: chooseCatalogPackFile)
+                    }
+                }
+            }
         }
     }
+
+    private func blank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private func submitCustomAdapter() {
         guard !customSubmitting else { return }
@@ -3830,18 +2804,7 @@ struct SettingsHarnessesPane: View {
         let envVar = customAPIKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines)
         let secret = customAPIKeySecret.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if !secret.isEmpty {
-            let account = envVar.isEmpty
-                ? (customName.uppercased().replacingOccurrences(of: " ", with: "_") + "_API_KEY")
-                : envVar
-            guard KeychainStore.save(secret, account: account) else {
-                customStatusMessage = "Could not save API key to Keychain."
-                customStatusIsError = true
-                return
-            }
-            state.keySaved(account: account)
-            customAPIKeyEnv = account
-        }
+        let account = envVar.isEmpty && !secret.isEmpty ? customName.uppercased().replacingOccurrences(of: " ", with: "_") + "_API_KEY" : envVar
 
         let req = CustomAdapterRegistrationRequest(
             name: customName,
@@ -3850,17 +2813,17 @@ struct SettingsHarnessesPane: View {
             endpointURL: isURL ? trimmedTarget : nil,
             command: isURL || trimmedTarget.isEmpty ? nil : trimmedTarget,
             defaultModel: customDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : customDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines),
-            apiKeyEnv: customAPIKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : customAPIKeyEnv.trimmingCharacters(in: .whitespacesAndNewlines)
+            apiKeyEnv: account.isEmpty ? nil : account
         )
 
         customSubmitting = true
-        customStatusMessage = nil
+        customProblem = nil
         Task { @MainActor in
-            let result = await state.registerCustomAdapter(req)
+            let problem = await state.add(req, key: secret)
             customSubmitting = false
-            customStatusMessage = result.message
-            customStatusIsError = !result.ok
-            if result.ok {
+            customProblem = problem
+            if problem == nil {
+                adding = nil
                 customName = ""
                 customDialect = ""
                 customEndpointOrCommand = ""
@@ -3868,69 +2831,6 @@ struct SettingsHarnessesPane: View {
                 customAPIKeyEnv = ""
                 customAPIKeySecret = ""
             }
-        }
-    }
-
-    // MARK: - Section 4: Import Catalog Pack
-
-    private var importCatalogPackSection: some View {
-        SettingsSection(title: "Import catalog pack") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    ScreenLookTextField(
-                        placeholder: "Catalog pack URL (https://…/pack.json)",
-                        text: $importURLDraft,
-                        monospaced: true
-                    )
-                    ScreenLookTactileButton(title: "Choose file…", variant: .secondary) {
-                        chooseCatalogPackFile()
-                    }
-                }
-
-                TextEditor(text: $importJSONDraft)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(P.ink)
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .frame(minHeight: 72, maxHeight: 110)
-                    .background(
-                        RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
-                            .fill(P.glassWell)
-                    )
-                    .overlay(alignment: .topLeading) {
-                        if importJSONDraft.isEmpty {
-                            Text("Or paste catalog pack JSON here…")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(P.ink3)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .allowsHitTesting(false)
-                        }
-                    }
-
-                if let importStatusMessage {
-                    Text(importStatusMessage)
-                        .font(T.caption)
-                        .foregroundStyle(importStatusIsError ? P.cutaway : P.landed)
-                }
-
-                HStack {
-                    Text("Packs are declarative DATA only — raw secrets are automatically rejected.")
-                        .font(T.caption)
-                        .foregroundStyle(P.ink3)
-                    Spacer(minLength: 8)
-                    ScreenLookTactileButton(title: importSubmitting ? "Importing…" : "Import pack", variant: .primary) {
-                        submitCatalogPackImport()
-                    }
-                    .disabled(
-                        importSubmitting
-                            || (importURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                && importJSONDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    )
-                }
-            }
-            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            .padding(.vertical, 12)
         }
     }
 
@@ -3942,27 +2842,26 @@ struct SettingsHarnessesPane: View {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url,
               let text = try? String(contentsOf: url, encoding: .utf8) else { return }
-        importJSONDraft = text
-        importStatusMessage = nil
+        packDraft = text
+        importProblem = nil
     }
 
     private func submitCatalogPackImport() {
         guard !importSubmitting else { return }
         importSubmitting = true
-        importStatusMessage = nil
-        let jsonText = importJSONDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let urlText = importURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        importProblem = nil
+        let typed = packDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPack = typed.hasPrefix("{") || typed.hasPrefix("[")
         Task { @MainActor in
             let result = await state.importCatalogPack(
-                jsonText: jsonText.isEmpty ? nil : jsonText,
-                url: urlText.isEmpty ? nil : urlText
+                jsonText: isPack ? typed : nil,
+                url: isPack ? nil : typed
             )
             importSubmitting = false
-            importStatusMessage = result.message
-            importStatusIsError = !result.ok
+            importProblem = result.ok ? nil : result.message
             if result.ok {
-                importJSONDraft = ""
-                importURLDraft = ""
+                adding = nil
+                packDraft = ""
             }
         }
     }

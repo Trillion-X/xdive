@@ -73,6 +73,14 @@ struct ProfileTriggerBinding: Codable, Equatable, Identifiable, Sendable {
         self.custom = custom
     }
 
+    var displayLabel: String {
+        switch (id, label) {
+        case ("starter-undock", "Float popover"), ("starter-dock", "Dock popover to menu bar"):
+            return ScreenLookLabels.triggerOperation(operation)
+        default: return label
+        }
+    }
+
     /// The service runs these same rows until someone changes a trigger.
     static let starterBindings: [ProfileTriggerBinding] = ThemeTokens.loadBundledJSON(named: "starter-triggers")
         .flatMap { try? JSONDecoder().decode([ProfileTriggerBinding].self, from: $0) }?
@@ -633,6 +641,11 @@ final class CapabilitiesSettingsStore: ObservableObject {
     @Published var longHorizonFTS5Enabled: Bool
     @Published var rememberQuietTurns: Bool
 
+    /// What wasn't saved, in words for the person.
+    @Published var problem: String?
+
+    private let saves = SavesInOrder()
+
     let fileURL: URL
     var transport: ControlTransport?
 
@@ -655,35 +668,53 @@ final class CapabilitiesSettingsStore: ObservableObject {
     }
 
     func setLivestreamQuietMode(_ enabled: Bool) {
-        livestreamCameraQuietMode = enabled
-        saveAndSync()
+        set(\.livestreamCameraQuietMode, enabled)
     }
 
     func setLongHorizonFTS5(_ enabled: Bool) {
-        longHorizonFTS5Enabled = enabled
-        saveAndSync()
+        set(\.longHorizonFTS5Enabled, enabled)
     }
 
     func setRememberQuietTurns(_ enabled: Bool) {
-        rememberQuietTurns = enabled
-        saveAndSync()
+        set(\.rememberQuietTurns, enabled)
     }
 
-    private func saveAndSync() {
-        let settings: [String: Bool] = [
+    /// What isn't kept goes back to what it was, and the person hears it.
+    private func set(_ setting: ReferenceWritableKeyPath<CapabilitiesSettingsStore, Bool>, _ enabled: Bool) {
+        let before = self[keyPath: setting]
+        self[keyPath: setting] = enabled
+        problem = nil
+        guard write() else { return putBack(setting, before) }
+        guard let transport else { return }
+        saves.save(back: { [weak self] in self?.putBack(setting, before) }) { [weak self] in
+            guard let self else { return true }
+            let answer = try? await transport(["op": "capabilities_set_preferences"].merging(self.settings) { _, new in new })
+            return answer != nil && answer?["ok"] as? Bool != false
+        }
+    }
+
+    private func putBack(_ setting: ReferenceWritableKeyPath<CapabilitiesSettingsStore, Bool>, _ before: Bool) {
+        self[keyPath: setting] = before
+        _ = write()
+        problem = AppState.notSaved
+    }
+
+    private var settings: [String: Bool] {
+        [
             "livestream_camera_quiet_mode": livestreamCameraQuietMode,
             "long_horizon_fts5_enabled": longHorizonFTS5Enabled,
             "remember_quiet_turns": rememberQuietTurns,
         ]
-        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONSerialization.data(withJSONObject: Self.saved(at: fileURL).merging(settings) { _, new in new },
-                                                  options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: fileURL, options: .atomic)
-        }
-        if let transport {
-            Task {
-                _ = try? await transport(["op": "capabilities_set_preferences"].merging(settings) { _, new in new })
-            }
+    }
+
+    private func write() -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: Self.saved(at: fileURL).merging(settings) { _, new in new }, options: [.prettyPrinted, .sortedKeys])
+                .write(to: fileURL, options: .atomic)
+            return true
+        } catch {
+            return false
         }
     }
 

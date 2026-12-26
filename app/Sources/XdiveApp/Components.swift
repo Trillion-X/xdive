@@ -62,9 +62,10 @@ struct ModeSegments: View {
     var body: some View {
         ScreenLookSegmentedControl(selection: $mode, options: [InputMode.background, .guide, .drive].map { one in
             let isAllowed = one != .drive || driveAllowed
-            return SegmentOption(value: one, label: one.plainLabel, symbol: one.symbol,
-                                 tooltip: isAllowed ? one.note : "Enable Take over in Settings first", isEnabled: isAllowed)
+            return SegmentOption(value: one, label: one.plainLabel,
+                                 tooltip: isAllowed ? one.note : "Turn on “Let them take over the mouse” in Safety first.", isEnabled: isAllowed)
         })
+        .frame(width: 348)
     }
 }
 
@@ -80,7 +81,7 @@ extension InputMode {
     /// Plain human wording shown in the popover drawer (zero internal jargon).
     var plainLabel: String {
         switch self {
-        case .background: return "Keep mouse"
+        case .background: return "In the background"
         case .guide: return "Guide"
         case .drive: return "Take over"
         case .dryRun: return "Preview"
@@ -91,7 +92,7 @@ extension InputMode {
         case .dryRun: return "Shows what it would do. Nothing is clicked."
         case .background: return "Acts in your apps while you keep working. Your pointer stays put."
         case .drive: return "Uses your real mouse and keyboard. Move to take over."
-        case .guide: return "Explains, points and draws. You do the clicking; it never acts."
+        case .guide: return "They point and draw. You click."
         }
     }
 }
@@ -152,89 +153,47 @@ struct UnifiedRowSecondaryAction: View {
 }
 
 /// Canonical divider-free action row of Settings > Profiles:
-/// uniform 34×34 continuous rounded-square icon tile (`SettingsSidebarIconTile` visual system),
+/// a common column for the icons,
 /// crisp left title + optional plain status (`Ready` / `Not set up`), subtle rounded hover well
 /// (`Theme.Radius.button`), and uniform right-aligned control slot.
 struct UnifiedActionRow<Icon: View, Trailing: View>: View {
     let title: String
     var status: String? = nil
     var statusActive: Bool = false
-    var selected: Bool = false
     var horizontalPadding: CGFloat = 10
     var verticalPadding: CGFloat = 6
     var hoverHighlight: Bool = false
-    private let wrapIconInTile: Bool
     @ViewBuilder let icon: () -> Icon
     @ViewBuilder let trailing: () -> Trailing
 
     @ViewState private var hovered = false
-    @Environment(\.colorScheme) private var colorScheme
 
     init(
         title: String,
         status: String? = nil,
         statusActive: Bool = false,
-        selected: Bool = false,
         horizontalPadding: CGFloat = 10,
         verticalPadding: CGFloat = 6,
         hoverHighlight: Bool = false,
-        wrapIconInTile: Bool = true,
         @ViewBuilder icon: @escaping () -> Icon,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.title = title
         self.status = status
         self.statusActive = statusActive
-        self.selected = selected
         self.horizontalPadding = horizontalPadding
         self.verticalPadding = verticalPadding
         self.hoverHighlight = hoverHighlight
-        self.wrapIconInTile = wrapIconInTile
         self.icon = icon
         self.trailing = trailing
     }
 
     var body: some View {
-        let isDark = colorScheme == .dark
         let tileSize: CGFloat = 34
         let rowRadius = Theme.Radius.concentricInner(outer: Theme.Radius.card, inset: 4)
         let cornerInset = min(horizontalPadding, verticalPadding)
-        let tileCorner = hoverHighlight
-            ? Theme.Radius.concentricInner(outer: rowRadius, inset: cornerInset, minimum: 4)
-            : SettingsSidebarIconTile.cornerRadius(for: tileSize)
-        let tileShape = RoundedRectangle(cornerRadius: tileCorner, style: .continuous)
-        let tileFill: Color = isDark
-            ? Color.white.opacity(selected ? 0.16 : 0.09)
-            : Color.white
-        let tileBorder: Color = isDark
-            ? Color.white.opacity(selected ? 0.18 : 0.11)
-            : Color.black.opacity(selected ? 0.14 : 0.09)
-        let tileShadowOpacity: Double = isDark
-            ? (selected ? 0.24 : 0.14)
-            : (selected ? 0.08 : 0.04)
-
         HStack(spacing: Theme.Space.s12) {
-            if wrapIconInTile {
-                icon()
-                    .frame(width: tileSize, height: tileSize)
-                    .background(
-                        tileShape
-                            .fill(tileFill)
-                            .shadow(
-                                color: Color.black.opacity(tileShadowOpacity),
-                                radius: 1,
-                                y: 0.5
-                            )
-                    )
-                    .overlay(
-                        tileShape
-                            .strokeBorder(tileBorder, lineWidth: 0.5)
-                    )
-                    .accessibilityHidden(true)
-            } else {
-                icon()
-                    .accessibilityHidden(true)
-            }
+            icon().frame(width: tileSize, height: tileSize).accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -272,7 +231,7 @@ struct UnifiedActionRow<Icon: View, Trailing: View>: View {
     }
 }
 
-extension UnifiedActionRow where Icon == SettingsSidebarIconTile, Trailing == UnifiedRowSecondaryAction {
+extension UnifiedActionRow where Icon == SettingsIcon, Trailing == UnifiedRowSecondaryAction {
     init(
         symbol: String,
         title: String,
@@ -288,12 +247,10 @@ extension UnifiedActionRow where Icon == SettingsSidebarIconTile, Trailing == Un
             title: title,
             status: status,
             statusActive: statusActive,
-            selected: false,
             horizontalPadding: horizontalPadding,
             verticalPadding: 8,
             hoverHighlight: false,
-            wrapIconInTile: false,
-            icon: { SettingsSidebarIconTile(symbol: symbol, selected: false, size: 34) },
+            icon: { SettingsIcon(symbol: symbol, selected: false, size: 34) },
             trailing: {
                 UnifiedRowSecondaryAction(
                     title: actionTitle,

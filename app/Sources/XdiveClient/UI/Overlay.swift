@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import TrillionScreens
 import ScreenLookMacChrome
@@ -481,10 +482,9 @@ struct OverlayRootView: View {
 
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
 
-    /// Listening and Paused present ONE unified, serene floating capsule on screen (never stacking
-    /// a duplicate floating orb or circular pause icon above the pill). Other active/resting states show the single companion.
+    /// The companion points when idle. A status or question stands on its own.
     static func showsBuddyOrb(state: BuddyState, hasConfirm: Bool) -> Bool {
-        !((state == .listening || state == .paused) && !hasConfirm)
+        state == .idle && !hasConfirm
     }
 
     /// The floating companion pill is smoothly draggable in every visible pill state (including Paused).
@@ -701,7 +701,7 @@ struct OverlayRootView: View {
     @ViewBuilder
     private func card(time: Double) -> some View {
         if let c = model.confirm, !model.isAskedOnStage {
-            ConfirmPill(summary: c.words, exactly: c.exactly, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
+            ConfirmPill(c, remaining: c.remaining(at: time),
                         onApprove: { model.answerConfirm(true, source: $0, to: c.id) }, onCancel: { model.answerConfirm(false, to: c.id) })
                 .id(c.id)  // a press that began on another question says nothing to this one
         } else if let notice = model.notice {
@@ -878,7 +878,7 @@ struct PillContent: View {
 
     var body: some View {
         Group {
-            if model.state == .listening || model.state == .paused || (model.state != .idle && !model.labelText.isEmpty) {
+            if model.state != .idle && model.confirm == nil {
                 LabelPill(
                     state: model.state,
                     text: model.labelText.isEmpty && model.state == .paused ? "Paused" : model.labelText,
@@ -886,9 +886,9 @@ struct PillContent: View {
                     micLevel: model.micLevel,
                     micBands: model.micBands,
                     audioMeter: model.audioMeter,
+                    actor: model.labelActor,
                     speakerName: model.activeSpeakerName,
                     speakerVerified: model.activeSpeakerVerified,
-                    heardVoiceActive: model.heardVoiceActive,
                     onStop: { model.onStop?() },
                     onResume: { model.onResume?() }
                 )
@@ -962,7 +962,7 @@ public final class OverlayController {
     }
     var panels: [OverlayPanel] = []
     var timer: Timer?
-    var observer: NSObjectProtocol?
+    var observer: AnyCancellable?
 
     @MainActor public init(model: BuddyModel = BuddyModel()) {
         self.model = model
@@ -1154,11 +1154,11 @@ public final class OverlayController {
         RunLoop.main.add(t, forMode: .common)
         timer = t
         if observer == nil {
-            observer = NotificationCenter.default.addObserver(
-                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-            ) { [weak self] _ in
-                self?.screenLayer.screensChanged()
-                self?.rebuild()
+            MainActor.assumeIsolated {
+                observer = Displays.onMove { [weak self] in
+                    self?.screenLayer.screensChanged()
+                    self?.rebuild()
+                }
             }
             // macOS tells every program when a menu opens somewhere.
             _ = DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.HIToolbox.beginMenuTrackingNotification"), object: nil, queue: .main) { [weak self] _ in

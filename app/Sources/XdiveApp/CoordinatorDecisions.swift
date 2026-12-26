@@ -157,21 +157,31 @@ struct CoordinatorDecisionItem: Identifiable, Equatable, Sendable {
         return trimmed
     }
 
+    private var keys: [String] {
+        [madeBy, workerID].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    /// Check the whole roster before filtering the list. Hiding a namesake must never give away a question.
+    func asker(in actors: [ActorSeen]) -> ActorSeen? {
+        Self.resolve(keys, name: actorName, in: actors)
+    }
+
+    fileprivate static func resolve(_ identifiers: [String], name: String? = nil, in actors: [ActorSeen]) -> ActorSeen? {
+        for key in identifiers {
+            if let ai = actors.first(where: { $0.id.caseInsensitiveCompare(key) == .orderedSame }) { return ai }
+        }
+        let names = identifiers + [name].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let matches = actors.filter { ai in names.contains { !$0.isEmpty && ai.name.caseInsensitiveCompare($0) == .orderedSame } }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     /// Resolves the peer attribution label for inline cards (never `"Coordinator"`).
     func peerName(matching actors: [ActorSeen]) -> String {
+        if let ai = asker(in: actors) { return ActiveActors.shortName(for: ai.name) }
         if let explicit = actorName?.trimmingCharacters(in: .whitespacesAndNewlines),
            !explicit.isEmpty,
            explicit.caseInsensitiveCompare("coordinator") != .orderedSame {
             return ActiveActors.shortName(for: explicit)
-        }
-        let keys = [madeBy, workerID].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        for key in keys {
-            if let matched = actors.first(where: {
-                $0.id.caseInsensitiveCompare(key) == .orderedSame
-                    || $0.name.caseInsensitiveCompare(key) == .orderedSame
-            }) {
-                return ActiveActors.shortName(for: matched.name)
-            }
         }
         if let first = keys.first,
            first.caseInsensitiveCompare("coordinator") != .orderedSame,
@@ -399,10 +409,7 @@ extension AppState {
 
         if choiceID.lowercased() == "jump_to_worker",
            let workerID = targetDecision?.workerID, !workerID.isEmpty {
-            let matched = actors.first(where: {
-                $0.id.caseInsensitiveCompare(workerID) == .orderedSame
-                    || $0.name.caseInsensitiveCompare(workerID) == .orderedSame
-            })
+            let matched = CoordinatorDecisionItem.resolve([workerID], in: actors)
             onOpenSurfaceViewer?(matched.map { [$0] } ?? actors)
         }
 

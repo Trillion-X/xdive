@@ -397,6 +397,8 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var app: String?
     /// The nearest thing around it with a name, else its window's title.
     public var inside: String?
+    /// Local to one read. Fields in two drafts with the same title must never be mixed.
+    public var windowGroup: String?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
                 help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil,
@@ -632,10 +634,8 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var routines: Bool? = nil
     public var session: String
     public var brain: String?
-    public var provider: String?
-    public var decider: String?
-    /// The brain's speech-to-text spec. Absent from older brains.
-    public var stt: String? = nil
+    /// What the brain itself sends with the models picked now, and to whom ("words": "Anthropic").
+    public var goes_to: Disclosure.GoesTo? = nil
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
     /// The brain speaks every `say` on this Mac (its voice server): the client never speaks them a second time.
@@ -750,6 +750,10 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var connections: [String]?
     /// Whether it is working right now, or resting. Nil when nobody can tell.
     public var atWork: Bool?
+    /// Joined locally from the activity and decision feeds. These never travel in an actor record.
+    public var activity: AIAtWork? = nil
+    public var question: String? = nil
+    public var questionID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -1170,12 +1174,12 @@ public enum ActorCapabilities {
     }
 
     public static let sixInteractionTypes: [InteractionType] = [
-        InteractionType(id: "full_message_afterwards", label: "Receive full message, respond afterwards", continuousListen: false, concurrentRespond: false, concurrentDo: false),
-        InteractionType(id: "listen_live_afterwards", label: "Listen live, respond afterwards", continuousListen: true, concurrentRespond: false, concurrentDo: false),
-        InteractionType(id: "listen_respond_same_time", label: "Listen, respond at same time", continuousListen: true, concurrentRespond: true, concurrentDo: false),
-        InteractionType(id: "listen_do_same_time", label: "Listen, do at same time", continuousListen: true, concurrentRespond: false, concurrentDo: true),
-        InteractionType(id: "respond_do_same_time", label: "Respond, do at same time", continuousListen: false, concurrentRespond: true, concurrentDo: true),
-        InteractionType(id: "listen_respond_do_same_time", label: "Listen, respond, do at same time", continuousListen: true, concurrentRespond: true, concurrentDo: true),
+        InteractionType(id: "full_message_afterwards", label: "Reads, then answers", continuousListen: false, concurrentRespond: false, concurrentDo: false),
+        InteractionType(id: "listen_live_afterwards", label: "Listens, then answers", continuousListen: true, concurrentRespond: false, concurrentDo: false),
+        InteractionType(id: "listen_respond_same_time", label: "Listens while it answers", continuousListen: true, concurrentRespond: true, concurrentDo: false),
+        InteractionType(id: "listen_do_same_time", label: "Listens while it works", continuousListen: true, concurrentRespond: false, concurrentDo: true),
+        InteractionType(id: "respond_do_same_time", label: "Answers while it works", continuousListen: false, concurrentRespond: true, concurrentDo: true),
+        InteractionType(id: "listen_respond_do_same_time", label: "Does all three at once", continuousListen: true, concurrentRespond: true, concurrentDo: true),
     ]
 
     /// Resolves which of the 6 plainspeak interaction types an actor matches from its open-DATA
@@ -1323,6 +1327,7 @@ public struct AgentName: Codable, Equatable, Sendable {
 }
 
 public struct LabelUpdated: Codable, Equatable, Sendable {
+    public var by: String?
     public var label: String
     public var detail: String?
     public init(label: String, detail: String? = nil) {
@@ -1397,6 +1402,7 @@ public struct CommandsEvent: Codable, Equatable, Sendable {
 }
 
 public struct SafetyEvent: Codable, Equatable, Sendable {
+    public var by: String?
     public var cmd_id: String
     public var risk: Double?
     public var outcome: String?
@@ -1500,13 +1506,14 @@ public struct WatchLink: Codable, Equatable, Sendable {
 }
 
 public struct TaskUpdated: Codable, Equatable, Sendable {
+    public var by: String?
     public var routine: RoutinePlan? = nil
     public var task_id: String
     public var state: String
     public var title: String
     public var notes: [String]?
     /// "user" when the user started it (typed, spoken, re-activated); "model"
-    /// for a task the model added. Memory keeps only "user" tasks.
+    /// for a task the model added.
     public var origin: String?
     public init(taskID: String, state: String, title: String, notes: [String]? = nil, origin: String? = nil) {
         self.task_id = taskID
@@ -1535,6 +1542,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
         } else {
             notes = nil
         }
+        by = try? c.decode(String.self, forKey: .by)
         origin = try? c.decode(String.self, forKey: .origin)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
     }

@@ -501,7 +501,7 @@ import XdiveCore
 
     // MARK: The rows
 
-    private static func rows() throws -> [[String: Any]] {
+    fileprivate static func rows() throws -> [[String: Any]] {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../crates/xdive-daemon/read-data/tours.json").standardizedFileURL
         return try #require((try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])?["tours"] as? [[String: Any]])
     }
@@ -594,23 +594,32 @@ import XdiveCore
             try await settle(window, 8)
             #expect(OwnControls.open.contains(Self.popover) && !OwnControls.open.contains("screen:xdive/add-peer"))
             let whole = try #require(OwnControls.frame(of: Self.popover)), mouse = NSEvent.mouseLocation
-            for name in ["Peers in room", "Message ", "Add peer", "Invite anyone to this room"] {
+            for name in ["Peers in room", "Message ", "Add an AI", "Invite anyone to this room"] {
                 let isField = TourWords.isField(name, on: Self.popover), frame = try #require(controls.find(name, isField: isField, on: Self.popover)?.frame, "\(name) isn't there")
                 #expect(whole.insetBy(dx: -2, dy: -2).contains(frame) && isField == (name == "Message "), "\(name) at \(frame) in \(whole)")
             }
             #expect(controls.find("Nobody", on: Self.popover) == nil)
-            try #require(controls.find("Add peer", on: Self.popover)).press()
+            try #require(controls.find("Add an AI", on: Self.popover)).press()
             try await settle(window, 12)
             let box = try #require(OwnControls.shape(of: "screen:xdive/add-peer")), all = try #require(OwnControls.shape(of: Self.popover))
             #expect(OwnControls.open.contains("screen:xdive/add-peer") && all.frame.insetBy(dx: -2, dy: -2).contains(box.frame) && box.frame.height < all.frame.height - 40, "what a press opened is lit in its own shape: \(box) in \(all)")
             #expect(NSEvent.mouseLocation == mouse, "their pointer stays where it is")
-            let field = try #require(controls.find("Message ", isField: true, on: Self.popover))
-            await controls.write("Hello", into: field, each: .milliseconds(1))
-            #expect((window.firstResponder as? NSTextView)?.string == "Hello")
+            let field = try #require(controls.find("Message ", isField: true, on: Self.popover)), page = try #require(window.contentView)
+            @MainActor func written() -> NSTextField? { views(NSTextField.self, in: page).first { !$0.stringValue.isEmpty } }
+            // Another test's text field can take the focus (`keepsTheFocus`). The rest isn't written then, as with a person who went somewhere else.
+            for _ in 0..<5 where written()?.stringValue != "Hello" {
+                if let box = written(), window.makeFirstResponder(box), let editor = box.currentEditor() as? NSTextView {
+                    editor.insertText("", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+                }
+                await controls.write("Hello", into: field, each: .milliseconds(1))
+            }
+            #expect(written()?.stringValue == "Hello")
             await controls.write("Other", into: field, each: .milliseconds(1))
-            #expect((window.firstResponder as? NSTextView)?.string == "Hello", "what stands there already is theirs")
+            #expect(written()?.stringValue == "Hello", "what stands there already is theirs")
             // A busy Mac needs long for every change. Then it gets several letters at once, and the sentence is there just as soon.
-            let editor = try #require(window.firstResponder as? NSTextView), sentence = "Start this for me, I keep putting it off: "
+            let filled = try #require(written())
+            _ = window.makeFirstResponder(filled)
+            let editor = try #require(filled.currentEditor() as? NSTextView), sentence = "Start this for me, I keep putting it off: "
             nonisolated(unsafe) var changes = 0
             let slow = NotificationCenter.default.addObserver(forName: NSText.didChangeNotification, object: editor, queue: nil) { _ in changes += 1; Thread.sleep(forTimeInterval: 0.06) }
             defer { NotificationCenter.default.removeObserver(slow) }
@@ -660,5 +669,21 @@ import XdiveCore
         #expect(may("menu-bar", "xdive") == .press && may(Self.popover, "Message ") == .type)
         #expect(may(Self.popover, "Copy the line") == nil, "what they have copied is theirs")
         #expect(may("screen:xdive/invite-popover", "Send link and share your screen") == nil && may("screen:xdive/add-peer", nil) == nil && may(Self.popover, "Quit") == nil)
+    }
+}
+
+extension EveryScreenPictures {
+    @Test func tourKeys() async throws {
+        for (index, tour) in try TourTests.rows().enumerated() {
+            for (step, row) in (tour["steps"] as? [[String: Any]] ?? []).enumerated() where row["keys"] != nil {
+                for (phase, time) in [("stage", nil), ("cursor", 14.0)] as [(String, Double?)] {
+                    let name = "tour--\(index)-\(step)--\(phase)"
+                    for dark in [false, true] where name.hasPrefix(Self.only) {
+                        let image = await SampleTour.picture(tour, step: step, at: time, on: CGSize(width: 1470, height: 956), desk: nil, state: try state(), everybody: Self.eight, isDark: dark)
+                        try write(NSBitmapImageRep(cgImage: try #require(image)), "\(name)--\(dark ? "dark" : "light")")
+                    }
+                }
+            }
+        }
     }
 }

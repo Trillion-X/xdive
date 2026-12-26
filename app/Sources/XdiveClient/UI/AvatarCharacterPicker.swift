@@ -18,7 +18,6 @@ public struct AvatarCharacterPicker: View {
     @ViewState private var search = ""
     /// Listed when the search or the sets change, not each time the card is drawn: it can be thousands.
     @ViewState private var rows: [Row] = []
-    @Environment(\.colorScheme) private var colorScheme
 
     public init(actor: ActorSeen, others: [ActorSeen] = [], width: CGFloat, store: AvatarStyleStore = .shared, done: @escaping () -> Void) {
         self.actor = actor
@@ -100,7 +99,7 @@ public struct AvatarCharacterPicker: View {
 
     private func list(worn: AvatarCharacter?) -> some View {
         ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: Theme.Space.s8) {
+            LazyVStack(alignment: .leading, spacing: Theme.Space.s16) {
                 ForEach(rows) { row in line(row, worn: worn) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,22 +107,18 @@ public struct AvatarCharacterPicker: View {
         .frame(minHeight: 120, idealHeight: Self.listHeight, maxHeight: Self.listHeight)
     }
 
-    /// One set: its name, and its faces beside each other.
+    /// Each set scrolls independently and keeps its name for VoiceOver.
     private func line(_ row: Row, worn: AvatarCharacter?) -> some View {
         let definition = store.registry.definition(for: AvatarStylePreference(rawValue: row.id))
-        return VStack(alignment: .leading, spacing: Theme.Space.s4) {
-            Text(row.title)
-                .font(Theme.Typography.caption.weight(.semibold))
-                .foregroundStyle(Theme.Palette.ink2)
-                .lineLimit(1)
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: Theme.Space.s4) {
-                    ForEach(row.characters, id: \.self) { face($0, of: definition, chosen: $0 == worn) }
-                }
+        return ScrollView(.horizontal) {
+            LazyHStack(spacing: Theme.Space.s4) {
+                ForEach(row.characters, id: \.self) { face($0, of: definition, chosen: $0 == worn) }
             }
-            .scrollIndicators(.never)
-            .frame(height: Self.faceSize + 4)
         }
+        .scrollIndicators(.never)
+        .frame(height: Self.faceSize + 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(row.title)
     }
 
     private func actions(worn: AvatarCharacter?) -> some View {
@@ -163,29 +158,21 @@ public struct AvatarCharacterPicker: View {
         done()
     }
 
-    /// Drawn by what draws it on the AI, so a face in the list is the face it gets. The chosen one has a ring, and a
-    /// click on it takes it back.
     @ViewBuilder
     private func face(_ character: AvatarCharacter, of definition: AvatarStyleDefinition, chosen: Bool) -> some View {
-        let isDark = colorScheme == .dark
-        Canvas { context, size in
-            ImagePackAvatarRenderer.drawImagePackPortrait(
-                in: &context, size: size, actorId: character.name, definition: definition, isDark: isDark,
-                look: .zero, blink: 0, mouthOpen: 0, speaking: false
-            )
-        }
-        .frame(width: Self.faceSize, height: Self.faceSize)
-        .padding(2)
-        .overlay { if chosen { Circle().strokeBorder(Theme.Palette.canopy, lineWidth: 2) } }
-        .contentShape(Circle())
-        .onHover { inside in
-            if inside { store.tryOn(character, for: actor) } else { store.stopTrying(character) }
-        }
-        .onTapGesture { pick(character, chosen: chosen) }
-        .accessibilityElement()
-        .accessibilityLabel(character.name.replacingOccurrences(of: "-", with: " "))
-        .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { pick(character, chosen: chosen) }
+        LivingActorAvatar(actorId: character.name, size: Self.faceSize, lookOverride: .zero, definitionOverride: definition)
+            .environment(\.livingAvatarStatic, true)
+            .padding(2)
+            .overlay { if chosen { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.Palette.canopy, lineWidth: 2) } }
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { store.tryOn(character, for: actor) } else { store.stopTrying(character) }
+            }
+            .onTapGesture { pick(character, chosen: chosen) }
+            .accessibilityElement()
+            .accessibilityLabel(character.name.replacingOccurrences(of: "-", with: " "))
+            .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { pick(character, chosen: chosen) }
     }
 
     private func pick(_ character: AvatarCharacter, chosen: Bool) {

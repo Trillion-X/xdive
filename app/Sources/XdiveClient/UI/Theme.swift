@@ -930,14 +930,6 @@ public enum BuddyState: String, CaseIterable, Sendable {
         }
     }
 
-    public var dot: Color {
-        switch self {
-        case .waiting, .paused: return Theme.Palette.hold
-        case .error: return Theme.Palette.cutaway
-        case .done: return Theme.Palette.landed
-        default: return Theme.Palette.canopy
-        }
-    }
 }
 
 extension NSColor {

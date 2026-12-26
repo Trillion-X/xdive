@@ -37,6 +37,10 @@
       "part_of": "screen:xdive/surface-viewer"
     },
     {
+      "symbol": "APIKeysSection",
+      "part_of": "screen:xdive/pane-models"
+    },
+    {
       "symbol": "AvatarCharacterPicker",
       "part_of": "screen:xdive/actor-hover-card"
     },
@@ -97,8 +101,12 @@
       "part_of": "screen:xdive/pane-sharing"
     },
     {
-      "symbol": "ProviderCornerBadge",
-      "part_of": "screen:xdive/actor-hover-card"
+      "symbol": "JoinChoice",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PillFace",
+      "part_of": "screen:xdive/screen-overlay"
     },
     {
       "symbol": "ProviderLogoView",
@@ -115,6 +123,10 @@
     {
       "symbol": "SeenRows",
       "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "SettingsAddForm",
+      "part_of": "screen:xdive/settings"
     },
     {
       "symbol": "SomebodysPicture",
@@ -149,14 +161,6 @@
       "part_of": "screen:xdive/pane-voice"
     },
     {
-      "symbol": "AmbientActorIdentityStack",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "AmbientAvatarActivityRing",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
       "symbol": "AvatarStyleOptionCard",
       "part_of": "screen:xdive/pane-general"
     },
@@ -179,14 +183,6 @@
     {
       "symbol": "CapabilityToggleCell",
       "part_of": "screen:xdive/pane-sharing"
-    },
-    {
-      "symbol": "ChatGPTPlanRow",
-      "part_of": "screen:xdive/pane-models"
-    },
-    {
-      "symbol": "ChatGPTSignInControls",
-      "part_of": "screen:xdive/pane-models"
     },
     {
       "symbol": "ChimesAndSchedulesSettingsSection",
@@ -243,10 +239,6 @@
     {
       "symbol": "GlobsAvatarView",
       "part_of": "screen:xdive/pane-general"
-    },
-    {
-      "symbol": "HarnessesAndBYOModelsSection",
-      "part_of": "screen:xdive/pane-models"
     },
     {
       "symbol": "HarnessPickerRow",
@@ -341,6 +333,10 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "ThinksWithSection",
+      "part_of": "screen:xdive/pane-models"
+    },
+    {
       "symbol": "ToolRulesSettingsSection",
       "part_of": "screen:xdive/pane-safety"
     },
@@ -381,10 +377,6 @@
       "part_of": "screen:xdive/pane-profiles"
     },
     {
-      "symbol": "ProviderCircleBadge",
-      "part_of": "screen:xdive/pane-general"
-    },
-    {
       "symbol": "ScreenLookOptionCard",
       "part_of": "screen:xdive/pane-general"
     },
@@ -395,10 +387,6 @@
     {
       "symbol": "ScreenLookSwitchButton",
       "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "SettingHelpAnimatedPanelRoot",
-      "part_of": "screen:xdive/setting-help"
     },
     {
       "symbol": "SettingHelpButton",
@@ -433,7 +421,7 @@
       "part_of": "screen:xdive/settings"
     },
     {
-      "symbol": "SettingsSidebarIconTile",
+      "symbol": "SettingsIcon",
       "part_of": "screen:xdive/settings"
     },
     {
@@ -469,16 +457,16 @@
       "part_of": "screen:xdive/voice-signature-sheet"
     },
     {
+      "symbol": "ShortcutKeys",
+      "part_of": "screen:xdive/settings"
+    },
+    {
       "symbol": "ShortcutRecorder",
       "part_of": "screen:xdive/pane-shortcuts"
     },
     {
       "symbol": "SpeechBubble",
       "part_of": "screen:xdive/screen-overlay"
-    },
-    {
-      "symbol": "SpeechRecognitionSection",
-      "part_of": "screen:xdive/pane-voice"
     },
     {
       "symbol": "StepGlyph",
@@ -609,7 +597,7 @@
       "part_of": "screen:xdive/settings"
     },
     {
-      "symbol": "VoiceSpeechPrivacyAndModelsSection",
+      "symbol": "SpeechModelsOnThisMac",
       "part_of": "screen:xdive/pane-voice"
     },
     {
@@ -1030,7 +1018,7 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/PopoverView.swift",
-        "symbol": "kindFilterTrigger"
+        "symbol": "kindFilterList"
       },
       "opens_on": [
         "mac"
@@ -1048,7 +1036,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Click the Add peer button"
+      "opened_by": "Click the button Add an AI"
     },
     {
       "address": "screen:xdive/peer-decision-card",
@@ -1075,19 +1063,6 @@
         "mac"
       ],
       "opened_by": "Shown inline when the state says so"
-    },
-    {
-      "address": "screen:xdive/model-offer-notice",
-      "title": "Model offer",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/PopoverView.swift",
-        "symbol": "modelOffer"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Nothing opens this yet"
     },
     {
       "address": "screen:xdive/talk-moved-notice",
@@ -1390,7 +1365,7 @@
     },
     {
       "address": "screen:xdive/pane-harnesses",
-      "title": "Harnesses",
+      "title": "Your AI apps",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
@@ -1399,7 +1374,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Sidebar row Harnesses"
+      "opened_by": "Sidebar row Your AI apps"
     },
     {
       "address": "screen:xdive/pane-models",

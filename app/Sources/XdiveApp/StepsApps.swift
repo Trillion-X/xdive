@@ -15,7 +15,7 @@ struct SignPose: Equatable {
     var seen = 1.0
     /// How much wider than high the sign is: it gives way as it lands.
     var flat = 1.0
-    /// 1: it is left out, and lies on its back.
+    /// 1: it is left out, and is pale.
     var down = 0.0
     /// 1: nobody needs it now, so it sleeps: its sign leans to one side, its colours are pale, and it breathes slowly.
     var rest = 0.0
@@ -98,7 +98,7 @@ struct SignMove: Equatable {
 }
 
 /// The AI apps of this Mac. Their signs fall out of the lamp one after another, and look at your pointer. Touched, one says that it can
-/// stay out; pressed, it lies down. As soon as one is in, its cursor comes out from behind its sign. The one that is being started
+/// stay out; pressed, it fades. As soon as one is in, its cursor comes out from behind its sign. The one that is being started
 /// stands alone in the light, and at the end all that came in are round you. The one you met goes by its name, and its cursor is out.
 /// Nobody needs the others yet, so they nod off behind their signs. Touched, one wakes up, and its cursor comes out.
 struct StepsApps: View {
@@ -266,8 +266,6 @@ struct StepsApps: View {
         let text = 9.5 * pose.size, alone = 1 - min(pose.out * 2.5, 1)
         let isOut = isLeft || isNotFirst(app), sign = guide.look.sign, says = guide.first != nil ? sign.choose : isLeft ? sign.take : sign.leave
         return ZStack(alignment: .topLeading) {
-            Ellipse().fill(.black.opacity(0.5)).frame(width: pose.side * 0.72, height: pose.side * 0.1).blur(radius: pose.side * 0.05)
-                .position(x: pose.at.x, y: pose.at.y + pose.side * 0.54).opacity(alone * (1 - pose.down))
             CursorWithCard(pointer: pointer, card: CursorCard(name: called(app), open: pose.out > 0.5, faceWidth: look.card.face * pose.size, light: tint) { Color.clear }, size: pose.size)
                 .scaleEffect(0.25 + 0.75 * min(pose.out, 1), anchor: .topLeading)
                 .position(pose.tip)
@@ -281,7 +279,7 @@ struct StepsApps: View {
             .scaleEffect(1 + 0.025 * breath)
             .saturation(0.25 + 0.75 * awake)
             .brightness(-0.22 * pose.rest)
-            .rotation3DEffect(.degrees(68 * pose.down), axis: (x: 1, y: 0, z: 0), anchor: .bottom, perspective: 0.5)
+            .opacity(1 - 0.65 * pose.down)
             .scaleEffect(x: pose.flat, y: 1 / pose.flat, anchor: .bottom)
             .shadow(color: .black.opacity(0.35 * alone), radius: 10 * pose.size, y: 4 * pose.size)
             .plays(isAlone(app) ? MotionCall("breathe", run: Int(Date.timeIntervalSinceReferenceDate / 3.1)) : isTouched ? MotionCall("hop", much: 0.6) : nil, light: tint)
@@ -346,16 +344,12 @@ struct StepsApps: View {
 
 }
 
-/// The sign of an AI app: its logo on enamel.
+/// An app keeps its own shape, including when it stands alone under the lamp.
 struct AppSign: View {
     let app: AIApp
     let side: Double
 
     var body: some View {
-        ZStack {
-            Circle().fill(LinearGradient(colors: [.white, Color(white: 0.9)], startPoint: .top, endPoint: .bottom))
-            ProviderLogoView(provider: app.id, maker: app.maker, size: side * 0.66).environment(\.colorScheme, .light)
-        }
-        .frame(width: side, height: side)
+        ProviderLogoView(provider: app.id, maker: app.maker, size: side)
     }
 }

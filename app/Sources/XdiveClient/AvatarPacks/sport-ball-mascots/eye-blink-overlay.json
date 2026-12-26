@@ -29,7 +29,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#E7752D",
       "leftEye": {
         "cx": 0.3868,
@@ -62,7 +61,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#945B3A",
       "leftEye": {
         "cx": 0.4558,
@@ -95,7 +93,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#3CB25C",
       "leftEye": {
         "cx": 0.4297,
@@ -128,7 +125,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#D63E3D",
       "leftEye": {
         "cx": 0.4297,
@@ -161,7 +157,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#3A9D61",
       "leftEye": {
         "cx": 0.4297,
@@ -194,7 +189,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#744697",
       "leftEye": {
         "cx": 0.4941,
@@ -227,7 +221,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#9B7B60",
       "leftEye": {
         "cx": 0.4551,
@@ -260,7 +253,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#D13D3D",
       "leftEye": {
         "cx": 0.4473,
@@ -293,7 +285,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#F2E3CC",
       "leftEye": {
         "cx": 0.4297,
@@ -326,7 +317,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#EF8E34",
       "leftEye": {
         "cx": 0.4252,
@@ -359,7 +349,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#343434",
       "leftEye": {
         "cx": 0.375,
@@ -392,7 +381,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#B33534",
       "leftEye": {
         "cx": 0.4515,
@@ -425,7 +413,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#E44A46",
       "leftEye": {
         "cx": 0.4297,
@@ -458,7 +445,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#DE4842",
       "leftEye": {
         "cx": 0.4229,
@@ -491,7 +477,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#DF4440",
       "leftEye": {
         "cx": 0.4346,
@@ -524,7 +509,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#32A8A9",
       "leftEye": {
         "cx": 0.5095,
@@ -557,7 +541,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#FA6962",
       "leftEye": {
         "cx": 0.5059,
@@ -590,7 +573,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#DF7F2E",
       "leftEye": {
         "cx": 0.4733,
@@ -623,7 +605,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#DB4441",
       "leftEye": {
         "cx": 0.356,
@@ -656,7 +637,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#D2C4A4",
       "leftEye": {
         "cx": 0.4395,
@@ -689,7 +669,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#CEC54B",
       "leftEye": {
         "cx": 0.4684,
@@ -722,7 +701,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#D64943",
       "leftEye": {
         "cx": 0.4359,
@@ -755,7 +733,6 @@
         256,
         256
       ],
-      "backdropHex": "#00000000",
       "accentHex": "#EFC141",
       "leftEye": {
         "cx": 0.4146,

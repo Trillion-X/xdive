@@ -1,0 +1,10 @@
+{
+  "_about": "The top of a page: what it is about and its name, with nothing under it (PageTop). The symbol stands free, without a box. The name wears the letters of the big question (big-question.json `font`).",
+  "symbolSize": 32,
+  "symbolWeight": "medium",
+  "gap": 10,
+  "titleSize": 27,
+  "top": 10,
+  "bottom": 12,
+  "ink": "ink"
+}

@@ -36,9 +36,7 @@ import Testing
             store = UserDefaults(suiteName: suite)!
             state = AppState(store: store, mic: mic)
             state.keyIsSaved = { _ in true }
-            state.provider = "OpenAI"
-            state.model = "gpt-6-luna"
-            state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+            state.consent = Disclosure.Consent(accepted: Set(state.recipients))
             state.startAudioWatch = { _ in {} }
             state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
             state.controlSocketSend = { _, _, _ in ["ok": true] }
@@ -134,7 +132,7 @@ import Testing
             for staysHere in [true, false] {
                 let desk = desk(clicked: [])
                 desk.screen = false
-                if staysHere { desk.state.voiceLocal = true } else { desk.state.aiList.press(ai: "ai:ada") }
+                if staysHere { desk.state.brainReportsVoiceLocal = true } else { desk.state.aiList.press(ai: "ai:ada") }
                 talks(desk.state)
                 #expect(desk.mic.isOpen && desk.state.peerDispatchError == nil && !desk.state.answerIsProblem, "\(way), the voice stays here: \(staysHere)")
             }

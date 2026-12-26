@@ -30,42 +30,42 @@
   "interaction_types": [
     {
       "id": "full_message_afterwards",
-      "label": "Receive full message, respond afterwards",
+      "label": "Reads, then answers",
       "continuous_listen": false,
       "concurrent_respond": false,
       "concurrent_do": false
     },
     {
       "id": "listen_live_afterwards",
-      "label": "Listen live, respond afterwards",
+      "label": "Listens, then answers",
       "continuous_listen": true,
       "concurrent_respond": false,
       "concurrent_do": false
     },
     {
       "id": "listen_respond_same_time",
-      "label": "Listen, respond at same time",
+      "label": "Listens while it answers",
       "continuous_listen": true,
       "concurrent_respond": true,
       "concurrent_do": false
     },
     {
       "id": "listen_do_same_time",
-      "label": "Listen, do at same time",
+      "label": "Listens while it works",
       "continuous_listen": true,
       "concurrent_respond": false,
       "concurrent_do": true
     },
     {
       "id": "respond_do_same_time",
-      "label": "Respond, do at same time",
+      "label": "Answers while it works",
       "continuous_listen": false,
       "concurrent_respond": true,
       "concurrent_do": true
     },
     {
       "id": "listen_respond_do_same_time",
-      "label": "Listen, respond, do at same time",
+      "label": "Does all three at once",
       "continuous_listen": true,
       "concurrent_respond": true,
       "concurrent_do": true

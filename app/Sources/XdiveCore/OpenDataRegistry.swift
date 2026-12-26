@@ -55,15 +55,10 @@ public enum XdiveDataRegistry {
         return obj
     }
 
-    /// Returns JSON-declared `suggested_models` for `vendor` from `vendors.json`.
-    public static func suggestedModels(forVendor vendor: String) -> [String] {
-        let doc = loadVendorsDocument()
-        guard let vendors = doc["vendors"] as? [String: [String: Any]],
-              let entry = vendors[vendor.lowercased()] ?? vendors[vendor],
-              let list = entry["suggested_models"] as? [String] else {
-            return []
-        }
-        return list
+    /// The company with models whose key is saved under `account`.
+    static func maker(withKey account: String) -> [String: Any]? {
+        (loadVendorsDocument()["vendors"] as? [String: [String: Any]])?.values
+            .first { $0["chat_path"] != nil && ($0["key_env"] as? [String])?.contains(account) == true }
     }
 
     /// Returns JSON-declared `live` vendor IDs and default live spec from `vendors.json`.

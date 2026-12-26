@@ -22,8 +22,8 @@ public struct MenuRowFills: Codable, Sendable, Equatable {
     public var destructiveHover: LookColour
 
     func colour(isDestructive: Bool, isSelected: Bool, isLit: Bool) -> LookColour {
-        if isLit { return isDestructive ? destructiveHover : hover }
-        return isSelected ? selected : rest
+        if isDestructive, isLit { return destructiveHover }
+        return isSelected ? selected : isLit ? hover : rest
     }
 }
 
@@ -90,6 +90,8 @@ public struct ScreenLookMenuRow: View {
     public var mark: AnyView?
     public var destructive: Bool
     public var trailingText: String?
+    /// A symbol at the end that says how it stands: a speaker, crossed out when it is quiet.
+    public var trailingSymbol: String?
     public var isSelected: Bool
     /// Shown as hovered: the keyboard's highlight in a dropdown.
     public var isHighlighted: Bool
@@ -110,6 +112,7 @@ public struct ScreenLookMenuRow: View {
         mark: AnyView? = nil,
         destructive: Bool = false,
         trailingText: String? = nil,
+        trailingSymbol: String? = nil,
         isSelected: Bool = false,
         isHighlighted: Bool = false,
         action: @escaping () -> Void
@@ -121,6 +124,7 @@ public struct ScreenLookMenuRow: View {
         self.mark = mark
         self.destructive = destructive
         self.trailingText = trailingText
+        self.trailingSymbol = trailingSymbol
         self.isSelected = isSelected
         self.isHighlighted = isHighlighted
         self.action = action
@@ -148,11 +152,7 @@ public struct ScreenLookMenuRow: View {
                         .frame(width: CGFloat(rows.dot.frame))
                         .accessibilityHidden(true)
                 } else if let symbol {
-                    Image(systemName: symbol)
-                        .font(.system(size: CGFloat(rows.symbol.size), weight: rows.symbol.weight.value))
-                        .foregroundStyle(look.colour(symbolColour, scheme: scheme))
-                        .frame(width: CGFloat(rows.symbol.frame))
-                        .accessibilityHidden(true)
+                    image(symbol, rows: rows.symbol, colour: symbolColour)
                 }
 
                 VStack(alignment: .leading, spacing: CGFloat(rows.textSpacing)) {
@@ -181,6 +181,9 @@ public struct ScreenLookMenuRow: View {
                         .font(rows.trailing.font.font)
                         .foregroundStyle(look.colour(rows.trailing.colour, scheme: scheme))
                 }
+                if let trailingSymbol {
+                    image(trailingSymbol, rows: rows.symbol, colour: symbolColour)
+                }
             }
             .padding(.horizontal, CGFloat(rows.horizontalPadding))
             .modifier(MinimumHeight(height: hasSubtitle ? rows.minHeightWithSubtitle : rows.minHeight))
@@ -193,6 +196,14 @@ public struct ScreenLookMenuRow: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onHover { hovered = $0 }
+    }
+
+    private func image(_ name: String, rows: MenuRowSymbolRows, colour: LookColour) -> some View {
+        Image(systemName: name)
+            .font(.system(size: CGFloat(rows.size), weight: rows.weight.value))
+            .foregroundStyle(look.colour(colour, scheme: scheme))
+            .frame(width: CGFloat(rows.frame))
+            .accessibilityHidden(true)
     }
 }
 

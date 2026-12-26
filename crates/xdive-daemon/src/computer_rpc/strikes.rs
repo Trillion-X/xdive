@@ -247,7 +247,7 @@ impl ComputerRpcHub {
             let tell = |what: &str, data: Value| session.outbound_tx.send(make_rpc_envelope(what, Some(&session.session_id), data));
             let _ = tell("computer.escalated", stuck.clone());
             if policy.emit_overlay_on_escalate {
-                let _ = tell("computer.label.updated", json!({ "label": policy.overlay_label, "detail": why }));
+                let _ = tell("computer.label.updated", json!({ "label": policy.overlay_label, "detail": why, "by": who }));
             }
         }
         Some(stuck)

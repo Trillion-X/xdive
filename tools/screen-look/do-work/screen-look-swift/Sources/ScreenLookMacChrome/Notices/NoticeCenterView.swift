@@ -61,7 +61,7 @@ public struct NoticeCenterView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            filters
+            if center.shownFilters.count > 1 { filters }
             list(now: now)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -102,9 +102,7 @@ public struct NoticeCenterView: View {
     private func list(now: Date) -> some View {
         let rows = center.rows(for: active)
         if rows.isEmpty {
-            Text("Nothing new")
-                .font(style.empty.font)
-                .foregroundStyle(colour(style.colours.inkSecondary))
+            EmptyPlace("Nothing new", symbol: "bell", isSmall: true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             let live = NoticeListing.now(rows)

@@ -19,7 +19,7 @@ import TrillionScreens
 //   XdiveApp --shot settings-speed --out DIR
 //                                     click through every Settings page and back: the milliseconds until
 //                                     each page was drawn, and what it looked like right then
-//   xdive --self-test DIR             a dry run with the Demo model and the app's own brain,
+//   xdive --self-test DIR             from the consent to a session with the app's own service,
 //                                     settings isolated (see SelfTest.swift)
 
 /// Borderless, transparent, non-activating `ScreenLookTopPinnedPanel` for the menu-bar popover.
@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var iconPresses: Any?
     private var popoverSpaceObserver: NSObjectProtocol?
     private var popoverMoveObserver: NSObjectProtocol?
-    private var screenParamsObserver: NSObjectProtocol?
+    private var screenParamsObserver: AnyCancellable?
     private var popoverScreen: NSScreen?
     /// The screen on which somebody is shown the icon, by a tour or in the first minute: the one they look at.
     private var shownOn: CGDirectDisplayID?
@@ -346,6 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     harness: harness,
                     model: model,
                     sessionTitle: sessionTitle,
+                    speaking: self?.state.actors.first { $0.goes(by: speakerID) }?.speaking == true,
                     text: text
                 )
             }
@@ -366,13 +367,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
         state.speech.mayFetch = true
-        screenParamsObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
+        screenParamsObserver = Displays.onMove { [weak self] in
             self?.clampFloatingPopoverToVisibleDisplays()
-            MainActor.assumeIsolated { self?.firstMinuteMoves() }
+            self?.firstMinuteMoves()
         }
         Task { @MainActor [weak self] in
             await self?.state.partyPresence.refresh()
@@ -386,20 +383,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DefaultMicrophoneWatch.start { [weak self] in self?.state.microphoneMayWorkAgain() }
         state.recordStatus()  // what `xdive-client doctor` reports for this app, not for a terminal
-        // Look for a signed-in Codex CLI up front, so a user on the Demo model
-        // or without a key is offered the ChatGPT plan without opening Settings.
-        // A provider the user never chose is the first model that works here
-        // (ModelChoice.firstWorking); the slow checks finish before connecting.
         switch state.start {
-        case .firstMinute(let beat):
-            state.pickFirstModel {}
-            MainActor.assumeIsolated { beginFirstMinute(from: beat) }
+        case .firstMinute(let beat): MainActor.assumeIsolated { beginFirstMinute(from: beat) }
         case .work:
-            state.pickFirstModel { [weak self] in
-                guard let self else { return }
-                if self.state.modelOffer != nil, self.state.chatgptSignIn == .unchecked { self.state.checkChatGPTPlan() }
-                self.state.connect()
-            }
+            state.connect()
             MainActor.assumeIsolated { waitForTheFirstAI() }
         }
     }
@@ -521,7 +508,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let screenMaxHeight = CommandBox.maxHeight(visibleFrame: screen.visibleFrame)
         let savedWidth = state.popoverCustomWidth ?? PopoverView.fixedWidth
         let initialWidth = PopoverView.clampedWidth(savedWidth)
-        let expandedSectionOpen = state.coordinatorChatExpanded || state.addPeerLauncherOpen
         let maxCeiling = PopoverView.ceiling(for: state, screenMaxHeight: screenMaxHeight)
 
         let hostView = PopoverPanelHostView(
@@ -550,14 +536,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         host.view.layer?.backgroundColor = NSColor.clear.cgColor
         popoverHostController = host
 
-        let initialHeight: CGFloat
-        if expandedSectionOpen, let savedHeight = state.popoverCustomHeight {
-            initialHeight = PopoverView.clampedHeight(savedHeight, screenLimit: screenMaxHeight)
-        } else {
-            let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: maxCeiling))
-            initialHeight = min(max(ceil(fitted.height), 120), maxCeiling)
-        }
-        let initialBubbleSize = CGSize(width: initialWidth, height: initialHeight)
+        let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: maxCeiling))
+        let initialBubbleSize = PopoverView.panelSize(fitted, ceiling: maxCeiling)
+        let minimum = PopoverView.panelMinimum(for: initialBubbleSize)
         popoverLastBubbleSize = initialBubbleSize
 
         let initialFrame: CGRect
@@ -576,7 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 buttonFrame: nil,
                 visibleFrame: screen.visibleFrame,
                 isFloating: true,
-                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                minSize: minimum,
                 maxWidth: PopoverView.maxWidth
             )
             popoverAnchor.arrowOffsetX = nil
@@ -588,7 +569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 buttonFrame: buttonFrame,
                 visibleFrame: screen.visibleFrame,
                 isFloating: false,
-                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                minSize: minimum,
                 maxWidth: PopoverView.maxWidth
             )
             popoverAnchor.arrowOffsetX = pinned.arrowOffsetX.map {
@@ -607,7 +588,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer: false
         )
         panel.reDispatchesFirstClickWhenInactive = false
-        panel.minSize = NSSize(width: PopoverView.minWidth, height: 120)
+        panel.minSize = minimum
         panel.maxSize = NSSize(width: PopoverView.maxWidth, height: max(PopoverView.minHeight, screenMaxHeight))
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -633,7 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 buttonFrame: btnFrame,
                 visibleFrame: visible,
                 isFloating: self.popoverAnchor.isFloating,
-                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                minSize: panel?.minSize ?? minimum,
                 maxWidth: PopoverView.maxWidth
             ).frame
         }
@@ -1120,10 +1101,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? popoverScreen ?? panel.screen ?? NSScreen.main
         let screenMaxHeight = screen.map { CommandBox.maxHeight(visibleFrame: $0.visibleFrame) } ?? PopoverView.maxHeight
         let maxCeiling = PopoverView.ceiling(for: state, screenMaxHeight: screenMaxHeight)
-        let clamped = CGSize(
-            width: PopoverView.clampedWidth(bubbleSize.width),
-            height: min(max(ceil(bubbleSize.height), 120), maxCeiling)
-        )
+        let clamped = PopoverView.panelSize(bubbleSize, ceiling: maxCeiling)
+        let minimum = PopoverView.panelMinimum(for: clamped)
+        if panel.minSize != minimum { panel.minSize = minimum }
         let sizeChanged = abs(clamped.width - popoverLastBubbleSize.width) > 0.5
             || abs(clamped.height - popoverLastBubbleSize.height) > 0.5
         let topDrifted: Bool = {
@@ -1147,7 +1127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 buttonFrame: nil,
                 visibleFrame: visible,
                 isFloating: true,
-                minSize: CGSize(width: PopoverView.minWidth, height: 120),
+                minSize: panel.minSize,
                 maxWidth: PopoverView.maxWidth
             )
             panel.setFrame(pinned.frame, display: true)
@@ -1169,7 +1149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             buttonFrame: buttonFrame,
             visibleFrame: screen.visibleFrame,
             isFloating: false,
-            minSize: CGSize(width: PopoverView.minWidth, height: 120),
+            minSize: panel.minSize,
             maxWidth: PopoverView.maxWidth
         )
         if let rawArrow = pinned.arrowOffsetX {
@@ -1345,7 +1325,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.actorSurfaceHub.shutdown()
         }
         state.session?.close()
-        state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
         state.brain.stop()  // only stops a brain this app started
         SecureFieldMask.restoreManualAccessibility()  // Electron apps and browsers go back as they were
     }
@@ -1364,11 +1343,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         b.imagePosition = .imageOnly
         b.image = StatusIcon.image(activity: activity, status: state.status, pendingDecisionsCount: pendingCount)
         listenItem.title = state.listeningOff ? "Resume listening" : "Pause listening"
-        let snapshot = state.sixSurfaceSnapshot
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
         let speakerSuffix: String = {
-            guard snapshot.speakerVerified, let name = snapshot.speakerName, !name.isEmpty else { return "" }
+            guard state.activeSpeakerVerified, let name = state.activeSpeakerName, !name.isEmpty else { return "" }
             return " · Verified voice: \(name)"
         }()
         if let notice = state.voiceGateNotice {

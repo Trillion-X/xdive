@@ -32,8 +32,8 @@ public struct KeyHelper: Equatable, Sendable {
         return command.dropFirst().map { $0.replacingOccurrences(of: "{name}", with: name) }
     }
 
-    /// The value the helper prints for `account`, trimmed; nil when it prints nothing, fails or takes too long.
-    public func value(for account: String) -> String? {
+    /// The value the helper prints for `account`, trimmed; nil when it prints nothing, fails or takes longer than `limit`.
+    public func value(for account: String, limit: TimeInterval = timeout) -> String? {
         guard let program = command.first else { return nil }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: program)
@@ -42,23 +42,25 @@ public struct KeyHelper: Equatable, Sendable {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         p.standardInput = FileHandle.nullDevice
-        do { try p.run() } catch { return nil }
         let done = DispatchSemaphore(value: 0)
         p.terminationHandler = { _ in done.signal() }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        if done.wait(timeout: .now() + Self.timeout) == .timedOut { p.terminate(); return nil }
+        do { try p.run() } catch { return nil }
+        if done.wait(timeout: .now() + limit) == .timedOut { p.terminate(); return nil }
         guard p.terminationStatus == 0 else { return nil }
-        let value = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
     }
 
-    /// The Keychain's keys, then the helper's for the accounts the Keychain lacks.
+    /// The Keychain's keys, then the helper's for the accounts the Keychain lacks. It is asked for all of them at once: there is one
+    /// for every company, and the service starts when the last answer is there.
     public static func keys(for accounts: [String], keychain: [String: String], helper: KeyHelper?) -> [String: String] {
-        var out = keychain
-        guard let helper else { return out }
-        for account in accounts where out[account] == nil {
-            if let v = helper.value(for: account) { out[account] = v }
+        guard let helper else { return keychain }
+        let missing = accounts.filter { keychain[$0] == nil }
+        var values = [String?](repeating: nil, count: missing.count)
+        values.withUnsafeMutableBufferPointer { places in
+            nonisolated(unsafe) let places = places
+            DispatchQueue.concurrentPerform(iterations: missing.count) { places[$0] = helper.value(for: missing[$0]) }
         }
-        return out
+        return zip(missing, values).reduce(into: keychain) { all, one in all[one.0] = one.1 }
     }
 }

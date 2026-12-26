@@ -196,7 +196,7 @@ import XdiveCore
             guard let open = await popover(under: icon, state, isDark: isDark, finding: target) else { return nil }
             before = open
             if does == .type { after = await popover(under: icon, state, draft: row.act?.text ?? "", isDark: isDark, finding: target) }
-            if does == .press, name == "Add peer" { after = await popover(under: icon, state, isAdding: true, isDark: isDark, finding: target) }
+            if does == .press, name == "Add an AI" { after = await popover(under: icon, state, isAdding: true, isDark: isDark, finding: target) }
             if does == .press, name.hasPrefix("Invite") { after = invite(state, in: open, under: name, isDark: isDark) }
         case "menu-bar"? where does == .press: after = await popover(under: icon, state, isDark: isDark, finding: nil)
         default: break

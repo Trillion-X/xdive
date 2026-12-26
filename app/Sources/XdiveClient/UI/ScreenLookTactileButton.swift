@@ -16,6 +16,21 @@ public enum ScreenLookControlMetrics {
 public typealias ScreenLookTactileButton = IconButton
 
 public extension IconButton {
+    /// Retain the action's size and name while its colour is unavailable.
+    func disabledWhen(_ unavailable: Bool) -> some View {
+        appearance(disabled: unavailable).disabled(unavailable)
+    }
+
+    func appearance(disabled: Bool) -> Self {
+        var button = self
+        if disabled {
+            button.variant = .secondary
+            button.tint = nil
+            button.hoverTint = nil
+        }
+        return button
+    }
+
     /// A button without a spoken name of its own is called by its words, or else by its tooltip.
     init(
         title: String? = nil, symbol: String? = nil, shortcut: String? = nil, variant: Variant = .secondary,
@@ -24,8 +39,13 @@ public extension IconButton {
         tooltipShortcut: String? = nil, accessibilityLabelText: String? = nil, action: @escaping () -> Void
     ) {
         let words = title.flatMap { $0.isEmpty ? nil : $0 }
-        self.init(name: accessibilityLabelText ?? words ?? tooltip ?? "Button", symbol: symbol, title: words, shortcut: shortcut,
-                  variant: variant, isActive: isActive, isOpen: isOpen, opensMenu: opensMenu, isBusy: isBusy, tint: tint,
+        // A lone symbol keeps its hit area. Only controls with words need the raised face.
+        let alone = words == nil && symbol != nil && variant == .subtle
+        let selected = alone && (isActive || isOpen)
+        let name = accessibilityLabelText ?? words ?? tooltip ?? "Button"
+        self.init(name: selected ? name + ", selected" : name, symbol: symbol, title: words, shortcut: shortcut,
+                  variant: variant, isActive: !alone && isActive, isOpen: !alone && isOpen, opensMenu: opensMenu, isBusy: isBusy,
+                  tint: tint ?? (selected ? Theme.Palette.canopy : nil),
                   fillsWidth: fillsWidth, truncates: truncates, tooltip: tooltip, tooltipShortcut: tooltipShortcut,
                   minWidth: minWidth.map { Double($0) }, action: action)
     }

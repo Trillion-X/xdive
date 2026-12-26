@@ -40,6 +40,9 @@ pub struct AxElementRecord {
     /// Where it is: the nearest thing around it that has a name, else its window's title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inside: Option<String>,
+    /// For matching fields only inside this read. Never part of a public element description.
+    #[serde(skip)]
+    pub window_group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
     /// Open DATA layer tag (`"menu"`, `"popover"`, `"sheet"`, `"dialog"`, or custom).
@@ -776,6 +779,7 @@ fn parse_ax_element(raw: &Value, fallback_n: u32, redact_roles: &[String]) -> Ax
         ancestor,
         dialog,
         inside,
+        window_group: opt_str(raw, "windowGroup"),
         app,
         layer,
         enabled,

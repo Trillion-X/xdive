@@ -4,7 +4,7 @@ import Testing
 @testable import XdiveClient
 @testable import XdiveCore
 
-/// With "Start the brain automatically" on, a program the app did not start
+/// With "Start xdive's service by itself" on, a program the app did not start
 /// that holds the brain's port gets no session: it could be another user's
 /// process or a sandboxed app.
 @MainActor
@@ -14,7 +14,7 @@ import Testing
     state.brainURL = "ws://127.0.0.1:8765/v1/session"
     state.ensureBrain = { _, done in done(.alreadyRunning) }
     state.connect()
-    let why = BrainLaunch.foreignListenerNote(url: "ws://127.0.0.1:8765/v1/session")
+    let why = BrainLaunch.foreignListenerNote()
     #expect(state.session == nil)
     #expect(state.status == .unreachable(why))
     #expect(state.brainNote == why)

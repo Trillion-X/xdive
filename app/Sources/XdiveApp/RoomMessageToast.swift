@@ -17,13 +17,20 @@ struct RoomToastMessage: Equatable, Identifiable {
     let sessionTitle: String?
     let text: String
     let timestamp: Date
+    var speaking = false
+
+    var caption: String? {
+        if speaking { return "Speaking" }
+        guard let title = sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
+        return title
+    }
 }
 
 extension RoomToastMessage {
     init(_ actor: ActorSeen, text: String) {
         let (harness, model) = ActiveActors.harnessAndModel(for: actor)
         self.init(id: UUID().uuidString, speakerID: actor.id, speakerName: ActiveActors.shortName(for: actor.name), provider: actor.provider,
-                  harness: harness, model: model, sessionTitle: ActiveActors.cleanedSessionTitle(for: actor), text: text, timestamp: Date())
+                  harness: harness, model: model, sessionTitle: ActiveActors.cleanedSessionTitle(for: actor), text: text, timestamp: Date(), speaking: actor.speaking)
     }
 }
 
@@ -99,6 +106,7 @@ final class RoomMessageToastController {
         harness: String? = nil,
         model: String? = nil,
         sessionTitle: String? = nil,
+        speaking: Bool,
         text: String
     ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,7 +127,8 @@ final class RoomMessageToastController {
             model: model,
             sessionTitle: sessionTitle,
             text: trimmed,
-            timestamp: Date()
+            timestamp: Date(),
+            speaking: speaking
         )
         hideOrderOutTask?.cancel()
         hideOrderOutTask = nil
@@ -218,7 +227,7 @@ final class RoomMessageToastController {
     }
 }
 
-private struct RoomMessageToastView: View {
+struct RoomMessageToastView: View {
     @ObservedObject var model: RoomMessageToastModel
     let onReply: (RoomToastMessage) -> Void
     let onWriteTo: (ActorSeen?) -> Void
@@ -234,7 +243,7 @@ private struct RoomMessageToastView: View {
                         ActorIdentityStack(
                             actorId: msg.speakerID.isEmpty ? msg.speakerName : msg.speakerID,
                             size: 24,
-                            status: .speaking,
+                            status: msg.speaking ? .speaking : .idle,
                             provider: msg.provider,
                             harness: msg.harness,
                             model: msg.model
@@ -246,8 +255,8 @@ private struct RoomMessageToastView: View {
                                 .foregroundStyle(P.ink)
                                 .lineLimit(1)
                                 .layoutPriority(2)
-                            if let session = msg.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !session.isEmpty {
-                                Text("· \(session)")
+                            if let caption = msg.caption {
+                                Text("· \(caption)")
                                     .font(.system(size: 11, weight: .regular))
                                     .foregroundStyle(P.ink2)
                                     .lineLimit(1)

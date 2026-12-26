@@ -42,6 +42,14 @@ public struct AIAtWork: Codable, Equatable, Identifiable, Sendable {
     public var needsYou: Bool { state == "needs-you" }
     public var isDone: Bool { state == "finished" }
 
+    /// The public activity feed carries only a short description. A private question stays in the local view.
+    public var outcome: String? {
+        if isDone { return "Done" }
+        guard state == "failed" else { return nil }
+        let line = say.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        return line.isEmpty || line == "Got stuck" || line == "Failed" ? "The task stopped before it finished." : line
+    }
+
     /// Every row that can be read. One that cannot is left out alone.
     public static func rows(in event: [String: Any]) -> [AIAtWork] {
         (event["rows"] as? [Any] ?? []).compactMap { row in

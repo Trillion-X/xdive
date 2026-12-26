@@ -27,24 +27,16 @@ private func cameFrom(_ source: AppIconSource) -> String {
     }
 }
 
-/// Settings, setup and the Open-in list draw at 12 to 18 points; the circles beside a face are 20 to 28, the corner badge 13 and 18.
+/// Sizes used by Settings, setup, the Open-in list and the logos beside a face.
 private struct Line: View {
     let row: SheetRow
-    private let plain: [CGFloat] = [12, 15, 16, 17, 18]
-    private let circles: [CGFloat] = [20, 22, 24, 26, 28]
-    private let corners: [CGFloat] = [13, 18]
+    private let plain: [CGFloat] = [12, 13, 15, 16, 17, 18, 20, 22, 24, 26, 28]
 
     var body: some View {
         HStack(spacing: 10) {
             Text(row.id).font(.system(size: 11)).frame(width: 130, alignment: .leading)
             ForEach(plain, id: \.self) { size in
-                ProviderLogoView(provider: row.id, maker: row.provider, size: size).frame(width: 20)
-            }
-            ForEach(circles, id: \.self) { size in
-                ProviderCircleBadge(name: row.id, size: size).frame(width: 30)
-            }
-            ForEach(corners, id: \.self) { size in
-                ProviderCornerBadge(brand: ProviderBrand(row.id), badgeSize: size).frame(width: 20)
+                ProviderLogoView(provider: row.id, maker: row.provider, size: size).frame(width: 28)
             }
             Text(cameFrom(AppIcons.shared.source(of: row.id, maker: row.provider)))
                 .font(.system(size: 10)).foregroundStyle(Theme.Palette.ink2).frame(width: 270, alignment: .leading)
@@ -66,7 +58,7 @@ private struct Sheet: View {
     }
 }
 
-/// The circles as the list of AIs, the hover card and the notices show them.
+/// The faces as the list of AIs, the hover card and the notices show them.
 private struct Faces: View {
     private let sizes: [CGFloat] = [22, 24, 28]
 
@@ -78,7 +70,7 @@ private struct Faces: View {
                     ForEach(sizes, id: \.self) { size in
                         ActorIdentityStack(actorId: "Ada", size: size, harness: app, model: "openai")
                     }
-                    LivingActorAvatar(actorId: "Ada", size: 40, provider: app)
+                    ActorIdentityStack(actorId: "Ada", size: 40, harness: app)
                 }
             }
         }

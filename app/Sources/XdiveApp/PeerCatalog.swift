@@ -5,6 +5,26 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
+extension RoomKindFilter {
+    struct Choices: Equatable {
+        let ways: [ActorCapabilities.InteractionType]
+        let kinds: [String]
+
+        init(_ actors: [ActorSeen]) {
+            let ids = Set(actors.map { ActorCapabilities.interactionType(for: $0).id })
+            ways = ids.count > 1 ? ActorCapabilities.sixInteractionTypes.filter { ids.contains($0.id) } : []
+            let names = RoomKindFilter.availableKinds(actors: actors, catalog: nil)
+            kinds = names.count > 1 ? names : []
+        }
+
+        var isEmpty: Bool { ways.isEmpty && kinds.isEmpty }
+
+        func contains(_ selection: String) -> Bool {
+            ways.contains { "type:" + $0.id == selection } || kinds.contains { $0.caseInsensitiveCompare(selection) == .orderedSame }
+        }
+    }
+}
+
 // MARK: - Open-DATA Peer Catalog & Multi-Room Wire Models (Zero Closed Vendor Enums)
 
 struct PeerCatalogPayload: Codable, Equatable, Sendable {
@@ -395,64 +415,6 @@ struct TeamDefinition: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-struct SelectedHarnessesPayload: Codable, Equatable, Sendable {
-    var schemaVersion: Int
-    var completedOnboardingMultiselect: Bool
-    var selectedTurnIDs: [String]
-    var selectedStreamIDs: [String]
-    var selectedIDs: [String]?
-    var hiddenIDs: [String]
-    var importedCatalogPacks: [String]
-
-    enum CodingKeys: String, CodingKey {
-        case schemaVersion = "schema_version"
-        case completedOnboardingMultiselect = "completed_onboarding_multiselect"
-        case selectedTurnIDs = "selected_turn_ids"
-        case selectedStreamIDs = "selected_stream_ids"
-        case selectedIDs = "selected_ids"
-        case hiddenIDs = "hidden_ids"
-        case importedCatalogPacks = "imported_catalog_packs"
-    }
-
-    init(
-        schemaVersion: Int = 1,
-        completedOnboardingMultiselect: Bool = true,
-        selectedTurnIDs: [String] = [],
-        selectedStreamIDs: [String] = [],
-        selectedIDs: [String]? = nil,
-        hiddenIDs: [String] = [],
-        importedCatalogPacks: [String] = []
-    ) {
-        self.schemaVersion = schemaVersion
-        self.completedOnboardingMultiselect = completedOnboardingMultiselect
-        self.selectedTurnIDs = selectedTurnIDs
-        self.selectedStreamIDs = selectedStreamIDs
-        self.selectedIDs = selectedIDs
-        self.hiddenIDs = hiddenIDs
-        self.importedCatalogPacks = importedCatalogPacks
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
-        self.completedOnboardingMultiselect = try c.decodeIfPresent(Bool.self, forKey: .completedOnboardingMultiselect) ?? false
-        self.selectedTurnIDs = try c.decodeIfPresent([String].self, forKey: .selectedTurnIDs) ?? []
-        self.selectedStreamIDs = try c.decodeIfPresent([String].self, forKey: .selectedStreamIDs) ?? []
-        self.selectedIDs = try c.decodeIfPresent([String].self, forKey: .selectedIDs)
-        self.hiddenIDs = try c.decodeIfPresent([String].self, forKey: .hiddenIDs) ?? []
-        self.importedCatalogPacks = try c.decodeIfPresent([String].self, forKey: .importedCatalogPacks) ?? []
-    }
-
-    var allSelectedIDs: Set<String> {
-        var set = Set(selectedTurnIDs)
-        set.formUnion(selectedStreamIDs)
-        if let selectedIDs {
-            set.formUnion(selectedIDs)
-        }
-        return set
-    }
-}
-
 struct CustomAdapterRegistrationRequest: Codable, Equatable, Sendable {
     var id: String?
     var name: String
@@ -601,7 +563,6 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
     var billingTier: String?
     var setup: PeerSetupSpec?
     var contextSlots: [String]?
-    var selected: Bool?
     var apiKeyEnv: String?
     var endpointEnv: String?
     var connectHint: String?
@@ -621,7 +582,6 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
         case billingTier = "billing_tier"
         case setup
         case contextSlots = "context_slots"
-        case selected
         case apiKeyEnv = "api_key_env"
         case endpointEnv = "endpoint_env"
         case connectHint = "connect_hint"
@@ -642,7 +602,6 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
         billingTier: String? = nil,
         setup: PeerSetupSpec? = nil,
         contextSlots: [String]? = nil,
-        selected: Bool? = nil,
         apiKeyEnv: String? = nil,
         endpointEnv: String? = nil,
         connectHint: String? = nil
@@ -661,7 +620,6 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
         self.billingTier = billingTier
         self.setup = setup
         self.contextSlots = contextSlots
-        self.selected = selected
         self.apiKeyEnv = apiKeyEnv
         self.endpointEnv = endpointEnv
         self.connectHint = connectHint
@@ -684,7 +642,6 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
         self.billingTier = try c.decodeIfPresent(String.self, forKey: .billingTier)
         self.setup = try c.decodeIfPresent(PeerSetupSpec.self, forKey: .setup)
         self.contextSlots = try c.decodeIfPresent([String].self, forKey: .contextSlots)
-        self.selected = try c.decodeIfPresent(Bool.self, forKey: .selected)
         self.apiKeyEnv = try c.decodeIfPresent(String.self, forKey: .apiKeyEnv)
         self.endpointEnv = try c.decodeIfPresent(String.self, forKey: .endpointEnv)
         self.connectHint = try c.decodeIfPresent(String.self, forKey: .connectHint)
@@ -758,6 +715,38 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
             }
         }
         return inferred
+    }
+}
+
+extension PeerCatalogItem {
+    /// Its name without what stands in brackets or after a dash behind it.
+    var displayName: String {
+        switch id {
+        case "custom-a2a": return "An AI on another server"
+        case "custom-mcp": return "An AI that uses MCP"
+        case "custom-acp": return "An AI that uses ACP"
+        case "harnessrouter-uhp": return "HarnessRouter"
+        default: return name
+        }
+    }
+
+    var shortName: String {
+        let words = displayName.components(separatedBy: " (")[0].replacingOccurrences(of: " — ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty ? name : words
+    }
+}
+
+extension PeerCatalogPayload {
+    /// Whom one press can bring in: AIs this Mac has, no protocols and no live voices.
+    var readyToJoin: [PeerCatalogItem] {
+        groups.flatMap(\.items).filter { $0.installed && $0.category != "protocol" && !($0.modalities ?? []).contains("duplex_audio") }
+    }
+}
+
+extension PeerSpawnRequest {
+    init(_ item: PeerCatalogItem, endpointURL: String? = nil) {
+        self.init(name: item.shortName, harnessKind: item.harnessKind, modalities: item.modalities, operatedTargets: item.operatedTargets, adapterID: item.id,
+                  model: item.defaultModel, endpointURL: endpointURL ?? item.endpointURL, protocolDialect: item.protocolDialect)
     }
 }
 
@@ -969,7 +958,7 @@ extension AppState {
         coordinatorDecisionsBaseURL
     }
 
-    private func performPeerHTTPRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    func performPeerHTTPRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
         if let transport = peerTransport {
             return try await transport(request)
         }
@@ -1067,7 +1056,7 @@ extension AppState {
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             let decoded = try? JSONDecoder().decode(PeerSpawnResponse.self, from: data)
             guard (200..<300).contains(status), decoded?.ok == true, let spawned = decoded?.peer else {
-                peerDispatchError = decoded?.error ?? "Could not add peer."
+                peerDispatchError = decoded?.error ?? "That AI didn't join. Try again."
                 return nil
             }
             peerDispatchError = nil
@@ -1101,7 +1090,7 @@ extension AppState {
             }
             return spawned
         } catch {
-            peerDispatchError = "Could not reach daemon to add peer."
+            peerDispatchError = "xdive isn't answering, so nobody could join."
             return nil
         }
     }
@@ -1303,72 +1292,15 @@ extension AppState {
         return nil
     }
 
-    static func selectedHarnessesFileURL(home: String = NSHomeDirectory()) -> URL {
-        URL(fileURLWithPath: home, isDirectory: true)
-            .appendingPathComponent(".xdive/selected-harnesses.json")
-    }
-
-    /// Reads selected harnesses via `GET /api/selected-harnesses` with local `~/.xdive/selected-harnesses.json` fallback.
+    /// Adds an AI and keeps its key. Nil: both are there. Otherwise what is missing, in words for the person.
     @MainActor
-    func fetchSelectedHarnesses() async -> SelectedHarnessesPayload {
-        var req = URLRequest(url: makePeerURL(path: "api/selected-harnesses"))
-        req.httpMethod = "GET"
-        req.timeoutInterval = 2.0
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let (data, resp) = try? await performPeerHTTPRequest(req),
-           let http = resp as? HTTPURLResponse,
-           (200..<300).contains(http.statusCode),
-           let decoded = try? JSONDecoder().decode(SelectedHarnessesPayload.self, from: data) {
-            return decoded
-        }
-        let localURL = Self.selectedHarnessesFileURL()
-        if let data = try? Data(contentsOf: localURL),
-           let decoded = try? JSONDecoder().decode(SelectedHarnessesPayload.self, from: data) {
-            return decoded
-        }
-        return SelectedHarnessesPayload(completedOnboardingMultiselect: false)
-    }
-
-    /// Persists selected harnesses via `PUT /api/selected-harnesses` and local `~/.xdive/selected-harnesses.json`.
-    @MainActor
-    @discardableResult
-    func saveSelectedHarnesses(_ payload: SelectedHarnessesPayload) async -> Bool {
-        var req = URLRequest(url: makePeerURL(path: "api/selected-harnesses"))
-        req.httpMethod = "PUT"
-        req.timeoutInterval = 3.0
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let encoded = try? encoder.encode(payload) else { return false }
-        req.httpBody = encoded
-
-        var remoteOK = false
-        if let (_, resp) = try? await performPeerHTTPRequest(req),
-           let http = resp as? HTTPURLResponse,
-           (200..<300).contains(http.statusCode) {
-            remoteOK = true
-        }
-
-        var localOK = false
-        if peerTransport == nil && decisionsTransport == nil {
-            let localURL = Self.selectedHarnessesFileURL()
-            do {
-                try FileManager.default.createDirectory(
-                    at: localURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-                try encoded.write(to: localURL, options: .atomic)
-                localOK = true
-            } catch {
-                localOK = false
-            }
-        }
-        if remoteOK || localOK {
-            await refreshPeerCatalog()
-        }
-        return remoteOK || localOK
+    func add(_ adapter: CustomAdapterRegistrationRequest, key: String, keep: (String, String) -> Bool = { KeychainStore.save($0, account: $1) }) async -> String? {
+        let added = await registerCustomAdapter(adapter)
+        guard added.ok else { return added.message }
+        guard !key.isEmpty, let account = adapter.apiKeyEnv else { return nil }
+        guard keep(key, account) else { return "Your Keychain didn't take the key. Try again." }
+        keySaved()
+        return nil
     }
 
     /// Registers an open-DATA custom harness/engine adapter via `POST /api/custom-adapters`
@@ -1623,7 +1555,7 @@ struct InlineHarnessSetupDrawer: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if hasSavedKey {
-                    Label("Saved", systemImage: "checkmark.circle.fill")
+                    Label("Saved", systemImage: "checkmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(P.landed)
                 }
@@ -1646,7 +1578,7 @@ struct InlineHarnessSetupDrawer: View {
                     height: 26,
                     onSubmit: { saveAndVerifyAPIKey(method: method, account: envVar, skipVerify: false) }
                 )
-                .accessibilityLabel("\(item.name) \(envVar)")
+                .accessibilityLabel("\(item.displayName) \(envVar)")
 
                 ScreenLookTactileButton(
                     title: apiKeyBusy ? "Saving…" : "Save & Verify",
@@ -1654,7 +1586,7 @@ struct InlineHarnessSetupDrawer: View {
                 ) {
                     saveAndVerifyAPIKey(method: method, account: envVar, skipVerify: false)
                 }
-                .disabled(apiKeyBusy || apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabledWhen(apiKeyBusy || apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             if let apiKeyStatus {
@@ -1680,7 +1612,7 @@ struct InlineHarnessSetupDrawer: View {
     private func localCLISection(_ method: PeerSetupMethod) -> some View {
         let command = (method.installCommand ?? item.setup?.installCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let binary = (method.binary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayCmd = command.isEmpty ? (binary.isEmpty ? "Install \(item.name)" : binary) : command
+        let displayCmd = command.isEmpty ? (binary.isEmpty ? "Install \(item.displayName)" : binary) : command
 
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
@@ -1767,7 +1699,7 @@ struct InlineHarnessSetupDrawer: View {
                 }
                 Spacer(minLength: 4)
                 if mcpConnectedLocal {
-                    Label("Connected", systemImage: "checkmark.circle.fill")
+                    Label("Connected", systemImage: "checkmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(P.landed)
                 } else {
@@ -1777,7 +1709,7 @@ struct InlineHarnessSetupDrawer: View {
                     ) {
                         connectMCP(harnessID: harnessID)
                     }
-                    .disabled(mcpBusy)
+                    .disabledWhen(mcpBusy)
                 }
                 ScreenLookTactileButton(title: "Recheck", variant: .subtle) {
                     recheckMCP(harnessID: harnessID)
@@ -1818,7 +1750,7 @@ struct InlineHarnessSetupDrawer: View {
                 height: 26,
                 onSubmit: { saveEndpoint() }
             )
-            .accessibilityLabel("\(item.name) endpoint URL")
+            .accessibilityLabel("\(item.displayName) endpoint URL")
 
             HStack(spacing: 6) {
                 ScreenLookTactileButton(
@@ -1834,7 +1766,7 @@ struct InlineHarnessSetupDrawer: View {
                 ScreenLookTactileButton(title: "Save", variant: .primary) {
                     saveEndpoint()
                 }
-                .disabled(endpointBusy || endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabledWhen(endpointBusy || endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             if let endpointStatus {
@@ -1876,17 +1808,6 @@ struct InlineHarnessSetupDrawer: View {
 
     // MARK: - Actions
 
-    private static func resolveKeyCheckProvider(from raw: String?) -> String? {
-        guard let candidate = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !candidate.isEmpty else { return nil }
-        for p in BrainLaunch.providers {
-            if p.name.lowercased() == candidate || KeyCheck.vendor(provider: p.name)?.lowercased() == candidate {
-                return p.name
-            }
-        }
-        return nil
-    }
-
     private func triggerCatalogRefresh() async {
         if let onRefreshCatalog {
             await onRefreshCatalog()
@@ -1903,27 +1824,9 @@ struct InlineHarnessSetupDrawer: View {
         apiKeyStatusIsError = false
         apiKeyRefusedOfferSaveAnyway = false
 
-        let checkProvider = skipVerify
-            ? nil
-            : Self.resolveKeyCheckProvider(from: method.verifyProvider ?? method.provider ?? item.provider)
-
         Task { @MainActor in
-            if let checkProvider {
-                let base = KeyCheck.vendor(provider: checkProvider).flatMap { state?.brainBaseURL(vendor: $0) }
-                let env = ProcessInfo.processInfo.environment
-                let cleartext = (env["XDIVE_ALLOW_CLEARTEXT_BASE_URL"] ?? XdiveDataMove.legacyEnv("ALLOW_CLEARTEXT_BASE_URL", in: env)) == "1"
-                let verdict = await KeyCheck.check(
-                    provider: checkProvider,
-                    key: trimmed,
-                    baseURL: base,
-                    allowCleartext: cleartext,
-                    send: { request in
-                        let session = URLSession(configuration: .ephemeral)
-                        defer { session.finishTasksAndInvalidate() }
-                        guard let (_, resp) = try? await session.data(for: request) else { return nil }
-                        return (resp as? HTTPURLResponse)?.statusCode
-                    }
-                )
+            if !skipVerify, let question = KeyCheck.request(account: account, key: trimmed) {
+                let verdict = await KeyCheck.check(question)
                 if !verdict.saves {
                     apiKeyBusy = false
                     apiKeyStatus = verdict.message
@@ -1944,7 +1847,7 @@ struct InlineHarnessSetupDrawer: View {
             AppState.keyPresence.clear()
             apiKeyDraft = ""
             onKeySaved?(account)
-            state?.keySaved(account: account)
+            state?.keySaved()
             await triggerCatalogRefresh()
             apiKeyBusy = false
             apiKeyStatus = "Ready — saved in Keychain."
@@ -2217,17 +2120,11 @@ struct AddPeerLauncherView: View {
                         title: "Custom",
                         symbol: "slider.horizontal.3",
                         variant: .subtle,
-                        tooltip: "Configure harnesses and custom adapters in Settings"
+                        tooltip: "Settings"
                     ) {
                         onOpenCustomSettings(effectiveTabKind.isEmpty ? nil : effectiveTabKind)
                     }
                 }
-                ScreenLookTactileButton(
-                    symbol: "xmark",
-                    variant: .subtle,
-                    accessibilityLabelText: "Close add peer launcher",
-                    action: onClose
-                )
             }
 
             // Dynamic open-DATA borderless tactile tab pills
@@ -2244,10 +2141,7 @@ struct AddPeerLauncherView: View {
             if let group = activeGroup {
                 catalogGroupSection(group)
             } else {
-                Text("Loading peers…")
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(P.ink3)
-                    .padding(.vertical, 4)
+                WaitRing().frame(maxWidth: .infinity, minHeight: 72)
             }
         }
         .padding(10)
@@ -2256,35 +2150,8 @@ struct AddPeerLauncherView: View {
         .modifier(ScreenMark(corner: PopoverRoomMetrics.cardRadius))
     }
 
-    private static func cleanDisplayName(_ raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let range = text.range(of: " (") {
-            let tail = String(text[range.lowerBound...])
-            let hasNoise = tail.contains("Apache")
-                || tail.contains("MIT")
-                || tail.contains("CC-BY")
-                || tail.contains("Cloud Paid")
-                || tail.contains("Explicit Pick")
-                || tail.contains("Own Fine-Tune")
-                || tail.contains("arXiv")
-                || tail.contains(":18")
-                || tail.contains("—")
-                || tail.contains("Full-Duplex")
-                || tail.contains("MoE ")
-                || tail.contains("Parakeet +")
-            if hasNoise {
-                text = String(text[..<range.lowerBound])
-            }
-        }
-        return text
-            .replacingOccurrences(of: " — ", with: " ")
-            .replacingOccurrences(of: "—", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     @ViewBuilder
     private func catalogItemRow(_ item: PeerCatalogItem, isSelected: Bool) -> some View {
-        let displayName = Self.cleanDisplayName(item.name)
         let ready = isItemReady(item)
         let isExpanded = expandedSetupItemID == item.id
 
@@ -2300,12 +2167,12 @@ struct AddPeerLauncherView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(ready ? P.landed : P.ink3.opacity(0.32))
-                        .frame(width: 6, height: 6)
+                    ProviderLogoView(provider: item.id, maker: item.provider, size: 16)
+                        .frame(width: 18)
+                        .opacity(ready ? 1 : 0.5)
                         .accessibilityHidden(true)
 
-                    Text(displayName.isEmpty ? item.name : displayName)
+                    Text(item.shortName)
                         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(ready ? P.ink : P.ink2)
                         .lineLimit(1)
@@ -2342,7 +2209,7 @@ struct AddPeerLauncherView: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(displayName.isEmpty ? item.name : displayName)
+            .accessibilityLabel(item.shortName)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             if isExpanded {
@@ -2395,11 +2262,11 @@ struct AddPeerLauncherView: View {
             if let item = activeItem {
                 let ready = isItemReady(item)
                 ScreenLookTactileButton(
-                    title: isSubmitting ? "Adding…" : (ready ? "Add to room" : "Set up \(Self.cleanDisplayName(item.name))"),
+                    title: isSubmitting ? "Adding…" : (ready ? "Add to room" : "Set up \(item.shortName)"),
                     symbol: ready ? "plus" : "wrench.and.screwdriver",
                     variant: .primary,
                     fillsWidth: true,
-                    accessibilityLabelText: ready ? "Add \(item.name) to room" : "Set up \(item.name)"
+                    accessibilityLabelText: ready ? "Add \(item.displayName) to room" : "Set up \(item.displayName)"
                 ) {
                     if !ready && expandedSetupItemID != item.id {
                         withAnimation(Theme.Motion.snappy) {
@@ -2409,7 +2276,7 @@ struct AddPeerLauncherView: View {
                         submitCatalogItem(item)
                     }
                 }
-                .disabled(isSubmitting)
+                .disabledWhen(isSubmitting)
             }
         }
     }
@@ -2433,16 +2300,7 @@ struct AddPeerLauncherView: View {
 
     private func submitCatalogItem(_ item: PeerCatalogItem) {
         guard !isSubmitting else { return }
-        let req = PeerSpawnRequest(
-            name: Self.cleanDisplayName(item.name),
-            harnessKind: item.harnessKind,
-            modalities: item.modalities,
-            operatedTargets: item.operatedTargets,
-            adapterID: item.id,
-            model: item.defaultModel,
-            endpointURL: overriddenEndpoints[item.id] ?? item.endpointURL,
-            protocolDialect: item.protocolDialect
-        )
+        let req = PeerSpawnRequest(item, endpointURL: overriddenEndpoints[item.id])
         isSubmitting = true
         Task { @MainActor in
             let ok = await onSpawn(req)

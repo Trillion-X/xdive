@@ -1062,23 +1062,11 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
         let brandName = slug.flatMap { ProviderBrand.resolve($0) }.flatMap { $0 == .custom ? nil : $0.displayName }
         let onCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
         let status = ActiveActors.status(for: actor, needsAttention: needsAttention)
-        let trimmedWork = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedTitle = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedApp = windowAppName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        let statusLabel: String = {
-            switch status {
-            case .speaking:
-                return "Speaking"
-            case .needsYou:
-                return "Waiting for you"
-            case .working:
-                if !trimmedWork.isEmpty { return "Working" }
-                return onCall ? "On the call" : "Working"
-            case .idle:
-                return onCall ? "On the call" : "Standing by"
-            }
-        }()
+        let statusLabel = ActiveActors.activityLine(for: actor, needsAttention: needsAttention)
+            ?? (onCall ? "On the call" : "Standing by")
 
         let selectedProvider = registry.selectProvider(
             hasVirtualDisplay: hasVirtualDisplay,
@@ -1464,7 +1452,7 @@ public struct ActorHoverGlanceCard: View {
             let sessionTitle = ActiveActors.cleanedSessionTitle(for: actor)
             let isRenamingBinding = renamingExpanded ?? $fallbackRenaming
             HStack(spacing: 10) {
-                AmbientActorIdentityStack(
+                ActorIdentityStack(
                     actorId: resolvedKey,
                     size: 28,
                     status: model.status,
@@ -1547,10 +1535,10 @@ public struct ActorHoverGlanceCard: View {
                             .truncationMode(.tail)
                     }
 
-                    if let doing = Self.doing(actor.working_on, title: sessionTitle, hasPicture: hasPicture, isAtWork: Self.isAtWork(actor)) {
+                    if let doing = ActiveActors.activityLine(for: actor, needsAttention: needsAttention) ?? Self.doing(actor.working_on, title: sessionTitle, hasPicture: hasPicture, isAtWork: Self.isAtWork(actor)) {
                         Text(doing)
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(Theme.Palette.ink3)
+                            .font(Theme.Typography.caption.weight(model.status == .needsYou ? .semibold : .regular))
+                            .foregroundStyle(model.status == .needsYou ? Theme.Palette.ink : Theme.Palette.ink2)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1604,7 +1592,7 @@ public struct ActorHoverGlanceCard: View {
                     onViewSurface?(actor)
                 }
             } else if awaitsPicture {
-                previewShape.fill(Theme.Palette.glassWell)
+                Color.clear
                     .overlay {
                         if let app = hm.harness ?? hm.model {
                             ProviderLogoView(provider: app, size: 32).opacity(0.5)
@@ -1681,7 +1669,11 @@ public struct ActorHoverGlanceCard: View {
                         loading: loadingHarnesses,
                         isPresented: openInBinding,
                         group: openInGroup ?? ownOpenInGroup,
-                        onLoad: onLoadHarnesses
+                        onLoad: onLoadHarnesses,
+                        onChatHere: onSendMessage == nil ? nil : {
+                            audioBinding.wrappedValue = false
+                            messageBinding.wrappedValue = true
+                        }
                     ) { chosen in
                         onOpenIn?(actor, chosen)
                     }
@@ -2095,7 +2087,7 @@ public struct ActorHoverGlanceCard: View {
                         ScreenLookTactileButton(
                             symbol: "xmark",
                             variant: .subtle,
-                            tooltip: "Cancel dictation without sending",
+                            tooltip: "Cancel",
                             accessibilityLabelText: "Cancel dictation",
                             action: { voiceDictation.cancel() }
                         )
@@ -2114,25 +2106,15 @@ public struct ActorHoverGlanceCard: View {
                             appendHoverDictatedText(spoken)
                             composerFocused = true
                         }
+                        .tooltip("Stop, and edit it first")
+                        .accessibilityLabel("Stop, and edit it first")
+                        .accessibilityAddTraits(.isButton)
 
-                        // Right-1: [✓] Finish dictating into draft
-                        ScreenLookTactileButton(
-                            symbol: "checkmark",
-                            variant: .subtle,
-                            tooltip: "Done dictating (edit before sending)",
-                            accessibilityLabelText: "Finish dictating into draft",
-                            action: {
-                                let spoken = voiceDictation.finishAndCommit()
-                                appendHoverDictatedText(spoken)
-                                composerFocused = true
-                            }
-                        )
-
-                        // Right-2: [↑] Finish dictating and send immediately
+                        // Right: [↑] Finish dictating and send immediately
                         ScreenLookTactileButton(
                             symbol: "arrow.up",
                             variant: .primary,
-                            tooltip: "Finish dictating and send",
+                            tooltip: "Send",
                             accessibilityLabelText: "Finish dictating and send to \(shortName)",
                             action: {
                                 let spoken = voiceDictation.finishAndCommit()
@@ -2147,7 +2129,7 @@ public struct ActorHoverGlanceCard: View {
                         ScreenLookTactileButton(
                             symbol: "mic.fill",
                             variant: .subtle,
-                            tooltip: "Dictate a message (won't send until Done or Send)",
+                            tooltip: "Dictate",
                             accessibilityLabelText: "Dictate message to \(shortName)",
                             action: {
                                 sendError = nil

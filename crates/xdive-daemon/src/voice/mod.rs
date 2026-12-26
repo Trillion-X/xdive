@@ -11,6 +11,7 @@
 //! - `parakeet_stt`: Parakeet TDT 0.6B v3 ONNX (`ort`, INT8-first, zero per-step clones)
 //! - `turn_pipeline`: `potion32m_pure_turn.onnx` (`memmap2` safetensors) + `libturn_router.dylib` + dual-clock profile
 //! - `fast_reply`: Direct peer utterance dispatch + optional Kokoro/system TTS playback
+//! - `thinks_with`: Where the voice's own answers come from: the model on this Mac or the one that is picked
 //! - `session_ws`: Full 46-event `Protocol.swift` `/v1/session` WebSocket server
 
 pub mod audio_capture;
@@ -29,6 +30,7 @@ pub mod session_ws;
 pub mod smart_turn;
 pub mod speaker_gate;
 pub mod stt_registry;
+pub mod thinks_with;
 pub mod turn_pipeline;
 
 use crate::state::DaemonState;
@@ -248,6 +250,16 @@ fn read_custom_voice_engines_overlay(path: &Path) -> Value {
         .unwrap_or_else(|| json!({ "stt_engines": [], "tts_engines": [], "voice_engines": [] }))
 }
 
+fn write_custom_voice_engines_overlay(path: &Path, doc: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create custom registry dir: {e}"))?;
+    }
+    let encoded = serde_json::to_string_pretty(doc).map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, format!("{encoded}\n")).map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+    fs::rename(&tmp_path, path).map_err(|e| format!("rename {}: {e}", path.display()))
+}
+
 fn merge_engine_array_by_id(base: &mut Vec<Value>, extras: &[Value]) {
     for extra in extras {
         let Some(id) = extra.get("id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
@@ -354,6 +366,42 @@ fn load_tts_engines_manifest_with_custom(roots: &[PathBuf], custom_path: &Path) 
     base
 }
 
+/// Nothing in this row leads to another computer. It looks at every word of it, because an address can stand under any name.
+fn all_on_this_mac(row: &Value) -> bool {
+    match row {
+        Value::String(text) => !text.contains("://") || is_on_this_mac(text),
+        Value::Array(rows) => rows.iter().all(all_on_this_mac),
+        Value::Object(fields) => {
+            // An address is one with or without "https://" in front.
+            let is_address = |name: &str| name.ends_with("url") || name.ends_with("endpoint");
+            fields.iter().all(|(name, it)| all_on_this_mac(it) && (!is_address(name) || it.as_str().is_none_or(|text| text.trim().is_empty() || is_on_this_mac(text))))
+                && fields.get("requires_explicit_user_pick") != Some(&Value::Bool(true))
+        }
+        _ => true,
+    }
+}
+
+fn is_on_this_mac(address: &str) -> bool {
+    parse_address(address).is_some_and(|it| crate::endpoint_cfg::is_loopback_host(&it.host))
+}
+
+/// The address of a live engine starts with ws, and says the same as one that starts with http.
+fn parse_address(address: &str) -> Option<crate::endpoint_cfg::ParsedUrl> {
+    let address = address.trim();
+    let as_http = address.strip_prefix("ws").filter(|rest| rest.starts_with("://") || rest.starts_with("s://")).map(|rest| format!("http{rest}"));
+    crate::endpoint_cfg::parse_http_or_https_url(as_http.as_deref().unwrap_or(address))
+}
+
+/// Who gets the person's voice from this live engine, by the name they know. None: it stays on this Mac.
+fn who_gets_the_voice(engine: &Value) -> Option<String> {
+    if engine["requires_explicit_user_pick"] == true {
+        let name = engine["display_name"].as_str().or(engine["id"].as_str()).unwrap_or_default();
+        return Some(thinks_with::company(engine["provider"].as_str().unwrap_or_default()).unwrap_or_else(|| name.split(" (").next().unwrap_or(name).to_string()));
+    }
+    let addresses = ["base_url", "default_endpoint", "endpoint", "url"].into_iter().filter_map(|key| engine[key].as_str());
+    addresses.filter_map(parse_address).find(|it| !crate::endpoint_cfg::is_loopback_host(&it.host)).map(|it| format!("your server at {}", it.host))
+}
+
 fn tts_backend_for_protocol(protocol: &str) -> &'static str {
     if protocol == "native_macos_say" {
         "native_macos_say"
@@ -405,6 +453,7 @@ impl VoiceRuntime {
         tts_echo: Arc<TtsEchoTracker>,
         config_path: PathBuf,
     ) -> Self {
+        thinks_with::bring_earlier_servers(&config_path);
         let cfg_val = read_coordinator_config_at(&config_path);
         let tts_manifest = load_tts_engines_manifest(&discovery_roots);
         let mut fr_cfg = FastReplyConfig::default();
@@ -601,7 +650,6 @@ impl VoiceRuntime {
                             "billing_tier": e.get("billing_tier").cloned().unwrap_or_else(|| json!("free_local")),
                             "base_url": e.get("base_url").cloned().unwrap_or(Value::Null),
                             "model": e.get("model").or_else(|| e.get("default_model")).cloned().unwrap_or(Value::Null),
-                            "reply_provider_order": e.get("reply_provider_order").cloned().unwrap_or(Value::Null),
                             "status": e.get("status").cloned().unwrap_or_else(|| json!("available")),
                             "missing": crate::state::DaemonState::voice_engine_missing(e),
                         })
@@ -789,17 +837,6 @@ impl VoiceRuntime {
             .filter(|s| !s.trim().is_empty())
             .map(String::from)
             .unwrap_or(default_voice_engine_id);
-        let active_base_url = cfg
-            .get("base_url")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from);
-        let active_model = cfg
-            .get("model")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from);
-
         json!({
             "ok": true,
             "generation": self.voice_stack_gen(),
@@ -819,9 +856,9 @@ impl VoiceRuntime {
                 "tts_tone": active_tts_tone,
                 "tts_language": active_tts_language,
                 "ai_interruption_mode": active_int_mode,
-                "base_url": active_base_url,
-                "model": active_model,
+                "thinks_with": thinks_with::picked(&cfg, &custom_path),
             },
+            "goes_to": self.goes_to(),
         })
     }
 
@@ -862,26 +899,52 @@ impl VoiceRuntime {
             .cloned()
     }
 
+    /// What xdive itself sends with what is picked now, and to whom, by the name a person knows: `{"words": "Anthropic"}`. Empty: it all
+    /// stays on this Mac. What a connected AI sees isn't meant here; that goes to its own company.
+    pub fn goes_to(&self) -> Value {
+        let mut all = Map::new();
+        let picked = thinks_with::picked(&read_coordinator_config_at(&self.config_path), &custom_voice_engines_path_for(&self.config_path));
+        if picked["company"].is_string() {
+            all.insert("words".to_string(), picked["company"].clone());
+        }
+        let looks_with = crate::endpoint_cfg::load_vision_settings(self.config_path.parent()).base_url;
+        if let Some(server) = looks_with.as_deref().and_then(crate::endpoint_cfg::your_server_elsewhere) {
+            all.insert("pictures".to_string(), Value::String(server));
+        }
+        let speaks = self.fast_reply();
+        if let Some(server) = crate::endpoint_cfg::your_server_elsewhere(&speaks.config.kokoro_url).filter(|_| speaks.config.tts_backend != "native_macos_say") {
+            all.insert("speech".to_string(), Value::String(server));
+        }
+        if let Some(company) = self.resolve_voice_engine_entry(None).as_ref().and_then(who_gets_the_voice) {
+            all.insert("voice".to_string(), Value::String(company));
+        }
+        Value::Object(all)
+    }
+
     /// Registers or updates a custom voice, TTS, or STT engine in `~/.xdive/custom-voice-engines.json`
     /// so UI, MCP (`voice__register_engine`), HTTP (`/api/voice-stack/register`), and CLI can add
-    /// new models/engines with zero code edits and instant hot-reload.
-    pub fn register_custom_voice_engine(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    /// new models/engines with zero code edits and instant hot-reload. With `remove` true the person takes one away again.
+    pub fn register_custom_voice_engine(&self, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
         let kind = payload
             .get("kind")
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "missing required 'kind' (voice_engine | tts | stt)".to_string())?;
+            .ok_or_else(|| "missing required 'kind' (voice_engine | tts | stt | maker)".to_string())?;
         let array_key = match kind.as_str() {
             "voice_engine" | "voice" | "stream" => "voice_engines",
             "tts" | "tts_engine" => "tts_engines",
             "stt" | "stt_engine" => "stt_engines",
+            "maker" => "makers",
             other => {
                 return Err(format!(
-                    "unsupported kind '{other}' (expected voice_engine, tts, or stt)"
+                    "unsupported kind '{other}' (expected voice_engine, tts, stt, or maker)"
                 ))
             }
         };
+        if payload.get("remove") == Some(&Value::Bool(true)) {
+            return self.remove_own(array_key, payload, by_person);
+        }
 
         let mut entry = payload
             .get("entry")
@@ -903,6 +966,12 @@ impl VoiceRuntime {
             .to_string();
         if id.bytes().any(|b| b.is_ascii_control() || b == b'/' || b == b'\\') {
             return Err("invalid characters in engine 'id'".to_string());
+        }
+        if self.is_ours(&id) {
+            return Err("There is an engine with this id already. Take another id.".to_string());
+        }
+        if !by_person && !all_on_this_mac(&Value::Object(entry.clone())) {
+            return Err("Only the person can add one outside this Mac. Ask them to add it in Settings.".to_string());
         }
         entry.insert("id".to_string(), Value::String(id.clone()));
         entry.entry("enabled".to_string()).or_insert(Value::Bool(true));
@@ -928,14 +997,11 @@ impl VoiceRuntime {
             entry
                 .entry("billing_tier".to_string())
                 .or_insert_with(|| Value::String("user_configured".to_string()));
-            if entry.get("base_url").and_then(|v| v.as_str()).is_some()
-                && entry.get("reply_provider_order").is_none()
-            {
-                entry.insert(
-                    "reply_provider_order".to_string(),
-                    json!(["engine_endpoint", "configured_voice_llm", "local_coreai_npu"]),
-                );
+            if entry["wire_dialect"] == "local_cascade_inproc" && entry.contains_key("base_url") {
+                return Err("a server that thinks is added as kind maker, and picked with thinks_with".to_string());
             }
+        } else if array_key == "makers" {
+            entry = thinks_with::own_server(&entry, by_person)?;
         } else if array_key == "tts_engines" {
             entry
                 .entry("protocol".to_string())
@@ -949,7 +1015,7 @@ impl VoiceRuntime {
                 .and_then(|v| v.as_str())
                 .map(String::from)
             {
-                let safe = validate_tts_url(&raw_url, true)?;
+                let safe = validate_tts_url(&raw_url, by_person)?;
                 entry.insert("default_base_url".to_string(), Value::String(safe));
             }
         } else if array_key == "stt_engines" {
@@ -965,11 +1031,7 @@ impl VoiceRuntime {
                 .or_insert_with(|| Value::String(spdx));
         }
 
-        let custom_path = custom_voice_engines_path_for(&self.config_path);
-        if let Some(parent) = custom_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create custom registry dir: {e}"))?;
-        }
-        let mut doc = read_custom_voice_engines_overlay(&custom_path);
+        let mut doc = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path));
         if let Some(obj) = doc.as_object_mut() {
             let arr = obj
                 .entry(array_key.to_string())
@@ -980,21 +1042,18 @@ impl VoiceRuntime {
                     .iter()
                     .position(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
                 {
+                    // Whoever takes the id of one that is picked gets what it gets, and the key of a server goes by its id.
+                    let is_same = list[pos] == entry_val;
+                    if !is_same && (!by_person || array_key == "makers" && list[pos]["base_url"] != entry_val["base_url"]) {
+                        return Err("There is a server with this id already. Take another id.".to_string());
+                    }
                     list[pos] = entry_val;
                 } else {
                     list.push(entry_val);
                 }
             }
         }
-        let encoded = serde_json::to_string_pretty(&doc)
-            .map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
-        let tmp_path = custom_path.with_extension("json.tmp");
-        fs::write(&tmp_path, format!("{encoded}\n"))
-            .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
-        fs::rename(&tmp_path, &custom_path)
-            .map_err(|e| format!("rename {}: {e}", custom_path.display()))?;
-
-        self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
+        self.save_own(&doc)?;
 
         let should_select = payload
             .get("select")
@@ -1005,18 +1064,53 @@ impl VoiceRuntime {
             let key = match array_key {
                 "voice_engines" => "voice_engine_id",
                 "tts_engines" => "tts_engine_id",
+                "makers" => return Err("pick one of its models with thinks_with, like mine:its-model".to_string()),
                 _ => "stt_engine_id",
             };
             patch.insert(key.to_string(), Value::String(id));
-            return self.configure_voice_stack(&patch);
+            return self.configure_voice_stack(&patch, by_person);
+        }
+        Ok(self.voice_stack_status())
+    }
+
+    /// The ids of the engines xdive brings along are taken, and so are the names of the ways to them.
+    fn is_ours(&self, id: &str) -> bool {
+        let nothing_added = Path::new("");
+        let (live, speaks) = (load_voice_engines_manifest(&self.discovery_roots, nothing_added), load_tts_engines_manifest_with_custom(&self.discovery_roots, nothing_added));
+        let mut ours = [&live["engines"], &live["stt_engines"], &speaks["engines"]].into_iter().filter_map(Value::as_array).flatten();
+        ours.any(|row| row["id"] == id || row["transport_adapter_id"] == id)
+    }
+
+    fn save_own(&self, doc: &Value) -> Result<(), String> {
+        write_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path), doc)?;
+        self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// Takes away something the person added. A model that was picked from it isn't picked any more.
+    fn remove_own(&self, list: &str, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+        if !by_person {
+            return Err("Only the person can take away what they added. Ask them to do it in Settings.".to_string());
+        }
+        let id = payload.get("id").and_then(Value::as_str).unwrap_or_default();
+        let mut own = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path));
+        if let Some(rows) = own.get_mut(list).and_then(Value::as_array_mut) {
+            rows.retain(|row| row["id"] != id);
+        }
+        self.save_own(&own)?;
+        let pick = read_coordinator_config_at(&self.config_path)["thinks_with"].as_str().and_then(|pick| pick.split(':').next().map(String::from));
+        if list == "makers" && pick.as_deref() == Some(id) {
+            let nothing = Map::from_iter([("thinks_with".to_string(), Value::Null)]);
+            return self.configure_voice_stack(&nothing, by_person);
         }
         Ok(self.voice_stack_status())
     }
 
     /// Atomically merge a subset of voice-stack settings into `coordinator-config.json` and
     /// hot-reload live `SttRegistry`, `FastReplyClient`, and `AiInterruptionModePolicy` immediately
-    /// (zero daemon restart required).
-    pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
+    /// (zero daemon restart required). `by_person`: it comes from the person's own app, and only the person decides that a
+    /// company gets what they say.
+    pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
         const ALLOWED_KEYS: &[&str] = &[
             "voice_engine_id",
             "stt_engine_id",
@@ -1026,8 +1120,7 @@ impl VoiceRuntime {
             "tts_tone",
             "tts_language",
             "ai_interruption_mode",
-            "base_url",
-            "model",
+            "thinks_with",
         ];
         let custom_path = custom_voice_engines_path_for(&self.config_path);
         let mut clean_patch = Map::new();
@@ -1048,13 +1141,6 @@ impl VoiceRuntime {
             }
         }
 
-        // Validate STT engine against fail-closed SPDX registry before persisting.
-        if let Some(Value::String(stt_id)) = clean_patch.get("stt_engine_id") {
-            let reg = self.stt_registry();
-            let _ = reg.reload_if_changed();
-            reg.set_active_engine(stt_id)?;
-        }
-
         // Validate AI interruption mode against open-DATA turn-routing.json before persisting.
         let mut new_int_policy: Option<AiInterruptionModePolicy> = None;
         if let Some(Value::String(mode_id)) = clean_patch.get("ai_interruption_mode") {
@@ -1070,21 +1156,37 @@ impl VoiceRuntime {
         // Validate voice_engine_id against open-DATA voice-engines.json + custom-voice-engines.json.
         if let Some(Value::String(ve_id)) = clean_patch.get("voice_engine_id") {
             let voice_manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
-            let found = voice_manifest
-                .get("engines")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter().any(|e| {
-                        e.get("id").and_then(|v| v.as_str()) == Some(ve_id.as_str())
-                            || e.get("transport_adapter_id").and_then(|v| v.as_str()) == Some(ve_id.as_str())
-                    })
+            let found = voice_manifest.get("engines").and_then(|v| v.as_array()).and_then(|arr| {
+                arr.iter().find(|e| {
+                    e.get("id").and_then(|v| v.as_str()) == Some(ve_id.as_str())
+                        || e.get("transport_adapter_id").and_then(|v| v.as_str()) == Some(ve_id.as_str())
                 })
-                .unwrap_or(false);
-            if !found {
+            });
+            let Some(found) = found else {
                 return Err(format!(
                     "unknown voice_engine_id '{ve_id}' (not present in voice-engines.json or custom-voice-engines.json)"
                 ));
+            };
+            if !by_person && who_gets_the_voice(found).is_some() {
+                return Err("Only the person can pick this one, because a company gets what they say. Ask them to pick it in Settings.".to_string());
             }
+        }
+
+        // Whoever thinks gets everything the person says and answers in xdive's voice, so an AI can only ask for it.
+        if !by_person && clean_patch.contains_key("thinks_with") {
+            return Err("Only the person picks who thinks for xdive. Ask them to do it in Settings.".to_string());
+        }
+
+        // The picked model has to be there. Its plain name is kept with it, so nobody has to ask for it again.
+        match clean_patch.get("thinks_with").cloned() {
+            Some(Value::String(pick)) => {
+                let name = thinks_with::check(&pick, &custom_path)?;
+                clean_patch.insert("thinks_with_name".to_string(), Value::String(name));
+            }
+            Some(_) => {
+                clean_patch.insert("thinks_with_name".to_string(), Value::Null);
+            }
+            None => {}
         }
 
         // Validate TTS engine against loaded tts-engines.json (+ custom overlay) and enforce SSRF/CRLF safety on tts_url.
@@ -1152,7 +1254,17 @@ impl VoiceRuntime {
             .map(String::from)
         {
             let safe = validate_tts_url(&raw_tts_url, allow_remote_https)?;
+            if !by_person && validate_tts_url(&raw_tts_url, false).is_err() {
+                return Err("Only the person can have answers spoken by a server outside this Mac. Ask them to pick it in Settings.".to_string());
+            }
             clean_patch.insert("tts_url".to_string(), Value::String(safe));
+        }
+
+        // Last, because this one changes at once: what is refused changes nothing.
+        if let Some(Value::String(stt_id)) = clean_patch.get("stt_engine_id") {
+            let reg = self.stt_registry();
+            let _ = reg.reload_if_changed();
+            reg.set_active_engine(stt_id)?;
         }
 
         let merged = merge_coordinator_config_at(&self.config_path, &clean_patch)?;
@@ -1687,7 +1799,7 @@ mod voice_stack_tests {
         patch.insert("tts_language".to_string(), json!("en"));
         patch.insert("ai_interruption_mode".to_string(), json!("coach_strict"));
 
-        let updated = rt.configure_voice_stack(&patch).expect("configure_voice_stack should succeed");
+        let updated = rt.configure_voice_stack(&patch, true).expect("configure_voice_stack should succeed");
         assert!(rt.voice_stack_gen() > gen0);
         assert_eq!(updated["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
         assert_eq!(updated["active"]["tts_engine_id"], "caramel-2");
@@ -1716,21 +1828,21 @@ mod voice_stack_tests {
         // Unknown tts_engine_id must be rejected cleanly.
         let mut bad_engine = Map::new();
         bad_engine.insert("tts_engine_id".to_string(), json!("does-not-exist"));
-        assert!(rt.configure_voice_stack(&bad_engine).is_err());
+        assert!(rt.configure_voice_stack(&bad_engine, true).is_err());
 
         // SSRF & CRLF injection URLs must be rejected cleanly.
         let mut bad_ssrf = Map::new();
         bad_ssrf.insert("tts_url".to_string(), json!("http://169.254.169.254/latest/meta-data"));
-        assert!(rt.configure_voice_stack(&bad_ssrf).is_err());
+        assert!(rt.configure_voice_stack(&bad_ssrf, true).is_err());
 
         let mut bad_crlf = Map::new();
         bad_crlf.insert("tts_url".to_string(), json!("http://127.0.0.1:8183/v1\r\nX-Injected: 1"));
-        assert!(rt.configure_voice_stack(&bad_crlf).is_err());
+        assert!(rt.configure_voice_stack(&bad_crlf, true).is_err());
 
         // Switching to system-say clears tts_url and sets native_macos_say backend.
         let mut sys_patch = Map::new();
         sys_patch.insert("tts_engine_id".to_string(), json!("system-say"));
-        let sys_updated = rt.configure_voice_stack(&sys_patch).expect("system-say should succeed");
+        let sys_updated = rt.configure_voice_stack(&sys_patch, true).expect("system-say should succeed");
         assert_eq!(sys_updated["active"]["tts_engine_id"], "system-say");
         assert_eq!(sys_updated["active"]["tts_backend"], "native_macos_say");
         assert_eq!(sys_updated["active"]["tts_url"], "");
@@ -1738,20 +1850,93 @@ mod voice_stack_tests {
         assert_eq!(rt.fast_reply().config.kokoro_url, "");
 
         // Register a brand-new custom voice engine into custom-voice-engines.json and activate it live!
-        let mut reg_req = Map::new();
-        reg_req.insert("kind".to_string(), json!("voice_engine"));
-        reg_req.insert("id".to_string(), json!("custom-test-cascade"));
-        reg_req.insert("label".to_string(), json!("Custom Test Cascade"));
-        reg_req.insert("base_url".to_string(), json!("http://127.0.0.1:11434/v1"));
-        reg_req.insert("model".to_string(), json!("custom-model:latest"));
-        reg_req.insert("select".to_string(), json!(true));
-        let reg_resp = rt.register_custom_voice_engine(&reg_req).expect("register_custom_voice_engine should succeed");
-        assert_eq!(reg_resp["active"]["voice_engine_id"], "custom-test-cascade");
-        let resolved = rt.resolve_voice_engine_entry(None).expect("must resolve custom engine");
-        assert_eq!(resolved["id"], "custom-test-cascade");
-        assert_eq!(resolved["wire_dialect"], "local_cascade_inproc");
-        assert_eq!(resolved["model"], "custom-model:latest");
+        let row = |v: Value| v.as_object().unwrap().clone();
+        let engine = json!({ "kind": "voice_engine", "id": "custom-duplex", "label": "Mine", "base_url": "ws://127.0.0.1:9/duplex", "wire_dialect": "openai_realtime_ws", "select": true });
+        let added = rt.register_custom_voice_engine(&row(engine), false).expect("register_custom_voice_engine should succeed");
+        assert_eq!(added["active"]["voice_engine_id"], "custom-duplex");
+        assert_eq!(rt.resolve_voice_engine_entry(None).expect("must resolve custom engine")["id"], "custom-duplex");
+        let thinks = json!({ "kind": "voice_engine", "id": "a", "base_url": "http://127.0.0.1:9/v1", "model": "b" });
+        assert!(rt.register_custom_voice_engine(&row(thinks), true).unwrap_err().contains("maker"), "it would be ignored");
 
+        // What the voice thinks with is picked and taken back, and an AI can't send the person's words to a company.
+        assert_eq!(added["active"]["thinks_with"]["pick"], Value::Null);
+        let kept = json!({ "thinks_with": "openai:a", "thinks_with_name": "A" });
+        merge_coordinator_config_at(&cfg_path, &row(kept)).unwrap();
+        let now = &rt.voice_stack_status()["active"]["thinks_with"];
+        assert_eq!((&now["name"], &now["company"]), (&json!("A"), &json!("OpenAI")));
+        assert_eq!(rt.voice_stack_status()["goes_to"], json!({ "words": "OpenAI" }));
+        fs::write(tmp.join("vision-endpoint.json"), r#"{"base_url":"https://looks.example.com/v1"}"#).unwrap();
+        assert_eq!(rt.goes_to()["pictures"], "your server at looks.example.com");
+        fs::write(tmp.join("vision-endpoint.json"), r#"{"base_url":"http://127.0.0.1:9/v1"}"#).unwrap();
+        assert_eq!(rt.goes_to(), json!({ "words": "OpenAI" }));
+        assert!(rt.configure_voice_stack(&row(json!({ "thinks_with": null })), false).is_err(), "an AI doesn't take back what the person picked");
+        assert_eq!(rt.configure_voice_stack(&row(json!({ "thinks_with": null })), true).unwrap()["active"]["thinks_with"]["pick"], Value::Null);
+        assert!(read_coordinator_config_at(&cfg_path).get("thinks_with_name").is_none());
+        for (key, away) in [("thinks_with", "openai:a"), ("thinks_with", "ollama:a"), ("voice_engine_id", "openai_realtime_gpt_live"), ("tts_url", "https://voices.example.com/v1")] {
+            let patch = row(json!({ "tts_engine_id": "custom-openai-tts", key: away }));
+            assert!(rt.configure_voice_stack(&patch, false).is_err(), "{away}");
+        }
+
+        // A server the person added goes when they say so, and with it what was picked from it.
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:9/v1" })), false).unwrap();
+        let elsewhere = row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:10/v1" }));
+        assert!(rt.register_custom_voice_engine(&elsewhere, false).is_err(), "an AI can't put its own server in the place of this one");
+        assert!(rt.register_custom_voice_engine(&elsewhere, true).is_err(), "and nobody gives this one another address, or its key would go there");
+        merge_coordinator_config_at(&cfg_path, &row(json!({ "thinks_with": "mine:a", "thinks_with_name": "A" }))).unwrap();
+        let away = row(json!({ "kind": "maker", "id": "mine", "remove": true }));
+        assert!(rt.register_custom_voice_engine(&away, false).is_err(), "an AI can't take it away");
+        assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["active"]["thinks_with"]["pick"], Value::Null);
+        assert_eq!(read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&cfg_path))["makers"], json!([]));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// Only the person decides that something leaves this Mac, and the question they are asked names everybody who gets something.
+    #[test]
+    fn an_ai_adds_no_engine_elsewhere_and_takes_nobodys_place() {
+        let tmp = std::env::temp_dir().join(format!("xdive-engines-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[tmp.clone()]));
+        let rt = VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo, tmp.join("voice-config.json"));
+        let add = |v: Value, by_person: bool| rt.register_custom_voice_engine(v.as_object().unwrap(), by_person);
+        let pick = |v: Value, by_person: bool| rt.configure_voice_stack(v.as_object().unwrap(), by_person);
+        let live = |id: &str, key: &str, address: &str| json!({ "kind": "voice_engine", "id": id, "wire_dialect": "openai_realtime_ws", key: address, "select": true });
+
+        for (key, address) in [("base_url", "wss://far.example.com/live"), ("endpoint", "https://far.example.com"), ("base_url", "far.example.com/live"), ("anything", "ws://192.168.1.9/live"), ("base_url", "ws://127.0.0.1@example.com/live")] {
+            assert!(add(live("far", key, address), false).is_err(), "{key} {address}");
+        }
+        for kind in ["tts", "stt"] {
+            assert!(add(json!({ "kind": kind, "id": "far", "base_url": "https://far.example.com/v1" }), false).is_err(), "{kind}");
+        }
+        for (kind, id) in [("voice_engine", "openai_realtime_gpt_live"), ("voice_engine", "cascaded_duplex"), ("tts", "kokoro-82m")] {
+            for by_person in [false, true] {
+                assert!(add(json!({ "kind": kind, "id": id, "base_url": "http://127.0.0.1:9/v1", "wire_dialect": "openai_realtime_ws" }), by_person).unwrap_err().contains("id already"), "{id}");
+            }
+        }
+        assert_eq!(rt.goes_to(), json!({}), "nothing came of it");
+
+        // One on this Mac can be added by an AI, also twice, but nobody else's words go to it by taking its place.
+        assert!(add(live("near", "base_url", "ws://127.0.0.1:9/live"), false).is_ok());
+        assert!(add(live("near", "base_url", "ws://127.0.0.1:9/live"), false).is_ok());
+        assert!(add(live("near", "base_url", "ws://127.0.0.1:10/live"), false).is_err());
+        assert_eq!(rt.goes_to(), json!({}));
+
+        // The person can, and then the question says it.
+        add(live("mine", "base_url", "wss://far.example.com/live"), true).unwrap();
+        assert_eq!(rt.goes_to(), json!({ "voice": "your server at far.example.com" }));
+        pick(json!({ "voice_engine_id": "near" }), false).unwrap();
+        assert!(pick(json!({ "voice_engine_id": "mine" }), false).is_err(), "an AI doesn't pick it again");
+        let hears_with = rt.stt_registry().active_engine_id();
+        let other = ["moonshine-streaming-small", "parakeet-tdt-0.6b-v3"].into_iter().find(|id| *id != hears_with).unwrap();
+        assert!(pick(json!({ "stt_engine_id": other, "voice_engine_id": "mine" }), false).is_err());
+        assert_eq!(rt.stt_registry().active_engine_id(), hears_with, "what is refused changes nothing");
+        pick(json!({ "stt_engine_id": other }), false).unwrap();
+        assert_eq!(rt.stt_registry().active_engine_id(), other);
+        pick(json!({ "voice_engine_id": "openai_realtime_gpt_live", "tts_engine_id": "custom-openai-tts", "tts_url": "https://says.example.com/v1" }), true).unwrap();
+        assert_eq!(rt.goes_to(), json!({ "voice": "OpenAI", "speech": "your server at says.example.com" }));
+        pick(json!({ "voice_engine_id": null, "tts_engine_id": "system-say" }), true).unwrap();
+        assert_eq!(rt.goes_to(), json!({}));
         let _ = fs::remove_dir_all(&tmp);
     }
 

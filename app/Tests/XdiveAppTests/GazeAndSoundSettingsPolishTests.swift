@@ -44,7 +44,7 @@ import XdiveClient
             let label = MultimodalGazeLabels.skinLabel(for: skin)
             #expect(!label.localizedCaseInsensitiveContains("fovea"))
         }
-        #expect(MultimodalGazeLabels.skinLabel(for: GazeCursorSkinOption.defaultSkins[0]) == "Reticle")
+        #expect(MultimodalGazeLabels.skinLabel(for: GazeCursorSkinOption.defaultSkins[0]) == "Crosshairs")
         #expect(MultimodalGazeLabels.skinLabel(for: GazeCursorSkinOption.defaultSkins[1]) == "Soft Dot")
         #expect(MultimodalGazeLabels.skinLabel(for: GazeCursorSkinOption.defaultSkins[2]) == "Halo Ring")
 
@@ -185,7 +185,6 @@ import XdiveClient
         #expect(gazeSrc.contains("ScreenLookTactileButton("))
         #expect(gazeSrc.contains("title: \"Calibrate\""))
         #expect(gazeSrc.contains("Add blink"))
-        #expect(gazeSrc.contains("Pick how the pointer looks on screen"))
 
         // Zero raw developer jargon and ZERO user-facing OBS/Sony/bus hardcoding in MultimodalGazeGesturesSection UI
         let viewStart = try #require(gazeSrc.range(of: "struct MultimodalGazeGesturesSection: View"))
@@ -219,7 +218,6 @@ import XdiveClient
         #expect(profileControlsSrc.contains("label: \"Same as above\""))
         #expect(profileControlsSrc.contains("placeholder: \"Same as above\""))
         #expect(profileControlsSrc.contains("When chat is closed"))
-        #expect(profileControlsSrc.contains("Built-in packs or your own audio files"))
         #expect(profileControlsSrc.contains("title: \"Choose file\""))
         #expect(profileControlsSrc.contains("SoundEffectsSettingsActions.selectPack"))
         for forbidden in [
@@ -234,9 +232,8 @@ import XdiveClient
             #expect(!profileControlsSrc.contains(forbidden), "Forbidden copy '\(forbidden)' leaked in ProfileControlsSettingsViews.swift")
         }
 
-        // SettingsView shortcuts & voice dropdown labels
+        // SettingsView shortcuts
         #expect(settingsSrc.contains("title: \"Push-to-talk shortcut\""))
-        #expect(settingsSrc.contains("label: \"Built-in voice\""))
         #expect(!settingsSrc.contains("Default talk shortcut"))
         #expect(!settingsSrc.contains("label: \"Default\""))
         #expect(!settingsSrc.contains("Default (Local Kokoro)"))

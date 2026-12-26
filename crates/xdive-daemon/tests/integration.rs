@@ -141,6 +141,7 @@ fn status_hello_and_http_health() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "only macOS tells the service which program a connection belongs to, see src/programs.rs")]
 fn nobody_speaks_for_another_ai() {
     let h = TempHarness::start(false);
     let ask = |client: String| send_socket(h.sock(), &json!({ "op": "whoami", "client": client, "chat": { "CODEX_SESSION_ID": "chat-1" } }));
@@ -1453,22 +1454,7 @@ fn wave7_hub_lifecycle_mcp_and_cli_native_socket_http_and_ffi() {
     let sock_vg = send_socket(&sock, &json!({ "op": "voice_gate_get" }));
     assert_eq!(sock_vg["value"]["enabled"], false);
 
-    // 2. Retired BYO Models CRUD returns 400 (external harnesses own models/providers)
-    let (bc, _) = http_request(
-        port,
-        "POST",
-        "/v1/byo/models",
-        Some(&json!({
-            "id": "local-qwen",
-            "display_name": "Local Qwen",
-            "provider": "ollama",
-            "base_url": "http://127.0.0.1:11434/v1",
-            "model_id": "qwen2.5"
-        })),
-    );
-    assert_eq!(bc, 400);
-
-    // 3. Native MCP Token & Point Formatting over HTTP & Socket
+    // 2. Native MCP Token & Point Formatting over HTTP & Socket
     let (mtok_bad, _) = http_request(
         port,
         "POST",

@@ -13,9 +13,10 @@ import XdiveCore
     /// The AI all this is about: whoever was at work first, as long as they are in the room.
     private var who: ActorSeen?, whoKey = ""
     /// Whom they wrote to last, and what stood at its cursor then. Until something else stands there, its answer is on the way.
-    private var owes: (key: String, before: String?)?
+    private var owes: (key: String, before: AIHere?)?
     private let allowed: LivePermissions
-    private var isLive = false, isDue = false, hadHands: Bool
+    private var isLive = false, hadHands: Bool
+    private var isDue = false { didSet { state.willAskToSee = !isDue } }
     /// The switch as Accessibility says it, looked for beside the main thread.
     private var switchAt: CGRect?
     private var finding: Task<Void, Never>?
@@ -37,7 +38,7 @@ import XdiveCore
         (self.state, closePopover, self.allowed, hadHands) = (state, close, allowed, allowed.now.accessibility)
         send = state.overlay.actorActions.onSendMessage
         super.init(icon: icon, popover: popover)
-        isLive = state.session != nil
+        (isLive, state.willAskToSee) = (state.session != nil, true)
         if !isLive { state.serveOnly() }
         // Whoever has just come and chose nothing yet is heard only while they hold the keys.
         if !state.onboarded, state.companion.talkMode == nil, let hold = state.talkModes.first(where: { $0.stops.contains(.keyUp) }) { state.companion.talkMode = hold.id }
@@ -50,7 +51,7 @@ import XdiveCore
             let went = await send?(actor, text) ?? false
             if went {
                 let key = self?.key(of: actor) ?? actor.id
-                self?.owes = (key, self?.somebody?.says)
+                self?.owes = (key, self?.somebody)
                 guide?.said(to: ActiveActors.shortName(for: actor.name), id: key)
                 overlay.cursors.answered(actor.id)
                 // The stage says that it went, and the answer comes up where the box is.
@@ -75,7 +76,7 @@ import XdiveCore
         let mac = allowed.now, hands = mac.accessibility
         if hands, !hadHands { state.shortcutsChanged?() }  // its keys reach it in other apps from now on
         hadHands = hands
-        if let owes, let one = somebody, one.actorId == owes.key, let says = one.says, says != owes.before {
+        if let owes, let one = somebody, one.actorId == owes.key, one.hasSpoken(since: owes.before) {
             self.owes = nil
             goLive()
         }
@@ -137,7 +138,7 @@ import XdiveCore
         guard let one = cursor else { return nil }
         let card = one.cardFrame(look), tip = one.place.tip
         let app = allApps.first { $0.id == one.actor.harnessId }
-        return AIHere(actorId: whoKey, appId: app?.id, name: one.name, app: app?.name, says: one.says,
+        return AIHere(actorId: whoKey, appId: app?.id, name: one.name, app: app?.name, says: one.says, saidAt: one.saidAt,
                       at: card.isNull ? look.arrow.offsetBy(dx: tip.x, dy: tip.y) : card.union(CGRect(origin: tip, size: .zero)), isSpeaking: cursors.isSaying(one), colour: cursors.hex(of: one.id))
     }
 
@@ -325,7 +326,7 @@ import XdiveCore
         // Its eyes are open, or that waits for later: now it can be asked something.
         isDue = Self.isDue(at: beat)
         // "Later": an AI that wanted to look answers without it.
-        if beat == .voice, !state.disclosureAccepted { Task { await state.askService(["op": "look_later"]) } }
+        if beat == .voice, !state.disclosureAccepted { state.sayLater() }
         // The tour needs all of it, so nobody is waited for any longer.
         if [nil, .round, .bye].contains(beat) { owes = nil }
         goLive()

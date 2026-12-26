@@ -408,9 +408,9 @@ import Testing
 
     @Test func listeningHidesDuplicateBuddyOrbAndMicEnvelopeGlidesWithoutDeadband() {
         #expect(OverlayRootView.showsBuddyOrb(state: .listening, hasConfirm: false) == false)
-        #expect(OverlayRootView.showsBuddyOrb(state: .working, hasConfirm: false) == true)
-        #expect(OverlayRootView.showsBuddyOrb(state: .thinking, hasConfirm: false) == true)
-        #expect(OverlayRootView.showsBuddyOrb(state: .waiting, hasConfirm: true) == true)
+        #expect(OverlayRootView.showsBuddyOrb(state: .working, hasConfirm: false) == false)
+        #expect(OverlayRootView.showsBuddyOrb(state: .thinking, hasConfirm: false) == false)
+        #expect(OverlayRootView.showsBuddyOrb(state: .waiting, hasConfirm: true) == false)
         #expect(OverlayRootView.showsBuddyOrb(state: .idle, hasConfirm: false) == true)
 
         let model = BuddyModel()

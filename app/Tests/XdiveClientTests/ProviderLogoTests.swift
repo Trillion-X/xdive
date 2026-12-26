@@ -5,6 +5,19 @@ import Testing
 @testable import XdiveClient
 
 @Suite struct ProviderLogoTests {
+    @MainActor @Test func unbrandedConnectionsHaveDistinctSymbols() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            var pictures = Set<Data>()
+            for name in ["custom-a2a", "custom-mcp", "custom-acp", "harnessrouter-uhp", "unknown-example"] {
+                let view = ProviderLogoView(provider: name, size: 24).environment(\.colorScheme, scheme)
+                let image = try #require(ImageRenderer(content: view).cgImage)
+                let pixels = NSBitmapImageRep(cgImage: image)
+                let png = try #require(pixels.representation(using: .png, properties: [:]))
+                #expect(pictures.insert(png).inserted)
+            }
+        }
+    }
+
     @Test func allOfficialProviderBrandsLoadRealBundledAssets() throws {
         let officialBrands = ProviderBrand.allCases.filter { $0 != .custom }
         #expect(officialBrands.count >= 19)
@@ -55,27 +68,6 @@ import Testing
                 renderer.scale = 2
                 let cg = try #require(renderer.cgImage, "failed to render \(brand.rawValue) in \(scheme)")
                 #expect(cg.width >= 48 && cg.height >= 48)
-            }
-        }
-    }
-
-    @MainActor
-    @Test func providerCornerBadgeFillsCircleCrisplyAcrossProvidersAndSchemes() throws {
-        #expect(ProviderCornerBadge.logoFillFraction >= 0.88 && ProviderCornerBadge.logoFillFraction <= 0.92)
-        #expect(LivingActorAvatar.cornerBadgeSize(for: 20) >= 13)
-        #expect(LivingActorAvatar.cornerBadgeSize(for: 22) >= 13)
-        #expect(LivingActorAvatar.cornerBadgeSize(for: 40) == 18)
-
-        let featured: [ProviderBrand] = [.anthropic, .openai, .gemini, .antigravity]
-        for brand in featured {
-            for scheme in [ColorScheme.dark, ColorScheme.light] {
-                let badge = ProviderCornerBadge(brand: brand, badgeSize: 13)
-                    .padding(4)
-                    .environment(\.colorScheme, scheme)
-                let renderer = ImageRenderer(content: badge)
-                renderer.scale = 2
-                let cg = try #require(renderer.cgImage, "failed to render corner badge \(brand.rawValue) in \(scheme)")
-                #expect(cg.width >= 26 && cg.height >= 26)
             }
         }
     }

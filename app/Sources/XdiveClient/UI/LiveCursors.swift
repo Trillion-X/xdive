@@ -84,6 +84,8 @@ public final class LiveCursor: ObservableObject, Identifiable {
     @Published public fileprivate(set) var word: String
     /// What it said just now, until you had time to read it.
     @Published public fileprivate(set) var says: String?
+    /// When it said that. The same words can come again.
+    public fileprivate(set) var saidAt: Double?
     /// Under the word: who works on the same file, or, while you rest on it, what exactly it does.
     @Published public fileprivate(set) var lines: [String] = []
     /// What it did before, the newest first.
@@ -137,6 +139,17 @@ public final class LiveCursor: ObservableObject, Identifiable {
     }
 
     public var name: String { ActiveActors.shortName(for: actor.name) }
+
+    var displayedLines: [String] { status == .needsYou ? [] : lines }
+    var displayedPast: [String] { status == .needsYou ? [] : past }
+
+    /// Only the local card reads the person's question. Shared cursors still send the service's public word.
+    var displayedWord: String? {
+        if status == .needsYou { return ActiveActors.activityLine(for: actor, needsAttention: true) }
+        if status == .speaking { return "Speaking" }
+        if let result = actor.activity?.outcome { return result }
+        return word.isEmpty ? nil : word
+    }
     /// What you choose for this one is kept under it.
     var key: String { CursorSettings.key(actor.lastingKey) }
     var isMoving: Bool { place.glide.isMoving }
@@ -196,8 +209,8 @@ public final class LiveCursor: ObservableObject, Identifiable {
             work = row.say
         }
         let isNew = said != word || now - wordSince < seconds.word || says != nil
-        set(\.open, parts.contains(.words) || resting || parts.contains(.news) && (held || isNew))
-        set(\.awake, isSeen && (resting || isNew || status == .needsYou && now - wordSince < seconds.toYou))
+        set(\.open, parts.contains(.words) || resting || parts.contains(.news) && (held || isNew || status == .speaking || status == .needsYou))
+        set(\.awake, isSeen && (resting || isNew || status == .speaking || status == .needsYou && now - wordSince < seconds.toYou))
         set(\.past, resting || parts.contains(.past) ? before.map { "\($0.word) · \(Self.ago(now - $0.until))" } : [])
         return isElse
     }
@@ -309,6 +322,8 @@ public final class LiveCursors: ObservableObject {
     private let looker = DispatchQueue(label: "xdive.cursor-desk", qos: .userInitiated)
 
     private var rows: [AIAtWork] = []
+    // Outlives the cursor, including a change of window or a trip off screen.
+    private var lastQuestion: [String: MotionCall] = [:]
     /// When each one's step began, on this app's own clock.
     private var began: [String: Double] = [:]
     private var desk = CursorDesk()
@@ -380,6 +395,8 @@ public final class LiveCursors: ObservableObject {
     public init(settings: CursorSettings = .shared, look: CursorLook = MacLook.current.rows(),
                 see: (@Sendable ([CursorDesk.Screen], [CGPoint]) -> CursorDesk)? = CursorDesk.now) {
         self.settings = settings
+        var look = look
+        look.moves["needs-you"]?.move = QuestionMotion.name
         self.look = look
         self.see = see
         numbers = CursorPlaces.Numbers(look)
@@ -814,15 +831,22 @@ public final class LiveCursors: ObservableObject {
         cursor.set(\.parts, one.choice.parts ?? Self.usualParts)
         cursor.set(\.size, size(one.choice))
         cursor.set(\.says, says[one.row.id]?.words)
-        cursor.set(\.status, one.friend?.state ?? (one.actor.speaking ? .speaking : one.row.needsYou ? .needsYou : one.row.isWorking ? .working : .idle))
+        cursor.saidAt = says[one.row.id]?.since
+        cursor.set(\.status, one.friend?.state ?? (one.row.needsYou || one.actor.question != nil ? .needsYou : one.actor.speaking ? .speaking : one.row.isWorking ? .working : .idle))
         if resting != cursor.id {
             cursor.set(\.lines, others.first.map { ["Same file as \(ActiveActors.shortName(for: $0.actor.name))"] } ?? [])
         }
         // A person's name is always there: that is how you know who points.
         let held = !one.row.isWorking || !others.isEmpty || cursor.isPerson
         let isLooked = [resting, menuOf, visitor, grabbed.flatMap { $0.isCarried ? $0.id : nil }].contains(cursor.id)
-        if cursor.settle(one.row, held: held, resting: isLooked, isSeen: untouched() < Self.awayAfter, now: now, look.seconds) {
-            // A new kind of work, a question or an end: the face shows it with the word.
+        let changed = cursor.settle(one.row, held: held, resting: isLooked, isSeen: untouched() < Self.awayAfter, now: now, look.seconds)
+        if cursor.status == .needsYou, one.friend == nil {
+            // A new cursor must be on the screen before the first keyframe.
+            guard cursor.here, let ask = QuestionMotion.call(id: one.actor.questionID, work: one.row),
+                  lastQuestion[cursor.id] != ask else { return }
+            lastQuestion[cursor.id] = ask
+            if !Theme.Motion.reduce { play("needs-you", on: cursor) }
+        } else if changed {
             play(one.row.isWorking ? one.row.kind : one.row.state, on: cursor)
         }
     }

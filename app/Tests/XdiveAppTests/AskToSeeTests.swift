@@ -21,7 +21,8 @@ import Testing
             state.consent = Disclosure.Consent(accepted: agreed)
             state.autoStartBrain = true
             state.brainURL = "ws://127.0.0.1:8765/v1/session"
-            state.ensureBrain = { [unowned self] _, _ in started.append(state.brainProviderSpec) }  // never answers: no real service
+            // It never answers: there is no real service. The state still starts it again when this person is long gone.
+            state.ensureBrain = { [weak self] _, _ in self.map { $0.started.append($0.state.servesOnly ? "serves" : "runs") } }
             question = AskToSee(state: state, isOnStage: { [unowned self] in isOnStage }, comes: { [unowned self] in madeRoom += 1 })
             question.raise = { [unowned self] in raised.append($0) }
             question.clock = { [unowned self] in now }
@@ -71,40 +72,52 @@ import Testing
         one.question.close()
         #expect(one.question.panel == nil && one.state.needsDisclosure && one.state.pendingText.count == 1)
         one.state.acceptDisclosure()
-        #expect(one.started == ["openai:gpt-6-luna"])
+        #expect(one.started == ["runs"])
     }
 
     @Test func itsWordsAreThoseOfTheFirstMinute() throws {
         let one = Person()
         one.wish()
+        one.state.brainGoesTo = ["words": "OpenAI"]
         let words = one.question.words
         #expect(words.title == card.title && words.press == card.press && words.later == card.later && words.news == nil)
         #expect(words.text == card.text?.replacingOccurrences(of: "{sent}", with: one.state.disclosureText))
         #expect(try #require(words.text).contains("OpenAI"))
     }
 
+    /// The service says who gets something. Before it does, it is closed again, and they are asked.
     @Test func aNewCompanyIsAskedAboutByName() throws {
         let one = Person(agreed: ["OpenAI"])
-        one.state.provider = "Anthropic"
-        one.state.model = "claude-opus-5-6"
-        one.state.connect()
-        #expect(one.raised.count == 1 && one.state.session == nil && one.started.isEmpty)
+        one.state.connected(["words": "Anthropic"])
+        #expect(one.raised.count == 1 && one.state.session == nil && one.state.status == .off && one.started.isEmpty)
         #expect(one.question.words.news == "New since you last agreed: Anthropic.")
-        #expect(try #require(one.question.words.text).contains("Anthropic"))
+        #expect(try #require(one.question.words.text).contains("What you say to xdive goes to Anthropic"))
         one.allow()
-        #expect(one.state.disclosureAccepted && one.state.consent.covers(["OpenAI", "Anthropic"]))
-        #expect(one.started.count == 1 && one.started[0].hasPrefix("anthropic:"))
+        #expect(one.state.disclosureAccepted && one.state.consent.covers(["OpenAI", "Anthropic"]) && one.started == ["runs"])
     }
 
-    /// In Settings, while everything runs.
-    @Test func aCompanyPickedWhileTheyAreConnectedIsAskedAboutAtOnce() {
+    /// Settings asks before a pick is saved. This is for one that came another way, while everything runs.
+    @Test func whoeverGetsSomethingNowIsAskedAboutAtOnceAndOnce() {
         let one = Person(agreed: ["OpenAI"])
-        (one.state.session, one.state.status) = (ClientSession(config: SessionConfig()), .connected)
-        one.state.chooseModel("Anthropic")
-        #expect(one.state.session == nil && one.state.status == .off, "nothing goes on to the old one while the new one is named")
-        #expect(one.raised.count == 1 && one.started.isEmpty && one.question.words.news == "New since you last agreed: Anthropic.")
-        one.allow()
-        #expect(one.started.count == 1 && one.started[0].hasPrefix("anthropic:"))
+        one.state.connected(["words": "OpenAI"])
+        #expect(one.state.status == .connected && one.raised.isEmpty)
+        one.state.hear(goesTo: ["words": "Anthropic"])
+        #expect(one.state.session == nil && one.state.status == .off && one.raised.count == 1, "nothing goes on while the new one is named")
+        one.question.later()
+        #expect(one.started == ["serves"], "everybody at work still has a cursor")
+        one.state.connected(["words": "Anthropic"])
+        #expect(one.raised.count == 1 && one.state.session == nil && one.state.status == .off && !one.state.needsDisclosure)
+    }
+
+    @Test func whoPicksACompanyTheyAgreedToIsConnectedAgain() async throws {
+        let one = Person(agreed: ["OpenAI"])
+        one.state.connected(["words": "Anthropic"])
+        one.question.later()
+        #expect(one.started == ["serves"] && one.state.servesOnly)
+        one.state.brainIsRunning = { true }
+        one.state.hear(goesTo: ["words": "OpenAI"])
+        for _ in 0..<100 where one.started.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(one.started == ["serves", "runs"] && one.raised.count == 1)
     }
 
     @Test func onlyOneAppWaitsUntilOneIsPickedAndThenSaysWhich() throws {
@@ -112,17 +125,17 @@ import Testing
         one.wish()
         one.question.capture = .app
         #expect(!one.question.isPicked)
-        #expect(try #require(one.question.words.text).hasSuffix(Disclosure.privateModeHint))
+        #expect(try #require(one.question.words.text).contains("Pick the app that AIs may see."))
         one.allow()
         #expect(one.question.panel != nil && !one.state.disclosureAccepted && one.started.isEmpty, "there is nothing to say yes to yet")
         one.question.app = "Safari"
         #expect(one.question.isPicked)
-        #expect(try #require(one.question.words.text).contains("Private: Safari only, shared with OpenAI when you ask."))
+        #expect(try #require(one.question.words.text).contains("An AI sees only Safari, and only when it looks."))
         #expect(one.state.captureMode == .screen && one.state.sharedApp == nil, "it becomes so with the yes")
         one.allow()
         #expect(one.state.captureMode == .app && one.state.sharedApp == "Safari")
-        #expect(one.question.panel == nil && one.state.disclosureAccepted && one.started == ["openai:gpt-6-luna"])
-        #expect(one.state.disclosureText.contains("Safari") && !one.state.disclosureText.contains("sends your screen"))
+        #expect(one.question.panel == nil && one.state.disclosureAccepted && one.started == ["runs"])
+        #expect(one.state.disclosureText.contains("Safari") && !one.state.disclosureText.contains("your screen"))
     }
 
     @Test func allowAcceptsClosesAndDoesWhatWaited() {
@@ -132,7 +145,7 @@ import Testing
         #expect(one.question.panel != nil && !one.state.disclosureAccepted, "a Return that was already on its way is no yes")
         one.allow()
         #expect(one.question.panel == nil && one.state.disclosureAccepted && !one.state.needsDisclosure)
-        #expect(one.started == ["openai:gpt-6-luna"] && one.state.pendingText.count == 1, "it goes out as soon as the service is there")
+        #expect(one.started == ["runs"] && one.state.pendingText.count == 1, "it goes out as soon as the service is there")
         one.question.allow()
         #expect(one.started.count == 1, "one yes")
     }
@@ -165,8 +178,7 @@ import Testing
     }
 
     @Test func laterGivesUpWhatWaitedAndNobodyIsAskedAgainByItself() {
-        let one = Person(agreed: ["OpenAI"])
-        one.state.provider = "Anthropic"
+        let one = Person()
         one.wish()
         one.question.capture = .app
         one.question.app = "Safari"
@@ -175,16 +187,16 @@ import Testing
         #expect(!one.state.disclosureAccepted && one.state.session == nil && one.state.status == .off)
         #expect(one.state.captureMode == .screen && one.state.sharedApp == nil, "nothing of it is kept")
         #expect(one.state.overlay.model.state == .error && one.state.overlay.model.labelText == "Nothing was sent")
-        #expect(one.started == ["fake:demo"], "everybody at work still has a cursor")
+        #expect(one.started == ["serves"], "everybody at work still has a cursor")
         one.state.connect()
         #expect(one.raised.count == 1 && one.state.session == nil && !one.state.needsDisclosure)
-        #expect(one.started.allSatisfy { $0 == "fake:demo" } && one.state.brainAccounts.isEmpty)
+        #expect(one.started.allSatisfy { $0 == "serves" } && one.state.brainAccounts.isEmpty)
         // They want something again.
         one.wish()
         #expect(one.raised.count == 2 && one.question.panel != nil)
         #expect(one.question.capture == .screen, "it starts from what is so")
         one.allow()
-        #expect(one.state.putOff.isEmpty && one.started.last?.hasPrefix("anthropic:") == true)
+        #expect(one.state.putOff.isEmpty && one.started.last == "runs")
     }
 
     /// An AI wants to look for what they asked it, and may not yet.
@@ -203,7 +215,7 @@ import Testing
         #expect(one.raised.count == asked && one.question.panel == nil && one.state.wantsToLook == nil)
         // The first minute asks when it's time for that.
         let inIt = Person()
-        inIt.state.isShownRound = true
+        (inIt.state.isShownRound, inIt.state.willAskToSee) = (true, true)
         inIt.state.handleCoordinatorActivityEvent(type: "ai:wants", payload: ["what": "look", "actor": ["id": "mcp_juno"]])
         #expect(inIt.raised.isEmpty && !inIt.state.needsDisclosure)
         // The yes opens the session. The service tells the AI, and it goes on.
@@ -215,82 +227,32 @@ import Testing
         #expect(agrees.question.panel == nil, "there is nothing left to ask")
     }
 
-    @Test func laterEndsTheFirstTryAndSaysWhy() {
+    /// No AI waits for a question that nobody is asked: it hears "Later" at once, and answers without it.
+    @Test func whoComesAfterLaterHearsItAtOnce() async throws {
         let one = Person()
-        one.state.useDemoModel()
-        one.state.runDemo()
-        #expect(one.raised.count == 1 && one.state.demo == .running)
-        one.question.later()
-        #expect(one.state.demo == .failed(CompanionNotice.nothingSent.full) && one.state.forcedMode == nil && one.state.pendingText.isEmpty)
-        #expect(CompanionNotice.nothingSent.short.count <= CompanionNotice.limit)
-    }
-
-    /// Another company listens while Live is on.
-    @Test func laterToLiveAloneLeavesTheRestAsItIs() {
-        let one = Person(agreed: ["OpenAI"]), session = ClientSession(config: SessionConfig())
-        (one.state.session, one.state.status) = (session, .connected)
-        one.state.brainReportsVoiceLocal = false
-        one.state.setLive(true)
-        #expect(one.raised.count == 1 && one.state.wantsLive && !one.state.live)
-        #expect(one.state.disclosureNewLine?.contains("Google") == true)
-        one.question.later()
-        #expect(!one.state.wantsLive && !one.state.live && one.state.disclosureAccepted && one.state.putOff.isEmpty)
-        #expect(one.state.session === session && one.state.status == .connected)
-    }
-
-    /// The service itself says that another company gets something: once is enough to ask.
-    @Test func aCompanyTheServiceReportsIsNotAskedAboutTwice() {
-        let one = Person(agreed: [])
-        one.state.provider = "Local"
-        one.state.model = "qwen2.5vl:7b"
-        func connected() {
-            let session = ClientSession(config: SessionConfig())
-            (one.state.session, one.state.status) = (session, .connecting)
-            one.state.wire(session)
-            session.events.connected(SessionCreated(session: "s", provider: "ollama:qwen2.5vl:7b", decider: "openai:gpt-6-luna", stt: "off", voice_local: true))
+        var told = 0
+        one.state.controlSocketSend = { @MainActor _, what, _ in
+            if what["op"] as? String == "look_later" { told += 1 }
+            return [:]
         }
-        connected()
-        #expect(one.raised.count == 1 && one.state.session == nil)
-        #expect(one.state.disclosureNewLine == "New since you last agreed: OpenAI.")
+        one.state.aiWantsToLook("mcp_juno")
         one.question.later()
-        connected()
-        #expect(one.raised.count == 1 && one.state.session == nil && one.state.status == .off && !one.state.needsDisclosure)
+        for _ in 0..<1000 where told < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(told == 1)
+        one.state.aiWantsToLook("mcp_theo")
+        for _ in 0..<1000 where told < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(told == 2 && one.question.panel == nil && one.state.wantsToLook == nil)
     }
 
-    @Test func whoPicksACompanyTheyAgreedToIsConnectedAgain() async throws {
-        let one = Person(agreed: ["OpenAI"])
-        one.state.provider = "Anthropic"
-        one.state.connect()
-        one.question.later()
-        #expect(one.started == ["fake:demo"] && one.state.servesOnly)
-        one.state.brainIsRunning = { true }
-        one.state.chooseModel("OpenAI")
-        for _ in 0..<100 where one.started.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(one.started.count == 2 && one.started.last?.hasPrefix("openai:") == true && one.raised.count == 1)
-    }
-
-    /// `SelfTest` holds a release to this.
-    @Test func theSelfTestsGateStillHolds() {
-        let one = Person()
-        var asked = 0
-        one.state.showDisclosure = { asked += 1 }
-        one.state.useDemoModel()
-        one.state.runDemo()
-        #expect(!one.state.disclosureAccepted && one.state.session == nil && !one.state.brain.running && one.state.brain.lastCommand == nil)
-        #expect(one.state.needsDisclosure && asked == 1 && one.started.isEmpty)
-        one.state.acceptDisclosure()
-        #expect(one.started == ["fake:demo"] && one.state.demo == .running)
-    }
-
-    /// Three companies at once, all of them new.
+    /// Four things that go out, to three companies, all of them new.
     @Test func theLongestWordsStayInTheWindow() throws {
         let one = Person(agreed: []), look: BigQuestionLook = MacLook.current.rows()
-        one.wish()
+        one.state.connected(["words": "OpenAI"])
         let window = one.raised[0]
         func fits() -> CGSize { NSHostingView(rootView: AskToSeeView(question: one.question, state: one.state)).fittingSize }
         #expect(window.frame.size == fits())
-        one.state.brainReportsSpecs = ["anthropic:claude-opus-5-6", "openrouter:google/gemini-3.1-flash-lite"]
-        #expect(one.state.shownRecipients.count == 3)
+        one.state.brainGoesTo = ["words": "Anthropic", "pictures": "your server at studio.example.com", "speech": "OpenAI", "voice": "OpenAI"]
+        #expect(one.state.recipients.count == 3)
         let long = fits()
         #expect(long.width == look.card.width && long.height > window.frame.height && long.height < 680, "\(long)")
         // The choice and the scene are as wide as the words at most.

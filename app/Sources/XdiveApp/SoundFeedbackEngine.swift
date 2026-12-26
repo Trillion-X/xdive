@@ -446,10 +446,6 @@ final class SoundFeedbackEngine: ObservableObject {
         catalogEvents.first { $0.id == event.rawValue } ?? SoundCueRows.event(event.rawValue)
     }
 
-    func catalogPlayRuleDescriptor(for rule: SoundCuePlayRuleID) -> SoundCuePlayRuleDescriptor {
-        catalogPlayRules.first { $0.id == rule.rawValue } ?? SoundCueRows.rule(rule.rawValue)
-    }
-
     /// The name of the file an event plays from: the person's own file if they chose one.
     func sourceLabel(for event: SoundCueEventID) -> String? {
         customEventFiles[event.rawValue].map { "Custom: \(URL(fileURLWithPath: $0).lastPathComponent)" }

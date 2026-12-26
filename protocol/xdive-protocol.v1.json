@@ -2271,6 +2271,10 @@
           "type": "string",
           "description": "The program the element is in, on a whole-screen read."
         },
+        "windowGroup": {
+          "type": "string",
+          "description": "Groups fields from one window or sheet within a single accessibility read."
+        },
         "inside": {
           "type": "string",
           "description": "The nearest thing around it with a name, else its window's title."
@@ -2479,24 +2483,19 @@
         "brain": {
           "type": "string"
         },
-        "provider": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "decider": {
-          "type": [
-            "string",
-            "null"
-          ]
+        "goes_to": {
+          "type": "object",
+          "description": "What the brain itself sends with the models picked now, and to whom, by the name a person knows: words (what is said to it, as text), pictures (of the screen). Empty: it all stays on this Mac. The app connects only when the person agreed to everybody named here.",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "stt": {
           "type": [
             "string",
             "null"
           ],
-          "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"
+          "description": "speech-to-text spec"
         },
         "routines": {
           "type": "boolean",
@@ -2555,10 +2554,10 @@
         {
           "session": "s_1",
           "brain": "xdive/0.3",
-          "provider": "fake:demo",
-          "decider": "local",
-          "stt": "off",
-          "voice_local": false
+          "goes_to": {
+            "words": "Anthropic"
+          },
+          "voice_local": true
         }
       ]
     },
@@ -2574,6 +2573,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "by": {
+          "type": "string",
+          "description": "The chat or connection that owns this event, absent for xdive itself."
+        },
         "label": {
           "type": "string",
           "description": "\"Listening\" is the resting label: the brain sends it between tasks whether or not the client's microphone is open, and a client drops its pending commands and releases held input on it (as on \"Paused\"). A client shows it as listening only while its microphone is capturing, and as idle otherwise.",
@@ -3369,6 +3372,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "by": {
+          "type": "string",
+          "description": "The chat or connection that owns this event, absent for xdive itself."
+        },
         "cmd_id": {
           "type": "string"
         },
@@ -3632,6 +3639,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "by": {
+          "type": "string",
+          "description": "The chat or connection that owns this event, absent for xdive itself."
+        },
         "task_id": {
           "type": [
             "integer",

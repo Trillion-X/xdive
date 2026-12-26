@@ -93,15 +93,6 @@ import Testing
     #expect(HistoryView.humanStepLabel(for: empty) == "Moved the pointer")
 }
 
-@Test func settingsModelChoicesProvideSelectableDropdownForEveryProvider() {
-    let openAI = SettingsView.modelChoices(for: "OpenAI", currentModel: "gpt-6-luna")
-    #expect(openAI.contains("gpt-6-luna"))
-    #expect(openAI.count >= 3)
-
-    let customPreserved = SettingsView.modelChoices(for: "Anthropic", currentModel: "my-custom-claude")
-    #expect(customPreserved.contains("my-custom-claude"))
-}
-
 @Test func historyFailureExplanationAndMetaArePlainAndActionable() {
     let now = Date()
     let failed = TaskRecord(
@@ -131,13 +122,7 @@ import Testing
 
 @Test func settingsPlainEnglishCopyContainsNoInternalJargon() {
     let screenLookSummary = SettingsHelpCatalog.screenLook.summary ?? ""
-    let memorySummary = SettingsHelpCatalog.longHorizonMemory.summary ?? ""
     #expect(!screenLookSummary.isEmpty)
     #expect(!screenLookSummary.contains("DATA tokens"))
     #expect(!screenLookSummary.contains("Trillion Screen Look"))
-    #expect(!SettingsHelpCatalog.longHorizonMemory.title.contains("FTS5"))
-    #expect(!SettingsHelpCatalog.longHorizonMemory.title.contains("3-tier"))
-    #expect(!memorySummary.isEmpty)
-    #expect(!memorySummary.contains("FTS5"))
-    #expect(!memorySummary.contains("hot ring"))
 }

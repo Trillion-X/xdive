@@ -288,3 +288,22 @@ import Testing
         }
     }
 }
+
+extension FlightDispatchTests {
+    @MainActor @Test func aStatusNamesOnlyTheActorWhoSentIt() {
+        let (s, overlay) = session()
+        let actor = ActorSeen(id: "present:ada", name: "Ada", voice: nil, working_on: nil, speaking: false)
+        overlay.cursors.know([actor], connected: [])
+        let m = overlay.model
+        s.handle(Self.safety(EventType.labelUpdated, ["label": "Working", "detail": "Opening Mail", "by": "present:ada"]))
+        #expect(m.labelActor?.id == actor.id)
+        #expect(LabelPill(state: m.state, text: m.labelText, actor: m.labelActor, onStop: {}).resolvedText == "Ada: opening Mail")
+        s.handle(Self.safety(EventType.taskUpdated, ["task_id": "t", "state": "done", "title": "Edit", "by": "present:ada"]))
+        #expect(m.state == .done && m.labelActor?.id == actor.id)
+        for state in [BuddyState.done, .error, .paused, .working, .thinking] {
+            #expect(!OverlayRootView.showsBuddyOrb(state: state, hasConfirm: false))
+        }
+        m.set(state: .paused)
+        #expect(m.labelActor == nil)
+    }
+}

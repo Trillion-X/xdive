@@ -129,7 +129,7 @@ struct RoomView: View {
         HStack(alignment: .top, spacing: Theme.Space.s20) {
             ForEach(room.faces) { actor in
                 let me = HandOverTarget.actor(actor.id)
-                FaceInTheRoom(actor: actor, face: room.face(of: actor), status: desktops.status(of: actor), words: desktops.handOverWords[me], step: step, isLit: step.landing == .somebody(me))
+                FaceInTheRoom(actor: actor, face: room.face(of: actor), status: desktops.status(of: actor), words: desktops.handOverWords[me] ?? ActiveActors.activityLine(for: actor), step: step, isLit: step.landing == .somebody(me))
             }
             if room.more > 0 {
                 Text("+\(room.more)").font(T.headline).foregroundStyle(P.ink2).frame(height: step.look.faces.size)
@@ -139,10 +139,9 @@ struct RoomView: View {
     }
 
     private var nobody: some View {
-        VStack(spacing: Theme.Space.s6) {
-            Text(desktops.query.isEmpty ? "Just you here" : "Nobody matches “\(desktops.query)”").font(T.title).foregroundStyle(P.ink)
-            if desktops.query.isEmpty { Text("Open any AI you use. It shows up here by itself.").font(T.body).foregroundStyle(P.ink2) }
-        }
+        EmptyPlace(desktops.query.isEmpty ? "You’ll see everyone who joins your room here." : "Nobody matches “\(desktops.query)”.",
+                   symbol: desktops.query.isEmpty ? "person" : "magnifyingglass",
+                   press: desktops.query.isEmpty ? "Back to my screen" : "Clear search", isSmall: true) { step.back() }
     }
 
     private var keys: some View {
@@ -349,13 +348,12 @@ private struct Who: View {
         Button { step.talk(to: tile.actor, at: at) } label: {
             HStack(spacing: Theme.Space.s8) {
                 ActorIdentityStack(actorId: face, size: 22, status: status, speechLevel: tile.actor.speaking ? 0.5 : 0, provider: ActiveActors.provider(for: tile.actor))
-                // Half a sentence says nothing: it is there whole, or not at all.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Theme.Space.s8) {
                         name
                         if let words { Text(words).font(T.callout).foregroundStyle(P.ink2).lineLimit(1) }
                     }
-                    name
+                    if let words { Text(words).font(T.callout).foregroundStyle(P.ink).lineLimit(1) } else { name }
                 }
             }
             .frame(height: step.look.room.words)
