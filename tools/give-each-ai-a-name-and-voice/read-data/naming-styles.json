@@ -51,6 +51,11 @@
       "max_chars": 24
     }
   },
+  "name_parts": {
+    "about": "Beginnings and endings of ordinary first names, for when all of those are taken. Each one was said out loud and written down right by the recognizer, so an AI can be called by what comes out.",
+    "starts": ["ca", "ce", "cha", "cla", "da", "de", "do", "ga", "ha", "he", "la", "mi", "na", "pa", "pe", "ra", "se", "ste", "ti", "to", "tra", "va"],
+    "ends": ["bert", "cardo", "cilia", "colo", "ctoria", "dford", "dislav", "dley", "dney", "dro", "dsen", "ffie", "fford", "fia", "gnus", "kash", "kayuki", "key", "kolai", "la", "lar", "lda", "lia", "lian", "lianto", "lin", "linda", "lix", "lliam", "llie", "llin", "llip", "lmer", "lson", "lton", "lvin", "mas", "mberly", "metry", "mir", "miro", "mitry", "miya", "mothy", "my", "na", "naka", "nathan", "ncenzo", "nda", "ndall", "ndan", "ndi", "ndie", "ni", "nica", "niel", "nielle", "nivas", "nly", "nni", "nnie", "nnifer", "nnon", "no", "nora", "nry", "nson", "nta", "nton", "nville", "nzo", "rald", "rbert", "rco", "rendra", "rian", "rin", "risa", "rissa", "rla", "rleen", "rlie", "rnard", "rney", "royuki", "rren", "rrett", "rris", "rryl", "rtin", "san", "son", "stin", "tap", "toshi", "trick", "tsy", "vek", "vid", "vis"]
+  },
   "human_names": [
     {"name": "Maya", "sex": "female"},
     {"name": "Leo", "sex": "male"},

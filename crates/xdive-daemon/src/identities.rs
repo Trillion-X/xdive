@@ -387,11 +387,12 @@ pub fn avatar_seed_for(key: &str) -> String {
     format!("{:016x}", fnv1a_64(msg.as_bytes()))
 }
 
+const NAMING_STYLES: &str = include_str!("../../../tools/give-each-ai-a-name-and-voice/read-data/naming-styles.json");
+
 fn embedded_human_names() -> &'static Vec<FavoriteName> {
     static POOL: OnceLock<Vec<FavoriteName>> = OnceLock::new();
     POOL.get_or_init(|| {
-        let raw = include_str!("../../../tools/give-each-ai-a-name-and-voice/read-data/naming-styles.json");
-        let parsed: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+        let parsed: Value = serde_json::from_str(NAMING_STYLES).unwrap_or(Value::Null);
         parsed
             .get("human_names")
             .and_then(|v| v.as_array())
@@ -474,36 +475,29 @@ fn extract_uuid_suffix(key: &str) -> Option<String> {
     None
 }
 
-fn synthesize_phonetic_name(key: &str, taken_folded: &HashSet<String>) -> String {
-    const ONSETS: &[&str] = &[
-        "b", "d", "f", "g", "h", "k", "l", "m", "n", "p", "r", "s", "t", "v", "w", "z", "br", "cr",
-        "dr", "fl", "gr", "pr", "tr",
-    ];
-    const VOWELS: &[&str] = &["a", "e", "i", "o", "u"];
-    const MEDIALS: &[&str] = &[
-        "b", "d", "f", "g", "k", "l", "m", "n", "p", "r", "s", "t", "v", "z", "ld", "nd", "nt",
-        "rd", "st",
-    ];
-    const CODAS: &[&str] = &["", "n", "l", "r", "s", "m"];
-
-    for probe in 0..4096usize {
-        let h = fnv1a_64(format!("{key}\0{probe}").as_bytes());
-        let o1 = ONSETS[(h as usize) % ONSETS.len()];
-        let v1 = VOWELS[((h >> 8) as usize) % VOWELS.len()];
-        let m1 = MEDIALS[((h >> 16) as usize) % MEDIALS.len()];
-        let v2 = VOWELS[((h >> 24) as usize) % VOWELS.len()];
-        let c1 = CODAS[((h >> 32) as usize) % CODAS.len()];
-        let raw = format!("{o1}{v1}{m1}{v2}{c1}");
-        let mut chars = raw.chars();
-        let cand = match chars.next() {
-            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-            None => continue,
-        };
-        if !taken_folded.contains(&cand.to_ascii_lowercase()) {
-            return cand;
-        }
+/// A name nobody has, made of a beginning and an ending of ordinary ones, so that it's heard right when somebody calls it. When
+/// those run out it gets longer.
+fn made_up_name(key: &str, taken: impl Fn(&str) -> bool) -> String {
+    static PARTS: OnceLock<[Vec<String>; 2]> = OnceLock::new();
+    let [starts, ends] = PARTS.get_or_init(|| {
+        let styles: Value = serde_json::from_str(NAMING_STYLES).unwrap_or_default();
+        ["starts", "ends"].map(|part| styles["name_parts"][part].as_array().into_iter().flatten().filter_map(|part| Some(part.as_str()?.to_string())).collect())
+    });
+    if starts.is_empty() || ends.is_empty() {
+        return format!("Peer{}", fnv1a_64(key.as_bytes()) % 10_000);
     }
-    format!("Peer{}", fnv1a_64(key.as_bytes()) % 10_000)
+    let (few, mut n) = (starts.len() * ends.len(), fnv1a_64(key.as_bytes()) as usize);
+    let mut middle = String::new();
+    loop {
+        for _ in 0..few {
+            n = n.wrapping_add(1) % few;
+            let name = format!("{}{middle}{}", starts[n % starts.len()], ends[n / starts.len()]);
+            if !taken(&name) {
+                return name[..1].to_uppercase() + &name[1..];
+            }
+        }
+        middle += &starts[n % starts.len()];
+    }
 }
 
 pub fn pick_voice_sex_first(
@@ -1083,7 +1077,8 @@ impl IdentityStore {
         if let Some(name) = names.find(is_free).or_else(long_unused) {
             return Ok((name.name.clone(), name.sex.clone(), "human_pool"));
         }
-        Ok((synthesize_phonetic_name(key, &last_used.into_keys().collect()), None, "phonetic"))
+        let taken = |name: &str| last_used.get(name).is_some_and(|at| *at >= now - A_NAME_RESTS_MS);
+        Ok((made_up_name(key, taken), None, "phonetic"))
     }
 
     fn voice_usage_counts_locked(
@@ -1810,6 +1805,18 @@ mod tests {
         assert_ne!(next, name);
         assert!(embedded_human_names().iter().any(|one| one.name == next), "{next}");
         assert_eq!(new(&["Sam Rivera"], &["Sam", "Zelda"]), "Zelda");
+    }
+
+    #[test]
+    fn a_made_up_name_is_made_of_ordinary_ones_and_nobody_shares_it() {
+        let all: HashSet<String> = (0..3_000).fold(HashSet::new(), |mut all, n| {
+            let name = made_up_name(&format!("a:{n}"), |name| all.contains(name));
+            assert!(name.starts_with(char::is_uppercase) && name.is_ascii() && all.insert(name.to_lowercase()), "{name}");
+            all
+        });
+        let sounds_like_one = all.iter().filter(|name| name.len() <= 9).count();
+        assert!(sounds_like_one > 2_000, "short ones first: {sounds_like_one}");
+        assert_eq!(made_up_name("b", |_| false), made_up_name("b", |_| false), "the same on every computer");
     }
 
     #[test]
