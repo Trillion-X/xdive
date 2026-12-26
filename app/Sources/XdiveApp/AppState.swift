@@ -2672,6 +2672,11 @@ final class AppState: ObservableObject {
             triggerSoundCue(.dropArrived, forActorID: payload["from_actor_id"] as? String)
             Task { @MainActor in await refreshDropsInbox() }
 
+        case "voice:problem":
+            guard let words = payload["message"] as? String else { return }
+            peerDispatchError = words
+            Task { @MainActor in NoticeFeed.shared.voiceProblem(words) }
+
         case "desk:event":
             let ev = (payload["event"] as? [String: Any]) ?? payload
             guard let text = ev["text"] as? String else { return }
@@ -2724,6 +2729,11 @@ final class AppState: ObservableObject {
     /// Somebody said something. It stands beside their cursor, or in the corner where you wouldn't see it there.
     @MainActor private func somebodySaid(_ words: String, id: String, name: String?) async {
         func known() -> ActorSeen? { actors.first { $0.id.lowercased() == id.lowercased() || $0.goes(by: id) } }
+        if id == Self.ownAgentName {
+            let own = ActorSeen(id: id, name: id, voice: nil, working_on: nil, speaking: false, provider: id)
+            NoticeFeed.shared.aiSaid(own, text: words)
+            return
+        }
         if known() == nil { await refreshActors() }  // they may have come this moment
         // By a name alone only when nobody else has it: nobody's words stand at somebody else's cursor.
         let called = actors.filter { $0.name.lowercased() == name?.lowercased() }
@@ -3045,7 +3055,10 @@ final class AppState: ObservableObject {
             return nil
         }()
         let cleanedSpeakerName: String? = {
-            guard isUser else { return nil }
+            guard isUser else {
+                guard modality == "voice", let speakerName else { return nil }
+                return actors.first { $0.id == speakerId }?.name ?? speakerName
+            }
             let raw = (speakerName ?? (modality == "voice" ? activeSpeakerName : nil))?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard let raw, !raw.isEmpty,
@@ -3055,9 +3068,9 @@ final class AppState: ObservableObject {
             }
             return raw
         }()
-        let resolvedSpeakerId = isUser ? (speakerId ?? (modality == "voice" ? activeSpeakerId : nil)) : nil
+        let resolvedSpeakerId = isUser ? (speakerId ?? (modality == "voice" ? activeSpeakerId : nil)) : (modality == "voice" ? speakerId : nil)
         let resolvedSpeakerVerified = isUser && (speakerVerified || (modality == "voice" && cleanedSpeakerName != nil && activeSpeakerVerified))
-        let sender = isUser ? (cleanedSpeakerName ?? "You") : "Peer"
+        let sender = cleanedSpeakerName ?? (isUser ? "You" : (modality == "voice" ? Self.ownAgentName : "Peer"))
         let item = CoordinatorChatMessage(
             id: resolvedID,
             isUser: isUser,

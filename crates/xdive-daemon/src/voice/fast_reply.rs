@@ -823,25 +823,13 @@ impl FastReplyClient {
                     && !cancel_flag.load(Ordering::Acquire)
                     && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen
                 {
-                    let reply_actor_id = speaker_peer_id
-                        .unwrap_or_else(|| {
-                            entry
-                                .get("id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("cascaded_local")
-                                .to_string()
-                        });
-                    let reply_actor_name = speaker_peer_name.unwrap_or_else(|| {
-                        entry
-                            .get("label")
-                            .or_else(|| entry.get("display_name"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("Local voice")
-                            .to_string()
-                    });
+                    let reply_actor_id = speaker_peer_id.unwrap_or_else(|| "xdive".into());
+                    let reply_actor_name = speaker_peer_name.unwrap_or_else(|| "xdive".into());
 
                     // Record agent reply in Room Messages / desk events.
                     let mut agent_ev = Map::new();
+                    agent_ev.insert("speaker_id".into(), json!(reply_actor_id));
+                    agent_ev.insert("speaker_name".into(), json!(reply_actor_name));
                     agent_ev.insert("actor_id".to_string(), Value::String(reply_actor_id));
                     agent_ev.insert("actor_name".to_string(), Value::String(reply_actor_name));
                     agent_ev.insert("mine".to_string(), Value::Bool(false));
@@ -944,7 +932,7 @@ fn instructions(state: &DaemonState, engine: &Value) -> String {
         .get("system_prompt")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("You are xdive, a live real-time voice assistant running on the user's Mac. Every word you output is automatically spoken aloud to the user right now through their local voice synthesizer, so you CAN speak out loud — never say you are a text-only model or cannot speak out loud. Reply in 1 to 2 short natural spoken sentences with no markdown.");
+        .unwrap_or("You are xdive, a live real-time voice assistant running on the user's Mac. Every word you output is automatically spoken aloud to the user right now through their speakers, so you CAN speak out loud — never say you are a text-only model or cannot speak out loud. Reply in 1 to 2 short natural spoken sentences with no markdown.");
     format!("{how}{}", state.app_notes_block())
 }
 

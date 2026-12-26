@@ -1594,8 +1594,10 @@ impl IdentityStore {
         while let Ok(true) = stmt.step() {
             if let Ok(mut v) = serde_json::from_str::<Value>(&stmt.col_text(0)) {
                 // The name this Mac's own voice was saved under until Dec 2026.
-                if v["provider"] == "local" && v["name"] == "Cascaded Local" {
-                    v["name"] = "Local voice".into();
+                if matches!(v["provider"].as_str(), Some("local" | "xdive"))
+                    && matches!(v["name"].as_str(), Some("Cascaded Local" | "Local voice"))
+                {
+                    v["name"] = "xdive".into();
                 }
                 out.push(v);
             }

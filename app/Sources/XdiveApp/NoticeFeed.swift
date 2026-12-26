@@ -111,6 +111,10 @@ final class NoticeFeed {
         refresh(previouslyAsked: before)
     }
 
+    func voiceProblem(_ words: String) {
+        put([NoticeRecord(id: "voice:problem", kind: "ai-failed", title: "xdive", detail: words, at: now(), read: false)])
+    }
+
     /// The person's answer was not taken: somebody was faster, its time ran out, or it did not reach the service.
     func answerNotTaken(_ id: String, stillAsked: Bool) {
         guard var row = held("needs:\(id)") else { return }
