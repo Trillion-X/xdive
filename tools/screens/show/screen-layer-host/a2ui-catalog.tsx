@@ -3243,45 +3243,47 @@ const xdiveBuiltinCatalogRenderers = {
           data-decision-status={status}
           data-no-drag="true"
         >
-          <div className="sl-a2ui-decision-head">
-            <div className="sl-a2ui-card-title">{toText(props.title ?? 'Decision Required')}</div>
-            <div className={`sl-a2ui-decision-subtitle${isResolved ? ' is-resolved' : ''}`}>
-              <span className="sl-a2ui-decision-dot" aria-hidden="true" />
-              <span>{subtitleParts.join(' · ')}</span>
+          <div className="sl-a2ui-decision-about">
+            <div className="sl-a2ui-decision-head">
+              <div className="sl-a2ui-card-title">{toText(props.title ?? 'Decision Required')}</div>
+              <div className={`sl-a2ui-decision-subtitle${isResolved ? ' is-resolved' : ''}`}>
+                <span className="sl-a2ui-decision-dot" aria-hidden="true" />
+                <span>{subtitleParts.join(' · ')}</span>
+              </div>
             </div>
+
+            {props.summary ? <div className="sl-a2ui-text">{toText(props.summary)}</div> : null}
+
+            {renderChildList(props.children, children)}
+
+            {sourceRefs.length > 0 ? (
+              <div className="sl-a2ui-citations" data-testid="decision-source-refs">
+                {sourceRefs.map((ref, idx) => {
+                  const label = ref.label || ref.title || ref.path || ref.url || `source:${idx + 1}`;
+                  return (
+                    <button
+                      key={`${ref.id ?? ref.refId ?? label}:${idx}`}
+                      type="button"
+                      className="sl-a2ui-citation"
+                      data-a2ui-component="SourceCitation"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        dispatch?.({
+                          event: {
+                            name: 'source:open',
+                            context: { decision_id: decisionId, ...ref },
+                          },
+                        });
+                      }}
+                    >
+                      <span className="sl-a2ui-citation-label">{label}</span>
+                      {ref.line !== undefined ? <span className="sl-a2ui-muted">:{ref.line}</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
-
-          {props.summary ? <div className="sl-a2ui-text">{toText(props.summary)}</div> : null}
-
-          {renderChildList(props.children, children)}
-
-          {sourceRefs.length > 0 ? (
-            <div className="sl-a2ui-citations" data-testid="decision-source-refs">
-              {sourceRefs.map((ref, idx) => {
-                const label = ref.label || ref.title || ref.path || ref.url || `source:${idx + 1}`;
-                return (
-                  <button
-                    key={`${ref.id ?? ref.refId ?? label}:${idx}`}
-                    type="button"
-                    className="sl-a2ui-citation"
-                    data-a2ui-component="SourceCitation"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      dispatch?.({
-                        event: {
-                          name: 'source:open',
-                          context: { decision_id: decisionId, ...ref },
-                        },
-                      });
-                    }}
-                  >
-                    <span className="sl-a2ui-citation-label">{label}</span>
-                    {ref.line !== undefined ? <span className="sl-a2ui-muted">:{ref.line}</span> : null}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
 
           {choices.length > 0 ? (
             <div className="sl-a2ui-decision-choices" data-testid="decision-choices">

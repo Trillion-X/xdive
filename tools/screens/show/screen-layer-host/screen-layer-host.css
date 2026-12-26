@@ -51,7 +51,6 @@ body {
 
 .sl-item-card[data-waiting] .sl-a2ui-body {
   container-type: size;
-  padding-bottom: 0;
 }
 
 /* A long question still scrolls. Only its answers take a press. */
@@ -60,11 +59,12 @@ body {
   cursor: default;
 }
 
-.sl-root[data-interactive="false"] .sl-item-card[data-waiting] .sl-a2ui-body > * {
+.sl-root[data-interactive="false"] .sl-item-card[data-waiting] .sl-a2ui-body > *,
+.sl-root[data-interactive="false"] .sl-item-card[data-waiting] .sl-a2ui-decision > * > * {
   pointer-events: none;
 }
 
-.sl-root[data-interactive="false"] .sl-item-card[data-waiting] .sl-a2ui-decision:not(.is-resolved) .sl-a2ui-decision-choices {
+.sl-root[data-interactive="false"] .sl-item-card[data-waiting] .sl-a2ui-decision:not(.is-resolved) > * {
   pointer-events: auto;
 }
 
@@ -900,7 +900,8 @@ body {
   opacity: 0.78;
 }
 
-.sl-a2ui-decision {
+.sl-a2ui-decision,
+.sl-a2ui-decision-about {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -971,17 +972,24 @@ body {
   padding-top: 4px;
 }
 
-/* Keep waiting answers in sight at the lower edge of the scrolling body, and cap them at half its height. */
-.sl-item-card[data-waiting] .sl-a2ui-decision-choices {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  flex-shrink: 0;
-  align-content: flex-start;
-  max-height: 50cqh;
+/* The text and the answers share the card: each gets half, and what one doesn't need goes to the other. Each scrolls by itself. */
+.sl-item-card[data-waiting] .sl-a2ui-decision {
+  display: grid;
+  grid-template-rows: minmax(0, max-content) minmax(0, max-content);
+  align-content: start;
+  height: 100cqh;
+}
+
+.sl-item-card[data-waiting] .sl-a2ui-decision > * {
+  min-height: 0;
   overflow-y: auto;
-  padding: 6px 0 12px;
-  background: var(--surface-elevated);
+}
+
+/* Room for the ring round an answer you reach with the keyboard. */
+.sl-item-card[data-waiting] .sl-a2ui-decision-choices {
+  align-content: flex-start;
+  margin: 0 -4px;
+  padding: 4px;
 }
 
 .sl-a2ui-table-wrap {

@@ -292,8 +292,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
         card, body, choices, btn,
         hitIsButton: Boolean(hit && (hit === button || button.contains(hit))),
         choicesScrolls: choicesEl.scrollHeight > choicesEl.clientHeight,
-        choicesBg: getComputedStyle(choicesEl).backgroundColor,
-        cardBg: getComputedStyle(cardEl).backgroundColor,
+        about: cardEl.querySelector('.sl-a2ui-decision-about').getBoundingClientRect().toJSON(),
       };
     });
     const assertReachable = ({ card, btn, hitIsButton }, label) => {
@@ -329,34 +328,45 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
       await panel.close();
     }
 
-    // 2. A question with very long text keeps its answers pinned at the bottom with the card's background.
+    // 2. A long text scrolls above the answers, never behind them.
     {
-      const summary = 'This question has many details that scroll behind the answers row. '.repeat(40);
+      const summary = 'This question has many details that scroll above its answers. '.repeat(40);
       const longOne = { ...question({ summary }), width: 360, height: 240 };
       const panel = await inApp(emptyService({ items: [longOne] }), false);
       await panel.page.locator(card('ask', '[data-decision-choice="Tea"]')).waitFor();
-      const beforeScroll = await inspect(panel);
-      assertReachable(beforeScroll, 'long text before scroll');
-      assert.equal(beforeScroll.choicesBg, beforeScroll.cardBg, 'answers row uses the card background');
-      assert.ok(Math.abs(beforeScroll.choices.bottom - beforeScroll.body.bottom) <= 1, `answers row sits at lower edge: choices=${beforeScroll.choices.bottom} body=${beforeScroll.body.bottom}`);
-      await panel.page.locator(card('ask', '.sl-a2ui-body')).evaluate((el) => { el.scrollTop = 120; });
-      const afterScroll = await inspect(panel);
-      assertReachable(afterScroll, 'long text after scroll');
-      assert.ok(Math.abs(afterScroll.choices.bottom - afterScroll.body.bottom) <= 1, `answers row stays at lower edge: choices=${afterScroll.choices.bottom} body=${afterScroll.body.bottom}`);
+      for (const label of ['before scroll', 'after scroll']) {
+        const seen = await inspect(panel);
+        assertReachable(seen, `long text ${label}`);
+        assert.ok(seen.about.bottom <= seen.choices.top, `${label}: the text ends at ${seen.about.bottom}, the answers begin at ${seen.choices.top}`);
+        assert.ok(!seen.choicesScrolls && seen.choices.bottom <= seen.body.bottom, `${label}: every answer is whole`);
+        if (label === 'after scroll') break;
+        await panel.page.mouse.move(seen.about.left + 40, seen.about.bottom - 20);
+        await panel.page.mouse.wheel(0, 120);
+        await panel.page.waitForFunction(() => document.querySelector('.sl-a2ui-decision-about').scrollTop > 60);
+      }
       await panel.close();
     }
 
-    // 3. A question with 20 answers scrolls the answers row itself and caps it at half the scrolling part.
+    // 3. Many answers take all the room the text leaves free, and scroll there. With a long text too, both have their half.
     {
       const choices = Array.from({ length: 20 }, (_, i) => `Option ${i + 1}`);
-      const many = { ...question({ summary: 'Pick one of these options.', choices }), width: 360, height: 240 };
-      const panel = await inApp(emptyService({ items: [many] }), false);
-      await panel.page.locator(card('ask', '[data-decision-choice="Option 1"]')).waitFor();
-      const seen = await inspect(panel);
-      assertReachable(seen, '20 answers');
-      assert.ok(seen.choicesScrolls, 'choices row itself scrolls');
-      assert.ok(seen.choices.height <= seen.body.height / 2 + 1, `choices height ${seen.choices.height} > half of body ${seen.body.height}`);
-      await panel.close();
+      for (const [summary, share] of [['Pick one of these.', 0.5], ['Pick one of these options. '.repeat(40), 0.38]]) {
+        const many = { ...question({ summary, choices }), width: 360, height: 240 };
+        const panel = await inApp(emptyService({ items: [many] }), false);
+        await panel.page.locator(card('ask', '[data-decision-choice="Option 1"]')).waitFor();
+        const seen = await inspect(panel);
+        assertReachable(seen, '20 answers');
+        assert.ok(seen.choicesScrolls && seen.about.bottom <= seen.choices.top);
+        assert.ok(seen.choices.height >= seen.body.height * share, `the answers have ${seen.choices.height} of ${seen.body.height}`);
+        assert.ok(seen.body.bottom - seen.choices.bottom <= 13, 'nothing is left empty below them');
+        await panel.page.mouse.move(seen.btn.left + 20, seen.btn.top + 10);
+        await panel.page.mouse.wheel(0, 2000);
+        await panel.page.waitForFunction(() => {
+          const last = document.querySelector('[data-decision-choice="Option 20"]').getBoundingClientRect(), row = document.querySelector('.sl-a2ui-decision-choices').getBoundingClientRect();
+          return last.bottom <= row.bottom;
+        });
+        await panel.close();
+      }
     }
 
     // 4. Resizing a waiting question by hand while drawing starts from its drawn size and updates reported places.
