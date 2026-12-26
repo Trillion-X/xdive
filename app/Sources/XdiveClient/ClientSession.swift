@@ -695,28 +695,29 @@ public final class ClientSession {
     /// with the person's screen, and nothing an AI does on its desktop can land there.
     private var desktopSessions: [String: ClientSession] = [:]
     private var desktopsWatch: AnyCancellable?
-    private var toldDesktops: [String: [String]] = [:]
+    private var toldDesktops: [String: Told] = [:]
+    private struct Told: Equatable { let of: [String], theirs: Bool }
 
     /// Tells the service which desktops there are and whose, whenever that changes.
     private func watchDesktops() {
         guard config.desktopID == nil else { return }
         MainActor.assumeIsolated {
-            toldDesktops = ["": []]  // a new service knows nothing yet
+            toldDesktops = ["": Told(of: [], theirs: false)]  // a new service knows nothing yet
             desktopsWatch = AIDesktops.shared.$all.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.tellDesktops() }
         }
     }
 
     private func tellDesktops() {
-        let now: [String: [String]] = MainActor.assumeIsolated {
+        let now: [String: Told] = MainActor.assumeIsolated {
             Dictionary(uniqueKeysWithValues: AIDesktops.shared.all.compactMap { desktop in
                 if case .failed = desktop.state { return nil }
-                return desktop.ownerID.map { (desktop.id, [$0] + (desktop.ownerSession.map { [$0] } ?? [])) }
+                return desktop.ownerID.map { (desktop.id, Told(of: [$0] + (desktop.ownerSession.map { [$0] } ?? []), theirs: desktop.isTheirs)) }
             })
         }
         guard now != toldDesktops, !stopped else { return }
         toldDesktops = now
         for gone in Array(desktopSessions.keys) where now[gone] == nil { rest(gone) }
-        let rows: [JSONValue] = now.map { .object(["id": .string($0.key), "of": .array($0.value.map(JSONValue.string))]) }
+        let rows: [JSONValue] = now.map { .object(["id": .string($0.key), "of": .array($0.value.of.map(JSONValue.string)), "theirs": .bool($0.value.theirs)]) }
         connection.send(Envelope(type: EventType.desktops, session: sessionID, ts: clock.now(), data: .object(["desktops": .array(rows)])))
     }
 

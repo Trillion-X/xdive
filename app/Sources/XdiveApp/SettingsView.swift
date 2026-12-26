@@ -216,6 +216,7 @@ enum SettingsHelpCatalog {
         id: "settings.share-scope",
         title: "What leaves this computer",
         summary: "Whole screen lets agents help across any open window. Private mode shares only one chosen app and blacks out everything else."
+            + (AIDesktops.areOn ? " An AI with a desktop you gave it still sees that one, and asks you before it opens another app there." : "")
     )
 
     static let modelSeesXdive = SettingHelpContent(

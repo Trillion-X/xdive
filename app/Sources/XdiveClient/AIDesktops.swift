@@ -20,6 +20,8 @@ public struct AIDesktop: Identifiable, Equatable, Sendable {
     public var name: String
     /// The person gave it this name. Else it is called what its AI is called now.
     public var isNamed = true
+    /// The person made it, or gave it a window with their own hand. Then it stays while they show AIs only one app.
+    public var isTheirs = false
     /// The AI it belongs to, by the id or name that AI goes by. Nil while it waits for one.
     public var ownerID: String?
     /// The chat of that AI. It may have several connections, and the room shows only the newest.
@@ -155,9 +157,9 @@ public final class AIDesktops: ObservableObject {
 
     /// Takes its place in the list at once, as starting. `ready` waits until it can be used.
     @discardableResult
-    public func open(name: String?, ownerID: String? = nil, ownerName: String? = nil, session: String? = nil, width: Int = 1280, height: Int = 800) -> String {
+    public func open(name: String?, ownerID: String? = nil, ownerName: String? = nil, session: String? = nil, width: Int = 1280, height: Int = 800, byPerson: Bool = false) -> String {
         let desktop = AIDesktop(id: "desktop:\(UUID().uuidString)", name: name ?? ownerName.map(ActiveActors.shortName) ?? "Desktop", isNamed: name != nil,
-                                ownerID: ownerID, ownerSession: session, ownerName: ownerName)
+                                isTheirs: byPerson, ownerID: ownerID, ownerSession: session, ownerName: ownerName)
         all.append(desktop)
         recognise(desktop)
         starts[desktop.id] = Task { await start(desktop, width: width, height: height) }
@@ -383,6 +385,8 @@ public final class AIDesktops: ObservableObject {
     // MARK: - Whose hands
 
     public nonisolated static let personIsIn = "the person is using your desktop now. Wait: you'll get a message when they hand it back."
+
+    public func personGave(_ id: String) { change(id) { $0.isTheirs = true } }
 
     public func stepIn(_ id: String) { change(id) { $0.personIsIn = true } }
 

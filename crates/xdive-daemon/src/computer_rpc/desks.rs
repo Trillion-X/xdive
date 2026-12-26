@@ -33,6 +33,8 @@ pub(super) struct Desk {
     id: String,
     /// The connection of its AI and the chat that is, in every spelling. Never its name: two chats can have the same one.
     of: Vec<String>,
+    /// The person made it, or gave it a window with their own hand.
+    is_theirs: bool,
     /// There while the app looks at it.
     hub: Option<Arc<ComputerRpcHub>>,
     asked_at: Instant,
@@ -48,7 +50,7 @@ impl ComputerRpcHub {
         self.desks.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `desktops`: what the app has open now, `[{id, of: [who]}]`.
+    /// `desktops`: what the app has open now, `[{id, of: [who], theirs}]`.
     pub fn know_desks(&self, data: &Value) {
         let mut desks = self.desks();
         let mut before = std::mem::take(&mut *desks);
@@ -57,7 +59,7 @@ impl ComputerRpcHub {
             let of = spellings(row["of"].as_array().into_iter().flatten().filter_map(Value::as_str));
             let known = before.iter().position(|desk| desk.id == id).map(|at| before.swap_remove(at));
             let (hub, asked_at) = known.map_or((None, Instant::now()), |desk| (desk.hub, desk.asked_at));
-            desks.push(Desk { id: id.to_string(), of, hub, asked_at });
+            desks.push(Desk { id: id.to_string(), of, is_theirs: row["theirs"] == true, hub, asked_at });
         }
         drop(desks);
         self.desk_cv.notify_all();
@@ -97,7 +99,10 @@ impl ComputerRpcHub {
     /// The screen of whoever asks: their own desktop when they have one, else the one everybody shares.
     pub fn screen_of(self: &Arc<Self>, state: &DaemonState, req: &Map<String, Value>) -> Result<Arc<ComputerRpcHub>, DaemonError> {
         let Some(id) = self.desk_of(state, req) else { return Ok(Arc::clone(self)) };
-        self.lock().may_look_at(None)?;
+        // "One app" is the person's word that AIs see nothing else. Only a desktop they gave themselves stays open then.
+        if !self.desks().iter().any(|desk| desk.id == id && desk.is_theirs) {
+            self.lock().may_look_at(None)?;
+        }
         let mut desks = self.desks();
         let deadline = Instant::now() + Duration::from_millis(MS_TO_OPEN);
         let mut has_asked = false;
@@ -133,6 +138,13 @@ impl ComputerRpcHub {
         for id in rests {
             self.tell_app("desktop.rest", json!({ "id": id }));
         }
+    }
+
+    /// While "One app" is on, an AI asks before it opens another app on its desktop. Then this is that one app, empty while they
+    /// have not chosen it yet.
+    pub(super) fn one_app_beside(&self, app: &str) -> Option<String> {
+        let only = self.person.upgrade()?.lock().only_app.clone()?;
+        (!only.eq_ignore_ascii_case(app.trim())).then_some(only)
     }
 
     /// The hubs of the desktops the app looks at now.
@@ -305,6 +317,30 @@ mod tests {
         let seen: Vec<String> = seen.try_iter().collect();
         assert!(seen.iter().any(|said| said.starts_with("confirm.request")), "{seen:?}");
         assert!(!seen.iter().any(|said| said.starts_with("computer.commands")), "nothing is done on the person's screen: {seen:?}");
+    }
+
+    #[test]
+    fn with_one_app_a_desktop_stays_and_another_app_on_it_is_asked_about() {
+        let (state, seen) = app(false);
+        let all = state.computer_rpc();
+        all.sync_confirmations(false); // "Ask before risky actions" is off, and it is asked all the same
+        let opens = |app: &str| {
+            let ask = json!({ "client": "mcp_nova", "lines": [format!("open \"{app}\"")], "confirm_timeout_ms": 2000 });
+            let ask = ask.as_object().unwrap();
+            let answer = all.screen_of(&state, ask).unwrap().op_act(&state, ask).unwrap();
+            assert!(answer[0].as_str().unwrap().contains("(ok"), "{answer}");
+            seen.try_iter().filter(|said| said.starts_with("confirm.request")).collect::<Vec<_>>()
+        };
+        all.sync_share(Some("app"), Some("Mail"));
+        assert!(sees(&state, "mcp_nova").unwrap_err().contains("only Mail"), "one it got by itself is closed");
+        all.know_desks(&json!({ "desktops": [{ "id": "d1", "of": ["present:mcp_nova"], "theirs": true }] }));
+        assert_eq!(sees(&state, "mcp_nova"), Ok(11), "the desktop they gave it stays");
+        assert_eq!(opens("Notes"), ["confirm.request Open \"Notes\" on its own desktop (you show AIs only Mail)"]);
+        assert!(opens("mail").is_empty(), "the app they picked");
+        all.sync_share(Some("app"), None);
+        assert_eq!(opens("Notes"), ["confirm.request Open \"Notes\" on its own desktop (you show AIs only one app)"]);
+        all.sync_share(Some("screen"), None);
+        assert!(opens("Notes").is_empty(), "with the whole screen shown it need not ask");
     }
 
     #[test]

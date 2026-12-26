@@ -446,7 +446,7 @@ final class SurfaceViewerController: ObservableObject {
     @discardableResult
     func newDesktop(name: String, owner: ActorSeen?) -> String {
         makingNew = false
-        return surfaceHub.desktops.open(name: name, ownerID: owner?.id, ownerName: owner?.name, session: owner?.sessionId)
+        return surfaceHub.desktops.open(name: name, ownerID: owner?.id, ownerName: owner?.name, session: owner?.sessionId, byPerson: true)
     }
 
     /// The first AI here that has no desktop yet.
@@ -508,6 +508,7 @@ final class SurfaceViewerController: ObservableObject {
             made.map(desktops.close)
             return false
         }
+        desktops.personGave(id)
         if let desktop = desktops[id], let owner = owner(of: desktop) {
             _ = await appState?.steerActor(owner, text: """
                 I put my \(window.appName) window on your own desktop, "\(desktop.name)". Work in it there: \

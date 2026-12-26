@@ -524,7 +524,13 @@ impl Call<'_> {
         if aim.is_unknown && action == "allow" && rule.as_ref().is_none_or(|(decision, _)| decision != "auto") {
             (action, reason) = ("confirm".to_string(), "xdive can't tell what is there".to_string());
         }
-        if action == "confirm" && !self.confirmations && !is_tainted && !always_asks {
+        // A web address opens nothing on a desktop: the app says how to do it there.
+        let beside = line.text.as_deref().filter(|name| line.verb == "open" && !name.contains("://")).and_then(|name| self.hub.one_app_beside(name));
+        let beside = beside.filter(|_| action != "deny" && rule.as_ref().is_none_or(|(decision, _)| decision != "auto"));
+        if let Some(only) = &beside {
+            (action, reason) = ("confirm".to_string(), format!("one app: {}", if only.is_empty() { "one app" } else { only }));
+        }
+        if action == "confirm" && !self.confirmations && !is_tainted && !always_asks && beside.is_none() {
             action = "allow".to_string();
         }
         // The owner's own rules come last: nothing above can loosen them.
@@ -752,6 +758,7 @@ fn question(line: &Line, aim: &Aim, on: Option<&str>, app: Option<&String>, why:
     let why = match why.split_once(": ") {
         Some(("your rule", _)) => format!(" ({why})"),
         Some(("quits or closes", _)) => " (quits or closes)".to_string(),
+        Some(("one app", only)) => format!(" on its own desktop (you show AIs only {only})"),
         _ => String::new(),
     };
     format!("{does}{place}{why}")

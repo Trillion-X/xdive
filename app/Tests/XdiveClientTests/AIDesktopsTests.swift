@@ -63,6 +63,15 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         #expect(desktops.desktop(ownedBy: "nova")?.id == id)
     }
 
+    /// While they show AIs only one app, what an AI got by itself is closed. What they gave stays.
+    @Test func aDesktopIsThePersonsWhenTheyMadeItOrGaveItAWindow() {
+        let (desktops, _, _) = make()
+        let its = desktops.open(name: nil, ownerID: "nova"), made = desktops.open(name: "Inbox", ownerID: "kai", byPerson: true)
+        #expect(desktops[its]?.isTheirs == false && desktops[made]?.isTheirs == true)
+        desktops.personGave(its)
+        #expect(desktops[its]?.isTheirs == true)
+    }
+
     /// macOS keeps a note about every screen it ever saw. 171 of them brought a Mac to a standstill (Dec 24 2026).
     @Test func howeverManyDesktopsThereEverWereMacOSKnowsOnlyAsManyScreensAsWereOpenAtOnce() async {
         let (first, firstMac, _) = make(), (second, secondMac, _) = make()
