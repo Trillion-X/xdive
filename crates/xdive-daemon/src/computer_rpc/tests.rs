@@ -50,6 +50,10 @@ struct Pretended {
     looked_in: Value,
     /// Why it does not draw the next marks.
     draws_not: VecDeque<Value>,
+    /// How big the picture is that the last mark was measured in.
+    measured_in: Value,
+    /// The person hasn't let it read names yet.
+    reads_no_names: bool,
     /// Why it does not change the cursors.
     changes_not: Option<&'static str>,
     seen: Vec<String>,
@@ -194,6 +198,9 @@ impl App {
 impl Pretended {
     fn hears(&mut self, what: &str, data: &Value, hub: &ComputerRpcHub) {
         match what {
+            "ax.query" if self.reads_no_names => {
+                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "error": "accessibility_off", "elements": [], "frame": [1280, 827] }));
+            }
             "ax.query" => {
                 self.lists += 1;
                 self.looked_in = data["app"].clone();
@@ -234,6 +241,7 @@ impl Pretended {
             "mark.show" => {
                 let marks: Vec<Value> = data["marks"].as_array().unwrap().iter().map(|mark| {
                     self.seen.push(drawn(mark));
+                    self.measured_in = mark["at"][0]["of"].clone();
                     let mut answer = self.draws_not.pop_front().unwrap_or(json!({ "ok": true }));
                     answer["id"] = mark["id"].clone();
                     answer
@@ -1159,6 +1167,20 @@ fn only_the_persons_own_app_may_show_a_screen() {
     assert_eq!(asks(&"a".repeat(43), &token)["error"].as_str(), not_its, "a proof for something else opens nothing here");
     assert_eq!(refused(&state, None, json!({ "session": "pretended" })).as_deref(), not_its);
     assert_eq!(asks(&nonce, &token)["value"]["owner_proof"], json!(crate::ws::owner_proof(&token, crate::hub_ops::OWNER_BRAIN_ROLE, &nonce)));
+}
+
+/// The app turns a place into points of the screen with the size of the picture it was measured in. Without that, a stroke of an AI
+/// landed far from where it was meant, for everybody who hadn't let xDive look at their screen yet.
+#[test]
+fn a_place_says_how_big_the_picture_is_that_it_was_measured_in() {
+    let right_half = json!({ "draw": "M 0 0 L 9 9", "box": [50, 0, 50, 100] });
+    for (reads_no_names, [wide, high]) in [(false, [1000, 800]), (true, [1728, 1117])] {
+        let app = App::open(bank());
+        app.is().reads_no_names = reads_no_names;
+        let (told, drew) = app.mark(right_half.clone());
+        assert_eq!(drew, [format!("draw {} 0 {} {high} draw \"M 0 0 L 9 9\"", wide / 2, wide / 2)], "{told}");
+        assert_eq!(app.is().measured_in, json!([wide, high]));
+    }
 }
 
 #[test]

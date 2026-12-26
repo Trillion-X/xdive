@@ -439,7 +439,8 @@ impl Drawing<'_> {
             called = format!("that part of {called}");
         }
         let [x, y, w, h] = rect;
-        let mut wire = json!({ "x": x, "y": y, "w": w, "h": h });
+        // `of`: the picture this was measured in. The app's newest may have another size, and there may be none here yet.
+        let mut wire = json!({ "x": x, "y": y, "w": w, "h": h, "of": [width, height] });
         if let Some((table, n)) = found.as_ref().and_then(ResolvedTarget::handle) {
             (wire["table"], wire["n"]) = (json!(table), json!(n));
         }

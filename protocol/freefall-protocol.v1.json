@@ -4757,6 +4757,18 @@
             "string",
             "null"
           ]
+        },
+        "of": {
+          "description": "How wide and high the picture is that this was measured in. Absent: the newest one.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
         }
       }
     },
@@ -4824,6 +4836,18 @@
             "null"
           ]
         },
+        "view": {
+          "description": "How wide and high the field is that draw was drawn in. Absent: 100 by 100.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
         "seconds": {
           "type": [
             "number",
@@ -4881,6 +4905,34 @@
               "says": "The Send button"
             }
           ]
+        },
+        {
+          "cmd_id": "m_3",
+          "by": "claude",
+          "marks": [
+            {
+              "id": "b",
+              "kind": "draw",
+              "at": [
+                {
+                  "x": 156,
+                  "y": 49,
+                  "w": 1416,
+                  "h": 883,
+                  "of": [
+                    1728,
+                    1117
+                  ]
+                }
+              ],
+              "draw": "M 0 0 L 1416 883",
+              "view": [
+                1416,
+                883
+              ],
+              "says": "A line across the drawing"
+            }
+          ]
         }
       ]
     },
@@ -4911,12 +4963,35 @@
           "items": {
             "type": "string"
           }
+        },
+        "in": {
+          "description": "Only the marks whose middle lies here: x, y, width and height, in the points all screens share.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "minItems": 4,
+          "maxItems": 4
         }
       },
       "examples": [
         {
           "cmd_id": "m_2",
           "by": "claude"
+        },
+        {
+          "cmd_id": "m_4",
+          "by": "claude",
+          "ids": [],
+          "in": [
+            156,
+            49,
+            1416,
+            883
+          ]
         }
       ]
     },

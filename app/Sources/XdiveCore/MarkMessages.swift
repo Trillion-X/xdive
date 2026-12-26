@@ -6,6 +6,8 @@ public struct MarkSpotWire: Codable, Equatable, Sendable {
     public var y: Double
     public var w: Double
     public var h: Double
+    /// How wide and high the picture is that this was measured in. Absent: the newest one.
+    public var of: [Double]?
     /// The table and number of the thing the rectangle is on. The rectangle may be only a part of that thing.
     public var table: String?
     public var n: Int?

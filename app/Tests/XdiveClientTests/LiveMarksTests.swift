@@ -329,6 +329,18 @@ final class MarkCount: @unchecked Sendable {
         #expect(mark.seconds == 6 && mark.number == 2)
     }
 
+    /// Before xDive may look at the screen the service has no picture of it, and measures in one of another size than the app would.
+    @Test func aPlaceLiesWhereItWasMeasured() throws {
+        let screen = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1728, heightPt: 1117, scale: 2)
+        let session = ClientSession(config: SessionConfig()), newest = Mapping(shotW: 1280, shotH: 827, display: screen)
+        func isTheRightHalf(_ text: String) throws -> Bool {
+            let place = session.markSource(try JSONDecoder().decode(MarkSpotWire.self, from: Data(text.utf8)), newest).rect
+            return abs(place.minX - 864) < 1 && place.minY < 1 && abs(place.maxX - 1728) < 1 && abs(place.maxY - 1117) < 1
+        }
+        #expect(try isTheRightHalf(#"{ "x": 864, "y": 0, "w": 864, "h": 1117, "of": [1728, 1117] }"#))
+        #expect(try isTheRightHalf(#"{ "x": 640, "y": 0, "w": 640, "h": 827 }"#), "in the newest picture, when it doesn't say")
+    }
+
     @Test func theMarkClearExampleOfTheContractDecodes() throws {
         let text = #"{ "cmd_id": "c_1", "by": "chat-Ada", "ids": ["m12"] }"#
         let clear = try JSONDecoder().decode(MarkClear.self, from: Data(text.utf8))
