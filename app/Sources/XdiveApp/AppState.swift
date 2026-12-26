@@ -1499,16 +1499,10 @@ final class AppState: ObservableObject {
             guard let self else { return }
             if type == "item:put" { itemsDrawn += 1 }
             if type == "decision:respond" {
-                if (payload["choice_kind"] as? String) == "jump_to_worker",
-                   let workerID = payload["worker_id"] as? String,
-                   !workerID.isEmpty {
-                    let matched = self.actors.first(where: {
-                        $0.id.caseInsensitiveCompare(workerID) == .orderedSame
-                            || $0.name.caseInsensitiveCompare(workerID) == .orderedSame
-                    })
-                    self.onOpenSurfaceViewer?(matched.map { [$0] } ?? self.actors)
-                }
+                guard let id = payload["decision_id"] as? String, let choice = payload["choice_id"] as? String else { return }
+                let modality = payload["modality"] as? String ?? "click"
                 Task { @MainActor [weak self] in
+                    await self?.respondToDecision(id: id, choice: choice, modality: modality)
                     await self?.refreshPendingDecisions()
                 }
             } else if type == "worker:focus",

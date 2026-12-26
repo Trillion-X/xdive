@@ -378,8 +378,7 @@ extension AppState {
     }
 
     /// 1-click decision response directly from Swift:
-    /// optimistically removes the decision from `pendingDecisions` and POSTs to
-    /// `POST /api/decisions/<id>/respond` (with fallback to `POST /api/decisions/respond`).
+    /// takes the question away at once, and brings it back when the service didn't take the answer.
     @MainActor
     @discardableResult
     func respondToDecision(id: String, choice: String, modality: String = "click") async -> Bool {
@@ -387,8 +386,8 @@ extension AppState {
         let choiceID = choice.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !decisionID.isEmpty, !choiceID.isEmpty else { return false }
 
-        let previous = pendingDecisions
-        let targetDecision = previous.first(where: { $0.id == decisionID })
+        let place = pendingDecisions.firstIndex(where: { $0.id == decisionID })
+        let targetDecision = place.map { pendingDecisions[$0] }
 
         respondingDecisionIDs.insert(decisionID)
         defer { respondingDecisionIDs.remove(decisionID) }
@@ -406,56 +405,20 @@ extension AppState {
             onOpenSurfaceViewer?(matched.map { [$0] } ?? actors)
         }
 
-        let payload: [String: Any] = [
+        // Over the socket, because there the service knows that it is this app that asks. Nobody else answers for the person.
+        let reply = await askService([
+            "op": "decision_respond",
             "decision_id": decisionID,
             "choice_id": choiceID,
-            "choice": choiceID,
             "modality": modality,
             "actor": "actor:local",
-        ]
-        guard let body = try? JSONSerialization.data(withJSONObject: payload, options: []) else {
-            pendingDecisions = previous
-            return false
+        ])
+        let answered = reply != nil && reply?["ok"] as? Bool != false
+        // Only this one comes back: others may have been answered or asked meanwhile.
+        if !answered, let place, let targetDecision, !pendingDecisions.contains(where: { $0.id == decisionID }) {
+            pendingDecisions.insert(targetDecision, at: min(place, pendingDecisions.count))
         }
-
-        let encodedID = decisionID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? decisionID
-        let primaryURL = Self.decisionsEndpointURL(
-            base: coordinatorDecisionsBaseURL,
-            path: "api/decisions/\(encodedID)/respond"
-        )
-
-        do {
-            let statusCode = try await postDecisionResponse(to: primaryURL, body: body)
-            if (200..<300).contains(statusCode) {
-                return true
-            }
-            if statusCode == 404 || statusCode == 405 {
-                let fallbackURL = Self.decisionsEndpointURL(
-                    base: coordinatorDecisionsBaseURL,
-                    path: "api/decisions/respond"
-                )
-                let fallbackCode = try await postDecisionResponse(to: fallbackURL, body: body)
-                if (200..<300).contains(fallbackCode) || fallbackCode == 404 {
-                    return (200..<300).contains(fallbackCode)
-                }
-            }
-            pendingDecisions = previous
-            return false
-        } catch {
-            pendingDecisions = previous
-            return false
-        }
-    }
-
-    private func postDecisionResponse(to url: URL, body: Data) async throws -> Int {
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 2.0
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.httpBody = body
-        let (_, response) = try await performDecisionsRequest(req)
-        return (response as? HTTPURLResponse)?.statusCode ?? 200
+        return answered
     }
 
     private func performDecisionsRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {

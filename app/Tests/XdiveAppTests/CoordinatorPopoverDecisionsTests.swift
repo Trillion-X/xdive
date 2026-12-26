@@ -110,7 +110,7 @@ struct CoordinatorPopoverDecisionsTests {
         #expect(coord.peerName(matching: actors) == "A peer")
     }
 
-    @Test func refreshAndRespondToDecisionUpdateOptimisticallyAndPostToRespondRoute() async throws {
+    @Test func aQuestionIsReadOnceAndAnsweredOverTheSocket() async throws {
         let (state, store, suite) = try makeIsolatedState()
         defer { store.removePersistentDomain(forName: suite) }
         state.decisionsBaseURLOverride = URL(string: "http://127.0.0.1:8765/")!
@@ -160,52 +160,42 @@ struct CoordinatorPopoverDecisionsTests {
         await state.refreshPendingDecisions()
         #expect(changes == 0, "identical /api/decisions poll must not trigger redundant SwiftUI updates")
 
-        // 3. respondToDecision removes optimistically and calls POST /api/decisions/{id}/respond
+        // 3. An answer takes the question away at once and goes over the socket, not over the web address
+        let requestsBefore = capturedRequests.count
+        var asked: [[String: Any]] = []
+        state.controlSocketSend = { _, payload, _ in
+            asked.append(payload)
+            return ["value": ["ok": true]]
+        }
         let ok = await state.respondToDecision(id: "dec-101", choice: "approve")
         #expect(ok == true)
         #expect(state.pendingDecisions.isEmpty)
-        let postReq = try #require(capturedRequests.last)
-        #expect(postReq.method == "POST")
-        #expect(postReq.path == "/api/decisions/dec-101/respond")
-        #expect(postReq.body?["decision_id"] as? String == "dec-101")
-        #expect(postReq.body?["choice_id"] as? String == "approve")
-        #expect(postReq.body?["choice"] as? String == "approve")
+        #expect(asked.count == 1)
+        #expect(asked.first?["op"] as? String == "decision_respond")
+        #expect(asked.first?["decision_id"] as? String == "dec-101")
+        #expect(asked.first?["choice_id"] as? String == "approve")
+        #expect(capturedRequests.count == requestsBefore)
     }
 
-    @Test func respondToDecisionFallsBackToFlatRespondRouteAndRollsBackOnServerError() async throws {
+    @Test func aQuestionComesBackWhenTheServiceDidNotTakeTheAnswer() async throws {
         let (state, store, suite) = try makeIsolatedState()
         defer { store.removePersistentDomain(forName: suite) }
-        state.decisionsBaseURLOverride = URL(string: "http://127.0.0.1:8765/")!
+        let item = CoordinatorDecisionItem(id: "dec-refused", title: "Merge PR #42?")
 
-        let item = CoordinatorDecisionItem(id: "dec-fallback", title: "Merge PR #42?")
         state.pendingDecisions = [item]
-
-        var paths: [String] = []
-        state.decisionsTransport = { req in
-            let path = req.url?.path ?? ""
-            paths.append(path)
-            if path == "/api/decisions/dec-fallback/respond" {
-                let notFound = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
-                return (Data(), notFound)
-            }
-            let okResp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-            return (#"{"ok":true}"#.data(using: .utf8)!, okResp)
-        }
-
-        let fallbackOK = await state.respondToDecision(id: "dec-fallback", choice: "approve")
-        #expect(fallbackOK == true)
-        #expect(paths == ["/api/decisions/dec-fallback/respond", "/api/decisions/respond"])
-        #expect(state.pendingDecisions.isEmpty)
-
-        // Server 500 error rolls back optimistic removal so the decision is not silently lost
-        state.pendingDecisions = [item]
-        state.decisionsTransport = { req in
-            let errResp = HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
-            return (Data(), errResp)
-        }
-        let failed = await state.respondToDecision(id: "dec-fallback", choice: "approve")
-        #expect(failed == false)
+        state.controlSocketSend = { _, _, _ in throw BrainControlSocketError.serverError("Only the person can answer a question.") }
+        #expect(await state.respondToDecision(id: "dec-refused", choice: "approve") == false)
         #expect(state.pendingDecisions == [item])
+
+        // Another one that was answered meanwhile stays away, and a new one stays.
+        let (other, new) = (CoordinatorDecisionItem(id: "dec-other", title: "Lunch?"), CoordinatorDecisionItem(id: "dec-new", title: "Tea?"))
+        state.pendingDecisions = [other, item]
+        state.controlSocketSend = { _, _, _ in
+            await MainActor.run { state.pendingDecisions = [new] }
+            throw URLError(.cannotConnectToHost)
+        }
+        #expect(await state.respondToDecision(id: "dec-refused", choice: "approve") == false)
+        #expect(state.pendingDecisions == [new, item])
     }
 
     @Test func popoverRendersEqualPeersAndPeerAttributedDecisionCardCleanly() throws {
