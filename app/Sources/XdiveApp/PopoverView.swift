@@ -1564,9 +1564,6 @@ struct PopoverView: View {
                     .font(.system(size: 12, weight: state.showsAllRooms ? .semibold : .regular))
                     .foregroundStyle(P.ink)
                 Spacer(minLength: 4)
-                Text("\(ActiveActors.strip(from: state.actors, connectedNames: connectedActorNames).visible.count)")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(P.ink3)
             }
             .padding(.leading, 8)
             .padding(.trailing, ScreenLookControlMetrics.height + 6)
