@@ -29,6 +29,8 @@ public struct MarkWire: Codable, Equatable, Sendable {
     public var number: Int?
     /// An SVG path, for a drawing.
     public var draw: String?
+    /// How wide and high the field is that `draw` was drawn in. Absent: 100 by 100.
+    public var view: [Double]?
     /// Absent: the mark stays.
     public var seconds: Double?
     /// The sentence for somebody who cannot see the mark.

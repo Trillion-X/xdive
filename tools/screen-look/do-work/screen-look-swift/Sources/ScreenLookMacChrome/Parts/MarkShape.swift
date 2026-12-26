@@ -197,13 +197,15 @@ public struct MarkShape: Equatable, Sendable {
         return ink([evenly(smooth(kept), look)], look)
     }
 
-    /// An SVG path (`d`), its 0...100 by 0...100 field fitted into `box` (uniform scale, centred). Nil when the text is not a path.
-    public static func path(_ d: String, in box: CGRect, _ look: MarkLook) -> MarkShape? {
+    /// An SVG path (`d`), the field it was drawn in (`view`, or 100 by 100) fitted into `box` (uniform scale, centred). Nil when the
+    /// text is not a path.
+    public static func path(_ d: String, view: CGSize? = nil, in box: CGRect, _ look: MarkLook) -> MarkShape? {
         guard let pieces = MarkPath.pieces(d) else { return nil }
-        guard valid(box), box.width > 0, box.height > 0 else { return .empty }
-        let scale = min(box.width, box.height) / 100
+        let view = view ?? CGSize(width: 100, height: 100)
+        guard valid(box), box.width > 0, box.height > 0, view.width > 0, view.height > 0 else { return .empty }
+        let scale = min(box.width / view.width, box.height / view.height)
         func place(_ point: CGPoint) -> CGPoint {
-            CGPoint(x: box.midX + (point.x - 50) * scale, y: box.midY + (point.y - 50) * scale)
+            CGPoint(x: box.midX + (point.x - view.width / 2) * scale, y: box.midY + (point.y - view.height / 2) * scale)
         }
         var strokes: [[CGPoint]] = []
         var left = mostPoints

@@ -82,7 +82,7 @@
       "daemon_op": "mark",
       "mcp_exposed": true,
       "unasked": true,
-      "description": "Draws on the person's screen to show them what you mean. Put the words you see on the thing in at, like \"Send\", and your cursor circles it. kind gives another shape, to draws an arrow to a second thing, text adds words. The mark stays on its thing when that moves, and goes away after 6 seconds unless you set keep. It never presses anything. The answer says what was marked, or why nothing was, with the closest names.",
+      "description": "Draws on the person's screen to show them what you mean. Put the words you see on the thing in at, like \"Send\", and your cursor circles it. kind gives another shape, to draws an arrow to a second thing, text adds words. To draw on a picture you got, give its size in view and its place on the screen in box, and every line lies where it lies in the picture. The mark stays on its thing when that moves, and goes away after 6 seconds unless you set keep. It never presses anything. The answer says what was marked, or why nothing was, with the closest names.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -141,7 +141,14 @@
           },
           "draw": {
             "type": "string",
-            "description": "Your own shape as an SVG path, like \"M 0 0 L 100 50\". It is fitted onto at, or onto box."
+            "description": "Your own shape as an SVG path, like \"M 0 0 L 100 50\", in a field of 100 by 100. The field lies in the middle of at or box, as big as fits."
+          },
+          "view": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "The width and height of the field you drew in, like [1180, 764], when it is not 100 by 100."
           },
           "marks": {
             "type": "array",

@@ -90,6 +90,8 @@ struct Asked {
     near: Option<String>,
     text: Option<String>,
     path: Option<String>,
+    /// How wide and high the field is that the path was drawn in. 100 by 100 without it.
+    view: Option<[f64; 2]>,
     keep: bool,
     /// There is no such kind.
     unknown: Option<String>,
@@ -112,6 +114,7 @@ impl Asked {
         let (mut at, mut to) = (things(req.get("at"))?, things(req.get("to"))?);
         let part = req.get("box").filter(|part| !part.is_null()).map(part).transpose()?;
         let path = text(req, "draw").map(String::from);
+        let view = req.get("view").filter(|view| !view.is_null() && path.is_some()).map(view).transpose()?;
         let words = text(req, "text").map(|words| words.split_whitespace().collect::<Vec<_>>().join(" "));
         let longest = rows().longest_text;
         let words = words.map(|words| if words.chars().count() > longest { format!("{}…", words.chars().take(longest - 1).collect::<String>().trim_end()) } else { words });
@@ -143,12 +146,14 @@ impl Asked {
             near: text(req, "near").map(String::from),
             text: words,
             path,
+            view,
             keep: kind.keeps || yes(req, "keep"),
             unknown: named.filter(|word| self::kind(word).is_none()).map(String::from),
         };
         match kind.needs.iter().find(|field| !asked.has(field)) {
             Some(field) => Err(format!("Give {}.", rows().fields[field])),
             None if asked.path.as_ref().is_some_and(|path| path.len() > LONGEST_PATH || !path.starts_with(['M', 'm'])) => Err(rows().refusals["unreadable"].clone()),
+            None if asked.view.is_none() && asked.path.as_deref().is_some_and(leaves_its_square) => Err(GIVE_VIEW.to_string()),
             None => Ok(asked),
         }
     }
@@ -200,6 +205,20 @@ pub(super) fn part(value: &Value) -> Result<[f64; 4], String> {
     let part: Option<[f64; 4]> = numbers.and_then(|all| all.try_into().ok()).filter(|part: &[f64; 4]| part[2] > 0.0 && part[3] > 0.0);
     let part = part.ok_or("Give box as left, top, width and height in percent, like [50, 0, 50, 100] for the right half.")?;
     Ok(if part.iter().all(|n| *n <= 1.0) { part.map(|n| n * 100.0) } else { part })
+}
+
+const GIVE_VIEW: &str = "Give view as the width and height draw was drawn in, like [1180, 764].";
+
+/// Numbers far beyond 100: it was drawn in a bigger field, and would go across the whole screen.
+fn leaves_its_square(path: &str) -> bool {
+    path.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter_map(|n| n.parse::<f64>().ok()).any(|n| n > 200.0)
+}
+
+/// `[1180, 764]`: a path was drawn in a field this wide and high.
+fn view(value: &Value) -> Result<[f64; 2], String> {
+    let numbers: Option<Vec<f64>> = value.as_array().and_then(|all| all.iter().map(Value::as_f64).collect());
+    let view: Option<[f64; 2]> = numbers.and_then(|all| all.try_into().ok()).filter(|view: &[f64; 2]| view.iter().all(|n| *n > 0.0));
+    view.ok_or_else(|| GIVE_VIEW.to_string())
 }
 
 /// That part of a place. Pixels are pixels of the picture, whatever they are a part of.
@@ -366,6 +385,7 @@ impl Drawing<'_> {
             ("text", text.map(|text| json!(text))),
             ("number", kind.counts.then(|| json!(step))),
             ("draw", mark.path.as_ref().map(|path| json!(path))),
+            ("view", mark.view.map(|view| json!(view))),
             ("seconds", (!mark.keep).then(|| json!(rows().seconds))),
         ] {
             if let Some(value) = value {
@@ -488,6 +508,17 @@ mod tests {
         }
         for fits in ["draw", "arrow", "circle", "box", "label"] {
             assert!(kind(fits).is_some(), "{fits}");
+        }
+    }
+
+    #[test]
+    fn a_path_says_what_field_it_was_drawn_in() {
+        let read = |mark: Value| Asked::read(mark.as_object().unwrap()).map(|asked| asked.view);
+        assert_eq!(read(json!({ "draw": "M 0 0 L 1180 764", "view": [1180, 764] })), Ok(Some([1180.0, 764.0])));
+        assert_eq!(read(json!({ "draw": "M 0 0 L 100 50 L -30 133.33" })), Ok(None));
+        assert_eq!(read(json!({ "draw": "M 0 339 Q 90 303 596 332" })), Err(GIVE_VIEW.to_string()), "it would go across the whole screen");
+        for wrong in [json!([1180]), json!([1180, 0]), json!("wide")] {
+            assert!(read(json!({ "draw": "M 0 0 L 9 9", "view": wrong })).is_err());
         }
     }
 

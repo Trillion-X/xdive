@@ -27,8 +27,9 @@ public struct NewMark {
     public var to: MarkSpot?
     public var text: String?
     public var number: Int?
-    /// The SVG path of a drawing.
+    /// The SVG path of a drawing, and the field it was drawn in.
     public var path: String?
+    public var view: CGSize?
     /// How long the mark stays once it is drawn. Nil: it stays.
     public var seconds: Double?
     public var says: String
@@ -55,6 +56,7 @@ public final class LiveMark: ObservableObject, Identifiable {
     public let name: String
     public let kind: MarkKind
     public let path: String?
+    fileprivate let view: CGSize?
     public let text: String?
     public let number: Int?
     public let says: String
@@ -87,13 +89,14 @@ public final class LiveMark: ObservableObject, Identifiable {
     fileprivate var finishedAt: Double?
     fileprivate var leavingSince: Double?
 
-    fileprivate init(id: String, by: String, name: String, kind: MarkKind, path: String?, text: String?, number: Int?, says: String,
+    fileprivate init(id: String, by: String, name: String, kind: MarkKind, path: String?, view: CGSize?, text: String?, number: Int?, says: String,
                      colour: Int, shape: MarkShape, thing: CGRect, toRect: CGRect?, spots: [MarkSpot], atCount: Int, stay: Double?) {
         self.id = id
         self.by = by
         self.name = name
         self.kind = kind
         self.path = path
+        self.view = view
         self.text = text
         self.number = number
         self.says = says
@@ -214,8 +217,8 @@ public final class LiveMarks: ObservableObject {
     private func makeMark(_ mark: NewMark, around: [CGRect]) -> LiveMark {
         let thing = mark.at.isEmpty ? noteRect() : mark.at.map(\.rect).reduce(CGRect.null) { $0.union($1) }
         let toRect = mark.to?.rect
-        let shape = build(kind: mark.kind, path: mark.path, seed: mark.id, thing: thing, to: toRect), who = who?(mark.by)
-        let made = LiveMark(id: mark.id, by: mark.by, name: who?.name ?? mark.by, kind: mark.kind, path: mark.path, text: mark.text,
+        let shape = build(kind: mark.kind, path: mark.path, view: mark.view, seed: mark.id, thing: thing, to: toRect), who = who?(mark.by)
+        let made = LiveMark(id: mark.id, by: mark.by, name: who?.name ?? mark.by, kind: mark.kind, path: mark.path, view: mark.view, text: mark.text,
                             number: mark.number, says: mark.says, colour: who?.colour ?? 0, shape: shape, thing: thing,
                             toRect: toRect, spots: mark.at + (mark.to.map { [$0] } ?? []), atCount: mark.at.count, stay: mark.seconds)
         made.wordsSize = mark.text.map { MarkWords.size($0, card: card) } ?? .zero
@@ -224,7 +227,7 @@ public final class LiveMarks: ObservableObject {
     }
 
     /// The ink for a kind of mark: round `thing`, or from `thing` to `to`.
-    private func build(kind: MarkKind, path: String?, seed: String, thing: CGRect, to: CGRect?) -> MarkShape {
+    private func build(kind: MarkKind, path: String?, view: CGSize?, seed: String, thing: CGRect, to: CGRect?) -> MarkShape {
         switch kind {
         case .circle: return MarkShape.circle(thing, seed: seed, look)
         case .box: return MarkShape.box(thing, seed: seed, look)
@@ -233,7 +236,7 @@ public final class LiveMarks: ObservableObject {
         case .cross: return MarkShape.cross(thing, look)
         case .cover: return MarkShape.cover(thing, look)
         case .arrow, .line: return MarkShape.line(from: thing, to: to ?? thing, arrow: kind == .arrow, look)
-        case .draw: return path.flatMap { MarkShape.path($0, in: thing, look) } ?? .empty
+        case .draw: return path.flatMap { MarkShape.path($0, view: view, in: thing, look) } ?? .empty
         case .label, .step: return .empty
         }
     }
@@ -378,7 +381,7 @@ public final class LiveMarks: ObservableObject {
         let resized = abs(thing.width - mark.thing.width) > resize || abs(thing.height - mark.thing.height) > resize
         let isLine = mark.kind == .arrow || mark.kind == .line
         if resized || (isLine && to != mark.toRect) {
-            mark.shape = build(kind: mark.kind, path: mark.path, seed: mark.id, thing: thing, to: to)
+            mark.shape = build(kind: mark.kind, path: mark.path, view: mark.view, seed: mark.id, thing: thing, to: to)
         } else {
             mark.shape = mark.shape.moved(by: CGPoint(x: thing.minX - mark.thing.minX, y: thing.minY - mark.thing.minY))
         }

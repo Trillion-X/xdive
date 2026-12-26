@@ -91,7 +91,9 @@ extension ClientSession {
             return (MarkOutcome(id: id, ok: false, why: "unreadable"), nil)
         }
         let mark = NewMark(id: id, by: request.by, kind: request.mark.kind, at: spots, to: to, text: request.mark.text,
-                           number: request.mark.number, path: request.mark.draw, seconds: request.mark.seconds, says: request.mark.says)
+                           number: request.mark.number, path: request.mark.draw,
+                           view: request.mark.view.flatMap { $0.count == 2 ? CGSize(width: $0[0], height: $0[1]) : nil },
+                           seconds: request.mark.seconds, says: request.mark.says)
         return (MarkOutcome(id: id, ok: true), mark)
     }
 

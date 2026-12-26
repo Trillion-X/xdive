@@ -78,6 +78,18 @@ final class MarkCount: @unchecked Sendable {
         #expect(first.drawn == 1 && second.drawn == 1)
     }
 
+    @Test func aStrokeLiesWhereItLiesInThePicture() throws {
+        let day = MarkDay()
+        func ends(_ path: String, _ view: CGSize?) throws -> [CGPoint] {
+            day.marks.show([NewMark(id: path, by: "chat-Ada", kind: .draw, at: [MarkDay.spot(100, 50, 590, 382)], path: path, view: view, says: "Drawn")], now: day.now)
+            let line = try #require(day.marks.shown.last?.shape.strokes.first)
+            return [line[0], line[line.count - 1]]
+        }
+        #expect(try ends("M 0 0 L 1180 764", CGSize(width: 1180, height: 764)) == [CGPoint(x: 100, y: 50), CGPoint(x: 690, y: 432)])
+        // Without its size it was made in a square, and that lies in the middle.
+        #expect(try ends("M 0 0 L 100 100", nil) == [CGPoint(x: 204, y: 50), CGPoint(x: 586, y: 432)])
+    }
+
     @Test func marksOfTwoAIsAreDrawnAtTheSameTime() {
         let day = MarkDay()
         day.marks.lead = nil
