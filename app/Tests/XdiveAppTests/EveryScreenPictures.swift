@@ -313,6 +313,18 @@ struct EveryScreenPictures {
             }
         }
 
+        try await draw("small-faces", .none) {
+            VStack(spacing: 16) {
+                ForEach([20, 28], id: \.self) { size in
+                    HStack(spacing: 12) {
+                        ForEach(0..<9) { n in
+                            LivingActorAvatar(actorId: "character-\(n + 1)-pose", size: CGFloat(size), styleOverride: .illustratedCharacter)
+                        }
+                    }
+                }
+            }.padding(20).background(Color(nsColor: .underPageBackgroundColor))
+        }
+
         let suite = "ai.xdive.faces.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -403,11 +415,12 @@ struct EveryScreenPictures {
         let asks = BuddyModel(), tells = BuddyModel()
         asks.confirm = BuddyModel.Confirm(id: "send", summary: "Press \"Send\" in Mail", total: 20, start: BuddyModel.now - 7, who: "Claude Code")
         tells.tell("Your AIs can't click or type right now.", button: "Let them") {}
-        let mail = BuddyModel(), purchase = BuddyModel(), deletion = BuddyModel()
+        let mail = BuddyModel(), purchase = BuddyModel(), deletion = BuddyModel(), command = BuddyModel()
+        command.requestConfirm(id: "command", summary: "List the files.\nls -lt | head", countdown: 20, who: "Theo")
         mail.requestConfirm(id: "mail", summary: "Press \"Send\" in Mail\nTo: ana@example.com\nFirst line: The edit is ready.", countdown: 20, who: "Claude Code")
         purchase.requestConfirm(id: "pay", summary: "Press \"Buy\"\nTotal: $15\nShop: Books", countdown: 20, who: "Ada")
         deletion.requestConfirm(id: "delete", summary: "Press \"Delete\"\nItem: Notes.txt", countdown: 20, who: "Theo")
-        for (name, model) in [("waiting", asks), ("unknown", asks), ("mail", mail), ("purchase", purchase), ("delete", deletion), ("notice", tells)] {
+        for (name, model) in [("waiting", asks), ("unknown", asks), ("mail", mail), ("purchase", purchase), ("delete", deletion), ("command", command), ("notice", tells)] {
             try await draw("screen-overlay--\(name)", .none, size: CGSize(width: 560, height: 220)) {
                 Group {
                     if let c = model.confirm { ConfirmPill(c, remaining: 13, onApprove: { _ in }, onCancel: {}) }

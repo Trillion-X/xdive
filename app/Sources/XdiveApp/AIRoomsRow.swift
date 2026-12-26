@@ -423,7 +423,7 @@ struct AIFace: View {
             cutOut: FaceCutOut(longest: size, edge: calls ? 2.5 : isClose ? 1.5 : 0, colour: calls ? status.ringColor : P.popoverGlassBacking)
         )
         // A mounted face moves on a change of question. A newly mounted face starts at rest.
-        .plays(isStill || reduceMotion || Theme.Motion.reduce ? nil : QuestionMotion.call(id: ai.question?.id ?? ai.actor.questionID, work: ai.actor.activity))
+        .plays(status == .needsYou && !isStill && !reduceMotion ? QuestionMotion.call(id: ai.question?.id ?? ai.actor.questionID, work: ai.actor.activity) : nil)
         .environment(\.livingAvatarStatic, isStill || ai.rests)
         .saturation(ai.rests ? 0.4 : 1)
         .opacity(ai.isDeaf ? 0.42 : ai.rests ? 0.62 : 1)
