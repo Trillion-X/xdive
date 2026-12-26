@@ -77,7 +77,7 @@ extension PanelMendsTests {
 }
 
 extension PanelMendsTests {
-    @Test func onlyAStoppedServiceGetsAStartButton() {
+    @Test func aFailedConnectionOffersAnotherTry() {
         let state = onboardingState()
         let panel = PopoverView(state: state)
         state.status = .connecting
@@ -89,8 +89,10 @@ extension PanelMendsTests {
         #expect(PopoverView.panelMinimum(for: window) == window)
         #expect(PopoverView.panelMinimum(for: CGSize(width: 548, height: 340)) == CGSize(width: 480, height: 120))
         state.status = .unreachable("offline")
-        #expect(panel.connectionAlone && panel.connectionButton == "Start xdive")
-        state.brainNote = BrainLaunch.foreignListenerNote()
+        #expect(panel.connectionAlone && panel.connectionButton == "Try again")
+        #expect(panel.connectionWords == "xdive isn't answering.")
+        state.brainNote = BrainLaunch.foreignListenerNote(program: "Studio")
+        #expect(panel.connectionWords == state.brainNote)
         #expect(panel.connectionButton == "Try again")
         state.status = .connected
         #expect(!panel.connectionAlone)

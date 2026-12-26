@@ -132,6 +132,39 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
 }
 
 @Suite struct ProfileSetupTests {
+    @MainActor @Test func aSavedFaceDoesNotHideAMissingCamera() async throws {
+        let bus = SharedCameraBus(config: .default, backend: MockFaceCameraBackend(devices: []))
+        let session = FaceCalibrationSession(busFactory: { bus }, canUseCamera: { _ in true })
+        try await withAScreenReader {
+            let sheet = FaceRecognitionSetupSheet(controller: .previewSample(), session: session)
+            let window = hidden(sheet, size: CGSize(width: 430, height: 470))
+            try await settle(window)
+            let words = labels(in: window.contentView)
+            #expect(words.contains("No camera is available."))
+            #expect(words.contains("Try again"))
+            #expect(!words.contains("Your face is saved"))
+        }
+    }
+
+    @MainActor @Test func savedGesturesAreOffUntilTheCameraUsesThem() async throws {
+        let camera = MultimodalGazeGesturesStore.shared
+        let wasOn = camera.handGesturesEnabled
+        defer { camera.handGesturesEnabled = wasOn }
+        camera.handGesturesEnabled = false
+        let controller = ProfileSetupController.previewSample()
+        let saved = controller.triggers.bindings
+        try await withAScreenReader {
+            let pane = ProfileSetupView(state: makeTestAppState(), controller: controller).environment(\.profileShotStatic, true)
+            let window = hidden(pane, size: CGSize(width: 600, height: 2200))
+            try await settle(window)
+            #expect(labels(in: window.contentView).contains("Off"))
+            camera.handGesturesEnabled = true
+            try await settle(window)
+            #expect(!labels(in: window.contentView).contains("Off"))
+            #expect(controller.triggers.bindings == saved)
+        }
+    }
+
     @MainActor
     @Test func profileSetupViewRendersInDarkAndLightModes() {
         _ = NSApplication.shared

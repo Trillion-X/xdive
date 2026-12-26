@@ -104,10 +104,11 @@ import XdiveCore
         typealias Pane = SettingsView.Pane
         #expect(Pane.harnesses.address == "screen:xdive/pane-harnesses")
         let aliases: [Pane: [String]] = [
-            .general: ["Keep mouse", "In the background", "Cool Flat Animals", "Vibrant Critters"], .safety: ["Allow Drive mode"],
-            .profiles: ["Reticle", "Dock popover to menu bar", "Not enrolled"],
+            .general: ["Keep mouse", "In the background", "Cool Flat Animals", "Vibrant Critters"], .safety: ["Allow Drive mode", "Pointer tolerance", "Auto-approve & tool rules"],
+            .sharing: ["Screen", "Display"],
+            .profiles: ["Lock party & mute chimes", "Dismiss pending", "Reticle", "Dock popover to menu bar", "Not enrolled"],
             .harnesses: ["Harnesses", "Custom A2A Peer", "HarnessRouter (UHP)", "Your AI apps"],
-            .voice: ["Voice & Ears Stack", "Audio format: Live mic stream", "How xdive hears you"],
+            .voice: ["Agent names", "Favorite call-names", "Voice & Ears Stack", "Audio format: Live mic stream", "How xdive hears you"],
             .privacy: ["System & App Protection Override"], .about: ["model-agnostic"]
         ]
         for (pane, terms) in aliases {
@@ -115,6 +116,9 @@ import XdiveCore
         }
         var trigger = ProfileTriggerBinding(id: "starter-undock", label: "Float popover", match_key: "undock", operation: "undock")
         #expect(trigger.displayLabel == "Keep xdive on the screen")
+        #expect(ScreenLookLabels.triggerOperation("dismiss_pending") == "Decline the request")
+        let quiet = ProfileTriggerBinding(id: "starter-quiet-mode", label: "Lock party & mute chimes", match_key: "quiet mode", operation: "party_set_mode:lock")
+        #expect(quiet.displayLabel == "Lock the room")
         trigger.label = "My shortcut"
         #expect(trigger.displayLabel == trigger.label)
     }

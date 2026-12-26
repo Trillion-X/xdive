@@ -31,7 +31,7 @@ import XdiveCore
     @Test func aNewerReleaseIsOfferedAndDownloadOpensIt() async throws {
         let r = try Rig("newer", answer: #"{"status":"ahead"}"#)
         await r.updates.check(.user)
-        #expect(r.shown == ["There's a new xDive."])
+        #expect(r.shown == ["There's a new xdive."])
         #expect(r.opened == [UpdateCheck.download])
         #expect(r.updates.menuTitle == "Download the New xdive…" && r.updates.menuEnabled)
         r.answer = .later
@@ -43,7 +43,7 @@ import XdiveCore
     @Test func theNewestCopySaysSo() async throws {
         let r = try Rig("same", answer: #"{"status":"identical"}"#)
         await r.updates.check(.user)
-        #expect(r.shown == ["You have the newest xDive."] && r.opened.isEmpty)
+        #expect(r.shown == ["You have the newest xdive."] && r.opened.isEmpty)
         #expect(r.updates.menuTitle == "Check for Updates…")
     }
 
@@ -51,14 +51,14 @@ import XdiveCore
         let r = try Rig("offline", answer: nil)
         r.answer = .later
         await r.updates.check(.user)
-        #expect(r.shown == ["xDive couldn't check for updates."])
+        #expect(r.shown == ["xdive couldn't check for updates."])
         #expect(r.state.defaults.object(forKey: "updateLastCheck") == nil)
     }
 
     @Test func aCopyWithNoCommitAsksNothing() async throws {
         let r = try Rig("own", answer: #"{"status":"ahead"}"#, commit: "")
         await r.updates.check(.user)
-        #expect(r.asked == 0 && r.shown == ["This xDive was built from source."])
+        #expect(r.asked == 0 && r.shown == ["This xdive was built from source."])
     }
 
     @Test func theDailyCheckIsOffUntilTurnedOnAndOnlyLeavesANote() async throws {
@@ -68,6 +68,6 @@ import XdiveCore
         r.state.updateDaily = true
         await r.updates.check(.daily)
         #expect(r.asked == 1 && r.shown.isEmpty && r.opened.isEmpty)
-        #expect(r.state.updateNote == "There's a new xDive.")
+        #expect(r.state.updateNote == "There's a new xdive.")
     }
 }
