@@ -5,6 +5,19 @@ import Testing
 @testable import XdiveClient
 
 @Suite struct ProviderLogoTests {
+    @MainActor @Test func unbrandedConnectionsHaveDistinctSymbols() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            var pictures = Set<Data>()
+            for name in ["custom-a2a", "custom-mcp", "custom-acp", "harnessrouter-uhp", "unknown-example"] {
+                let view = ProviderLogoView(provider: name, size: 24).environment(\.colorScheme, scheme)
+                let image = try #require(ImageRenderer(content: view).cgImage)
+                let pixels = NSBitmapImageRep(cgImage: image)
+                let png = try #require(pixels.representation(using: .png, properties: [:]))
+                #expect(pictures.insert(png).inserted)
+            }
+        }
+    }
+
     @Test func allOfficialProviderBrandsLoadRealBundledAssets() throws {
         let officialBrands = ProviderBrand.allCases.filter { $0 != .custom }
         #expect(officialBrands.count >= 19)

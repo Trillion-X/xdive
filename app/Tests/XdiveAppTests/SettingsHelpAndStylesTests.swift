@@ -20,11 +20,25 @@ import XdiveCore
 
     @MainActor @Test func shortcutWordsOnlyChangeTheWidth() {
         func size(_ key: String) -> CGSize { NSHostingView(rootView: ShortcutKeys([key])).fittingSize }
+        for look in [MacLook.current, .stage] {
+            for key in ["⌃ control", "⌥ option", "⌘ command", "⌘", "V"] {
+                let cap = Keycap(text: key, raised: true).environment(\.macLook, look)
+                #expect(NSHostingView(rootView: cap).fittingSize.height == 46)
+            }
+        }
         let command = size("⌘")
+        #expect(command.height == 32)
         for key in ["A", "Esc", "Space", "Return"] {
             #expect(size(key).height == command.height)
         }
         #expect(size("Return").width > command.width)
+    }
+
+    @MainActor @Test func facesAreFindableByBothNames() {
+        #expect(SettingsHelpCatalog.agentAvatars.title == "Faces")
+        for term in ["Faces", "Agent avatars"] {
+            #expect(SettingsView.Pane.matching(term).contains(.general))
+        }
     }
 
     @MainActor @Test func iconsHaveNoTileBehindThem() throws {
