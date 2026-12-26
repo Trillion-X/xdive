@@ -82,6 +82,16 @@ import XdiveCore
             == "xdive needs your OK. Claude wants to press \"Send\" in Mail. It is canceled in 10 seconds if you do nothing.")
     }
 
+    /// Whoever says yes to a command has read it, or heard it.
+    @Test func whatWouldHappenStandsUnderTheQuestionWordForWord() throws {
+        let (m, _) = model()
+        m.answerConfirm(false)
+        m.requestConfirm(id: "c2", summary: "list files in Downloads.\nls ~/Downloads\n| head", countdown: 120, who: "Juno")
+        let asks = try #require(m.confirm)
+        #expect(asks.words == "Juno wants to list files in Downloads." && asks.exactly == "ls ~/Downloads\n| head")
+        #expect(BuddyModel.confirmWords(asks.aloud, seconds: 120).hasPrefix("xdive needs your OK. Juno wants to list files in Downloads. ls ~/Downloads\n| head. It is canceled"))
+    }
+
     /// Return still on its way from the agent's typed line must not press Allow:
     /// the pill has Esc for Cancel and no default action. (Read from the
     /// source: SwiftUI does not expose a view's shortcuts.)

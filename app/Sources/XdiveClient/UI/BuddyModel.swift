@@ -96,6 +96,8 @@ public final class BuddyModel: ObservableObject {
     public struct Confirm: Equatable {
         public var id: String
         public var summary: String
+        /// What would happen, word for word: the command, the file, the page.
+        public var exactly: String?
         public var total: Double
         public var start: Double
         public var pausedFor: Double = 0
@@ -109,6 +111,8 @@ public final class BuddyModel: ObservableObject {
         public var words: String {
             "\(Self.name(who ?? "")) wants to \(summary.prefix(1).lowercased())\(summary.dropFirst())"
         }
+        /// All of it, for whoever hears it instead of reading it.
+        var aloud: String { [words, exactly].compactMap { $0 }.joined(separator: " ") }
         /// Its name, or what its program calls itself, made readable: `codex-mcp-client` is Codex.
         static func name(_ who: String) -> String {
             if who.contains(where: \.isUppercase) { return who }
@@ -244,6 +248,8 @@ public final class BuddyModel: ObservableObject {
     public var onResume: (() -> Void)?
     /// `nil`: nobody answered, which counts as no.
     public var onConfirm: ((String, Bool?) -> Void)?
+    /// The first minute asks it in its light, in big words. So it isn't asked on the small card too.
+    @Published public var isAskedOnStage = false
     /// State to return to when a transient `.done` or `.error` badge clears after 4 s.
     /// Defaults to `.idle`; `AppState` returns `.listening` while the mic remains open
     /// in hands-free always-on local Live or Live mode.
@@ -446,8 +452,9 @@ public final class BuddyModel: ObservableObject {
         who: String? = nil,
         patience: Double = .infinity
     ) {
-        questions.append(Confirm(id: id, summary: summary, total: max(1, countdown), start: clock(), confirmationTier: confirmationTier,
-                                 who: who, asked: clock(), patience: patience))
+        let lines = summary.split(separator: "\n", maxSplits: 1).map(String.init)
+        questions.append(Confirm(id: id, summary: lines.first ?? "", exactly: lines.count > 1 ? lines[1] : nil, total: max(1, countdown), start: clock(),
+                                 confirmationTier: confirmationTier, who: who, asked: clock(), patience: patience))
         if confirm == nil { showNextQuestion() }
     }
 
@@ -474,7 +481,7 @@ public final class BuddyModel: ObservableObject {
             confirm = next
             cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
             set(state: .waiting, text: "Waiting for you")
-            Announcer.shared.announce(Self.confirmWords(next.words, seconds: Int(next.total)), high: true)
+            Announcer.shared.announce(Self.confirmWords(next.aloud, seconds: Int(next.total)), high: true)
             return true
         }
         return false
@@ -482,7 +489,7 @@ public final class BuddyModel: ObservableObject {
 
     /// For screen readers. No answer means no, so it must not sound like it goes ahead by itself.
     static func confirmWords(_ summary: String, seconds: Int) -> String {
-        "xdive needs your OK. \(summary). It is canceled in \(seconds) seconds if you do nothing."
+        "xdive needs your OK. \(summary)\(summary.hasSuffix(".") ? "" : ".") It is canceled in \(seconds) seconds if you do nothing."
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the

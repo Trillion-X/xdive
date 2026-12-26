@@ -158,17 +158,43 @@ impl ComputerRpcHub {
         std::iter::once(Arc::clone(self)).chain(self.desk_hubs()).find(shows)
     }
 
-    /// Asks the person and waits for the answer. `None`: nobody answered, or the AI is gone. `name`: whose question it is. A desktop has nobody in front of it: its questions are
-    /// asked on the person's screen.
-    pub(super) fn ask_the_person(&self, whose: &str, name: Option<&str>, id: &str, question: &str, tier: &str, may_take: Duration) -> Option<bool> {
+    /// Asks the person and waits for the answer. `None`: nobody answered, or the AI is gone. `who`: the AI that asks, and its name. A desktop has nobody in front of it: its questions
+    /// are asked on the person's screen.
+    /// `early`: it's about nothing on their screen. So it can be asked before they have agreed to what is sent, when the app has no session yet, and it stands as long as the AI waits.
+    /// It tells the app that way, and whether anybody heard.
+    pub(super) fn ask_the_person(&self, who: (&str, Option<&str>), id: &str, question: &str, tier: &str, may_take: Duration, early: Option<&dyn Fn(Value) -> bool>) -> Option<bool> {
         if let Some(person) = self.person.upgrade() {
-            return person.ask_the_person(whose, name, id, question, tier, may_take);
+            return person.ask_the_person(who, id, question, tier, may_take, early);
         }
+        let (whose, name) = who;
         let asked = format!("cfm_{:012}", NEXT_CONFIRM_SEQ.fetch_add(1, Ordering::Relaxed));
         let (tell, told) = mpsc::channel();
-        self.lock().pending_confirm_waiters.insert(asked.clone(), (whose.to_string(), tell));
+        {
+            let mut screen = self.lock();
+            if screen.active_session.is_none() && early.is_none() {
+                return None;
+            }
+            screen.pending_confirm_waiters.insert(asked.clone(), (whose.to_string(), tell));
+        }
+        let say = |kind: &str, data: Value| match early {
+            Some(tell) if !self.has_active_session() => tell(json!({ "type": kind, "data": data })),
+            _ => { self.tell_app(kind, data); true }
+        };
+        // A stop or a closed session takes back even the questions waiting their turn.
+        let _turn = self.asking.lock().unwrap_or_else(|e| e.into_inner());
+        if caller_is_gone() || !self.lock().pending_confirm_waiters.contains_key(&asked) {
+            self.lock().pending_confirm_waiters.remove(&asked);
+            return None;
+        }
         self.tell_app("computer.label.updated", json!({ "label": "Waiting for you" }));
-        self.tell_app("confirm.request", json!({ "confirm_id": asked, "cmd_id": id, "summary": question, "who": name, "countdown_s": may_take.as_secs_f64(), "confirmation_tier": tier }));
+        let mut request = json!({ "confirm_id": asked, "cmd_id": id, "summary": question, "who": name, "countdown_s": may_take.as_secs_f64(), "confirmation_tier": tier });
+        if early.is_some() {
+            request["stays"] = json!(true);
+        }
+        if !say("confirm.request", request) {
+            self.lock().pending_confirm_waiters.remove(&asked);
+            return None;
+        }
         let until = Instant::now() + may_take;
         let answer = loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -179,7 +205,7 @@ impl ComputerRpcHub {
         };
         self.lock().pending_confirm_waiters.remove(&asked);
         if answer != Some(true) {
-            self.tell_app("confirm.withdrawn", json!({ "confirm_id": asked }));
+            say("confirm.withdrawn", json!({ "confirm_id": asked }));
         }
         self.tell_app("computer.label.updated", json!({ "label": "Working" }));
         answer
@@ -195,7 +221,7 @@ impl ComputerRpcHub {
         }
         let me = text(req, "client").map(|client| state.whoami(client)).unwrap_or_default();
         let name = me["name"].as_str().map_or_else(|| "An AI".to_string(), String::from);
-        if self.ask_the_person(client(req), None, "", &format!("{name} wants to move your {app} window to its own desktop"), "standard", LONGEST_QUESTION) == Some(true) {
+        if self.ask_the_person((client(req), None), "", &format!("{name} wants to move your {app} window to its own desktop"), "standard", LONGEST_QUESTION, None) == Some(true) {
             return Ok(());
         }
         Err(DaemonError::Forbidden(format!("The person didn't allow moving their {app} window. Work without it, or ask for a new window with create_new_window.")))

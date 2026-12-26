@@ -8,6 +8,7 @@ pub(crate) mod desks;
 mod line;
 mod looks;
 mod marks;
+mod may_i;
 mod strikes;
 mod things;
 mod wants;
@@ -222,6 +223,8 @@ pub struct ComputerRpcHub {
     inner: Mutex<ComputerRpcInner>,
     /// Held while a session begins or ends, and while something a session sent is taken: one after the other.
     changing: Mutex<()>,
+    /// The next question's time starts only when the person can see it.
+    asking: Mutex<()>,
     /// This screen as it is now, shown by the app in memory both look at.
     pub(crate) live: LivePicture,
     /// Rings when a picture was sent, or a live one begins.
@@ -244,6 +247,7 @@ impl ComputerRpcHub {
         Self {
             inner: Mutex::new(ComputerRpcInner::default()),
             changing: Mutex::new(()),
+            asking: Mutex::new(()),
             live: LivePicture::default(),
             frame_cv: Condvar::new(),
             desks: Mutex::new(Vec::new()),

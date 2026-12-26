@@ -2835,9 +2835,13 @@ mod tests {
         let which = json!({ "claude": "/bin/claude" });
         let chat = json!({ "CLAUDE_CODE_SESSION_ID": "s1" });
         let goes_on = resolve_command(chat.as_object().unwrap(), &rules, &catalog, true, None, which.as_object()).unwrap();
-        assert_eq!(goes_on, ["/bin/claude", "--resume", "s1", &allowed, "--print"]);
+        let prompt = "--permission-prompt-tool";
+        let tool = "mcp__xdive__xdive_may_i";
+        assert_eq!(goes_on, ["/bin/claude", "--resume", "s1", &allowed, prompt, tool, "--print"]);
+        let anew = resolve_other_command("anew", chat.as_object().unwrap(), &rules, &catalog, None, which.as_object()).unwrap();
+        assert_eq!(anew, ["/bin/claude", "--session-id", "s1", &allowed, prompt, tool, "--print"]);
         let starts = resolve_spawn_command(&rules, &catalog, None, None, Some("claude-code"), None, None, None, None, which.as_object()).unwrap();
-        assert_eq!(starts, ["/bin/claude", &allowed, "--print", "--output-format", "json"]);
+        assert_eq!(starts, ["/bin/claude", &allowed, prompt, tool, "--print", "--output-format", "json"]);
         // Codex asks before it uses a tool, and one that xDive starts has nobody to ask. A setting for a server it doesn't know ends it,
         // so it hears the whole server. It also starts where nothing is under git, like in ~/.xdive/hello.
         let which = json!({ "codex": "/bin/codex" });

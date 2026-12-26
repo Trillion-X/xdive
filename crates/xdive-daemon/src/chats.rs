@@ -418,6 +418,11 @@ impl Chats {
         self.seat(client).is_some_and(|seat| seat.we_run_it && seat.is_here())
     }
 
+    /// A permission prompt belongs to a live turn, never to a chat between turns.
+    pub(crate) fn running_name(&self, client: &str) -> Option<String> {
+        self.seat(client).filter(|seat| seat.we_run_it && seat.left.is_none()).map(|seat| seat.who.call_name)
+    }
+
     /// Called when a connection says something out loud.
     pub fn spoke(&self, client: &str) {
         if let Some(seat) = held(&self.seats).get_mut(connection(client)) {
@@ -1098,6 +1103,90 @@ mod tests {
         let mut inside = place(json!({}), kind, &[DAEMON_NAME, "something"]).inside;
         inside[1].pid = holder;
         held(&TOLD).insert(client.to_string(), (Some("/a".into()), inside));
+    }
+
+    #[test]
+    fn may_i_is_only_for_a_program_xdive_started() {
+        let state = state("may-i");
+        let _turn = crate::wake::Runs::now(900831, None);
+        let ask = json!({ "tool_name": "Read", "input": { "file_path": "/notes" }, "tool_use_id": "read" });
+        let call = |client| crate::socket::dispatch_op(&state, "may_i", ask.as_object().unwrap(), Some(client), None).unwrap();
+        sit(&state, "mcp_900832", "claude-code", 900831);
+        sit(&state, "mcp_900834", "claude-code", 900833);
+        let start = Instant::now();
+        assert_eq!(call("mcp_900832"), json!({ "behavior": "deny", "message": "xDive isn't open, so nobody can be asked. Say what you need for it, and that you can do it once xDive is open." }));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        // The app is open, and the person has agreed to nothing yet. This has nothing to do with their screen, so they're asked all the same.
+        let (_, told) = state.subscribe_ws();
+        std::thread::scope(|scope| {
+            let answer = scope.spawn(|| call("mcp_900832"));
+            let request = loop {
+                let said: Value = serde_json::from_str(&told.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+                if said["type"] == "confirm.request" { break said["data"].clone() }
+            };
+            assert_eq!((&request["summary"], &request["stays"]), (&json!("read notes.\n/notes"), &json!(true)));
+            let reply = json!({ "confirm_id": request["confirm_id"], "approved": true });
+            let answers = |client| crate::socket::dispatch_op(&state, "confirm_reply", reply.as_object().unwrap(), client, None);
+            assert!(answers(Some("mcp_900832")).is_err(), "an AI answers no question, least of all its own");
+            assert_eq!(answers(None).unwrap()["ok"], true);
+            assert_eq!(answer.join().unwrap(), json!({ "behavior": "allow", "updatedInput": { "file_path": "/notes" } }));
+        });
+        let refused = json!({ "behavior": "deny", "message": "Only a program xDive started can ask this way." });
+        assert_eq!(call("mcp_900834"), refused);
+        state.release_present("mcp_900832");
+        assert_eq!(call("mcp_900832"), refused);
+    }
+
+    #[test]
+    fn may_i_is_listed_only_for_our_program_and_its_answer_reaches_it_over_mcp() {
+        use crate::mcp_stdio::{handle_jsonrpc_message, stay_present, McpSessionContext, McpStdioConfig};
+        use std::sync::{atomic::{AtomicBool, Ordering}, mpsc};
+        use std::thread;
+
+        let state = Arc::new(state("may-i-mcp"));
+        let socket_path = std::env::temp_dir().join(format!("xdive-may-i-{}.sock", std::process::id()));
+        let server = crate::socket::SocketServer::bind(socket_path.clone()).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (service, done) = (Arc::clone(&state), Arc::clone(&stop));
+        let serving = thread::spawn(move || server.run(service, done));
+        let (tell, told) = mpsc::channel();
+        state.computer_rpc().attach_session_owned("person", true, tell);
+        let _turn = crate::wake::Runs::now(900835, None);
+        for (ours, holder) in [(false, 900836), (true, 900835)] {
+            let client = format!("mcp_rust_{holder}_{}", std::process::id());
+            runs(&client, "claude-code", holder);
+            let mut ctx = McpSessionContext::new(McpStdioConfig {
+                socket_path: socket_path.clone(), client_id: client.clone(), token: None, hold_present: true, where_map: json!({}),
+            });
+            ctx.client_kind = Some("claude-code".into());
+            let gone = Arc::new(AtomicBool::new(false));
+            let here = stay_present(&ctx, &gone).unwrap();
+            let list = handle_jsonrpc_message(&json!({ "id": 1, "method": "tools/list" }), &mut ctx).unwrap();
+            assert_eq!(list["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "xdive_may_i"), ours);
+            assert!(!ctx.called.load(Ordering::Acquire), "listing tools isn't a call");
+            if ours {
+                let input = json!({ "command": "pwd", "description": "Show the current folder" });
+                let args = json!({ "tool_name": "Bash", "input": input, "tool_use_id": "one", "who": "Somebody else", "approved": true });
+                let call = json!({ "id": 2, "method": "tools/call", "params": { "name": "xdive_may_i", "arguments": args } });
+                thread::scope(|scope| {
+                    let answer = scope.spawn(|| handle_jsonrpc_message(&call, &mut ctx).unwrap());
+                    let request = loop {
+                        let raw = told.recv_timeout(Duration::from_secs(3)).unwrap();
+                        let said: Value = serde_json::from_str(&raw).unwrap();
+                        if said["type"] == "confirm.request" { break said["data"].clone() }
+                    };
+                    state.computer_rpc().resolve_confirm_reply(request["confirm_id"].as_str().unwrap(), true);
+                    assert_eq!(request["who"], state.chats().name_of(&client).unwrap());
+                    let allowed = json!({ "behavior": "allow", "updatedInput": input });
+                    assert_eq!(answer.join().unwrap()["result"], json!({ "content": [{ "type": "text", "text": allowed.to_string() }], "isError": false }));
+                });
+            }
+            gone.store(true, Ordering::Release);
+            here.join().unwrap();
+        }
+        stop.store(true, Ordering::Release);
+        let _ = std::os::unix::net::UnixStream::connect(socket_path);
+        serving.join().unwrap();
     }
 
     fn names(rows: &[Value]) -> HashSet<String> {

@@ -279,9 +279,10 @@ struct StepsView: View {
     private func words(_ card: FirstMinuteGuide.Card) -> some View {
         let words = card.words
         return StageWords(words: BigQuestionWords(words.title, text: words.text, press: words.press, later: words.later), unit: unit, isBusy: guide.isBusy, isStill: isStill) {
-            guard $0 == .press else { return guide.goOn() }
-            // Return belongs to what they are writing, a click to the button.
-            guide.press(returnKey: NSApp.currentEvent?.type == .keyDown)
+            guard $0 == .press else { return guide.later() }
+            // Return belongs to what they are writing, a click to the button. So does the space bar, once they have moved on to it.
+            let key = NSApp.currentEvent.flatMap { $0.type == .keyDown ? $0.keyCode : nil }
+            guide.press(returnKey: key == 36 || key == 76)
         }
             .frame(width: places.stage.size.width * 0.9)
             .frame(width: places.stage.size.width)

@@ -209,7 +209,7 @@ fn an_ai_starts_in_the_persons_folder_and_says_why_when_it_cannot() {
     let came = start(&well, "claude-code");
     let spawned = &came["value"]["spawned"][0];
     assert_eq!((&spawned["status"], &spawned["thread_id"], &spawned["error"]), (&json!("completed"), &json!("chat-1"), &Value::Null), "{came}");
-    assert_eq!(did(&well), format!("{}\n{}\n--print\n--output-format\njson\nSay hi to Sam.", well.display(), allowed()));
+    assert_eq!(did(&well), format!("{}\n{}\n--permission-prompt-tool\nmcp__xdive__xdive_may_i\n--print\n--output-format\njson\nSay hi to Sam.", well.display(), allowed()));
 
     let not_in = r#"echo 'Warning: something is experimental' >&2; echo '{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}'"#;
     for (name, does, why) in [
@@ -238,7 +238,7 @@ fn what_a_woken_chat_answers_is_shown_whole_and_spoken_in_part() {
     let (words, voice) = service.next_spoken();
     assert!(words.starts_with("It is 42. Here is one more") && words.ends_with("found that out.") && words.len() <= 240, "{words}");
     assert_eq!(json!(voice), row["voice"]);
-    assert_eq!(did(&chat), format!("{}\n--resume\nchat-one\n{}\n--print\n[voice] What is seven times six?", chat.display(), allowed()));
+    assert_eq!(did(&chat), format!("{}\n--resume\nchat-one\n{}\n--permission-prompt-tool\nmcp__xdive__xdive_may_i\n--print\n[voice] What is seven times six?", chat.display(), allowed()));
 
     // One that failed says why. One that spoke itself has given its answer.
     folder("chat-one", "echo 'Not logged in · Please run /login'; exit 1");

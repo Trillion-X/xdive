@@ -1424,6 +1424,8 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var who: String?
     public var countdown_s: Double
     public var confirmation_tier: String?
+    /// It's about nothing on the screen, so it stands as long as the AI waits.
+    public var stays: Bool?
     public init(
         confirmID: String,
         cmdID: String?,

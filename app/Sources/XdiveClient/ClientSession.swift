@@ -1593,7 +1593,7 @@ public final class ClientSession {
             o.model.requestConfirm(
                 id: r.confirm_id,
                 summary: r.summary,
-                countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
+                countdown: r.stays == true ? r.countdown_s : Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
                 confirmationTier: ConfirmationTier(rawTier: r.confirmation_tier),
                 who: r.who,
                 patience: r.countdown_s

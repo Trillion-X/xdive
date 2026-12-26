@@ -1810,6 +1810,18 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// An AI asks whether it may do something that has nothing to do with their screen, and they haven't agreed to what is sent yet. There is no
+    /// session, so its question comes and their answer goes another way. It is the same question.
+    @MainActor private func asksEarly(_ said: [String: Any], isGone: Bool) {
+        guard let id = said["confirm_id"] as? String else { return }
+        if isGone { return overlay.model.withdrawQuestion(id) }
+        guard session == nil, let words = said["summary"] as? String, let seconds = said["countdown_s"] as? Double else { return }
+        overlay.model.onConfirm = { [weak self] id, yes in
+            Task { _ = await self?.askService(["op": "confirm_reply", "confirm_id": id, "approved": yes ?? NSNull()]) }
+        }
+        overlay.model.requestConfirm(id: id, summary: words, countdown: seconds, who: said["who"] as? String, patience: seconds)
+    }
+
     /// "Later": what waited for the yes is given up, no session stays, and nobody is asked again before they want something that
     /// needs it. Later to Live alone leaves everything they agreed to as it is.
     func putOffDisclosure() {
@@ -2707,6 +2719,10 @@ final class AppState: ObservableObject {
         case "ai:wants":
             guard payload["what"] as? String == "look", let id = (payload["actor"] as? [String: Any])?["id"] as? String else { return }
             aiWantsToLook(id)
+
+        case EventType.confirmRequest, EventType.confirmWithdrawn:
+            guard let said = payload["data"] as? [String: Any] else { return }
+            MainActor.assumeIsolated { asksEarly(said, isGone: lower == EventType.confirmWithdrawn) }
 
         case "actor:joined":
             // The service says so once for each, and not for those that are here when it starts. A helper stands with the AI that started it.

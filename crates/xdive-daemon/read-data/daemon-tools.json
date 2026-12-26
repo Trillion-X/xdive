@@ -12,6 +12,21 @@
   ],
   "tools": [
     {
+      "id": "xdive_may_i",
+      "daemon_op": "may_i",
+      "mcp_exposed": true,
+      "description": "For Claude Code's permission prompts only. Ask the person whether this one tool call may go ahead.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["tool_name", "input", "tool_use_id"],
+        "properties": {
+          "tool_name": { "type": "string", "description": "The tool Claude Code wants to use." },
+          "input": { "type": "object", "description": "Everything Claude Code would give the tool, unchanged." },
+          "tool_use_id": { "type": "string", "description": "The ID Claude Code gave this call." }
+        }
+      }
+    },
+    {
       "id": "xdive_observe",
       "daemon_op": "observe",
       "mcp_exposed": true,

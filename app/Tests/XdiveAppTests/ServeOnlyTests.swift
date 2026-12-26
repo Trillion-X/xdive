@@ -35,6 +35,31 @@ import Testing
         return world.somebody?.says
     }
 
+    /// Whether it may search the web has nothing to do with their screen. So an AI can ask that before they have agreed to anything.
+    @Test func beforeTheConsentAnAICanAskThemAndHearsTheAnswer() async throws {
+        let (state, _) = newPerson()
+        var told: [[String: Any]] = []
+        state.controlSocketSend = { _, request, _ in
+            told.append(request)
+            return ["handled": true, "value": ["ok": true]]
+        }
+        func hears(_ type: String, _ data: [String: Any]) { state.handleCoordinatorActivityEvent(type: type, payload: ["data": data]) }
+        let question: [String: Any] = ["confirm_id": "cfm_1", "summary": "search the web.\nweather tomorrow", "who": "Juno", "countdown_s": 120.0, "stays": true]
+        hears("confirm.request", question)
+        let asks = try #require(state.overlay.model.confirm)
+        #expect(asks.words == "Juno wants to search the web." && asks.exactly == "weather tomorrow" && asks.total == 120)
+        state.overlay.model.clock = { asks.start + 1 }
+        state.overlay.model.injectedReason = { nil }
+        state.overlay.model.answerConfirm(true, source: .click)
+        for _ in 0..<1000 where told.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(told.first?["op"] as? String == "confirm_reply" && told.first?["confirm_id"] as? String == "cfm_1" && told.first?["approved"] as? Bool == true)
+        #expect(state.session == nil && !state.disclosureAccepted && state.overlay.model.confirm == nil)
+        // It no longer waits: then nobody is asked any more.
+        hears("confirm.request", question)
+        hears("confirm.withdrawn", ["confirm_id": "cfm_1"])
+        #expect(state.overlay.model.confirm == nil)
+    }
+
     @Test func beforeTheConsentTheServiceRunsWithoutAKeyAndNoSessionOpens() {
         let (state, started) = newPerson()
         var asked = 0

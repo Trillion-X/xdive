@@ -332,11 +332,15 @@
         "--resume",
         "{CLAUDE_CODE_SESSION_ID}",
         "--allowedTools={mcp__xdive}",
+        "--permission-prompt-tool",
+        "mcp__xdive__xdive_may_i",
         "--print"
       ],
       "spawn_cmd": [
         "claude",
         "--allowedTools={mcp__xdive}",
+        "--permission-prompt-tool",
+        "mcp__xdive__xdive_may_i",
         "--print",
         "--output-format",
         "json"

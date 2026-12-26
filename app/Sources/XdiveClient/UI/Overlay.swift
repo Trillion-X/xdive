@@ -639,7 +639,7 @@ struct OverlayRootView: View {
                 GazeCursorOverlayLeaf(gaze: model.gazeCursor, origin: origin, size: size)
             }
 
-            if displayID == model.cardDisplay, model.confirm != nil || model.notice != nil {
+            if displayID == model.cardDisplay, model.confirm != nil && !model.isAskedOnStage || model.notice != nil {
                 card(time: pose.time)
                     .background(GeometryReader { Color.clear.preference(key: CardFrameKey.self, value: $0.frame(in: .named("overlay"))) })
                     .position(x: visibleFrame.midX, y: visibleFrame.maxY - BuddyModel.floatingPillDefaultBottomInset * 2)  // above the pill
@@ -700,8 +700,8 @@ struct OverlayRootView: View {
     /// A question comes before a notice.
     @ViewBuilder
     private func card(time: Double) -> some View {
-        if let c = model.confirm {
-            ConfirmPill(summary: c.words, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
+        if let c = model.confirm, !model.isAskedOnStage {
+            ConfirmPill(summary: c.words, exactly: c.exactly, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
                         onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
         } else if let notice = model.notice {
             NoticePill(notice: notice) { model.answerNotice($0) }

@@ -576,7 +576,7 @@ impl Call<'_> {
     fn ask(&self, id: &str, question: &str, tier: &str) -> Option<bool> {
         let may_take = self.req.get("confirm_timeout_ms").and_then(Value::as_u64).map_or(LONGEST_QUESTION, |ms| Duration::from_millis(ms.clamp(250, 120_000)));
         let me = self.state.whoami(client(self.req));
-        self.hub.ask_the_person(client(self.req), me["name"].as_str().or(me["kind"].as_str()), id, question, tier, may_take)
+        self.hub.ask_the_person((client(self.req), me["name"].as_str().or(me["kind"].as_str())), id, question, tier, may_take, None)
     }
 
     /// Gives it to the app and waits until it is done.

@@ -306,7 +306,7 @@ fn handle_present(
         return;
     }
 
-    write_json_line(&mut stream, &json!({ "value": "present" }));
+    write_json_line(&mut stream, &json!({ "value": "present", "we_run_it": state.chats().running_name(&guard.client).is_some() }));
     let _ = stream.set_read_timeout(Some(PRESENT_POLL_TIMEOUT));
 
     let mut buf = [0u8; 256];
@@ -336,7 +336,7 @@ pub fn dispatch_op(
 ) -> Result<Value, DaemonError> {
     match op {
         // Only the person answers a question. An AI's connection (named mcp_…) can ask one, not answer it.
-        "decision_respond" | "look_later" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
+        "decision_respond" | "look_later" | "confirm_reply" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
             "Only the person can answer a question. An AI can ask it.".to_string(),
         )),
         // Their gestures, sounds and words are their own hand: they click where the person looks, turn listening on, open the
@@ -871,6 +871,18 @@ pub fn dispatch_op(
                 let _ = screen.clear_marks(state, &clear, &[], Some(place));
             }
             Ok(shown)
+        }
+        "may_i" => {
+            let ai = client.unwrap_or_default();
+            let Some(name) = state.chats().running_name(ai).filter(|_| !state.is_kicked_request(client, req)) else {
+                return Ok(json!({ "behavior": "deny", "message": "Only a program xDive started can ask this way." }));
+            };
+            Ok(state.computer_rpc().may_i(ai, &name, req, Duration::from_secs(120), &|say| state.broadcast_ws(&say)))
+        }
+        // What they said to an AI that asked before the app had a session. No `approved`: nobody answered.
+        "confirm_reply" => {
+            let id = req.get("confirm_id").and_then(Value::as_str).unwrap_or_default();
+            Ok(json!({ "ok": state.computer_rpc().resolve_confirm_reply(id, req.get("approved").and_then(Value::as_bool)) }))
         }
         "observe" | "find" | "elements" | "act" | "mark" | "cursor" => {
             // Whom the person sent away neither sees the screen nor touches it.

@@ -42,6 +42,7 @@
     "hi": { "title": "That’s {who}, {what}.", "later": "Later" },
     "hi-done": { "title": "{who} got your message.", "press": "Go on" },
     "hi-answered": { "title": "That’s all there is to it.", "press": "Go on" },
+    "hi-asks": { "title": "", "press": "Allow", "later": "No" },
     "hands": {
       "title": "May your AIs click and type for you?",
       "text": "You see every click. Press Esc twice, and they stop.",
@@ -56,7 +57,7 @@
     "voice-heard": { "title": "", "text": "“{sample}”" },
     "you": { "title": "What should your AIs call you?", "press": "That’s me", "later": "Later" },
     "ready": { "title": "The stage is yours{, person}.", "press": "Show me around", "later": "I’ll look around myself" },
-    "bye-get": { "title": "Get {first} there.", "text": "As soon as it’s on your Mac, I’ll bring it over." },
+    "bye-get": { "title": "I’ll wait here.", "text": "As soon as {first} is on your Mac, I’ll bring it over." },
     "bye": { "title": "I’m up here when you need me." }
   },
   "lights": {

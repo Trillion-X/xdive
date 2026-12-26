@@ -18,6 +18,11 @@ import XdiveCore
     var somebody: AIHere?
     var chats: (apps: [AIApp], knowMe: Bool) = ([], true)
     var isWriting = false
+    var asks: (words: String, exactly: String?)?, asksOnStage = false
+    func answer(_ yes: Bool) {
+        did.append(yes ? "allowed" : "not allowed")
+        asks = nil
+    }
     /// What ends the tour that shows them round, while there is one.
     private(set) var showsRound: (@MainActor () -> Void)?
     /// What that tour was given to go on in.
@@ -116,6 +121,10 @@ import XdiveCore
             (world.macSwitch, world.macWindows) = (CGRect(x: 900, y: 300, width: 38, height: 22), [CGRect(x: 500, y: 200, width: 480, height: 400)])
             guide.press()
         case "yes": guide.press()
+        case "asks":
+            guide.said(to: "Juno", id: "juno")
+            world.asks = ("Juno wants to list files in Downloads.", "ls -lt ~/Downloads")
+            guide.look(now: 0)
         case "get":
             guide.press()
             guide.stage = nil

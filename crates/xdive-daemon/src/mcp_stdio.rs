@@ -69,6 +69,8 @@ pub struct McpSessionContext {
     pub(crate) called: Arc<AtomicBool>,
     /// xdive is just getting to know it. Its calls wait for that, so whoever makes them has a name.
     comes: Arc<AtomicBool>,
+    /// Only the service knows which programs it started, and it said that this is none of them.
+    is_not_ours: Arc<AtomicBool>,
     calls: Arc<Mutex<Calls>>,
 }
 
@@ -83,6 +85,7 @@ impl McpSessionContext {
             chat: Arc::default(),
             called: Arc::default(),
             comes: Arc::default(),
+            is_not_ours: Arc::default(),
             calls: Arc::default(),
         }
     }
@@ -111,12 +114,16 @@ impl McpSessionContext {
         Ok(stream)
     }
 
-    pub fn call_control(&self, op: &str, extra: &Map<String, Value>) -> Result<Value, String> {
-        self.called.store(true, Ordering::Release);
+    fn wait_until_here(&self) {
         let until = Instant::now() + Duration::from_secs(2);
         while self.comes.load(Ordering::Acquire) && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    pub fn call_control(&self, op: &str, extra: &Map<String, Value>) -> Result<Value, String> {
+        self.called.store(true, Ordering::Release);
+        self.wait_until_here();
         let stream = UnixStream::connect(&self.config.socket_path).map_err(|why| out_of_reach(&why))?;
         self.calls.lock().unwrap_or_else(|e| e.into_inner()).open = stream.try_clone().ok();
         let kind = self.client_kind.as_deref();
@@ -192,8 +199,8 @@ fn ask_over(
         }
         // It may wait a minute for something to change.
         "observe" => Duration::from_secs(75),
-        // The person has up to 45 seconds for each question. One who hears "no answer" before that would do it all twice.
-        "act" | "mark" | "virtual_display" => Duration::from_secs(600),
+        // A question may wait its turn before the person has time to answer.
+        "act" | "mark" | "virtual_display" | "may_i" => Duration::from_secs(600),
         // It answers when the last word was said.
         "say" => Duration::from_secs(120),
         _ => Duration::from_secs(30),
@@ -217,7 +224,7 @@ fn ask_over(
 }
 
 /// Tells xdive that this AI is here, for as long as it is.
-fn stay_present(ctx: &McpSessionContext, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+pub(crate) fn stay_present(ctx: &McpSessionContext, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
     let (ctx, stop) = (ctx.clone(), Arc::clone(stop));
     ctx.comes.store(true, Ordering::Release);
     thread::Builder::new()
@@ -225,14 +232,20 @@ fn stay_present(ctx: &McpSessionContext, stop: &Arc<AtomicBool>) -> Option<threa
         .spawn(move || {
             while !stop.load(Ordering::Acquire) {
                 ctx.comes.store(true, Ordering::Release);
-                if let Ok(mut s) = ctx.come() {
+                ctx.is_not_ours.store(false, Ordering::Release);
+                if let Ok(s) = ctx.come() {
                     let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
-                    let mut buf = [0u8; 256];
+                    let mut reader = BufReader::new(s);
+                    let mut line = String::new();
                     while !stop.load(Ordering::Acquire) {
-                        use std::io::Read;
-                        match s.read(&mut buf) {
+                        match reader.read_line(&mut line) {
                             Ok(0) => break,
-                            Ok(_) => ctx.comes.store(false, Ordering::Release),
+                            Ok(_) => {
+                                let is_not_ours = serde_json::from_str::<Value>(&line).is_ok_and(|said| said["we_run_it"] == false);
+                                ctx.is_not_ours.store(is_not_ours, Ordering::Release);
+                                ctx.comes.store(false, Ordering::Release);
+                                line.clear();
+                            }
                             Err(ref e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => continue,
                             Err(_) => break,
                         }
@@ -381,7 +394,12 @@ pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Optio
             ))
         }
         "ping" => Some(jsonrpc_ok(req_id, json!({}))),
-        "tools/list" => Some(jsonrpc_ok(req_id, json!({ "tools": tool_definitions() }))),
+        "tools/list" => {
+            ctx.wait_until_here();
+            // Claude Code ends at once when the tool it was told to ask with isn't on the list. So only a clear answer leaves it out, not a
+            // service that is slow to say who this is.
+            Some(jsonrpc_ok(req_id, json!({ "tools": definitions_for(!ctx.is_not_ours.load(Ordering::Acquire)) })))
+        }
         "resources/list" => Some(jsonrpc_ok(
             req_id,
             json!({
@@ -453,7 +471,11 @@ pub(crate) fn dispatch_tool_call(ctx: &McpSessionContext, tool_name: &str, args:
         "xdive_decisions" => decisions(ctx, &ask),
         _ => ctx.call_control(&tool.daemon_op, &ask),
     };
-    answer.map_or_else(|why| tool_error_result(&why), tool_answer)
+    match answer {
+        Ok(value) => tool_answer(value),
+        Err(why) if tool_name == MAY_I => tool_answer(json!({ "behavior": "deny", "message": why })),
+        Err(why) => tool_error_result(&why),
+    }
 }
 
 /// Says it, and with `wait_s` hears what the person answers.
@@ -522,6 +544,7 @@ pub(crate) struct DaemonToolsManifest {
     pub tools: Vec<DaemonToolEntry>,
 }
 
+const MAY_I: &str = "xdive_may_i";
 const DESKTOP: &str = "xdive_virtual_display";
 
 pub(crate) fn manifest() -> &'static DaemonToolsManifest {
@@ -558,8 +581,16 @@ fn default_tool_schema() -> Value {
     json!({ "type": "object", "properties": {} })
 }
 
+pub(crate) fn tools_for(we_run_it: bool) -> impl Iterator<Item = &'static DaemonToolEntry> {
+    manifest().tools.iter().filter(move |tool| we_run_it || tool.id != MAY_I)
+}
+
 pub fn tool_definitions() -> Vec<Value> {
-    let mut entries: Vec<&DaemonToolEntry> = manifest().tools.iter().collect();
+    definitions_for(false)
+}
+
+fn definitions_for(we_run_it: bool) -> Vec<Value> {
+    let mut entries: Vec<_> = tools_for(we_run_it).collect();
     entries.sort_by(|a, b| a.id.cmp(&b.id));
     entries
         .into_iter()
@@ -603,6 +634,17 @@ mod tests {
         let nowhere = McpStdioConfig { socket_path: PathBuf::from("/nonexistent/xdive.sock"), hold_present: false, ..McpStdioConfig::default_from_env() };
         let answer = dispatch_tool_call(&McpSessionContext::new(nowhere), DESKTOP, &Map::new());
         assert_eq!((&answer["content"][0]["text"], &answer["isError"]), (&json!(crate::computer_rpc::desks::NOT_IN_THIS_VERSION), &json!(true)));
+    }
+
+    #[test]
+    fn may_i_returns_one_json_text_block_even_when_the_service_is_closed() {
+        let nowhere = McpStdioConfig { socket_path: PathBuf::from("/nonexistent/xdive.sock"), hold_present: false, ..McpStdioConfig::default_from_env() };
+        let mut ctx = McpSessionContext::new(nowhere);
+        let list = handle_jsonrpc_message(&json!({ "id": 1, "method": "tools/list" }), &mut ctx).unwrap();
+        assert!(list["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "xdive_may_i"), "nobody said that this program is none of ours");
+        let answer = dispatch_tool_call(&ctx, "xdive_may_i", &Map::new());
+        let denied = json!({ "behavior": "deny", "message": NOT_OPEN });
+        assert_eq!(answer, json!({ "content": [{ "type": "text", "text": denied.to_string() }], "isError": false }));
     }
 
     #[test]
@@ -698,7 +740,7 @@ mod tests {
 
     #[test]
     fn every_input_says_what_it_is_for() {
-        for tool in tool_definitions() {
+        for tool in definitions_for(true) {
             let name = tool["name"].as_str().unwrap();
             let inputs = tool["inputSchema"]["properties"].as_object().cloned().unwrap_or_default();
             for (input, spec) in inputs {

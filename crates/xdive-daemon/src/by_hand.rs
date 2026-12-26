@@ -4,7 +4,7 @@
 //! rows, the same connection and the same rules of the person. What is connected is the AI's own program, not the command that
 //! ends right away, so the AI is the same one with every command, and later with the tools.
 
-use crate::mcp_stdio::{dispatch_tool_call, manifest, DaemonToolEntry, McpSessionContext, McpStdioConfig};
+use crate::mcp_stdio::{dispatch_tool_call, manifest, tools_for, DaemonToolEntry, McpSessionContext, McpStdioConfig};
 use crate::mcp_ops::unwrap_control_response;
 use crate::voice::session_ws::realtime::ws_client::base64_decode;
 use serde_json::{json, Map, Value};
@@ -18,7 +18,7 @@ const ALL: &str = "tools";
 
 /// A tool by its name, with or without the "xdive_" in front.
 fn tool(name: &str) -> Option<&'static DaemonToolEntry> {
-    manifest().tools.iter().find(|tool| tool.id == name || short(tool) == name)
+    tools_for(false).find(|tool| tool.id == name || short(tool) == name)
 }
 
 fn short(tool: &DaemonToolEntry) -> &str {
@@ -176,7 +176,7 @@ fn help(tool: &DaemonToolEntry) -> String {
 
 fn all() -> String {
     let first = |words: &'static str| words.split_inclusive(". ").next().unwrap_or(words).trim_end();
-    let mut tools: Vec<String> = manifest().tools.iter().map(|tool| format!("  {}: {}", short(tool), first(&tool.description))).collect();
+    let mut tools: Vec<String> = tools_for(false).map(|tool| format!("  {}: {}", short(tool), first(&tool.description))).collect();
     tools.sort();
     let how = format!("Each tool is a command here: {0} say \"Hi\". What xdive_say is called there, is say here. {0} say --help tells more about it.", program());
     format!("{}\n\n{how}\n\n{}", manifest().instructions.join("\n\n"), tools.join("\n"))
@@ -224,8 +224,9 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_is_a_command() {
-        for tool in &manifest().tools {
+    fn every_tool_except_the_permission_prompt_is_a_command() {
+        assert!(!knows("may_i") && !all().contains("  may_i:"));
+        for tool in tools_for(false) {
             assert!(knows(&tool.id) && knows(short(tool)), "{}", tool.id);
             assert!(help(tool).contains(&tool.description), "{}", tool.id);
             assert!(all().contains(&format!("  {}: ", short(tool))), "{}", tool.id);

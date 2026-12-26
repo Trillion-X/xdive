@@ -395,16 +395,19 @@ public struct LabelPill: View {
 /// What an AI wants to do, how long is left, and Cancel / Allow. Only the person answers it.
 public struct ConfirmPill: View {
     public let summary: String
+    /// What would happen, word for word. Whoever says yes to a command has read it.
+    public var exactly: String?
     public let remaining: Double
     public let total: Double
     public var hovering = false
     public var onApprove: (BuddyModel.ConfirmSource) -> Void
     public var onCancel: () -> Void
 
-    public init(summary: String, remaining: Double, total: Double, hovering: Bool = false,
+    public init(summary: String, exactly: String? = nil, remaining: Double, total: Double, hovering: Bool = false,
                 onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void)
     {
         self.summary = summary
+        self.exactly = exactly
         self.remaining = remaining
         self.total = total
         self.hovering = hovering
@@ -424,7 +427,10 @@ public struct ConfirmPill: View {
             }
             .frame(width: 22, height: 22)
             CappedWidthLayout(maxWidth: 420) {
-                Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(2)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(2)
+                    if let exactly { Text(exactly).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.Palette.ink2).lineLimit(8) }
+                }
             }
             Text("\(secs) s left").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Button("Cancel", action: onCancel)
@@ -441,7 +447,7 @@ public struct ConfirmPill: View {
         .modifier(LiquidOverlaySurface(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), material: .ultraThinMaterial, radius: 18))
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(BuddyModel.confirmWords(summary, seconds: secs))
+        .accessibilityLabel(BuddyModel.confirmWords([summary, exactly].compactMap { $0 }.joined(separator: " "), seconds: secs))
         .accessibilityAction(named: "Cancel", onCancel)
         .accessibilityAction(named: "Allow") { onApprove(.accessibility) }
     }

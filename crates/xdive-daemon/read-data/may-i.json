@@ -1,0 +1,8 @@
+{
+  "Bash":      { "show": "command",   "say": "run a command" },
+  "Read":      { "show": "file_path", "say": "read {}" },
+  "Write":     { "show": "file_path", "say": "write to {}" },
+  "Edit":      { "show": "file_path", "say": "change {}" },
+  "WebSearch": { "show": "query",     "say": "search the web" },
+  "WebFetch":  { "show": "url",       "say": "read a page on {}" }
+}

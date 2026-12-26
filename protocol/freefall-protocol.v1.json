@@ -3493,6 +3493,13 @@
             "null"
           ],
           "description": "How sure the person must be: the tier the safety check gave this action."
+        },
+        "stays": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "It is about nothing on the screen, so it stands as long as the AI waits. Else the app takes the shorter of this time and the person's own."
         }
       },
       "examples": [

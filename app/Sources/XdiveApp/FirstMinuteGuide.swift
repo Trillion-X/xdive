@@ -120,6 +120,11 @@ enum OnStage: Equatable {
     func copyTheCall()
     /// The line that is copied then.
     var line: String { get }
+    /// What an AI asks them now: whether it may do something only they can allow. `exactly`: what would happen, word for word.
+    var asks: (words: String, exactly: String?)? { get }
+    /// The stage asks it for the AI. Else it stands on the small card, as it does from tomorrow on.
+    var asksOnStage: Bool { get set }
+    func answer(_ yes: Bool)
     /// Only the AI they wrote to may get their words.
     func write(_ words: String, to actorId: String) async -> Bool
     /// The voice your AIs speak with comes, if it isn't here yet.
@@ -249,7 +254,7 @@ enum OnStage: Equatable {
     /// Its cursor speaks for it.
     private func speak() {
         pointer.onArrive = { [weak self] in self?.arrived() }
-        (pointer.onPress, pointer.onLater) = ({ [weak self] in self?.press() }, { [weak self] in self?.goOn() })
+        (pointer.onPress, pointer.onLater) = ({ [weak self] in self?.press() }, { [weak self] in self?.later() })
     }
 
     // MARK: What it does
@@ -271,6 +276,7 @@ enum OnStage: Equatable {
         stopWaiting()
         world.stand(nil)
         world.letGo()
+        world.asksOnStage = false
     }
 
     /// Whatever changed here since the last time. Nothing it says depends on more than this.
@@ -399,9 +405,26 @@ enum OnStage: Equatable {
         pointer.onMove?()
     }
 
+    private static let asks = "hi-asks"
+    /// What they say to the AI that asks. Then it's the step again.
+    private func answer(_ yes: Bool) {
+        world.answer(yes)
+        look(now: now)
+    }
+
+    /// An AI's question stands there word for word: nothing in it is filled in.
+    private func asked(_ words: FirstMinuteLook.Words) -> FirstMinuteLook.Words {
+        .init(title: world.asks?.words ?? "", text: world.asks?.exactly, press: words.press, later: words.later)
+    }
+
+    /// The other button.
+    func later() { card?.id == Self.asks ? answer(false) : goOn() }
+
     /// The one button.
     func press(returnKey: Bool = false) {
         guard let beat = minute.beat, !isBusy else { return }
+        // Return may still be on its way from what they were writing. It never says yes for them.
+        if card?.id == Self.asks { return returnKey ? () : answer(true) }
         if returnKey && hasDraft { return write() }
         switch beat {
         case .hello:
@@ -581,7 +604,10 @@ enum OnStage: Equatable {
         guard let beat = minute.beat, beat != .round || stage != nil else { return }
         let isAsking = !macWindows.isEmpty
         if isAsking { since = -.infinity }  // it came. Closed without a yes, the question is there again at once
-        let id: String? = switch beat {
+        let isOnStage = stage != nil && isLit(beat) && !isAsking
+        if world.asksOnStage != isOnStage { world.asksOnStage = isOnStage }
+        // An AI waits for them, so its question comes before everything else.
+        let id: String? = isOnStage && world.asks != nil ? Self.asks : switch beat {
         case .hello: isHere ? "hello-here" : first != nil ? "hello-none" : coming.isEmpty && !isBusy ? "hello-ready" : "hello"
         case .call: call
         case .hi: world.isWriting ? nil : said == nil ? "hi" : answered ? "hi-answered" : "hi-done"
@@ -591,12 +617,11 @@ enum OnStage: Equatable {
         case .voice, .you, .ready: beat.rawValue
         case .round: nil
         }
-        let isOnStage = stage != nil && isLit(beat) && !isAsking
         // What is said without the stage waits until it is day.
         let isDawn = stage != nil && !isLit(beat)
         // What they are about to press stays where it is.
         if card == nil || card?.id != id || !pointer.isUnderTheHand { pointer.stand(at: isOnStage || isDawn ? (lamp ?? pointer.home, false) : spot(beat), now: now) }
-        let next = isDawn ? nil : id.flatMap { id in look.cards[id].map { Card(id: id, words: filled($0), shows: shows(beat), isOnStage: isOnStage, isAllowed: isOnStage && isAllowed) } }
+        let next = isDawn ? nil : id.flatMap { id in look.cards[id].map { Card(id: id, words: id == Self.asks ? asked($0) : filled($0), shows: shows(beat), isOnStage: isOnStage, isAllowed: isOnStage && isAllowed) } }
         // It says nothing while it flies: first there, then the words. On the stage nobody has to fly anywhere.
         let arrives = pointer.isFlying && !isOnStage ? nil : next
         if card != arrives {

@@ -7920,13 +7920,14 @@ impl DaemonState {
         guard.listeners.values().filter(|l| l.present > 0).map(|l| (l.client.clone(), names(l))).collect()
     }
 
-    pub fn broadcast_ws(&self, message: &Value) {
+    /// Whether anybody hears it.
+    pub fn broadcast_ws(&self, message: &Value) -> bool {
         let Ok(serialized) = serde_json::to_string(message) else {
-            return;
+            return false;
         };
-        if let Ok(mut guard) = self.ws_subscribers.lock() {
-            guard.retain(|(_, tx)| tx.send(serialized.clone()).is_ok());
-        }
+        let Ok(mut guard) = self.ws_subscribers.lock() else { return false };
+        guard.retain(|(_, tx)| tx.send(serialized.clone()).is_ok());
+        !guard.is_empty()
     }
 
     // ---------------------------------------------------------------- Coordinator Desk Ring Buffer

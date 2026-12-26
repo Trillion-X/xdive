@@ -222,12 +222,37 @@ import XdiveCore
         guide.stage = nil  // the lights are up
         SampleFirstMinute.arrive(guide, from: 1)
         let last = try #require(guide.card)
-        #expect(last.id == "bye-get" && !last.isOnStage && last.words.title == "Get Codex there." && last.words.press == nil)
+        #expect(last.id == "bye-get" && !last.isOnStage && last.words.text?.contains("Codex") == true && last.words.press == nil)
         // "Later" goes on as it does for everybody.
         world.here = []
         let later = self.guide(at: .hello)
         later.goOn()
         #expect(later.minute.beat != .hello && later.minute.beat != .bye)
+    }
+
+    /// An AI wants to do something only they can allow. It asks in the light, and then the step goes on where it was.
+    @Test func anAIAsksInTheLight() throws {
+        somebodyComes()
+        let guide = guide(at: .hi, onStage: true), before = guide.card?.id
+        world.asks = ("Juno wants to list files in Downloads.", "ls ~/Downloads/{who}")
+        guide.look(now: 1)
+        let card = try #require(guide.card)
+        #expect(card.isOnStage && card.words.title == "Juno wants to list files in Downloads." && card.words.press == "Allow" && card.words.later == "No")
+        #expect(card.words.text == "ls ~/Downloads/{who}", "word for word: nothing in it is filled in")
+        guide.press(returnKey: true)
+        #expect(world.asks != nil, "Return was still on its way from what they wrote")
+        guide.press()
+        #expect(world.did.contains("allowed") && guide.card?.id == before && guide.minute.beat == .hi)
+        world.asks = ("Juno wants to search the web.", nil)
+        guide.look(now: 2)
+        guide.later()
+        #expect(world.did.contains("not allowed") && guide.card?.id == before && guide.minute.beat == .hi, "a no to it is no Later to the step")
+        // Without the stage it stands on the small card, as it does from tomorrow on.
+        #expect(world.asksOnStage)
+        guide.stage = nil
+        world.asks = ("Juno wants to search the web.", nil)
+        guide.look(now: 3)
+        #expect(!world.asksOnStage && guide.card?.id != card.id)
     }
 
     /// It is here. xdive says so by day, beside its icon, and the stage only opens when they want it.
