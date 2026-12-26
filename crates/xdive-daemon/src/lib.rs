@@ -113,6 +113,7 @@ impl DaemonHandle {
             .spawn(move || http_server.run(st_http, sd_http))?;
 
         crate::at_work::start(Arc::clone(&state), Arc::clone(&shutdown))?;
+        crate::lists::arrive::start(Arc::clone(&state), Arc::clone(&shutdown))?;
 
         let mut written_url = None;
         if let Some(ref uf) = url_file {

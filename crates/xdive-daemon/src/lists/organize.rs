@@ -1,7 +1,7 @@
 //! `xdive_organize`: the lists for an AI. It says names and reads words, never keys, and one call is one step: all of it or
 //! nothing, with one sentence, and one undo takes it back.
 
-use super::{kept_up, room_list, same_ai, tell, there, who, whose, There, ALL};
+use super::{kept_up, room_in_use, room_list, same_ai, tell, there, who, whose, There, ALL};
 use crate::state::{DaemonError, DaemonState};
 use keep_lists_of_rows::{Ask, Step};
 use serde_json::{json, Map, Value};
@@ -17,6 +17,8 @@ struct Group {
     remove: Vec<String>,
     colour: Option<String>,
     icon: Option<String>,
+    says: Option<String>,
+    place: Option<String>,
     /// The group this one goes inside; "" is the top of the list.
     into: Option<String>,
 }
@@ -50,8 +52,8 @@ fn names(value: &Value, field: &str) -> Result<Vec<String>, String> {
 
 fn group_of(spec: &Value) -> Result<Group, String> {
     let fields = spec.as_object().ok_or("Each of `groups` is like {\"name\": \"Writers\", \"of\": [\"Juno\"]}.")?;
-    if let Some(other) = fields.keys().find(|field| !["name", "of", "also", "remove", "colour", "icon", "into"].contains(&field.as_str())) {
-        return Err(format!("A group has no `{other}`. It takes name, of, also, remove, colour, icon and into."));
+    if let Some(other) = fields.keys().find(|field| !["name", "of", "also", "remove", "colour", "icon", "says", "place", "into"].contains(&field.as_str())) {
+        return Err(format!("A group has no `{other}`. It takes name, of, also, remove, colour, icon, says, place and into."));
     }
     let text = |field: &str| spec[field].as_str().map(|text| text.trim().to_string());
     let name = text("name").filter(|name| !name.is_empty()).ok_or("Each of `groups` needs a name.")?;
@@ -61,7 +63,7 @@ fn group_of(spec: &Value) -> Result<Group, String> {
         return Err("A colour is written like #ff8800.".to_string());
     }
     Ok(Group { name, of: names(&spec["of"], "of")?, also: names(&spec["also"], "also")?,
-        remove: names(&spec["remove"], "remove")?, colour, icon: text("icon"), into: text("into") })
+        remove: names(&spec["remove"], "remove")?, colour, icon: text("icon"), says: text("says"), place: text("place"), into: text("into") })
 }
 
 fn wanted(req: &Map<String, Value>) -> Result<Wanted, String> {
@@ -107,7 +109,7 @@ impl Rooms {
         let listed = state.list_rooms_payload();
         let text = |room: &Value, field: &str| room[field].as_str().unwrap_or("").to_string();
         let all = listed["rooms"].as_array().into_iter().flatten().map(|room| (text(room, "id"), text(room, "name"))).collect();
-        Rooms { all, in_use: state.surfaces_party().active_room_id() }
+        Rooms { all, in_use: room_in_use(state) }
     }
 
     fn name<'a>(&'a self, id: &'a str) -> &'a str {
@@ -424,6 +426,12 @@ fn sentence(before: &Picture, after: &Picture, apart: &HashSet<String>, names: &
     if !looks.is_empty() {
         parts.push(format!("changed how {} looks", some(&looks, "groups")));
     }
+    let words: Vec<String> = after.groups()
+        .filter(|group| before.row(text(group, "id")).is_some_and(|was| was["says"] != group["says"] || was["place"] != group["place"]))
+        .map(called).collect();
+    if !words.is_empty() {
+        parts.push(format!("changed what {} is for", some(&words, "groups")));
+    }
     let gone = |asked: bool| -> Vec<String> {
         before.groups().filter(|group| after.row(text(group, "id")).is_none() && apart.contains(text(group, "id")) == asked).map(called).collect()
     };
@@ -511,7 +519,7 @@ fn arrange(step: &mut Step, wanted: &Wanted, names: &Names) -> Result<HashSet<St
         let low = group.name.to_lowercase();
         match ids.get(&low).cloned() {
             Some(id) => {
-                for (verb, value) in [("colour", &group.colour), ("icon", &group.icon)] {
+                for (verb, value) in [("colour", &group.colour), ("icon", &group.icon), ("says", &group.says), ("place", &group.place)] {
                     if let Some(value) = value {
                         step.run(verb, &json!({ "row": id, verb: value }))?;
                     }
@@ -519,7 +527,7 @@ fn arrange(step: &mut Step, wanted: &Wanted, names: &Names) -> Result<HashSet<St
             }
             None if !group.remove.is_empty() => return Err(format!("There is no group “{}”.", group.name)),
             None => {
-                let made = step.run("add", &json!({ "name": group.name, "colour": group.colour, "icon": group.icon }))?.1;
+                let made = step.run("add", &json!({ "name": group.name, "colour": group.colour, "icon": group.icon, "says": group.says, "place": group.place }))?.1;
                 ids.extend(made.into_iter().next().map(|id| (low, id)));
             }
         }
@@ -646,7 +654,8 @@ fn lines(rows: &[Value], view: &View, people: &People, rooms: &Rooms, present: u
                 n => format!(" and {n} that are not here now"),
             };
             let looks = if after.is_empty() { String::new() } else { format!(" ({})", after.join(", ")) };
-            format!("Group “{}”{looks}:{rest}", text(row, "name"))
+            let says = row["says"].as_str().map(|says| format!(", for “{says}”")).unwrap_or_default();
+            format!("Group “{}”{looks}{says}:{rest}", text(row, "name"))
         } else if let Some(ai) = people.get(text(row, "key")).filter(|_| shows(row)) {
             after.extend((ai.key == people.me).then(|| "you".to_string()));
             after.extend((row["pinned"] == true).then(|| "pinned".to_string()));
@@ -858,6 +867,21 @@ mod tests {
         }
         assert_eq!(list(&say(&state, "mcp_0", json!({})).unwrap()), list(&before));
         assert_eq!(say(&state, "mcp_0", json!({ "undo": true })).unwrap(), "There is nothing of yours to take back.");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_group_says_what_belongs_in_it() {
+        let folder = folder("organize-says");
+        let state = start(&folder);
+        four(&state);
+        let ask = |args| say(&state, "mcp_0", args).unwrap();
+        let made = ask(json!({ "groups": [{ "name": "Films", "of": ["Ann"], "says": "Everything that moves", "place": "A film set with one lamp on" }] }));
+        assert_eq!(list(&made)[..2], ["Group “Films”, for “Everything that moves”:", "  Ann"]);
+        let changed = ask(json!({ "groups": [{ "name": "Films", "says": "Films and songs" }] }));
+        assert!(changed.starts_with("Juno changed what “Films” is for."), "{changed}");
+        assert_eq!(list(&changed)[0], "Group “Films”, for “Films and songs”:");
+        assert_eq!(steps(&state), 2);
         let _ = std::fs::remove_dir_all(folder);
     }
 

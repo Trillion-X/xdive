@@ -2841,6 +2841,12 @@ impl SurfacesPartyStore {
             .unwrap_or_else(|| g.default_active_room_id.clone())
     }
 
+    /// As while somebody shares a screen: the share has a room of its own.
+    #[cfg(test)]
+    pub(crate) fn shares_in(&self, room: &str) {
+        self.inner.lock().unwrap().active_room_id = Some(room.to_string());
+    }
+
     pub fn list_rooms(&self) -> (String, Vec<Value>) {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let active_id = g.default_active_room_id.clone();

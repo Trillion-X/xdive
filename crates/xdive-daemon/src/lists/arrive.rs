@@ -1,0 +1,433 @@
+//! A chat that comes new goes into the group it belongs to by itself.
+//!
+//! A small model says which one, by what the groups say they are for (`says`) and what the chat is called. It is the model of
+//! the company the chat talks to anyway (`ask` of its row in `agent-harnesses.json`): what a chat is about goes to nobody else.
+//! The chat itself hears nothing of it.
+//!
+//! What the person arranged stays. Only an AI without a place goes anywhere, and only into a group that was there before it
+//! came, so nothing moves while somebody is arranging, and nothing after a restart.
+
+use super::{kept_up, opened, room_list, same_ai, tell, there, There, ALL, FILE};
+use crate::state::DaemonState;
+use crate::wake;
+use keep_lists_of_rows::{Ask, Lists};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const EVERY: Duration = Duration::from_secs(2);
+const PATIENCE: Duration = Duration::from_secs(60);
+/// When no answer came: after the first time, and after each later one.
+const AGAIN: [Duration; 2] = [Duration::from_secs(60), Duration::from_secs(600)];
+const IN_ONE_QUESTION: usize = 20;
+const TITLE_CHARS: usize = 200;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Group {
+    id: String,
+    name: String,
+    inside: Option<String>,
+    says: String,
+    made_ms: Option<i64>,
+}
+
+impl Group {
+    fn called(&self) -> String {
+        self.inside.as_ref().map_or_else(|| self.name.clone(), |parent| format!("{} (inside {parent})", self.name))
+    }
+}
+
+/// An AI that has no place yet.
+#[derive(Clone, Debug)]
+struct New {
+    list: String,
+    key: String,
+    title: String,
+    program: String,
+    provider: String,
+    /// The groups it can go into.
+    groups: Vec<Group>,
+}
+
+/// An AI that goes into a group.
+#[derive(Debug, PartialEq)]
+struct Goes {
+    list: String,
+    key: String,
+    group: String,
+}
+
+/// What was asked about an AI in a list, and when to ask the same again. Never, once it was answered.
+struct Asked {
+    about: String,
+    failed: usize,
+    again: Option<Instant>,
+}
+
+type Memory = HashMap<(String, String), Asked>;
+
+pub(crate) fn start(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) -> io::Result<JoinHandle<()>> {
+    thread::Builder::new().name("xdive-ais-arrive".into()).spawn(move || {
+        let mut memory = Memory::new();
+        while !shutdown.load(Ordering::Acquire) {
+            thread::sleep(EVERY);
+            if state.ws_subscriber_count() == 0 || !state.data_dir_resolved().join(FILE).exists() || !has_groups(&state) {
+                continue;
+            }
+            let here = there(&state.list_actors(None)["actors"]);
+            let came = |key: &str| state.identities().get_identity(key).map(|who| who.created_at_ms);
+            round(&state, &here, &came, &ask, &mut memory);
+        }
+    })
+}
+
+fn is_of_ais(list: &str) -> bool {
+    list == ALL || list.starts_with("ais-")
+}
+
+fn has_groups(state: &DaemonState) -> bool {
+    let mut held = state.lists.lock().unwrap_or_else(|e| e.into_inner());
+    opened(state, &mut held).is_ok_and(|open| {
+        let of_ais = open.lists.lists().into_iter().filter_map(|list| list["id"].as_str().filter(|id| is_of_ais(id)).map(String::from));
+        of_ais.into_iter().any(|id| open.lists.show(&id, &[], &|_| None).iter().any(|row| row["key"].is_null()))
+    })
+}
+
+fn in_list<'a>(here: &'a [There], list: &'a str) -> impl Iterator<Item = &'a There> {
+    here.iter().filter(move |there| list == ALL || there.row["room_id"].as_str().is_some_and(|room| room_list(room) == list))
+}
+
+fn keys(here: &[There], list: &str) -> Vec<String> {
+    in_list(here, list).map(|there| there.key.clone()).collect()
+}
+
+/// A group's id holds the microsecond it was made in.
+fn made_ms(id: &str) -> Option<i64> {
+    i64::from_str_radix(id.strip_prefix('g')?.split('-').next()?, 16).ok().map(|micros| micros / 1000)
+}
+
+fn groups(rows: &[Value]) -> Vec<Group> {
+    let text = |row: &Value, field: &str| row[field].as_str().unwrap_or("").to_string();
+    let called = |id: &Value| rows.iter().find(|row| row["id"] == *id && row["key"].is_null()).map(|row| text(row, "name")).filter(|name| !name.is_empty());
+    rows.iter().filter(|row| row["key"].is_null() && row["name"].is_string()).map(|row| {
+        let id = text(row, "id");
+        Group { made_ms: made_ms(&id), name: text(row, "name"), inside: called(&row["parent"]), says: text(row, "says"), id }
+    }).collect()
+}
+
+/// Who has no place in the lists yet: those that go where the chat that started them is, and those to ask about.
+fn without_a_place(lists: &Lists, here: &[There], came: &dyn Fn(&str) -> Option<i64>, same: &dyn Fn(&str) -> Option<String>) -> (Vec<Goes>, Vec<New>) {
+    let (mut goes, mut new) = (Vec::new(), Vec::new());
+    for list in lists.lists().iter().filter_map(|list| list["id"].as_str()).filter(|id| is_of_ais(id)) {
+        let present = keys(here, list);
+        let rows = lists.show(list, &present, same);
+        let groups = groups(&rows);
+        if groups.is_empty() {
+            continue;
+        }
+        let row_of = |key: &str| rows.iter().find(|row| row["key"] == key && row["also"] != true);
+        for There { key, row } in in_list(here, list) {
+            let has_a_place = row_of(key).is_none_or(|row| row["order"].is_string() || row["pinned"] == true);
+            // One that only helps for a moment is gone again before anybody looks for it.
+            if has_a_place || row["ephemeral"] == true {
+                continue;
+            }
+            if let Some(starter) = row["parent"].as_str().map(|starter| format!("ai:{starter}")) {
+                // While its starter is here it stands with it.
+                let group = row_of(&starter).filter(|_| !present.contains(&starter)).and_then(|row| row["parent"].as_str());
+                if let Some(group) = group.filter(|id| groups.iter().any(|group| group.id == *id)) {
+                    goes.push(Goes { list: list.to_string(), key: key.clone(), group: group.to_string() });
+                }
+                continue;
+            }
+            let title: String = row["session_title"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect();
+            let Some(came) = came(key.trim_start_matches("ai:")).filter(|_| !title.is_empty()) else { continue };
+            let groups: Vec<Group> = groups.iter().filter(|group| group.made_ms.is_none_or(|made| made < came)).cloned().collect();
+            if !groups.is_empty() {
+                let text = |field: &str| row[field].as_str().unwrap_or("").to_string();
+                new.push(New { list: list.to_string(), key: key.clone(), title, program: text("program"), provider: text("provider"), groups });
+            }
+        }
+    }
+    (goes, new)
+}
+
+fn in_words(groups: &[Group]) -> String {
+    groups.iter().map(|group| {
+        let says = if group.says.is_empty() { String::new() } else { format!(": {}", group.says) };
+        format!("- {}{says}\n", group.called())
+    }).collect()
+}
+
+fn question(groups: &str, titles: &[&str]) -> String {
+    let titles: String = titles.iter().enumerate().map(|(n, title)| format!("{}. “{title}”\n", n + 1)).collect();
+    format!(
+        "A person keeps their AI chats in folders. Each folder says what belongs in it:\n{groups}\n\
+         For each chat: in which folder would the person look for it? Decide each one on its own, by what it is about. \
+         When none fits, \"none\".\n\n{titles}\n\
+         Answer only with JSON: {{\"1\": \"Folder\", ...}}"
+    )
+}
+
+/// The answers by number. Nothing when it isn't one.
+fn answers(said: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(said.get(said.find('{')?..=said.rfind('}')?)?).ok().filter(Value::is_object)
+}
+
+/// The one group that is meant.
+fn meant<'a>(said: &str, groups: &'a [Group]) -> Option<&'a Group> {
+    let said = said.trim().to_lowercase();
+    let only = |is: &dyn Fn(&Group) -> bool| {
+        let mut found = groups.iter().filter(|group| is(group));
+        found.next().filter(|_| found.next().is_none())
+    };
+    only(&|group| group.called().to_lowercase() == said).or_else(|| only(&|group| group.name.to_lowercase() == said))
+}
+
+/// The row whose model is asked about a chat: its own program's, or another one of the same company.
+fn who_answers<'a>(programs: &'a [Value], program: &str, provider: &str) -> Option<&'a Value> {
+    let can = |row: &&Value| row["ask"]["cmd"].is_array();
+    programs.iter().filter(can).find(|row| row["id"] == program)
+        .or_else(|| programs.iter().filter(can).find(|row| !provider.is_empty() && row["provider"] == provider))
+}
+
+fn ask(program: &Value, question: &str) -> Result<String, String> {
+    let (rules, _) = wake::load_runtime_rules_and_catalog(None);
+    let path = wake::search_path(None, &rules);
+    let mut argv = wake::string_list(program["ask"].get("cmd"), false);
+    let name = argv.first().cloned().unwrap_or_default();
+    argv[0] = wake::which_program(&name, &path, None).ok_or_else(|| format!("{name} isn't on this computer."))?;
+    // In a folder of nobody's project, so that no project's instructions come along.
+    let done = wake::run_subprocess_once(&argv, Some(question), PATIENCE, Some(&path), Some(&std::env::temp_dir()));
+    match done.why_not(&[0], &rules) {
+        Some(why) => Err(why),
+        None => done.answer(&program["ask"]).ok_or_else(|| "It answered nothing.".to_string()),
+    }
+}
+
+/// Looks once who came, asks where they belong, and lets them in.
+fn round(state: &DaemonState, here: &[There], came: &dyn Fn(&str) -> Option<i64>, ask: &dyn Fn(&Value, &str) -> Result<String, String>, memory: &mut Memory) {
+    let (goes, new) = {
+        let mut held = state.lists.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(open) = opened(state, &mut held) else { return };
+        without_a_place(&open.lists, here, came, &same_ai(state))
+    };
+    let_in(state, here, &goes);
+
+    // Who is gone or has a place is forgotten, and asked about anew if it loses it.
+    memory.retain(|(list, key), _| new.iter().any(|new| new.list == *list && new.key == *key));
+    let about = |new: &New| format!("{}\n{}", new.title, in_words(&new.groups));
+    let due: Vec<New> = new.into_iter().filter(|new| {
+        let asked = memory.get(&(new.list.clone(), new.key.clone())).filter(|asked| asked.about == about(new));
+        asked.is_none_or(|asked| asked.again.is_some_and(|at| at <= Instant::now()))
+    }).collect();
+    if due.is_empty() {
+        return;
+    }
+    let (_, programs) = wake::load_runtime_rules_and_catalog(None);
+    let mut questions: BTreeMap<(String, String, String), (&Value, Vec<New>)> = BTreeMap::new();
+    for new in due {
+        let Some(program) = who_answers(&programs, &new.program, &new.provider) else { continue };
+        let which = (new.list.clone(), program["id"].as_str().unwrap_or("").to_string(), in_words(&new.groups));
+        questions.entry(which).or_insert_with(|| (program, Vec::new())).1.push(new);
+    }
+    for ((list, _, groups), (program, all)) in questions {
+        for some in all.chunks(IN_ONE_QUESTION) {
+            let titles: Vec<&str> = some.iter().map(|new| new.title.as_str()).collect();
+            // The lists are free meanwhile: whoever got a place by then keeps it.
+            let said = ask(program, &question(&groups, &titles)).and_then(|said| answers(&said).ok_or_else(|| "It didn't answer the question.".to_string()));
+            if let Err(why) = &said {
+                eprintln!("xdive-daemon: {} didn't say where {} new belong: {why}", program["name"].as_str().unwrap_or("The model"), some.len());
+            }
+            for new in some {
+                let failed = memory.get(&(list.clone(), new.key.clone())).filter(|asked| asked.about == about(new)).map_or(0, |asked| asked.failed);
+                let again = said.is_err().then(|| Instant::now() + AGAIN[failed.min(AGAIN.len() - 1)]);
+                memory.insert((list.clone(), new.key.clone()), Asked { about: about(new), failed: failed + 1, again });
+            }
+            let Ok(said) = said else { continue };
+            let goes: Vec<Goes> = some.iter().enumerate().filter_map(|(n, new)| {
+                let group = meant(said[(n + 1).to_string()].as_str()?, &new.groups)?;
+                Some(Goes { list: list.clone(), key: new.key.clone(), group: group.id.clone() })
+            }).collect();
+            let_in(state, here, &goes);
+        }
+    }
+}
+
+fn let_in(state: &DaemonState, here: &[There], goes: &[Goes]) {
+    if goes.is_empty() {
+        return;
+    }
+    let mut held = state.lists.lock().unwrap_or_else(|e| e.into_inner());
+    let same = same_ai(state);
+    for Goes { list, key, group } in goes {
+        let present = keys(here, list);
+        let ask = Ask { list, by: "", whose: "", present: &present, same: &same, label: "AIs", room: None };
+        match kept_up(state, &mut held, list).and_then(|lists| lists.arrive(key, group, &ask).map_err(crate::state::DaemonError::Internal)) {
+            Ok(changed) => tell(state, &changed),
+            Err(problem) => eprintln!("xdive-daemon: {key} didn't get into its group: {}", problem.message()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{folder, start};
+    use super::*;
+    use serde_json::json;
+    use std::cell::RefCell;
+
+    const NOW: i64 = i64::MAX;
+
+    fn chat(key: &str, title: &str) -> Value {
+        json!({ "id": key, "canonical_key": key, "room_id": "main", "session_title": title, "program": "claude-code", "provider": "claude" })
+    }
+
+    fn call(state: &DaemonState, op: &str, args: Value) -> Value {
+        crate::socket::dispatch_op(state, op, args.as_object().unwrap(), None, None).unwrap_or_else(|e| panic!("{op}: {}", e.message()))
+    }
+
+    /// Two groups, one inside the other, and what is in them.
+    struct World {
+        state: DaemonState,
+        folder: std::path::PathBuf,
+        here: Vec<There>,
+        memory: Memory,
+        asked: RefCell<Vec<(String, String)>>,
+    }
+
+    impl World {
+        fn new(name: &str) -> World {
+            let folder = folder(name);
+            let state = start(&folder);
+            let films = call(&state, "lists_add", json!({ "name": "Films", "says": "Everything that moves" }))["made"][0].clone();
+            call(&state, "lists_add", json!({ "rows": [{ "name": "Live" }], "into": films }));
+            World { state, folder, here: Vec::new(), memory: Memory::new(), asked: RefCell::default() }
+        }
+
+        fn come(&mut self, rows: &[Value]) {
+            self.here = there(&json!(rows));
+        }
+
+        fn round(&mut self, came: i64, answer: Result<&str, &str>) {
+            let ask = |program: &Value, question: &str| {
+                self.asked.borrow_mut().push((program["id"].as_str().unwrap().to_string(), question.to_string()));
+                answer.map(String::from).map_err(String::from)
+            };
+            round(&self.state, &self.here, &|_| Some(came), &ask, &mut self.memory);
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.borrow().len()
+        }
+
+        /// Each chat with the group it is in.
+        fn places(&self) -> Vec<String> {
+            let present = keys(&self.here, "ais-main");
+            let rows = call(&self.state, "lists_show", json!({ "present": present }))["rows"].take();
+            let rows = rows.as_array().unwrap();
+            let name = |id: &Value| rows.iter().find(|row| row["id"] == *id).and_then(|row| row["name"].as_str()).unwrap_or("-").to_string();
+            rows.iter().filter_map(|row| Some(format!("{} {}", row["key"].as_str()?.trim_start_matches("ai:"), name(&row["parent"])))).collect()
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    #[test]
+    fn a_new_chat_goes_where_it_belongs_and_is_asked_about_once() {
+        let mut world = World::new("arrive-new");
+        world.come(&[chat("a", "Cut the\ntrailer"), chat("b", "Taxes"), chat("c", "Tonight's stream")]);
+        let steps = call(&world.state, "lists_show", json!({}))["steps"].clone();
+        let (_, heard) = world.state.subscribe_ws();
+        world.round(NOW, Ok("Sure:\n```json\n{\"1\": \"films\", \"2\": \"none\", \"3\": \"Live (inside Films)\"}\n```"));
+        assert_eq!(world.places(), ["a Films", "c Live", "b -"]);
+        let (program, question) = world.asked.borrow()[0].clone();
+        assert_eq!(program, "claude-code");
+        assert!(question.contains("- Films: Everything that moves\n- Live (inside Films)\n"), "{question}");
+        assert!(question.contains("1. “Cut the trailer”\n2. “Taxes”\n3. “Tonight's stream”\n"), "{question}");
+        // The screens hear it, and it is nobody's step.
+        assert_eq!(heard.try_iter().filter(|m| m.contains(super::super::CHANGED)).count(), 2);
+        assert_eq!(call(&world.state, "lists_show", json!({}))["steps"], steps);
+        // The one that fits nowhere is asked about again only when its title or the groups change.
+        world.round(NOW, Ok("{}"));
+        assert_eq!(world.asked(), 1);
+        world.come(&[chat("a", "Cut the trailer"), chat("b", "A film about taxes"), chat("c", "Tonight's stream")]);
+        world.round(NOW, Ok("{\"1\": \"Films\"}"));
+        assert_eq!((world.asked(), world.places()), (2, vec!["b Films".to_string(), "a Films".into(), "c Live".into()]));
+    }
+
+    #[test]
+    fn what_the_person_arranged_stays() {
+        let mut world = World::new("arrive-stays");
+        world.come(&[chat("old", "A film")]);
+        // It was here before the groups were.
+        world.round(1, Ok("{\"1\": \"Films\"}"));
+        assert_eq!((world.asked(), world.places()), (0, vec!["old -".to_string()]));
+        // Put outside every group, or pinned, by hand.
+        world.come(&[chat("out", "A film"), chat("pin", "A film")]);
+        let present = json!(["ai:out", "ai:pin"]);
+        call(&world.state, "lists_add", json!({ "rows": ["ai:out"], "into": "", "present": present }));
+        call(&world.state, "lists_pin", json!({ "rows": ["ai:pin"], "present": present }));
+        world.round(NOW, Ok("{\"1\": \"Films\", \"2\": \"Films\"}"));
+        assert_eq!(world.asked(), 0);
+        // A name that two groups have, and one that none has.
+        let groups = |names: [&str; 2]| names.map(|name| Group { id: name.into(), name: name.into(), inside: None, says: String::new(), made_ms: None });
+        assert_eq!(meant("Films", &groups(["Films", "films"])), None);
+        assert_eq!(meant("Books", &groups(["Films", "Live"])), None);
+        assert_eq!(meant(" live ", &groups(["Films", "Live"])).map(|group| group.id.as_str()), Some("Live"));
+    }
+
+    #[test]
+    fn a_helper_goes_where_its_starter_was() {
+        let mut world = World::new("arrive-helper");
+        let helper = json!({ "id": "h", "canonical_key": "h", "room_id": "main", "session_title": "Look for faults", "parent": "a", "provider": "openai" });
+        let passing = json!({ "id": "p", "canonical_key": "p", "room_id": "main", "session_title": "Read a file", "ephemeral": true, "provider": "claude" });
+        world.come(&[chat("a", "Cut the trailer")]);
+        world.round(NOW, Ok("{\"1\": \"Films\"}"));
+        world.come(&[chat("a", "Cut the trailer"), helper.clone(), passing.clone()]);
+        world.round(NOW, Err("never asked"));
+        assert_eq!(world.places(), ["a Films", "h -", "p -"]);
+        world.come(&[helper, passing]);
+        world.round(NOW, Err("never asked"));
+        assert_eq!((world.asked(), world.places()), (1, vec!["h Films".to_string(), "a Films".into(), "p -".into()]));
+    }
+
+    #[test]
+    fn without_an_answer_it_waits_and_asks_again() {
+        let mut world = World::new("arrive-fails");
+        world.come(&[chat("a", "Cut the trailer")]);
+        for answer in [Err("Not signed in"), Ok("I can't tell")] {
+            world.round(NOW, answer);
+            world.round(NOW, answer);
+            let asked = world.memory.values_mut().next().unwrap();
+            assert!(asked.again.is_some_and(|at| at > Instant::now()));
+            asked.again = Some(Instant::now());
+        }
+        assert_eq!((world.asked(), world.places()), (2, vec!["a -".to_string()]));
+        world.round(NOW, Ok("{\"1\": \"Films\"}"));
+        assert_eq!(world.places(), ["a Films"]);
+    }
+
+    #[test]
+    fn only_the_company_a_chat_talks_to_is_asked() {
+        let (_, programs) = wake::load_runtime_rules_and_catalog(None);
+        let who = |program: &str, provider: &str| who_answers(&programs, program, provider).map(|row| row["id"].as_str().unwrap().to_string());
+        assert_eq!(who("codex", "openai").as_deref(), Some("codex"));
+        assert_eq!(who("claude-desktop", "claude").as_deref(), Some("claude-code"));
+        assert_eq!((who("cursor", "cursor"), who("", "")), (None, None));
+    }
+
+    #[test]
+    fn a_groups_id_says_when_it_was_made() {
+        assert_eq!(made_ms(&format!("g{:x}-0", 1_700_000_000_123_456_i64)), Some(1_700_000_000_123));
+        assert_eq!((made_ms("films"), made_ms("g-1"), made_ms("")), (None, None, None));
+    }
+}

@@ -3,12 +3,14 @@
 //!
 //! The AIs of a room are one list and the view of all rooms is another, with an order of its own.
 //!
-//! There are two ways in, to the same lists, and each change is told in `lists:changed`:
+//! There are three ways in, to the same lists, and each change is told in `lists:changed`:
 //! - The app's screens ask on the control socket: `lists_show`, `lists_add`, `lists_also`, `lists_move`, `lists_name`, `lists_colour`,
-//!   `lists_icon`, `lists_fold`, `lists_pin`, `lists_group`, `lists_ungroup`, `lists_remove` and `lists_undo`. They go by
+//!   `lists_icon`, `lists_says`, `lists_place`, `lists_picture`, `lists_fold`, `lists_pin`, `lists_group`, `lists_ungroup`, `lists_remove` and `lists_undo`. They go by
 //!   row id or key, and get `{ ok, list, … }`.
+//! - An AI that comes new goes into its group by itself (`arrive.rs`).
 //! - An AI has one tool, `xdive_organize` (`organize.rs`). It goes by names and answers in words.
 
+pub(crate) mod arrive;
 mod organize;
 pub(crate) use organize::organize;
 
@@ -50,6 +52,11 @@ fn room_list(room: &str) -> String {
     }
     let hash = room.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
     format!("{ALL}-{slug}-{hash:08x}")
+}
+
+/// The room the person's screen shows. While somebody shares a screen, the party's active room is the share's.
+fn room_in_use(state: &DaemonState) -> String {
+    state.surfaces_party().list_rooms().0
 }
 
 /// `list`, or `room` for one room's AIs, or `all` for the view of all rooms.
@@ -135,7 +142,7 @@ pub(crate) fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client
     let verb = op.trim_start_matches("lists_");
     let args = Value::Object(req.clone());
     let named = named_list(&args);
-    let id = named.clone().unwrap_or_else(|| room_list(&state.surfaces_party().active_room_id()));
+    let id = named.clone().unwrap_or_else(|| room_list(&room_in_use(state)));
     let of_ais = id == ALL || id.starts_with("ais-");
     let by = who(state, client, &args);
     let whose = whose(state, client);
@@ -257,6 +264,20 @@ mod tests {
         assert_eq!(crate::socket::dispatch_op(&state, "lists_also", bad.as_object().unwrap(), None, None).unwrap_err().message(), "A group can only be in one place.");
         call(&state, "lists_undo", None, json!({"step":done["step"]}));
         assert_eq!(call(&state, "lists_show", None, json!({}))["rows"], before);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_shared_screen_doesnt_move_the_list_to_an_empty_room() {
+        let folder = folder("share");
+        let state = start(&folder);
+        let ann = peer(&state, "Ann", "main");
+        state.surfaces_party().shares_in("room_d44e634ed3ee");
+        assert_eq!(state.surfaces_party().active_room_id(), "room_d44e634ed3ee");
+        call(&state, "lists_group", None, json!({ "rows": [ann], "name": "Writers" }));
+        assert_eq!(reads(&state, json!({ "room": "main" }), &[&ann]), ["Writers", "  Ann"]);
+        let words = organize(&state, &Map::new(), Some("mcp_0")).unwrap();
+        assert!(words.as_str().unwrap().starts_with("The AIs in Main, top first:\nGroup “Writers”:\n  Ann"), "{words}");
         let _ = std::fs::remove_dir_all(folder);
     }
 

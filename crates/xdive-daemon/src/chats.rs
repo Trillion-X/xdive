@@ -613,8 +613,7 @@ impl DaemonState {
             let kept = key_in(row, "");
             own.iter().find_map(|name| Some((row, name.strip_prefix(&kept)?)))
         });
-        let started_in = started_in.or_else(|| own.iter().find_map(|name| titles.started_in(name)));
-        let started_in = started_in.map(|name| self.identities().resolve_alias(&name).unwrap_or(name)).filter(|name| *name != key);
+        let started_in = self.starter_of(&own, started_in, &key);
         let shows = Map::from_iter([
             ("harness_id".to_string(), json!(id(host.map(|(row, _)| row).or(program)))),
             ("program".to_string(), json!(id(program))),
@@ -671,6 +670,12 @@ impl DaemonState {
         in_words(listed["actors"].as_array().map_or(&[], Vec::as_slice), &self.ais_at_work(), &programs, asks)
     }
 
+    /// The chat that started this one, by the key it goes by now. An app can write it down after the chat came.
+    fn starter_of(&self, own: &[String], started_in: Option<String>, key: &str) -> Option<String> {
+        let name = started_in.or_else(|| own.iter().find_map(|name| self.title_resolver().started_in(name)))?;
+        Some(self.identities().resolve_alias(&name).unwrap_or(name)).filter(|name| name != key)
+    }
+
     /// One row for each chat, with the name, the voice and the face of its lasting identity, the app it runs in, the AI that
     /// started it and all its connections. `id` stays the connection to talk to: the one in use, or the newest.
     pub(crate) fn one_row_for_each_chat(&self, rows: Vec<Value>) -> Vec<Value> {
@@ -682,10 +687,14 @@ impl DaemonState {
             if seat.as_ref().map_or_else(|| held(&self.chats().coming).contains_key(connection(&id)), |seat| seat.waits) {
                 continue;
             }
-            if let Some(Seat { who, shows, .. }) = seat {
+            if let Some(Seat { who, own, shows, .. }) = seat {
+                let key = who.canonical_key.clone();
                 is_who(&mut row, who);
                 for (field, value) in shows.into_iter().filter(|(_, value)| !value.is_null()) {
                     row[field] = value;
+                }
+                if row["parent"].is_null() {
+                    row["parent"] = json!(self.starter_of(&own, None, &key));
                 }
             }
             row["connections"] = json!([id]);

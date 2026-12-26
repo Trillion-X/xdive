@@ -384,6 +384,7 @@ pub fn dispatch_op(
             state.stop_peer(id)
         }
         "lists_show" | "lists_add" | "lists_also" | "lists_move" | "lists_name" | "lists_colour" | "lists_icon"
+        | "lists_says" | "lists_place" | "lists_picture"
         | "lists_fold" | "lists_pin" | "lists_group" | "lists_ungroup" | "lists_remove" | "lists_undo" => crate::lists::op(state, op, req, client),
         "organize" => crate::lists::organize(state, req, client),
         "rooms_list" => Ok(state.list_rooms_payload()),

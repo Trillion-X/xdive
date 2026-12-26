@@ -958,7 +958,7 @@ pub fn search_path(path_env: Option<&str>, rules: &Value) -> String {
     parts.join(":")
 }
 
-fn which_program(
+pub(crate) fn which_program(
     cmd: &str,
     search_path_str: &str,
     which_overrides: Option<&Map<String, Value>>,

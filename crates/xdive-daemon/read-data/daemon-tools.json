@@ -1108,6 +1108,14 @@
                   "type": "string",
                   "description": "One emoji. \"\" takes it off."
                 },
+                "says": {
+                  "type": "string",
+                  "description": "One plain sentence: what belongs in it. New chats go into the group whose sentence fits them."
+                },
+                "place": {
+                  "type": "string",
+                  "description": "One plain sentence: what somebody would see who opened its door, like a clay court in the morning sun."
+                },
                 "into": {
                   "type": "string",
                   "description": "The group this one goes inside. \"\" takes it back out."
