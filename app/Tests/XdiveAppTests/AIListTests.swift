@@ -44,7 +44,7 @@ import XdiveCore
     private func answer(_ verb: String, _ request: [String: Any], by: String) -> [String: Any] {
         let id = Self.id(of: request)
         var list = (lists[id] ?? AIArrangement()).seating(request["present"] as? [String] ?? [])
-        let rows = request["rows"] as? [String] ?? []
+        let rows = (request["rows"] as? [String] ?? []).map { id in list.rows.first { $0.serviceID == id }?.id ?? id }
         let before = list
         var groups: [String] = []
         switch verb {
@@ -53,6 +53,18 @@ import XdiveCore
             guard let step = request["step"] as? Int, let was = steps[step] else { return ["error": "That step is no longer kept."] }
             lists[was.list] = was.before
             return ["ok": true]
+        case "also":
+            guard let group = request["into"] as? String, let key = rows.first else { return ["error": "Choose a group."] }
+            let base = "also:" + key
+            var place = base
+            var n = 1
+            while list.rows.contains(where: { $0.id == place || $0.serviceID == place }) {
+                n += 1
+                place = "\(base)~\(n)"
+            }
+            groups = [place]
+            list.also(key, in: group, as: place)
+        case "remove": list.removePlaces(rows)
         case "move":
             if let to = request["before"] as? String { list.move(rows, to: .before(to)) }
             if let to = request["after"] as? String { list.move(rows, to: .after(to)) }
@@ -76,8 +88,9 @@ import XdiveCore
     }
 
     private static func said(_ row: ListRow) -> [String: Any] {
-        var out: [String: Any] = ["id": row.id, "folded": row.isFolded, "pinned": row.isPinned]
-        if !row.isGroup { out["key"] = row.id }
+        var out: [String: Any] = ["id": row.serviceID ?? row.id, "folded": row.isFolded, "pinned": row.isPinned]
+        if !row.isGroup { out["key"] = row.key }
+        if row.also != nil { out["also"] = true }
         out["parent"] = row.parent
         out["name"] = row.name
         out["colour"] = row.colour
@@ -88,7 +101,7 @@ import XdiveCore
 
 @MainActor func reads(_ list: AIList) -> [String] {
     list.arrangement.rows.map { row in
-        let name = row.isGroup ? list.name(of: row) : String(row.id.dropFirst(3))
+        let name = row.isGroup ? list.name(of: row) : String(row.key.dropFirst(3))
         return String(repeating: "  ", count: list.arrangement.above(row.id).count) + (row.isPinned ? "*" : "") + name
     }
 }
@@ -269,6 +282,15 @@ import XdiveCore
         try await then { list.drag.drop(["ai:h"], .onto("ai:b")) }
         try await then { list.drag.drop([group("b & h")], .into(group("One"))) }
         try await then { list.fold(group("One"), false) }
+        try await then { list.also("ai:a", in: group("b & h")) }
+        let extra = try #require(list.arrangement.rows.first { $0.also == "ai:a" })
+        try await then { list.drag.drop([extra.id], .before("ai:b")) }
+        #expect(service.asked.last { $0["op"] as? String == "lists_move" }?["rows"] as? [String] == ["also:ai:a"])
+        try await then { list.removePlace(extra.id) }
+        #expect(service.asked.last { $0["op"] as? String == "lists_remove" }?["rows"] as? [String] == ["also:ai:a"])
+        try await then { list.also("ai:d", in: group("b & h")) }
+        try await then { list.takeOut(["ai:d"]) }
+        #expect(list.arrangement.row("ai:d")?.parent == group("b & h"))
         try await then { list.move(["ai:d"], to: .after("ai:g")) }
         try await then { list.takeOut(["ai:h"]) }
         try await then { list.move(["ai:e"], to: .before("ai:f")) }
@@ -284,6 +306,99 @@ import XdiveCore
         if let folder = ProcessInfo.processInfo.environment["XDIVE_WORLD_PICTURES"] {
             try written.joined(separator: "\n").write(toFile: "\(folder)/asked.jsonl", atomically: true, encoding: .utf8)
         }
+    }
+
+    @Test func eachPlaceHasATileAndTheGroupCountsEachAIOnce() async throws {
+        let ais = people("ann", "bo")
+        let list = try await list(ais)
+        list.group(["ai:ann"])
+        let one = try #require(list.naming)
+        list.group(["ai:bo"])
+        let two = try #require(list.naming)
+        list.move([two], to: .into(one))
+        list.fold(one, false)
+        list.fold(two, false)
+        list.also("ai:ann", in: two)
+        let extra = try #require(list.arrangement.rows.first { $0.also == "ai:ann" })
+        #expect(list.arrangement.rows.filter { $0.key == extra.key }.compactMap(\.parent) == [one, two])
+        await list.settled()
+        #expect(list.arrangement.row(extra.id)?.parent == two)
+        let items = AIListItem.all(list.arrangement, ais: AIList.keyed(ais), needing: ["ann"])
+        let ids = items.map(\.id)
+        #expect(Set(ids).count == items.count && ids.contains(extra.id) && ids.contains("ai:ann"))
+        #expect(items.map { $0.forDragging(length: 100).id } == ids)
+        guard case .group(let outer) = items[0] else { Issue.record("No outer group"); return }
+        #expect(outer.members.map(\.id) == ["ann", "bo"] && outer.needs)
+        list.choose(one, adding: false, through: false, of: ids)
+        #expect(list.chosenAIs == ["ai:ann", "ai:bo"])
+        list.choose(extra.id, adding: false, through: false, of: ids)
+        #expect(list.chosenAIs == ["ai:ann"])
+        service.refuses = true
+        list.removePlace("ai:ann")
+        #expect(list.arrangement.row("ai:ann")?.parent == two && list.arrangement.row(extra.id) == nil)
+        await list.settled()
+        #expect(list.arrangement.row("ai:ann")?.parent == one && list.arrangement.row(extra.id)?.parent == two)
+        service.refuses = false
+        list.takeApart(two)
+        #expect(list.arrangement.rows.filter { $0.key == "ai:ann" }.count == 1)
+        await list.settled()
+        #expect(list.arrangement.row("ai:ann")?.parent == one)
+        service.refuses = true
+        list.removePlace("ai:bo")
+        await list.settled()
+        #expect(list.arrangement.row("ai:bo")?.parent == one)
+    }
+
+    @Test func aPlaceAtTheTopCanGiveWayToOneInAGroup() async throws {
+        let list = try await list(people("a", "b"))
+        list.group(["ai:b"])
+        let group = try #require(list.naming)
+        list.also("ai:a", in: group)
+        list.also("ai:a", in: group)
+        list.removePlace("ai:a")
+        #expect(list.arrangement.row("ai:a")?.parent == group)
+        await list.settled()
+        #expect(service.asked.filter { $0["op"] as? String == "lists_also" }.count == 1)
+        #expect(service.asked.last { $0["op"] as? String == "lists_remove" }?["rows"] as? [String] == ["ai:a"])
+        #expect(list.arrangement.rows.filter { $0.key == "ai:a" }.map(\.parent) == [group])
+    }
+
+    @Test func removingAPromotedTileNamesItsActualRow() async throws {
+        let list = try await list(people("a", "b", "c"))
+        for key in ["ai:a", "ai:b", "ai:c"] { list.group([key]) }
+        await list.settled()
+        let groups = list.arrangement.rows.filter(\.isGroup).map(\.id)
+        list.also("ai:a", in: groups[1])
+        list.also("ai:a", in: groups[2])
+        list.removePlace("ai:a")
+        await list.settled()
+        #expect(list.arrangement.row("ai:a")?.parent == groups[1])
+        list.removePlace("ai:a")
+        #expect(list.arrangement.row("ai:a")?.parent == groups[2])
+        await list.settled()
+        #expect(service.asked.last { $0["op"] as? String == "lists_remove" }?["rows"] as? [String] == ["also:ai:a"])
+        #expect(list.arrangement.row("ai:a")?.parent == groups[2])
+    }
+
+    @Test func anExtraPlaceNeverTakesTheHelpers() async throws {
+        let list = try await list(withHelpers)
+        list.group(["ai:t3:bo"])
+        let group = try #require(list.naming)
+        list.fold(group, false)
+        await list.settled()
+        service.refuses = true
+        list.also("ai:t3:Nova", in: group)
+        #expect(list.arrangement.inside(group).count == 2)
+        await list.settled()
+        #expect(list.arrangement.inside(group).count == 1)
+        service.refuses = false
+        list.also("ai:t3:Nova", in: group)
+        await list.settled()
+        #expect(list.arrangement.inside(group).map(\.key) == ["ai:t3:bo","ai:t3:Nova"])
+        #expect(list.arrangement.inside(AIArrangement.nest + "ai:t3:Nova").count == 7)
+        list.takeApart(group)
+        await list.settled()
+        #expect(!list.arrangement.rows.contains { $0.also != nil })
     }
 
     @Test func choosingSeveral() async throws {

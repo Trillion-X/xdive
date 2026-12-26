@@ -41,7 +41,7 @@ enum AIListItem: Identifiable, Equatable {
                 let row = rows[at]
                 at += 1
                 guard row.isGroup else {
-                    guard let actor = here[row.id] else { continue }
+                    guard let actor = here[row.key] else { continue }
                     members.append(actor)
                     if isShown { out.append(.ai(row.id, actor, row)) }
                     continue
@@ -55,7 +55,7 @@ enum AIListItem: Identifiable, Equatable {
                 out.insert(.group(GroupInside(row: row, members: inside, needs: needs, isOpen: isOpen, depth: depth)), at: place)
                 if isOpen { out.append(.end(of: row.id, isPinned: row.isPinned)) }
             }
-            return members
+            return AIArrangement.distinctMembers(members)
         }
         _ = add(nil, depth: 0, isShown: true)
         return out

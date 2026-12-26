@@ -6,8 +6,8 @@ import XdiveCore
 
 /// One row of the person's list of AIs: an AI, or a group they made.
 struct ListRow: Identifiable, Equatable {
-    /// An AI's key, or a group's id. It stays the same for as long as the menu is open, so nothing on the screen jumps.
-    let id: String
+    /// An AI's first tile goes by its key. Each extra tile has its own id.
+    var id: String
     let isGroup: Bool
     var parent: String?
     var name: String?
@@ -17,6 +17,10 @@ struct ListRow: Identifiable, Equatable {
     var isPinned = false
     /// An AI with the helpers it started: they stand together by themselves, until the person puts one somewhere else.
     var starter: String?
+    /// Only extra tiles need a separate AI key. A promoted tile keeps its service id.
+    var also: String?
+    var serviceID: String?
+    var key: String { also ?? id }
 }
 
 /// The person's order: rows as they read, what is in a group right after it, pinned ones first. The service keeps the truth
@@ -90,6 +94,29 @@ struct AIArrangement: Equatable {
         level.insert(contentsOf: moved, at: place.before.flatMap(level.firstIndex) ?? level.count)
         next[place.parent] = level
         read(under: next)
+    }
+
+    /// A group can contain the same AI directly and inside another group.
+    static func distinctMembers(_ members: [ActorSeen]) -> [ActorSeen] {
+        var seen = Set<String>()
+        return members.filter { seen.insert($0.id).inserted }
+    }
+
+    mutating func also(_ key: String, in group: String, as id: String) {
+        guard row(group)?.isGroup == true, !rows.contains(where: { $0.key == key && $0.parent == group }) else { return }
+        rows.append(ListRow(id: id, isGroup: false, parent: group, also: key))
+        read(under: under)
+    }
+
+    mutating func removePlaces(_ ids: [String]) {
+        rows.removeAll { ids.contains($0.id) }
+        for key in ids {
+            if let first = rows.firstIndex(where: { $0.also == key }) {
+                rows[first].serviceID = rows[first].id
+                rows[first].id = key
+                rows[first].also = nil
+            }
+        }
     }
 
     /// A new group where the first of them was, with all of them in it.
@@ -168,7 +195,13 @@ struct AIArrangement: Equatable {
             }
         }
         add(nil)
-        rows = out
+        // An extra place can only remain in a group, and the own row wins a clash.
+        var seen: [String: Set<String>] = [:]
+        rows = out.filter { row in
+            guard let key = row.also else { return true }
+            guard let group = row.parent, known[key]?.parent != group else { return false }
+            return seen[group, default: []].insert(key).inserted
+        }
     }
 }
 
@@ -437,16 +470,18 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         let rows = said.compactMap { row -> ListRow? in
             guard let id = row["id"] as? String else { return nil }
             let key = row["key"] as? String
-            shown[id] = key ?? ownIDs[id] ?? id
+            let also = row["also"] as? Bool == true ? key : nil
+            let tile = also == nil ? key ?? ownIDs[id] ?? id : ownIDs[id] ?? id
+            shown[id] = tile
             parents[id] = row["parent"] as? String
             if key == nil { groups.insert(id) }
             // Another program can put things inside an AI. Here only groups hold something, so they stand beside it.
             var parent = parents[id]
             while let at = parent, !groups.contains(at) { parent = parents[at] }
             return ListRow(
-                id: key ?? ownIDs[id] ?? id, isGroup: key == nil, parent: parent.flatMap { shown[$0] }, name: row["name"] as? String,
+                id: tile, isGroup: key == nil, parent: parent.flatMap { shown[$0] }, name: row["name"] as? String,
                 colour: row["colour"] as? String, icon: row["icon"] as? String,
-                isFolded: row["folded"] as? Bool ?? false, isPinned: row["pinned"] as? Bool ?? false
+                isFolded: row["folded"] as? Bool ?? false, isPinned: row["pinned"] as? Bool ?? false, also: also, serviceID: key != nil && also == nil && key != id ? id : nil
             )
         }
         return AIArrangement(rows)
@@ -481,6 +516,7 @@ struct ReadyMadeGroup: Identifiable, Equatable {
             switch answer {
             case .yes(let reply):
                 if let group, let real = (reply["made"] as? [String])?.first {
+                    realIDs = realIDs.filter { $0.value != real }
                     realIDs[group] = real
                     for (offer, used) in shelf.used where used == group { shelf.used[offer] = real }
                     keepShelf()
@@ -670,7 +706,7 @@ struct ReadyMadeGroup: Identifiable, Equatable {
     func group(_ ids: [String]) {
         apart(ids, true)
         let ids = own.topmost(ids.map(plain))
-        let called = ids.compactMap { names[$0] ?? own.row($0)?.name }
+        let called = ids.compactMap { names[own.row($0)?.key ?? $0] ?? own.row($0)?.name }
         let name = called.count > 1 ? called.prefix(2).joined(separator: " & ") : "New group"
         naming = makeGroup(ids, name: name, colour: nextColour, icon: nil)
     }
@@ -702,10 +738,41 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         change("ungroup", { [weak self] in ["rows": self?.real([id]) ?? [id]] }) { $0.takeApart(id) }
     }
 
+    /// Add a place without moving the AI or its helpers.
+    func also(_ id: String, in group: String) {
+        guard let row = own.row(plain(id)), !row.isGroup, own.row(group)?.isGroup == true,
+              !own.rows.contains(where: { $0.key == row.key && $0.parent == group }) else { return }
+        let key = row.key
+        let tile = "new-place-\(UUID().uuidString)"
+        change("also", { [weak self] in ["rows": [key], "into": self?.real([group])[0] ?? group] }, makes: tile) {
+            $0.also(key, in: group, as: tile)
+        }
+    }
+
+    /// Address the tile itself, even after another place became the AI's own.
+    func removePlace(_ id: String) {
+        guard own.row(plain(id))?.isGroup == false else { return }
+        removePlaces([plain(id)])
+    }
+
+    private func removePlaces(_ ids: [String]) {
+        let handles = ids.map { own.row($0)?.serviceID ?? $0 }
+        change("remove", { [weak self] in ["rows": self?.real(handles) ?? handles] }) { [present] list in
+            list.removePlaces(ids)
+            list = list.seating(present)
+        }
+    }
+
     /// Out of the group they are in, to right after it.
     func takeOut(_ ids: [String]) {
-        let ids = arrangement.topmost(ids).filter { arrangement.row($0)?.parent != nil }
-        guard let first = ids.first, let group = arrangement.row(first)?.parent.flatMap(arrangement.row) else { return }
+        let selected = arrangement.topmost(ids).filter { arrangement.row($0)?.parent != nil }
+        let remove = selected.map(plain).filter { id in
+            guard let row = own.row(id), row.parent != nil else { return false }
+            return row.also != nil || own.rows.contains { $0.also == row.key && !selected.contains($0.id) }
+        }
+        if !remove.isEmpty { removePlaces(remove) }
+        let ids = selected.filter { !remove.contains(plain($0)) }
+        guard let first = ids.first, let group = (own.row(plain(first))?.parent ?? arrangement.row(first)?.parent).flatMap(arrangement.row) else { return }
         guard group.starter == nil else { return move(ids.filter { $0 != group.starter }, to: .after(group.id)) }
         guard group.isPinned else { return move(ids, to: .after(group.id)) }
         let next = arrangement.siblings(of: group.parent).first { arrangement.row($0)?.isPinned == false }
@@ -731,7 +798,7 @@ struct ReadyMadeGroup: Identifiable, Equatable {
 
     private func shownSiblings(of id: String) -> [String] {
         let here = Set(present)
-        return arrangement.siblings(of: arrangement.row(id)?.parent).filter { here.contains($0) || arrangement.row($0)?.isGroup == true }
+        return arrangement.siblings(of: arrangement.row(id)?.parent).filter { here.contains(arrangement.row($0)?.key ?? $0) || arrangement.row($0)?.isGroup == true }
     }
 
     // MARK: Choosing
@@ -754,7 +821,8 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         let here = Set(present)
         let groups = chosen.filter { arrangement.row($0)?.isGroup == true }
         let all = chosen.union(groups.flatMap { arrangement.inside($0).map(\.id) })
-        return arrangement.rows.map(\.id).filter { all.contains($0) && here.contains($0) }
+        var seen = Set<String>()
+        return arrangement.rows.filter { all.contains($0.id) && here.contains($0.key) && seen.insert($0.key).inserted }.map(\.key)
     }
 
     // MARK: Dragging
