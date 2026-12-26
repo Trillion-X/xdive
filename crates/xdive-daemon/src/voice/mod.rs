@@ -48,7 +48,7 @@ use crate::voice::turn_pipeline::{
     AiInterruptionModePolicy, PotionTurnClassifier, TurnReleaseProfile,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -456,6 +456,7 @@ pub struct VoiceRuntime {
     speaker_gate: OnceHere<SpeakerGateEngine>,
     active_sessions: Mutex<HashSet<String>>,
     heard: Mutex<HeardLines>,
+    spoken_problems: Mutex<HashMap<&'static str, Instant>>,
     /// Rings when a line comes, for those who listen.
     heard_bell: Condvar,
 }
@@ -570,6 +571,7 @@ impl VoiceRuntime {
             speaker_gate: OnceHere::default(),
             active_sessions: Mutex::new(HashSet::new()),
             heard: Mutex::default(),
+            spoken_problems: Mutex::default(),
             heard_bell: Condvar::new(),
         };
         runtime.prepare_thinker(&cfg_val);
@@ -580,6 +582,17 @@ impl VoiceRuntime {
         if should_prepare_thinker(settings) {
             self.this_mac.prepare();
         }
+    }
+
+    /// The visible record is unconditional. Reserve just the spoken reminder,
+    /// across all sessions and even if the voice is reconfigured in between.
+    fn first_reminder(&self, cause: &'static str, now: Instant) -> bool {
+        let mut spoken = self.spoken_problems.lock().unwrap_or_else(|e| e.into_inner());
+        if spoken.get(cause).is_some_and(|at| now.saturating_duration_since(*at) < Duration::from_secs(60)) {
+            return false;
+        }
+        spoken.insert(cause, now);
+        true
     }
 
     pub fn coordinator_config_path(&self) -> &Path {

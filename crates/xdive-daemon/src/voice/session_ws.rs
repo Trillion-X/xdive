@@ -2273,11 +2273,11 @@ fn handle_text_frame(
             }
             // A stale client or a setting changed mid-session must not send speech to
             // someone other than the recipient named when this session opened.
-            let changed = "The voice changed. Please start Live again.";
+            let changed = super::thinks_with::line("changed");
             if selected != sess.disclosed_voice || requested.is_some_and(|id| Some(id) != chosen) {
                 return refuse("E_VOICE_CHANGED", changed);
             }
-            let unavailable = "I can’t use that voice right now. Choose another in Settings.";
+            let unavailable = super::thinks_with::line("live");
             let (Some(engine), Some(adapter)) = (selected.as_ref(), chosen) else {
                 return refuse("E_VOICE_UNAVAILABLE", unavailable);
             };
@@ -6056,6 +6056,17 @@ mod tests {
                 thread::sleep(Duration::from_millis(20));
             }
         }
+    }
+
+    #[test]
+    fn only_the_same_problem_is_quiet_for_a_minute() {
+        let state = test_daemon_state();
+        let voice = state.voice_runtime();
+        let at = Instant::now();
+        assert!(voice.first_reminder("load", at));
+        assert!(voice.first_reminder("empty", at));
+        assert!(!voice.first_reminder("load", at + Duration::from_secs(59)));
+        assert!(voice.first_reminder("load", at + Duration::from_secs(60)));
     }
 
     #[test]

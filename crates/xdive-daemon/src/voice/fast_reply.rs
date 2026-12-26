@@ -802,88 +802,74 @@ impl FastReplyClient {
             speaks_with_it.and_then(|told| told["actor_id"].as_str()).map_or((None, None, None), |who| resolve_local_cascade_peer(state, who));
         let its_voice = speaker_peer_id.as_deref().and_then(|id| state.who(id)).map(|who| who.voice_id).filter(|voice| !voice.is_empty());
         let voice_override = its_voice.as_deref().or(voice_override);
-        let mut engine_entry = if speaks_with_it.is_some() { own_voice(preferred_adapter_id.as_deref()) } else { itself };
-        // Nothing here can think and nothing was picked: then it was meant for one of the AIs, and the person sees that nobody has it.
-        if engine_entry.is_some() && speaks_with_it.is_none() && thinks_with::is_nobody(state.voice_runtime().coordinator_config_path(), state.litert_coreai()) {
-            state.nobody_got(trimmed_user_text);
-            engine_entry = None;
-        }
+        let engine_entry = if speaks_with_it.is_some() { own_voice(preferred_adapter_id.as_deref()) } else { itself };
+        let current = || !cancel_flag.load(Ordering::Acquire) && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen;
+        if let Some(entry) = engine_entry.filter(|_| current()) {
+            let voice = state.voice_runtime();
+            let speak = |words: &str| {
+                tts_playing.store(true, Ordering::Release);
+                let result = self.speak_kokoro(words, voice_override, state.voice_volume(None), synthesize_only_tts);
+                tts_playing.store(false, Ordering::Release);
+                result
+            };
+            let t_llm = Instant::now();
+            let answer = thinks_with::answer(
+                voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry), trimmed_user_text,
+                || {
+                    if current() && voice.speaks_replies() {
+                        let words = thinks_with::line("preparing");
+                        on_clause(words);
+                        if current() { speak(words); }
+                    }
+                },
+            );
+            let llm_ms = t_llm.elapsed().as_secs_f64() * 1000.0;
+            // A stop or an interruption withdraws the request. Never resume an
+            // older turn over the person or speak on a closed session.
+            if current() {
+                let (reply_text, model_used, problem) = match answer {
+                    Ok((text, model)) if !text.trim().is_empty() => (text, model, None),
+                    other => {
+                        let why = other.err().unwrap_or_else(|| thinks_with::problem("empty"));
+                        eprintln!("[voice] no_answer cause={} llm_ms={llm_ms:.0}", why.cause);
+                        (why.words, "none".into(), Some(why.cause))
+                    }
+                };
+                let id = speaker_peer_id.as_deref().unwrap_or("xdive");
+                let name = speaker_peer_name.as_deref().unwrap_or("xdive");
+                // desk:event feeds both the chat and NoticeFeed, even when speech
+                // is off, a repeat is quiet, or the speaker itself has failed.
+                let event = json!({
+                    "actor_id": id, "actor_name": name, "speaker_id": id, "speaker_name": name,
+                    "mine": false, "modality": "voice", "text": reply_text, "partial": false,
+                });
+                let _ = state.append_or_update_desk_event(event.as_object().unwrap());
 
-        if !cancel_flag.load(Ordering::Acquire) {
-            if let Some(entry) = engine_entry {
-                let t_llm = Instant::now();
-                let voice = state.voice_runtime();
-                // Without an answer the person hears why.
-                let (reply_text, model_used) =
-                    thinks_with::answer(voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry), trimmed_user_text)
-                        .unwrap_or_else(|why| (why, "none".to_string()));
-                let llm_ms = t_llm.elapsed().as_secs_f64() * 1000.0;
-
-                if !reply_text.is_empty()
-                    && !cancel_flag.load(Ordering::Acquire)
-                    && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen
-                {
-                    let reply_actor_id = speaker_peer_id.unwrap_or_else(|| "xdive".into());
-                    let reply_actor_name = speaker_peer_name.unwrap_or_else(|| "xdive".into());
-
-                    // Record agent reply in Room Messages / desk events.
-                    let mut agent_ev = Map::new();
-                    agent_ev.insert("speaker_id".into(), json!(reply_actor_id));
-                    agent_ev.insert("speaker_name".into(), json!(reply_actor_name));
-                    agent_ev.insert("actor_id".to_string(), Value::String(reply_actor_id));
-                    agent_ev.insert("actor_name".to_string(), Value::String(reply_actor_name));
-                    agent_ev.insert("mine".to_string(), Value::Bool(false));
-                    agent_ev.insert("modality".to_string(), Value::String("voice".to_string()));
-                    agent_ev.insert("text".to_string(), Value::String(reply_text.clone()));
-                    agent_ev.insert("partial".to_string(), Value::Bool(false));
-                    agent_ev.insert("model".to_string(), Value::String(model_used.clone()));
-                    let _ = state.append_or_update_desk_event(&agent_ev);
-
+                let aloud = current() && voice.speaks_replies()
+                    && problem.is_none_or(|cause| voice.first_reminder(cause, Instant::now()));
+                // The client can also speak a say event. Suppress that event for
+                // repeats, but always return text for live.transcript.
+                let (fast_spoke, tts_first_ms, tts_bytes) = if aloud {
                     on_clause(&reply_text);
-
-                    let should_speak = {
-                        let cfg = read_coordinator_config_at(
-                            state.voice_runtime().coordinator_config_path(),
-                        );
-                        cfg.get("speak_replies")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(true)
-                    };
-                    let (fast_spoke, tts_first_ms, tts_bytes) = if should_speak
-                        && !cancel_flag.load(Ordering::Acquire)
-                        && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen
-                    {
-                        tts_playing.store(true, Ordering::Release);
-                        let res = self.speak_kokoro(
-                            &reply_text,
-                            voice_override,
-                            state.voice_volume(None),
-                            synthesize_only_tts,
-                        );
-                        tts_playing.store(false, Ordering::Release);
-                        res
-                    } else {
-                        (false, 0.0, 0)
-                    };
-
-                    return FastReplyOutcome {
-                        first_clause: reply_text.clone(),
-                        reply_text,
-                        fast_spoke,
-                        llm_ttft_ms: llm_ms,
-                        llm_total_ms: llm_ms,
-                        tts_first_ms,
-                        tts_bytes,
-                        cancelled: cancel_flag.load(Ordering::Acquire),
-                        actors_woken,
-                        model_used,
-                    };
-                }
-                eprintln!("[voice] answer_dropped llm_ms={llm_ms:.0} model={model_used} reason=stopped or a newer turn came");
+                    let result = if current() { speak(&reply_text) } else { (false, 0.0, 0) };
+                    if !result.0 && current() && problem.is_none() {
+                        eprintln!("[voice] answer_delivery cause=speech");
+                        state.broadcast_ws(&json!({ "type": "voice:problem", "message": thinks_with::line("speech") }));
+                    }
+                    result
+                } else {
+                    (false, 0.0, 0)
+                };
+                return FastReplyOutcome {
+                    first_clause: reply_text.clone(), reply_text, fast_spoke,
+                    llm_ttft_ms: llm_ms, llm_total_ms: llm_ms, tts_first_ms, tts_bytes,
+                    cancelled: !current(), actors_woken, model_used,
+                };
             }
+            eprintln!("[voice] answer_cancelled llm_ms={llm_ms:.0} reason=stopped_or_superseded");
         }
 
-        let cancelled = cancel_flag.load(Ordering::Acquire);
+        let cancelled = !current();
         FastReplyOutcome {
             reply_text: String::new(),
             first_clause: String::new(),

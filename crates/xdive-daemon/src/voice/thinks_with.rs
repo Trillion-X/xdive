@@ -48,6 +48,23 @@ struct Model {
     name: String,
 }
 
+/// The log and the repeat limit use a stable cause, never what the person said.
+#[derive(Debug)]
+pub(super) struct Problem {
+    pub cause: &'static str,
+    pub words: String,
+}
+
+pub(super) fn line(cause: &'static str) -> &'static str {
+    static LINES: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    let lines = LINES.get_or_init(|| serde_json::from_str(include_str!("../../read-data/voice-replies.json")).unwrap());
+    lines[cause].as_str().expect("voice sentence")
+}
+
+pub(super) fn problem(cause: &'static str) -> Problem {
+    Problem { cause, words: line(cause).into() }
+}
+
 /// Why there is no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Trouble {
@@ -88,31 +105,34 @@ impl Trouble {
         }
     }
 
-    /// For the person, who hears it instead of an answer.
-    fn aloud(self, maker: &Maker, model: &str) -> String {
-        let who = &maker.name;
-        match self {
-            Self::NeedsKey => format!("I have no key for {who}, so {model} can't answer. You can add one in Settings."),
-            Self::BadKey => format!("{who} didn't accept your key, so {model} can't answer. You can put in a new one in Settings."),
-            Self::NoCredit => format!("There's no credit left at {who}, so {model} can't answer."),
-            Self::TooMany => format!("{who} is getting too many questions from you right now. Ask me again in a minute."),
+    fn explain(self, maker: &Maker, model: &str) -> Problem {
+        let mut count = 0;
+        let cause = match self {
+            Self::NeedsKey => "key",
+            Self::BadKey => "bad_key",
+            Self::NoCredit => "credit",
+            Self::TooMany => "busy",
             Self::NoSuchModel => match maker.models().map(|all| all.len()) {
-                Err(key @ (Self::BadKey | Self::NeedsKey)) => key.aloud(maker, model),
-                Err(_) | Ok(0) => format!("{model} isn't there any more. You can pick another one in Settings."),
-                Ok(1) => format!("{model} isn't there any more. {who} has one other, and you can pick it in Settings."),
-                Ok(n) => format!("{model} isn't there any more. {who} has {n} others, and you can pick one in Settings."),
+                Err(key @ (Self::BadKey | Self::NeedsKey)) => return key.explain(maker, model),
+                Err(_) | Ok(0) => "removed",
+                Ok(1) => "one_left",
+                Ok(n) => { count = n; "others" }
             },
-            Self::CannotTalk => format!("{model} can't hold a conversation. You can pick another one in Settings."),
-            Self::NotThere => match &maker.company {
-                None => format!("{who} isn't running on this Mac, so {model} can't answer."),
-                Some(server) if maker.is_own => format!("I can't reach {who}, {server}, so {model} can't answer. Is it on?"),
-                Some(_) => format!("I can't reach {who}. Is this Mac online?"),
-            },
-            Self::TooSlow => format!("{model} took too long. Ask me again, or pick a faster one in Settings."),
-            Self::Down => format!("{who} has a problem right now. Ask me again in a minute."),
-            Self::Empty => format!("{model} gave me no answer. Ask me again."),
-            Self::Refused => format!("{who} didn't take the question. You can pick another model in Settings."),
-        }
+            Self::CannotTalk => "cannot_talk",
+            Self::NotThere if maker.company.is_none() => "offline",
+            Self::NotThere if maker.is_own => "server",
+            Self::NotThere => "connection",
+            Self::TooSlow => "slow",
+            Self::Down => "down",
+            Self::Empty => "empty",
+            Self::Refused => "refused",
+        };
+        let words = line(cause).replace("{who}", &maker.name).replace("{model}", model).replace("{count}", &count.to_string());
+        Problem { cause, words }
+    }
+
+    fn aloud(self, maker: &Maker, model: &str) -> String {
+        self.explain(maker, model).words
     }
 
     /// For the list in Settings, under the maker's name.
@@ -194,27 +214,16 @@ impl Maker {
         } else if !self.key_names.is_empty() && !self.is_own {
             return Err(Trouble::NeedsKey);
         }
-        let (trouble, why) = match simple_json_request(url, method, body, &headers, most) {
-            Ok((status, text)) if (200..300).contains(&status) => match serde_json::from_str(&text) {
-                Ok(answer) => return Ok(answer),
-                Err(e) => (Trouble::Refused, format!("not JSON: {e}")),
-            },
-            Ok((status, text)) => {
-                let trouble = match Trouble::of(status, &text) {
-                    Trouble::BadKey if key.is_none() => Trouble::NeedsKey,
-                    other => other,
-                };
-                let said: String = key.map_or_else(|| text.clone(), |key| text.replace(&key, "...")).split_whitespace().collect::<Vec<_>>().join(" ");
-                (trouble, format!("HTTP {status} {}", said.chars().take(200).collect::<String>()))
-            }
-            Err(NoAnswer::NotThere(why)) => (Trouble::NotThere, why),
-            Err(NoAnswer::TooSlow) => (Trouble::TooSlow, format!("nothing within {} s", most.as_secs())),
-            Err(NoAnswer::Broke(why)) => (Trouble::Down, why),
-        };
-        if method == "POST" {
-            eprintln!("[voice] thinks_with={} gave no answer: {trouble:?}, {why}", self.id);
+        match simple_json_request(url, method, body, &headers, most) {
+            Ok((status, text)) if (200..300).contains(&status) => serde_json::from_str(&text).map_err(|_| Trouble::Refused),
+            Ok((status, text)) => Err(match Trouble::of(status, &text) {
+                Trouble::BadKey if key.is_none() => Trouble::NeedsKey,
+                other => other,
+            }),
+            Err(NoAnswer::NotThere(_)) => Err(Trouble::NotThere),
+            Err(NoAnswer::TooSlow) => Err(Trouble::TooSlow),
+            Err(NoAnswer::Broke(_)) => Err(Trouble::Down),
         }
-        Err(trouble)
     }
 
     /// The models it has right now that can hold a conversation, the newest first.
@@ -286,10 +295,9 @@ impl Pick {
         Some(Self { maker: maker.to_string(), model: model.to_string(), name: name.to_string() })
     }
 
-    fn ask(&self, own: &Path, instructions: &str, said: &str) -> Result<String, String> {
-        let gone = || "The server I was thinking with is gone. You can pick another one in Settings.".to_string();
-        let maker = Maker::all(own).into_iter().find(|m| m.id == self.maker).ok_or_else(gone)?;
-        maker.ask(&self.model, instructions, said).map_err(|trouble| trouble.aloud(&maker, &self.name))
+    fn ask(&self, own: &Path, instructions: &str, said: &str) -> Result<String, Problem> {
+        let maker = Maker::all(own).into_iter().find(|m| m.id == self.maker).ok_or_else(|| problem("gone"))?;
+        maker.ask(&self.model, instructions, said).map_err(|trouble| trouble.explain(&maker, &self.name))
     }
 }
 
@@ -299,31 +307,22 @@ fn on_this_mac() -> Value {
     all["providers"]["local_coreai_npu"].clone()
 }
 
-fn ask_this_mac(model: &LiteRtHandle, instructions: &str, said: &str) -> Result<String, String> {
+fn ask_this_mac(model: &LiteRtHandle, instructions: &str, said: &str, waiting: impl FnOnce()) -> Result<String, Problem> {
     if !model.is_available() {
-        return Err("There's no model on this Mac yet that I can think with. You can pick one in Settings.".to_string());
+        return Err(problem(if model.status().last_error.is_some() { "load" } else { "missing" }));
     }
     let most = on_this_mac()["max_output_tokens"].as_i64().unwrap_or(160) as i32;
-    let answer = model.generate_text(&format!("{instructions}\nUser: {said}\nAssistant:"), most);
-    let why = match answer.map(|text| sanitize_spoken_reply(&text)) {
-        Ok(text) if !text.is_empty() => return Ok(text),
-        Ok(_) => "it said nothing".to_string(),
-        Err(why) => why,
-    };
-    eprintln!("[voice] the model on this Mac gave no answer: {why}");
-    Err("The model on this Mac gave me no answer. Ask me again.".to_string())
+    let answer = model.generate_with_progress(&format!("{instructions}\nUser: {said}\nAssistant:"), most, waiting);
+    let text = answer.map_err(|_| problem(if model.status().loaded { "local_answer" } else { "load" }))?;
+    let words = sanitize_spoken_reply(&text);
+    if words.is_empty() { Err(problem("empty")) } else { Ok(words) }
 }
 
-/// Nothing is picked, and there is no model on this Mac either.
-pub fn is_nobody(config: &Path, this_mac: &LiteRtHandle) -> bool {
-    Pick::of(&read_coordinator_config_at(config)).is_none() && !this_mac.is_available()
-}
-
-/// The answer and the model it came from, or plain words about why there is none.
-pub fn answer(config: &Path, this_mac: &LiteRtHandle, instructions: &str, said: &str) -> Result<(String, String), String> {
+/// Only the picked model may answer. Loading the on-device model never changes who is asked.
+pub(super) fn answer(config: &Path, this_mac: &LiteRtHandle, instructions: &str, said: &str, waiting: impl FnOnce()) -> Result<(String, String), Problem> {
     match Pick::of(&read_coordinator_config_at(config)) {
         Some(pick) => pick.ask(&custom_voice_engines_path_for(config), instructions, said).map(|text| (text, pick.model)),
-        None => ask_this_mac(this_mac, instructions, said).map(|text| (text, on_this_mac()["model"].as_str().unwrap_or_default().to_string())),
+        None => ask_this_mac(this_mac, instructions, said, waiting).map(|text| (text, on_this_mac()["model"].as_str().unwrap_or_default().to_string())),
     }
 }
 
@@ -585,7 +584,7 @@ mod tests {
     }
 
     fn ask(config: &Path) -> Result<(String, String), String> {
-        answer(config, &LiteRtHandle::unavailable(), "Be brief.", "Who are you?")
+        answer(config, &LiteRtHandle::unavailable(), "Be brief.", "Who are you?", || panic!("nothing to load")).map_err(|why| why.words)
     }
 
     #[test]
@@ -612,19 +611,19 @@ mod tests {
         let (two, asked) = server(|_, _| says("I am two."));
         let config = settings("gone", &[("one", &one), ("two", &two)]);
         pick(&config, "one:a");
-        assert_eq!(ask(&config), Err("a isn't there any more. ONE has 2 others, and you can pick one in Settings.".to_string()));
+        assert_eq!(ask(&config), Err("a is no longer available, but you can choose one of ONE’s 2 other models in Settings.".to_string()));
         let (shut, _) = server(|path, _| if path.ends_with("/models") { (401, json!("The API key is invalid")) } else { (404, json!("Model not found")) });
         let config = settings("shut", &[("one", &shut)]);
         pick(&config, "one:a");
-        assert_eq!(ask(&config), Err("I have no key for ONE, so a can't answer. You can add one in Settings.".to_string()));
+        assert_eq!(ask(&config), Err("Please add a key for ONE in Settings so I can answer.".to_string()));
         let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let config = settings("off", &[("one", &format!("http://{nobody}/v1")), ("two", &two)]);
         pick(&config, "one:a");
-        assert_eq!(ask(&config), Err("ONE isn't running on this Mac, so a can't answer.".to_string()));
+        assert_eq!(ask(&config), Err("I can’t reach ONE on this Mac, so please open it and ask me again.".to_string()));
         pick(&config, "three:a");
-        assert_eq!(ask(&config), Err("The server I was thinking with is gone. You can pick another one in Settings.".to_string()));
+        assert_eq!(ask(&config), Err("I can’t find the server you chose, so please pick another in Settings under Models.".to_string()));
         std::fs::write(&config, "{}").unwrap();
-        assert_eq!(ask(&config), Err("There's no model on this Mac yet that I can think with. You can pick one in Settings.".to_string()));
+        assert_eq!(ask(&config), Err("I heard you, but I need a model to answer, so please choose one in Settings under Models.".to_string()));
         assert!(asked.lock().unwrap().is_empty());
     }
 
@@ -643,7 +642,7 @@ mod tests {
         assert_eq!(ask(&config), Ok(("I am far away.".to_string(), "a".to_string())));
         assert_eq!(picked(&read_coordinator_config_at(&config), &own)["company"], format!("your server at {host}"));
         pick(&config, "off:a");
-        assert_eq!(ask(&config), Err("I can't reach OFF, your server at 192.0.2.1, so a can't answer. Is it on?".to_string()));
+        assert_eq!(ask(&config), Err("I can’t reach OFF, so please check that it’s running and ask me again.".to_string()));
 
         // The settings list a person's own server also while it doesn't answer. A company without a key is a line only while it is picked.
         let row = json!({ "base_url": "https://models.example.com/v1", "chat_path": "/chat/completions", "key_env": ["XDIVE_TEST_NO_KEY_51BB"] });
@@ -807,7 +806,7 @@ mod tests {
         assert_eq!((said, makers.as_array().unwrap().len()), (Ok(("I am mine.".to_string(), "a".to_string())), 3));
 
         // Nobody else is picked: who was not in use, who gave no model, and who isn't on this Mac, because nothing was ever sent there.
-        let nobody = "There's no model on this Mac yet that I can think with. You can pick one in Settings.";
+        let nobody = "I heard you, but I need a model to answer, so please choose one in Settings under Models.";
         for (called, engine, voice) in [
             ("not-in-use", engine(&mine, "a"), json!({})),
             ("without-a-model", engine(&mine, ""), in_use.clone()),
