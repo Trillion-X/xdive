@@ -33,8 +33,6 @@ struct CaptureMode {
     incomplete_hold_ms: Option<u64>,
     #[serde(default)]
     route_only_to_live_stream_capable: bool,
-    #[serde(default)]
-    first_words: bool,
 }
 
 fn capture_modes(policy: &serde_json::Value) -> Option<HashMap<String, CaptureMode>> {
@@ -359,8 +357,6 @@ pub struct EarlyPauseTick {
     pub pause: u64,
     /// Whether something may be done with the words before the thought is over.
     pub speculation: bool,
-    /// Whether the AI they talk to thinks of its first words now (`first_words.rs`).
-    pub first_words: bool,
     pub quiet_ms: u64,
     pub speech_ms: u64,
     /// The words of the finished sentences before `utterance_start`, which nobody has to listen to again.
@@ -972,7 +968,6 @@ impl AudioCapturePipeline {
                     self.pending_early_pause_ticks.push(EarlyPauseTick {
                         pause: self.pause,
                         speculation: rules.early_pause_speculation,
-                        first_words: rules.first_words,
                         quiet_ms: silent_ms,
                         speech_ms,
                         words_before: settled.map_or_else(String::new, |known| known.words.clone()),

@@ -1498,7 +1498,7 @@ fn listen_hands_free(state: &Arc<DaemonState>, sess: &mut SessionRuntimeState, a
     let mode = state.hands_free_mode();
     let row = state.capture_mode(&mode);
     hands.closes = ["closes_without_a_word_s", "closes_after_quiet_s"].map(|after| row[after].as_u64().map(Duration::from_secs));
-    if row["first_words"] == true {
+    if row["wakes_the_voice"] == true {
         state.wakes_its_voice();
     }
     let is_another = mode != audio_cap.capture_mode();
@@ -1842,8 +1842,8 @@ fn handle_binary_frame(
     for ev in events {
         match ev {
             VadEvent::Start { during_tts, .. } => {
-                if state.capture_mode(audio_cap.capture_mode())["first_words"] == true {
-                    state.gets_first_words_ready();
+                if state.capture_mode(audio_cap.capture_mode())["wakes_the_voice"] == true {
+                    state.wakes_its_voice();
                 }
                 cancel_active_interjection(&sess.active_interjection_cancel, "speech_start");
                 let new_epoch = sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel) + 1;
@@ -2548,7 +2548,6 @@ fn handle_text_frame(
 
         "live.stop" | "tts.stop" | "audio.stop" | "speech.stop" | "interrupt" => {
             tx.bump_playback_gen();
-            state.first_words().too_late();
             cancel_active_interjection(&sess.active_interjection_cancel, msg_type);
             let cur_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
             for (ep, rbs) in
@@ -3397,13 +3396,9 @@ fn spawn_early_pause_worker(
                     PauseVerdict::Over if asks(&hyp.text) => PauseVerdict::Asked,
                     verdict => verdict,
                 };
-                let sounds_done = (tick.first_words && matches!(verdict, PauseVerdict::Asked | PauseVerdict::Over)).then(|| words.clone());
                 if let Ok(mut answer) = pause_answer.lock() {
                     let is_all = pcm_16k.len() as u64 == tick.current_sample - tick.utterance_start;
                     *answer = Some(PauseAnswer { pause: tick.pause, verdict, sentence_prob, words, is_all, until: tick.current_sample });
-                }
-                if let Some(said) = sounds_done {
-                    state.thinks_of_first_words(&said);
                 }
             }
 
@@ -6212,57 +6207,20 @@ mod tests {
     }
 
     #[test]
-    fn whoever_got_the_words_says_a_few_first_ones_in_its_own_voice_until_its_answer_is_there() {
+    fn nobody_speaks_in_the_voice_of_whom_they_talk_to() {
         let mut talk = Talk::new("Is it done?");
-        let (emma, max) = (talk.comes("Emma", "turn"), talk.comes("Max", "turn"));
+        let emma = talk.comes("Emma", "turn");
         talk.state.rename_peer_identity(&emma, json!({ "name": "Emma", "voice": "bf_emma" }).as_object().unwrap()).unwrap();
-        let (thinks, thought_of) = mpsc::channel();
-        // What it thinks of, and what else happens meanwhile.
-        let next: Arc<Mutex<(&str, fn(&DaemonState))>> = Arc::new(Mutex::new(("", |_| {})));
-        let (state, comes) = (Arc::clone(&talk.state), Arc::clone(&next));
-        talk.state.first_words().come_from(move |page, words| {
-            let _ = thinks.send((page.lines().next().unwrap().to_string(), words.to_string()));
-            if words.is_empty() {
-                return None;
-            }
-            let (words, happens) = *comes.lock().unwrap();
-            happens(&state);
-            Some(words.into())
-        });
-        // Whom they choose, and what is said out loud after their question.
-        let mut says = |who: &[&String], words: &'static str, happens: fn(&DaemonState), patience: u64| {
-            *next.lock().unwrap() = (words, happens);
-            talk.state.tts_echo().a_person_talks(false);
-            talk.chooses(who);
-            talk.wants("live");
-            talk.hears(1_000, LOUD);
-            talk.hears(3_000, 0.0);
-            let thought = talk.is_over().pop().unwrap();
-            talk.hands_on(thought);
-            talk.out_loud.recv_timeout(Duration::from_millis(patience)).ok().map(|line| (line["input"].clone(), line["voice"].clone()))
-        };
-        let said = |words: &str| Some((json!(words), json!("bf_emma")));
-        assert_eq!(says(&[&emma], "[question] Hm, let me look.", |_| {}, 5_000), said("Hm, let me look."));
-        let mut thoughts: Vec<_> = thought_of.try_iter().collect();
-        thoughts.sort();
-        assert!(thoughts.iter().all(|(page, _)| page.starts_with("You are Emma,")), "{thoughts:?}");
-        let asked: Vec<_> = thoughts.iter().map(|(_, asked)| asked.as_str()).collect();
-        assert_eq!(asked, ["", "\"Is it done?\" ->"], "it gets ready while they talk, and thinks once, in the pause");
-        assert_eq!(says(&[&emma], "Hmm, let me look!", |_| {}, 700), None, "the same twice in a row");
-        assert_eq!(thought_of.try_iter().filter(|(_, asked)| !asked.is_empty()).count(), 2, "it tried another way");
-        assert_eq!(says(&[&emma, &max], "Let me see.", |_| {}, 700), None, "several got it, and nobody speaks for all");
-        assert_eq!(thought_of.try_iter().count(), 0);
-        let has_answered = |state: &DaemonState| {
-            state.tts_echo().mark_tts_started("Yes, since noon.", 1);
-            state.tts_echo().mark_tts_stopped();
-        };
-        assert_eq!(says(&[&emma], "Let me see.", has_answered, 700), None, "it has answered already");
-        assert_eq!(says(&[&emma], "Let me see.", |state| state.tts_echo().a_person_talks(true), 700), None, "they talk on");
-        assert_eq!(says(&[&emma], "Let me see.", |state| drop(state.first_words().too_late()), 700), None, "they wanted it quiet");
-        assert_eq!(says(&[&emma], "Let me see.", |_| {}, 5_000), said("Let me see."));
+        talk.chooses(&[&emma]);
+        talk.wants("live");
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        let thought = talk.is_over().pop().unwrap();
+        talk.hands_on(thought);
+        assert!(talk.out_loud.recv_timeout(Duration::from_millis(1_500)).is_err(), "only Emma answers for Emma");
     }
 
-    /// After a rest its voice needed 3.5 seconds for the first sentence, and the first words came far too late.
+    /// After a rest its voice needed 3.5 seconds for the first sentence, and what it said came far too late.
     #[test]
     fn the_voice_of_whom_they_choose_is_awake_before_it_has_to_speak() {
         let mut talk = Talk::new("Is it done?");

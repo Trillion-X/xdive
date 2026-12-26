@@ -1408,6 +1408,9 @@ pub fn format_wake_message(
     let template = if heard["modality"] == FROM_AN_AI {
         // It says already who it is from (`words_of_an_ai`), and nobody spoke it.
         "{text}"
+    } else if heard["answers_aloud"] == true {
+        // In the middle of its work an AI writes for nobody's ears: only what it says itself is heard at once.
+        rules["message_answered_aloud"].as_str().filter(|s| !s.is_empty()).unwrap_or("[voice] {text}")
     } else if with_meta && !heard_at_short.is_empty() {
         rules
             .get("message_with_metadata")
@@ -2713,6 +2716,10 @@ mod tests {
         let m_default = format_wake_message(&heard, "Neon", None, None, None, None, &rules, None);
         assert_eq!(m_default["needs_seeds_block"], false);
         assert_eq!(m_default["message"], "[voice] Check the tests");
+        let (own, _) = load_runtime_rules_and_catalog(None);
+        let aloud = format_wake_message(&json!({ "text": "Check the tests", "modality": "voice", "answers_aloud": true }), "Neon", None, None, None, None, &own, None);
+        let aloud = aloud["message"].as_str().unwrap();
+        assert!(aloud.starts_with("[voice") && aloud.contains("xdive_say") && aloud.ends_with("] Check the tests"), "{aloud}");
 
         let m_meta = format_wake_message(&heard, "Neon", None, None, None, Some("1"), &rules, None);
         assert_eq!(m_meta["message"], "[voice · 15:18:18] Check the tests");

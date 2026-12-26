@@ -17,7 +17,6 @@
 pub mod audio_capture;
 pub mod clause_fsm;
 pub mod fast_reply;
-pub mod first_words;
 pub mod kaldi_fbank;
 pub mod model_files;
 pub mod own_voice;

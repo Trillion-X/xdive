@@ -418,14 +418,6 @@ pub struct SttTranscript {
     pub audio_duration_ms: u64,
 }
 
-/// Only a Mac has one.
-pub(crate) fn the_macs_own_model(page: &str, words: &str) -> Option<String> {
-    #[cfg(target_os = "macos")]
-    return ane_bridge::the_macs_own_model(page, words);
-    #[cfg(not(target_os = "macos"))]
-    return (page, words, None).2;
-}
-
 #[cfg(target_os = "macos")]
 mod ane_bridge {
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -501,22 +493,6 @@ mod ane_bridge {
 
     pub(super) fn discover_dylib_path() -> Option<PathBuf> {
         candidate_dylib_paths().into_iter().find(|p| p.is_file())
-    }
-
-    /// What the small language model that's built into the Mac says to these words, after it has read that page.
-    pub(super) fn the_macs_own_model(page: &str, words: &str) -> Option<String> {
-        type SayFn = unsafe extern "C" fn(*const c_char, *const c_char, *mut c_char, c_int) -> c_int;
-        static SAY: std::sync::OnceLock<Option<SayFn>> = std::sync::OnceLock::new();
-        let say = (*SAY.get_or_init(|| {
-            let part = CString::new(discover_dylib_path()?.as_os_str().as_bytes()).ok()?;
-            let part = unsafe { dlopen(part.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-            let found = if part.is_null() { part } else { unsafe { dlsym(part, c"xdive_mac_model_say".as_ptr()) } };
-            (!found.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, SayFn>(found) })
-        }))?;
-        let (page, words, mut out) = (CString::new(page).ok()?, CString::new(words).ok()?, vec![0u8; 512]);
-        let bytes = unsafe { say(page.as_ptr(), words.as_ptr(), out.as_mut_ptr().cast(), out.len() as c_int) };
-        out.truncate(usize::try_from(bytes).ok().filter(|bytes| *bytes > 0)?);
-        String::from_utf8(out).ok()
     }
 
     pub(super) struct AneBridgeState {

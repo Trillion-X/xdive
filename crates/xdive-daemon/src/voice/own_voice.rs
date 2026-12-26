@@ -5,8 +5,12 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use serde_json::{json, Map};
+
+use crate::state::DaemonState;
 use super::fast_reply::is_loopback_url_reachable;
 use super::model_files::models_dir;
 
@@ -112,6 +116,30 @@ fn look_after(child: &mut Option<Child>, program: &Path, port: &str, models: &Pa
             Ok(started) => *child = Some(started),
             Err(e) => eprintln!("[voice] could not start xdive-voice: {e}"),
         }
+    }
+}
+
+/// Its first sentence after a longer rest takes a voice seconds.
+const VOICE_RESTS_AFTER: Duration = Duration::from_secs(60);
+
+impl DaemonState {
+    /// Somebody could talk to an AI from now on. The voice of the one they chose says something that nobody hears, and then it is awake.
+    pub fn wakes_its_voice(self: &Arc<Self>) {
+        let mut chosen = self.targeted_actor_ids_snapshot();
+        if chosen.len() != 1 || !crate::hub_ops::is_somebody(&chosen) || !self.voice_runtime().speaks_replies() {
+            return;
+        }
+        let who = chosen.remove(0);
+        let mut woken = self.voice_woken.lock().unwrap_or_else(|held| held.into_inner());
+        if woken.as_ref().is_some_and(|(whose, at)| *whose == who && at.elapsed() < VOICE_RESTS_AFTER) {
+            return;
+        }
+        *woken = Some((who.clone(), Instant::now()));
+        let state = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("xdive-voice-wakes".into()).spawn(move || {
+            let says = Map::from_iter([("text".to_string(), json!("Hm.")), ("synthesize_only".to_string(), json!(true))]);
+            let _ = crate::socket::dispatch_op(&state, "say", &says, Some(&who), None);
+        });
     }
 }
 

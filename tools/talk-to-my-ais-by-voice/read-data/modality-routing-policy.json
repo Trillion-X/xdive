@@ -126,7 +126,7 @@
       "route_only_to_live_stream_capable": false,
       "allow_turn_only_peers": true,
       "heard_after_ms": 800,
-      "first_words": true,
+      "wakes_the_voice": true,
       "asked_after_ms": 800,
       "over_after_ms": 2000,
       "unsure_after_ms": 2400,

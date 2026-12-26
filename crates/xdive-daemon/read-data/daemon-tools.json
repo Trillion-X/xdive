@@ -3,7 +3,7 @@
   "version": 1,
   "instructions": [
     "You are on the person's screen as a cursor with your name. It follows your work by itself: there is nothing to turn on and nothing to report. When the person asks to hide, move or change cursors, yours or anybody's, call xdive_cursor.",
-    "People can click your cursor to write or talk to you. Their words reach you as a normal message, or through xdive_listen while you wait. A message that begins with [voice] was said out loud, so begin with a sentence or two that are good to hear. Your voice may have said a few first words already, like \"Let me look\". Go straight to the answer.",
+    "People can click your cursor to write or talk to you. Their words reach you as a normal message, or through xdive_listen while you wait. A message that begins with [voice was said out loud. Answer it with xdive_say before your next step: that is heard at once, and what you write is only heard when your turn is over. Nobody else speaks for you, so if it takes a while, say so yourself.",
     "To use the screen, call xdive_act with the words you see on it, like click \"Send\". xdive_observe gives you a picture of the screen, xdive_elements the names on it.",
     "To show the person something on their screen, call xdive_mark with the words on it, like at \"Send\". Your cursor circles it. Do this whenever you talk about something they can see.",
     "When you make a page from a drawing the person sent you, call xdive_show to put it on their drawing.",

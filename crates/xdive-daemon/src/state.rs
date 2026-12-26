@@ -2176,7 +2176,8 @@ pub struct DaemonState {
     actual_http_port: RwLock<u16>,
     engines: NativeEngines,
     inner: Arc<RwLock<InnerState>>,
-    first_words: crate::voice::first_words::FirstWords,
+    /// Whose voice was woken last, and when.
+    pub(crate) voice_woken: std::sync::Mutex<Option<(String, std::time::Instant)>>,
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
     memory_store: Arc<crate::memory_store::MemoryStore>,
@@ -2351,7 +2352,7 @@ impl DaemonState {
                 active_profile_id: init_active_profile,
                 voice_gate_enabled: init_voice_gate,
             })),
-            first_words: Default::default(),
+            voice_woken: Default::default(),
             tts_echo: Arc::clone(&tts_echo),
             voice_runtime: Arc::new(crate::voice::VoiceRuntime::new_with_config_path(
                 roots,
@@ -2403,10 +2404,6 @@ impl DaemonState {
 
     pub fn tts_echo(&self) -> &Arc<crate::voice::own_voice_echo::TtsEchoTracker> {
         &self.tts_echo
-    }
-
-    pub fn first_words(&self) -> &crate::voice::first_words::FirstWords {
-        &self.first_words
     }
 
     pub fn computer_rpc(&self) -> &Arc<crate::computer_rpc::ComputerRpcHub> {
@@ -6081,7 +6078,8 @@ impl DaemonState {
             let words = if own.is_some() {
                 text.to_string()
             } else {
-                let heard = json!({ "text": text, "modality": modality, "heard_at": now_epoch_ms().to_string() });
+                let answers_aloud = modality == "voice" && self.voice_runtime().speaks_replies();
+                let heard = json!({ "text": text, "modality": modality, "answers_aloud": answers_aloud, "heard_at": now_epoch_ms().to_string() });
                 let message = crate::wake::format_wake_message(&heard, &display_name, Some(false), None, None, None, &rules, None);
                 message["message"].as_str().unwrap_or(text).to_string()
             };

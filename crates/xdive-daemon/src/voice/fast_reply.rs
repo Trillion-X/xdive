@@ -591,9 +591,6 @@ impl FastReplyClient {
             let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
             let said = crate::said::Said { text: &decision.text, modality: "voice", from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
             let mut told = state.hand_over(&said, &actors_woken);
-            if row["first_words"] == true {
-                state.says_first_words(&told, trimmed_user_text);
-            }
             dispatched = told["dispatched"].take();
         }
         // For an AI that speaks with xdive's own voice it answers here, too. Every other one answers through its program (`say_its_answer`).

@@ -457,11 +457,6 @@ impl TtsEchoTracker {
             .unwrap_or(false)
     }
 
-    /// Whether anybody has begun to say something since then.
-    pub fn somebody_spoke_since(&self, then_ms: i64) -> bool {
-        self.inner.lock().is_ok_and(|g| g.recent_spoken.iter().any(|line| line.started_ms >= then_ms))
-    }
-
     /// True if TTS finished recently enough (within 15s) to still have acoustic/STT tail echo.
     pub fn has_recent_spoken(&self) -> bool {
         self.has_recent_spoken_at(now_epoch_ms())
