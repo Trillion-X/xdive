@@ -357,12 +357,11 @@ fn put_list_and_clear_placed_items() {
 fn decisions_and_idempotent_always_auto_run_rules_socket_and_http() {
     let h = TempHarness::start(true);
 
-    // Create a decision via HTTP POST /api/decisions
-    let (code, created) = http_request(
-        h.http_port(),
-        "POST",
-        "/api/decisions",
-        Some(&json!({
+    // Create a decision over the Unix socket
+    let created = send_socket(
+        h.sock(),
+        &json!({
+            "op": "decision_put",
             "decision_id": "dec-auto-1",
             "title": "Run cargo test after edit",
             "summary": "Automatically run cargo test when src/ changes",
@@ -371,11 +370,10 @@ fn decisions_and_idempotent_always_auto_run_rules_socket_and_http() {
             "rule_pattern": "cargo test in xdive-daemon",
             "tool": "shell-runner",
             "action_kind": "run_tests"
-        })),
+        }),
     );
-    assert_eq!(code, 200);
-    assert_eq!(created["ok"], true);
-    assert_eq!(created["decision"]["decision_id"], "dec-auto-1");
+    assert_eq!(created["value"]["ok"], true);
+    assert_eq!(created["value"]["decision"]["decision_id"], "dec-auto-1");
 
     // List decisions over Unix socket
     let listed = send_socket(h.sock(), &json!({"op": "decisions_list"}));
@@ -411,21 +409,19 @@ fn decisions_and_idempotent_always_auto_run_rules_socket_and_http() {
     assert_eq!(file_json["rules"][0]["rule_id"], rule_id);
     assert_eq!(file_json["rules"][0]["approved_by"], "actor:brian");
 
-    // Respond AGAIN via HTTP POST /api/decisions/respond -> must be IDEMPOTENT (still 1 rule!)
-    let (code2, resp2) = http_request(
-        h.http_port(),
-        "POST",
-        "/api/decisions/respond",
-        Some(&json!({
+    // Respond AGAIN -> must be IDEMPOTENT (still 1 rule!)
+    let resp2 = send_socket(
+        h.sock(),
+        &json!({
+            "op": "decision_respond",
             "decision_id": "dec-auto-1",
             "choice_id": "always_auto_run",
             "modality": "click",
             "actor": "actor:brian"
-        })),
+        }),
     );
-    assert_eq!(code2, 200);
-    assert_eq!(resp2["ok"], true);
-    assert_eq!(resp2["auto_rule"]["rule_id"], rule_id);
+    assert_eq!(resp2["value"]["ok"], true);
+    assert_eq!(resp2["value"]["auto_rule"]["rule_id"], rule_id);
 
     // Verify GET /api/auto-approve-rules & GET /api/decisions & GET /api/state
     let (c_rules, rules_resp) = http_request(h.http_port(), "GET", "/api/auto-approve-rules", None);
@@ -479,15 +475,9 @@ fn decisions_and_idempotent_always_auto_run_rules_socket_and_http() {
     assert_eq!(eval_http["auto_execute"], false);
     assert_eq!(eval_http["verdict"], "needs_person");
 
-    // Unknown decision returns 404 over HTTP
-    let (c_404, err_404) = http_request(
-        h.http_port(),
-        "POST",
-        "/api/decisions/respond",
-        Some(&json!({"decision_id": "does-not-exist", "choice_id": "approve"})),
-    );
-    assert_eq!(c_404, 404);
-    assert_eq!(err_404["ok"], false);
+    // Nobody can answer what nobody asked
+    let nobody_asked = send_socket(h.sock(), &json!({ "op": "decision_respond", "decision_id": "does-not-exist", "choice_id": "approve" }));
+    assert!(nobody_asked["error"].is_string(), "{nobody_asked}");
 
     // Put a decision card via Unix socket `put` (kind=decision) and respond with jump_to_worker & dismiss
     let put_dec = send_socket(

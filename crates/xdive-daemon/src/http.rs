@@ -5,7 +5,6 @@
 //! - `GET  /api/state`
 //! - `GET  /api/decisions`
 //! - `POST /api/decisions`
-//! - `POST /api/decisions/respond`
 //! - `GET  /api/auto-approve-rules`
 
 use crate::state::DaemonState;
@@ -1051,74 +1050,8 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                     json!({ "ok": false, "error": "decision payload must be an object" }),
                 );
             };
-            match state.put_decision(obj) {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
-        ("POST", "/api/decisions/respond") | ("POST", "/v1/decisions/respond") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (
-                    400,
-                    json!({ "ok": false, "error": "invalid JSON body" }),
-                );
-            };
-            let Some(obj) = val.as_object() else {
-                return (
-                    400,
-                    json!({ "ok": false, "error": "decision response must be an object" }),
-                );
-            };
-            let decision_id = obj
-                .get("decision_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let choice_id = obj
-                .get("choice_id")
-                .or_else(|| obj.get("choice"))
-                .or_else(|| obj.get("decision"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let modality = obj.get("modality").and_then(|v| v.as_str());
-            let actor = obj.get("actor").and_then(|v| v.as_str());
-            let metadata = obj.get("metadata").cloned();
-            match state.decision_respond(decision_id, choice_id, modality, actor, metadata) {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
-        ("POST", p)
-            if (p.starts_with("/api/decisions/") || p.starts_with("/v1/decisions/"))
-                && p.ends_with("/respond") =>
-        {
-            let trimmed = p
-                .strip_prefix("/api/decisions/")
-                .or_else(|| p.strip_prefix("/v1/decisions/"))
-                .and_then(|s| s.strip_suffix("/respond"))
-                .unwrap_or("");
-            let decision_id = percent_decode(trimmed);
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (
-                    400,
-                    json!({ "ok": false, "error": "invalid JSON body" }),
-                );
-            };
-            let Some(obj) = val.as_object() else {
-                return (
-                    400,
-                    json!({ "ok": false, "error": "decision response must be an object" }),
-                );
-            };
-            let choice_id = obj
-                .get("choice_id")
-                .or_else(|| obj.get("choice"))
-                .or_else(|| obj.get("decision"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let modality = obj.get("modality").and_then(|v| v.as_str());
-            let actor = obj.get("actor").and_then(|v| v.as_str());
-            let metadata = obj.get("metadata").cloned();
-            match state.decision_respond(&decision_id, choice_id, modality, actor, metadata) {
+            // Whoever asks here has no name, so it is a question in words, as an AI's is.
+            match state.put_decision(&crate::state::question_in_words(obj)) {
                 Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
@@ -1799,8 +1732,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/stickers/place-url")
         | (_, "/api/decisions")
         | (_, "/v1/decisions")
-        | (_, "/api/decisions/respond")
-        | (_, "/v1/decisions/respond")
         | (_, "/api/auto-approve-rules")
         | (_, "/v1/auto-approve-rules")
         | (_, "/api/policy/evaluate")

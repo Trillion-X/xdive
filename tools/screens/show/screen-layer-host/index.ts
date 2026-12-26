@@ -3250,8 +3250,7 @@ export class ScreenLayerHostApp {
       modality,
       actor,
     };
-    this.transport.postRest('/api/decisions/respond', payload);
-    this.transport.sendWs({ type: 'decision:respond', ...payload });
+    // Only the app hears it, and it answers for the person. The service takes no answer from a page: any program could send one.
     this.emit('decision:respond', payload);
   }
 

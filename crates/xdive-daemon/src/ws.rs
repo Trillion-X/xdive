@@ -4,9 +4,9 @@
 //! - `WS /v1/session`       — Native xdive app/brain session handshake (`session.create` ->
 //!                            `session.created` with mutual HMAC-SHA256 `owner_proof`), live
 //!                            control frames (`ping`, `clock.sync`, `status`, `policy.check`,
-//!                            `turn.route`, `decision.respond`, `actors.list`, `placed.list`).
+//!                            `turn.route`, `actors.list`, `placed.list`).
 //! - `WS /ws`               — Screen-layer-host state & decision stream (`state` snapshot,
-//!                            `decision:respond`, `item:put`, `item:remove`, `ping`).
+//!                            `item:put`, `item:remove`, `ping`).
 //! - Any other WS path (including `/v1/xdive-probe`) upgrades cleanly and immediately closes
 //!   with RFC 6455 status `1008` ("expected /v1/session") so `BrainProcess.probe()` recognizes
 //!   `xdive-daemon` as a genuine xdive brain.
@@ -389,25 +389,6 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                                 }
                             }
                         }
-                    }
-                    "decision:respond" => {
-                        let decision_id = val
-                            .get("decision_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let choice_id = val
-                            .get("choice_id")
-                            .or_else(|| val.get("decision"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let modality = val.get("modality").and_then(|v| v.as_str());
-                        let actor = val.get("actor").and_then(|v| v.as_str());
-                        let metadata = val.get("metadata").cloned();
-                        let _ = state.decision_respond(decision_id, choice_id, modality, actor, metadata);
-                        let _ = send_ws_json(
-                            &mut stream,
-                            &json!({ "type": "state", "state": state.http_state_snapshot() }),
-                        );
                     }
                     "item:put" => {
                         if let Some(obj) = val.as_object() {

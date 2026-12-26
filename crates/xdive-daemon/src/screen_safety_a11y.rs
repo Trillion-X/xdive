@@ -5,7 +5,7 @@
 //! - `POST /api/window-anchors`, `POST /api/window-anchors/move`
 //! - `POST /api/safety/action-preview`, `POST /api/safety/action-preview/{id}/resolve`, `POST /api/safety/refusal`
 //! - `GET/POST /api/safety/kill-switch`, `GET/POST /api/safety/spend`, `GET/POST /api/safety/touched-files`
-//! - `POST /api/safety/approval-card`, `GET/POST /api/safety/privacy-mask`, `POST /api/safety/check-mask`
+//! - `GET/POST /api/safety/privacy-mask`, `POST /api/safety/check-mask`
 //! - `GET/POST /api/accessibility/{single-focus, low-vision, deaf-captions, read-aloud, what-was-i-doing}`
 //! - `GET /api/accessibility/describe/{id}`
 //! - `GET/POST /api/sessions`
@@ -632,16 +632,6 @@ pub fn dispatch_safety_a11y_route(
             };
             state.broadcast_ws(&json!({ "type": "safety:touched_files", "entry": entry, "files": files }));
             Some((200, json!({ "ok": true, "entry": entry, "files": files })))
-        }
-        ("POST", "/api/safety/approval-card") | ("POST", "/v1/safety/approval-card") => {
-            let obj = match parse_body_obj(body) {
-                Ok(o) => o,
-                Err(e) => return Some(e),
-            };
-            match state.put_decision(&obj) {
-                Ok(v) => Some((200, v)),
-                Err(e) => Some((e.http_status(), json!({ "ok": false, "error": e.message() }))),
-            }
         }
         ("GET", "/api/safety/privacy-mask") | ("GET", "/v1/safety/privacy-mask") => {
             let mask = state.screen_safety_store().read().unwrap_or_else(|e| e.into_inner()).privacy_mask.clone();

@@ -70,6 +70,9 @@ struct TurnQueueInner<T> {
 /// - Explicit interrupts (`interrupt_older_turns`) bump `cancel_epoch` and drop stale older queued
 ///   slots while allowing subsequent turns to proceed cleanly in FIFO order.
 struct SessionTurnQueue<T> {
+    /// Whether the person's own app is at the other end. Only then a word or a sound there does what they bound to it: that
+    /// can be a yes.
+    is_the_persons: AtomicBool,
     inner: Mutex<TurnQueueInner<T>>,
     cvar: Condvar,
 }
@@ -77,6 +80,7 @@ struct SessionTurnQueue<T> {
 impl<T> SessionTurnQueue<T> {
     fn new() -> Self {
         Self {
+            is_the_persons: AtomicBool::new(false),
             inner: Mutex::new(TurnQueueInner {
                 next_seq: 1,
                 next_dispatch_seq: 1,
@@ -513,7 +517,8 @@ fn execute_queued_turn(
     }
     // A phrase someone bound in Settings > Triggers does its job instead of being answered.
     let spoken = job.user_transcript_to_emit.as_deref().unwrap_or(&job.text);
-    if let Some(operation) = state.sound_gestures().bound_operation("voice_phrase", spoken) {
+    let bound = queue.is_the_persons.load(Ordering::Acquire).then(|| state.sound_gestures().bound_operation("voice_phrase", spoken));
+    if let Some(operation) = bound.flatten() {
         if let Some(ref promoted) = job.promoted_speculative {
             promoted.cancel_token.cancel("voice_trigger");
         }
@@ -1551,11 +1556,13 @@ fn handle_binary_frame(
                 }
                 let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
             }
-            crate::sound_gestures::dispatch_sound_gesture_operation(
-                state,
-                &sev.operation,
-                &serde_json::to_value(&sev).unwrap_or_default(),
-            );
+            if turn_queue.is_the_persons.load(Ordering::Acquire) {
+                crate::sound_gestures::dispatch_sound_gesture_operation(
+                    state,
+                    &sev.operation,
+                    &serde_json::to_value(&sev).unwrap_or_default(),
+                );
+            }
         }
     }
     for ev in events {
@@ -1833,6 +1840,8 @@ fn handle_text_frame(
                     }
                 }
             }
+
+            turn_queue.is_the_persons.store(sess.is_owner || state.owner_token().is_none(), Ordering::Release);
 
             // Only the person's own app shows an AI's desktop. It is a screen and hands, and nothing else of a session.
             if let Some(desk) = data.get("desktop").and_then(|v| v.as_str()) {
@@ -2544,7 +2553,8 @@ fn handle_text_frame(
             }
         }
 
-        "confirm.reply" => {
+        // Only the person's own app says yes or no for them.
+        "confirm.reply" if turn_queue.is_the_persons.load(Ordering::Acquire) => {
             let cid = data
                 .get("confirm_id")
                 .and_then(|v| v.as_str())
@@ -2700,23 +2710,6 @@ fn handle_text_frame(
             let reply = match result {
                 Ok(value) => json!({ "type": msg_type, "ok": true, "value": value }),
                 Err(e) => json!({ "type": msg_type, "ok": false, "error": e.message() }),
-            };
-            send_raw_json(tx, &reply);
-        }
-        "decision.respond" => {
-            let obj = val.as_object();
-            let decision_id = val.get("decision_id").and_then(|v| v.as_str()).unwrap_or("");
-            let choice_id = val
-                .get("choice_id")
-                .or_else(|| val.get("decision"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let modality = val.get("modality").and_then(|v| v.as_str());
-            let actor = val.get("actor").and_then(|v| v.as_str());
-            let metadata = val.get("metadata").cloned();
-            let reply = match state.decision_respond(decision_id, choice_id, modality, actor, metadata) {
-                Ok(res) => json!({ "type": "decision.updated", "ok": true, "value": res }),
-                Err(e) => json!({ "type": "decision.updated", "ok": false, "error": e.message() }),
             };
             send_raw_json(tx, &reply);
         }
@@ -5262,6 +5255,7 @@ mod tests {
         let (playing, cancel, paused) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
         let queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+        queue.is_the_persons.store(true, Ordering::Release);
         queue.enqueue_immediate(QueuedTurn {
             session_id: "s".into(), turn_event_id: "turn:s:1".into(), capture_mode: "live_duplex".into(),
             voice_override: None, synthesize_only_tts: true, text: "Quiet mode.".into(),
@@ -5282,6 +5276,29 @@ mod tests {
         let sent = drain_envelopes(&rx);
         assert!(!sent.iter().any(|e| e["type"] == "say" || e["data"]["role"] == "agent"), "{sent:?}");
         state.unsubscribe_ws(ws_id);
+    }
+
+    #[test]
+    fn a_phrase_from_a_stranger_is_only_words() {
+        let state = test_daemon_state();
+        let (tx, _rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let no = || Arc::new(AtomicBool::new(false));
+        let queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+        queue.enqueue_immediate(QueuedTurn {
+            session_id: "s".into(), turn_event_id: "turn:s:1".into(), capture_mode: "turn_dictate".into(),
+            voice_override: None, synthesize_only_tts: true, text: "Quiet mode.".into(),
+            user_transcript_to_emit: Some("Quiet mode.".into()), utterance_epoch: 1, queue_epoch: 0, turn_id: 1,
+            vad_end_ms: 0, stt_ms: 0.0, gate_ms: 0.0, gate_score: 1.0, speaker_similarity: None,
+            t_pipeline: Instant::now(), promoted_speculative: None,
+        });
+        queue.close();
+        execute_queued_turn(
+            &queue, queue.pop_next_ready().unwrap(), &state, &no(), &Arc::new(AtomicU64::new(0)), &no(), &no(),
+            &Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new()))),
+            &Arc::new(Mutex::new(BTreeMap::new())), &tx, Instant::now(),
+        );
+        let room = crate::socket::dispatch_op(&state, "party_status", json!({ "actor_id": "actor:local" }).as_object().unwrap(), None, None).unwrap();
+        assert_ne!(room["configured_posture"], "lock");
     }
 
     #[test]

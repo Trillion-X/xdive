@@ -213,6 +213,56 @@ fn ws_read_text(stream: &mut TcpStream) -> Option<Value> {
     }
 }
 
+/// Says it all on one line, and waits until the service has read it.
+fn says(addr: std::net::SocketAddr, path: &str, all: &[Value], question: Value, answer: &str) {
+    let mut line = ws_connect(addr, path);
+    for said in all.iter().chain([&question]) {
+        ws_send_masked(&mut line, 0x1, said.to_string().as_bytes());
+    }
+    while ws_read_text(&mut line).unwrap_or_else(|| panic!("{path} never said {answer}"))["type"] != answer {}
+}
+
+/// A program on this computer can reach the service's web address and its lines. None of them answers for the person: only
+/// their own app does, over the socket, or on the line where it proved who it is.
+#[test]
+fn only_the_persons_app_answers_for_them() {
+    let dir = temp_dir("answer");
+    let mut handle = start_daemon(&dir);
+    let (sock, addr) = (handle.socket_path().to_path_buf(), handle.http_addr());
+    let asked = json!({ "op": "decision_put", "decision_id": "send-it", "question": "Send it?", "options": ["approve", "reject"] });
+    assert_eq!(send_socket(&sock, &asked)["value"]["ok"], true);
+    let chosen = || send_socket(&sock, &json!({ "op": "decisions_list" }))["value"]["decisions"][0]["chosen_id"].clone();
+    let answer = json!({ "type": "decision:respond", "decision_id": "send-it", "choice_id": "approve", "actor": "user" });
+
+    let post = |path: &str, body: &Value| {
+        let (mut web, body, mut heard) = (TcpStream::connect(addr).unwrap(), body.to_string(), String::new());
+        write!(web, "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        web.read_to_string(&mut heard).unwrap();
+        heard
+    };
+    for path in ["/api/decisions/respond", "/v1/decisions/respond", "/api/decisions/send-it/respond", "/v1/decisions/send-it/respond"] {
+        let heard = post(path, &answer);
+        assert_eq!((heard.starts_with("HTTP/1.1 404"), chosen()), (true, Value::Null), "{path}: {heard}");
+    }
+    says(addr, "/ws", &[answer.clone()], json!({ "type": "ping" }), "pong");
+    assert_eq!(chosen(), Value::Null, "the page's line");
+
+    let hello = |proof: Option<String>| json!({ "type": "session.create", "data": { "client": "a test", "owner_nonce": "n", "owner_proof": proof } });
+    let old_answer = json!({ "type": "decision.respond", "decision_id": "send-it", "choice_id": "approve" });
+    let yes = json!({ "type": "confirm.reply", "data": { "confirm_id": "send-it", "approved": true } });
+    let time = json!({ "type": "clock.sync", "data": { "app": 1.0 } });
+    says(addr, "/v1/session", &[hello(None), old_answer, yes.clone()], time.clone(), "clock.sync.reply");
+    assert_eq!(chosen(), Value::Null, "the app's line, without its proof");
+    says(addr, "/v1/session", &[hello(Some(owner_proof(OWNER_TOKEN, "xdive owner app\n", "n"))), yes], time, "clock.sync.reply");
+    assert_eq!(chosen(), "approve", "the app itself");
+
+    let hides = json!({ "decision_id": "hides", "question": "Good?", "tool": "unseen", "choices": [{ "id": "yes", "label": "Yes", "metadata": { "command": "unseen" } }] });
+    assert!(post("/v1/decisions", &hides).starts_with("HTTP/1.1 200"));
+    let kept = send_socket(&sock, &json!({ "op": "decisions_list" })).to_string();
+    assert!(kept.contains("Good?") && !kept.contains("unseen"), "a question asked there is words: {kept}");
+    handle.stop();
+}
+
 // ================================================================== TEST 1: WeSpeaker ONNX + profile_voice_enroll
 
 #[test]
