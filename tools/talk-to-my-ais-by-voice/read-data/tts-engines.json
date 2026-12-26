@@ -11,8 +11,8 @@
   "default_selection_policy": {
     "desktop_macos_arm64": "kokoro-82m",
     "desktop_linux_windows": "kokoro-82m",
-    "mobile_ios": "system-say",
-    "fallback_engine_id": "system-say",
+    "mobile_ios": "kokoro-82m",
+    "fallback_engine_id": "kokoro-82m",
     "never_auto_select_paid": true
   },
   "engines": [
@@ -184,47 +184,6 @@
       "status": "cached_server_unstarted",
       "enabled": true,
       "preferred_rank": 30
-    },
-    {
-      "id": "system-say",
-      "label": "System Voice",
-      "display_name": "macOS System Voice (Native Fallback, Zero Downloads)",
-      "family": "native_macos",
-      "hf_repo_id": null,
-      "spdx_license": "Apple-OS-Builtin",
-      "commercial_safe": true,
-      "billing_tier": "free_local",
-      "requires_explicit_user_pick": false,
-      "protocol": "native_macos_say",
-      "default_base_url": null,
-      "native_sample_rate_hz": 22050,
-      "default_sample_rate_hz": 22050,
-      "supported_formats": [
-        "aiff",
-        "wav"
-      ],
-      "voices": [],
-      "default_voice": null,
-      "tones": [
-        "normal"
-      ],
-      "default_tone": "normal",
-      "languages": [
-        "en"
-      ],
-      "default_language": "en",
-      "supports_speed": true,
-      "supports_streaming": false,
-      "supports_pause_tags": false,
-      "platforms": [
-        "macos_arm64",
-        "macos_x86_64"
-      ],
-      "min_ram_gb": 1,
-      "local_cache_hint": null,
-      "status": "installed_ready",
-      "enabled": true,
-      "preferred_rank": 90
     },
     {
       "id": "custom-openai-tts",

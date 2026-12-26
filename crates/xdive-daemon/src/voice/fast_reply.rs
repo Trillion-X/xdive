@@ -1,5 +1,5 @@
 //! Direct Voice Turn Router -> Parallel Peer Delivery (`DaemonState::tell`)
-//! + pure Kokoro/system-say TTS playback.
+//! + local TTS playback.
 //!
 //! Zero embedded LLM harness, zero local model middleman, zero fake `"Got it."` drops.
 
@@ -13,79 +13,27 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 static ACTIVE_VOICE_GEN: AtomicU64 = AtomicU64::new(1);
-static ACTIVE_SAY_GEN: AtomicU64 = AtomicU64::new(1);
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const EMBEDDED_TTS_ENGINES_JSON: &str =
     include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/tts-engines.json");
 
+pub(super) const TTS_BACKEND: &str = "openai_tts_http";
+
 fn default_tts_backend_name() -> String {
-    "openai_tts_http".to_string()
+    TTS_BACKEND.to_string()
 }
 
 pub(crate) fn embedded_tts_engines_manifest() -> Value {
     serde_json::from_str(EMBEDDED_TTS_ENGINES_JSON).unwrap_or_else(|_| json!({ "engines": [] }))
 }
 
-fn default_tts_url_and_backend_from_manifest() -> (String, String, String, String) {
-    let manifest = embedded_tts_engines_manifest();
-    let default_id = manifest
-        .get("default_selection_policy")
-        .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
-        .and_then(|v| v.as_str())
-        .unwrap_or("system-say");
-    if let Some(entry) = manifest
-        .get("engines")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(default_id))
-        })
-    {
-        let protocol = entry
-            .get("protocol")
-            .and_then(|v| v.as_str())
-            .unwrap_or("openai_audio_speech");
-        let backend = if protocol == "native_macos_say" {
-            "native_macos_say".to_string()
-        } else {
-            "openai_tts_http".to_string()
-        };
-        let base_url = entry
-            .get("default_base_url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().trim_end_matches('/').to_string())
-            .unwrap_or_default();
-        let tone = entry
-            .get("default_tone")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "normal".to_string());
-        let language = entry
-            .get("default_language")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "en".to_string());
-        return (base_url, backend, tone, language);
-    }
-    (
-        String::new(),
-        "native_macos_say".to_string(),
-        "normal".to_string(),
-        "en".to_string(),
-    )
-}
-
 /// Bump generation so any in-flight voice reply immediately stops speaking/streaming.
 pub fn cancel_active_voice_turns() -> u64 {
-    ACTIVE_SAY_GEN.fetch_add(1, Ordering::AcqRel);
     ACTIVE_VOICE_GEN.fetch_add(1, Ordering::AcqRel) + 1
 }
 
@@ -231,35 +179,13 @@ pub fn is_loopback_url_reachable(raw_url: &str, timeout_ms: u64) -> bool {
 impl Default for FastReplyConfig {
     fn default() -> Self {
         let cfg_val = read_coordinator_config_at(&default_coordinator_config_path());
-        let (manifest_tts_url, manifest_tts_backend, manifest_tts_tone, manifest_tts_lang) =
-            default_tts_url_and_backend_from_manifest();
-        let cfg_tts_backend = cfg_val
-            .get("tts_backend")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .or_else(|| {
-                let engine_id = cfg_val.get("tts_engine_id").and_then(|v| v.as_str())?;
-                let manifest = embedded_tts_engines_manifest();
-                let entry = manifest
-                    .get("engines")
-                    .and_then(|v| v.as_array())
-                    .and_then(|arr| arr.iter().find(|e| e.get("id").and_then(|v| v.as_str()) == Some(engine_id)))?;
-                let protocol = entry.get("protocol").and_then(|v| v.as_str()).unwrap_or("openai_audio_speech");
-                Some(if protocol == "native_macos_say" {
-                    "native_macos_say".to_string()
-                } else {
-                    "openai_tts_http".to_string()
-                })
-            })
-            .unwrap_or(manifest_tts_backend);
+        let manifest = embedded_tts_engines_manifest();
+        let default = super::default_tts_engine(&manifest);
         let cfg_tts_url = cfg_val
             .get("tts_url")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .filter(|u| is_loopback_url_reachable(u, 15))
             .map(String::from);
         let cfg_tts_voice = cfg_val
             .get("tts_voice")
@@ -273,26 +199,19 @@ impl Default for FastReplyConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .unwrap_or(manifest_tts_tone);
+            .unwrap_or_else(|| default["default_tone"].as_str().unwrap_or("normal").to_string());
         let tts_language = cfg_val
             .get("tts_language")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .unwrap_or(manifest_tts_lang);
-        let kokoro_url = if cfg_tts_backend == "native_macos_say" {
-            std::env::var("XDIVE_VOICE_LOCAL_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_default()
-        } else {
-            std::env::var("XDIVE_VOICE_LOCAL_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .or(cfg_tts_url)
-                .unwrap_or(manifest_tts_url)
-        };
+            .unwrap_or_else(|| default["default_language"].as_str().unwrap_or("en").to_string());
+        let kokoro_url = std::env::var("XDIVE_VOICE_LOCAL_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or(cfg_tts_url)
+            .unwrap_or_else(|| default["default_base_url"].as_str().unwrap_or_default().to_string());
         let default_voice = std::env::var("XDIVE_DEFAULT_VOICE")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -306,7 +225,7 @@ impl Default for FastReplyConfig {
             default_voice,
             tts_tone,
             tts_language,
-            tts_backend: cfg_tts_backend,
+            tts_backend: default_tts_backend_name(),
             play_audio_on_kokoro,
             timeout_ms: 4000,
         }
@@ -448,9 +367,8 @@ impl FastReplyClient {
         fetch_voices_from_base_url(&self.config.kokoro_url)
     }
 
-    /// Stop active playback on Kokoro / Caramel-2 (with fade_out_ms) AND any active local `/usr/bin/say` child immediately.
+    /// Stop active playback on Kokoro / Caramel-2 (with fade_out_ms).
     pub fn stop_kokoro_playback(&self) -> bool {
-        ACTIVE_SAY_GEN.fetch_add(1, Ordering::AcqRel);
         if let Some(ref echo) = self.tts_echo {
             echo.mark_tts_stopped();
         }
@@ -480,77 +398,8 @@ impl FastReplyClient {
         }
     }
 
-    fn speak_native_macos_say(
-        &self,
-        text: &str,
-        voice: Option<&str>,
-        speed: Option<f64>,
-        volume: f64,
-        synthesize_only: bool,
-    ) -> (bool, f64, usize) {
-        let t0 = Instant::now();
-        let say_bin = std::path::Path::new("/usr/bin/say");
-        if !say_bin.exists() {
-            return (false, t0.elapsed().as_secs_f64() * 1000.0, 0);
-        }
-        if synthesize_only {
-            return (true, t0.elapsed().as_secs_f64() * 1000.0, 0);
-        }
-        let my_say_gen = ACTIVE_SAY_GEN.fetch_add(1, Ordering::AcqRel) + 1;
-        let mut cmd = std::process::Command::new(say_bin);
-        if let Some(v) = voice
-            .map(str::trim)
-            .filter(|v| !v.is_empty() && *v != "default" && !v.starts_with("record:voice:") && !v.starts_with('-'))
-        {
-            cmd.arg("-v").arg(v);
-        }
-        if let Some(rate) = speed.filter(|r| r.is_finite() && *r > 0.25 && *r <= 2.5) {
-            let wpm = (175.0 * rate).round().clamp(90.0, 420.0) as u32;
-            cmd.arg("-r").arg(wpm.to_string());
-        }
-        // `say` has no volume option; this is its own command for the text that follows.
-        let spoken = if volume < 1.0 { format!("[[volm {volume:.2}]] {text}") } else { text.to_string() };
-        cmd.arg("--")
-            .arg(spoken)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-
-        if let Some(ref echo) = self.tts_echo {
-            let est_ms = TtsEchoTracker::estimate_duration_ms(text, speed);
-            echo.mark_tts_started(text, est_ms);
-        }
-
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(_) => {
-                if let Some(ref echo) = self.tts_echo {
-                    echo.mark_tts_stopped();
-                }
-                return (false, t0.elapsed().as_secs_f64() * 1000.0, 0);
-            }
-        };
-
-        let ok = loop {
-            if ACTIVE_SAY_GEN.load(Ordering::Acquire) != my_say_gen {
-                let _ = child.kill();
-                let _ = child.wait();
-                break true;
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break status.success(),
-                Ok(None) => thread::sleep(Duration::from_millis(10)),
-                Err(_) => break false,
-            }
-        };
-        if let Some(ref echo) = self.tts_echo {
-            echo.mark_tts_stopped();
-        }
-        (ok, t0.elapsed().as_secs_f64() * 1000.0, 0)
-    }
-
     /// Speak text via Kokoro / Caramel-2 HTTP TTS (`POST /v1/audio/say` when `play_audio_on_kokoro` is true,
-    /// else synthesize WAV via `POST /v1/audio/speech` for silent/test verification) or native macOS `/usr/bin/say`.
+    /// else synthesize WAV via `POST /v1/audio/speech` for silent/test verification).
     pub fn speak_kokoro(
         &self,
         text: &str,
@@ -578,15 +427,6 @@ impl FastReplyClient {
             .filter(|v| !v.trim().is_empty())
             .unwrap_or(self.config.default_voice.as_str());
         let _turn = self.tts_echo.as_ref().filter(|_| !synthesize_only).map(|echo| echo.takes_its_turn());
-        if self.config.tts_backend == "native_macos_say" {
-            return self.speak_native_macos_say(
-                trimmed,
-                Some(chosen_voice),
-                speed,
-                volume,
-                synthesize_only || !self.config.play_audio_on_kokoro,
-            );
-        }
         let plays_aloud = !synthesize_only && self.config.play_audio_on_kokoro;
         let endpoint = if plays_aloud {
             format!("{}/audio/say", self.config.kokoro_url.trim_end_matches('/'))
