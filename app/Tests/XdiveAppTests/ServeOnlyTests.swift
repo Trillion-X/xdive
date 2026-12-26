@@ -23,9 +23,12 @@ import Testing
     }
 
     /// Juno says it, and the stage is looked at until it stands there. Looks are counted and not seconds: on a busy Mac a minute can lie
-    /// between two of them.
+    /// between two of them. And it says itself where the screen is, because a cursor is here only once that is known: asking a busy Mac
+    /// can take longer than all these looks.
     private func says(_ words: String, over connection: String, _ state: AppState, _ world: FirstMinuteInApp) async throws -> String? {
         state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": words, "mine": false, "speaker_id": connection, "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
+        let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        state.overlay.cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen.insetBy(dx: 0, dy: 40))]), now: BuddyModel.now)
         try await Task.sleep(for: .milliseconds(50))  // nobody has looked since the list changed
         for _ in 0..<2000 where world.somebody?.says != words {
             world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
