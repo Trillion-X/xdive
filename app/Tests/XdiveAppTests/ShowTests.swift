@@ -61,12 +61,12 @@ import Testing
         #expect(show.side(of: card.who, at: time, on: stage) { ShowPicture.wide("Codex", says: $0.says, look, size: big) } == 1, "it turns here")
         let tip = try #require(now.seen.first { $0.who == card.who }).tip, at = ShowPicture.face(look, big, onLeft: true), wide = look.card.face * big
         let picture = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: ShowPicture(show: show, now: now, faces: .shipped, isStill: true)).cgImage))
-        // Between the logo and the rim everything is white.
-        let white = (0..<8).filter { part in
-            let out = (Double(part) + 0.5) * .pi / 4, x = tip.x + at.x + cos(out) * wide * 0.375, y = tip.y + at.y + sin(out) * wide * 0.375
-            return picture.colorAt(x: Int(x), y: Int(y)).map { $0.brightnessComponent > 0.9 && $0.alphaComponent > 0.9 } ?? false
+        // The logo is light and its ground is dark: both are found where the face belongs.
+        let light = (0..<144).map { part in
+            let x = tip.x + at.x + (Double(part % 12) - 5.5) / 12 * wide, y = tip.y + at.y + (Double(part / 12) - 5.5) / 12 * wide
+            return picture.colorAt(x: Int(x), y: Int(y))?.brightnessComponent ?? 0
         }
-        #expect(white.count >= 7, "the face isn't there: \(white)")
+        #expect(light.filter { $0 > 0.7 }.count > 15 && light.filter { $0 < 0.4 }.count > 15, "the face isn't there")
     }
 
     /// Wherever their pointer is, even in a corner.

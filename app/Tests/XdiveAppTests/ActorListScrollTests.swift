@@ -318,7 +318,11 @@ struct ActorListScrollTests {
         }
 
         let chats: [[String: Any]] = (0..<40).map { ["id": "chat-\($0)", "state": "working", "kind": "work", "say": "Reading", "since_ms": 1.0] }
-        try await happens("an AI's word changes (ais:doing)") {
+        // Every row says in words what its AI does, so each of them has something new to show.
+        try await happens("every AI's word changes (ais:doing)", changes: ais.map(\.id)) {
+            menu.state.handleCoordinatorActivityEvent(type: "ais:doing", payload: ["rows": chats])
+        }
+        try await happens("the same words arrive again (ais:doing)") {
             menu.state.handleCoordinatorActivityEvent(type: "ais:doing", payload: ["rows": chats])
         }
         // The service counts how long each AI has been quiet, so a list that arrives again is never quite the same.

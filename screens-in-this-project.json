@@ -101,8 +101,12 @@
       "part_of": "screen:xdive/pane-sharing"
     },
     {
-      "symbol": "ProviderCornerBadge",
-      "part_of": "screen:xdive/actor-hover-card"
+      "symbol": "JoinChoice",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PillFace",
+      "part_of": "screen:xdive/screen-overlay"
     },
     {
       "symbol": "ProviderLogoView",
