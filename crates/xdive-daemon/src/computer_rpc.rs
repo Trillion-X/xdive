@@ -41,7 +41,7 @@ fn held_by_the_person(picked: &str) -> Option<&'static str> {
     match picked { "dry-run" => Some("Preview"), "guide" => Some("Guide"), _ => None }
 }
 const HOW_THE_PERSON_ENDS_IT: &str =
-    "Only the person can change this, in xDive's Settings, General, Input mode, by choosing \"Keep mouse\". Ask them.";
+    "Only the person can change this, in xDive's Settings, General, Input mode, by choosing \"In the background\". Ask them.";
 const HOW_THE_PERSON_SHOWS_MORE: &str =
     "Only the person can change this, in xDive's Settings, Privacy, Share. Ask them.";
 /// The app opens no session while it is closed, and none before the person agreed that their AIs see this screen.

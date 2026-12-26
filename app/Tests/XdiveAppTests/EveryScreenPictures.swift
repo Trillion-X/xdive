@@ -378,7 +378,7 @@ struct EveryScreenPictures {
         // The two cards that wait for the person's press, above the pill.
         let asks = BuddyModel(), tells = BuddyModel()
         asks.confirm = BuddyModel.Confirm(id: "send", summary: "Press \"Send\" in Mail", total: 20, start: BuddyModel.now - 7, who: "Claude Code")
-        tells.tell("AIs can't click or type right now", button: "Keep mouse") {}
+        tells.tell("AIs can't click or type right now", button: InputMode.background.plainLabel) {}
         for (name, model) in [("waiting", asks), ("notice", tells)] {
             try await draw("screen-overlay--\(name)", .none, size: CGSize(width: 560, height: 220)) {
                 Group {

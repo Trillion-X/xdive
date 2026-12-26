@@ -25,9 +25,9 @@ enum SettingsHelpCatalog {
         id: "settings.input-mode",
         title: "Input mode",
         items: [
-            SettingHelpItem(symbol: InputMode.background.symbol, label: "Keep mouse", detail: "Your AIs work in the background."),
-            SettingHelpItem(symbol: InputMode.guide.symbol, label: "Guide", detail: "They point, and you click."),
-            SettingHelpItem(symbol: InputMode.drive.symbol, label: "Take over", detail: "They use your real mouse and keyboard."),
+            SettingHelpItem(symbol: InputMode.background.symbol, label: InputMode.background.plainLabel, detail: "Your AIs work in the background."),
+            SettingHelpItem(symbol: InputMode.guide.symbol, label: InputMode.guide.plainLabel, detail: "They point, and you click."),
+            SettingHelpItem(symbol: InputMode.drive.symbol, label: InputMode.drive.plainLabel, detail: "They use your real mouse and keyboard."),
         ]
     )
 
@@ -101,8 +101,8 @@ enum SettingsHelpCatalog {
 
     static let allowDrive = SettingHelpContent(
         id: "settings.allow-drive",
-        title: "Allow Drive mode",
-        summary: "Lets agents use your real mouse and keyboard when an app needs direct control. Press Esc twice anytime to stop immediately."
+        title: "Let them take over the mouse",
+        summary: "Your AIs can use your mouse and keyboard when you choose Take over. Press Esc twice to stop them."
     )
 
     static let pointerTolerance = SettingHelpContent(
@@ -373,7 +373,7 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
+                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
             case .screen:
                 return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
@@ -389,7 +389,7 @@ struct SettingsView: View {
             case .models:
                 return ["models", "model", "thinks with", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "own server", "api key", "keychain", "brain"]
             case .safety:
-                return ["safety", "confirm", "risky", "countdown", "drive", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
+                return ["safety", "confirm", "risky", "countdown", "allow drive mode", "let them take over the mouse", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
@@ -595,7 +595,7 @@ struct SettingsView: View {
 struct SettingsGeneralPane: View {
     /// None of the three to pick from is Preview, so without this line nothing would say why AIs only plan.
     static func whyNothingIsClicked(in mode: InputMode) -> String? {
-        mode == .dryRun ? "AIs can't click or type right now. Choose Keep mouse to let them." : nil
+        mode == .dryRun ? "AIs can't click or type right now. Choose \(InputMode.background.plainLabel) to let them." : nil
     }
 
     @ObservedWhileSeen var state: AppState
@@ -661,7 +661,7 @@ struct SettingsGeneralPane: View {
                     help: SettingsHelpCatalog.inputMode
                 ) {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-                        .frame(width: 296)
+                        .frame(width: 384)
                 }
 
                 SettingsRow(
@@ -788,7 +788,7 @@ struct SettingsSafetyPane: View {
 
             SettingsSection(title: "Direct control") {
                 SettingsToggleRow(
-                    title: "Allow Drive mode",
+                    title: SettingsHelpCatalog.allowDrive.title,
                     help: SettingsHelpCatalog.allowDrive,
                     isOn: $state.driveConsent
                 )

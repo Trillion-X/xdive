@@ -63,7 +63,7 @@ struct ModeSegments: View {
         ScreenLookSegmentedControl(selection: $mode, options: [InputMode.background, .guide, .drive].map { one in
             let isAllowed = one != .drive || driveAllowed
             return SegmentOption(value: one, label: one.plainLabel, symbol: one.symbol,
-                                 tooltip: isAllowed ? one.note : "Enable Take over in Settings first", isEnabled: isAllowed)
+                                 tooltip: isAllowed ? one.note : "Turn on “Let them take over the mouse” in Safety first.", isEnabled: isAllowed)
         })
     }
 }
@@ -80,7 +80,7 @@ extension InputMode {
     /// Plain human wording shown in the popover drawer (zero internal jargon).
     var plainLabel: String {
         switch self {
-        case .background: return "Keep mouse"
+        case .background: return "In the background"
         case .guide: return "Guide"
         case .drive: return "Take over"
         case .dryRun: return "Preview"
@@ -91,7 +91,7 @@ extension InputMode {
         case .dryRun: return "Shows what it would do. Nothing is clicked."
         case .background: return "Acts in your apps while you keep working. Your pointer stays put."
         case .drive: return "Uses your real mouse and keyboard. Move to take over."
-        case .guide: return "Explains, points and draws. You do the clicking; it never acts."
+        case .guide: return "They point and draw. You click."
         }
     }
 }

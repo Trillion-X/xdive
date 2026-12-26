@@ -142,7 +142,7 @@ import XdiveCore
         let inputHelp = SettingsHelpCatalog.inputMode
         #expect(inputHelp.title == "Input mode")
         #expect(inputHelp.items.count == 3)
-        #expect(inputHelp.items.map(\.label) == ["Keep mouse", "Guide", "Take over"])
+        #expect(inputHelp.items.map(\.label) == ["In the background", "Guide", "Take over"])
         #expect(inputHelp.items[0].detail.localizedCaseInsensitiveContains("background"))
         #expect(inputHelp.items[1].detail.localizedCaseInsensitiveContains("you click"))
         #expect(inputHelp.items[2].detail.localizedCaseInsensitiveContains("real mouse"))
@@ -630,7 +630,7 @@ private struct SettingsRaycastWindowProof: View {
                 }
             }
             SettingsSection(title: "Direct control") {
-                SettingsToggleRow(title: "Allow Drive mode", help: SettingsHelpCatalog.allowDrive, isOn: .constant(false))
+                SettingsToggleRow(title: "Let them take over the mouse", help: SettingsHelpCatalog.allowDrive, isOn: .constant(false))
                 SettingsRow(title: "Emergency stop") {
                     HStack(spacing: 8) {
                         Text("Always on").font(T.caption).foregroundStyle(P.ink3)

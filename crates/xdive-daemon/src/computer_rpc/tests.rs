@@ -1577,7 +1577,7 @@ fn an_ai_cannot_end_the_persons_preview_or_guide() {
         for wanted in ["background", "drive"] {
             let ask = json!({ "mode": wanted, "drive_consent": true }).as_object().unwrap().clone();
             let Err(DaemonError::Forbidden(why)) = hub.op_mode(&ask) else { panic!("{picked} became {wanted}") };
-            assert!(why.contains(name) && why.contains("General, Input mode") && why.contains("\"Keep mouse\""), "{why}");
+            assert!(why.contains(name) && why.contains("General, Input mode") && why.contains("\"In the background\""), "{why}");
         }
         assert_eq!(hub.op_mode(&Map::new()).unwrap()["mode"], picked);
         assert_eq!(hub.op_mode(&json!({ "mode": picked }).as_object().unwrap().clone()).unwrap()["mode"], picked);
