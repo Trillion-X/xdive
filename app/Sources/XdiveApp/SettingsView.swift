@@ -17,7 +17,7 @@ enum SettingsHelpCatalog {
 
     static let agentAvatars = SettingHelpContent(
         id: "settings.agent-avatars",
-        title: "Agent avatars",
+        title: "Faces",
         summary: "Where your AIs get their characters from. To change one of them, right-click its cursor and choose Character."
     )
 
@@ -336,7 +336,7 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "vibrant critters", "cool flat animals", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
+                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "faces", "agent avatars", "vibrant critters", "cool flat animals", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
             case .screen:
                 return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
@@ -2219,7 +2219,7 @@ struct AvatarStylePickerRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s8) {
             HStack(spacing: 5) {
-                Text("Agent avatars")
+                Text(SettingsHelpCatalog.agentAvatars.title)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(P.ink3)
                 SettingHelpButton(SettingsHelpCatalog.agentAvatars)
@@ -2248,7 +2248,7 @@ struct AvatarStylePickerRow: View {
     }
 }
 
-/// Companion action card in `Settings > General > Agent avatars` that copies an L082 banana-explicit
+/// Companion action card in `Settings > General > Faces` that copies an L082 banana-explicit
 /// self-contained prompt instructing any AI to propose 3 personalized styles, generate 24+ portraits
 /// (with connected tools OR clean Gemini/ChatGPT manual fallback), and drop them into
 /// `~/.xdive/avatar-styles/<style-slug>/` for zero-recompile auto-discovery.
@@ -2366,10 +2366,8 @@ private struct AvatarStyleOptionCard: View {
                 LivingActorAvatar(
                     actorId: "Neon",
                     size: 40,
-                    speaking: true,
-                    speechLevel: 0.65,
+                    speaking: false,
                     lookOverride: CGPoint(x: 0.0, y: -0.06),
-                    mouthOverride: 0.48,
                     styleOverride: .illustratedCharacter
                 )
                 LivingActorAvatar(
@@ -2401,10 +2399,8 @@ private struct AvatarStyleOptionCard: View {
                 LivingActorAvatar(
                     actorId: centerId,
                     size: 40,
-                    speaking: true,
-                    speechLevel: 0.65,
+                    speaking: false,
                     lookOverride: CGPoint(x: 0.0, y: -0.04),
-                    mouthOverride: 0.46,
                     styleOverride: definition.preference,
                     definitionOverride: definition
                 )
@@ -2432,10 +2428,8 @@ private struct AvatarStyleOptionCard: View {
                     kindOverride: .nimbus,
                     emotion: .happy,
                     size: 42,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    lookOverride: CGPoint(x: 0.0, y: -0.06),
-                    mouthOverride: 0.50
+                    speaking: false,
+                    lookOverride: CGPoint(x: 0.0, y: -0.06)
                 )
                 GlobsAvatarView(
                     actorId: "Clover",
@@ -2461,10 +2455,8 @@ private struct AvatarStyleOptionCard: View {
                     shapeIdOverride: "flower",
                     colorIdOverride: "clay",
                     size: 42,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    lookOverride: CGPoint(x: 0.0, y: -0.05),
-                    mouthOverride: 0.48
+                    speaking: false,
+                    lookOverride: CGPoint(x: 0.0, y: -0.05)
                 )
                 GeometricAvatarView(
                     actorId: "Theo",
@@ -2488,10 +2480,8 @@ private struct AvatarStyleOptionCard: View {
                     actorId: "Seed-san",
                     modelIdOverride: "seed-san",
                     size: 40,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    lookOverride: CGPoint(x: 0.0, y: -0.04),
-                    mouthOverride: 0.46
+                    speaking: false,
+                    lookOverride: CGPoint(x: 0.0, y: -0.04)
                 )
                 VrmAvatarView(
                     actorId: "Nova",
