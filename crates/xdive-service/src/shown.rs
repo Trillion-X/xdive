@@ -99,8 +99,9 @@ pub(crate) fn show(state: &ServiceState, req: &Map<String, Value>, client: &str)
     if inline {
         state.tidy_shown_pages();
     }
+    // Its address isn't told: with it, an AI that may open no files could read what else lies in that folder.
     Ok(json!({
-        "ok": true, "id": id, "on": on, "url": url, "version": stored["data"]["version"],
+        "ok": true, "id": id, "on": on, "version": stored["data"]["version"],
         "place": {"x": stored["x"], "y": stored["y"], "width": stored["width"], "height": stored["height"]}
     }))
 }
@@ -145,10 +146,10 @@ fn with_pictures(html: &str, folder: &Path) -> io::Result<String> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()) else {
         return Ok(html.into());
     };
-    let data = home.join(".xdive");
-    let photos = data.join("dropped-photos");
+    // Without the slash at its end: with it, a link would count as the folder it leads to.
+    let photos = home.join(crate::computer_rpc::GIVEN.trim_end_matches('/'));
     let Some(path) = photos.to_str() else { return Ok(html.into()) };
-    if !html.contains(path) || ![&data, &photos].iter().all(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir())) {
+    if !html.contains(path) || !photos.ancestors().take(2).all(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir())) {
         return Ok(html.into());
     }
     let prefix = format!("{path}/");

@@ -32,8 +32,13 @@ fn page(h: &TempHarness) -> PathBuf {
 }
 
 fn show(h: &TempHarness, source: &Path) -> String {
-    let reply = call(h, json!({"on":"drawing:one","page":source})).unwrap();
-    reply["url"].as_str().unwrap().strip_prefix(&h.service.state().http_url()).unwrap().into()
+    call(h, json!({"on":"drawing:one","page":source})).unwrap();
+    url(h).strip_prefix(&h.service.state().http_url()).unwrap().into()
+}
+
+/// Where the page stands, as the app reads it from the board. No AI is told.
+fn url(h: &TempHarness) -> String {
+    h.service.state().get_placed_item("page:one").unwrap()["data"]["url"].as_str().unwrap().into()
 }
 
 fn request(h: &TempHarness, method: &str, path: &str, headers: &str) -> (u16, String, String) {
@@ -61,8 +66,8 @@ fn file_in_the_drawings_place() {
     .unwrap();
     assert_eq!(
         answer,
-        json!({"ok":true, "on":"drawing:one", "id":"page:one", "version":1,
-        "url":answer["url"], "place":{"x":20,"y":30,"width":400,"height":200}})
+        json!({"ok":true, "on":"drawing:one", "id":"page:one", "version":1, "place":{"x":20,"y":30,"width":400,"height":200}}),
+        "and not where its files can be read"
     );
     let placed = h.service.state().get_placed_item("page:one").unwrap();
     assert_eq!(placed["kind"], "page");
@@ -73,11 +78,12 @@ fn file_in_the_drawings_place() {
     assert_eq!(placed["title"], "First look");
     assert_eq!(placed["layer_path"], "desk");
     assert!(placed["made_by"].as_str().unwrap().starts_with("mcp_web_"));
-    assert_eq!(placed["data"], json!({"answers":["drawing:one"], "version":1, "source":file, "url":answer["url"]}));
+    assert_eq!(placed["data"], json!({"answers":["drawing:one"], "version":1, "source":file, "url":url(&h)}));
     assert!(events
         .try_iter()
         .any(|event| serde_json::from_str::<Value>(&event).unwrap() == json!({"type":"item:put", "item":placed})));
-    let path = answer["url"].as_str().unwrap().strip_prefix(&h.service.state().http_url()).unwrap();
+    let address = url(&h);
+    let path = address.strip_prefix(&h.service.state().http_url()).unwrap();
     assert!(path.starts_with("/shown/") && path.split('/').nth(2).unwrap().len() >= 32);
     assert_eq!(request(&h, "GET", path, "").2, "hello");
 }
@@ -97,7 +103,7 @@ fn next_version_keeps_the_new_place() {
     assert_eq!(answer["id"], "page:one");
     assert_eq!(answer["version"], 2);
     assert_eq!(answer["place"], json!({"x":4.0,"y":5.0,"width":123.0,"height":456.0}));
-    assert_eq!(answer["url"], format!("{}{path}", h.service.state().http_url()));
+    assert_eq!(url(&h), format!("{}{path}", h.service.state().http_url()));
     assert_eq!(h.service.state().get_placed_item("page:one").unwrap()["layer_path"], "second");
 }
 
@@ -250,8 +256,7 @@ fn files_are_still_there_after_a_restart() {
     config.http_port = h.http_port();
     h.service.stop();
     h.service = ServiceHandle::start(config).unwrap();
-    let placed = h.service.state().get_placed_item("page:one").unwrap();
-    assert_eq!(placed["data"]["url"], format!("{}{path}", h.service.state().http_url()));
+    assert_eq!(url(&h), format!("{}{path}", h.service.state().http_url()));
     assert_eq!(request(&h, "GET", &path, "").2, "the page");
 }
 
@@ -259,18 +264,20 @@ fn files_are_still_there_after_a_restart() {
 fn web_addresses_and_local_servers() {
     let h = TempHarness::start(false);
     drawing(&h, "drawing:one", "other");
-    let ask = |url: &str| call(&h, json!({"on":"drawing:one","page":url}));
+    let ask = |page: &str| call(&h, json!({"on":"drawing:one","page":page}));
     assert_eq!(
         ask("https://example.org/page").unwrap(),
         json!({
-            "ok":true, "id":"page:one", "on":"drawing:one", "url":"https://example.org/page", "version":1,
+            "ok":true, "id":"page:one", "on":"drawing:one", "version":1,
             "place":{"x":20,"y":30,"width":400,"height":200}
         })
     );
-    for url in ["http://localhost:3000/", "http://127.0.0.1:8080/"] {
-        assert_eq!(ask(url).unwrap()["url"], url);
+    assert_eq!(url(&h), "https://example.org/page");
+    for page in ["http://localhost:3000/", "http://127.0.0.1:8080/"] {
+        ask(page).unwrap();
+        assert_eq!(url(&h), page);
     }
-    for url in [
+    for page in [
         "http://example.org:8080/",
         "http://localhost",
         "http://localhost:3000@example.org/",
@@ -278,7 +285,7 @@ fn web_addresses_and_local_servers() {
         &format!("http://127.0.0.1:{}/", h.http_port()),
         &format!("http://localhost:{}/", h.http_port()),
     ] {
-        assert!(ask(url).is_err(), "{url}");
+        assert!(ask(page).is_err(), "{page}");
     }
 }
 
