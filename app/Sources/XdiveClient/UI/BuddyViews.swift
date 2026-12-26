@@ -392,6 +392,27 @@ public struct LabelPill: View {
     }
 }
 
+/// What would happen, word for word. Whoever says yes could read all of it: more than eight lines scroll.
+public struct WordForWord: View {
+    let words: String
+    public init(_ words: String) { self.words = words }
+
+    /// How many there are, with 60 letters on each.
+    static func lines(_ words: String) -> Int {
+        words.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + max(1, ($1.count + 59) / 60) }
+    }
+
+    public var body: some View {
+        let all = Text(words).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.Palette.ink2)
+        if Self.lines(words) > 8 {
+            // Eight and a half of them are to be seen: the half one says that it goes on.
+            ScrollView { all }.frame(height: 119)
+        } else {
+            all.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// What an AI wants to do, how long is left, and Cancel / Allow. Only the person answers it.
 public struct ConfirmPill: View {
     public let summary: String
@@ -418,18 +439,18 @@ public struct ConfirmPill: View {
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
         HStack(spacing: 8) {
+            // It runs down, and how long it still is stands in words on the other side.
             ZStack {
                 Circle().stroke(Theme.Palette.ink.opacity(0.10), lineWidth: 2.0)
                 Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
                     .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
-            .frame(width: 22, height: 22)
+            .frame(width: 18, height: 18)
             CappedWidthLayout(maxWidth: 420) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(2)
-                    if let exactly { Text(exactly).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.Palette.ink2).lineLimit(8) }
+                    if let exactly { WordForWord(exactly) }
                 }
             }
             Text("\(secs) s left").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
@@ -441,7 +462,7 @@ public struct ConfirmPill: View {
             Button("Allow") { onApprove(Self.buttonSource()) }
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
         }
-        .padding(.leading, 7)
+        .padding(.leading, 10)
         .padding(.trailing, 6)
         .padding(.vertical, 6)
         .modifier(LiquidOverlaySurface(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), material: .ultraThinMaterial, radius: 18))

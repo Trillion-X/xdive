@@ -190,12 +190,12 @@ import XdiveCore
     }
     var line: String { XdiveDataRegistry.callPrompt() ?? "" }
     func copyTheCall() { _ = state.pasteboard.write(line) }
-    var asks: (words: String, exactly: String?)? { state.overlay.model.confirm.map { ($0.words, $0.exactly) } }
+    var asks: Asked? { state.overlay.model.confirm.map { Asked(id: $0.id, words: $0.words, exactly: $0.exactly) } }
     var asksOnStage: Bool {
         get { state.overlay.model.isAskedOnStage }
         set { state.overlay.model.isAskedOnStage = newValue }
     }
-    func answer(_ yes: Bool) { state.overlay.model.answerConfirm(yes, source: .click) }
+    func answer(_ yes: Bool, to question: String) { state.overlay.model.answerConfirm(yes, source: .click, to: question) }
     func write(_ words: String, to actorId: String) async -> Bool {
         guard let one = cursors.actors.first(where: { key(of: $0) == actorId }), let send = state.overlay.actorActions.onSendMessage else { return false }
         return await send(one, words)

@@ -418,6 +418,12 @@ impl Chats {
         self.seat(client).is_some_and(|seat| seat.we_run_it && seat.is_here())
     }
 
+    /// Did xdive start the program of this connection? `None`: nobody knows whose program it is, as on a computer that doesn't say.
+    pub(crate) fn is_ours(&self, client: &str) -> Option<bool> {
+        let seat = self.seat(client)?;
+        if seat.we_run_it { Some(true) } else { seat.holder.map(|_| false) }
+    }
+
     /// A permission prompt belongs to a live turn, never to a chat between turns.
     pub(crate) fn running_name(&self, client: &str) -> Option<String> {
         self.seat(client).filter(|seat| seat.we_run_it && seat.left.is_none()).map(|seat| seat.who.call_name)
@@ -1135,6 +1141,16 @@ mod tests {
         assert_eq!(call("mcp_900834"), refused);
         state.release_present("mcp_900832");
         assert_eq!(call("mcp_900832"), refused);
+    }
+
+    /// Nobody can say whose program it is on every computer. Then nothing is claimed, and the tool stays on its list.
+    #[test]
+    fn whose_program_it_is_is_said_only_when_it_is_known() {
+        let state = state("whose");
+        let _turn = crate::wake::Runs::now(900841, None);
+        sit(&state, "mcp_900842", "claude-code", 900841);
+        sit(&state, "mcp_900844", "claude-code", 900843);
+        assert_eq!(["mcp_900842", "mcp_900844", "mcp_900846"].map(|client| state.chats().is_ours(client)), [Some(true), Some(false), None]);
     }
 
     #[test]

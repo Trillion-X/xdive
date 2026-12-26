@@ -18,9 +18,9 @@ import XdiveCore
     var somebody: AIHere?
     var chats: (apps: [AIApp], knowMe: Bool) = ([], true)
     var isWriting = false
-    var asks: (words: String, exactly: String?)?, asksOnStage = false
-    func answer(_ yes: Bool) {
-        did.append(yes ? "allowed" : "not allowed")
+    var asks: Asked?, asksOnStage = false
+    func answer(_ yes: Bool, to question: String) {
+        did.append("\(yes ? "allowed" : "not allowed"): \(question)")
         asks = nil
     }
     /// What ends the tour that shows them round, while there is one.
@@ -123,7 +123,7 @@ import XdiveCore
         case "yes": guide.press()
         case "asks":
             guide.said(to: "Juno", id: "juno")
-            world.asks = ("Juno wants to list files in Downloads.", "ls -lt ~/Downloads")
+            world.asks = Asked(id: "one", words: "Juno wants to list files in Downloads.", exactly: "ls -lt ~/Downloads")
             guide.look(now: 0)
         case "get":
             guide.press()

@@ -1815,11 +1815,11 @@ final class AppState: ObservableObject {
     @MainActor private func asksEarly(_ said: [String: Any], isGone: Bool) {
         guard let id = said["confirm_id"] as? String else { return }
         if isGone { return overlay.model.withdrawQuestion(id) }
-        guard session == nil, let words = said["summary"] as? String, let seconds = said["countdown_s"] as? Double else { return }
-        overlay.model.onConfirm = { [weak self] id, yes in
-            Task { _ = await self?.askService(["op": "confirm_reply", "confirm_id": id, "approved": yes ?? NSNull()]) }
+        guard let words = said["summary"] as? String, let seconds = said["countdown_s"] as? Double else { return }
+        overlay.model.requestConfirm(id: id, summary: words, countdown: seconds, who: said["who"] as? String, patience: seconds) { [weak self] yes in
+            let approved: Any = yes.map { $0 as Any } ?? NSNull()
+            Task { _ = await self?.askService(["op": "confirm_reply", "confirm_id": id, "approved": approved]) }
         }
-        overlay.model.requestConfirm(id: id, summary: words, countdown: seconds, who: said["who"] as? String, patience: seconds)
     }
 
     /// "Later": what waited for the yes is given up, no session stays, and nobody is asked again before they want something that
@@ -3652,10 +3652,10 @@ final class AppState: ObservableObject {
     @discardableResult
     func approvePendingActionWithBiometrics(source: BuddyModel.ConfirmSource = .click) async -> Bool {
         guard hasPendingApproval else { return false }
-        let tier = overlay.model.confirm?.confirmationTier ?? .standard
+        let asked = overlay.model.confirm?.id, tier = overlay.model.confirm?.confirmationTier ?? .standard
         let summary = pendingApprovalSummary ?? "Sensitive action"
         let authorized = await biometricGate.authorize(tier: tier, summary: summary)
-        guard authorized else { return false }
+        guard authorized, overlay.model.confirm?.id == asked else { return false }  // another question may stand there by now
         return approvePendingAction(source: source)
     }
 
@@ -3667,8 +3667,9 @@ final class AppState: ObservableObject {
 
     /// Plain-language summary of the action currently awaiting the user's OK, if any.
     var pendingApprovalSummary: String? {
-        if let summary = overlay.model.confirm?.summary.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-            return summary
+        if let asks = overlay.model.confirm {
+            let summary = (asks.who == nil ? asks.summary : asks.words).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !summary.isEmpty { return summary }
         }
         if let step = current?.steps.first(where: { $0.status == .waiting }) {
             let trimmed = step.text.trimmingCharacters(in: .whitespacesAndNewlines)

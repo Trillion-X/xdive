@@ -260,14 +260,14 @@ struct StepsView: View {
             StepsApps(guide: guide, places: places, shows: card?.shows ?? .nothing, still: isStill ? passed : nil, hand: pointer)
             if let card {
                 scene(card).id(name(of: card.shows)).transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96, anchor: .init(x: 0.5, y: 0.4))))
-                if !card.isAllowed { words(card).id(card.id).transition(StageWords.comes) }
+                if !card.isAllowed { words(card).id(card.key).transition(StageWords.comes) }
             }
         }
         .frame(width: places.stage.size.width, height: places.stage.size.height, alignment: .topLeading)
         .animation(isStill ? nil : .smooth(duration: 0.45), value: card)
         .environment(\.macLook, .stage)
         .environment(\.colorScheme, .dark)
-        .onChange(of: card.flatMap { $0.isAllowed ? nil : $0.id }) { _, said in
+        .onChange(of: card.flatMap { $0.isAllowed ? nil : $0.key }) { _, said in
             guard said != nil, let words = card?.words else { return }
             AccessibilityNotification.Announcement([words.title, words.text].compactMap { $0 }.joined(separator: " ")).post()
         }

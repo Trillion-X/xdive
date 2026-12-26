@@ -283,7 +283,10 @@ impl ComputerRpcHub {
             self.live.anew();
             let mut g = self.lock();
             g.forget_what_was_seen();
-            g.end_the_waits("no_answer"); // the last one may have done it, and what it says now is no longer taken
+            // The last one may have done it, and what it says now is no longer taken. What was asked before there was one still stands.
+            if g.active_session.is_some() {
+                g.end_the_waits("no_answer");
+            }
             (g.target_app, g.only_app, g.capture_mode) = (None, None, "screen".to_string()); // the last session's
         }
         self.lock().active_session = Some(ActiveSessionSlot { session_id: session_id.to_string(), outbound_tx });

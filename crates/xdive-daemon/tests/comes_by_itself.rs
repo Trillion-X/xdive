@@ -46,11 +46,12 @@ struct Service {
 }
 
 /// How Claude Code hears which tools of xDive it may use without asking: only the ones marked for it, and none that changes a setting.
+/// For everything else it asks the person, through xDive.
 fn allowed() -> String {
     let all: Value = serde_json::from_str(include_str!("../read-data/daemon-tools.json")).unwrap();
     let names: Vec<&str> = all["tools"].as_array().unwrap().iter().filter(|tool| tool["unasked"] == true).map(|tool| tool["id"].as_str().unwrap()).collect();
     assert!(names.contains(&"xdive_say") && names.contains(&"xdive_show") && !names.iter().any(|name| name.starts_with("voice__")), "{names:?}");
-    format!("--allowedTools=mcp__xdive__{}", names.join(",mcp__xdive__"))
+    format!("--allowedTools=mcp__xdive__{}\n--permission-prompt-tool\nmcp__xdive__xdive_may_i", names.join(",mcp__xdive__"))
 }
 
 impl Service {
@@ -209,7 +210,7 @@ fn an_ai_starts_in_the_persons_folder_and_says_why_when_it_cannot() {
     let came = start(&well, "claude-code");
     let spawned = &came["value"]["spawned"][0];
     assert_eq!((&spawned["status"], &spawned["thread_id"], &spawned["error"]), (&json!("completed"), &json!("chat-1"), &Value::Null), "{came}");
-    assert_eq!(did(&well), format!("{}\n{}\n--permission-prompt-tool\nmcp__xdive__xdive_may_i\n--print\n--output-format\njson\nSay hi to Sam.", well.display(), allowed()));
+    assert_eq!(did(&well), format!("{}\n{}\n--print\n--output-format\njson\nSay hi to Sam.", well.display(), allowed()));
 
     let not_in = r#"echo 'Warning: something is experimental' >&2; echo '{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}'"#;
     for (name, does, why) in [
@@ -238,7 +239,7 @@ fn what_a_woken_chat_answers_is_shown_whole_and_spoken_in_part() {
     let (words, voice) = service.next_spoken();
     assert!(words.starts_with("It is 42. Here is one more") && words.ends_with("found that out.") && words.len() <= 240, "{words}");
     assert_eq!(json!(voice), row["voice"]);
-    assert_eq!(did(&chat), format!("{}\n--resume\nchat-one\n{}\n--permission-prompt-tool\nmcp__xdive__xdive_may_i\n--print\n[voice] What is seven times six?", chat.display(), allowed()));
+    assert_eq!(did(&chat), format!("{}\n--resume\nchat-one\n{}\n--print\n[voice] What is seven times six?", chat.display(), allowed()));
 
     // One that failed says why. One that spoke itself has given its answer.
     folder("chat-one", "echo 'Not logged in · Please run /login'; exit 1");
@@ -252,7 +253,8 @@ fn what_a_woken_chat_answers_is_shown_whole_and_spoken_in_part() {
     fs::write(chat.join("said"), "").unwrap();
     wait_for(&chat.join("over"));
     folder("chat-one", "echo 'You are welcome.'");
-    service.write_to("one", "Thanks.");
+    // Its turn may be ending this very moment. Then this waits for that, and is answered all the same.
+    service.ask(json!({ "op": "actor_steer", "actor_id": "one", "text": "Thanks." }));
     for words in ["Forty-two!", "You are welcome."] {
         assert_eq!(service.next_shown(LONG_ENOUGH).expect(words)["text"], words);
     }
@@ -530,6 +532,35 @@ fi"#));
     service.ada(&id);
 }
 
+/// A turn that failed took only its own message with it. Before, the one behind it lay there until somebody wrote again.
+#[test]
+fn what_waits_behind_a_failed_turn_gets_its_own_try() {
+    behind_a_failure("behind", true);
+}
+
+#[test]
+fn what_waits_behind_a_failed_turn_gets_its_own_try_without_the_native_engine() {
+    behind_a_failure("behind-without", false);
+}
+
+fn behind_a_failure(name: &str, native: bool) {
+    let service = Service::start_with(name, native);
+    let work = folder(name, &format!(r#"if [ -e go ]; then {FIRST}; else
+touch busy; while [ ! -e go ]; do sleep 0.02; done
+echo 'Too much at once.' >&2; exit 1
+fi"#));
+    let id = service.add(&work);
+    service.write_to(&id, "Remember seven.");
+    wait_for(&work.join("busy"));
+    let sent = service.ask(json!({ "op": "actor_steer", "actor_id": id, "text": "Which number?" }));
+    fs::write(work.join("go"), "").unwrap();
+    assert_eq!(sent["value"]["dispatched"][0]["mode"], "coalesced", "{sent}");
+    service.answer(&id, "Claude Code couldn’t answer. Too much at once.");
+    service.answer(&id, "Got it.");
+    assert!(did(&work).ends_with("[voice] Which number?"), "{}", did(&work));
+}
+
+/// What it was doing ends with it: it doesn't go on for nobody.
 #[test]
 fn an_added_ai_stays_out_when_removed_while_answering() {
     let service = Service::start_with("removed", true);
@@ -539,11 +570,11 @@ fn an_added_ai_stays_out_when_removed_while_answering() {
     wait_for(&work.join("busy"));
     service.ask(json!({ "op": "actor_steer", "actor_id": id, "text": "Which number?" }));
     let stopped = service.ask(json!({ "op": "peer_stop", "id": id }));
-    fs::write(work.join("go"), "").unwrap();
     assert_eq!(stopped["value"]["removed"], true);
-    wait_for(&work.join("over"));
+    fs::write(work.join("go"), "").unwrap();
     assert!(service.rows().is_empty());
     assert_eq!(service.next_shown(Duration::from_millis(750)), None);
+    assert!(!work.join("over").exists());
     assert!(did(&work).ends_with("Remember seven."));
     drop(service);
     let service = Service::start("removed");

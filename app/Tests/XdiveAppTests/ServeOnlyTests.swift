@@ -47,9 +47,10 @@ import Testing
         let question: [String: Any] = ["confirm_id": "cfm_1", "summary": "search the web.\nweather tomorrow", "who": "Juno", "countdown_s": 120.0, "stays": true]
         hears("confirm.request", question)
         let asks = try #require(state.overlay.model.confirm)
-        #expect(asks.words == "Juno wants to search the web." && asks.exactly == "weather tomorrow" && asks.total == 120)
+        #expect(asks.words == "Juno wants to search the web." && asks.exactly == "weather tomorrow" && asks.total > 119, "it stands as long as the AI waits")
         state.overlay.model.clock = { asks.start + 1 }
         state.overlay.model.injectedReason = { nil }
+        state.overlay.model.onConfirm = { _, _ in Issue.record("a session that came meanwhile knows nothing of this question") }
         state.overlay.model.answerConfirm(true, source: .click)
         for _ in 0..<1000 where told.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         #expect(told.first?["op"] as? String == "confirm_reply" && told.first?["confirm_id"] as? String == "cfm_1" && told.first?["approved"] as? Bool == true)

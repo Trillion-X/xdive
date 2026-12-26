@@ -11,7 +11,7 @@ use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 const DEFAULT_CATALOG_REL: &str = "route-model-calls/read-data/agent-harnesses.json";
@@ -2321,6 +2321,14 @@ impl Runs {
         STARTED.lock().unwrap_or_else(|e| e.into_inner()).insert(pid, who.map(String::from));
         Self(pid)
     }
+
+    /// The person took it out: whatever it is doing now ends.
+    pub(crate) fn end(who: &str) {
+        for (pid, _) in STARTED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, its)| its.as_deref() == Some(who)) {
+            // Safe: it is a child of ours that nobody has waited for yet, so its number belongs to nobody else.
+            unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
+        }
+    }
 }
 
 impl Drop for Runs {
@@ -2332,6 +2340,30 @@ impl Drop for Runs {
 /// A first call can run before it has a name. An AI the person added has one already.
 pub(crate) fn started_here(pid: u32) -> Option<Option<String>> {
     STARTED.lock().unwrap_or_else(|e| e.into_inner()).get(&pid).cloned()
+}
+
+/// What a program says, read as it comes.
+struct Pours(Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>);
+
+impl Pours {
+    fn from(mut pipe: impl Read + Send + 'static) -> Self {
+        let (said, (tell, is_over)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel());
+        let into = Arc::clone(&said);
+        std::thread::spawn(move || {
+            let mut part = [0u8; 8192];
+            while let Ok(n @ 1..) = pipe.read(&mut part) {
+                into.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&part[..n]);
+            }
+            let _ = tell.send(());
+        });
+        Self(said, is_over)
+    }
+
+    /// All of it, once the program is over. Something it left running may hold the pipe open for good, and is not waited for.
+    fn all(self) -> String {
+        let _ = self.1.recv_timeout(Duration::from_secs(3));
+        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
+    }
 }
 
 /// Execute `argv` with `stdin_text` on stdin, enforcing `timeout` without shell interpolation. It works in `folder`, when there
@@ -2396,28 +2428,11 @@ pub(crate) fn run_for(
     };
     let _runs = Runs::now(child.id(), who);
 
-    if let Some(input) = stdin_text {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(input.as_bytes());
-            let _ = stdin.flush();
-        }
+    // Its words go in and its answer comes out at the same time. A pipe holds only so much, and neither waits for the other.
+    if let (Some(input), Some(mut stdin)) = (stdin_text.map(String::from), child.stdin.take()) {
+        std::thread::spawn(move || stdin.write_all(input.as_bytes()));
     }
-
-    // Drain stdout/stderr on short-lived reader threads so large child outputs never deadlock pipes.
-    let stdout_handle = child.stdout.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
-        })
-    });
+    let (stdout, stderr) = (child.stdout.take().map(Pours::from), child.stderr.take().map(Pours::from));
 
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
@@ -2437,17 +2452,10 @@ pub(crate) fn run_for(
         }
     };
 
-    let stdout = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-
     SubprocessResult {
         exit_code,
-        stdout,
-        stderr,
+        stdout: stdout.map(Pours::all).unwrap_or_default(),
+        stderr: stderr.map(Pours::all).unwrap_or_default(),
         timed_out,
         spawn_error: None,
     }
@@ -2875,6 +2883,33 @@ mod tests {
         let page = "This line has forty letters in it, or so. ".repeat(40);
         let spoken = first_sentences(&page, 240);
         assert!(spoken.ends_with("or so.") && (200..=240).contains(&spoken.chars().count()), "{spoken}");
+    }
+
+    #[test]
+    fn a_turn_ends_whatever_its_program_does_with_its_pipes() {
+        let run = |script: &str, words: Option<&str>| run_subprocess_once(&["/bin/sh", "-c", script].map(String::from), words, Duration::from_secs(20), None, None);
+        // It talks before it listens, and both are more than a pipe holds.
+        let many = "x".repeat(300_000);
+        let both = run("head -c 300000 /dev/zero | tr '\\0' y; cat | wc -c >&2", Some(&many));
+        assert_eq!((both.exit_code, both.stdout.len(), both.stderr.trim()), (Some(0), 300_000, "300000"));
+        // It leaves something running that still has its pipe.
+        let start = Instant::now();
+        let left = run("sleep 15 & echo done", None);
+        assert_eq!((left.exit_code, left.stdout.trim()), (Some(0), "done"));
+        assert!(start.elapsed() < Duration::from_secs(12));
+    }
+
+    #[test]
+    fn whoever_is_taken_out_stops_in_the_middle_of_a_turn() {
+        let turn = std::thread::spawn(|| run_for(&["/bin/sleep", "30"].map(String::from), None, Duration::from_secs(40), None, None, Some("peer:turn:gone"), None));
+        let (start, is_running) = (Instant::now(), || STARTED.lock().unwrap().values().flatten().any(|who| who == "peer:turn:gone"));
+        while !is_running() && start.elapsed() < Duration::from_secs(10) { std::thread::sleep(Duration::from_millis(5)); }
+        Runs::end("peer:turn:somebody-else");
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(is_running(), "nobody else stops");
+        Runs::end("peer:turn:gone");
+        let over = turn.join().unwrap();
+        assert!(!over.timed_out && over.exit_code != Some(0) && start.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

@@ -248,6 +248,8 @@ public final class BuddyModel: ObservableObject {
     public var onResume: (() -> Void)?
     /// `nil`: nobody answered, which counts as no.
     public var onConfirm: ((String, Bool?) -> Void)?
+    /// Where the answer goes when the question didn't come through the session.
+    private var answers: [String: (Bool?) -> Void] = [:]
     /// The first minute asks it in its light, in big words. So it isn't asked on the small card too.
     @Published public var isAskedOnStage = false
     /// State to return to when a transient `.done` or `.error` badge clears after 4 s.
@@ -403,7 +405,7 @@ public final class BuddyModel: ObservableObject {
         confirm = nil
         questions = []
         cancelPreview()  // the previewed line will not run
-        open.forEach { onConfirm?($0.id, false) }
+        open.forEach { tell($0.id, false) }
         set(state: .idle)
     }
 
@@ -450,16 +452,24 @@ public final class BuddyModel: ObservableObject {
         countdown: Double,
         confirmationTier: ConfirmationTier = .standard,
         who: String? = nil,
-        patience: Double = .infinity
+        patience: Double = .infinity,
+        answer: ((Bool?) -> Void)? = nil
     ) {
+        answers[id] = answer
         let lines = summary.split(separator: "\n", maxSplits: 1).map(String.init)
         questions.append(Confirm(id: id, summary: lines.first ?? "", exactly: lines.count > 1 ? lines[1] : nil, total: max(1, countdown), start: clock(),
                                  confirmationTier: confirmationTier, who: who, asked: clock(), patience: patience))
         if confirm == nil { showNextQuestion() }
     }
 
+    /// The answer goes back the way the question came.
+    private func tell(_ id: String, _ answer: Bool?) {
+        if let back = answers.removeValue(forKey: id) { back(answer) } else { onConfirm?(id, answer) }
+    }
+
     /// Its AI no longer waits for an answer.
     public func withdrawQuestion(_ id: String) {
+        answers[id] = nil
         questions.removeAll { $0.id == id }
         guard confirm?.id == id else { return }
         confirm = nil
@@ -475,7 +485,7 @@ public final class BuddyModel: ObservableObject {
             next.total = min(next.total, next.asked + next.patience - next.start)
             guard next.total > 0.5 else {  // its AI has given up meanwhile
                 cancelPreview()
-                onConfirm?(next.id, nil)
+                tell(next.id, nil)
                 continue
             }
             confirm = next
@@ -494,8 +504,9 @@ public final class BuddyModel: ObservableObject {
 
     /// A "no" always counts. A "yes" counts only from the user: never in the
     /// first `approveSettle` seconds, never from input xdive posted. `nil`: nobody answered.
-    public func answerConfirm(_ approved: Bool?, source: ConfirmSource = .program) {
-        guard let c = confirm else { return }
+    /// `id`: the question they read. The answer counts for no other one that has taken its place meanwhile.
+    public func answerConfirm(_ approved: Bool?, source: ConfirmSource = .program, to id: String? = nil) {
+        guard let c = confirm, id == nil || id == c.id else { return }
         if approved == true {
             if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
@@ -505,7 +516,7 @@ public final class BuddyModel: ObservableObject {
         }
         confirm = nil
         if approved != true { cancelPreview() }  // declined or timed out: the previewed line will not run
-        onConfirm?(c.id, approved)
+        tell(c.id, approved)
         if !showNextQuestion() { set(state: approved == true ? .working : .idle) }
     }
 

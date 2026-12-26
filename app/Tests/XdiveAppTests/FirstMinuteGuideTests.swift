@@ -234,7 +234,7 @@ import XdiveCore
     @Test func anAIAsksInTheLight() throws {
         somebodyComes()
         let guide = guide(at: .hi, onStage: true), before = guide.card?.id
-        world.asks = ("Juno wants to list files in Downloads.", "ls ~/Downloads/{who}")
+        world.asks = Asked(id: "one", words: "Juno wants to list files in Downloads.", exactly: "ls ~/Downloads/{who}")
         guide.look(now: 1)
         let card = try #require(guide.card)
         #expect(card.isOnStage && card.words.title == "Juno wants to list files in Downloads." && card.words.press == "Allow" && card.words.later == "No")
@@ -242,16 +242,29 @@ import XdiveCore
         guide.press(returnKey: true)
         #expect(world.asks != nil, "Return was still on its way from what they wrote")
         guide.press()
-        #expect(world.did.contains("allowed") && guide.card?.id == before && guide.minute.beat == .hi)
-        world.asks = ("Juno wants to search the web.", nil)
+        #expect(world.did.contains("allowed: one") && guide.card?.id == before && guide.minute.beat == .hi)
+        world.asks = Asked(id: "two", words: "Juno wants to search the web.")
         guide.look(now: 2)
+        // Another one takes its place, in the same words. Whoever presses now has read the second one.
+        world.asks = Asked(id: "three", words: "Juno wants to search the web.")
+        #expect(guide.card?.key == "two")
         guide.later()
-        #expect(world.did.contains("not allowed") && guide.card?.id == before && guide.minute.beat == .hi, "a no to it is no Later to the step")
+        #expect(world.did.contains("not allowed: two"), "the answer names the question that stood there")
+        world.asks = Asked(id: "four", words: "Juno wants to search the web.")
+        guide.look(now: 3)
+        guide.later()
+        #expect(world.did.contains("not allowed: four") && guide.card?.id == before && guide.minute.beat == .hi, "a no to it is no Later to the step")
+        // Too long to be read in big words: then it stands on the small card, where it scrolls, and the step stays.
+        world.asks = Asked(id: "five", words: "Juno wants to tidy up.", exactly: String(repeating: "rm ~/Downloads/old.zip\n", count: 9))
+        guide.look(now: 4)
+        #expect(!world.asksOnStage && guide.card?.id == before)
+        world.asks = nil
+        guide.look(now: 5)
         // Without the stage it stands on the small card, as it does from tomorrow on.
         #expect(world.asksOnStage)
         guide.stage = nil
-        world.asks = ("Juno wants to search the web.", nil)
-        guide.look(now: 3)
+        world.asks = Asked(id: "six", words: "Juno wants to search the web.")
+        guide.look(now: 6)
         #expect(!world.asksOnStage && guide.card?.id != card.id)
     }
 

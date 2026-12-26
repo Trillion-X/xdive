@@ -27,6 +27,9 @@ impl ComputerRpcHub {
     }
 }
 
+/// Longer than anybody reads before a yes. What is cut off is said.
+const AT_MOST: usize = 4000;
+
 /// The app puts the name and "wants to" in front. The line below shows what would actually run.
 fn summary(tool: &str, input: &Value) -> Option<String> {
     static ROWS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../../read-data/may-i.json")).expect("valid may-i.json"));
@@ -71,9 +74,10 @@ fn summary(tool: &str, input: &Value) -> Option<String> {
     if !detail.is_empty() {
         words.push('\n');
         let mut letters = detail.chars();
-        words.extend(letters.by_ref().take(300));
-        if letters.next().is_some() {
-            words.push_str("...");
+        words.extend(letters.by_ref().take(AT_MOST));
+        let more = letters.count();
+        if more > 0 {
+            words.push_str(&format!("... ({more} more characters)"));
         }
     }
     Some(words)
@@ -163,13 +167,29 @@ mod tests {
     #[test]
     fn a_long_command_says_where_it_was_cut_and_silence_means_no() {
         let (hub, told) = app();
-        let input = json!({ "command": "é".repeat(301), "description": "Run this" });
+        let input = json!({ "command": "é".repeat(AT_MOST + 7), "description": "Run this" });
         let start = Instant::now();
         let wait = Duration::from_millis(50);
         let reply = ask(&hub, "1", "Bash", &input, wait);
         assert!(start.elapsed() >= wait);
-        assert_eq!(question(&told)["summary"], format!("run this.\n{}...", "é".repeat(300)));
+        assert_eq!(question(&told)["summary"], format!("run this.\n{}... (7 more characters)", "é".repeat(AT_MOST)));
         assert_eq!(reply, json!({ "behavior": "deny", "message": "Nobody answered. Tell them in one sentence what you need, and stop there." }));
+    }
+
+    #[test]
+    fn what_was_asked_before_there_was_a_session_still_stands_once_there_is_one() {
+        let hub = ComputerRpcHub::new();
+        let (early, asked) = mpsc::channel::<String>();
+        let request = json!({ "tool_name": "WebSearch", "input": { "query": "train times" }, "tool_use_id": "1" });
+        thread::scope(|scope| {
+            let answer = scope.spawn(|| hub.may_i("mcp_juno", "Juno", request.as_object().unwrap(), Duration::from_secs(20), &|say| early.send(say.to_string()).is_ok()));
+            let one = question(&asked);
+            let (tell, _told) = mpsc::channel();
+            hub.attach_session_owned("person", true, tell);
+            thread::sleep(Duration::from_millis(50));
+            assert!(hub.resolve_confirm_reply(one["confirm_id"].as_str().unwrap(), true), "it is still open");
+            assert_eq!(answer.join().unwrap()["behavior"], "allow");
+        });
     }
 
     #[test]

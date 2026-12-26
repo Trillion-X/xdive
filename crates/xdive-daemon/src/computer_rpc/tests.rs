@@ -37,6 +37,8 @@ struct Pretended {
     taken_back: usize,
     /// What the person says when they are asked. `None`: nobody is there.
     allows: Option<bool>,
+    /// The AI that asks. It hangs up as soon as the question is there.
+    hangs_up: Option<UnixStream>,
     /// What it answers to the next commands, instead of that they worked.
     answers: VecDeque<Value>,
     /// It isn't done with any command yet, and the person hasn't answered.
@@ -216,6 +218,7 @@ impl Pretended {
             "confirm.request" => {
                 self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
                 self.asked_by = data["who"].clone();
+                self.hangs_up = None;
                 if !self.is_busy {
                     hub.resolve_confirm_reply(data["confirm_id"].as_str().unwrap(), self.allows);
                 }
@@ -539,19 +542,21 @@ fn a_question_says_which_ai_asks() {
     assert_eq!(app.is().asked_by, "Rosa");
 }
 
-/// Allow comes after the AI hung up: nothing is pressed, and the question goes away.
+/// Allow comes after the AI hung up: nothing is pressed, and the question goes away. When it was gone before, nobody is asked.
 #[test]
 fn a_yes_presses_nothing_once_its_ai_is_gone() {
-    for stays in [true, false] {
+    for (leaves, seen, taken_back) in [("never", 2, 0), ("when they are asked", 1, 1), ("before", 0, 0)] {
         let app = App::open(bank());
         app.is().allows = Some(true);
         let (ai, here) = UnixStream::pair().unwrap();
-        let ai = Some(ai).filter(|_| stays);
+        let mut ai = Some(ai).filter(|_| leaves != "before");
+        if leaves == "when they are asked" {
+            app.is().hangs_up = ai.take();
+        }
         let ask = json!({ "client": "claude-code", "lines": ["click \"Delete account\""] });
         let said = answering(&here, || app.call(ask));
-        assert_eq!(said[0].as_str().unwrap().contains("(ok"), stays, "{said}");
-        assert_eq!(app.seen().len(), if stays { 2 } else { 1 });
-        assert_eq!(app.is().taken_back, usize::from(!stays));
+        assert_eq!(said[0].as_str().unwrap().contains("(ok"), leaves == "never", "{leaves}: {said}");
+        assert_eq!((app.seen().len(), app.is().taken_back), (seen, taken_back), "{leaves}");
         drop(ai);
     }
 }

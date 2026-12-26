@@ -316,7 +316,7 @@ fn wake_mailbox_call(wake: &Option<Arc<WakeHearingDylib>>, inner: &RwLock<InnerS
             entry.total_coalesced += 1;
             json!({ "ok": true, "action": "coalesced" })
         }
-        Some("finish_dispatch_and_next") => {
+        Some("finish_dispatch_and_next" | "drain_next_for_idle") => {
             entry.last_error = req["failed"].as_str().map(String::from);
             entry.external_busy |= req["blocks_until_turn_complete"] == false;
             entry.in_flight = !entry.external_busy && entry.last_error.is_none() && !entry.pending_words.is_empty();
@@ -4818,6 +4818,7 @@ impl DaemonState {
                 let _ = wake.mailbox_op(&json!({"op": "reset", "chat": self.scoped_chat(&peer.id)}));
             }
             self.identities.delete_spawned_peer(&peer.id);
+            crate::wake::Runs::end(&peer.id); // what it was doing for the person ends with it
         }
         let (stream_removed, closed_transport) =
             crate::voice::session_ws::remove_peer_stream(&self.peer_streams, trimmed_id, "peer_stop");
@@ -6262,7 +6263,7 @@ impl DaemonState {
                                     None if harness.is_some() || own.is_some() => res.as_ref().and_then(crate::wake::SubprocessResult::first_answer),
                                     None => route.as_ref().filter(|_| blocks_until_complete).and_then(|route| res.as_ref()?.answer(route)),
                                 };
-                                let step = wake_mailbox_call(
+                                let mut step = wake_mailbox_call(
                                     &wake_bg,
                                     &inner,
                                     &json!({
@@ -6277,7 +6278,11 @@ impl DaemonState {
                                 if let (Some(answer), Some(state)) = (answer, service_bg.owner()) {
                                     state.say_its_answer(&actor_bg, &answer, sent_ms, &rules_bg);
                                 }
-                                if step["action"] == "dispatch_next" {
+                                // What was said while this turn went wrong still waits, and gets a try of its own.
+                                if failed.is_some() && step["action"] != "dispatch_next" {
+                                    step = wake_mailbox_call(&wake_bg, &inner, &json!({ "op": "drain_next_for_idle", "chat": scoped, "now_ms": now_epoch_ms(), "include_monotonic_offsets": true }));
+                                }
+                                if matches!(step["action"].as_str(), Some("dispatch_next" | "dispatch")) {
                                     todo_words = step["words"].as_str().map(String::from);
                                     if let Some(next) = step["argv"].as_array().filter(|args| !args.is_empty()) {
                                         todo_argv = next.iter().filter_map(|v| v.as_str().map(String::from)).collect();

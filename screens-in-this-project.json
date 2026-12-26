@@ -201,6 +201,10 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
+      "symbol": "WordForWord",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
       "symbol": "CornerBracketLockView",
       "part_of": "screen:xdive/screen-overlay"
     },

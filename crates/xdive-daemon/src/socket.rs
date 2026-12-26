@@ -306,7 +306,7 @@ fn handle_present(
         return;
     }
 
-    write_json_line(&mut stream, &json!({ "value": "present", "we_run_it": state.chats().running_name(&guard.client).is_some() }));
+    write_json_line(&mut stream, &json!({ "value": "present", "we_run_it": state.chats().is_ours(&guard.client) }));
     let _ = stream.set_read_timeout(Some(PRESENT_POLL_TIMEOUT));
 
     let mut buf = [0u8; 256];

@@ -126,7 +126,7 @@ enum Shots {
             let card = name == "first-minute" ? "hello" : String(name.dropFirst("first-minute-".count)), sides = option("--size")?.split(separator: "x").compactMap { Double($0) } ?? [1470, 956]
             let desk = option("--desk").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }, size = CGSize(width: sides[0], height: sides[1])
             let look: FirstMinuteLook = MacLook.current.rows()
-            for one in card == "all" ? look.cards.keys.sorted().filter({ look.cards[$0]?.title != "" }) + ["hands-yes", "eyes-yes"] : [card] {
+            for one in card == "all" ? look.cards.keys.sorted().filter({ look.cards[$0]?.title != "" }) + ["hands-yes", "eyes-yes", "hi-asks"] : [card] {
                 let picture = SampleFirstMinute.picture(showing: one, after: option("--after").flatMap(Double.init), on: size, desk: desk, isDark: isDark)
                 save(picture.map(NSBitmapImageRep.init(cgImage:)), to: card == "all" ? out.appendingPathComponent("\(one).png") : out)
             }
@@ -155,6 +155,15 @@ enum Shots {
             if ["-app", "-picked"].contains(how) { (question.capture, question.app) = (.app, how == "-picked" ? "Safari" : "") }
             draw(AskToSeeView(question: question, state: state, isStill: true)
                 .shadow(color: .black.opacity(0.45), radius: 30, y: 16).padding(64).background(isDark ? srgb(0x1B1D22) : srgb(0xC9D3DE)))
+        case "an-ai-asks", "an-ai-asks-long":
+            // What an AI wants to do, on the small card. -long: what would happen takes more than eight lines.
+            let long = (1...24).map { "rm ~/Downloads/holiday-\($0).zip" }.joined(separator: "\n")
+            w = NSWindow(contentViewController: NSHostingController(rootView: ConfirmPill(
+                summary: name.hasSuffix("long") ? "Juno wants to tidy up Downloads." : "Juno wants to list files in Downloads.", exactly: name.hasSuffix("long") ? long : "ls -lt ~/Downloads",
+                remaining: 104, total: 120, onApprove: { _ in }, onCancel: {}
+            ).padding(40).background(isDark ? srgb(0x1B1D22) : srgb(0xC9D3DE)).environment(\.colorScheme, scheme)))
+            w.styleMask = [.borderless]
+            w.appearance = appearance
         case "tours":
             // Every step of the tours in `--rows` (crates/xdive-daemon/read-data/tours.json), into the folder `--out`. `--only`: the end of a
             // step's name. `--at 1.2,2.4`: so many seconds after it began. `--later`: for somebody who said Later to the screen question.

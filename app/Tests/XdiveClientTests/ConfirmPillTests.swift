@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import XdiveClient
@@ -90,6 +91,18 @@ import XdiveCore
         let asks = try #require(m.confirm)
         #expect(asks.words == "Juno wants to list files in Downloads." && asks.exactly == "ls ~/Downloads\n| head")
         #expect(BuddyModel.confirmWords(asks.aloud, seconds: 120).hasPrefix("xdive needs your OK. Juno wants to list files in Downloads. ls ~/Downloads\n| head. It is canceled"))
+    }
+
+    /// What takes more than eight lines scrolls. Before, the end of a long command was cut off, and somebody could say yes to it.
+    @Test func allOfItCanBeRead() {
+        #expect(WordForWord.lines("ls ~/Downloads") == 1 && WordForWord.lines("one\n\nthree") == 3)
+        #expect(WordForWord.lines(String(repeating: "a", count: 60)) == 1 && WordForWord.lines(String(repeating: "a", count: 61)) == 2)
+        func height(_ words: String) -> CGFloat {
+            NSHostingView(rootView: ConfirmPill(summary: "Juno wants to tidy up.", exactly: words, remaining: 9, total: 10, onApprove: { _ in }, onCancel: {})).fittingSize.height
+        }
+        let eight = height(Array(repeating: "rm old.zip", count: 8).joined(separator: "\n")), hundred = height(Array(repeating: "rm old.zip", count: 100).joined(separator: "\n"))
+        #expect(eight > height("rm old.zip") + 60)
+        #expect(abs(hundred - eight) < 30, "a hundred lines take no more room than eight: \(eight), \(hundred)")
     }
 
     /// Return still on its way from the agent's typed line must not press Allow:

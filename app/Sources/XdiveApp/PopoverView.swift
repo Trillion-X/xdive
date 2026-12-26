@@ -2849,10 +2849,11 @@ struct PopoverView: View {
         let waitingCount = t.steps.filter { $0.status == .waiting }.count
         let needsApproval = waitingCount > 0 || state.overlay.model.confirm != nil
         let pendingSummary = state.pendingApprovalSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let asks = state.overlay.model.confirm
 
         let primaryHeadline: String = {
             if needsApproval, let summary = pendingSummary, !summary.isEmpty {
-                return summary.hasSuffix("?") ? summary : "\(summary)?"
+                return summary.hasSuffix("?") || summary.hasSuffix(".") ? summary : "\(summary)?"
             }
             return t.title
         }()
@@ -2917,7 +2918,7 @@ struct PopoverView: View {
                             .font(.system(size: 15, weight: .semibold))
                             .tracking(-0.2)
                             .foregroundStyle(P.ink)
-                            .lineLimit(1)
+                            .lineLimit(asks == nil ? 1 : 3)
                         if let quietSubtitle {
                             Text(quietSubtitle)
                                 .font(.system(size: 12, weight: .regular))
@@ -2945,13 +2946,12 @@ struct PopoverView: View {
                     }
                 }
                 .padding(.top, 12)
+                if let exactly = asks?.exactly { WordForWord(exactly).padding(.top, 8) }
 
                 // Spacious, zero-duplication action row: pure "Allow" beside subtle "Stop".
                 if needsApproval {
                     HStack(spacing: 8) {
-                        ScreenLookTactileButton(title: "Allow", symbol: "checkmark", variant: .primary, fillsWidth: true) {
-                            state.approvePendingAction(source: .click)
-                        }
+                        ScreenLookTactileButton(title: "Allow", symbol: "checkmark", variant: .primary, fillsWidth: true) { allow(asks?.id) }
                         .accessibilityLabel("Allow")
                         .xdiveTooltip("Allow this. It is canceled in \(countdownSecs) s if you do nothing", visibleTriggerLabel: "Allow")
 
@@ -2981,8 +2981,14 @@ struct PopoverView: View {
         }
     }
 
+    /// A press counts for the question that stood there, and for no other that has taken its place meanwhile.
+    private func allow(_ asked: String?) {
+        if state.overlay.model.confirm?.id == asked { state.approvePendingAction(source: .click) }
+    }
+
     @ViewBuilder
     func stepRow(_ s: Step, time: Double, countdownSecs: Int, hasNext: Bool) -> some View {
+        let asked = state.overlay.model.confirm?.id
         let content = HStack(spacing: 9) {
             StepGlyph(status: s.status, time: time)
                 .overlay(alignment: .bottom) {
@@ -3016,7 +3022,7 @@ struct PopoverView: View {
 
         if s.status == .waiting {
             Button {
-                state.approvePendingAction(source: .click)
+                allow(asked)
             } label: {
                 content
                     .padding(.horizontal, 6)

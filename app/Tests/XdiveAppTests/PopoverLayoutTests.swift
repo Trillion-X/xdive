@@ -328,6 +328,39 @@ private final class StubLoginItemService: LoginItemService {
     #expect(confirmed?.0 == "confirm-42")
     #expect(confirmed?.1 == true)
     #expect(state.overlay.model.confirm == nil)
+
+    // An AI's own question says who asks, and what would happen stands under it.
+    state.overlay.model.requestConfirm(id: "confirm-43", summary: "list files in Downloads.\nls ~/Downloads", countdown: 60, who: "Juno")
+    #expect(state.pendingApprovalSummary == "Juno wants to list files in Downloads.")
+    let one = PopoverView(state: state, maximumHeight: 937).makeController().preferredContentSize.height
+    state.overlay.model.confirm?.exactly = nil
+    #expect(PopoverView(state: state, maximumHeight: 937).makeController().preferredContentSize.height < one)
+}
+
+/// A finger on the sensor takes seconds. The yes is for the question it was put there for.
+@MainActor
+@Test func aTouchIsNoYesToAnotherQuestion() async throws {
+    struct Slow: BiometricVerifier {
+        let meanwhile: @MainActor @Sendable () -> Void
+        func verify(reason: String) async -> Bool { await meanwhile(); return true }
+    }
+    let suite = "ai.xdive.popover-touch-tests"
+    let store = try #require(UserDefaults(suiteName: suite))
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store), model = state.overlay.model
+    var now = 100.0
+    model.clock = { now }
+    model.injectedReason = { nil }
+    var answers: [String] = []
+    model.onConfirm = { id, yes in answers.append("\(id) \(yes == true)") }
+    for id in ["c1", "c2"] { model.requestConfirm(id: id, summary: "Pay", countdown: 60, confirmationTier: .touchID) }
+    state.biometricGate = BiometricGate(verifier: Slow { model.withdrawQuestion("c1"); now += 1 })
+    #expect(await state.approvePendingActionWithBiometrics() == false)
+    #expect(answers.isEmpty && model.confirm?.id == "c2")
+    state.biometricGate = BiometricGate(verifier: Slow { now += 1 })
+    #expect(await state.approvePendingActionWithBiometrics())
+    #expect(answers == ["c2 true"])
 }
 
 @MainActor

@@ -18,6 +18,41 @@ import Testing
         return (model, heard)
     }
 
+    /// Its AI gave up while somebody was about to press, and another question stands there. The press was not meant for that one.
+    @Test func anAnswerCountsOnlyForTheQuestionThatWasRead() {
+        let (model, heard) = model()
+        for id in ["c1", "c2"] { model.requestConfirm(id: id, summary: "Press \"Send\"", countdown: 20) }
+        heard.now += 1
+        model.withdrawQuestion("c1")
+        heard.now += 1
+        model.answerConfirm(true, source: .click, to: "c1")
+        model.answerConfirm(false, to: "c1")
+        #expect(heard.answers.isEmpty && model.confirm?.id == "c2")
+        model.answerConfirm(true, source: .click, to: "c2")
+        #expect(heard.answers == ["c2 yes"] && model.confirm == nil)
+    }
+
+    /// One that came before there was a session still hears its answer when a session has come meanwhile, whichever way it ends.
+    @Test func theAnswerGoesBackTheWayTheQuestionCame() {
+        let (model, heard) = model()
+        var early: [String] = []
+        func asks(_ id: String, patience: Double = 60) {
+            model.requestConfirm(id: id, summary: "Search the web", countdown: 60, patience: patience) { early.append("\(id) \($0.map { $0 ? "yes" : "no" } ?? "nobody")") }
+        }
+        asks("e1")
+        asks("e2", patience: 1)
+        asks("e3")
+        model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20)
+        heard.now += 1
+        model.answerConfirm(true, source: .click)
+        #expect(early == ["e1 yes", "e2 nobody"] && heard.answers.isEmpty && model.confirm?.id == "e3")
+        model.dropQuestions()
+        #expect(early == ["e1 yes", "e2 nobody", "e3 no"] && heard.answers == ["c1 no"])
+        asks("e4")
+        model.withdrawQuestion("e4")
+        #expect(early.count == 3 && model.confirm == nil, "whoever no longer waits is told nothing")
+    }
+
     /// Lays the overlay out as on the screen and says where it takes clicks.
     private func taken(_ model: BuddyModel) -> [CGRect] {
         let size = CGSize(width: 1440, height: 900)
