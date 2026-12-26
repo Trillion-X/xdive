@@ -107,8 +107,8 @@ enum SettingsHelpCatalog {
 
     static let pointerTolerance = SettingHelpContent(
         id: "settings.pointer-tolerance",
-        title: "Pointer tolerance",
-        summary: "How far you need to nudge your mouse before xdive pauses and hands control straight back to you."
+        title: "Take back the mouse",
+        summary: "Move your mouse to pause the AI. Sensitive lets a small movement stop it. Assistive ignores small movements."
     )
 
     static let brainConnection = SettingHelpContent(
@@ -328,19 +328,19 @@ struct SettingsView: View {
             case .screen:
                 return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
-                return ["sharing", "share screen", "screen share", "viewer link", "join", "collaborate", "spoken replies", "preferred device", "phone", "watch", "cross-device continuity"]
+                return ["sharing", "display", "main screen", "pick a screen", "one window", "app", "share screen", "screen share", "viewer link", "join", "collaborate", "spoken replies", "preferred device", "phone", "watch", "cross-device continuity"]
             case .history:
                 return ["history", "tasks", "runs", "log", "logs", "recent", "timing", "conversations"]
             case .profiles:
-                return ["not enrolled", "your voice isn't set up", "float popover", "dock popover to menu bar", "keep xdive on the screen", "put xdive back in the menu bar", "reticle", "crosshairs", "profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
+                return ["lock party & mute chimes", "lock the room", "dismiss pending", "decline the request", "not enrolled", "your voice isn't set up", "float popover", "dock popover to menu bar", "keep xdive on the screen", "put xdive back in the menu bar", "reticle", "crosshairs", "profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
-                return ["voice & ears stack", "ears (speech recognition)", "voice (speech engine)", "live voice engine", "audio format: live mic stream", "how xdive hears you", "how your ais sound", "when you talk live", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
+                return ["agent names", "favorite call-names", "what you call your ais", "names to use first", "voice & ears stack", "ears (speech recognition)", "voice (speech engine)", "live voice engine", "audio format: live mic stream", "how xdive hears you", "how your ais sound", "when you talk live", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
             case .harnesses:
                 return ["another ai", "custom a2a peer", "custom mcp", "custom acp", "harnessrouter (uhp)", "harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
             case .models:
                 return ["models", "model", "thinks with", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "own server", "api key", "keychain", "brain"]
             case .safety:
-                return ["safety", "confirm", "risky", "countdown", "allow drive mode", "let them take over the mouse", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
+                return ["safety", "confirm", "risky", "countdown", "allow drive mode", "let them take over the mouse", "esc", "stop", "pointer tolerance", "take back the mouse", "auto-approve & tool rules", "what your ais can do", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
@@ -740,13 +740,13 @@ struct SettingsSafetyPane: View {
                 }
 
                 SettingsRow(
-                    title: "Pointer tolerance",
+                    title: SettingsHelpCatalog.pointerTolerance.title,
                     help: SettingsHelpCatalog.pointerTolerance
                 ) {
                     ScreenLookSegmentedControl(
                         selection: $state.pointerTolerance,
                         options: PointerTolerance.allCases.map { ($0, $0.title) },
-                        accessibilityLabel: "Pointer tolerance"
+                        accessibilityLabel: SettingsHelpCatalog.pointerTolerance.title
                     )
                     .frame(width: 216)
                 }

@@ -75,7 +75,8 @@ struct ProfileTriggerBinding: Codable, Equatable, Identifiable, Sendable {
 
     var displayLabel: String {
         switch (id, label) {
-        case ("starter-undock", "Float popover"), ("starter-dock", "Dock popover to menu bar"):
+        case ("starter-undock", "Float popover"), ("starter-dock", "Dock popover to menu bar"),
+             ("starter-quiet-mode", "Lock party & mute chimes"):
             return ScreenLookLabels.triggerOperation(operation)
         default: return label
         }

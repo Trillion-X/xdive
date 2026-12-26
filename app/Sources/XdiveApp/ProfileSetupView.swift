@@ -2651,12 +2651,12 @@ struct CustomGesturesSetupSheet: View {
     static let actions: [(id: String, title: String)] = [
         ("", "Nothing"),
         ("approve_pending", "Approve"),
-        ("dismiss_pending", "Dismiss"),
+        ("dismiss_pending", ScreenLookLabels.triggerOperation("dismiss_pending")),
         ("pause_mic", "Pause microphone"),
         ("toggle_live", "Start or stop Live"),
         ("undock", ScreenLookLabels.triggerOperation("undock")),
         ("show_everyone", "Open all actor surfaces"),
-        ("party_set_mode:lock", "Lock your room"),
+        ("party_set_mode:lock", ScreenLookLabels.triggerOperation("party_set_mode:lock")),
     ].filter { AIDesktops.areOn || $0.0 != "show_everyone" }
 
     var body: some View {

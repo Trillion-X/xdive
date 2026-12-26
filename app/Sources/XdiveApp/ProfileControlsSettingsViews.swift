@@ -1394,7 +1394,7 @@ struct ToolRulesSettingsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            SettingsSection(title: "Auto-approve & tool rules") {
+            SettingsSection(title: "What your AIs can do") {
                 ForEach(store.rules) { rule in
                     SettingsRow(
                         title: rule.label,

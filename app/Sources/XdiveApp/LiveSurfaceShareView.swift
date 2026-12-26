@@ -319,7 +319,7 @@ final class LiveSurfaceShareController: ObservableObject {
     var activeScopeDefinition: SharingScopeDefinition {
         availableScopes.first(where: { $0.id == selectedScopeID })
             ?? availableScopes.first
-            ?? SharingScopeDefinition(id: "entire_screen", surfaceKind: "display", label: "Entire screen", shortLabel: "Screen", needsTarget: false)
+            ?? SharingScopeDefinition(id: "entire_screen", surfaceKind: "display", label: "Main screen", shortLabel: "Main screen", needsTarget: false)
     }
 
     var activeEndRuleDefinition: SharingEndRuleDefinition {
@@ -1318,12 +1318,12 @@ private enum LiveShareHelp {
     static let liveShare = SettingHelpContent(
         id: "sharing.live-share",
         title: "Live share",
-        summary: "Creates a link that shows your screen, one display, or one app. Anyone with the link can watch until you stop or it ends."
+        summary: "Creates a link to the screen or window you choose. Anyone with the link can watch until you stop or it ends."
     )
     static let whatYouShare = SettingHelpContent(
         id: "sharing.what-you-share",
         title: "What you share",
-        summary: "Pick your whole screen, one display, or one app. With one app, nothing else is sent, and sharing stops when its window closes."
+        summary: "Share your main screen, choose a screen, or show just one window. If you share a window, sharing stops when it closes."
     )
     static let keepOut = SettingHelpContent(
         id: "sharing.keep-out",
@@ -1599,7 +1599,7 @@ struct LiveSurfaceShareView: View {
                             .tag(String(window.windowID))
                     }
                 } else {
-                    Text(isDisplay ? "Pick a display" : "Pick an app").tag("")
+                    Text(isDisplay ? "Pick a screen" : "Pick an app").tag("")
                     ForEach(names, id: \.self) { Text($0).tag($0) }
                 }
             }

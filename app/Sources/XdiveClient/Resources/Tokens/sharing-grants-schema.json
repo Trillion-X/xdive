@@ -37,22 +37,22 @@
     {
       "id": "entire_screen",
       "surface_kind": "display",
-      "label": "Entire screen",
-      "short_label": "Screen",
+      "label": "Main screen",
+      "short_label": "Main screen",
       "needs_target": false
     },
     {
       "id": "display",
       "surface_kind": "display",
-      "label": "Specific display",
-      "short_label": "Display",
+      "label": "Which screen",
+      "short_label": "Pick a screen",
       "needs_target": true
     },
     {
       "id": "window",
       "surface_kind": "window",
-      "label": "One window",
-      "short_label": "App",
+      "label": "Which window",
+      "short_label": "One window",
       "needs_target": true
     }
   ],
