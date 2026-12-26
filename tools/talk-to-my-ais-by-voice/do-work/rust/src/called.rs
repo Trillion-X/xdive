@@ -5,8 +5,8 @@
 use crate::ActorEntry;
 
 /// How much a word has to sound like a name: with a break on both sides or in a row of names, after one or two words ("Hey Kero, …"), and anywhere else.
-/// Measured on December 26, 2026 with 216 sentences, twelve voices and 29 names: 195 reached the right one, against 165 by spelling alone. In 345 lines of
-/// real speech in which nobody was called, two woke somebody.
+/// Measured on December 26, 2026 with 324 sentences, twelve voices and 29 names: 292 reached the right one, 27 whoever they were talking with, and 5
+/// somebody else. Without the ways the ears write a name it is 279. In 345 lines of real speech in which nobody was called, one woke somebody.
 const ALONE: f64 = 0.7;
 const GREETED: f64 = 0.82;
 const ELSEWHERE: f64 = 0.8;
