@@ -1040,7 +1040,11 @@ public final class SecureFieldMask: @unchecked Sendable {
     }
 
     static let liveAX = AXOps<AXUIElement>(
-        focusedApp: { element(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute) },
+        focusedApp: {
+            // Whose window has the keys has the focus, also when another app is in front. For its own ones xdive needs nobody to say so.
+            if Thread.isMainThread, MainActor.assumeIsolated({ NSApp?.keyWindow != nil }) { return .value(AXUIElementCreateApplication(getpid())) }
+            return element(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute)
+        },
         frontOnTop: { front in
             let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             return frontIsOnTop(info as? [[String: Any]] ?? [], front: front,
@@ -1204,7 +1208,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         let page = pages[id]
         pagesLock.unlock()
         guard let page else { return .failed }
-        return checkPage(page, liveAX)
+        return AsksItself.ask(page, otherwise: .failed) { checkPage(page, liveAX) }
     }
 
     /// An element's identity across reads: CFHash agrees with CFEqual.
@@ -1212,14 +1216,23 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     /// The live probe: the focused application's focus on the whole screen,
     /// the shared app's focus in Private mode, at most `focusWait` seconds.
+    /// While the focus may be in one of xdive's own windows, it is asked on main (`AsksItself`). When main has no time, nobody knows, and the picture is held.
     static func probeFocused(_ scope: Scope) -> FocusedField {
-        prober.run(limit: focusWait) {
+        @Sendable func isOurs() -> Bool {
+            switch scope {
+            case .screen: AsksItself.mayHaveFocus
+            case .app(let pid): pid == getpid()
+            }
+        }
+        @Sendable func probe() -> FocusedField {
             switch scope {
             case .screen(let front): if let front { enableManualAccessibility(pid: front) }
             case .app(let pid): enableManualAccessibility(pid: pid)
             }
             return focusedField(scope, liveAX)
         }
+        if Thread.isMainThread, isOurs() { return probe() }
+        return prober.run(limit: focusWait) { isOurs() ? AsksItself.onMain(within: focusWait, otherwise: .unknown, probe) : probe() }
     }
 
     /// The element at the start of a web area's selection (the caret):
@@ -1621,6 +1634,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// `toRead`: only for an AI that reads its names and saw no page, so it is asked again after a while, and it doesn't stay on
     /// for as long as the screen is captured.
     static func enableManualAccessibility(pid: pid_t, force: Bool = false, toRead: Bool = false) {
+        guard pid != getpid() else { return }  // xdive needs no waking
         manualLock.lock()
         defer { manualLock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime
@@ -1706,7 +1720,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// seconds after AXEnhancedUserInterface goes on, and setting it again starts those two seconds anew. They go on when it is
     /// off again. While it is on, windows move in another way, so it is on for three seconds, and only while a browser shows no page.
     static func askForPages(pid: pid_t) {
-        guard let id = ProcessIdentity.of(pid) else { return }
+        guard pid != getpid(), let id = ProcessIdentity.of(pid) else { return }
         manualLock.lock()
         let now = ProcessInfo.processInfo.systemUptime
         let due = pagesAsked[id].map { now - $0 >= ManualLedger.askAgainAfter } ?? saysPagesOnlyWhenAsked(NSRunningApplication(processIdentifier: pid)?.bundleURL)

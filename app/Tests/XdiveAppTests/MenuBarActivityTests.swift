@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import XdiveClient
 import Testing
 @testable import XdiveApp
@@ -104,4 +105,16 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     // A bar as high as the icon, and one that hides itself: a little under the icon, as before.
     #expect(StatusIcon.menuPlace(under: CGRect(x: 1400, y: 1080, width: 28, height: 24), visible: visible) == CGPoint(x: 1400, y: 1076))
     #expect(StatusIcon.menuPlace(under: CGRect(x: 1400, y: 1087, width: 28, height: 24), visible: CGRect(x: 0, y: 0, width: 1728, height: 1117)) == CGPoint(x: 1400, y: 1083))
+}
+
+/// Whoever opens xdive gets its panel. When macOS opens it at login, it only comes into the menu bar.
+@Test @MainActor func aStartAtLoginIsKnown() {
+    func start(_ said: OSType?) -> NSAppleEventDescriptor {
+        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication), targetDescriptor: nil, returnID: -1, transactionID: 0)
+        if let said { event.setParam(NSAppleEventDescriptor(enumCode: said), forKeyword: AEKeyword(keyAEPropData)) }
+        return event
+    }
+    #expect(AppDelegate.isLogin(start(OSType(keyAELaunchedAsLogInItem))))
+    #expect(!AppDelegate.isLogin(start(nil)))
+    #expect(!AppDelegate.isLogin(nil))
 }

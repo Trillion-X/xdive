@@ -258,6 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        let isLogin = Self.isLogin(NSAppleEventManager.shared().currentAppleEvent)
         // Migrate legacy app data folders once on upgrade (V58).
         XdiveDataMove.migrateHomeDirs()
         NoticeFeed.openSaved()
@@ -387,7 +388,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .firstMinute(let beat): MainActor.assumeIsolated { beginFirstMinute(from: beat) }
         case .work:
             state.connect()
-            MainActor.assumeIsolated { waitForTheFirstAI() }
+            MainActor.assumeIsolated {
+                waitForTheFirstAI()
+                if !isLogin { opensWhenTheyOpenedIt() }
+            }
+        }
+    }
+
+    /// Whether macOS opened xdive because somebody logged in.
+    static func isLogin(_ start: NSAppleEventDescriptor?) -> Bool {
+        guard let start, start.eventClass == kCoreEventClass, start.eventID == kAEOpenApplication else { return false }
+        return start.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
+    /// Whoever opens xdive wants to see it. macOS brings an app to the front then, and not when a program opens it in the back.
+    @MainActor private func opensWhenTheyOpenedIt() {
+        Task { [weak self] in
+            for _ in 0 ..< 20 {
+                try? await Task.sleep(for: .milliseconds(150))  // the icon has its place in the menu bar by then
+                if NSApp.isActive { self?.openCommandBoxAction(); return }
+            }
         }
     }
 

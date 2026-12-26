@@ -12,9 +12,11 @@ public struct AXNode: CustomStringConvertible {
     public static var systemWide: AXNode { AXNode(AXUIElementCreateSystemWide()) }
 
     public func attr(_ name: String) -> CFTypeRef? {
-        var value: CFTypeRef?
-        let err = AXUIElementCopyAttributeValue(element, name as CFString, &value)
-        return err == .success ? value : nil
+        AsksItself.ask(element, otherwise: nil) {
+            var value: CFTypeRef?
+            let err = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+            return err == .success ? value : nil
+        }
     }
 
     public func string(_ name: String) -> String? {
@@ -86,34 +88,38 @@ public struct AXNode: CustomStringConvertible {
     }
 
     public var actions: [String] {
-        var names: CFArray?
-        guard AXUIElementCopyActionNames(element, &names) == .success, let arr = names as? [String] else { return [] }
-        return arr
+        AsksItself.ask(element, otherwise: []) {
+            var names: CFArray?
+            guard AXUIElementCopyActionNames(element, &names) == .success, let arr = names as? [String] else { return [] }
+            return arr
+        }
     }
 
     public func isSettable(_ name: String) -> Bool {
-        var settable = DarwinBoolean(false)
-        return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success && settable.boolValue
+        AsksItself.ask(element, otherwise: false) {
+            var settable = DarwinBoolean(false)
+            return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success && settable.boolValue
+        }
     }
 
     @discardableResult
     public func perform(_ action: String) -> Bool {
-        AXUIElementPerformAction(element, action as CFString) == .success
+        AsksItself.ask(element, otherwise: false) { AXUIElementPerformAction(element, action as CFString) == .success }
     }
 
     @discardableResult
     public func set(_ name: String, _ value: CFTypeRef) -> Bool {
-        AXUIElementSetAttributeValue(element, name as CFString, value) == .success
+        AsksItself.ask(element, otherwise: false) { AXUIElementSetAttributeValue(element, name as CFString, value) == .success }
     }
 
     /// Hit test. On an application element the app itself answers, so this
     /// works even when other windows cover the point.
     public func element(at point: CGPoint) -> AXNode? {
-        var out: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &out) == .success, let e = out else {
-            return nil
+        AsksItself.ask(element, otherwise: nil) {
+            var out: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &out) == .success else { return nil }
+            return out.map(AXNode.init)
         }
-        return AXNode(e)
     }
 
     /// Hit test with a fallback: when the app does not answer the hit test

@@ -102,10 +102,12 @@ final class MarkSight: @unchecked Sendable {
         let utf16 = NSRange(found, in: text)
         var range = CFRange(location: utf16.location, length: utf16.length)
         guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
-        var value: CFTypeRef?
-        let attribute = kAXBoundsForRangeParameterizedAttribute as CFString
-        guard AXUIElementCopyParameterizedAttributeValue(node.element, attribute, parameter, &value) == .success,
-              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        let value: CFTypeRef? = AsksItself.ask(node.element, otherwise: nil) {
+            var value: CFTypeRef?
+            let attribute = kAXBoundsForRangeParameterizedAttribute as CFString
+            return AXUIElementCopyParameterizedAttributeValue(node.element, attribute, parameter, &value) == .success ? value : nil
+        }
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         var rect = CGRect.zero
         guard AXValueGetValue(value as! AXValue, .cgRect, &rect), rect.width > 0 else { return nil }
         return rect
