@@ -292,10 +292,10 @@ struct EveryScreenPictures {
     // MARK: An AI's card, messages, what lies on the screen
 
     private struct ListSample: View {
-        let ai: AIInList
+        let thing: AIThing
         @Namespace var walk
         var body: some View {
-            AIRoomsRowView(row: AIRoomsRow(thing: .ai(ai), side: .whole, measure: AIRoomsMeasure(width: 448)),
+            AIRoomsRowView(row: AIRoomsRow(thing: thing, side: .whole, measure: AIRoomsMeasure(width: 448)),
                            list: AIList(), hands: AIHands(), walk: walk).frame(width: 448)
         }
     }
@@ -313,6 +313,16 @@ struct EveryScreenPictures {
                 JoinedCard(arrivals: arrivals, onWriteTo: { _ in }, onQuiet: {}, onDismiss: {})
                     .frame(width: 348).padding(24).background(Color(nsColor: .underPageBackgroundColor))
             }
+        }
+
+        let crowd = (Self.eight + [Self.ai("Sol", "claude"), Self.ai("Lou", "codex")]).map { actor -> AIThing in
+            var ai = AIInList(key: actor.id, actor: actor, face: actor.name)
+            ai.needs = true
+            return .ai(ai)
+        }
+        let group = AIGroupHere(row: ListRow(id: "group", isGroup: true), name: "Group", things: crowd)
+        try await draw("ai-list-row--waiting-together") {
+            ListSample(thing: .group(group)).padding(12).environment(\._accessibilityReduceMotion, true)
         }
 
         try await draw("small-faces", .none) {
@@ -347,7 +357,7 @@ struct EveryScreenPictures {
             var ai = AIInList(key: actor.id, actor: actor, face: actor.name)
             ai.needs = needs
             ai.marks = [actor.harnessId ?? "codex"]
-            try await draw("ai-list-row--\(word)") { ListSample(ai: ai).padding(12) }
+            try await draw("ai-list-row--\(word)") { ListSample(thing: .ai(ai)).padding(12) }
 
             let cursors = LiveCursors(settings: CursorSettings(defaults: defaults), see: nil)
             cursors.untouched = { 0 }
