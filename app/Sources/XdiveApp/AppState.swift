@@ -734,6 +734,10 @@ final class AppState: ObservableObject {
     @Published var needsDisclosure = false
     /// Asks the person for it (set by the app delegate).
     var showDisclosure: () -> Void = {}
+    /// The AI that wants to see the screen for what they asked it, while they're asked whether it may.
+    private(set) var wantsToLook: String?
+    /// How often they had written to an AI when they said "Later".
+    private var writtenAtLater = -1
     /// The companies they said "Later" to. xdive doesn't come back to them by itself, only when somebody wants something that needs it.
     private(set) var putOff: Set<String> {
         get { Set(defaults.stringArray(forKey: "disclosureLater") ?? []) }
@@ -1776,8 +1780,17 @@ final class AppState: ObservableObject {
         connect()
     }
 
+    /// An AI was told that it may not look yet. They're asked right then, and after the yes it goes on by itself: the service tells it. Whoever
+    /// said "Later" isn't asked again before they write to an AI the next time, and the first minute asks when it's time for that.
+    func aiWantsToLook(_ id: String) {
+        guard !disclosureAccepted, firstMinuteBeat == nil, written.times != writtenAtLater else { return }
+        wantsToLook = id
+        askForTheYes(isWanted: true)
+    }
+
     func acceptDisclosure() {
         let wanted = needsDisclosure  // something tried to connect before
+        wantsToLook = nil
         let liveWanted = wantsLive
         consent.accept(shownRecipients)
         putOff = []
@@ -1793,6 +1806,8 @@ final class AppState: ObservableObject {
     /// "Later": what waited for the yes is given up, no session stays, and nobody is asked again before they want something that
     /// needs it. Later to Live alone leaves everything they agreed to as it is.
     func putOffDisclosure() {
+        (wantsToLook, writtenAtLater) = (nil, written.times)
+        Task { await askService(["op": "look_later"]) }  // whoever waited for the yes answers without it
         needsDisclosure = false
         wantsLive = false
         if !disclosureAccepted || session == nil { failPending(CompanionNotice.nothingSent.full) }
@@ -2681,6 +2696,10 @@ final class AppState: ObservableObject {
                 NoticeFeed.shared.aisAtWork(rows)
             }
             meetNewcomers(in: rows)
+
+        case "ai:wants":
+            guard payload["what"] as? String == "look", let id = (payload["actor"] as? [String: Any])?["id"] as? String else { return }
+            aiWantsToLook(id)
 
         case "actor:joined":
             // The service says so once for each, and not for those that are here when it starts. A helper stands with the AI that started it.

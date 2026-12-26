@@ -29,12 +29,15 @@ struct AskToSeeLook: LookRows {
     }
     struct Choice: Codable, Sendable { var name, screen, app, pick, apps: String; var wide, appWide: Double }
 
+    /// What stands over the question when an AI wants to look.
+    var wants: String
     var scene: Scene
     var choice: Choice
 }
 
-/// "May your AIs see your screen?", when it has to be asked outside the first minute: another company would get what they see, or somebody
-/// said "Later" and now wants something that needs it. The scene of the first minute in small. Nothing is captured before the yes.
+/// "May your AIs see your screen?", when it has to be asked outside the first minute: another company would get what they see, somebody said
+/// "Later" and now wants something that needs it, or an AI wants to look for what they asked it. Then it's this AI that looks round in the
+/// scene of the first minute, which is here in small. Nothing is captured before the yes.
 @MainActor final class AskToSee: ObservableObject {
     let state: AppState
     /// What they are about to share. It becomes so with the yes, not before.
@@ -61,7 +64,14 @@ struct AskToSeeLook: LookRows {
     var words: BigQuestionWords {
         let look: FirstMinuteLook = MacLook.current.rows(), card = look.cards["eyes"]
         let sent = state.disclosureText(capture: capture, app: app.isEmpty ? nil : app)
-        return BigQuestionWords(card?.title ?? "", news: state.disclosureNewLine, text: card?.text?.replacingOccurrences(of: "{sent}", with: sent), press: card?.press, later: card?.later)
+        let wants = whoWants.map { (MacLook.current.rows() as AskToSeeLook).wants.replacingOccurrences(of: "{name}", with: $0.name) }
+        return BigQuestionWords(card?.title ?? "", news: state.disclosureNewLine ?? wants, text: card?.text?.replacingOccurrences(of: "{sent}", with: sent), press: card?.press, later: card?.later)
+    }
+
+    /// The AI they're asked for, with its own colour.
+    var whoWants: (name: String, colour: Color)? {
+        let cursors = state.overlay.cursors
+        return state.wantsToLook.map { (cursors.look(of: $0).name, Color(hex: cursors.hex(of: $0))) }
     }
 
     /// There is something to say yes to.
@@ -148,7 +158,7 @@ struct AskToSeeView: View {
 
     var body: some View {
         let words = question.words, _ = ShowType.isHere  // brings the letters of the title
-        BigQuestion(Self.set(words), isOn: question.isPicked, isStill: isStill) { $0 == .press ? question.allow() : question.later() } thing: { AskScene(isStill: isStill) } choice: { choice }
+        BigQuestion(Self.set(words), isOn: question.isPicked, isStill: isStill) { $0 == .press ? question.allow() : question.later() } thing: { AskScene(who: question.whoWants, isStill: isStill) } choice: { choice }
             .frame(maxHeight: .infinity, alignment: .bottom)
             .onChange(of: words) { DispatchQueue.main.async { question.fit() } }
     }
@@ -183,6 +193,8 @@ struct AskToSeeView: View {
 /// The cursor of an AI looks at one window after another, and a soft light goes with it. The windows are nobody's: before the yes nothing of
 /// the person's own is known here.
 private struct AskScene: View {
+    /// The AI that wants to look. Nil: any.
+    let who: (name: String, colour: Color)?
     let isStill: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -199,7 +211,7 @@ private struct AskScene: View {
                 drawn(look, look.dark, all)
                 drawn(look, look.lit, all).mask { pool }
                 pool.opacity(look.glow)
-                CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: "", faceWidth: 0) { EmptyView() }, size: size)
+                CursorWithCard(pointer: CursorPointer(colour: who?.colour ?? tint), card: CursorCard(name: who?.name ?? "", open: who != nil, faceWidth: 0) { EmptyView() }, size: size)
                     .position(x: looks.at.x - 10 * size, y: looks.at.y - 8 * size)
             }
             .frame(width: all.width, height: all.height)

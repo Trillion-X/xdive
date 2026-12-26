@@ -10,6 +10,7 @@ mod looks;
 mod marks;
 mod strikes;
 mod things;
+mod wants;
 
 use crate::action_ladder::{load_ladder_config, resolve_ladder, LadderResolution};
 use crate::check_verifier::{load_check_policy, load_multimodal_endpoints, run_decide_native, verify_check, CheckRequest, NativeHttpCheckClient};
@@ -43,7 +44,7 @@ const HOW_THE_PERSON_ENDS_IT: &str =
 const HOW_THE_PERSON_SHOWS_MORE: &str =
     "Only the person can change this, in xDive's Settings, Privacy, Share. Ask them.";
 /// The app opens no session while it is closed, and none before the person agreed that their AIs see this screen.
-const MAY_NOT_LOOK: &str = "xDive may not look at this screen or do anything on it now: it isn't open here, or the person hasn't allowed it yet. Only they can change that, in xDive. xdive_say still reaches them.";
+const MAY_NOT_LOOK: &str = "xDive may not look at this screen or do anything on it yet: it isn't open here, or the person hasn't allowed it. If it's open, it asks them for you right now, so don't explain how to switch it on. End your turn, or call xdive_listen: you hear there how they answered, and then you go on. xdive_say still reaches them.";
 thread_local! {
     /// The connection whose request this thread answers. When it ends, nobody waits for the answer any more.
     static CALLER: RefCell<Option<UnixStream>> = const { RefCell::new(None) };
@@ -326,6 +327,11 @@ impl ComputerRpcHub {
         if let Some(slot) = &g.active_session {
             let _ = slot.outbound_tx.send(make_rpc_envelope(kind, Some(&slot.session_id), data));
         }
+    }
+
+    /// Whatever an AI wants here now is refused, because the person hasn't agreed yet or the app is closed.
+    pub(crate) fn may_nobody_look(&self) -> bool {
+        !self.lock().a_picture_comes()
     }
 
     /// What only the app does, and does now, needs its session at once.

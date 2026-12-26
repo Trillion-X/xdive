@@ -336,7 +336,7 @@ pub fn dispatch_op(
 ) -> Result<Value, DaemonError> {
     match op {
         // Only the person answers a question. An AI's connection (named mcp_…) can ask one, not answer it.
-        "decision_respond" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
+        "decision_respond" | "look_later" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
             "Only the person can answer a question. An AI can ask it.".to_string(),
         )),
         // Their gestures, sounds and words are their own hand: they click where the person looks, turn listening on, open the
@@ -886,6 +886,10 @@ pub fn dispatch_op(
             let mut asked = req.clone();
             asked.insert("client".to_string(), json!(client));
             let screen = state.computer_rpc().screen_of(state, &asked)?;
+            // It may not look yet: the person is asked now.
+            if let Some(ai) = client.filter(|_| op != "cursor" && Arc::ptr_eq(&screen, state.computer_rpc()) && screen.may_nobody_look()) {
+                state.wants_to_look(ai);
+            }
             match op {
                 "observe" => screen.op_observe(state, &asked),
                 "find" => screen.op_find(state, &asked),
@@ -907,6 +911,11 @@ pub fn dispatch_op(
                 "check" => all.screen_of(state, &asked)?.op_check(state, &asked),
                 _ => all.screen_of(state, &asked)?.op_decide(state, &asked),
             }
+        }
+        // They said "Later" to an AI that wanted to look.
+        "look_later" => {
+            state.tell_who_waits(false);
+            Ok(json!({ "ok": true }))
         }
         "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
         "mode" | "set_mode" => state.computer_rpc().op_mode(req),

@@ -2034,6 +2034,9 @@ fn handle_text_frame(
                 .attach_session_owned(&sess.session_id, sess.is_owner, rpc_tx.clone());
             if sess.is_owner {
                 state.surfaces_party().attach_app_link(&sess.session_id, rpc_tx.clone());
+                // They agreed. An AI that waited for it goes on, and nobody waits until it has heard that.
+                let state = Arc::clone(state);
+                thread::spawn(move || state.tell_who_waits(true));
             }
             if sess.is_owner || !state.computer_rpc().has_active_session() {
                 let _ = state.computer_rpc().sync_session_config(

@@ -311,6 +311,8 @@ import XdiveCore
         state.firstMinuteBeat = beat?.rawValue
         // Its eyes are open, or that waits for later: now it can be asked something.
         isDue = beat.map { ![.hello, .call, .hi, .hands, .eyes].contains($0) } ?? true
+        // "Later": an AI that wanted to look answers without it.
+        if beat == .voice, !state.disclosureAccepted { Task { await state.askService(["op": "look_later"]) } }
         // The tour needs all of it, so nobody is waited for any longer.
         if [nil, .round, .bye].contains(beat) { owes = nil }
         goLive()

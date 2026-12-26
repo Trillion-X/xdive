@@ -187,6 +187,34 @@ import Testing
         #expect(one.state.putOff.isEmpty && one.started.last?.hasPrefix("anthropic:") == true)
     }
 
+    /// An AI wants to look for what they asked it, and may not yet.
+    @Test func anAIThatWantsToLookIsAskedAboutAtOnceByItsName() throws {
+        let one = Person()
+        one.state.handleCoordinatorActivityEvent(type: "actors:updated", payload: ["actors": [["id": "mcp_juno", "name": "Juno", "provider": "claude"]]])
+        func wants() { one.state.handleCoordinatorActivityEvent(type: "ai:wants", payload: ["what": "look", "actor": ["id": "mcp_juno", "name": "Juno"]]) }
+        wants()
+        wants()
+        #expect(Set(one.raised.map(ObjectIdentifier.init)).count == 1 && one.question.panel != nil, "one window, however often it looks")
+        #expect(one.question.whoWants?.name == "Juno" && one.question.words.news == "Juno needs it for what you asked.")
+        // After "Later" nobody asks again, until they write to an AI the next time.
+        one.question.later()
+        let asked = one.raised.count
+        wants()
+        #expect(one.raised.count == asked && one.question.panel == nil && one.state.wantsToLook == nil)
+        // The first minute asks when it's time for that.
+        let inIt = Person()
+        inIt.state.firstMinuteBeat = "hi"
+        inIt.state.handleCoordinatorActivityEvent(type: "ai:wants", payload: ["what": "look", "actor": ["id": "mcp_juno"]])
+        #expect(inIt.raised.isEmpty && !inIt.state.needsDisclosure)
+        // The yes opens the session. The service tells the AI, and it goes on.
+        let agrees = Person()
+        agrees.state.aiWantsToLook("mcp_juno")
+        agrees.allow()
+        #expect(agrees.state.disclosureAccepted && agrees.state.wantsToLook == nil && !agrees.started.isEmpty)
+        agrees.state.aiWantsToLook("mcp_juno")
+        #expect(agrees.question.panel == nil, "there is nothing left to ask")
+    }
+
     @Test func laterEndsTheFirstTryAndSaysWhy() {
         let one = Person()
         one.state.useDemoModel()

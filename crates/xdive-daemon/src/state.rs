@@ -5923,7 +5923,7 @@ impl DaemonState {
     }
 
     /// What stands on a line for this AI: the lasting key of its chat.
-    fn line_key(&self, who: &str, listed: &mut Option<Value>) -> String {
+    pub(crate) fn line_key(&self, who: &str, listed: &mut Option<Value>) -> String {
         let key = self.chats().key_of(who).or_else(|| {
             let rows = listed.get_or_insert_with(|| self.list_actors(None))["actors"].as_array()?;
             Some(crate::chats::who_is(rows, who)?["canonical_key"].as_str()?.to_string())

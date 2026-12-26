@@ -141,13 +141,17 @@ enum Shots {
             }
             exit(0)
         case _ where name.hasPrefix("ask-to-see"):
-            // The question in small: ask-to-see (the first time), -new (one more company), -app (only one app, none picked), -picked and
-            // -long (three companies at once).
+            // The question in small: ask-to-see (the first time), -new (one more company), -app (only one app, none picked), -picked,
+            // -long (three companies at once) and -wants (an AI wants to look).
             let how = name.dropFirst("ask-to-see".count)
             state.status = .off
             state.consent = .init(accepted: how == "-new" ? ["OpenAI"] : how == "-long" ? [] : nil)
             state.brainReportsSpecs = ["anthropic:claude-opus-5-6", "openrouter:google/gemini-3.1-flash-lite"].suffix(how == "-long" ? 2 : 0) + (how == "-new" ? ["anthropic:claude-opus-5-6"] : [])
             let question = AskToSee(state: state)
+            if how == "-wants" {
+                state.handleCoordinatorActivityEvent(type: "actors:updated", payload: ["actors": [["id": "juno", "name": "Juno", "provider": "claude"]]])
+                state.aiWantsToLook("juno")
+            }
             if ["-app", "-picked"].contains(how) { (question.capture, question.app) = (.app, how == "-picked" ? "Safari" : "") }
             draw(AskToSeeView(question: question, state: state, isStill: true)
                 .shadow(color: .black.opacity(0.45), radius: 30, y: 16).padding(64).background(isDark ? srgb(0x1B1D22) : srgb(0xC9D3DE)))
