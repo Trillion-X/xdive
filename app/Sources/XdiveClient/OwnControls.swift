@@ -121,15 +121,20 @@ public struct ScreenMark: ViewModifier {
 
     private static func isField(_ role: String?) -> Bool { [NSAccessibility.Role.textField, .textArea, .comboBox].contains { $0.rawValue == role } }
 
-    /// Writes there, one letter after another, as somebody would. Where something is written already, it stays as it is.
+    /// Writes there, one letter after another, as somebody would. It goes by the clock: a busy Mac gets several at once, and it takes no
+    /// longer there. Where something is written already, it stays as it is.
     public func write(_ text: String, into control: Control, each pause: Duration = .milliseconds(34)) async {
         guard let window = control.window, let at = control.frame, let field = Self.field(at: at, in: window.contentView) else { return }
         window.makeKey()
         window.makeFirstResponder(field)
         guard let editor = window.firstResponder as? NSTextView, editor.string.isEmpty else { return }
-        for letter in text {
+        let letters = Array(text), began = ContinuousClock.now
+        var there = 0
+        while there < letters.count {
             guard window.firstResponder === editor else { return }  // the person went somewhere else
-            editor.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0))
+            let due = min(max(Int((ContinuousClock.now - began) / pause), there) + 1, letters.count)
+            editor.insertText(String(letters[there..<due]), replacementRange: NSRange(location: NSNotFound, length: 0))
+            there = due
             try? await Task.sleep(for: pause)
         }
     }

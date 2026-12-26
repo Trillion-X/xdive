@@ -594,6 +594,16 @@ import XdiveCore
             #expect((window.firstResponder as? NSTextView)?.string == "Hello")
             await controls.write("Other", into: field, each: .milliseconds(1))
             #expect((window.firstResponder as? NSTextView)?.string == "Hello", "what stands there already is theirs")
+            // A busy Mac needs long for every change. Then it gets several letters at once, and the sentence is there just as soon.
+            let editor = try #require(window.firstResponder as? NSTextView), sentence = "Start this for me, I keep putting it off: "
+            nonisolated(unsafe) var changes = 0
+            let slow = NotificationCenter.default.addObserver(forName: NSText.didChangeNotification, object: editor, queue: nil) { _ in changes += 1; Thread.sleep(forTimeInterval: 0.06) }
+            defer { NotificationCenter.default.removeObserver(slow) }
+            editor.selectAll(nil)
+            editor.insertText("", replacementRange: editor.selectedRange())
+            changes = 0
+            await controls.write(sentence, into: field, each: .milliseconds(10))
+            #expect(editor.string == sentence && changes > 1 && changes < sentence.count / 2, "\(changes) changes, \(editor.string)")
         }
     }
 
