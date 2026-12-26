@@ -374,9 +374,11 @@ extension AXNode: ScreenNode {
         AXUIElementSetMessagingTimeout(element, 0.1)
         let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXHelpAttribute,
                      kAXIdentifierAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute, kAXChildrenAttribute]
-        var values: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
-              let list = values as? [AnyObject], list.count == names.count
+        let values: CFArray? = AsksItself.ask(element, otherwise: nil) {
+            var values: CFArray?
+            return AXUIElementCopyMultipleAttributeValues(element, names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success ? values : nil
+        }
+        guard let list = values as? [AnyObject], list.count == names.count
         else { return nil }
         let got: [AnyObject?] = list.map { item in
             CFGetTypeID(item) == AXValueGetTypeID() && AXValueGetType(item as! AXValue) == .axError ? nil : item
