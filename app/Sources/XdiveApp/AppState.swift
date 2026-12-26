@@ -1264,7 +1264,11 @@ final class AppState: ObservableObject {
     /// The first-run dry run: nil = not run, else what happened.
     @Published var demo: DemoState = .idle
     /// The first minute, until the person agreed to what is sent: only the service runs (`serveOnly`).
-    private(set) var servesOnly = false
+    private(set) var servesOnly = false { didSet { if !servesOnly { answersAlone = false } } }
+    /// It runs, and answered.
+    @Published private(set) var answersAlone = false
+    /// An AI can come: the service is there. That says nothing about what may be seen or sent, which takes a session.
+    var letsAIsIn: Bool { status == .connected || status == .off && (answersAlone || brainIsRunning()) }
 
     enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
@@ -1713,7 +1717,7 @@ final class AppState: ObservableObject {
             if listening || live {
                 return "Listening"
             }
-            return status == .connected || !actors.isEmpty ? "Ready" : "Offline"
+            return letsAIsIn || !actors.isEmpty ? "Ready" : "Offline"
         }()
         return SixSurfaceCoordinatorSnapshot(
             menuBarLabel: mba.displayLabel,
@@ -3454,7 +3458,11 @@ final class AppState: ObservableObject {
     func serveOnly(_ only: Bool = true) {
         servesOnly = only
         guard only, autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else { return }
-        ensureBrain(brainURL) { [weak self] _ in self?.hearWhoIsHere() }
+        ensureBrain(brainURL) { [weak self] outcome in
+            guard let self else { return }
+            if case .failed = outcome { answersAlone = false } else { answersAlone = servesOnly }
+            hearWhoIsHere()
+        }
     }
 
     /// Who is here and what they do, also without a session.

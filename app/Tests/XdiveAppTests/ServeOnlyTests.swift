@@ -106,6 +106,21 @@ import Testing
         #expect(started() == ["fake:demo"] && state.brainAccounts.isEmpty, "everybody at work has a cursor")
     }
 
+    /// Without the yes no session opens, and AIs can come all the same. So nothing says that xdive is off, unless its service really is.
+    @Test func beforeTheYesItIsReadyForAnAI() {
+        let (state, _) = newPerson()
+        var service = BrainProcess.Outcome.started
+        state.ensureBrain = { _, done in done(service) }
+        state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }  // no real service is asked who is here
+        #expect(PopoverView(state: state).statusText.word == "Offline" && !state.letsAIsIn)
+        state.connect()
+        #expect(state.session == nil && state.status == .off && !state.disclosureAccepted)
+        #expect(PopoverView(state: state).statusText.word == "Ready" && state.letsAIsIn && state.sixSurfaceSnapshot.settingsStatusText == "Ready")
+        service = .failed("Its port is taken.")
+        state.connect()
+        #expect(PopoverView(state: state).statusText.word == "Offline" && !state.letsAIsIn)
+    }
+
     @Test func afterItTheServiceGetsWhatThePersonChose() {
         let (state, started) = newPerson()
         state.serveOnly()

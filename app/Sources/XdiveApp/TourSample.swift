@@ -177,7 +177,7 @@ import XdiveCore
             return (args?["readback_ref"] as? String, args?["at_least"] as? Int ?? 1)
         }
         let own = least(steps[step]), brought = steps.prefix(step).map { least($0).many }.max() ?? 1, ais = own.fact == "ais_here" ? own.many - 1 : max(brought, 1)
-        (state.status, state.label, state.tasks, state.actors) = (.connected, .idle, [], Array(everybody.prefix(ais)))
+        (state.label, state.tasks, state.actors) = (.idle, [], Array(everybody.prefix(ais)))
         if state.peerCatalog == nil { state.peerCatalog = AppState.fallbackPeerCatalogFromLocalFiles() }
         // What is open when the step begins, and what its press opens.
         let target = row.target, name = target?.query ?? "", does = row.act?.does

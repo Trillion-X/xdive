@@ -567,8 +567,9 @@ import XdiveCore
         }
     }
 
-    /// Whoever has no AI here yet finds the way right where the AIs will be, and not at the end of a page of Settings.
-    @Test func withNobodyHereThePopoverSaysHowTheyCome() async throws {
+    /// Whoever has no AI here yet finds the way right where the AIs will be, and not at the end of a page of Settings. The tour's step
+    /// finds it there too, also for somebody who said Later to "May your AIs see your screen?".
+    @Test(arguments: [true, false]) func withNobodyHereThePopoverSaysHowTheyCome(hasSession: Bool) async throws {
         final class Kept: PasteboardWriting {
             var text = ""
             func write(_ text: String) -> Bool { self.text = text; return true }
@@ -576,14 +577,19 @@ import XdiveCore
         let suite = "ai.xdive.tests.tours.\(UUID().uuidString)", store = try #require(UserDefaults(suiteName: suite)), kept = Kept()
         defer { store.removePersistentDomain(forName: suite) }
         let state = AppState(store: store), host = AppWindows.host(Self.popover) { PopoverView(state: state).frame(width: PopoverView.fixedWidth) }
-        (state.pasteboard, state.status) = (kept, .connected)
+        (state.pasteboard, state.ensureBrain) = (kept, { _, done in done(.started) })
+        state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }  // no real service is asked who is here
+        if hasSession { state.status = .connected } else { state.connect() }
+        #expect(state.session == nil && state.status == (hasSession ? .connected : .off) && !state.disclosureAccepted)
+        let steps = try Self.rows().flatMap { $0["steps"] as? [[String: Any]] ?? [] }, step = try #require(steps.first { $0["id"] as? String == "call" })
+        let call: Tour.Step = try #require(Tour.read(step)), line = try #require(call.target?.query), place = try #require(call.target?.screen)
         let window = NSWindow(contentViewController: host), controls = OwnControls(), was = OwnControls.isOpen
         window.isReleasedWhenClosed = false
         OwnControls.isOpen = { $0 === window }
         defer { OwnControls.isOpen = was }
         try await withAScreenReader {
             try await settle(window, 8)
-            let button = try #require(controls.find("Copy the line", on: Self.popover)), frame = try #require(button.frame), whole = try #require(OwnControls.frame(of: Self.popover))
+            let button = try #require(controls.find(line, on: place)), frame = try #require(button.frame), whole = try #require(OwnControls.frame(of: Self.popover))
             #expect(whole.contains(frame) && OwnControls.around(frame).first.map { $0.frame.width > frame.width * 2 && $0.frame.height < whole.height / 2 } == true, "the light falls on the row it stands in")
             button.press()
             try await settle(window, 8)

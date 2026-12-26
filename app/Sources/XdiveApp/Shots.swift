@@ -144,7 +144,13 @@ enum Shots {
                 .shadow(color: .black.opacity(0.45), radius: 30, y: 16).padding(64).background(isDark ? srgb(0x1B1D22) : srgb(0xC9D3DE)))
         case "tours":
             // Every step of the tours in `--rows` (crates/xdive-daemon/read-data/tours.json), into the folder `--out`. `--only`: the end of a
-            // step's name. `--at 1.2,2.4`: so many seconds after it began.
+            // step's name. `--at 1.2,2.4`: so many seconds after it began. `--later`: for somebody who said Later to the screen question.
+            if argv.contains("--later") {
+                state.ensureBrain = { _, done in done(.started) }  // no real service
+                state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
+                state.status = .off
+                state.serveOnly()
+            }
             let only = option("--only") ?? "", moments: [Double?] = option("--at")?.split(separator: ",").map { Double($0) } ?? [nil]
             let rows = option("--rows").flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["tours"] as? [[String: Any]] ?? []
             let desk = option("--desk").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }, sides = option("--size")?.split(separator: "x").compactMap { Double($0) } ?? [1470, 956], everybody = state.actors

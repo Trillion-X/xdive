@@ -1228,7 +1228,8 @@ struct PopoverView: View {
     var statusText: (word: String, color: Color, pulsing: Bool) {
         switch state.status {
         case .off:
-            return hasConnectedLiveAgents ? ("Ready", P.landed, false) : ("Offline", P.ink3, false)
+            // Before the yes to "May your AIs see your screen?" there is no session, and AIs can come all the same.
+            return hasConnectedLiveAgents || state.letsAIsIn ? ("Ready", P.landed, false) : ("Offline", P.ink3, false)
         case .connecting:
             return hasConnectedLiveAgents ? ("Ready", P.landed, false) : ("Connecting", P.ink2, true)
         case .unreachable:
@@ -1974,7 +1975,7 @@ struct PopoverView: View {
 
             if visible.isEmpty {
                 // It is there for them, so without them it says how they come.
-                if liveAgents.visible.isEmpty, !showAddPeerLauncher, state.status == .connected {
+                if liveAgents.visible.isEmpty, !showAddPeerLauncher, state.letsAIsIn {
                     BringInRow(state: state, title: "Bring in your AI")
                         .glassControlFace(cornerRadius: PopoverRoomMetrics.cardRadius)
                         .modifier(ScreenMark(corner: PopoverRoomMetrics.cardRadius))
