@@ -2378,7 +2378,6 @@ struct FaceRecognitionSetupSheet: View {
                 dismiss()
             }
 
-            // Guided circular camera viewfinder + real-time 3-pose progress ring
             viewfinderStage(status: status)
 
             VStack(spacing: Theme.Space.s4) {
@@ -2418,8 +2417,6 @@ struct FaceRecognitionSetupSheet: View {
         let isCapturing = session.phase == FaceCalibrationSession.phaseCapturing
         let isCompleted = session.phase == FaceCalibrationSession.phaseCompleted
         let isFailed = session.phase == FaceCalibrationSession.phaseFailed
-        let ringColor: Color = isCompleted ? P.landed : (isFailed ? P.cutaway : P.canopy)
-
         return ZStack {
             if isCapturing, let cgImage = session.previewImage {
                 Image(decorative: cgImage, scale: 1.0)
@@ -2427,29 +2424,12 @@ struct FaceRecognitionSetupSheet: View {
                     .scaledToFit()
                     .frame(width: 146, height: 146)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
-            } else if isCompleted {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 52, weight: .medium))
-                    .foregroundStyle(P.landed)
-            } else if isFailed {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 42, weight: .medium))
-                    .foregroundStyle(P.cutaway)
-            } else {
-                VStack(spacing: 6) {
-                    Image(systemName: isCapturing ? session.currentPose.symbol : "faceid")
-                        .font(.system(size: 40, weight: .regular))
-                        .foregroundStyle(isCapturing ? P.canopy : (status.completed ? P.landed : P.ink2))
-                    if isCapturing {
-                        Text("Opening camera…")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(P.ink3)
-                    }
-                }
-            }
-
-            // Direction guidance badge while capturing
-            if isCapturing {
+                RoundedRectangle(cornerRadius: 20)
+                    .trim(from: 0, to: CGFloat(session.overallProgress))
+                    .stroke(P.canopy, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 168, height: 168)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: session.overallProgress)
                 let poseID = session.currentPose.id
                 if poseID == "turn_left" || poseID == "turn_right" {
                     Image(systemName: poseID == "turn_left" ? "chevron.left" : "chevron.right")
@@ -2458,21 +2438,28 @@ struct FaceRecognitionSetupSheet: View {
                         .offset(x: poseID == "turn_left" ? -64 : 64)
                         .shadow(color: Color.black.opacity(0.35), radius: 6)
                 }
+            } else if isCompleted {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 80, weight: .light))
+                    .foregroundStyle(P.landed)
+            } else if isFailed {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 72, weight: .light))
+                    .foregroundStyle(P.cutaway)
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: isCapturing ? session.currentPose.symbol : "faceid")
+                        .font(.system(size: 84, weight: .light))
+                        .foregroundStyle(isCapturing ? P.canopy : (cameraFree && status.completed ? P.landed : P.ink2))
+                    if isCapturing {
+                        Text("Opening camera…")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(P.ink3)
+                    }
+                }
             }
-
-            // Progress follows the camera preview.
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(P.hairlineStrong, lineWidth: 4.5)
-                .frame(width: 168, height: 168)
-
-            RoundedRectangle(cornerRadius: 20)
-                .trim(from: 0, to: CGFloat(isCompleted ? 1.0 : session.overallProgress))
-                .stroke(ringColor, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .frame(width: 168, height: 168)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: session.overallProgress)
         }
-        .frame(width: 180, height: 180)
+        .frame(width: 180, height: isCapturing ? 180 : 128)
     }
 
     private func headlineText(status: ProfileSetupStatus) -> String {
@@ -2481,7 +2468,7 @@ struct FaceRecognitionSetupSheet: View {
         case FaceCalibrationSession.phaseSaving: "Saving"
         case FaceCalibrationSession.phaseCompleted: "Your face is saved"
         case FaceCalibrationSession.phaseFailed: "That didn't work"
-        default: status.completed ? "Your face is saved" : (cameraFree ? "Look at the camera" : "No camera is available.")
+        default: !cameraFree ? "No camera is available." : (status.completed ? "Your face is saved" : "Look at the camera")
         }
     }
 
@@ -2490,7 +2477,7 @@ struct FaceRecognitionSetupSheet: View {
         switch session.phase {
         case FaceCalibrationSession.phaseCapturing, FaceCalibrationSession.phaseSaving: nil
         case FaceCalibrationSession.phaseFailed: session.errorMessage ?? "Check your camera, then try again."
-        default: cameraFree || session.phase == FaceCalibrationSession.phaseCompleted || controller.activeProfile?.faceRecognition.completed == true
+        default: cameraFree || session.phase == FaceCalibrationSession.phaseCompleted
             ? "Your face stays on this computer." : "Connect a camera or close the app using it."
         }
     }
@@ -2517,11 +2504,13 @@ struct FaceRecognitionSetupSheet: View {
                     ScreenLookTactileButton(title: "Open Camera Settings", variant: .secondary) {
                         PermissionsModel.open("Privacy_Camera")
                     }
-                } else if cameraFree {
+                } else {
                     ScreenLookTactileButton(title: "Try again", variant: .primary, action: beginGuidedCapture)
                 }
             default:
-                if cameraFree {
+                if !cameraFree {
+                    ScreenLookTactileButton(title: "Try again", variant: .primary, action: beginGuidedCapture)
+                } else {
                     ScreenLookTactileButton(title: status.completed ? "Take it again" : "Start",
                                             variant: status.completed ? .secondary : .primary, action: beginGuidedCapture)
                 }
@@ -2556,17 +2545,13 @@ struct SilentSpeechSetupSheet: View {
     private var isShutOut: Bool { ["denied", "restricted"].contains(motionBridge.authorizationState) }
 
     var body: some View {
-        let ring: Color = isLearning ? P.canopy : words.isEmpty ? P.hairlineStrong : P.landed
         VStack(spacing: Theme.Space.s16) {
             SetupSheetHeading(title: "Silent speech") { dismiss() }
 
             Image(systemName: "airpodspro")
-                .font(.system(size: 52, weight: .light))
+                .font(.system(size: 88, weight: .light))
                 .foregroundStyle(isLearning ? P.canopy : P.ink2)
-                .frame(width: 154, height: 154)
-                .background(Circle().fill(P.glassWell))
-                .padding(Theme.Space.s8)
-                .overlay(Circle().strokeBorder(ring, lineWidth: 4.5))
+                .frame(height: 128)
                 .accessibilityHidden(true)
 
             Text(headline)
