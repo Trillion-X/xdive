@@ -18,7 +18,7 @@ struct ShortcutKeys: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.s4) {
-            ForEach(Array(keys.enumerated()), id: \.offset) { Keycap(text: $1, lit: lit, raised: true) }
+            ForEach(Array(keys.enumerated()), id: \.offset) { Keycap(text: $1, lit: lit, raised: true, compact: true) }
         }
         .fixedSize()
         .accessibilityElement(children: .combine)
