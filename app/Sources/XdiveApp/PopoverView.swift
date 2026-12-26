@@ -380,6 +380,8 @@ struct PopoverView: View {
     @ObservedObject private var cursorVisibility: CursorSettings = .shared
     @ObservedObject private var peerReply: PeerReplyRequest = .shared
     @StateObject private var hoverPopoverGroup = ScreenLookHoverPopoverGroup.xdive()
+    /// Why the last message went to nobody. It is over once you choose somebody else.
+    @State private var nobodyGotIt: String?
     var openSettings: () -> Void = {}
     var openHarnessesSettings: ((String?) -> Void)? = nil
     /// The tallest the box may be on the screen it opens on (`CommandBox.maxHeight`);
@@ -940,6 +942,10 @@ struct PopoverView: View {
         }
         .onDisappear {
             hoverPopoverGroup.dismissAll(recordWarmTimestamp: false)
+        }
+        .onChange(of: aiList.whoHears) {
+            if nobodyGotIt != nil, state.peerDispatchError == nobodyGotIt { state.peerDispatchError = nil }
+            nobodyGotIt = nil
         }
         .onChange(of: isMentionPickerVisible) { _, open in
             onMentionPickerOpenChanged?(open)
@@ -2164,7 +2170,8 @@ struct PopoverView: View {
         // Read now, not when the screen was last drawn: a message never goes to more than the field says.
         let chosen = aiList.ids(among: RoomKindFilter.filter(visible, selectedKind: selectedKindFilter))
         if chosen == nil, TeammatesSelection.resolveMentionedActorIDs(in: text, actors: visible).isEmpty {
-            state.peerDispatchError = aiList.nobodyHears ?? "None of them is here right now."
+            nobodyGotIt = aiList.nobodyHears ?? "None of them is here right now."
+            state.peerDispatchError = nobodyGotIt
             return
         }
         if raw == nil {

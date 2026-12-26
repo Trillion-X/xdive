@@ -2528,6 +2528,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     /// A card you opened with a click has nobody who says that your pointer left, so it watches for that itself.
     private var closeWatchTask: Task<Void, Never>?
     private var closeMonitors: [Any] = []
+    private var scrollMonitor: Any?
     var pointer: () -> CGPoint = { NSEvent.mouseLocation }
 
     public var isPresented: Bool { state.isPresented }
@@ -2564,6 +2565,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         dismissTask?.cancel()
         captureTask?.cancel()
         closeWatchTask?.cancel()
+        scrollMonitor.map(NSEvent.removeMonitor)
     }
 
     /// Presents the exact `ActorHoverGlanceCard` immediately (0ms delay) when clicking or right-clicking
@@ -2656,6 +2658,11 @@ public final class ActorHoverGlanceController: ObservableObject {
         guard state.isPresented else { return }
         if let window, window === panel || window is NSSavePanel || state.openInPresented { return }
         dismissImmediately()
+    }
+
+    /// The faces move away under it, and then it would lie beside somebody else. What you have begun in it stays.
+    func scrolled(in window: NSWindow?) {
+        if !state.isInteracting { clicked(in: window) }
     }
 
     func pressed(key: UInt16) {
@@ -2855,6 +2862,8 @@ public final class ActorHoverGlanceController: ObservableObject {
         captureTask?.cancel()
         captureTask = nil
         stopWatchingForClose()
+        scrollMonitor.map(NSEvent.removeMonitor)
+        scrollMonitor = nil
 
         closePanel()
         anchorRect = nil
@@ -2910,6 +2919,13 @@ public final class ActorHoverGlanceController: ObservableObject {
             state.messageExpanded = true
         }
         state.isPresented = true
+        if scrollMonitor == nil {
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                let window = event.window
+                MainActor.assumeIsolated { self?.scrolled(in: window) }
+                return event
+            }
+        }
 
         if openPanelWindow, let anchorRect {
             showOrUpdatePanel(anchorRect: anchorRect)

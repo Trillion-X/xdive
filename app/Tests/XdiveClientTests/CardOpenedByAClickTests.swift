@@ -80,6 +80,15 @@ import XdiveCore
         #expect(!glance.isPresented)
     }
 
+    @Test func scrollingTheListClosesItUnlessYouHaveBegunSomethingInIt() {
+        let writing = open(writing: true, Mouse())
+        writing.scrolled(in: NSWindow())
+        #expect(writing.isPresented)
+        let glance = open(writing: false, Mouse())
+        glance.scrolled(in: NSWindow())
+        #expect(!glance.isPresented)
+    }
+
     @Test func anOpenCardIsDrawnAgainOnlyWhenSomethingChanged() {
         let glance = open(writing: false, Mouse())
         glance.keepUp(level: 0.1, connected: ["Ada"])
