@@ -2028,7 +2028,7 @@ struct PopoverView: View {
                     },
                     onSelectTargets: { nextTargets in
                         syncTargetedActorsToBrain(nextTargets)
-                        talk(with: nextTargets)
+                        talk(with: nextTargets, pressedAFace: aiList.picked.count == 1)
                     },
                     onFollow: { syncTargetedActorsToBrain($0) },
                     onViewSurface: AIDesktops.areOn ? { actor in
