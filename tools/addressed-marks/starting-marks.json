@@ -362,7 +362,7 @@
         "mode": "erase",
         "brush": {
           "cover": 1,
-          "grain": 0.3,
+          "grain": 0,
           "edge": 0.3,
           "hairs": 0,
           "light": 0,

@@ -2785,13 +2785,15 @@ export class ScreenLayerHostApp {
     const known = this.strokes.get(path.ref);
     if (known?.key === key) return known;
     const isShape = points.length > 1 && points.every((point) => point.at === undefined);
-    const touch = ({ values: [x = 0, y = 0], at, weight }: MarkCoordinatePoint): Touch => ({ x, y, ...(typeof at === 'number' ? { at } : {}), ...(weight === undefined ? {} : { press: weight }) });
+    // What you go over with the eraser is gone, however quick or light your hand is, right up to where you stop.
+    const touch = ({ values: [x = 0, y = 0], at, weight }: MarkCoordinatePoint): Touch =>
+      rubs ? { x, y, press: 1 } : { x, y, ...(typeof at === 'number' ? { at } : {}), ...(weight === undefined ? {} : { press: weight }) };
     const way = isShape ? along(points, closed, Math.max(2, width / 4)) : points.map(touch);
     // The head of an arrow is one more stroke, there and back over its point.
     const [[left, tip] = [], [right] = []] = path.head ? computeHeadSegments(points, path.head) : [];
     const ways = [way, ...(tip && left && right ? [along([left, tip, right], false, Math.max(2, width / 4))] : [])]
       .map((one) => (dx === 0 && dy === 0 ? one : one.map((at) => ({ ...at, x: at.x + dx, y: at.y + dy }))));
-    const stroke: Stroke = { key, ways, width, brush, colour, isClosed: Boolean(closed), rubs: Boolean(rubs), shows };
+    const stroke: Stroke = { key, ways, width, brush, colour, isClosed: Boolean(closed || rubs), rubs: Boolean(rubs), shows };
     this.strokes.set(path.ref, stroke);
     return stroke;
   }

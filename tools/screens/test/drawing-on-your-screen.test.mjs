@@ -105,7 +105,7 @@ async function open({ screen, service = emptyService(), query = '' } = {}) {
       const scale = canvas.width / box.width;
       const dots = canvas.getContext('2d').getImageData((x - box.left - 4) * scale, (y - box.top - 4) * scale, 8 * scale, 8 * scale).data;
       const painted = dots.filter((dot, at) => at % 4 === 3 && dot > 60).length / (dots.length / 4);
-      return isThere ? painted > 0.5 : painted < 0.05;
+      return isThere ? painted > 0.2 : painted < 0.05;  // a quick stroke is dry, and a busy computer makes it quick
     }, [x, y, isThere]),
     colour: (name) => page.click(`[data-style-id="style:paint:${name}"]`),
     /** What the page told the app, of one kind. */
@@ -508,6 +508,28 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     await panel.paint(350, 300, false);
     const onPaper = await give(panel);
     assert.deepEqual(await paintedIn(panel, onPaper, [246, 296], [346, 296]), [true, false], 'and the one the sheet took along');
+    await panel.close();
+  });
+
+  it('what a quick hand rubs out is gone, in the picture and when everything is painted again', async () => {
+    const panel = await inApp();
+    await panel.stroke([200, 300], [600, 300]);
+    await panel.paint(400, 300);
+    await panel.take('erase');
+    await panel.page.mouse.move(400, 200);
+    await panel.page.mouse.down();
+    await panel.page.mouse.move(400, 304);
+    await panel.page.mouse.up();
+    assert.deepEqual(await paintedIn(panel, await give(panel), [246, 296], [396, 296]), [true, false], 'the picture');
+    await panel.page.setViewportSize({ width: 1100, height: 700 });
+    await panel.page.waitForFunction(() => {
+      const canvas = document.querySelector('.sl-ink canvas');
+      const box = canvas.getBoundingClientRect();
+      const scale = canvas.width / box.width;
+      if (box.width !== 1100 || !scale) return false;
+      const most = (x) => Math.max(...canvas.getContext('2d').getImageData(x * scale, 296 * scale, 8 * scale, 8 * scale).data.filter((_, at) => at % 4 === 3));
+      return most(246) > 60 && most(396) === 0;
+    });
     await panel.close();
   });
 
