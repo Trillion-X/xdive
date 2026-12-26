@@ -345,6 +345,9 @@ struct EqualPeerPopoverTests {
         let (state, store, suite) = try makeIsolatedState(suiteSuffix: "multi-room")
         defer { store.removePersistentDomain(forName: suite) }
 
+        state.rooms = []
+        state.activeRoomID = "main"
+        #expect(state.activeRoomDisplayName == "Main")
         state.rooms = [
             RoomSummary(id: "main", name: "Main", peerCount: 2, shared: false),
             RoomSummary(id: "design", name: "Design Review", peerCount: 1, shared: true),

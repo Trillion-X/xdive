@@ -118,6 +118,7 @@ public final class LaunchAtLogin {
 
     public init(service: LoginItemService = MainAppLoginItem()) { self.service = service }
 
+    public var isAvailable: Bool { service.state != .unavailable }
     public var isOn: Bool { service.state == .on || service.state == .needsApproval }
 
     /// One plain line for Settings, or nil when there is nothing to say.
@@ -125,7 +126,6 @@ public final class LaunchAtLogin {
         if let lastError { return lastError }
         switch service.state {
         case .needsApproval: return "Approve xdive in System Settings > General > Login Items."
-        case .unavailable: return "Available once xdive runs as an app from its bundle."
         default: return nil
         }
     }
@@ -133,6 +133,7 @@ public final class LaunchAtLogin {
     @discardableResult
     public func set(_ on: Bool) -> Bool {
         lastError = nil
+        guard isAvailable else { return false }
         do {
             if on, !isOn { try service.register() }
             if !on, isOn { try service.unregister() }

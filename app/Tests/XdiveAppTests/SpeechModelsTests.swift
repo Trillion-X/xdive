@@ -142,7 +142,7 @@ import Testing
         m.internet = { tell = $0; return NSObject() }
         m.mayFetch = true
         m.bring()
-        for (way, line) in [(Internet.Way.somebodysPhone, "To hear you, xDive needs Wi-Fi once. Or type…"), (.gone, "No internet, so nobody can hear you yet…")] {
+        for (way, line) in [(Internet.Way.somebodysPhone, "To hear you, xdive needs Wi-Fi once. Or type…"), (.gone, "No internet, so nobody can hear you yet…")] {
             tell(way)
             await wait(m) { m.soon == line }
             #expect(m.soon == line && !asked.contains("install speaking"))
@@ -153,7 +153,7 @@ import Testing
         // They leave the house with it.
         tell(.somebodysPhone)
         await wait(m) { m.soon?.contains("Wi-Fi") == true }
-        #expect(m.soon == "To hear you, xDive needs Wi-Fi once. Or type…" && asked.filter { $0 == "install speaking" }.count == 1)
+        #expect(m.soon == "To hear you, xdive needs Wi-Fi once. Or type…" && asked.filter { $0 == "install speaking" }.count == 1)
         // And once more, just before it begins: there's nobody to stop yet, so it's stopped at its first word.
         let tool = m.tool
         m.tool = { if $0.contains("install") { tell(.gone) }; return try tool($0) }

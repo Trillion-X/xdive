@@ -199,7 +199,7 @@ struct EveryScreenPictures {
         listener.hasStreamSlot = true
         try await panel("menu-bar-popover--live", people: [listener]) { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .liveDuplex, 0.5) }
         try await panel("floating-command-panel", arrow: false)
-        try await panel("connection-notice--failed", people: []) { ($0.status, $0.brainNote) = (.unreachable("xdive isn't running"), "xdive isn't running") }
+        try await panel("connection-notice--failed", people: []) { $0.status = .unreachable(AppState.noService) }
         try await panel("connection-notice--port", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote()) }
         try await panel("connection-notice--named", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote(program: "Studio")) }
         try await panel("connection-notice--starting", people: [], waits: 1.2) { ($0.status, $0.brainNote) = (.connecting, "Starting xdive") }
@@ -255,7 +255,7 @@ struct EveryScreenPictures {
             let share = LiveSurfaceShareController(transport: { _ in ["ok": true] })
             (share.shareLink, share.isOffline) = (link, offline)
             try await draw("invite-popover\(name)", .bubble) {
-                InviteHoverPopoverView(surfaceShare: share, roomDisplayName: "Studio", controlSocketPort: 1, inviteCopied: .constant(false), showShareQRPopover: .constant(false))
+                InviteHoverPopoverView(surfaceShare: share, roomDisplayName: state.activeRoomDisplayName, controlSocketPort: 1, inviteCopied: .constant(false), showShareQRPopover: .constant(false))
             }
         }
         try await draw("share-qr-popover") { ShareQRCodePopoverContent(link: "https://join.goxdive.com/r/room-4821-live#t=default-cap&k=preview-e2ee-key") }
@@ -477,17 +477,18 @@ struct EveryScreenPictures {
                 try write(NSBitmapImageRep(cgImage: picture), "first-minute--\(id)--\(dark ? "dark" : "light")")
             }
         }
-        // What xdive asks in a window of its own.
+        // The test runner has no app bundle. Use the icon installed by bundle.sh.
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let icon = try #require(NSImage(contentsOf: app.appendingPathComponent("Resources/AppIcon.icns")))
         func ask(_ name: String, _ words: BigQuestionWords, field: String? = nil, text: String = "") async throws {
             try await draw(name, .none) {
                 BigQuestion(words, field: field.map { BigQuestionField($0, text: .constant(text)) }, isStill: true) { _ in }
-                    thing: { if field == nil { BigQuestionThing.icon(NSApp.applicationIconImage) } else { BigQuestionThing.face("Ada") } } choice: { EmptyView() }
+                    thing: { if field == nil { BigQuestionThing.icon(icon) } else { BigQuestionThing.face("Ada") } } choice: { EmptyView() }
             }
         }
         try await ask("question--name", BigQuestionWords("What do you want to call Ada?", press: "Save", later: "Cancel"), field: "A name", text: "Ada")
         try await ask("question--role", BigQuestionWords("What does Ada do in this room?", press: "Save", later: "Cancel"), field: "Referee, reviewer, scribe")
-        try await ask("question--update", BigQuestionWords("There's a new xDive.", text: "Your browser downloads it. Quit xDive, open the file and drag xDive into Applications. Your settings stay.",
-                                                           press: "Download", later: "Later", more: "What's new"))
+        try await ask("question--update", UpdateController.newVersion)
         for (how, agreed, app) in [("", nil, ""), ("--somebody-new", ["OpenAI"], ""), ("--one-app", nil, "Safari")] as [(String, Set<String>?, String)] {
             let asks = try self.state()
             asks.consent = Disclosure.Consent(accepted: agreed)
@@ -510,7 +511,7 @@ struct EveryScreenPictures {
                     app.tasks = [Self.task("Search for Jev", Self.steps.prefix(3) + [], state: "done", began: -600, ended: -591), Self.task("Rename the Q4 deck in Finder", [], state: "done", began: -7200, ended: -7186),
                                  Self.task("Book Thursday 3 pm with Sam", [], state: "stopped", began: -90000, ended: -89991)]
                 } else {
-                    app.status = .unreachable("xdive isn't running")
+                    app.status = .unreachable(AppState.noService)
                 }
                 let name = String(pane.address.dropFirst("screen:xdive/".count))
                 try await draw("\(name)\(state)", .none, size: CGSize(width: 820, height: 1500), turns: 20, still: false) {

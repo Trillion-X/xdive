@@ -150,7 +150,8 @@ enum ScreenLookLabels {
         case "undock": return "Keep xdive on the screen"
         case "dock": return "Put xdive back in the menu bar"
         case "show_everyone": return "Open all actor surfaces"
-        case "party_set_mode:lock": return "Lock screen access"
+        case "party_set_mode:lock": return "Lock the room"
+        case "dismiss_pending": return "Decline the request"
         case "party_set_mode:knock": return "Ask before joining"
         case "party_set_mode:open": return "Open screen access"
         default: return humanizeSlug(raw)

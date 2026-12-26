@@ -302,6 +302,7 @@ private enum SoundGestureRecorderBridge {
 
 struct ProfileTriggersSettingsSection: View {
     @ObservedWhileSeen var store: ProfileTriggersStore
+    var handGesturesEnabled = true
 
     @ViewState private var showingAddForm = false
     @ViewState private var editingID: String? = nil
@@ -461,6 +462,7 @@ struct ProfileTriggersSettingsSection: View {
     var body: some View {
         SettingsSection(title: "Triggers") {
             ForEach(store.bindings) { item in
+                let inactive = item.modality.lowercased() == "hand_gesture" && !handGesturesEnabled
                 if editingID == item.id {
                     triggerEditorRow(isNew: false, itemID: item.id)
                 } else {
@@ -504,6 +506,8 @@ struct ProfileTriggersSettingsSection: View {
                             )
                         }
                     }
+                    .disabled(inactive)
+                    .grayscale(inactive ? 1 : 0)
                 }
             }
 
@@ -1390,7 +1394,7 @@ struct ToolRulesSettingsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            SettingsSection(title: "Auto-approve & tool rules") {
+            SettingsSection(title: "What your AIs can do") {
                 ForEach(store.rules) { rule in
                     SettingsRow(
                         title: rule.label,

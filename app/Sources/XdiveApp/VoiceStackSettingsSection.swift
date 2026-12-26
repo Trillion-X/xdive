@@ -292,7 +292,7 @@ final class VoiceStackStore: ObservableObject {
             request.httpBody = try? JSONSerialization.data(withJSONObject: body.mapValues { $0 ?? NSNull() })
         }
         guard let (data, response) = try? await session.data(for: request) else {
-            errorMessage = "Voice service is offline."
+            errorMessage = AppState.noService
             return nil
         }
         guard (response as? HTTPURLResponse)?.statusCode == 200, let answer = try? JSONDecoder().decode(Answer.self, from: data) else {
@@ -443,7 +443,7 @@ struct VoiceStackSettingsSection: View {
 
     var body: some View {
         SettingsSection(title: "Voice") {
-            if let snap = activeSnapshot {
+            if let snap = activeSnapshot, store.errorMessage != AppState.noService || isAdding {
                 if let problem = store.errorMessage, !isAdding {
                     NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true) { store.errorMessage = nil }
                         .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
@@ -517,7 +517,7 @@ struct VoiceStackSettingsSection: View {
                             }
                         ),
                         options: sttOptions,
-                        placeholder: "Choose ears",
+                        placeholder: "Choose speech recognition",
                         minWidth: 184,
                         maxWidth: 256,
                         popoverMinWidth: 270,
@@ -628,14 +628,11 @@ struct VoiceStackSettingsSection: View {
                     }
                 }
             } else {
-                SettingsRow(
-                    title: store.errorMessage ?? "Loading voice options…",
-                    subtitle: store.errorMessage == nil ? nil : "Make sure xdive is running to change ears, voice, or interruption mode."
-                ) {
+                SettingsRow(title: store.errorMessage ?? "Loading voice options…") {
                     if store.isLoading {
                         WaitRing()
                     } else {
-                        ScreenLookTactileButton(title: "Retry", variant: .secondary) {
+                        ScreenLookTactileButton(title: "Try again", variant: .secondary) {
                             Task { await store.refresh() }
                         }
                     }

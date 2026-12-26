@@ -420,9 +420,9 @@ public final class SharingPolicyRegistry: @unchecked Sendable {
             SharingCapabilityDefinition(id: "can_control_host_input", label: "Control", shortLabel: "Control", description: "Click and type only after your approval.", defaultEnabled: false, requiresApproval: true),
         ],
         scopes: [
-            SharingScopeDefinition(id: "entire_screen", surfaceKind: "display", label: "Entire screen", shortLabel: "Screen", needsTarget: false),
-            SharingScopeDefinition(id: "display", surfaceKind: "display", label: "Specific display", shortLabel: "Display", needsTarget: true),
-            SharingScopeDefinition(id: "window", surfaceKind: "window", label: "One window", shortLabel: "App", needsTarget: true),
+            SharingScopeDefinition(id: "entire_screen", surfaceKind: "display", label: "Main screen", shortLabel: "Main screen", needsTarget: false),
+            SharingScopeDefinition(id: "display", surfaceKind: "display", label: "Which screen", shortLabel: "Pick a screen", needsTarget: true),
+            SharingScopeDefinition(id: "window", surfaceKind: "window", label: "Which window", shortLabel: "One window", needsTarget: true),
         ]
     )
 

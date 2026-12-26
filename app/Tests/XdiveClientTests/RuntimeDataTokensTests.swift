@@ -128,6 +128,9 @@ import Testing
             }
         }
         #expect(registry.scopes.map(\.id) == ["entire_screen", "display", "window"])
+        for scopes in [registry.scopes, compiled.scopes] {
+            #expect(scopes.map(\.shortLabel) == ["Main screen", "Pick a screen", "One window"])
+        }
         #expect(registry.endRules.first?.id == "never")
         #expect(registry.endRules.dropFirst().allSatisfy { ($0.ttlSeconds ?? 0) > 0 })
         #expect(registry.surfacePolicies?.aclModes?["draw"]?.canDrawOwnLayer == true)

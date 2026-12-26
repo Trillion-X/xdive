@@ -12,7 +12,7 @@ import XdiveCore
     @MainActor
     @Test func screenLookLabelsEliminateRawMachineSlugs() {
         #expect(ScreenLookLabels.triggerOperation("show_everyone") == "Open all actor surfaces")
-        #expect(ScreenLookLabels.triggerOperation("party_set_mode:lock") == "Lock screen access")
+        #expect(ScreenLookLabels.triggerOperation("party_set_mode:lock") == "Lock the room")
         #expect(ScreenLookLabels.schedulePosture("dnd") == "Do Not Disturb")
         #expect(ScreenLookLabels.schedulePosture("lock") == "Locked")
         #expect(ScreenLookLabels.scheduleDays(["mon", "tue", "wed", "thu", "fri"]) == "Weekdays")

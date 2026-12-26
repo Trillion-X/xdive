@@ -74,14 +74,14 @@ final class UpdateController: NSObject {
         if case .failed = outcome {} else { state.defaults.set(Date(), forKey: "updateLastCheck") }
         switch (outcome, trigger) {
         case (.available, .user): await offer()
-        case (.available, .daily): state.updateNote = Self.isNew
+        case (.available, .daily): state.updateNote = Self.newVersion.title
         case (_, .daily): break
-        case (.upToDate, _): _ = await ask(BigQuestionWords("You have the newest xDive.", press: "OK"))
+        case (.upToDate, _): _ = await ask(BigQuestionWords("You have the newest xdive.", press: "OK"))
         case (.ownBuild, _):
-            let words = BigQuestionWords("This xDive was built from source.", text: "It can't tell whether the public one is newer.", press: "OK", more: "See the public one")
+            let words = BigQuestionWords("This xdive was built from source.", text: "It can't tell whether the public one is newer.", press: "OK", more: "See the public one")
             if await ask(words) == .more { open(UpdateCheck.notes) }
         case (.failed(let why), _):
-            if await ask(BigQuestionWords("xDive couldn't check for updates.", text: why, press: "Try again", later: "Not now")) == .press { await check(.user) }
+            if await ask(BigQuestionWords("xdive couldn't check for updates.", text: why, press: "Try again", later: "Not now")) == .press { await check(.user) }
         }
     }
 
@@ -95,13 +95,13 @@ final class UpdateController: NSObject {
         }
     }
 
-    private static let isNew = "There's a new xDive."
+    static let newVersion = BigQuestionWords("There's a new xdive.",
+        text: "Your browser downloads it. Quit xdive, open the file and drag xdive into Applications. Your settings stay.",
+        press: "Download", later: "Later", more: "What's new")
 
     @MainActor private func offer() async {
         state.updateNote = nil
-        let words = BigQuestionWords(Self.isNew, text: "Your browser downloads it. Quit xDive, open the file and drag xDive into Applications. Your settings stay.",
-                                     press: "Download", later: "Later", more: "What's new")
-        switch await ask(words) {
+        switch await ask(Self.newVersion) {
         case .press: open(UpdateCheck.download)
         case .more: open(UpdateCheck.notes)
         case .later: break  // It stays in the menu.
