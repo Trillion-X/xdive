@@ -1732,7 +1732,6 @@ struct PopoverView: View {
                 HStack(spacing: 0) {
                     ForEach(signs, id: \.self) { Image(systemName: $0).font(.system(size: 11, weight: .medium)).foregroundStyle(P.ink2).frame(width: 20, height: 20) }
                 }
-                .background(Capsule().fill(P.glassWell))
             }
         }
         .frame(width: 60, alignment: .leading)

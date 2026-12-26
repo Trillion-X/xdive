@@ -1612,11 +1612,6 @@ private struct LiveListeningOptionCard: View {
 }
 
 /// Visual 5-person silhouette stage demonstrating voice isolation vs room-wide listening at a glance.
-/// Uses the exact same canonical `SettingsSidebarIconTile` rounded-square tile as every other icon in Settings:
-/// - `isolateOwner == true`: center speaker sits in a crisp `34pt` `SettingsSidebarIconTile` while the 4 surrounding
-///   people are softly dimmed and gently out-of-focus (filtered out).
-/// - `isolateOwner == false`: center speaker (`28pt`) and all 4 surrounding people (`22pt`) sit in crisp, sharp
-///   `SettingsSidebarIconTile` containers together.
 private struct LiveListeningAvatarStage: View {
     let isolateOwner: Bool
     let ownerSeed: String
@@ -1636,9 +1631,8 @@ private struct LiveListeningAvatarStage: View {
         let isDark = colorScheme == .dark
 
         ZStack {
-            // 4 surrounding people in the same canonical rounded-square icon tile
             ForEach(Array(Self.surrounding.enumerated()), id: \.offset) { _, peer in
-                SettingsSidebarIconTile(
+                SettingsIcon(
                     symbol: "person",
                     selected: !isolateOwner && active,
                     size: peer.tileSize
@@ -1648,8 +1642,7 @@ private struct LiveListeningAvatarStage: View {
                 .offset(x: peer.dx, y: peer.dy)
             }
 
-            // Center speaker in the exact canonical rounded-square SettingsSidebarIconTile (zero circle container)
-            SettingsSidebarIconTile(
+            SettingsIcon(
                 symbol: "person",
                 selected: active,
                 size: isolateOwner ? 34 : 28

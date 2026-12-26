@@ -236,7 +236,7 @@ enum SettingsMetrics {
     /// inside a `10pt` row (`concentricOuter(inner: 6, inset: 4) == 10`), which itself sits `8pt`
     /// inside macOS 26 Tahoe's `18pt` floating sidebar (`26 - 8 = 18`, `18 - 8 = 10`).
     static let sidebarIconSize: CGFloat = 22
-    static let sidebarIconCornerRadius: CGFloat = SettingsSidebarIconTile.cornerRadius(for: sidebarIconSize)
+    static let sidebarIconCornerRadius: CGFloat = SettingsIcon.cornerRadius(for: sidebarIconSize)
     static let sidebarRowCornerInset: CGFloat = 4
     static let sidebarRowTrailingPadding: CGFloat = 8
     static let sidebarRowCornerRadius: CGFloat = Theme.Radius.concentricOuter(
@@ -349,23 +349,6 @@ struct SettingsView: View {
             case .shortcuts: return "command"
             case .privacy: return "lock.fill"
             case .about: return "info.circle.fill"
-            }
-        }
-
-        var badgeTone: TactileIconBadge.Tone {
-            switch self {
-            case .general: return .graphite
-            case .screen: return .cobalt
-            case .sharing: return .emerald
-            case .history: return .teal
-            case .profiles: return .cobalt
-            case .voice: return .crimson
-            case .harnesses: return .indigo
-            case .models: return .indigo
-            case .safety: return .amber
-            case .shortcuts: return .slate
-            case .privacy: return .emerald
-            case .about: return .graphite
             }
         }
 
@@ -1738,58 +1721,18 @@ extension SettingsToggleRow {
     }
 }
 
-// MARK: - Crisp Monochrome Icon Tile (Pure White in Light Mode, Lifted Neutral in Dark Mode)
-
-/// Crisp monochrome squircle icon tile shared by Settings sidebar rows (`22pt`) and centered
-/// Hero Headers (`52pt`):
-/// - Light mode (both selected & unselected): pure `Color.white` fill + subtle neutral outer border
-///   and ultra-subtle contact shadow — ZERO inverted muddy gray fill.
-/// - Dark mode: clean lifted neutral fill (`Color.white.opacity(0.16 / 0.09)`) + subtle outer hairline.
-struct SettingsSidebarIconTile: View {
+/// Keep a common alignment column even when the symbols have different widths.
+struct SettingsIcon: View {
     let symbol: String
     var selected: Bool = false
     var size: CGFloat = 22
 
-    @Environment(\.colorScheme) private var colorScheme
-
-    static func cornerRadius(for size: CGFloat) -> CGFloat {
-        max(5, round(size * 0.27))
-    }
-
     var body: some View {
-        let isDark = colorScheme == .dark
-        let isHero = size >= 40
-        let corner = Self.cornerRadius(for: size)
-        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
-
-        let fill: Color = isDark
-            ? Color.white.opacity(selected ? 0.16 : 0.09)
-            : Color.white
-
-        let border: Color = isDark
-            ? Color.white.opacity(selected ? 0.18 : 0.11)
-            : Color.black.opacity(selected ? 0.14 : 0.09)
-
-        let shadowOpacity: Double = isDark
-            ? (selected ? 0.24 : 0.14)
-            : (selected ? 0.08 : 0.04)
-
-        ZStack {
-            shape
-                .fill(fill)
-                .shadow(
-                    color: Color.black.opacity(shadowOpacity),
-                    radius: isHero ? 4 : 1,
-                    y: isHero ? 2 : 0.5
-                )
-            shape
-                .strokeBorder(border, lineWidth: isHero ? 0.75 : 0.5)
-            Image(systemName: symbol)
-                .font(.system(size: round(size * 0.48), weight: selected ? .semibold : .medium))
-                .foregroundStyle(selected ? P.ink : P.ink2)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        Image(systemName: symbol)
+            .font(.system(size: round(size * 0.62), weight: .medium))
+            .foregroundStyle(selected ? P.ink : P.ink2)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
 
@@ -1949,7 +1892,7 @@ struct SettingsSidebarPaneRow: View {
     var body: some View {
         SettingsSidebarRow(selected: selected, action: action) {
             HStack(spacing: 9) {
-                SettingsSidebarIconTile(symbol: pane.iconSymbol, selected: selected, size: SettingsMetrics.sidebarIconSize)
+                SettingsIcon(symbol: pane.iconSymbol, selected: selected, size: SettingsMetrics.sidebarIconSize)
                 Text(pane.rawValue)
                     .font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? P.ink : P.ink2)
@@ -2330,32 +2273,14 @@ struct CreateCustomAvatarsCard: View {
     @ViewState private var copied = false
     @ViewState private var hovered = false
     @ViewState private var resetTask: Task<Void, Never>?
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let isDark = colorScheme == .dark
-
         Button(action: copyPromptToClipboard) {
             VStack(spacing: Theme.Space.s8) {
-                HStack(spacing: -8) {
-                    previewDot(color: isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), size: 28)
-                    ZStack {
-                        Circle()
-                            .fill(P.canopy.opacity(isDark ? 0.22 : 0.14))
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(P.canopy.opacity(isDark ? 0.45 : 0.30), style: StrokeStyle(lineWidth: 1.25, dash: [3, 2.5]))
-                            )
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(P.canopy)
-                    }
-                    .frame(width: 38, height: 38)
-                    .zIndex(1)
-                    previewDot(color: isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), size: 28)
-                }
-                .frame(height: 48)
-                .frame(maxWidth: .infinity)
+                Image(systemName: "sparkles")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(P.canopy)
+                    .frame(height: 48)
+                    .frame(maxWidth: .infinity)
 
                 Text(copied ? CustomAvatarPromptCatalog.copiedButtonTitle : CustomAvatarPromptCatalog.cardTitle)
                     .font(.system(size: 12.5, weight: .medium))
@@ -2373,16 +2298,6 @@ struct CreateCustomAvatarsCard: View {
         .onDisappear { resetTask?.cancel() }
         .xdiveTooltip(CustomAvatarPromptCatalog.buttonTitle)
         .accessibilityLabel(CustomAvatarPromptCatalog.buttonTitle)
-    }
-
-    private func previewDot(color: Color, size: CGFloat) -> some View {
-        Circle()
-            .fill(color)
-            .overlay(
-                Circle()
-                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.75)
-            )
-            .frame(width: size, height: size)
     }
 
     func copyPromptToClipboard() {

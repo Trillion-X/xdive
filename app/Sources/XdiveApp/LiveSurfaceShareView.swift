@@ -1669,7 +1669,7 @@ struct LiveSurfaceShareView: View {
 
             if controller.actorGrants.isEmpty {
                 HStack(spacing: 10) {
-                    SettingsSidebarIconTile(symbol: "person.2", selected: false, size: 28)
+                    SettingsIcon(symbol: "person.2", selected: false, size: 28)
                     Text("Everyone with a link uses the default permissions above.")
                         .font(T.callout)
                         .foregroundStyle(P.ink2)
@@ -2036,7 +2036,7 @@ private struct ActorAccessRuleRow: View {
                         provider: provider
                     )
                 } else {
-                    SettingsSidebarIconTile(
+                    SettingsIcon(
                         symbol: rule.audienceKind == .group ? "person.3.fill" : (rule.audienceKind == .anyone ? "globe" : "person.fill"),
                         selected: false,
                         size: 24

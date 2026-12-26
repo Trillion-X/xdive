@@ -9,6 +9,15 @@ import XdiveCore
 @testable import XdiveApp
 
 @Suite(.serialized) struct SettingsHelpAndStylesTests {
+    @MainActor @Test func iconsHaveNoTileBehindThem() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let view = SettingsIcon(symbol: "minus", selected: true).environment(\.colorScheme, scheme)
+            let image = try #require(ImageRenderer(content: view).cgImage)
+            let pixels = NSBitmapImageRep(cgImage: image)
+            #expect(pixels.colorAt(x: image.width / 2, y: 3)?.alphaComponent == 0)
+        }
+    }
+
     /// As a window draws it, not as `ImageRenderer` does: macOS 15 squeezed the strip of colour into the track there, so on and off
     /// looked alike.
     @MainActor @Test func aSwitchIsRedAllOverWhenItIsOnAndNowhereWhenItIsOff() throws {
