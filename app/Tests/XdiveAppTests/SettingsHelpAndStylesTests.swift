@@ -28,7 +28,7 @@ import XdiveCore
     }
 
     @MainActor @Test func iconsHaveNoTileBehindThem() throws {
-        for pane in SettingsView.Pane.allCases { #expect(!pane.iconSymbol.contains(".circle")) }
+        for pane in SettingsView.Pane.allCases { #expect(!pane.iconSymbol.split(separator: ".").contains("circle")) }
         for scheme in [ColorScheme.light, .dark] {
             let view = SettingsIcon(symbol: "minus", selected: true).environment(\.colorScheme, scheme)
             let image = try #require(ImageRenderer(content: view).cgImage)
