@@ -465,10 +465,6 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
-      "symbol": "SpeechRecognitionSection",
-      "part_of": "screen:xdive/pane-voice"
-    },
-    {
       "symbol": "StepGlyph",
       "part_of": "screen:xdive/menu-bar-popover"
     },

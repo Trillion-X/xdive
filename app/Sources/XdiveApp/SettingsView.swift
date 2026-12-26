@@ -135,22 +135,10 @@ enum SettingsHelpCatalog {
         summary: "Opens while you hold the push-to-talk shortcut, or stays open while Live is on. Unplugged devices fall back to the system default."
     )
 
-    static let voiceLocal = SettingHelpContent(
-        id: "settings.voice-local",
-        title: "Voice stays on this computer",
-        summary: "Turns your speech into words locally right on this computer so no audio leaves your device. Local speech works with Live streaming (cascaded_duplex) without sending audio off this computer."
-    )
-
     static let voiceLanguage = SettingHelpContent(
         id: "settings.voice-language",
         title: "Spoken language",
         summary: "The language you speak. Used by speech recognition and passed to the model so it reads your requests accurately."
-    )
-
-    static let speechRecognition = SettingHelpContent(
-        id: "settings.speech-recognition",
-        title: "Speech recognition",
-        summary: "Pick an on-device model on this computer, or use Cloud transcription when a cloud speech API key is saved."
     )
 
     static let longHorizonMemory = SettingHelpContent(
