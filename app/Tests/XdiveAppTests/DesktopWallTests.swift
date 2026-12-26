@@ -22,9 +22,11 @@ final class PretendMac: VirtualDisplayBackend, ActorSurfaceCaptureBackend, Surfa
 
     private let lock = NSLock()
     private var next: CGDirectDisplayID = 9000
-    private(set) var asked: [(id: String, edge: Int, fps: Int)] = []
+    private var asks: [(id: String, edge: Int, fps: Int)] = []
     private var stopped = 0
-    var running: Int { lock.withLock { asked.count - stopped } }
+    /// The pictures are asked for on other threads while a test looks here.
+    var asked: [(id: String, edge: Int, fps: Int)] { lock.withLock { asks } }
+    var running: Int { lock.withLock { asks.count - stopped } }
     var isAvailable: Bool { true }
     var hasScreenRecordingAccess: Bool { true }
 
@@ -41,7 +43,7 @@ final class PretendMac: VirtualDisplayBackend, ActorSurfaceCaptureBackend, Surfa
                            onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? { nil }
     func startDisplayStream(actorID: String, displayID: CGDirectDisplayID, label: String, maxEdgePx: Int, maxFPS: Int,
                             onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? {
-        lock.withLock { asked.append((actorID, maxEdgePx, maxFPS)) }
+        lock.withLock { asks.append((actorID, maxEdgePx, maxFPS)) }
         onFrame(ActorSurfaceFrame(actorID: actorID, providerID: "virtual_display", image: Self.picture(label), appName: label, displayID: displayID))
         return ActorSurfaceStreamToken { [self] in lock.withLock { stopped += 1 } }
     }
