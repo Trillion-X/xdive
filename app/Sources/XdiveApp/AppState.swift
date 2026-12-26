@@ -1732,11 +1732,27 @@ final class AppState: ObservableObject {
 
     /// Somebody would get something whom the person hasn't agreed to: it ends here, and they are asked.
     private func holdForTheYes() {
-        let isWanted = self.isWanted  // before Live ends
-        session?.close()
+        let isWanted = self.isWanted || listening || recovery.open
+        connectionAttempt = UUID()
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        let old = session
         session = nil
         status = .off
-        if live { endLive(notify: false) }
+        // Even a released key can have a complete utterance waiting for a reconnect.
+        // Don't use cancelListening here. A held shortcut can leave it listening.
+        if live { endLive(notify: false, keepsLastWords: false) }
+        if listening { closeMicrophone() }
+        question = Question(number: question.number + 1)
+        MainActor.assumeIsolated { overlay.hand.drop() }
+        voiceCaptureMode = .idle
+        dictationAutoSendRequested = false
+        dictationDraftText = ""
+        dictationFinalEvent = nil
+        liveVoicePartialText = ""
+        recovery.finish()
+        overlay.model.set(state: .idle)
+        old?.close()
         askForTheYes(isWanted: isWanted)
     }
 
@@ -1869,6 +1885,7 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        guard !needsDisclosure || disclosureAccepted else { return }
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
@@ -2133,10 +2150,6 @@ final class AppState: ObservableObject {
         }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
-            self.status = .connected
-            self.syncVoiceVolume()
-            // Turned while the service was away, the switch counts, too. Nil, and nothing is sent: they never touched it.
-            self.syncVoiceSettings(speakReplies: self.defaults.object(forKey: "voiceOn") as? Bool)
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
             self.brainGoesTo = created.goes_to ?? [:]
@@ -2145,6 +2158,9 @@ final class AppState: ObservableObject {
             // before anything is sent, and ask with the name of who gets it.
             // Queued requests wait for the answer.
             guard self.disclosureAccepted else { return self.holdForTheYes() }
+            self.status = .connected
+            self.syncVoiceVolume()
+            self.syncVoiceSettings(speakReplies: self.defaults.object(forKey: "voiceOn") as? Bool)
             self.watchLinks.removeAll()  // task ids restart with each brain session
             self.voices = created.speaks == true ? created.voices ?? [] : []
             self.sendAgentVoices()
@@ -3632,10 +3648,16 @@ final class AppState: ObservableObject {
             self.noteAudio(gen, at: self.audioClock())  // a muted microphone still works: never a stall
             if self.isMicMuted { return }
             if requiresLive && !self.live { return }
+            // Take the destination and keep a sample in the same generation. A late
+            // callback can never append to the next capture or use its new session.
+            self.audioWatchLock.lock()
+            guard self.audioGeneration == gen else { self.audioWatchLock.unlock(); return }
+            let destination = self.status == .connected ? self.session : nil
             self.audioSeq &+= 1
-            // Paused: the session only listens for its resume words, and nothing is kept to send later.
+            let seq = self.audioSeq
             if !self.listeningOff { self.recovery.append(c) }
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            self.audioWatchLock.unlock()
+            destination?.sendAudio(c, seq: seq)
         }
         stopAudioWatch?()
         stopAudioWatch = startAudioWatch { [weak self] in self?.checkMicrophoneAudio() }
@@ -4281,7 +4303,7 @@ final class AppState: ObservableObject {
     /// A brain that connected after a restart that cut the open push-to-talk utterance gets its audio again from the
     /// first sample, then its end if the key was let go meanwhile, so the words said in the gap arrive exactly once.
     func replayUtterance(to s: ClientSession) {
-        guard recovery.open else { return }
+        guard disclosureAccepted, session === s, recovery.open else { return }
         if recovery.isDictation {  // before the audio, so a pause in it never ends the dictation
             sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("turn_dictate")]))
         }
