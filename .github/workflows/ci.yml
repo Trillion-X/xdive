@@ -1,6 +1,6 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
-# a short, stable required check: lint, schema, python-*,
+# a short, stable required check: lint, schema, python-*, service,
 # swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
@@ -69,6 +69,17 @@ jobs:
           python-version: "3.12"
       - name: Tests of the build scripts and tools
         run: make ci-python
+
+  service:
+    name: service
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The service's engines, then its tests
+        run: make ci-service
 
   swift:
     name: swift

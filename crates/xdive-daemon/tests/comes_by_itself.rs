@@ -297,6 +297,7 @@ fn what_an_ai_says_to_another_is_never_the_persons_voice() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "only macOS tells the service which program a connection belongs to, see src/programs.rs")]
 fn an_ai_that_xdive_started_says_hi_and_can_be_written_to() {
     let service = Service::start("first");
     let works = folder("its-own", &a_turn(&service, "chat-new", "Hi Sam!", ":"));
@@ -319,6 +320,7 @@ fn an_ai_that_xdive_started_says_hi_and_can_be_written_to() {
 
 /// "I'm up here when you need me." It is, also after xdive was closed, until the person takes it out.
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "only macOS tells the service which program a connection belongs to, see src/programs.rs")]
 fn whom_the_person_calls_stays_in_the_room() {
     let service = Service::start("stays");
     let hello = folder("hello", &a_turn(&service, "chat-hello", "Hi Sam!", ":"));
@@ -387,6 +389,7 @@ fn whom_the_person_calls_stays_in_the_room() {
 
 /// Each turn of an AI that xdive starts has a connection of its own. What is said to it meanwhile still waits for its turn.
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "only macOS tells the service which program a connection belongs to, see src/programs.rs")]
 fn what_is_said_to_it_while_it_works_comes_after() {
     let service = Service::start_with("after", true);
     let works = folder("works", &a_turn(&service, "chat-works", "One moment.", ":"));

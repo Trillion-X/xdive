@@ -61,10 +61,8 @@ test-swift:
 clean:
 	rm -rf .tools/venv app/build app/.build build/dmg dist
 
-# The parts of the service that need no screen.
 .PHONY: test-rust
-test-rust:
-	cd crates/xdive-daemon && cargo test --release --no-fail-fast -- --skip overlay --skip panel --skip virtual_display --skip banner
+test-rust: ci-service
 
 # ---------------------------------------------------------------- CI gate (CONTRIBUTING.md: The merge gate)
 # `make ci` runs what CI runs, in this order, and stops at the first problem.
@@ -80,9 +78,9 @@ PYTEST_ARGS := -p no:cacheprovider --basetemp .scratch/pytest-tmp
 GATE_PY = $(firstword $(wildcard $(TPY)/python) python3)
 LEAK_SCAN = $(GATE_PY) scripts/ci/gate.py leaks
 
-.PHONY: ci tools fmt ci-lint ci-style ci-schema ci-python ci-swift ci-swift-lint ci-security ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
+.PHONY: ci tools fmt ci-lint ci-style ci-schema ci-python ci-service ci-swift ci-swift-lint ci-security ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
 
-ci: ci-lint ci-schema ci-python ci-swift ci-security
+ci: ci-lint ci-schema ci-python ci-service ci-swift ci-security
 	@echo "make ci: PASS"
 
 CI_TOOLS := tools-python tools-gitleaks tools-actionlint tools-cargo-deny
@@ -112,6 +110,11 @@ ci-schema: tools-python
 ci-python: tools-python
 	@mkdir -p .scratch
 	$(TPY)/python -m pytest $(PYTEST_ARGS)
+
+# The service's own tests, with the engines it loads. What needs macOS or a model says so beside its test.
+ci-service:
+	scripts/build_native_engines.sh --for-tests
+	cd crates/xdive-daemon && cargo test --locked --no-fail-fast
 
 # A bare @State attribute fails to build with the macOS 27 SDK under Command
 # Line Tools (it is a macro there whose plugin ships only with Xcode, #386).

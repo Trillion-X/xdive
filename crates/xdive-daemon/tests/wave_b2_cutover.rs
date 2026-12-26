@@ -266,6 +266,7 @@ fn only_the_persons_app_answers_for_them() {
 // ================================================================== TEST 1: WeSpeaker ONNX + profile_voice_enroll
 
 #[test]
+#[ignore = "needs ~/.xdive/models/wespeaker_resnet34.onnx, which is not in this repository"]
 fn wave_b2_wespeaker_resnet34_onnx_embedding_and_profile_voice_enroll() {
     let dir = temp_dir("wespeaker");
     let mut handle = start_daemon(&dir);
@@ -1188,6 +1189,7 @@ fn a_voice(dir: &Path) -> Arc<AtomicBool> {
 /// A chat that runs already has none of our tools, so its AI runs a command. That makes it the AI it is with them, and it is here
 /// for as long as its own program runs, not only while the command does.
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "only macOS tells the service which program a connection belongs to, see src/programs.rs")]
 fn an_ai_of_a_chat_that_runs_already_comes_by_a_command_and_stays() {
     let dir = temp_dir("hand");
     let own = dir.join(".xdive");

@@ -1223,6 +1223,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "only macOS tells the service which program a connection belongs to, see src/programs.rs")]
     fn two_windows_of_one_program_keep_their_own_names_when_xdive_starts_again() {
         let state = state("windows");
         let dir = state.data_dir_resolved();

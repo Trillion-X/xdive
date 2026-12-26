@@ -121,8 +121,7 @@ static NEXT_SPAWNED_PEER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 // ------------------------------------------------------------------ POSIX dynamic library loader
 
-const RTLD_LOCAL: c_int = libc::RTLD_LOCAL;
-const RTLD_NOW: c_int = 0x2;
+use libc::{RTLD_LOCAL, RTLD_NOW};
 
 extern "C" {
     fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;

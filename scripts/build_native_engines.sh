@@ -8,6 +8,7 @@
 #   scripts/build_native_engines.sh                   build the dylibs + xdive-daemon in place
 #   scripts/build_native_engines.sh --stage APP       build and stage into APP/Contents/{Frameworks,MacOS}
 #   scripts/build_native_engines.sh --verify-only     verify existing release artifacts have @rpath & 0 leaks
+#   scripts/build_native_engines.sh --for-tests       only the dylibs, where the service's tests find them (also on Linux)
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,6 +17,7 @@ HOME_P="$(cd "$HOME" && pwd -P)"
 
 STAGE_APP=""
 VERIFY_ONLY=0
+FOR_TESTS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --stage)
@@ -26,8 +28,11 @@ while [ $# -gt 0 ]; do
     --verify-only)
       VERIFY_ONLY=1
       ;;
+    --for-tests)
+      FOR_TESTS=1
+      ;;
     -h|--help)
-      sed -n '2,12p' "$0"
+      sed -n '2,13p' "$0"
       exit 0
       ;;
     *)
@@ -60,6 +65,22 @@ tools/actor-rows-from-ai-sessions/do-work/rust:libactor_discovery.dylib
 tools/decide-when-a-person-finished-talking/do-work/rust:libturn_detector.dylib
 tools/person-profile/do-work/rust:libperson_profile.dylib
 "
+
+if [ "$FOR_TESTS" = 1 ]; then
+  for entry in $ENGINES; do
+    name="${entry##*:}"
+    target="$ROOT/${entry%%:*}/target"
+    step "Building $name for the tests"
+    if [ "$(uname)" = Darwin ]; then # in place, so a debug build never lies where a release looks
+      cargo build --quiet --release --manifest-path "$ROOT/${entry%%:*}/Cargo.toml" --target-dir "$target"
+    else
+      cargo build --quiet --manifest-path "$ROOT/${entry%%:*}/Cargo.toml" --target-dir "$target"
+      mkdir -p "$target/release"
+      cp -f "$target/debug/${name%.dylib}.so" "$target/release/$name" # the service asks for the Mac's name
+    fi
+  done
+  exit 0
+fi
 
 build_one_dylib() {
   rel_dir="$1"

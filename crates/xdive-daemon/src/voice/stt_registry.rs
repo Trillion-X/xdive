@@ -430,8 +430,7 @@ mod ane_bridge {
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
 
-    const RTLD_NOW: c_int = 0x2;
-    const RTLD_LOCAL: c_int = 0x4;
+    use libc::{RTLD_LOCAL, RTLD_NOW};
     const TRANSCRIBE_BUF_CAP: usize = 65_536;
     const DYLIB_NAME: &str = "libxdive_parakeet_ane.dylib";
     const DEV_BUILD_REL: &str =

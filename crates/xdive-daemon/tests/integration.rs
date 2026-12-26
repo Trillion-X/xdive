@@ -141,6 +141,7 @@ fn status_hello_and_http_health() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "only macOS tells the service which program a connection belongs to, see src/programs.rs")]
 fn nobody_speaks_for_another_ai() {
     let h = TempHarness::start(false);
     let ask = |client: String| send_socket(h.sock(), &json!({ "op": "whoami", "client": client, "chat": { "CODEX_SESSION_ID": "chat-1" } }));
