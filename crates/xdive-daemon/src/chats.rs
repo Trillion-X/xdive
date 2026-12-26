@@ -60,11 +60,12 @@ impl Place {
     }
 
     /// Did xdive start this AI itself? One that such an AI started for its own work is not meant.
-    fn is_started_here(&self, rows: &[Value]) -> bool {
-        let Some(at) = self.inside.iter().position(|program| crate::wake::is_started_here(program.pid)) else { return false };
+    fn started_here(&self, rows: &[Value]) -> (bool, Option<String>) {
+        let running = self.inside.iter().enumerate().find_map(|(at, program)| Some((at, crate::wake::started_here(program.pid)?)));
+        let Some((at, who)) = running else { return (false, None) };
         let mut ais: Vec<Option<&str>> = self.inside[..=at].iter().map(|program| ai_of(program, rows)?["id"].as_str()).collect();
         ais.dedup();
-        ais.into_iter().flatten().count() < 2
+        if ais.into_iter().flatten().count() < 2 { (true, who) } else { (false, None) }
     }
 
     /// Is this app still around it? Where nobody can tell, it is.
@@ -566,6 +567,10 @@ impl DaemonState {
         let program = program_of(&place, rows);
         let id = |row: Option<&Value>| row.and_then(|row| row["id"].as_str()).map(String::from);
         let tells = program.is_some_and(|row| row["session_call_keys"].is_object());
+        let (started, owner) = place.started_here(rows);
+        if let Some(key) = owner {
+            own.insert(0, key);
+        }
         let choosing = own.is_empty().then(|| held(&self.chats().choosing));
         if own.is_empty() {
             let this = format!("client:{client}");
@@ -626,7 +631,7 @@ impl DaemonState {
             ("parent".to_string(), json!(started_in)),
         ]);
         let holder = place.inside.first().map(|program| program.pid);
-        let we_run_it = place.is_started_here(rows) || before.as_ref().is_some_and(|seat| seat.we_run_it);
+        let we_run_it = started || before.as_ref().is_some_and(|seat| seat.we_run_it);
         let is_new_here = {
             let mut seats = held(&self.chats().seats);
             let now = seats.get(client);
@@ -741,6 +746,10 @@ fn join(a: Value, b: Value) -> Value {
         order => order.is_gt(),
     };
     let (mut main, mut other) = if b_is_main { (b, a) } else { (a, b) };
+    // An added AI keeps its cursor id even while a connection is speaking for it.
+    if text(&main, "canonical_key").starts_with("peer:") {
+        main["id"] = main["canonical_key"].clone();
+    }
     let more = other["connections"].take();
     if let (Some(all), Value::Array(more)) = (main["connections"].as_array_mut(), more) {
         all.extend(more);
@@ -1245,6 +1254,37 @@ mod tests {
     }
 
     #[test]
+    fn an_added_program_connects_as_itself_before_it_reports_its_chat() {
+        let state = state("added");
+        let dir = state.data_dir_resolved();
+        let command = "/bin/sh -c 'echo $$ > pid; while [ ! -e go ]; do sleep 0.02; done'";
+        state.add_custom_adapter(&json!({"id": "custom-test", "harness_kind": "turn", "name": "Test", "command": command})).unwrap();
+        let added = state.spawn_peer(json!({"adapter_id": "custom-test", "harness_kind": "turn", "name": "Ada", "workdir": dir}).as_object().unwrap()).unwrap();
+        let id = added["peer"]["id"].as_str().unwrap();
+        let before = list(&state)[0].clone();
+        state.dispatch_wake_or_steer(&[id.to_string()], "hello", "text");
+        let until = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(dir.join("pid")).ok().and_then(|s| s.trim().parse().ok()) {
+                break pid;
+            }
+            assert!(Instant::now() < until, "the program never started");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let client = "mcp_rust_1a_900730";
+        sit(&state, client, "claude-code", pid);
+        let rows = list(&state);
+        std::fs::write(dir.join("go"), "").unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(state.chats().key_of(client).as_deref(), Some(id));
+        for field in ["id", "canonical_key", "name", "avatar_seed", "voice"] {
+            assert_eq!(rows[0][field], before[field], "{field}");
+        }
+        state.stop_peer(id).unwrap();
+        assert!(list(&state).is_empty());
+    }
+
+    #[test]
     fn an_ai_that_xdive_runs_is_here_between_its_turns() {
         // Nobody else stays in the list once the connection has ended.
         let dir = std::env::temp_dir().join(format!("xdive-chats-turns-{}", std::process::id()));
@@ -1252,7 +1292,7 @@ mod tests {
         let state = DaemonState::new(DaemonConfig { enable_native_engines: false, listener_ttl_s: -1.0, auto_approve_rules_path: dir.join("auto-approve-rules.json"), ..Default::default() });
         let program = |(n, name): (u32, &str)| Program { pid: n, names: [name.to_string(), name.to_string()], ..Default::default() };
         let [ours, theirs, helper] = ["mcp_rust_1a_900721", "mcp_rust_1b_900722", "mcp_rust_1d_900727"];
-        let turn = crate::wake::Runs::now(900723);
+        let turn = crate::wake::Runs::now(900723, None);
         // One that xdive started, one that the person runs, and one that the first started for its own work.
         for (client, session, inside) in [
             (ours, "s1", vec![(900723, "claude"), (900725, DAEMON_NAME)]),

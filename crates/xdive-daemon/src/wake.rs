@@ -6,7 +6,7 @@
 //! zero extra Cargo dependencies.
 
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -2210,6 +2210,13 @@ impl SubprocessResult {
         Some(words).filter(|words| !words.is_empty())
     }
 
+    /// The first turn can write both a chat id and an answer, sometimes on separate lines.
+    pub(crate) fn first_answer(&self) -> Option<String> {
+        let places = ["item.text", "result", "text", "message", "response"].map(String::from);
+        let said = json_in(&self.stdout);
+        if said.is_empty() { self.answer(&Value::Null) } else { words_at(&said, &places) }
+    }
+
     /// Why it didn't work, in words a person can read (`failures` in `wake.json`). Nothing when it did.
     pub fn why_not(&self, ok_codes: &[i32], rules: &Value) -> Option<String> {
         let said = json_in(&self.stdout);
@@ -2304,27 +2311,27 @@ pub fn run_limit(rules: &Value, somebody_waits: bool) -> Duration {
 }
 
 /// The programs that xdive has started and that still run.
-static STARTED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static STARTED: Mutex<BTreeMap<u32, Option<String>>> = Mutex::new(BTreeMap::new());
 
 /// Held for as long as a program that xdive started runs.
 pub(crate) struct Runs(u32);
 
 impl Runs {
-    pub(crate) fn now(pid: u32) -> Self {
-        STARTED.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+    pub(crate) fn now(pid: u32, who: Option<&str>) -> Self {
+        STARTED.lock().unwrap_or_else(|e| e.into_inner()).insert(pid, who.map(String::from));
         Self(pid)
     }
 }
 
 impl Drop for Runs {
     fn drop(&mut self) {
-        STARTED.lock().unwrap_or_else(|e| e.into_inner()).retain(|pid| *pid != self.0);
+        STARTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
     }
 }
 
-/// Did xdive start this program, and does it still run?
-pub(crate) fn is_started_here(pid: u32) -> bool {
-    STARTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&pid)
+/// A first call can run before it has a name. An AI the person added has one already.
+pub(crate) fn started_here(pid: u32) -> Option<Option<String>> {
+    STARTED.lock().unwrap_or_else(|e| e.into_inner()).get(&pid).cloned()
 }
 
 /// Execute `argv` with `stdin_text` on stdin, enforcing `timeout` without shell interpolation. It works in `folder`, when there
@@ -2336,6 +2343,13 @@ pub fn run_subprocess_once(
     extra_path: Option<&str>,
     folder: Option<&Path>,
 ) -> SubprocessResult {
+    run_for(argv, stdin_text, timeout, extra_path, folder, None, None)
+}
+
+pub(crate) fn run_for(
+    argv: &[String], mut stdin_text: Option<&str>, timeout: Duration, extra_path: Option<&str>,
+    folder: Option<&Path>, who: Option<&str>, own: Option<&Value>,
+) -> SubprocessResult {
     if argv.is_empty() || argv[0].trim().is_empty() {
         return SubprocessResult {
             exit_code: None,
@@ -2346,12 +2360,20 @@ pub fn run_subprocess_once(
         };
     }
     let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .stdin(if stdin_text.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+    cmd.args(&argv[1..]);
+    if let Some(own) = own {
+        // A command of the person's own gets only the key they chose for it.
+        for (name, _) in env::vars_os() {
+            let shown = name.to_string_lossy();
+            if shown.ends_with("_API_KEY") && Some(shown.as_ref()) != own["api_key_env"].as_str() {
+                cmd.env_remove(name);
+            }
+        }
+        if !argv.iter().any(|word| word == "-") {
+            cmd.arg(stdin_text.take().unwrap_or_default());
+        }
+    }
+    cmd.stdin(if stdin_text.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(p) = extra_path.filter(|s| !s.is_empty()) {
@@ -2372,7 +2394,7 @@ pub fn run_subprocess_once(
             };
         }
     };
-    let _runs = Runs::now(child.id());
+    let _runs = Runs::now(child.id(), who);
 
     if let Some(input) = stdin_text {
         if let Some(mut stdin) = child.stdin.take() {

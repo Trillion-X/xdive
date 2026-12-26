@@ -1113,6 +1113,9 @@ pub fn dispatch_op(
                     "engine": "rust:kokoro",
                 }));
             }
+            // Use the same cursor and volume when the program speaks over its own connection.
+            let added = client.and_then(|id| state.chats().key_of(id)).filter(|key| key.starts_with("peer:"));
+            let client = added.as_deref().or(client);
             if state.is_actor_muted(client) {
                 return Ok(json!({
                     "ok": true,

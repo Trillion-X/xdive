@@ -426,3 +426,169 @@ fn every_ai_speaks_in_its_own_voice_or_in_the_one_the_person_chose() {
     assert_eq!(json!(say("two", None)), two["voice"]);
     assert_eq!(service.ask(json!({ "op": "actor_rename", "voice": "bm_george" })), json!({ "error": "peer id is required" }));
 }
+
+impl Service {
+    fn add(&self, work: &Path) -> String {
+        let added = self.ask(json!({
+            "op": "peer_spawn", "harness_kind": "turn", "adapter_id": "claude-code", "name": "Ada", "workdir": work
+        }));
+        added["value"]["peer"]["id"].as_str().unwrap_or_else(|| panic!("{added}")).to_string()
+    }
+
+    fn ada(&self, id: &str) -> Value {
+        let rows = self.rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!((&row["canonical_key"], &row["name"]), (&json!(id), &json!("Ada")));
+        row.clone()
+    }
+
+    fn answer(&self, id: &str, words: &str) {
+        let shown = self.next_shown(LONG_ENOUGH).expect("its answer");
+        assert_eq!((&shown["actor_id"], &shown["speaker_name"], &shown["text"]), (&json!(id), &json!("Ada"), &json!(words)));
+    }
+}
+
+const FIRST: &str = r#"echo '{"session_id":"chat-ada","result":"Got it."}'"#;
+
+fn goes_on(name: &str, reopen: bool) {
+    let mut service = Service::start(name);
+    let work = folder(name, FIRST);
+    let id = service.add(&work);
+    service.write_to(&id, "Remember seven.");
+    service.answer(&id, "Got it.");
+    assert_eq!(did(&work), format!("{}\n{}\n--print\n--output-format\njson\n[voice] Remember seven.", work.display(), allowed()));
+    let first = service.ada(&id);
+    assert_eq!(first["session_id"], "chat-ada");
+    assert_eq!(json!(service.next_spoken().1), first["voice"]);
+    if reopen {
+        drop(service);
+        service = Service::start(name);
+    }
+    folder(name, "echo Seven.");
+    service.speaks_replies(json!(false));
+    service.write_to(&id, "Which number?");
+    service.answer(&id, "Seven.");
+    assert_eq!(did(&work), format!("{}\n--resume\nchat-ada\n{}\n--print\n[voice] Which number?", work.display(), allowed()));
+    let again = service.ada(&id);
+    for field in ["voice", "avatar_seed", "session_id"] {
+        assert!(first[field].is_string() && first[field] == again[field], "{first} {again}");
+    }
+    assert!(service.spoken.recv_timeout(Duration::from_millis(500)).is_err());
+}
+
+#[test]
+fn an_added_ai_keeps_its_chat() {
+    goes_on("added", false);
+}
+
+#[test]
+fn an_added_ai_keeps_its_chat_after_a_restart() {
+    goes_on("reopened", true);
+}
+
+#[test]
+fn an_added_ai_starts_again_under_its_name() {
+    let service = Service::start("gone");
+    let work = folder("gone", FIRST);
+    let id = service.add(&work);
+    service.write_to(&id, "Remember seven.");
+    service.answer(&id, "Got it.");
+    folder("gone", r#"case "$1" in --resume) echo 'No conversation found' >&2; exit 1;; *) echo 'Back.';; esac"#);
+    service.write_to(&id, "Are you there?");
+    service.answer(&id, "Back.");
+    assert!(did(&work).contains("\n--session-id\nchat-ada\n"));
+    assert_eq!(service.ada(&id)["session_id"], "chat-ada");
+}
+
+#[test]
+fn an_added_ai_answers_in_order_in_one_chat() {
+    in_order("together", true);
+}
+
+#[test]
+fn an_added_ai_also_waits_without_the_native_engine() {
+    in_order("without", false);
+}
+
+fn in_order(name: &str, native: bool) {
+    let service = Service::start_with(name, native);
+    let work = folder(name, &format!(r#"if [ "$1" = --resume ]; then echo Seven.; else
+touch busy; while [ ! -e go ]; do sleep 0.02; done
+{FIRST}
+fi"#));
+    let id = service.add(&work);
+    service.write_to(&id, "Remember seven.");
+    wait_for(&work.join("busy"));
+    let sent = service.ask(json!({ "op": "actor_steer", "actor_id": id, "text": "Which number?" }));
+    fs::write(work.join("go"), "").unwrap();
+    assert_eq!(sent["value"]["dispatched"][0]["mode"], "coalesced", "{sent}");
+    service.answer(&id, "Got it.");
+    service.answer(&id, "Seven.");
+    assert!(did(&work).contains("\n--resume\nchat-ada\n"));
+    assert!(did(&work).ends_with("[voice] Which number?"));
+    service.ada(&id);
+}
+
+#[test]
+fn an_added_ai_stays_out_when_removed_while_answering() {
+    let service = Service::start_with("removed", true);
+    let work = folder("removed", &format!("touch busy; while [ ! -e go ]; do sleep 0.02; done\n{FIRST}\ntouch over"));
+    let id = service.add(&work);
+    service.write_to(&id, "Remember seven.");
+    wait_for(&work.join("busy"));
+    service.ask(json!({ "op": "actor_steer", "actor_id": id, "text": "Which number?" }));
+    let stopped = service.ask(json!({ "op": "peer_stop", "id": id }));
+    fs::write(work.join("go"), "").unwrap();
+    assert_eq!(stopped["value"]["removed"], true);
+    wait_for(&work.join("over"));
+    assert!(service.rows().is_empty());
+    assert_eq!(service.next_shown(Duration::from_millis(750)), None);
+    assert!(did(&work).ends_with("Remember seven."));
+    drop(service);
+    let service = Service::start("removed");
+    assert!(service.rows().is_empty());
+    let sent = service.ask(json!({ "op": "actor_steer", "actor_id": id, "text": "Still here?" }));
+    assert_eq!(sent["value"]["dispatched"][0]["mode"], "inbox_only", "{sent}");
+}
+
+#[test]
+fn an_added_ai_connects_as_itself() {
+    let service = Service::start("connects");
+    let work = folder("connects", FIRST);
+    let id = service.add(&work);
+    // Only macOS tells us the parent program. Elsewhere the chat has to have reported its id once.
+    if !cfg!(target_os = "macos") {
+        service.write_to(&id, "Remember seven.");
+        service.answer(&id, "Got it.");
+    }
+    folder("connects", &a_turn(&service, "chat-ada", "Hello!", "while [ ! -e go ]; do sleep 0.02; done"));
+    let before = service.ada(&id);
+    service.write_to(&id, "Say hello.");
+    let hello = service.next_shown(LONG_ENOUGH).unwrap();
+    let rows = service.rows();
+    fs::write(work.join("go"), "").unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(hello["speaker_name"], "Ada");
+    assert_eq!(hello["speaker_id"], id);
+    assert_eq!(rows[0]["present"], 1);
+    for field in ["id", "canonical_key", "name", "avatar_seed", "voice"] {
+        assert_eq!(before[field], rows[0][field], "{rows:?}");
+    }
+    wait_until("the chat is saved", || service.ada(&id)["session_id"] == "chat-ada");
+    assert_eq!(service.next_shown(Duration::from_millis(500)), None);
+}
+
+#[test]
+fn an_added_ai_says_why_it_failed_and_can_try_again() {
+    let service = Service::start("retry");
+    let work = folder("retry", "echo 'Sign in first.' >&2; exit 1");
+    let id = service.add(&work);
+    service.write_to(&id, "Say hello.");
+    service.answer(&id, "Claude Code couldn’t answer. Sign in first.");
+    assert!(service.ada(&id)["session_id"].is_null());
+    folder("retry", FIRST);
+    service.write_to(&id, "Try now.");
+    service.answer(&id, "Got it.");
+    assert_eq!(service.ada(&id)["session_id"], "chat-ada");
+}

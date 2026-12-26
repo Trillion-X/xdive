@@ -121,7 +121,7 @@ static NEXT_SPAWNED_PEER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 // ------------------------------------------------------------------ POSIX dynamic library loader
 
-const RTLD_LOCAL: c_int = 0x4;
+const RTLD_LOCAL: c_int = libc::RTLD_LOCAL;
 const RTLD_NOW: c_int = 0x2;
 
 extern "C" {
@@ -295,13 +295,46 @@ impl WakeHearingDylib {
     }
 }
 
-fn wake_mailbox_call(wake: &Option<Arc<WakeHearingDylib>>, req: &Value) -> Value {
+fn wake_mailbox_call(wake: &Option<Arc<WakeHearingDylib>>, inner: &RwLock<InnerState>, req: &Value) -> Value {
     if let Some(w) = wake {
         if let Ok(resp) = w.mailbox_op(req) {
             return resp;
         }
     }
-    json!({ "ok": true, "action": "dispatch" })
+    // Without the library the same chat still has to wait for its turn.
+    let mut guard = inner.write().unwrap_or_else(|e| e.into_inner());
+    let scoped = req["chat"].as_str().unwrap_or_default();
+    let chat = scoped.split_once("::").map_or(scoped, |(_, key)| key);
+    let entry = guard.fallback_mailbox.workers.entry(chat.to_string()).or_insert_with(|| LocalMailboxEntry::new(chat.to_string()));
+    match req["op"].as_str() {
+        Some("enqueue_or_dispatch") if entry.is_busy() => {
+            if req["has_steer"] == true {
+                entry.total_steered += 1;
+                return json!({ "ok": true, "action": "steer" });
+            }
+            entry.pending_words.push(req["words"].as_str().unwrap_or_default().to_string());
+            entry.total_coalesced += 1;
+            json!({ "ok": true, "action": "coalesced" })
+        }
+        Some("finish_dispatch_and_next") => {
+            entry.last_error = req["failed"].as_str().map(String::from);
+            entry.external_busy |= req["blocks_until_turn_complete"] == false;
+            entry.in_flight = !entry.external_busy && entry.last_error.is_none() && !entry.pending_words.is_empty();
+            if entry.in_flight {
+                entry.total_dispatches += 1;
+                let words = std::mem::take(&mut entry.pending_words).join("\n");
+                return json!({ "ok": true, "action": "dispatch_next", "words": words });
+            }
+            json!({ "ok": true, "action": "done" })
+        }
+        Some("enqueue_or_dispatch") => {
+            entry.in_flight = true;
+            entry.started_at_ms = Some(now_epoch_ms());
+            entry.total_dispatches += 1;
+            json!({ "ok": true, "action": "dispatch" })
+        }
+        _ => json!({ "ok": true, "action": "dispatch" }),
+    }
 }
 
 struct TurnRouterDylib {
@@ -2006,6 +2039,16 @@ pub struct SpawnedPeer {
 }
 
 impl SpawnedPeer {
+    /// The program can tell us its chat even if it never connected to use a tool.
+    fn keep_chat(&mut self, stdout: &str, catalog: &[Value], identities: &crate::identities::IdentityStore) -> Result<(), String> {
+        let Some(session) = crate::wake::parse_spawn_output(stdout).filter(|s| crate::wake::is_safe_id(s)) else { return Ok(()) };
+        let app = self.adapter_id.as_deref().unwrap_or(&self.provider);
+        let key = crate::chats::name_of_chat(app, &session, catalog);
+        self.session_id = Some(session);
+        identities.save_spawned_peer(&self.id, &json!(self))?;
+        identities.register_alias(&self.id, &key, "same_chat").map(drop)
+    }
+
     pub fn to_summary_json(&self) -> Value {
         json!({
             "id": self.id,
@@ -2136,7 +2179,7 @@ pub struct DaemonState {
     config: DaemonConfig,
     actual_http_port: RwLock<u16>,
     engines: NativeEngines,
-    inner: RwLock<InnerState>,
+    inner: Arc<RwLock<InnerState>>,
     litert_coreai: Arc<crate::litert_coreai::LiteRtHandle>,
     first_words: crate::voice::first_words::FirstWords,
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
@@ -2280,7 +2323,7 @@ impl DaemonState {
             config,
             actual_http_port: RwLock::new(initial_port),
             engines,
-            inner: RwLock::new(InnerState {
+            inner: Arc::new(RwLock::new(InnerState {
                 listeners: BTreeMap::new(),
                 spawned_peers: init_spawned_peers,
                 actor_roles: BTreeMap::new(),
@@ -2317,7 +2360,7 @@ impl DaemonState {
                 active_profile_id: init_active_profile,
                 voice_gate_enabled: init_voice_gate,
                 byo_models_store: init_byo_store,
-            }),
+            })),
             litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             first_words: Default::default(),
             tts_echo: Arc::clone(&tts_echo),
@@ -4664,6 +4707,17 @@ impl DaemonState {
             crate::voice::session_ws::allocate_peer_stream(&self.peer_streams, &peer_id);
         }
 
+        // It has a name and a voice before its program first connects.
+        if !has_realtime_cap {
+            self.identities.resolve_or_assign(crate::identities::ResolveIdentityReq {
+                canonical_key: peer.id.clone(),
+                explicit_name: Some(peer.name.clone()),
+                provider: Some(peer.provider.clone()),
+                voices: self.names_and_voices().1.clone(),
+                live_keys: self.all_who_stay(),
+                ..Default::default()
+            }).map_err(DaemonError::Internal)?;
+        }
         if let Ok(val) = serde_json::to_value(&peer) {
             let _ = self.identities.save_spawned_peer(&peer.id, &val);
         }
@@ -4746,10 +4800,13 @@ impl DaemonState {
             return Err(DaemonError::BadRequest("peer_id is required".to_string()));
         }
         let stays = self.who_stays(trimmed_id);
-        let chat = self.chats.key_of(trimmed_id);
+        let chat = self.chats.key_of(trimmed_id).or_else(|| stays.as_ref().map(|peer| peer.id.clone()));
         let (spawned_removed, listener_removed) = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.actor_roles.remove(trimmed_id);
+            if let Some(peer) = &stays {
+                guard.fallback_mailbox.workers.remove(&peer.id);
+            }
             let sr = stays.as_ref().is_some_and(|peer| guard.spawned_peers.remove(&peer.id).is_some());
             // All connections of its chat go, not only this one.
             let before = guard.listeners.len();
@@ -4757,6 +4814,9 @@ impl DaemonState {
             (sr, guard.listeners.len() < before)
         };
         if let Some(peer) = stays {
+            if let Some(wake) = &self.engines.wake_hearing {
+                let _ = wake.mailbox_op(&json!({"op": "reset", "chat": self.scoped_chat(&peer.id)}));
+            }
             self.identities.delete_spawned_peer(&peer.id);
         }
         let (stream_removed, closed_transport) =
@@ -5004,7 +5064,10 @@ impl DaemonState {
                 }
             }
             // A chat that would stay goes, too.
-            let is_it = |peer: &&SpawnedPeer| peer.session_id.is_some() && Self::row_kick_keys(&peer.to_actor_row(false)).iter().any(|key| all_keys.contains(key));
+            let is_it = |peer: &&SpawnedPeer| {
+                (peer.session_id.is_some() || peer.harness_kind == "turn")
+                    && Self::row_kick_keys(&peer.to_actor_row(false)).iter().any(|key| all_keys.contains(key))
+            };
             let stays: Vec<String> = guard.spawned_peers.values().filter(is_it).map(|peer| peer.id.clone()).collect();
             for id in stays {
                 guard.spawned_peers.remove(&id);
@@ -5811,7 +5874,7 @@ impl DaemonState {
 
     /// Direct raw wrapper for `libwake_hearing_engine.dylib` `wake_mailbox_op_json` (with fallback).
     pub fn wake_mailbox_raw(&self, req: &Value) -> Value {
-        wake_mailbox_call(&self.engines.wake_hearing, req)
+        wake_mailbox_call(&self.engines.wake_hearing, &self.inner, req)
     }
 
     /// Enriches `where_map` with `T3CODE_THREAD_ID` when a native provider actor (e.g. `agy:<uuid>`,
@@ -6000,303 +6063,88 @@ impl DaemonState {
                 }));
                 continue;
             }
+            let peer = self.who_stays(&actor_id);
+            let mut own = None;
+            let mut harness = None;
+            let mut argv = crate::wake::resolve_command(&where_map, &rules, &catalog, true, None, None);
             if where_map.is_empty() {
-                // Check if this target is a spawned peer (turn-based CLI or streaming peer).
-                let spawned_peer_opt: Option<SpawnedPeer> = {
-                    let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-                    guard
-                        .spawned_peers
-                        .values()
-                        .find(|p| p.id == *raw_target || p.id == actor_id || p.name == *raw_target)
-                        .cloned()
+                let Some(peer) = &peer else {
+                    receipts.push(json!({ "actor_id": actor_id, "mode": "inbox_only", "reason": "no_where_route" }));
+                    continue;
                 };
-                if let Some(peer) = spawned_peer_opt {
-                    let own = peer.adapter_id.as_deref().and_then(|id| self.own_adapter(id));
-                    let own_command = own
+                let adapter = peer.adapter_id.as_deref().unwrap_or(&peer.provider);
+                own = peer.adapter_id.as_deref().and_then(|id| self.own_adapter(id));
+                let own_command = own.as_ref().and_then(|a| a["command"].as_str()).map(split_command).filter(|words| !words.is_empty());
+                let is_own = own_command.is_some();
+                let is_stream = !is_own && (peer.capabilities.iter().any(|c| {
+                    let cl = c.to_ascii_lowercase();
+                    cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
+                }) || peer.harness_kind.eq_ignore_ascii_case("stream"));
+                if is_stream {
+                    let resolved_engine = self
+                        .voice_runtime
+                        .resolve_voice_engine_entry(peer.adapter_id.as_deref());
+                    let is_local_cascade = resolved_engine
                         .as_ref()
-                        .and_then(|a| a["command"].as_str())
-                        .map(split_command)
-                        .filter(|words| !words.is_empty())
-                        .map(|words| words.into_iter().map(Value::String).collect::<Vec<Value>>());
-                    let own_key = own.as_ref().and_then(|a| a["api_key_env"].as_str()).map(String::from);
-                    let is_own = own_command.is_some();
-                    let is_stream = !is_own && (peer.capabilities.iter().any(|c| {
-                        let cl = c.to_ascii_lowercase();
-                        cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
-                    }) || peer.harness_kind.eq_ignore_ascii_case("stream"));
-                    if is_stream {
-                        let resolved_engine = self
-                            .voice_runtime
-                            .resolve_voice_engine_entry(peer.adapter_id.as_deref());
-                        let is_local_cascade = resolved_engine
-                            .as_ref()
-                            .and_then(|e| e.get("wire_dialect").and_then(|v| v.as_str()))
-                            == Some("local_cascade_inproc");
-                        if is_local_cascade {
-                            receipts.push(json!({
-                                "actor_id": peer.id,
-                                "mode": "local_cascade_inproc",
-                                "handled_by": "voice_runtime",
-                            }));
-                        } else {
-                            receipts.push(json!({
-                                "actor_id": peer.id,
-                                "mode": "setup_required",
-                                "reason": if peer.endpoint_url.is_some() {
-                                    "stream_endpoint_unreachable"
-                                } else {
-                                    "no_live_stream_endpoint"
-                                },
-                            }));
-                        }
-                        continue;
-                    }
-
-                    // Turn-based spawned CLI peer: resolve executable & command template purely from
-                    // open DATA (`agent-harnesses.json` `spawn_cmd` / `send_cmd` / `binaries`),
-                    // zero hardcoded `claude`/`codex` branches!
-                    let adapter_key = peer
-                        .adapter_id
-                        .as_deref()
-                        .unwrap_or(&peer.provider)
-                        .to_ascii_lowercase();
-                    let harnesses_doc = self.harnesses_catalog_payload();
-                    let matched_harness = harnesses_doc
-                        .get("harnesses")
-                        .and_then(|v| v.as_array())
-                        .and_then(|arr| {
-                            arr.iter().find(|h| {
-                                let hid = h.get("id").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
-                                let prov = h.get("provider").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
-                                let alias_hit = h
-                                    .get("aliases")
-                                    .and_then(|v| v.as_array())
-                                    .map(|a| a.iter().filter_map(|x| x.as_str()).any(|s| s.eq_ignore_ascii_case(&adapter_key)))
-                                    .unwrap_or(false);
-                                hid == adapter_key || prov == adapter_key || alias_hit
-                            })
-                        });
-
-                    let template_for = |h: &Value| -> Option<Vec<Value>> {
-                        let resumes = peer.session_id.as_deref().is_some_and(|sid| !sid.trim().is_empty());
-                        let send = h.get("send_cmd").and_then(|v| v.as_array()).filter(|_| resumes);
-                        send.or_else(|| h.get("spawn_cmd").and_then(|v| v.as_array())).cloned()
-                    };
-                    let cli_plan: Option<(Vec<String>, bool)> = own_command.or_else(|| matched_harness.and_then(template_for)).and_then(|template| {
-                        let workdir_str = peer
-                            .workdir
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(".");
-                        let first_bin = template.first()?.as_str()?;
-                        let resolved_bin = Self::resolve_binary_path(first_bin, Some(&sp))?;
-                        let mut uses_stdin = false;
-                        let mut argv = Vec::with_capacity(template.len() + 2);
-                        let said = HashMap::from([("project".to_string(), workdir_str.to_string()), ("title".to_string(), peer.name.clone())]);
-                        for (idx, tok) in template.iter().enumerate() {
-                            let s = tok.as_str()?;
-                            if idx == 0 {
-                                argv.push(resolved_bin.to_string_lossy().into_owned());
-                            } else if s == "-" {
-                                uses_stdin = true;
-                                argv.push("-".to_string());
-                            } else if s.starts_with('{') && s.ends_with('}') && !["{project}", "{title}", "{xdive}"].contains(&s) {
-                                if let Some(ref sid) = peer.session_id {
-                                    argv.push(sid.clone());
-                                } else {
-                                    return None;
-                                }
-                            } else {
-                                argv.push(crate::wake::interpolate_template(s, &said, true));
-                            }
-                        }
-                        if !uses_stdin {
-                            argv.push(text.to_string());
-                        }
-                        Some((argv, uses_stdin))
-                    });
-
-                    if let Some((argv, uses_stdin)) = cli_plan {
-                        let peer_id_bg = peer.id.clone();
-                        let volume_bg = self.voice_volume(Some(&peer.id));
-                        let voice_bg = self.who(&peer.id).map(|who| who.voice_id);
-                        let peer_name_bg = peer.name.clone();
-                        let provider_bg = peer.provider.clone();
-                        let workdir_bg = peer.workdir.clone();
-                        let prompt_bg = text.to_string();
-                        let search_path_bg = sp.clone();
-                        let voice_rt = self.voice_runtime().clone();
-                        let http_port = *self.actual_http_port.read().unwrap_or_else(|e| e.into_inner());
-                        let _ = std::thread::Builder::new()
-                            .name(format!("xdive-peer-cli-{}", peer_id_bg))
-                            .spawn(move || {
-                                let bin = &argv[0];
-                                let mut cmd = std::process::Command::new(bin);
-                                cmd.args(&argv[1..]);
-                                if is_own {
-                                    // Only the key it was given, not the keys saved for other companies.
-                                    for (name, _) in std::env::vars_os() {
-                                        let shown = name.to_string_lossy();
-                                        if shown.ends_with("_API_KEY") && Some(shown.as_ref()) != own_key.as_deref() {
-                                            cmd.env_remove(&name);
-                                        }
-                                    }
-                                }
-                                if let Some(ref wd) = workdir_bg {
-                                    if Path::new(wd).is_dir() {
-                                        cmd.current_dir(wd);
-                                    }
-                                }
-                                if !search_path_bg.is_empty() {
-                                    cmd.env("PATH", &search_path_bg);
-                                }
-                                if uses_stdin {
-                                    cmd.stdin(std::process::Stdio::piped())
-                                        .stdout(std::process::Stdio::piped())
-                                        .stderr(std::process::Stdio::piped());
-                                }
-                                let output_res = if uses_stdin {
-                                    cmd.spawn().and_then(|mut child| {
-                                        if let Some(mut stdin) = child.stdin.take() {
-                                            use std::io::Write as _;
-                                            let _ = stdin.write_all(prompt_bg.as_bytes());
-                                        }
-                                        child.wait_with_output()
-                                    })
-                                } else {
-                                    cmd.output()
-                                };
-                                let reply_text = match output_res {
-                                    Ok(out) if out.status.success() => {
-                                        let raw_out = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                                        // Parse JSON output envelopes (e.g. `--output-format json` or JSONL `--json`) cleanly
-                                        if let Ok(v) = serde_json::from_str::<Value>(&raw_out) {
-                                            v.get("result")
-                                                .or_else(|| v.get("text"))
-                                                .or_else(|| v.get("message"))
-                                                .and_then(|x| x.as_str())
-                                                .map(|s| s.trim().to_string())
-                                                .filter(|s| !s.is_empty())
-                                                .unwrap_or(raw_out)
-                                        } else {
-                                            let mut last_msg: Option<String> = None;
-                                            for line in raw_out.lines().rev() {
-                                                if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
-                                                    if let Some(s) = v
-                                                        .get("item")
-                                                        .and_then(|i| i.get("text"))
-                                                        .or_else(|| v.get("result"))
-                                                        .or_else(|| v.get("text"))
-                                                        .and_then(|x| x.as_str())
-                                                        .map(str::trim)
-                                                        .filter(|s| !s.is_empty())
-                                                    {
-                                                        last_msg = Some(s.to_string());
-                                                        break;
-                                                    }
-                                                }
-                                            }
-                                            last_msg.unwrap_or(raw_out)
-                                        }
-                                    }
-                                    Ok(out) => {
-                                        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                                        if err.is_empty() {
-                                            format!("{peer_name_bg} returned status {}", out.status)
-                                        } else {
-                                            err.chars().take(240).collect()
-                                        }
-                                    }
-                                    Err(e) => format!("Could not launch {bin}: {e}"),
-                                };
-                                if reply_text.is_empty() {
-                                    return;
-                                }
-                                let spoken_clip: String = reply_text.chars().take(420).collect();
-                                let msg_id = format!("peer-reply:{}", now_epoch_ms());
-                                let payload = json!({
-                                    "id": msg_id,
-                                    "mine": false,
-                                    "actor_id": peer_id_bg,
-                                    "actor_name": peer_name_bg,
-                                    "speaker_id": peer_id_bg,
-                                    "speaker_name": peer_name_bg,
-                                    "provider": provider_bg,
-                                    "text": reply_text,
-                                    "modality": "voice",
-                                    "partial": false,
-                                });
-                                if let Ok(body) = serde_json::to_string(&payload) {
-                                    if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", http_port)) {
-                                        use std::io::Write as _;
-                                        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
-                                        let req = format!(
-                                            "POST /api/desk/events HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                            body.len(),
-                                            body
-                                        );
-                                        let _ = stream.write_all(req.as_bytes());
-                                    }
-                                }
-                                if voice_rt.voice_settings_get()["speak_replies"] != false {
-                                    let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, voice_bg.as_deref(), volume_bg, false);
-                                }
-                            });
+                        .and_then(|e| e.get("wire_dialect").and_then(|v| v.as_str()))
+                        == Some("local_cascade_inproc");
+                    if is_local_cascade {
                         receipts.push(json!({
                             "actor_id": peer.id,
-                            "mode": "cli_spawned",
-                            "dispatched": true,
+                            "mode": "local_cascade_inproc",
+                            "handled_by": "voice_runtime",
                         }));
-                        continue;
+                    } else {
+                        receipts.push(json!({
+                            "actor_id": peer.id,
+                            "mode": "setup_required",
+                            "reason": if peer.endpoint_url.is_some() {
+                                "stream_endpoint_unreachable"
+                            } else {
+                                "no_live_stream_endpoint"
+                            },
+                        }));
                     }
+                    continue;
+                }
+
+                argv = if let Some(mut words) = own_command {
+                    Self::resolve_binary_path(&words[0], Some(&sp)).map(|bin| {
+                        words[0] = bin.to_string_lossy().into_owned();
+                        let values = HashMap::from([
+                            ("project".to_string(), peer.workdir.clone().unwrap_or_else(|| ".".into())),
+                            ("title".to_string(), peer.name.clone()),
+                        ]);
+                        crate::wake::interpolate_argv(&words, &values, true)
+                    })
+                } else {
+                    own = None;
+                    harness = Some(adapter.to_string());
+                    crate::wake::resolve_spawn_command(&rules, &catalog, peer.workdir.as_deref(), Some(&peer.name), Some(adapter), None, None, None, None, None)
+                };
+                if argv.is_none() {
                     receipts.push(json!({
-                        "actor_id": peer.id,
-                        "mode": "setup_required",
+                        "actor_id": peer.id, "mode": "setup_required",
                         "reason": if is_own { "binary_not_found" } else { "no_command" },
                     }));
                     continue;
                 }
-                receipts.push(json!({
-                    "actor_id": actor_id,
-                    "mode": "inbox_only",
-                    "reason": "no_where_route",
-                }));
-                continue;
             }
-            let route = crate::wake::route_for(&where_map, &rules, &catalog, true, None, None);
-            let argv_opt = crate::wake::resolve_command(&where_map, &rules, &catalog, true, None, None);
-            let steer_opt = crate::wake::resolve_other_command("steer", &where_map, &rules, &catalog, None, None);
-            // Only for a chat that is xdive's own: one of the person's own is never begun a second time.
-            let anew = self.who_stays(&actor_id).and_then(|_| crate::wake::resolve_other_command("anew", &where_map, &rules, &catalog, None, None));
-
-            let Some(argv) = argv_opt else {
-                receipts.push(json!({
-                    "actor_id": actor_id,
-                    "mode": "inbox_only",
-                    "reason": "binary_not_found",
-                }));
+            let Some(argv) = argv else {
+                receipts.push(json!({ "actor_id": actor_id, "mode": "inbox_only", "reason": "binary_not_found" }));
                 continue;
             };
+            let route = crate::wake::route_for(&where_map, &rules, &catalog, true, None, None);
+            let steer_opt = crate::wake::resolve_other_command("steer", &where_map, &rules, &catalog, None, None);
+            let mut anew = peer.as_ref().and_then(|_| crate::wake::resolve_other_command("anew", &where_map, &rules, &catalog, None, None));
 
-            let heard = json!({
-                "text": text,
-                "modality": modality,
-                "heard_at": format!("{}", now_epoch_ms()),
-            });
-            let words = crate::wake::format_wake_message(
-                &heard,
-                &display_name,
-                Some(false),
-                None,
-                None,
-                None,
-                &rules,
-                None,
-            )
-            .get("message")
-            .and_then(|v| v.as_str())
-            .unwrap_or(text)
-            .to_string();
+            let words = if own.is_some() {
+                text.to_string()
+            } else {
+                let heard = json!({ "text": text, "modality": modality, "heard_at": now_epoch_ms().to_string() });
+                let message = crate::wake::format_wake_message(&heard, &display_name, Some(false), None, None, None, &rules, None);
+                message["message"].as_str().unwrap_or(text).to_string()
+            };
 
             let ok_codes: Vec<i32> = route
                 .as_ref()
@@ -6320,19 +6168,22 @@ impl DaemonState {
             }
             let wake_bg = self.engines.wake_hearing.clone();
             let voice_bg = Arc::clone(&self.voice_runtime);
-            let app = route.as_ref().and_then(|route| crate::wake::name_of_app(route["harness_id"].as_str()?, &rules, &catalog));
+            let app = harness.as_deref().or_else(|| route.as_ref()?["harness_id"].as_str()).and_then(|id| crate::wake::name_of_app(id, &rules, &catalog));
+            let inner = Arc::clone(&self.inner);
+            let identities = Arc::clone(&self.identities);
+            let catalog = catalog.clone();
+            let peer_id = peer.map(|peer| peer.id);
             let says = rules["failures"]["says"].as_str().unwrap_or("{why}").replace("{app}", app.as_deref().unwrap_or(&display_name));
             let service_bg = Arc::clone(&self.surfaces_party);
             let actor_bg = actor_id.clone();
             let rules_bg = rules.clone();
-            let scoped_bg = scoped.clone();
             let sp_bg = sp.clone();
             let door = route.as_ref().and_then(|row| row.get("door"))
                 .filter(|_| modality != crate::wake::FROM_AN_AI).cloned();
             let by_command = {
                 let (words, actor_id, key_bg) = (words.clone(), actor_id.clone(), key_bg.clone());
                 move || {
-                    let mb = wake_mailbox_call(&wake_bg, &json!({
+                    let mb = wake_mailbox_call(&wake_bg, &inner, &json!({
                         "op": "enqueue_or_dispatch",
                         "chat": scoped,
                         "words": words,
@@ -6342,32 +6193,18 @@ impl DaemonState {
                         "max_chars": 8000,
                         "include_monotonic_offsets": true,
                     }));
-                    let action = mb
-                        .get("action")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("dispatch")
-                        .to_string();
-
+                    let action = mb["action"].as_str().unwrap_or("dispatch");
                     if action == "coalesced" {
                         return json!({ "actor_id": actor_id, "mode": "coalesced" });
                     }
-
-                    let launch_argv = if action == "steer" {
-                        steer_opt.clone().unwrap_or_else(|| argv.clone())
-                    } else {
-                        mb.get("argv")
-                            .and_then(|v| v.as_array())
-                            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                            .unwrap_or_else(|| argv.clone())
-                    };
-                    let launch_words = mb
-                        .get("words")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&words)
-                        .to_string();
-
                     let is_steer = action == "steer";
-                    let argv_snap = launch_argv.clone();
+                    let launch_argv = if is_steer { steer_opt.unwrap_or(argv) } else { argv };
+                    let launch_words = mb["words"].as_str().unwrap_or(&words).to_string();
+                    let receipt = if own.is_some() {
+                        json!({ "actor_id": actor_id, "mode": "wake", "dispatched": true })
+                    } else {
+                        json!({ "actor_id": actor_id, "mode": if is_steer { "steer" } else { "wake" }, "argv": launch_argv })
+                    };
                     let _ = std::thread::Builder::new()
                         .name(format!("xdive-wake-{}", actor_id.chars().take(16).collect::<String>()))
                         .spawn(move || {
@@ -6375,13 +6212,30 @@ impl DaemonState {
                             let mut todo_words = Some(launch_words);
                             let mut is_first = true;
                             while let Some(w) = todo_words.take() {
+                                // A message can have been queued before the first turn told us which chat to continue.
+                                let mut starting = harness.is_some();
+                                if let Some(id) = &peer_id {
+                                    let session = {
+                                        let guard = inner.read().unwrap_or_else(|e| e.into_inner());
+                                        let Some(peer) = guard.spawned_peers.get(id) else { break };
+                                        peer.session_id.clone()
+                                    };
+                                    if let (Some(app), Some(session)) = (&harness, session) {
+                                        let place = crate::wake::where_for_actor(None, Some(&session), Some(app), None, &rules_bg, &catalog);
+                                        if let Some(next) = crate::wake::resolve_command(&place, &rules_bg, &catalog, true, None, None) {
+                                            todo_argv = next;
+                                            anew = crate::wake::resolve_other_command("anew", &place, &rules_bg, &catalog, None, None);
+                                            starting = false;
+                                        }
+                                    }
+                                }
                                 let sent_ms = now_epoch_ms();
                                 // What was said while it answered it may have heard by listening. Then there is nothing left to send it.
                                 let has_it = !std::mem::take(&mut is_first) && !voice_bg.is_news(&key_bg, &w);
                                 let (res, failed) = if has_it { (None, None) } else {
                                     voice_bg.send_as_message(&key_bg, &w, || {
                                         let (res, failed) = crate::wake::go_on(&todo_argv, anew.as_ref(), |argv| {
-                                            let res = crate::wake::run_subprocess_once(argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref());
+                                            let res = crate::wake::run_for(argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref(), peer_id.as_deref(), own.as_ref());
                                             let failed = res.why_not(&ok_codes, &rules_bg);
                                             (res, failed)
                                         });
@@ -6392,16 +6246,28 @@ impl DaemonState {
                                 if is_steer {
                                     break;
                                 }
+                                if let Some(id) = &peer_id {
+                                    let mut guard = inner.write().unwrap_or_else(|e| e.into_inner());
+                                    // Never put it back, or answer for it, after the person took it out.
+                                    let Some(peer) = guard.spawned_peers.get_mut(id) else { break };
+                                    if let Some(res) = res.as_ref().filter(|_| starting && failed.is_none() && peer.session_id.is_none()) {
+                                        if let Err(why) = peer.keep_chat(&res.stdout, &catalog, &identities) {
+                                            eprintln!("xdive-daemon: could not save the chat of {id}: {why}");
+                                        }
+                                    }
+                                }
                                 // A program that ends before its chat has answered has no answer. One that failed says why.
                                 let answer = match &failed {
                                     Some(why) => Some(says.replace("{why}", why)),
+                                    None if harness.is_some() || own.is_some() => res.as_ref().and_then(crate::wake::SubprocessResult::first_answer),
                                     None => route.as_ref().filter(|_| blocks_until_complete).and_then(|route| res.as_ref()?.answer(route)),
                                 };
                                 let step = wake_mailbox_call(
                                     &wake_bg,
+                                    &inner,
                                     &json!({
                                         "op": "finish_dispatch_and_next",
-                                        "chat": scoped_bg,
+                                        "chat": scoped,
                                         "now_ms": now_epoch_ms(),
                                         "failed": failed,
                                         "blocks_until_turn_complete": blocks_until_complete,
@@ -6411,28 +6277,15 @@ impl DaemonState {
                                 if let (Some(answer), Some(state)) = (answer, service_bg.owner()) {
                                     state.say_its_answer(&actor_bg, &answer, sent_ms, &rules_bg);
                                 }
-                                if step.get("action").and_then(|v| v.as_str()) == Some("dispatch_next") {
-                                    if let Some(next_w) = step.get("words").and_then(|v| v.as_str()) {
-                                        todo_words = Some(next_w.to_string());
-                                    }
-                                    if let Some(next_a) = step.get("argv").and_then(|v| v.as_array()) {
-                                        let parsed: Vec<String> = next_a
-                                            .iter()
-                                            .filter_map(|x| x.as_str().map(String::from))
-                                            .collect();
-                                        if !parsed.is_empty() {
-                                            todo_argv = parsed;
-                                        }
+                                if step["action"] == "dispatch_next" {
+                                    todo_words = step["words"].as_str().map(String::from);
+                                    if let Some(next) = step["argv"].as_array().filter(|args| !args.is_empty()) {
+                                        todo_argv = next.iter().filter_map(|v| v.as_str().map(String::from)).collect();
                                     }
                                 }
                             }
                         });
-
-                    json!({
-                        "actor_id": actor_id,
-                        "mode": if is_steer { "steer" } else { "wake" },
-                        "argv": argv_snap,
-                    })
+                    receipt
                 }
             };
             let Some(door) = door else {
@@ -6541,7 +6394,7 @@ impl DaemonState {
     /// Calls an AI of this app into the room, where it stays when its program has ended, also after xdive starts again. For this
     /// person it is one AI: called again it comes back as who it was.
     pub(crate) fn call_to_stay(&self, project: Option<&str>, harness: &str, words: &str, actor: &str) -> Result<Value, DaemonError> {
-        let is_it = |peer: &&SpawnedPeer| peer.session_id.is_some() && peer.adapter_id.as_deref() == Some(harness) && peer.workdir.as_deref() == project;
+        let is_it = |peer: &&SpawnedPeer| !peer.id.starts_with("peer:") && peer.session_id.is_some() && peer.adapter_id.as_deref() == Some(harness) && peer.workdir.as_deref() == project;
         let was_here = self.inner.read().unwrap_or_else(|e| e.into_inner()).spawned_peers.values().find(is_it).cloned();
         if let Some(peer) = was_here.as_ref().filter(|peer| self.comes_back(peer, words)) {
             return Ok(json!({ "thread_id": peer.session_id, "status": "completed" }));
@@ -7550,7 +7403,7 @@ impl DaemonState {
     pub(crate) fn without_the_gate(config: DaemonConfig) -> Self {
         let mut state = Self::new(config);
         state.engines.action_gate = None;
-        state.inner.get_mut().unwrap().compiled_policy_id = None;
+        state.inner.write().unwrap().compiled_policy_id = None;
         state
     }
 
@@ -10322,7 +10175,7 @@ mod unit_tests {
             spawned["peer"]["id"].as_str().unwrap().to_string()
         };
         let sent = state.dispatch_wake_or_steer(&[add("custom-mine")], "hi there", "text");
-        assert_eq!(sent[0]["mode"], "cli_spawned", "{sent:?}");
+        assert_eq!(sent[0]["mode"], "wake", "{sent:?}");
         for _ in 0..200 {
             if out.exists() {
                 break;
