@@ -2854,6 +2854,13 @@
           ],
           "description": "The same key for this actor across connections and restarts."
         },
+        "at_work": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "true: it works on something. false: it waits for the person. Absent: nobody can tell."
+        },
         "connections": {
           "description": "Every connection its chat has, and id is the one in use.",
           "type": [
