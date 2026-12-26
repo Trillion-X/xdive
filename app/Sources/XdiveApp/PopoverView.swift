@@ -1010,7 +1010,7 @@ struct PopoverView: View {
     }
 
     private var noticesPopoverView: some View {
-        NoticeList { noticeAction($0, $1, $2) }
+        NoticeList(center: NoticeFeed.shared.center) { noticeAction($0, $1, $2) }
             .frame(width: 340)
             .frame(maxHeight: 420)
     }
@@ -1035,12 +1035,17 @@ struct PopoverView: View {
         }
     }
 
-    private struct NoticeList: View {
+    struct NoticeList: View {
+        @ObservedObject var center: NoticeCenter
         let onAction: (NoticeRecord, NoticeAction, String?) -> Void
         @ObservedObject private var icons = AppIcons.shared
 
         var body: some View {
-            NoticeCenterView(center: NoticeFeed.shared.center, faces: .xdive, onAction: onAction)
+            if center.rows.isEmpty {
+                EmptyPlace("Questions and updates from your room appear here.", symbol: "bell", isSmall: true)
+            } else {
+                NoticeCenterView(center: center, faces: .xdive, onAction: onAction)
+            }
         }
     }
 
@@ -1080,7 +1085,9 @@ struct PopoverView: View {
     var dropsInboxPopoverView: some View {
         MenuCard(state.dropsInbox.isEmpty ? nil : "Drops") {
             if state.dropsInbox.isEmpty {
-                EmptyPlace("No drops", symbol: "tray")
+                EmptyPlace("Notes and pictures sent to you appear here.", symbol: "tray", press: "Check again", isSmall: true) {
+                    Task { _ = await state.refreshDropsInbox() }
+                }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Theme.Space.s16) {

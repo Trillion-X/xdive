@@ -139,7 +139,9 @@ struct RoomView: View {
     }
 
     private var nobody: some View {
-        EmptyPlace(desktops.query.isEmpty ? "Just you here" : "Nobody matches “\(desktops.query)”", symbol: desktops.query.isEmpty ? "person" : "magnifyingglass", isSmall: true)
+        EmptyPlace(desktops.query.isEmpty ? "You’ll see everyone who joins your room here." : "Nobody matches “\(desktops.query)”.",
+                   symbol: desktops.query.isEmpty ? "person" : "magnifyingglass",
+                   press: desktops.query.isEmpty ? "Back to my screen" : "Clear search", isSmall: true) { step.back() }
     }
 
     private var keys: some View {

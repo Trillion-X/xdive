@@ -8,6 +8,22 @@ import XdiveCore
 
 /// In the same suite as the other window tests, because two windows that take the focus at once disturb each other.
 extension OpenedScreensTests {
+    @Test func checkAgainFetchesTheInbox() async throws {
+        let state = try sampleState()
+        state.controlSocketSend = { _, request, _ in
+            guard request["op"] as? String == "drop_list" else { return ["ok": false] }
+            return ["ok": true, "drops": [["drop_id": "fresh", "from_actor_id": "actor:maya", "to_actor_id": "actor:local",
+                     "payload_kind": "note", "delivered_channel": "inbox", "acked": false, "payload": ["text": "Hello"]]]]
+        }
+        try await withAScreenReader {
+            let window = hidden(PopoverView(state: state).dropsInboxPopoverView, size: CGSize(width: 320, height: 240))
+            try await settle(window)
+            try press("Check again", in: window.contentView)
+            try await settle(window)
+            #expect(state.dropsInbox.first?.id == "fresh")
+        }
+    }
+
     /// Reads the heading each pane draws, not the name of the pane that was asked for.
     @Test func everyPaneOpensAsItself() async throws {
         try await withAScreenReader {

@@ -261,12 +261,12 @@ struct EveryScreenPictures {
                                       peers: [Self.ada, Self.theo], mutedActorIDs: [Self.theo.id], onTogglePeerMute: { _ in })
         }
         try await draw("actor-open-in-popover", .bubble) { AgentOpenInPopover(actorName: "Ada", harnesses: OpenInHoverTests.harnesses, staticRender: true, onSelect: { _ in }) }
-        try await draw("actor-open-in-popover--none", .bubble) { AgentOpenInPopover(actorName: "Ada", harnesses: [], staticRender: true, onSelect: { _ in }) }
+        try await draw("actor-open-in-popover--none", .bubble) { AgentOpenInPopover(actorName: "Ada", harnesses: [], staticRender: true, onChatHere: {}, onSelect: { _ in }) }
         try await draw("setting-help", .bubble) { SettingHelpPopoverCard(content: SettingsHelpCatalog.inputMode) }
         let chimes = ChimesAndSchedulesSettingsSection(store: ChimesAndSchedulesStore())
         try await draw("chime-sound-popover") { chimes.soundLibraryPopover(for: ChimeRuleItem(event_kind: "task_finished")) }
-        try await draw("notifications-popover--empty", .bubble) { NoticeCenterView(center: NoticeFeed().center, faces: .xdive, onAction: { _, _, _ in }).frame(width: 340, height: 200) }
-        try await draw("notifications-popover", .bubble) { NoticeCenterView(center: Self.notices().center, faces: .xdive, onAction: { _, _, _ in }).frame(width: 340, height: 420).environment(\.livingFaceStill, true) }
+        try await draw("notifications-popover--empty", .bubble) { PopoverView.NoticeList(center: NoticeFeed().center, onAction: { _, _, _ in }).frame(width: 340, height: 200) }
+        try await draw("notifications-popover", .bubble) { PopoverView.NoticeList(center: Self.notices().center, onAction: { _, _, _ in }).frame(width: 340, height: 420).environment(\.livingFaceStill, true) }
     }
 
     static func notices() -> NoticeFeed {

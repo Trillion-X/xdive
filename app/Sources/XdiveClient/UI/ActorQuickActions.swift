@@ -681,7 +681,7 @@ public struct AgentOpenInPopover: View {
             if loading && harnesses.isEmpty {
                 WaitRing().frame(maxWidth: .infinity, minHeight: 72)
             } else if harnesses.isEmpty {
-                EmptyPlace("No app here opens \(ActiveActors.shortName(for: actorName))", symbol: "macwindow", press: onChatHere == nil ? nil : "Chat here", isSmall: true) { onChatHere?() }
+                EmptyPlace("Apps that can open \(ActiveActors.shortName(for: actorName))’s chat appear here.", symbol: "macwindow", press: onChatHere == nil ? nil : "Chat here", isSmall: true) { onChatHere?() }
             } else if harnesses.count <= Self.rowsBeforeScrolling {
                 // No scroll view for a short list: it would take its full height and leave a gap under the rows.
                 harnessList
@@ -713,6 +713,7 @@ public struct OpenInButton: View {
     @Binding private var isPresented: Bool
     @ObservedObject private var group: ScreenLookHoverPopoverGroup
     private let onLoad: (() -> Void)?
+    private let onChatHere: (() -> Void)?
     private let onSelect: (InstalledHarnessItem) -> Void
 
     @Environment(\.livingAvatarStatic) private var avatarStatic
@@ -726,6 +727,7 @@ public struct OpenInButton: View {
         isPresented: Binding<Bool>,
         group: ScreenLookHoverPopoverGroup,
         onLoad: (() -> Void)? = nil,
+        onChatHere: (() -> Void)? = nil,
         onSelect: @escaping (InstalledHarnessItem) -> Void
     ) {
         self.actorName = actorName
@@ -735,6 +737,7 @@ public struct OpenInButton: View {
         self._isPresented = isPresented
         self.group = group
         self.onLoad = onLoad
+        self.onChatHere = onChatHere
         self.onSelect = onSelect
     }
 
@@ -760,7 +763,10 @@ public struct OpenInButton: View {
             contentStamp: contentStamp
         ) {
             ScreenOpener.open("screen:xdive/actor-open-in-popover") {
-                AgentOpenInPopover(actorName: actorName, harnesses: harnesses, loading: loading) { chosen in
+                AgentOpenInPopover(actorName: actorName, harnesses: harnesses, loading: loading,
+                                   onChatHere: harnesses.isEmpty ? onChatHere.map { chat in
+                                       { group.dismissAll(recordWarmTimestamp: false); chat() }
+                                   } : nil) { chosen in
                     group.dismissAll(recordWarmTimestamp: false)
                     onSelect(chosen)
                 }
