@@ -1524,7 +1524,7 @@ pub fn route_what_was_said_to(
     let actors_val = state.list_actors(None);
     let rows = actors_val["actors"].as_array().map_or(&[][..], Vec::as_slice);
     let router_res = state.spoken_route(rows, trimmed, Some(&profile.fast_tier_policy));
-    let Takers { who: target_actors, room, called_by_name, .. } = state.takers(rows, chosen, trimmed, router_res.as_ref(), true);
+    let Takers { who: target_actors, room, called_by_name, .. } = state.takers(rows, chosen, router_res.as_ref());
     // Their names stand there the way they are written, however the ears wrote them.
     let written = router_res.as_ref().and_then(|route| route["line"].as_str()).unwrap_or(trimmed);
 

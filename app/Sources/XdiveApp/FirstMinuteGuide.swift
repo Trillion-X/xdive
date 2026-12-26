@@ -326,7 +326,7 @@ enum OnStage: Equatable {
     private var facts: FirstMinute.Facts {
         var facts = world.facts
         // Somebody whose work just ended was here a moment ago, and what you do with them still counts.
-        if said != nil || world.isWriting || lastSeen.map({ now - $0.when < look.seconds.stays }) ?? false { facts.somebodyIsHere = true }
+        if hasDraft || said != nil || world.isWriting || lastSeen.map({ now - $0.when < look.seconds.stays }) ?? false { facts.somebodyIsHere = true }
         // What they allowed is seen for a moment before it goes on, also where macOS has nothing left to ask.
         if stage != nil, hasPressed, now - (since ?? now) < look.seconds.opens {
             if minute.beat == .hands { facts.hands = false }
@@ -561,15 +561,20 @@ enum OnStage: Equatable {
         let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard minute.beat == .hi, flies == nil, !words.isEmpty, let actor = world.somebody?.actorId else { return }
         flies = words
-        let goes = Task { [world, look] in
+        // Delivery outlives this step. Keep the untrimmed draft until its recipient has accepted it.
+        Task { [weak self, world, look, original = draft, cardStep = minute] in
             try? await Task.sleep(for: .seconds(look.seconds.flies))
-            return await world.write(words, to: actor)
-        }
-        duringStep { [weak self] in
-            let went = await goes.value
-            guard !Task.isCancelled, let self else { return }
-            if went { draft = "" }
-            flies = nil
+            let went = await world.write(words, to: actor)
+            guard let self, hasBegun, let current = minute.beat else { return }
+            if current == .hi {
+                if went && draft == original { draft = "" }
+                flies = nil
+            } else if !went {
+                minute = cardStep
+                began(after: current)
+                draft = original
+                show()
+            }
         }
     }
 

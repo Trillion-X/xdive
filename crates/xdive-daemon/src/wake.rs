@@ -11,7 +11,7 @@ use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 const DEFAULT_CATALOG_REL: &str = "route-model-calls/read-data/agent-harnesses.json";
@@ -1408,6 +1408,9 @@ pub fn format_wake_message(
     let template = if heard["modality"] == FROM_AN_AI {
         // It says already who it is from (`words_of_an_ai`), and nobody spoke it.
         "{text}"
+    } else if heard["answers_aloud"] == true {
+        // In the middle of its work an AI writes for nobody's ears: only what it says itself is heard at once.
+        rules["message_answered_aloud"].as_str().filter(|s| !s.is_empty()).unwrap_or("[voice] {text}")
     } else if with_meta && !heard_at_short.is_empty() {
         rules
             .get("message_with_metadata")
@@ -2343,30 +2346,43 @@ pub(crate) fn started_here(pid: u32) -> Option<Option<String>> {
 }
 
 /// What a program says, read as it comes, and kept until somebody has taken it.
-struct Pours(Arc<Mutex<Option<Vec<u8>>>>, mpsc::Receiver<()>);
+struct Pours(mpsc::Sender<Instant>, std::thread::JoinHandle<Vec<u8>>);
 
 impl Pours {
-    fn from(mut pipe: impl Read + Send + 'static) -> Self {
-        let (said, (tell, is_over)) = (Arc::new(Mutex::new(Some(Vec::new()))), mpsc::channel());
-        let into = Arc::clone(&said);
-        std::thread::spawn(move || {
-            let mut part = [0u8; 8192];
-            while let Ok(n @ 1..) = pipe.read(&mut part) {
-                if let Some(said) = into.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                    said.extend_from_slice(&part[..n]);
+    fn from(mut pipe: impl Read + std::os::fd::AsRawFd + Send + 'static) -> Self {
+        let (finish, drain) = mpsc::channel::<Instant>();
+        let reader = std::thread::spawn(move || {
+            let mut fd = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let (mut said, mut part, mut until) = (Vec::new(), [0u8; 8192], None);
+            loop {
+                if until.is_none() {
+                    match drain.try_recv() {
+                        Ok(deadline) => until = Some(deadline),
+                        Err(mpsc::TryRecvError::Disconnected) => break,
+                        Err(mpsc::TryRecvError::Empty) => {}
+                    }
+                }
+                if until.is_some_and(|end| Instant::now() >= end) { break }
+                // This thread owns the only reader. Poll before reading so an idle inherited pipe cannot hold it forever.
+                match unsafe { libc::poll(&mut fd, 1, 50) } {
+                    0 => continue,
+                    -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
+                    -1 => break,
+                    _ => {}
+                }
+                match pipe.read(&mut part) {
+                    Ok(n @ 1..) => said.extend_from_slice(&part[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    _ => break,
                 }
             }
-            let _ = tell.send(());
+            said
         });
-        Self(said, is_over)
+        Self(finish, reader)
     }
 
-    /// All of it, once the program is over. Something it left running may hold the pipe open for good. It is not waited for, and
-    /// what it still says is read and thrown away.
     fn all(self) -> String {
-        let _ = self.1.recv_timeout(Duration::from_secs(3));
-        let said = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
-        String::from_utf8_lossy(&said.unwrap_or_default()).into_owned()
+        String::from_utf8_lossy(&self.1.join().unwrap_or_default()).into_owned()
     }
 }
 
@@ -2463,6 +2479,10 @@ pub(crate) fn run_for(
         }
     };
 
+    let until = Instant::now() + Duration::from_secs(3);
+    for stream in stdout.iter().chain(stderr.iter()) {
+        let _ = stream.0.send(until);
+    }
     SubprocessResult {
         exit_code,
         stdout: stdout.map(Pours::all).unwrap_or_default(),
@@ -2696,6 +2716,10 @@ mod tests {
         let m_default = format_wake_message(&heard, "Neon", None, None, None, None, &rules, None);
         assert_eq!(m_default["needs_seeds_block"], false);
         assert_eq!(m_default["message"], "[voice] Check the tests");
+        let (own, _) = load_runtime_rules_and_catalog(None);
+        let aloud = format_wake_message(&json!({ "text": "Check the tests", "modality": "voice", "answers_aloud": true }), "Neon", None, None, None, None, &own, None);
+        let aloud = aloud["message"].as_str().unwrap();
+        assert!(aloud.starts_with("[voice") && aloud.contains("xdive_say") && aloud.ends_with("] Check the tests"), "{aloud}");
 
         let m_meta = format_wake_message(&heard, "Neon", None, None, None, Some("1"), &rules, None);
         assert_eq!(m_meta["message"], "[voice · 15:18:18] Check the tests");
@@ -2931,15 +2955,13 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_kept_of_what_a_program_says_after_its_words_were_taken() {
+    fn a_reader_ends_even_if_a_descendant_keeps_its_pipe_open() {
         let (from, mut into) = std::io::pipe().unwrap();
         let pours = Pours::from(from);
-        let kept = Arc::clone(&pours.0);
         into.write_all(b"done").unwrap();
-        assert_eq!(pours.all(), "done");
-        // More than a pipe holds, so this only goes through while somebody still reads.
-        into.write_all(&[b'x'; 300_000]).unwrap();
-        assert!(kept.lock().unwrap().is_none());
+        pours.0.send(Instant::now() + Duration::from_millis(200)).unwrap();
+        assert_eq!(pours.all(), "done", "the reader has ended, and with it its end of the pipe");
+        drop(into); // it was open the whole time
     }
 
     #[test]

@@ -1122,7 +1122,8 @@ impl NativeEngines {
         if !enable_native {
             return Self {
                 wake_hearing: None,
-                turn_router: None,
+                // Whoever gives its path wants it anyway: that is how a test looks for names without finding the AIs of the Mac it runs on.
+                turn_router: turn_router_override.and_then(|path| TurnRouterDylib::try_load(&[path.to_path_buf()])),
                 action_gate: None,
                 space_layer: None,
                 marks: None,
@@ -1906,6 +1907,12 @@ struct AutoApproveRulesFile {
     rules: Vec<AutoApproveRule>,
 }
 
+/// The router alone, for tests that look for names. `scripts/build_native_engines.sh --for-tests` builds it.
+#[cfg(test)]
+pub(crate) fn tests_router() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/talk-to-my-ais-by-voice/do-work/rust/target/release/libturn_router.dylib")
+}
+
 // ------------------------------------------------------------------ Daemon Configuration & State
 
 #[derive(Debug, Clone)]
@@ -2178,7 +2185,8 @@ pub struct DaemonState {
     inner: Arc<RwLock<InnerState>>,
     pub(crate) room: Mutex<crate::voice::room::Room>,
     pub(crate) names: crate::voice::names::Names,
-    first_words: crate::voice::first_words::FirstWords,
+    /// Whose voice was woken last, and when.
+    pub(crate) voice_woken: std::sync::Mutex<Option<(String, std::time::Instant)>>,
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
     memory_store: Arc<crate::memory_store::MemoryStore>,
@@ -2355,7 +2363,7 @@ impl DaemonState {
             })),
             room: Default::default(),
             names: Default::default(),
-            first_words: Default::default(),
+            voice_woken: Default::default(),
             tts_echo: Arc::clone(&tts_echo),
             voice_runtime: Arc::new(crate::voice::VoiceRuntime::new_with_config_path(
                 roots,
@@ -2407,10 +2415,6 @@ impl DaemonState {
 
     pub fn tts_echo(&self) -> &Arc<crate::voice::own_voice_echo::TtsEchoTracker> {
         &self.tts_echo
-    }
-
-    pub fn first_words(&self) -> &crate::voice::first_words::FirstWords {
-        &self.first_words
     }
 
     pub fn computer_rpc(&self) -> &Arc<crate::computer_rpc::ComputerRpcHub> {
@@ -6094,7 +6098,8 @@ impl DaemonState {
             let words = if own.is_some() {
                 text.to_string()
             } else {
-                let heard = json!({ "text": text, "modality": modality, "heard_at": now_epoch_ms().to_string() });
+                let answers_aloud = modality == "voice" && self.voice_runtime().speaks_replies();
+                let heard = json!({ "text": text, "modality": modality, "answers_aloud": answers_aloud, "heard_at": now_epoch_ms().to_string() });
                 let message = crate::wake::format_wake_message(&heard, &display_name, Some(false), None, None, None, &rules, None);
                 message["message"].as_str().unwrap_or(text).to_string()
             };

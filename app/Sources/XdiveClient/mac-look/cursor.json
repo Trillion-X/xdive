@@ -105,7 +105,7 @@
     "asks": { "says": "This one?", "of": "face", "move": "tilt" },
     "looks-with-you": { "says": "Looking", "of": "both", "move": "bounce", "much": 0.6 },
     "hears": { "of": "face", "move": "nod" },
-    "called": { "when": "When you say its name", "says": "Listening", "of": "face", "move": "look-up" },
+    "called": { "says": "Listening", "of": "face", "move": "look-up" },
     "is-here": { "says": "I’m here", "of": "both", "move": "jump" },
     "shaken": { "of": "both", "move": "wobble" },
     "waves": { "says": "Look over here", "of": "both", "move": "wave" },

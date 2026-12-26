@@ -77,6 +77,12 @@ import Testing
             try #require(NSBitmapImageRep(cgImage: picture(block)).representation(using: .png, properties: [:])).write(to: file)
             return file
         }
+        // Two tiny PNG files, but only one decoded 256 × 256 portrait fits.
+        let cache = ImagePackAvatarCache(byteLimit: 320 * 1024)
+        let first = try #require(cache.image(at: files[0]))
+        #expect(cache.image(at: files[0]) === first)
+        _ = try #require(cache.image(at: files[1]))
+        #expect(cache.image(at: files[0]) !== first)
         let pack = AvatarStyleDefinition(id: folder.lastPathComponent, kind: .imagePack, title: "", subtitle: "", packAvatarURLs: files)
         let full = try #require(ImagePackAvatarRenderer.resolve(actorId: "full", definition: pack))
         #expect(ImagePackAvatarCache.shared.cutOut(full, edge: 0) == nil)
@@ -133,6 +139,9 @@ import Testing
         let listener = store.objectWillChange.sink { told += 1 }
         defer { listener.cancel() }
         #expect(ImagePackAvatarCache.shared.cutOut(face, edge: 0.1)?.box.width == 0.25)
+        let rim = try #require(ImagePackAvatarCache.shared.cutOut(face, edge: 0.0625))
+        #expect(ImagePackAvatarCache.shared.cutOut(face, edge: 0.06251) === rim)
+        #expect(ImagePackAvatarCache.shared.cutOut(face, edge: 0.1) !== rim)
         try save(CGRect(x: 64, y: 88, width: 128, height: 128))
         store.refreshAvailableStyles()
         #expect(told > 0 && ImagePackAvatarCache.shared.cutOut(face, edge: 0.1)?.box.width == 0.5)

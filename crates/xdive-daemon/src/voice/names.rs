@@ -14,7 +14,7 @@ use crate::state::DaemonState;
 
 /// A name sounds different at the beginning and at the end, and from another mouth.
 const SAYS: [(&str, &str); 2] = [("", ", how far are you?"), ("What do you think, ", "?")];
-const VOICES: [&str; 3] = ["af_heart", "am_michael", "bf_emma"];
+const VOICES: [&str; 3] = ["record:voice:kokoro-af_heart", "record:voice:kokoro-am_michael", "record:voice:kokoro-bf_emma"];
 
 /// By the ears that wrote it, and by name.
 type Heard = BTreeMap<String, BTreeMap<String, Vec<String>>>;
@@ -82,11 +82,12 @@ impl DaemonState {
                     let Some((rate, pcm)) = said.and_then(|wav| super::speaker_gate::read_wav_pcm16(&wav).ok()) else { break };
                     let pcm = state.resample_pcm16(&pcm, rate, 16_000);
                     let Ok(line) = state.voice_runtime().transcribe_16k(&pcm) else { break };
-                    ways.extend(between(&line.text, before, after));
+                    ways.extend(between(&line.text, before, after).filter(|way| !ways.contains(way)));
                 }
-                // Heard once it may be a slip. Heard twice the ears will write it that way again.
-                let again: Vec<String> = ways.iter().enumerate().filter(|(at, way)| !ways[..*at].contains(way) && ways[*at + 1..].contains(way)).map(|(_, way)| way.clone()).collect();
-                if !ways.is_empty() { state.names.keep(&ears, name, again); }
+                if !ways.is_empty() {
+                    eprintln!("[voice] name={name} as_heard={ways:?}");
+                    state.names.keep(&ears, name, ways);
+                }
             }
             state.names.listens.store(false, Ordering::Release);
         };

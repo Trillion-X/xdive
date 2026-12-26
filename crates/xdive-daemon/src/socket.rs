@@ -1261,7 +1261,9 @@ pub fn dispatch_op(
             }
             let modality = req.get("modality").and_then(|v| v.as_str()).unwrap_or("text");
             let takers = if modality == "voice" && !crate::surfaces_party::is_an_ai(client) {
-                state.who_takes(&allowed_targets, text)
+                let takers = state.who_takes(&allowed_targets, text);
+                state.goes_over_to(&takers.who, takers.called_by_name, std::time::Instant::now());
+                takers
             } else {
                 crate::voice::room::Takers { who: allowed_targets.clone(), room: allowed_targets.clone(), ..Default::default() }
             };
@@ -1410,7 +1412,9 @@ mod tests {
             }
         }
         ask("voice_register_engine", far, None).unwrap();
-        ask("voice_configure_stack", says, None).unwrap();
+        ask("voice_configure_stack", json!({ "voice_engine_id": "far" }), None).unwrap();
+        assert!(ask("voice_configure_stack", says, None).is_err_and(|why| why.contains("this Mac")));
+        ask("voice_configure_stack", json!({ "tts_engine_id": "custom-openai-tts", "tts_url": "http://127.0.0.1:9/v1" }), None).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

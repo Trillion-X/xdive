@@ -29,6 +29,14 @@ pub(crate) fn is_a_dash(words: &str) -> bool {
     words.trim().chars().all(|c| matches!(c, '-' | '.' | '\u{2013}' | '\u{2014}'))
 }
 
+/// "Emma?" or "Emma and Kero!", and nothing that is said to them.
+fn is_only_names<'a>(text: &str, names: impl Iterator<Item = &'a str>) -> bool {
+    let words = |text: &str| text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+    let (said, names) = (words(text), words(&names.collect::<Vec<_>>().join(" ")));
+    let is_a_name = |word: Option<&String>| word.is_some_and(|word| names.contains(word));
+    is_a_name(said.first()) && is_a_name(said.last()) && said.len() < names.len() * 2
+}
+
 impl DaemonState {
     /// Whom a spoken line reaches, and whether it was meant for somebody: those it was said to, or else those the person has chosen. With
     /// neither, it is for everybody who is here. `row` is how they were heard. A way for AIs that listen all the time reaches only those, and
@@ -94,7 +102,6 @@ impl DaemonState {
         let unreachable: Vec<&Value> = dispatched.iter().filter(|told| told["mode"] == "setup_required" || told["mode"] == "inbox_only").collect();
         let problem = match unreachable.first() {
             Some(told) => Some(self.why_not(told)),
-            None if targets.is_empty() && said.room.len() > 1 && !said.answered => crate::wake::load_default_rules()["for_nobody"].as_str().map(String::from),
             None => (targets.is_empty() && !said.answered).then(|| self.why_nobody_got_it()),
         };
         let missed = |who: &&String| unreachable.iter().any(|told| told["actor_id"] == who.as_str());
@@ -127,7 +134,12 @@ impl DaemonState {
         let people = if said.room.is_empty() { targets } else { said.room };
         let keys = self.room_keys(people);
         let takers = self.room_keys(targets);
-        let claimed = self.room().claim(said.called_by_name && said.text.split_whitespace().count() < 4, &takers);
+        let is_only_a_name = said.called_by_name && {
+            let listed = self.list_actors(None);
+            let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
+            is_only_names(said.text, targets.iter().filter_map(|id| crate::chats::who_is(rows, id)?["name"].as_str()))
+        };
+        let claimed = is_only_a_name && self.room().claim(&takers);
         let mut lines = vec![said.text.to_string(); targets.len()];
         if !targets.is_empty() && (people.len() > 1 || claimed) {
             let rules = crate::wake::load_default_rules();
@@ -160,7 +172,7 @@ impl DaemonState {
                 *line = crate::wake::interpolate_template(rules[if people.len() > 1 { "in_a_room" } else { "called_over" }].as_str().unwrap_or("{words}"), &values, true);
             }
         }
-        if said.modality == "voice" { self.said_in_room(said.text, keys.clone(), when, targets.is_empty()); }
+        if said.modality == "voice" { self.said_in_room(said.text, keys.clone(), when, said.called_by_name); }
         let mut dispatched = Vec::new();
         for ((target, key), line) in targets.iter().zip(takers).zip(lines) {
             let told = self.tell_among(&line, std::slice::from_ref(target), said.wakes.then_some(said.modality), &keys);

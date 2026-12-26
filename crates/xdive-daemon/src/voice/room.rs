@@ -1,29 +1,22 @@
 //! Who takes a spoken line and what each chat has heard.
-use crate::chats::{program_and_chat, who_is};
+use crate::chats::who_is;
 use crate::state::DaemonState;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{mpsc, MutexGuard};
+use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
-const PAGE: &str = include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/who-takes-it.md");
 const RECENT: Duration = Duration::from_secs(180);
 const SAME_BREATH: Duration = Duration::from_secs(15);
 const REMEMBERED: Duration = Duration::from_secs(3600);
-const WAIT: Duration = Duration::from_millis(700);
-
-struct Question {
-    words: String,
-    keys: Vec<String>,
-    began: Instant,
-    answer: mpsc::Receiver<Option<bool>>,
-}
 
 struct Line {
     who: String,
     words: String,
     when: Instant,
     keys: Vec<String>,
+    /// Somebody was called in it, so it was for them.
+    was_called: bool,
 }
 
 /// Who takes a spoken line, and who hears it.
@@ -38,11 +31,8 @@ pub(crate) struct Takers {
 
 #[derive(Default)]
 pub(crate) struct Room {
-    question: Option<Question>,
     /// Whom the screen shows as listening to the sentence that is going on.
     listening: Vec<String>,
-    /// It sounded as if it was for nobody here. Only a name right after it changes that.
-    unclaimed: Option<Line>,
     talked: HashMap<String, Instant>,
     told: HashMap<String, Instant>,
     /// Who may know what an AI says next, and whether it has said something since it was told anything.
@@ -58,13 +48,9 @@ impl Room {
         self.lines.push_back(line);
     }
 
-    /// Nothing but a name, right after a sentence: that sentence was for them, whoever got it.
-    pub(crate) fn claim(&mut self, is_only_a_name: bool, by: &[String]) -> bool {
-        if let Some(line) = self.unclaimed.take().filter(|line| is_only_a_name && line.when.elapsed() < RECENT) {
-            self.remember(line);
-            return true;
-        }
-        let last = self.lines.iter_mut().rev().find(|line| line.who.is_empty()).filter(|line| is_only_a_name && line.when.elapsed() < SAME_BREATH);
+    /// Nothing but a name, right after a sentence that called nobody: that sentence was for them, whoever got it.
+    pub(crate) fn claim(&mut self, by: &[String]) -> bool {
+        let last = self.lines.iter_mut().rev().find(|line| line.who.is_empty()).filter(|line| !line.was_called && line.when.elapsed() < SAME_BREATH);
         let Some(line) = last else { return false };
         let new: Vec<String> = by.iter().filter(|key| !line.keys.contains(key)).cloned().collect();
         line.keys.extend(new.iter().cloned());
@@ -87,16 +73,6 @@ impl Room {
     }
 }
 
-// A suggested name never overrides whom the person last talked with.
-fn everybody(answer: &str, names: &[String]) -> Option<bool> {
-    let normalize = |s: &str| format!(" {} ", s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
-    let words = normalize(answer);
-    let first_name = names.iter().filter_map(|name| words.find(&normalize(name))).min().unwrap_or(words.len());
-    [(" everybody ", true), (" everyone ", true), (" nobody ", false), (" no one ", false)]
-        .into_iter().filter_map(|(call, all)| Some((words.find(call)?, all)))
-        .filter(|(at, _)| *at < first_name).min().map(|(_, all)| all)
-}
-
 impl DaemonState {
     pub(crate) fn room(&self) -> MutexGuard<'_, Room> {
         self.room.lock().unwrap_or_else(|held| held.into_inner())
@@ -109,33 +85,6 @@ impl DaemonState {
             json!({ "id": row["id"], "name": name, "aliases": row["aliases"].as_array().map_or(&[][..], Vec::as_slice), "heard_as": self.names.as_heard(name) })
         }).collect();
         self.route_turn(&json!({ "text": words, "actors": actors, "addressed_only": true, "spoken": true, "fast_tier_policy": policy })).ok()
-    }
-
-    fn ask_room(&self, rows: &[Value], chosen: &[String], words: &str, wait: bool) -> Option<bool> {
-        let mut keys = self.room_keys(chosen);
-        keys.sort();
-        let mut room = self.room();
-        if !room.question.as_ref().is_some_and(|q| q.words == words && q.keys == keys) {
-            let began = Instant::now();
-            let (send, answer) = mpsc::channel();
-            let model = self.first_words().model();
-            let here: Vec<_> = chosen.iter().filter_map(|who| who_is(rows, who)).collect();
-            let names: Vec<_> = here.iter().filter_map(|row| row["name"].as_str().map(String::from)).collect();
-            let lines = here.iter().take(8).map(|row| {
-                format!("{}: {}", row["name"].as_str().unwrap_or_default(), program_and_chat(row, &[]).1)
-            }).collect::<Vec<_>>().join("\n");
-            let (page, ask) = PAGE.split_once("\n---\n")?;
-            let (page, ask) = (page.replace("{room}", &lines), ask.trim().replace("{words}", words));
-            let _ = std::thread::Builder::new().name("xdive-who-takes-it".into()).spawn(move || {
-                let result = model(&page, &ask).and_then(|answer| everybody(&answer, &names));
-                if began.elapsed() <= WAIT { let _ = send.send(result); }
-            });
-            room.question = Some(Question { words: words.into(), keys, began, answer });
-        }
-        if !wait { return None; }
-        let q = room.question.take()?;
-        drop(room);
-        q.answer.recv_timeout(WAIT.saturating_sub(q.began.elapsed())).ok()?
     }
 
     pub(crate) fn room_keys(&self, who: &[String]) -> Vec<String> {
@@ -154,7 +103,7 @@ impl DaemonState {
 
     /// A name decides, whoever they were talking with. Without one whoever they are talking with goes on listening, in a room the last one who talked.
     /// Nobody yet: the one who was at work last.
-    pub(super) fn takers(&self, rows: &[Value], chosen: &[String], words: &str, route: Option<&Value>, wait: bool) -> Takers {
+    pub(super) fn takers(&self, rows: &[Value], chosen: &[String], route: Option<&Value>) -> Takers {
         let route = route.unwrap_or(&Value::Null);
         let id_of = |who: &str| who_is(rows, who).and_then(|row| row["id"].as_str()).unwrap_or(who).to_string();
         let here: Vec<String> = chosen.iter().map(|who| id_of(who)).collect();
@@ -173,24 +122,17 @@ impl DaemonState {
             rows.sort_by(|a, b| a["idle_s"].as_f64().unwrap_or(f64::MAX).total_cmp(&b["idle_s"].as_f64().unwrap_or(f64::MAX)));
             who = rows.iter().filter_map(|row| row["id"].as_str().map(String::from)).collect();
         }
-        let was_at_work_last = who.first().cloned();
+        let at_work_last = who.first().cloned();
         who = self.newest_first(who);
         if all {
             who.truncate(3);
-        } else if who.len() > 1 {
-            let key = self.line_key(&who[0], &mut None);
-            let last = self.room().talked.get(&key).map(Instant::elapsed);
-            if !here.is_empty() {
-                match self.ask_room(rows, &who, words, wait) {
-                    Some(true) => who.truncate(3),
-                    Some(false) if last.is_none_or(|age| age > RECENT) => who = vec![crate::hub_ops::NOBODY.into()],
-                    _ => who.truncate(1),
-                }
-            } else if last.is_some_and(|age| age < RECENT) {
-                who.truncate(1);
-            } else {
-                who = if named.is_empty() { was_at_work_last.into_iter().collect() } else { named.clone() };
-            }
+        } else if !here.is_empty() {
+            who.truncate(1);
+        } else if let Some(last) = who.first() {
+            let key = self.line_key(last, &mut None);
+            let is_talking = self.room().talked.get(&key).is_some_and(|at| at.elapsed() < RECENT);
+            let or_else = if named.is_empty() { at_work_last.into_iter().collect() } else { named.clone() };
+            if is_talking { who.truncate(1); } else { who = or_else; }
         }
         // "Emma can you see it" or "Emma can see it": she knows at once, so she gets it too.
         if is("unclear") { who.extend(named.into_iter().filter(|one| !here.contains(one))); }
@@ -206,7 +148,9 @@ impl DaemonState {
     pub(crate) fn goes_over_to(&self, who: &[String], called_by_name: bool, then: Instant) {
         let chosen = self.chosen_at(then);
         let moves = called_by_name || (chosen.is_empty() && who.len() == 1);
-        if !moves || !crate::hub_ops::is_somebody(who) || who.iter().all(|who| chosen.contains(who)) { return; }
+        if !moves || !crate::hub_ops::is_somebody(who) { return; }
+        let (were, are) = (self.room_keys(&chosen), self.room_keys(who));
+        if are.iter().all(|who| were.contains(who)) { return; }
         if self.talks_with(who, then) {
             self.broadcast_ws(&json!({ "type": "room:talks_with", "actor_ids": who }));
         }
@@ -220,7 +164,7 @@ impl DaemonState {
         let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
         let route = self.spoken_route(rows, words, None).unwrap_or_default();
         // Who in a room takes it is known at the end. Until then the whole room listens, unless somebody is called.
-        let who = if chosen.len() > 1 && route["kind"] != "addressed" { chosen } else { self.takers(rows, &chosen, words, Some(&route), false).who };
+        let who = if chosen.len() > 1 && route["kind"] != "addressed" { chosen } else { self.takers(rows, &chosen, Some(&route)).who };
         self.listen(who);
     }
 
@@ -241,7 +185,7 @@ impl DaemonState {
     pub(crate) fn who_takes(&self, room: &[String], words: &str) -> Takers {
         let listed = self.list_actors(None);
         let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
-        let mut takers = self.takers(rows, room, words, self.spoken_route(rows, words, None).as_ref(), true);
+        let mut takers = self.takers(rows, room, self.spoken_route(rows, words, None).as_ref());
         if !crate::hub_ops::is_somebody(&takers.who) {
             takers.who = self.newest_first(room.to_vec());
             takers.who.truncate(1);
@@ -264,14 +208,13 @@ impl DaemonState {
     }
 
     pub(crate) fn spoke_in_room(&self, who: &str, name: &str, words: &str) {
-        if self.first_words().were(words) { return; }
         let (key, when) = (self.line_key(who, &mut None), Instant::now());
         let mut room = self.room();
         room.talked.insert(key.clone(), when);
         let may_know = room.for_whom.get_mut(&key).map(|(may_know, has_answered)| { *has_answered = true; may_know.clone() });
         if words.trim().is_empty() { return; }
         let keys = may_know.unwrap_or_else(|| vec![key.clone()]);
-        room.remember(Line { who: key, words: format!("{name}: {words}"), when, keys });
+        room.remember(Line { who: key, words: format!("{name}: {words}"), when, keys, was_called: false });
     }
 
     /// It answered with a dash. What it alone was told was for nobody here, so nobody else gets to know that either.
@@ -283,10 +226,8 @@ impl DaemonState {
         if room.told.values().filter(|when| **when == at).count() == 1 { room.lines.retain(|line| line.when != at); }
     }
 
-    pub(crate) fn said_in_room(&self, text: &str, keys: Vec<String>, when: Instant, is_for_nobody: bool) {
-        let line = Line { who: String::new(), words: format!("The person: {text}"), when, keys };
-        let mut room = self.room();
-        if is_for_nobody { room.unclaimed = Some(line); } else { room.remember(line); }
+    pub(crate) fn said_in_room(&self, text: &str, keys: Vec<String>, when: Instant, was_called: bool) {
+        self.room().remember(Line { who: String::new(), words: format!("The person: {text}"), when, keys, was_called });
     }
 
     pub(crate) fn told_in_room(&self, key: String, when: Instant) {
@@ -306,7 +247,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("xdive-room-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
         let state = DaemonState::new(crate::state::DaemonConfig {
-            enable_native_engines: false, http_port: 0, auto_approve_rules_path: dir.join("rules.json"), ..Default::default()
+            enable_native_engines: false, turn_router_dylib: Some(crate::state::tests_router()), http_port: 0, auto_approve_rules_path: dir.join("rules.json"), ..Default::default()
         });
         let ids = ["Emma", "Max", "Kero", "Ruby", "Milo"].map(|name| {
             let id = format!("bot-{name}");
@@ -330,18 +271,16 @@ mod tests {
             let listed = state.list_actors(None);
             let rows = listed["actors"].as_array().unwrap();
             let named = json!({ "kind": "addressed", "targets": [{ "id": ids[2] }] });
-            let kero = state.takers(rows, ids, "Kero, any news?", Some(&named), true);
+            let kero = state.takers(rows, ids, Some(&named));
             assert_eq!((&kero.who[..], kero.called_by_name, kero.room.len()), (&ids[2..3], true, 5));
             let all = json!({ "kind": "broadcast", "targets": ids });
-            assert_eq!(state.takers(rows, ids, "Good morning, everybody", Some(&all), true).who, [ids[4].clone(), ids[0].clone(), ids[1].clone()]);
+            assert_eq!(state.takers(rows, ids, Some(&all)).who, [ids[4].clone(), ids[0].clone(), ids[1].clone()]);
             let (got, picked) = state.whom_it_reaches(&[], &state.capture_mode("turn_dictate"));
             assert!(!picked && got.len() == 3 && got[0] == ids[4]);
-            state.first_words().come_from(|_, _| Some("nobody".into()));
-            assert_eq!(takes(ids), ids[4..]);
             let key = state.line_key(&ids[4], &mut None);
             state.room().talked.insert(key, Instant::now() - RECENT);
             assert_eq!(takes(&[]).len(), 1, "nobody yet: the one who was at work last");
-            assert_eq!(takes(ids), ["nobody"]);
+            assert_eq!(takes(ids), ids[4..], "without a name whoever they talked with last goes on listening");
         });
     }
 
@@ -386,6 +325,13 @@ mod tests {
             says(state, "Is the poster done?", Instant::now());
             assert_eq!(says(state, "Ruby?", Instant::now()), ids[3..4]);
             assert!(reads(&ids[3..4]).contains("Is the poster done?"));
+            // What was for one of them alone stays there, however quickly somebody else is called.
+            for (alone, next) in [("How much do I earn?", "Emma, stop."), ("How much do I earn?", "Thanks, Emma."), ("Max, how much do I earn?", "Emma?")] {
+                picks(state, max);
+                assert_eq!(says(state, alone, Instant::now()), max);
+                assert_eq!(says(state, next, Instant::now()), emma);
+                assert!(!reads(emma).contains("earn"), "{alone} {next}");
+            }
         });
     }
 
@@ -435,7 +381,6 @@ mod tests {
     #[test]
     fn a_dictated_sentence_goes_to_one_and_a_typed_one_to_all() {
         with_five(|state, ids| {
-            state.first_words().come_from(|_, _| Some("nobody".into()));
             let sends = |text: &str, modality: &str, who: &[String]| {
                 let line = json!({ "targeted_actor_ids": who, "text": text, "modality": modality, "invoke_bridge": false });
                 crate::socket::dispatch_op(state, "actor_steer", line.as_object().unwrap(), None, None).unwrap()["targets"].clone()
@@ -447,43 +392,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_timely_everybody_or_nobody_before_a_name_counts() {
-        assert_eq!(everybody("Blue Bird, then everyone.", &["Blue Bird".into()]), None);
-        assert_eq!(everybody("Nobody, including Blue Bird.", &["Blue Bird".into()]), Some(false));
-        with_five(|state, ids| {
-            let takes = || route_what_was_said_to(state, None, &TurnReleaseProfile::default(), "How is it going?", ids).target_actors;
-            for (reply, n) in [(Some("Everyone, even Emma"), 3), (Some("everybody"), 3), (Some("Max, everybody"), 1), (Some("Ruby"), 1), (None, 1)] {
-                state.first_words().come_from(move |_, _| reply.map(String::from));
-                assert_eq!(takes(), ids[..n], "{reply:?}");
-            }
-            state.first_words().come_from(|_, _| Some("No one.".into()));
-            assert_eq!(takes(), ["nobody"]);
-            let (send, calls) = mpsc::channel();
-            state.first_words().come_from(move |page, ask| {
-                if page.starts_with("Somebody sits") {
-                    send.send((page.to_string(), ask.to_string())).unwrap();
-                    std::thread::sleep(WAIT + Duration::from_millis(80));
-                    return Some("everybody".into());
-                }
-                None
-            });
-            state.set_targeted_actors(json!({ "actor_ids": ids }).as_object().unwrap()).unwrap();
-            state.thinks_of_first_words("How is it going?");
-            let (page, ask) = calls.recv_timeout(Duration::from_secs(2)).unwrap();
-            assert!(page.contains("Emma:") && !page.contains("{now}") && ask.contains("How is it going?"));
-            std::thread::sleep(WAIT + Duration::from_millis(150));
-            let start = Instant::now();
-            assert_eq!(takes(), ids[..1]);
-            assert!(start.elapsed() < WAIT && calls.try_recv().is_err());
-        });
-    }
-
-    #[test]
     fn only_somebody_not_called_by_name_can_hand_it_on_or_answer_with_a_dash() {
         with_five(|state, ids| {
             let named = json!({ "kind": "addressed", "targets": [{ "id": ids[0] }] });
             for route in [None, Some(&named)] {
-                let Takers { who, called_by_name, .. } = state.takers(&[], ids, "Any news?", route, true);
+                let Takers { who, called_by_name, .. } = state.takers(&[], ids, route);
                 let said = Said { room: ids, called_by_name, text: "Any news?", modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false };
                 state.hand_over(&said, &who);
                 let heard = state.voice_runtime().hear(&state.room_keys(&who), Duration::ZERO, || false).unwrap().text;
@@ -499,7 +412,7 @@ mod tests {
         let mut room = Room::default();
         let key = "chat".to_string();
         for n in 0..45 {
-            room.remember(Line { who: String::new(), words: format!("{n} {}", "é".repeat(400)), when: Instant::now(), keys: vec![key.clone()] });
+            room.remember(Line { who: String::new(), words: format!("{n} {}", "é".repeat(400)), when: Instant::now(), keys: vec![key.clone()], was_called: false });
         }
         assert_eq!(room.lines.len(), 40);
         let before = room.before(&key);
@@ -575,17 +488,18 @@ mod tests {
     #[test]
     fn what_was_for_nobody_is_forgotten_unless_a_name_follows() {
         with_five(|state, ids| {
-            let say = |text, called_by_name, targets| state.hand_over(&Said { called_by_name, room: ids, text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false }, targets);
+            let nobody = ["nobody".to_string()];
+            let say = |text, room: &[String], called_by_name, targets: &[String]| state.hand_over(&Said { called_by_name, room, text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false }, targets);
             let read = |who| state.voice_runtime().hear(&state.room_keys(who), Duration::ZERO, || false).unwrap().text;
-            for (next, called, is_given) in [("Any news, Emma, on that poster?", true, false), ("Any news?", false, false), ("Hey Emma!", true, true)] {
-                assert_eq!(say("Dinner is ready.", false, &[])["error"], "That didn't sound like it was for anybody here. If it was, just say a name.");
-                say(next, called, &ids[..1]);
+            for (next, called, is_given) in [("Any news, Emma, on that poster?", true, false), ("Any news?", false, false), ("Hey Emma!", true, false), ("Emma!", true, true)] {
+                assert!(say("Dinner is ready.", &nobody, false, &[])["error"].as_str().unwrap().starts_with("Nobody got that."));
+                say(next, &ids[..1], called, &ids[..1]);
                 assert_eq!(read(&ids[..1]).contains("Dinner is ready."), is_given, "{next}");
             }
             // The one who got it says that it was for nobody.
-            say("Kids, come here.", false, &ids[2..3]);
+            say("Kids, come here.", ids, false, &ids[2..3]);
             state.kept_quiet(&ids[2]);
-            say("Now you.", false, &ids[3..4]);
+            say("Now you.", ids, false, &ids[3..4]);
             assert!(!read(&ids[3..4]).contains("Kids"));
         });
     }
@@ -593,13 +507,13 @@ mod tests {
     #[test]
     fn only_a_name_picks_somebody_outside_and_the_receipt_says_who_got_it() {
         with_five(|state, ids| {
-            let takes = |words: &str, chosen: &[String]| {
+            let takes = |chosen: &[String]| {
                 let listed = state.list_actors(None);
                 let everyone = json!({ "kind": "hand_out", "targets": ids });
-                state.takers(listed["actors"].as_array().unwrap(), chosen, words, Some(&everyone), true).who
+                state.takers(listed["actors"].as_array().unwrap(), chosen, Some(&everyone)).who
             };
-            assert_eq!(takes("Hand out: this | that", &["nobody".into()]), ["nobody"]);
-            assert_eq!(takes("Hand out: this | that", ids), ids[..1]);
+            assert_eq!(takes(&["nobody".into()]), ["nobody"]);
+            assert_eq!(takes(ids), ids[..1]);
             std::thread::scope(|scope| {
                 let listens = scope.spawn(|| state.voice_runtime().hear(&state.room_keys(&ids[..1]), Duration::from_secs(20), || false));
                 while !state.voice_runtime().somebody_listens() { std::thread::sleep(Duration::from_millis(1)); }

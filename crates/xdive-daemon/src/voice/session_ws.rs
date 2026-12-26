@@ -1499,7 +1499,7 @@ fn listen_hands_free(state: &Arc<DaemonState>, sess: &mut SessionRuntimeState, a
     let mode = state.hands_free_mode();
     let row = state.capture_mode(&mode);
     hands.closes = ["closes_without_a_word_s", "closes_after_quiet_s"].map(|after| row[after].as_u64().map(Duration::from_secs));
-    if row["first_words"] == true {
+    if row["wakes_the_voice"] == true {
         state.wakes_its_voice();
     }
     let is_another = mode != audio_cap.capture_mode();
@@ -1745,33 +1745,32 @@ fn handle_binary_frame(
     // While somebody still talks, a look every 600 ms: dictating they see their words, and talking to an AI they see who listens. A name mostly
     // comes early, and later the pauses find it.
     let dictates = audio_cap.is_turn_dictate();
-    if (dictates && audio_cap.is_active()) || (!dictates && audio_cap.a_person_talks() && !audio_cap.is_in_a_pause()) {
-        let should_look = sess.last_look_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(600));
-        if should_look && sess.look_busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            sess.last_look_at = Some(Instant::now());
-            let snap_pcm = audio_cap.snapshot_utterance_pcm();
-            if snap_pcm.len() >= 3_200 && (dictates || snap_pcm.len() < 8 * 16_000) {
-                let state_pv = Arc::clone(state);
-                let tx_pv = tx.clone();
-                let sid_pv = sess.session_id.clone();
-                let utt_ep = sess.active_utterance_epoch.load(Ordering::Acquire);
-                let busy_pv = Arc::clone(&sess.look_busy);
-                let _ = thread::Builder::new()
-                    .name("xdive-look-while-talking".to_string())
-                    .spawn(move || {
-                        let res = state_pv.voice_runtime().transcribe_16k(&snap_pcm);
-                        busy_pv.store(false, Ordering::Release);
-                        let clean = res.map(|stt| stt.text.trim().to_string()).unwrap_or_default();
-                        if clean.is_empty() { return; }
-                        if dictates {
-                            send_envelope(&tx_pv, "dictation.preview", Some(&sid_pv), started, json!({ "text": clean, "utterance_epoch": utt_ep }));
-                        } else {
-                            state_pv.shows_who_listens(&clean, Duration::from_millis(snap_pcm.len() as u64 / 16));
-                        }
-                    });
+    let said = audio_cap.buffered_samples();
+    let is_worth_a_look = if dictates { audio_cap.is_active() && said >= 3_200 } else { audio_cap.a_person_talks() && !audio_cap.is_in_a_pause() && (8_000..128_000).contains(&said) };
+    if is_worth_a_look
+        && sess.last_look_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(600))
+        && sess.look_busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    {
+        sess.last_look_at = Some(Instant::now());
+        let snap_pcm = audio_cap.snapshot_utterance_pcm();
+        let state_pv = Arc::clone(state);
+        let tx_pv = tx.clone();
+        let sid_pv = sess.session_id.clone();
+        let utt_ep = sess.active_utterance_epoch.load(Ordering::Acquire);
+        let busy_pv = Arc::clone(&sess.look_busy);
+        let looks = move || {
+            let res = state_pv.voice_runtime().transcribe_16k(&snap_pcm);
+            busy_pv.store(false, Ordering::Release);
+            let clean = res.map(|stt| stt.text.trim().to_string()).unwrap_or_default();
+            if clean.is_empty() { return; }
+            if dictates {
+                send_envelope(&tx_pv, "dictation.preview", Some(&sid_pv), started, json!({ "text": clean, "utterance_epoch": utt_ep }));
             } else {
-                sess.look_busy.store(false, Ordering::Release);
+                state_pv.shows_who_listens(&clean, Duration::from_millis(snap_pcm.len() as u64 / 16));
             }
+        };
+        if thread::Builder::new().name("xdive-look-while-talking".into()).spawn(looks).is_err() {
+            sess.look_busy.store(false, Ordering::Release);
         }
     }
     // Run sub-1ms Acoustic Gesture Classifier (liblive_audio_dsp.dylib) on the 16 kHz resampled stream!
@@ -1831,8 +1830,8 @@ fn handle_binary_frame(
     for ev in events {
         match ev {
             VadEvent::Start { during_tts, .. } => {
-                if state.capture_mode(audio_cap.capture_mode())["first_words"] == true {
-                    state.gets_first_words_ready();
+                if state.capture_mode(audio_cap.capture_mode())["wakes_the_voice"] == true {
+                    state.wakes_its_voice();
                 }
                 cancel_active_interjection(&sess.active_interjection_cancel, "speech_start");
                 let new_epoch = sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel) + 1;
@@ -2537,7 +2536,6 @@ fn handle_text_frame(
 
         "live.stop" | "tts.stop" | "audio.stop" | "speech.stop" | "interrupt" => {
             tx.bump_playback_gen();
-            state.first_words().too_late();
             cancel_active_interjection(&sess.active_interjection_cancel, msg_type);
             let cur_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
             for (ep, rbs) in
@@ -3067,17 +3065,6 @@ fn can_execute_speculatively_live(side_effect_class: SideEffectClass) -> bool {
     )
 }
 
-/// Truncate an AI interjection strictly to `max_words` words while preserving clean punctuation.
-fn cap_interjection_words(raw: &str, max_words: usize) -> String {
-    if max_words == 0 {
-        return String::new();
-    }
-    raw.split_whitespace()
-        .take(max_words)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// Resolve the text to send to the Coordinator on `FinalCommit` after reconciling speculative clauses.
 /// - Returns `None` when the ENTIRE utterance was already dispatched speculatively (zero double-exec!).
 /// - Returns `Some(delta_with_context)` when a prefix ran speculatively and a continuation tail remains.
@@ -3389,13 +3376,9 @@ fn spawn_early_pause_worker(
                     PauseVerdict::Over if asks(&hyp.text) => PauseVerdict::Asked,
                     verdict => verdict,
                 };
-                let sounds_done = (tick.first_words && matches!(verdict, PauseVerdict::Asked | PauseVerdict::Over)).then(|| words.clone());
                 if let Ok(mut answer) = pause_answer.lock() {
                     let is_all = pcm_16k.len() as u64 == tick.current_sample - tick.utterance_start;
                     *answer = Some(PauseAnswer { pause: tick.pause, verdict, sentence_prob, words, is_all, until: tick.current_sample });
-                }
-                if let Some(said) = sounds_done {
-                    state.thinks_of_first_words(&said);
                 }
             }
 
@@ -4554,18 +4537,6 @@ pub(crate) fn handle_memory_set(state: &DaemonState, data: &Map<String, Value>) 
     false
 }
 
-/// Filter empty, `SKIP`, and step-ceiling probe fallback strings so `spawn_ai_interjection_turn`
-/// never pollutes chat history, TTS, or WS broadcasts with ceiling errors.
-pub(crate) fn should_drop_interjection_text(trimmed: &str) -> bool {
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("SKIP") {
-        return true;
-    }
-    let low = trimmed.to_ascii_lowercase();
-    low.contains("turn ceiling")
-        || low.starts_with("reached the ")
-        || (low.starts_with("completed ") && low.contains("verified tool step"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4955,12 +4926,6 @@ mod tests {
                 &["highlight the header".to_string()],
             ),
             Some("(already started: highlight the header) and search Greg".to_string())
-        );
-
-        // 4. Word-cap helper enforces max_interjection_words cleanly.
-        assert_eq!(
-            cap_interjection_words("one two three four five six", 4),
-            "one two three four"
         );
     }
 
@@ -5737,20 +5702,6 @@ mod tests {
     }
 
     #[test]
-    fn interjection_drop_filter_rejects_ceiling_garbage_and_skip() {
-        assert!(should_drop_interjection_text(""));
-        assert!(should_drop_interjection_text("SKIP"));
-        assert!(should_drop_interjection_text("skip"));
-        assert!(should_drop_interjection_text(
-            "Reached the 1-step turn ceiling without completing additional actions."
-        ));
-        assert!(should_drop_interjection_text(
-            "Completed 1 verified tool step(s) and reached the 1-step turn ceiling."
-        ));
-        assert!(!should_drop_interjection_text("Watch out — that deletes main."));
-    }
-
-    #[test]
     fn w2_voice_invariants_single_desk_event_no_lone_filler_no_turn_wake_in_live_duplex() {
         let tmp = std::env::temp_dir().join(format!(
             "xdive-w2-voice-invariants-{}",
@@ -5999,7 +5950,7 @@ mod tests {
             fs::write(dir.join("custom-peer-adapters.json"), adapters.to_string()).unwrap();
             let (voice, out_loud, wakes) = pretend_voice();
             fs::write(dir.join("voice-config.json"), json!({ "speak_replies": true, "tts_backend": "openai_tts_http", "tts_url": voice }).to_string()).unwrap();
-            let config = DaemonConfig { enable_native_engines: false, http_port: 0, auto_approve_rules_path: dir.join("auto-approve-rules.json"), ..DaemonConfig::default() };
+            let config = DaemonConfig { enable_native_engines: false, turn_router_dylib: Some(crate::state::tests_router()), http_port: 0, auto_approve_rules_path: dir.join("auto-approve-rules.json"), ..DaemonConfig::default() };
             let state = Arc::new(DaemonState::new(config));
             state.voice_runtime().stt_registry().use_adapter(Arc::new(AlwaysHears(words)));
             // Whoever runs this may have saved their own voice, and a tone doesn't sound like them.
@@ -6208,58 +6159,20 @@ mod tests {
     }
 
     #[test]
-    fn whoever_got_the_words_says_a_few_first_ones_in_its_own_voice_until_its_answer_is_there() {
+    fn nobody_speaks_in_the_voice_of_whom_they_talk_to() {
         let mut talk = Talk::new("Is it done?");
-        let (emma, max) = (talk.comes("Emma", "turn"), talk.comes("Max", "turn"));
+        let emma = talk.comes("Emma", "turn");
         talk.state.rename_peer_identity(&emma, json!({ "name": "Emma", "voice": "bf_emma" }).as_object().unwrap()).unwrap();
-        let (thinks, thought_of) = mpsc::channel();
-        // What it thinks of, and what else happens meanwhile.
-        let next: Arc<Mutex<(&str, fn(&DaemonState))>> = Arc::new(Mutex::new(("", |_| {})));
-        let (state, comes) = (Arc::clone(&talk.state), Arc::clone(&next));
-        talk.state.first_words().come_from(move |page, words| {
-            let _ = thinks.send((page.lines().next().unwrap().to_string(), words.to_string()));
-            if words.is_empty() {
-                return None;
-            }
-            let (words, happens) = *comes.lock().unwrap();
-            happens(&state);
-            Some(words.into())
-        });
-        // Whom they choose, and what is said out loud after their question.
-        let mut says = |who: &[&String], words: &'static str, happens: fn(&DaemonState), patience: u64| {
-            *next.lock().unwrap() = (words, happens);
-            talk.state.tts_echo().a_person_talks(false);
-            talk.chooses(who);
-            talk.wants("live");
-            talk.hears(1_000, LOUD);
-            talk.hears(3_000, 0.0);
-            let thought = talk.is_over().pop().unwrap();
-            talk.hands_on(thought);
-            talk.out_loud.recv_timeout(Duration::from_millis(patience)).ok().map(|line| (line["input"].clone(), line["voice"].clone()))
-        };
-        let said = |words: &str| Some((json!(words), json!("bf_emma")));
-        assert_eq!(says(&[&emma], "[question] Hm, let me look.", |_| {}, 5_000), said("Hm, let me look."));
-        let mut thoughts: Vec<_> = thought_of.try_iter().collect();
-        thoughts.sort();
-        assert!(thoughts.iter().all(|(page, _)| page.starts_with("You are Emma,")), "{thoughts:?}");
-        let asked: Vec<_> = thoughts.iter().map(|(_, asked)| asked.as_str()).collect();
-        assert_eq!(asked, ["", "\"Is it done?\" ->"], "it gets ready while they talk, and thinks once, in the pause");
-        assert_eq!(says(&[&emma], "Hmm, let me look!", |_| {}, 700), None, "the same twice in a row");
-        assert_eq!(thought_of.try_iter().filter(|(_, asked)| !asked.is_empty()).count(), 2, "it tried another way");
-        assert_eq!(says(&[&max, &emma], "Let me see.", |_| {}, 5_000), said("Let me see."), "of several, the one they talked with last");
-        assert_eq!(says(&[&emma], "Hm, let me look.", |_| {}, 5_000), said("Hm, let me look."));
-        thought_of.try_iter().count();
-        let has_answered = |state: &DaemonState| {
-            state.tts_echo().mark_tts_started("Yes, since noon.", 1);
-            state.tts_echo().mark_tts_stopped();
-        };
-        assert_eq!(says(&[&emma], "Let me see.", has_answered, 700), None, "it has answered already");
-        assert_eq!(says(&[&emma], "Let me see.", |state| state.tts_echo().a_person_talks(true), 700), None, "they talk on");
-        assert_eq!(says(&[&emma], "Let me see.", |state| drop(state.first_words().too_late()), 700), None, "they wanted it quiet");
-        assert_eq!(says(&[&emma], "Let me see.", |_| {}, 5_000), said("Let me see."));
+        talk.chooses(&[&emma]);
+        talk.wants("live");
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        let thought = talk.is_over().pop().unwrap();
+        talk.hands_on(thought);
+        assert!(talk.out_loud.recv_timeout(Duration::from_millis(1_500)).is_err(), "only Emma answers for Emma");
     }
 
-    /// After a rest its voice needed 3.5 seconds for the first sentence, and the first words came far too late.
+    /// After a rest its voice needed 3.5 seconds for the first sentence, and what it said came far too late.
     #[test]
     fn the_voice_of_whom_they_choose_is_awake_before_it_has_to_speak() {
         let mut talk = Talk::new("Is it done?");
@@ -6486,6 +6399,22 @@ mod tests {
         assert_eq!(next.iter().map(|thought| talk.state.chosen_at(thought.t_pipeline)).collect::<Vec<_>>(), [vec![kero]]);
         let got = talk.got(1);
         assert!(got[0].contains("The logo is too small. Kero, how far are you?"), "{got:?}");
+    }
+
+    #[test]
+    fn whoever_is_called_hears_it_also_while_somebody_listens_all_the_time() {
+        let mut talk = Talk::new("Kero, how far are you?");
+        let kero = talk.comes("Kero", "turn");
+        let grace = json!({ "name": "Grace", "harness_kind": "live", "capabilities": ["realtime_stream"] });
+        let grace = talk.state.spawn_peer(grace.as_object().unwrap()).unwrap()["peer"]["id"].as_str().unwrap().to_string();
+        talk.chooses(&[&grace]);
+        assert_eq!(talk.wants("live"), ["live_duplex"]);
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        let told = talk.hands_on(talk.is_over().pop().unwrap());
+        assert_eq!(told[0]["targets"], json!([kero]));
+        assert_eq!(talk.state.targeted_actor_ids_snapshot(), [kero]);
+        assert!(talk.got(1)[0].contains("Kero, how far are you?"));
     }
 
     #[test]
