@@ -39,7 +39,7 @@ impl Server {
             json!({"origin":format!("http://{}",listener.local_addr().unwrap())}).to_string(),
         )
         .unwrap();
-        let door = json!({"speaks":"t3-orchestration-2","address":{"file":file,"at":"origin"},
+        let door = json!({"speaks":"t3-orchestration-2","chat":"T3CODE_THREAD_ID","address":{"file":file,"at":"origin"},
             "key":["/bin/sh","-c","echo issued >> \"$0\"; echo notice; echo mock-bearer",dir.join("calls")]});
         Self { listener, dir, door }
     }

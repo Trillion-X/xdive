@@ -2376,6 +2376,7 @@ fn handle_text_frame(
                 .unwrap_or("live_duplex");
             // `live` is somebody who talks hands free. Which row that is, they never have to know.
             let now = Instant::now();
+            crate::doors::prepare();
             sess.hands_free = mode.eq_ignore_ascii_case("live").then(|| HandsFree {
                 chosen: state.targeted_actor_ids_snapshot(),
                 looked: now,

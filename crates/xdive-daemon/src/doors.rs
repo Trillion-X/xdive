@@ -19,16 +19,14 @@ pub struct Answer {
 
 const MINUTE: Duration = Duration::from_secs(60);
 
-/// The first frame of speech gives the command a head start while the person talks.
-pub fn prepare_routes() {
+/// Getting a key takes seconds on a busy computer. So that nobody waits for it, it is fetched as soon as somebody opens the microphone.
+pub fn prepare() {
+    if cfg!(test) {
+        return; // a test never asks the programs of the computer it runs on
+    }
     let _ = std::thread::Builder::new().name("xdive-door-key".into()).spawn(|| {
         let rules = wake::load_default_rules();
-        for door in rules["routes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| row.get("door"))
-        {
+        for door in rules["routes"].as_array().into_iter().flatten().filter_map(|row| row.get("door")) {
             get_ready(door);
         }
     });
@@ -337,13 +335,13 @@ fn request(id: &str, tag: &str, payload: Value) -> Value {
     json!({"_tag":"Request","id":id,"tag":tag,"payload":payload,"headers":[]})
 }
 
-/// An error guarantees that the command can still be sent through the mailbox.
+/// Hands somebody's words to the program a chat runs in. An error means the program never said it has them, and they go the other way.
 pub fn go_in(door: &Value, place: &Map<String, Value>, words: &str, answers: impl FnMut(Answer)) -> Result<(), String> {
     match door["speaks"].as_str() {
         Some("t3-orchestration-2") => {
-            let thread = place
-                .get("T3CODE_THREAD_ID")
-                .and_then(Value::as_str)
+            let thread = door["chat"]
+                .as_str()
+                .and_then(|name| place.get(name)?.as_str())
                 .filter(|s| wake::is_safe_id(s))
                 .ok_or("missing thread")?;
             orchestration(door, thread, words, answers)
@@ -383,7 +381,7 @@ fn orchestration(door: &Value, thread: &str, words: &str, mut answer: impl FnMut
         let since = retrying.get_or_insert_with(Instant::now);
         loop {
             if since.elapsed() >= MINUTE * 10 {
-                return Ok(());
+                return turn.sequence.map(|_| ()).ok_or_else(|| "no receipt".into());
             }
             std::thread::sleep(Duration::from_millis(if since.elapsed().as_secs() < 2 {
                 200

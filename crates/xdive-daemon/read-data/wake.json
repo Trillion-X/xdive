@@ -6,6 +6,7 @@
       "id": "t3-thread",
       "door": {
         "speaks": "t3-orchestration-2",
+        "chat": "T3CODE_THREAD_ID",
         "address": { "file": "~/.t3/userdata/server-runtime.json", "at": "origin" },
         "key": ["t3", "auth", "session", "issue", "--token-only", "--ttl", "12h", "--label", "xDive", "--scope", "orchestration:read", "--scope", "orchestration:operate"]
       },

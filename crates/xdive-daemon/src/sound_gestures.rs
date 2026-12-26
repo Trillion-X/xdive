@@ -294,7 +294,6 @@ struct Inner {
     detector: Option<NativeDetectorPtr>,
     recording: Option<RecordingSession>,
     next_rec_seq: u64,
-    speaking: bool,
 }
 
 impl Drop for Inner {
@@ -338,7 +337,6 @@ impl SoundGestureManager {
             detector: None,
             recording: None,
             next_rec_seq: 1,
-            speaking: false,
         };
         reload_locked(&mut inner);
         Self {
@@ -641,11 +639,6 @@ impl SoundGestureManager {
             return None;
         }
         let mut g = self.inner.lock().ok()?;
-
-        if speech_active && !g.speaking {
-            crate::doors::prepare_routes();
-        }
-        g.speaking = speech_active;
 
         // 1. Live recording auto-capture mode (when armed by UI)
         if let Some(ref mut rec) = g.recording {
