@@ -349,6 +349,10 @@ pub fn dispatch_op(
         "capabilities_set_preferences" if crate::surfaces_party::is_an_ai(client) && req.contains_key(crate::lists::arrive::SORTED_BY) => {
             Err(DaemonError::Forbidden("Only the person says who sorts new chats.".to_string()))
         }
+        // An AI sorts the list by names, with its own tool, and takes back only what that tool lets it.
+        "lists_undo" | "lists_remove" if crate::surfaces_party::is_an_ai(client) => {
+            Err(DaemonError::Forbidden("Only the person takes something out of the list or takes a change back here. Use xdive_organize.".to_string()))
+        }
         "status" | "hello" => Ok(state.status_payload()),
         "ping" => Ok(json!({ "ok": true, "pong": true, "daemon": crate::state::DAEMON_NAME })),
         "metrics" => Ok(state.metrics_payload()),

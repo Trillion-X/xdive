@@ -332,8 +332,13 @@ mod tests {
         call(&state, "lists_colour", None, json!({ "row": keys[0], "colour": "#0cf" }));
         assert!(told().is_empty());
 
-        let empty = crate::socket::dispatch_op(&state, "lists_remove", &Map::new(), Some("mcp_7"), None);
+        let empty = crate::socket::dispatch_op(&state, "lists_remove", &Map::new(), None, None);
         assert_eq!(empty.unwrap_err().message(), "Say which rows, or name the list to remove.");
+        // An AI takes back nothing here, and takes nobody out: not a row, not the whole list.
+        for (op, ask) in [("lists_undo", json!({ "step": done["step"] })), ("lists_remove", json!({ "row": keys[0] })), ("lists_remove", json!({ "list": "ais" }))] {
+            let refused = crate::socket::dispatch_op(&state, op, ask.as_object().unwrap(), Some("mcp_7"), None);
+            assert!(matches!(refused, Err(DaemonError::Forbidden(_))), "{op}");
+        }
 
         call(&state, "lists_undo", None, json!({ "step": done["step"] }));
         assert_eq!(reads(&state, json!({}), &ours), before);
