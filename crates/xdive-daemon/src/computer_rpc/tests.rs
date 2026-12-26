@@ -1308,6 +1308,7 @@ fn a_step_of_the_session_before_ends_when_the_next_begins() {
         thread::scope(|all| {
             let step = all.spawn(|| (app.call(json!({ "client": "a", "lines": [line], "confirm_timeout_ms": 20_000, "timeout_ms": 20_000 })), Instant::now()));
             while !app.is().seen.iter().any(|seen| seen == asked) {
+                assert!(!step.is_finished(), "{line} ended before \"{asked}\" was heard: {:?}", app.is().seen);
                 thread::yield_now();
             }
             let began = Instant::now();
