@@ -1897,7 +1897,10 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
-        guard !needsDisclosure || disclosureAccepted else { return }
+        if needsDisclosure, !disclosureAccepted {  // they were asked already, about somebody by name
+            if isWanted { showDisclosure() }  // and want something again
+            return
+        }
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
