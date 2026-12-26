@@ -122,10 +122,14 @@ import Testing
         #expect(PopoverView(state: state).statusText.word == "Offline" && !state.letsAIsIn)
     }
 
-    /// The service can end while it is alone. Then no AI can come, and xdive says so until the service is back.
+    /// The service can end while it is alone. Then no AI can come. xdive says so and starts it again, and nobody has to do anything.
     @Test func itIsReadyOnlyWhileTheServiceIsThere() async throws {
         let (state, _) = newPerson(), service = try await ServiceLine()
-        state.ensureBrain = { _, done in done(.started) }
+        var starts = 0
+        state.ensureBrain = { _, done in
+            starts += 1
+            done(.started)
+        }
         state.decisionsBaseURLOverride = URL(string: "http://127.0.0.1:\(service.port)/")
         func comes(_ word: String) async throws -> Bool {
             for _ in 0..<1500 where PopoverView(state: state).statusText.word != word { try await Task.sleep(for: .milliseconds(10)) }
@@ -134,11 +138,37 @@ import Testing
         state.connect()
         #expect(try await comes("Ready"))
         for _ in 0..<500 where !service.isHeard { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(starts == 1)
         service.end()
         #expect(try await comes("Offline"))
         let next = try await ServiceLine(port: service.port)
         #expect(try await comes("Ready"))
+        #expect(starts > 1, "it was started again")
         next.end()
+    }
+
+    /// One that ends over and over doesn't keep the Mac busy, and one that somebody runs themselves is only listened for.
+    @Test func aServiceThatKeepsEndingIsStartedAgainMoreAndMoreSlowly() async throws {
+        for (startsIt, expected) in [(true, [0, 1, 2, 4, 8, 16, 32, 60, 60, 60]), (false, Array(repeating: 2.0, count: 10))] {
+            let (state, _) = newPerson(), gone = try await ServiceLine()
+            gone.end()
+            var starts = 0, pauses: [Double] = []
+            state.ensureBrain = { _, done in
+                starts += 1
+                done(.started)
+            }
+            state.decisionsBaseURLOverride = URL(string: "http://127.0.0.1:\(gone.port)/")
+            state.autoStartBrain = startsIt
+            state.scheduleReconnect = { pause, work in
+                pauses.append(pause)
+                if pauses.count < 10 { DispatchQueue.main.async(execute: work) }
+            }
+            state.serveOnly()
+            state.hearWhoIsHere()
+            for _ in 0..<2000 where pauses.count < 10 { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(pauses == expected)
+            #expect(starts == (startsIt ? 10 : 0))
+        }
     }
 
     @Test func afterItTheServiceGetsWhatThePersonChose() {

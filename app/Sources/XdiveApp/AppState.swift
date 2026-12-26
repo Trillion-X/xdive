@@ -2893,6 +2893,19 @@ final class AppState: ObservableObject {
     /// With a session open that one says how it is. While the service runs alone, this line does.
     private func serviceIs(there: Bool) { if servesOnly, answersAlone != there { answersAlone = there } }
 
+    /// A session brings the service back that ended. While it runs alone, this does: at once, and when it doesn't live for a minute, after
+    /// a longer pause each time.
+    private func comeBack() {
+        let now = ProcessInfo.processInfo.systemUptime
+        alone.ends = now - alone.since > 60 ? 0 : alone.ends + 1
+        let pause = !startsServiceAlone ? 2 : alone.ends == 0 ? 0 : min(pow(2, Double(alone.ends - 1)), 60)
+        scheduleReconnect(pause, DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            alone.since = ProcessInfo.processInfo.systemUptime
+            startsServiceAlone ? startAlone(again: true) : startDaemonActivityWebSocketIfNeeded()
+        })
+    }
+
     private func receiveNextDaemonActivityFrame(_ wsTask: URLSessionWebSocketTask) {
         wsTask.receive { [weak self, weak wsTask] result in
             guard let self, let wsTask, self.daemonActivityWSTask === wsTask else { return }
@@ -2919,7 +2932,7 @@ final class AppState: ObservableObject {
                     self.stopDaemonActivityWebSocket()
                     self.serviceIs(there: false)
                     MainActor.assumeIsolated { self.overlay.cursors.hear([], now: BuddyModel.now) }  // nobody says any more what they do
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.startDaemonActivityWebSocketIfNeeded() }
+                    self.comeBack()
                 }
             }
         }
@@ -3524,13 +3537,22 @@ final class AppState: ObservableObject {
     /// work has a cursor. No session opens: nothing is captured and nothing is sent. False: from now on it is as chosen.
     func serveOnly(_ only: Bool = true) {
         servesOnly = only
-        guard only, autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else { return }
+        if startsServiceAlone { startAlone() }
+    }
+
+    /// `again`: after it has ended. Then it has to say itself that it's there.
+    private func startAlone(again: Bool = false) {
         ensureBrain(brainURL) { [weak self] outcome in
             guard let self else { return }
-            if case .failed = outcome { answersAlone = false } else { answersAlone = servesOnly }
+            if case .failed = outcome { answersAlone = false } else if !again { answersAlone = servesOnly }
             hearWhoIsHere()
         }
     }
+
+    /// Never one that somebody runs themselves or that is on another computer.
+    private var startsServiceAlone: Bool { servesOnly && autoStartBrain && BrainLaunch.localEndpoint(brainURL) != nil }
+    /// When it was last started again, and how often in a row it ended within a minute of that.
+    private var alone = (since: 0.0, ends: 0)
 
     /// Who is here and what they do, also without a session.
     func hearWhoIsHere() {
