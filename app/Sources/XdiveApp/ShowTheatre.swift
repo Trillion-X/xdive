@@ -183,9 +183,9 @@ import XdiveCore
         if time < show.metal.at || (time >= show.hall.home && before < show.hall.home) || clock.veil(at: now) > 0.95 {
             let at = Self.pointer(on: screen), part = last == 0 ? 1 : 1 - exp(-passed * 14)
             stage.pointer = time < show.metal.at ? Show.mix(stage.pointer, at, part) : at
-        } else if time < show.hall.home {
-            NSCursor.setHiddenUntilMouseMoves(true)
         }
+        // In the room it would stand in front of everybody. When they gather around it, it is there again, beside their name.
+        if time >= show.metal.at, before < show.hall.home { NSCursor.setHiddenUntilMouseMoves(time < show.hall.home) }
         if part != model.part {
             model.part = part
             if part == .waits {
