@@ -1394,7 +1394,9 @@ mod tests {
             }
         }
         ask("voice_register_engine", far, None).unwrap();
-        ask("voice_configure_stack", says, None).unwrap();
+        ask("voice_configure_stack", json!({ "voice_engine_id": "far" }), None).unwrap();
+        assert!(ask("voice_configure_stack", says, None).is_err_and(|why| why.contains("this Mac")));
+        ask("voice_configure_stack", json!({ "tts_engine_id": "custom-openai-tts", "tts_url": "http://127.0.0.1:9/v1" }), None).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

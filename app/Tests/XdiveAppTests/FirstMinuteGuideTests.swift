@@ -387,6 +387,21 @@ import XdiveCore
         }
     }
 
+    @Test func aFailedSendAfterGoingOnBringsTheWordsBack() async throws {
+        somebodyComes()
+        let guide = guide(at: .hi, onStage: true)
+        world.goesOut = false
+        guide.draft = " Hello! "
+        guide.write()
+        guide.goOn()
+        try await until { self.world.did.contains("write Hello!") && guide.flies == nil && guide.hasDraft }
+        #expect(guide.minute.beat == .hi && guide.card?.shows == .talk && guide.draft == " Hello! ")
+        world.goesOut = true
+        guide.write()
+        try await until { guide.flies == nil }
+        #expect(guide.draft.isEmpty && world.recipient == "juno")
+    }
+
     @Test func aDraftOnlyTakesReturnOnItsOwnCard() async throws {
         somebodyComes()
         let guide = guide(at: .hi, onStage: true)

@@ -126,22 +126,57 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
     public static let shared = ImagePackAvatarCache()
 
     private let lock = NSLock()
-    private var imagesByPath: [String: NSImage] = [:]
+    // Evict a portrait and its outlines together. They share the original pixels.
+    private final class Portrait {
+        let image: NSImage
+        let original: CGImage?
+        var prepared: CGImage?
+        var foreground: Task<CGImage?, Never>?
+        var tried = false
+        var rims: [CGFloat: CutOutPicture?] = [:]
+        var used: UInt64 = 0
+        var bytes = 0
+
+        init(_ image: NSImage) {
+            self.image = image
+            original = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
+
+        var cost: Int {
+            func size(_ image: CGImage?) -> Int { image.map { $0.bytesPerRow * $0.height } ?? 0 }
+            return rims.values.reduce(size(original) + size(prepared)) { sum, rim in
+                guard let rim, rim.shape !== rim.picture else { return sum }
+                return sum + size(rim.shape)
+            }
+        }
+    }
+
+    private var portraits: [String: Portrait] = [:]
+    private let byteLimit: Int
+    private var bytes = 0
+    private var clock: UInt64 = 0
     private var manifestsByPath: [String: AvatarBlinkOverlayManifest] = [:]
     private var missingManifestPaths = Set<String>()
     private var unreadableImagePaths = Set<String>()
     /// When each file in the cache was last changed, as it was when the file was read.
     private var changedByPath: [String: Date] = [:]
-    /// The pictures that are cut out already, each with its edge. None: that picture fills its square.
-    private var cutOuts: [String: CutOutPicture?] = [:]
-
-    // All sizes of a portrait share one local Vision request, including a failed request.
-    private var foregrounds: [String: Task<CGImage?, Never>] = [:]
-    private var prepared: [String: CGImage] = [:]
     private static let vision = DispatchQueue(label: "xdive.portrait.foreground", qos: .utility)
     private static let ci = CIContext()
 
-    private init() {}
+    init(byteLimit: Int = 64 * 1024 * 1024) { self.byteLimit = byteLimit }
+
+    /// Called under the lock, only when pixels were added or replaced.
+    private func weigh(_ portrait: Portrait, at key: String) {
+        guard portraits[key] === portrait else { return }
+        let cost = portrait.cost
+        bytes += cost - portrait.bytes
+        portrait.bytes = cost
+        while bytes > byteLimit || portraits.count > 512 {
+            guard let oldest = portraits.min(by: { $0.value.used < $1.value.used }) else { break }
+            bytes -= oldest.value.bytes
+            portraits[oldest.key] = nil
+        }
+    }
 
     /// Forgets the files that changed on disk since they were read, so an edited custom pack shows its new PNGs and
     /// every other portrait stays ready. True when a picture may look different now.
@@ -151,50 +186,56 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
         return lock.withLock {
             let isAnyNew = !stale.isEmpty || !unreadableImagePaths.isEmpty
             for path in stale {
-                foregrounds[path] = nil
-                prepared[path] = nil
-                imagesByPath[path] = nil
+                bytes -= portraits.removeValue(forKey: path)?.bytes ?? 0
                 manifestsByPath[path] = nil
                 changedByPath[path] = nil
             }
             missingManifestPaths.removeAll()
             unreadableImagePaths.removeAll()
-            if isAnyNew { cutOuts.removeAll() }
             return isAnyNew
         }
     }
 
     /// The character on its own, if its picture has nothing else in it. Worked out once for each edge.
     func cutOut(_ face: ResolvedImagePackAvatar, edge: CGFloat) -> CutOutPicture? {
-        let key = "\(face.imageURL?.path ?? face.emoji ?? "") \(edge)"
-        if let known = lock.withLock({ cutOuts[key] }) { return known }
-        let picture = face.imageURL.flatMap { image(at: $0) } ?? face.emoji.map(AvatarEmoji.picture)
-        let original = face.imageURL.flatMap { url in lock.withLock { prepared[url.path] } }
-            ?? picture?.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        let made = original.flatMap { CutOutPicture($0, edge: edge) }
-        lock.withLock { cutOuts[key] = .some(made) }
+        guard let key = face.imageURL?.path ?? face.emoji,
+              let portrait = portrait(at: key, emoji: face.imageURL == nil ? face.emoji : nil) else { return nil }
+        let width = (edge * 64).rounded() / 64
+        let (known, original) = lock.withLock { (portrait.rims[width], portrait.prepared ?? portrait.original) }
+        if let known { return known }
+        let made = original.flatMap { CutOutPicture($0, edge: width) }
+        lock.withLock {
+            guard original === (portrait.prepared ?? portrait.original) else { return }
+            portrait.rims[width] = .some(made)
+            weigh(portrait, at: key)
+        }
         return made
     }
 
     /// No square flashes on screen while the Mac separates a subject from its background.
     func prepare(_ url: URL) async {
-        guard let image = image(at: url), let original = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let key = url.path
-        let job: Task<CGImage?, Never> = lock.withLock {
-            if let running = foregrounds[key] { return running }
+        guard let portrait = portrait(at: key), let original = portrait.original else { return }
+        let job: Task<CGImage?, Never>? = lock.withLock {
+            if portrait.tried { return portrait.foreground }
+            portrait.tried = true
             let task = Task<CGImage?, Never> {
                 await withCheckedContinuation { answer in
                     Self.vision.async { answer.resume(returning: Self.foreground(original)) }
                 }
             }
-            foregrounds[key] = task
+            portrait.foreground = task
             return task
         }
-        guard let ready = await job.value else { return }
+        guard let job else { return }
+        let ready = await job.value
         lock.withLock {
-            guard imagesByPath[key] === image, prepared[key] == nil else { return }
-            prepared[key] = ready
-            cutOuts = cutOuts.filter { !$0.key.hasPrefix(key + " ") }
+            guard portrait.foreground != nil else { return }
+            portrait.foreground = nil
+            guard let ready else { return }
+            portrait.prepared = ready
+            portrait.rims.removeAll()
+            weigh(portrait, at: key)
         }
     }
 
@@ -221,26 +262,32 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
     }
 
     public func image(at url: URL) -> NSImage? {
-        let key = url.path
-        lock.lock()
-        if let cached = imagesByPath[key] {
-            lock.unlock()
-            return cached
-        }
-        let unreadable = unreadableImagePaths.contains(key)
-        lock.unlock()
-        if unreadable { return nil }
+        portrait(at: url.path)?.image
+    }
 
-        guard let changed = Self.lastChanged(key), let loaded = NSImage(contentsOf: url) else {
+    private func portrait(at key: String, emoji: String? = nil) -> Portrait? {
+        let (cached, unreadable) = lock.withLock {
+            clock &+= 1
+            let known = portraits[key]
+            known?.used = clock
+            return (known, unreadableImagePaths.contains(key))
+        }
+        if cached != nil || unreadable { return cached }
+
+        let changed = emoji == nil ? Self.lastChanged(key) : nil
+        guard let image = emoji.map(AvatarEmoji.picture) ?? NSImage(contentsOfFile: key) else {
             _ = lock.withLock { unreadableImagePaths.insert(key) }
             return nil
         }
-
-        lock.lock()
-        imagesByPath[key] = loaded
-        changedByPath[key] = changed
-        lock.unlock()
-        return loaded
+        let loaded = Portrait(image)
+        return lock.withLock {
+            if let known = portraits[key] { return known }
+            loaded.used = clock
+            portraits[key] = loaded
+            changedByPath[key] = changed
+            weigh(loaded, at: key)
+            return loaded
+        }
     }
 
     public func blinkManifest(at url: URL?) -> AvatarBlinkOverlayManifest? {

@@ -380,6 +380,8 @@ pub struct RuntimeVariantDescriptor {
 pub struct SttEngineDescriptor {
     pub id: String,
     #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
     pub display_name: String,
     #[serde(default)]
     pub hf_repo_id: String,
@@ -1215,6 +1217,7 @@ struct RegistryState {
     active_role: String,
     active_engine_id: String,
     descriptors: Vec<SttEngineDescriptor>,
+    custom: Vec<Value>,
     blocked_entries: Vec<(String, String)>,
     adapters: HashMap<String, Arc<dyn SttAdapter>>,
     discovered_models: Vec<DiscoveredModel>,
@@ -1808,23 +1811,32 @@ impl SttRegistry {
 
     /// Hot-reload `voice-engines.json` if its mtime changed on disk (zero Rust edits / zero restart).
     pub fn reload_if_changed(&self) -> Result<bool, String> {
-        let (path, prev_mtime) = {
-            let g = self.inner.read().map_err(|_| "stt_registry lock poisoned")?;
-            (g.source_path.clone(), g.source_mtime)
-        };
-        let Some(path) = path else {
-            return Ok(false);
-        };
-        let cur_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
-        if cur_mtime == prev_mtime {
+        self.reload(None)
+    }
+
+    /// Changes from Settings and changes to the bundled registry go through the same admission checks.
+    pub(super) fn use_custom(&self, overlay: &Value) -> Result<bool, String> {
+        self.reload(Some(overlay["stt_engines"].as_array().map_or(&[], Vec::as_slice)))
+    }
+
+    fn reload(&self, custom: Option<&[Value]>) -> Result<bool, String> {
+        let mut g = self.inner.write().map_err(|_| "stt_registry lock poisoned")?;
+        let path = g.source_path.as_deref();
+        let mtime = path.and_then(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
+        let custom = custom.unwrap_or(&g.custom);
+        if mtime == g.source_mtime && custom == g.custom {
             return Ok(false);
         }
-        let raw = fs::read_to_string(&path)
-            .map_err(|e| format!("reload voice-engines.json {}: {e}", path.display()))?;
-        let val: Value =
-            serde_json::from_str(&raw).map_err(|e| format!("reparse voice-engines.json: {e}"))?;
-        let mut new_state = build_registry_state(&val, Some(path), cur_mtime)?;
-        let mut g = self.inner.write().map_err(|_| "stt_registry lock poisoned")?;
+        let raw = match path {
+            Some(path) => fs::read_to_string(path).map_err(|e| format!("reload voice-engines.json {}: {e}", path.display()))?,
+            None => Self::embedded_default_json().to_string(),
+        };
+        let mut val: Value = serde_json::from_str(&raw).map_err(|e| format!("reparse voice-engines.json: {e}"))?;
+        if let Some(rows) = val["stt_engines"].as_array_mut() {
+            super::merge_engine_array_by_id(rows, custom);
+        }
+        let mut new_state = build_registry_state(&val, g.source_path.clone(), mtime)?;
+        new_state.custom = custom.to_vec();
         let prev_active = g.active_engine_id.clone();
         if !prev_active.is_empty()
             && new_state.descriptors.iter().any(|d| {
@@ -1833,6 +1845,7 @@ impl SttRegistry {
         {
             new_state.active_engine_id = prev_active;
         }
+        self.set_ready(false);
         *g = new_state;
         Ok(true)
     }
@@ -1944,11 +1957,15 @@ impl SttRegistry {
 
     /// Switch the active engine at runtime (fail-closed SPDX validated; rejects sidecars for commit roles).
     pub fn set_active_engine(&self, engine_id: &str) -> Result<(), String> {
+        self.select(engine_id, || Ok(()))
+    }
+
+    pub(super) fn select<T>(&self, engine_id: &str, save: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let mut g = self
             .inner
             .write()
             .map_err(|_| "stt_registry lock poisoned".to_string())?;
-        let Some(desc) = g.descriptors.iter().find(|d| d.id == engine_id).cloned() else {
+        let Some(desc) = g.descriptors.iter().find(|d| d.id == engine_id && d.enabled) else {
             return Err(format!("STT engine '{engine_id}' not admitted in registry (missing or blocked by license policy)"));
         };
         g.license_policy
@@ -1958,8 +1975,12 @@ impl SttRegistry {
                 "engine '{engine_id}' is non-authoritative (sidecar only) and cannot be sole primary STT"
             ));
         }
-        g.active_engine_id = engine_id.to_string();
-        Ok(())
+        let saved = save()?;
+        if g.active_engine_id != engine_id {
+            self.set_ready(false);
+            g.active_engine_id = engine_id.to_string();
+        }
+        Ok(saved)
     }
 
     pub fn adapter_ids(&self) -> Vec<String> {
@@ -1974,30 +1995,6 @@ impl SttRegistry {
         let Ok(g) = self.inner.read() else {
             return Vec::new();
         };
-        let mut raw_langs: HashMap<String, Vec<String>> = HashMap::new();
-        if let Some(ref path) = g.source_path {
-            if let Ok(raw) = fs::read_to_string(path) {
-                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                    if let Some(arr) = val.get("stt_engines").and_then(|v| v.as_array()) {
-                        for item in arr {
-                            let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
-                                continue;
-                            };
-                            let langs = item
-                                .get("languages")
-                                .and_then(|v| v.as_array())
-                                .map(|ls| {
-                                    ls.iter()
-                                        .filter_map(|x| x.as_str().map(String::from))
-                                        .collect::<Vec<_>>()
-                                })
-                                .unwrap_or_default();
-                            raw_langs.insert(id.to_string(), langs);
-                        }
-                    }
-                }
-            }
-        }
         g.descriptors
             .iter()
             .filter(|d| d.enabled)
@@ -2019,7 +2016,6 @@ impl SttRegistry {
                 } else {
                     d.display_name.clone()
                 };
-                let languages = raw_langs.remove(&d.id).unwrap_or_default();
                 json!({
                     "id": d.id,
                     "label": label,
@@ -2030,7 +2026,8 @@ impl SttRegistry {
                     "status": if ready { "installed_ready" } else if installed { "installed" } else { if d.status.is_empty() { "available_downloadable" } else { d.status.as_str() } },
                     "authoritative_for_commit": d.streaming_capability.authoritative_for_commit,
                     "spdx_license": d.spdx_license,
-                    "languages": languages,
+                    "languages": d.languages,
+                    "custom": g.custom.iter().any(|row| row["id"] == d.id),
                 })
             })
             .collect()
@@ -2358,6 +2355,7 @@ fn build_registry_state(
         active_role,
         active_engine_id,
         descriptors,
+        custom: Vec::new(),
         blocked_entries,
         adapters,
         discovered_models,
