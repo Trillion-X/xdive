@@ -544,6 +544,8 @@ struct MultimodalGazeGesturesSection: View {
                     set: { store.setShowGazeCursor($0) }
                 )
             )
+            .disabled(!gaze.gazeEnabled)
+            .grayscale(gaze.gazeEnabled ? 0 : 1)
 
             SettingsRow(
                 title: "Eye cursor look"
@@ -567,6 +569,7 @@ struct MultimodalGazeGesturesSection: View {
                     )
                 }
             }
+            .disabled(!gaze.gazeEnabled || !gaze.showGazeCursor)
 
             SettingsRow(
                 title: "Camera",
@@ -680,5 +683,7 @@ struct MultimodalGazeGesturesSection: View {
                 }
             }
         }
+        .disabled(!gaze.gazeEnabled)
+        .grayscale(gaze.gazeEnabled ? 0 : 1)
     }
 }

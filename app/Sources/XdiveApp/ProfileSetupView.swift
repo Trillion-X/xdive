@@ -1262,6 +1262,8 @@ struct ProfileSetupView: View {
     @ObservedWhileSeen var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
     @StateObject private var controller: ProfileSetupController
+    @ObservedObject private var camera = MultimodalGazeGesturesStore.shared
+    @ObservedObject private var triggers: ProfileTriggersStore
     @ViewState private var showingNewProfileField = false
     @ViewState private var newProfileName = ""
     @ViewState private var newProfileNickname = ""
@@ -1283,6 +1285,7 @@ struct ProfileSetupView: View {
         self.state = state
         self.onCompactTitleChange = onCompactTitleChange
         _controller = StateObject(wrappedValue: controller ?? ProfileSetupController(appState: state))
+        triggers = controller?.triggers ?? state.profileTriggers
     }
 
     private var activeProfile: PersonProfileSummary? { controller.activeProfile }
@@ -1325,7 +1328,7 @@ struct ProfileSetupView: View {
         }
         returnableSetupsSection
         liveListeningSection
-        ProfileTriggersSettingsSection(store: state.profileTriggers)
+        ProfileTriggersSettingsSection(store: triggers, handGesturesEnabled: camera.handGesturesEnabled)
         MultimodalGazeGesturesSection()
         ChimesAndSchedulesSettingsSection(store: state.chimesAndSchedules, actors: state.actors)
         if let error = controller.errorMessage {
@@ -1557,9 +1560,9 @@ struct ProfileSetupView: View {
     }
 
     private func returnableSetupRow(_ kind: ProfileSetupKind) -> some View {
-        let gestures = CustomGesturesSetupSheet.gestures.filter { !controller.triggers.operation(forGesture: $0.id).isEmpty }.count
-        let status = kind == .customGestures
-            ? ProfileSetupStatus(completed: gestures > 0, summary: gestures > 0 ? "Ready" : "", count: gestures)
+        let gesturesOff = kind == .customGestures && !camera.handGesturesEnabled
+        let status: ProfileSetupStatus = kind == .customGestures
+            ? (CustomGesturesSetupSheet.gestures.contains { !triggers.operation(forGesture: $0.id).isEmpty } ? .ready : .empty)
             : activeProfile?.status(for: kind) ?? .empty
         let buttonTitle: String = {
             switch kind {
@@ -1573,8 +1576,8 @@ struct ProfileSetupView: View {
         return UnifiedActionRow(
             symbol: kind.symbol,
             title: kind.title,
-            status: status.displayLabel,
-            statusActive: status.completed,
+            status: gesturesOff ? "Off" : status.displayLabel,
+            statusActive: !gesturesOff && status.completed,
             horizontalPadding: SettingsMetrics.rowHorizontalPadding,
             actionTitle: buttonTitle,
             actionMinWidth: 72,
@@ -2682,7 +2685,7 @@ struct CustomGesturesSetupSheet: View {
                     }
                 }
             }
-
+            .disabled(!camera.handGesturesEnabled)
         }
         .padding(Theme.Space.s20)
         .frame(width: 460)
