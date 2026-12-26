@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ScreenLookMacChrome
 import CoreGraphics
 import Foundation
@@ -1314,7 +1315,7 @@ public final class StickerDirectOverlayController: ObservableObject {
 
     public private(set) var windows: [StickerOverlayWindow] = []
     private(set) var monitors: [Any] = []
-    private(set) var screenObserver: NSObjectProtocol?
+    private(set) var screenObserver: AnyCancellable?
     private let transport: HTTPTransport
 
     /// What this Mac is asked. Tests answer for it.
@@ -1468,19 +1469,14 @@ public final class StickerDirectOverlayController: ObservableObject {
                     return event
                 },
             ].compactMap { $0 }
-            screenObserver = NotificationCenter.default.addObserver(
-                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    for window in self.windows { self.close(window) }
-                    self.settle()
-                }
+            screenObserver = Displays.onMove { [weak self] in
+                guard let self else { return }
+                for window in self.windows { self.close(window) }
+                self.settle()
             }
         } else if !on {
             monitors.forEach(NSEvent.removeMonitor)
             monitors = []
-            if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
             screenObserver = nil
         }
     }

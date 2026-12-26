@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import TrillionScreens
 import ScreenLookMacChrome
@@ -962,7 +963,7 @@ public final class OverlayController {
     }
     var panels: [OverlayPanel] = []
     var timer: Timer?
-    var observer: NSObjectProtocol?
+    var observer: AnyCancellable?
 
     @MainActor public init(model: BuddyModel = BuddyModel()) {
         self.model = model
@@ -1154,11 +1155,11 @@ public final class OverlayController {
         RunLoop.main.add(t, forMode: .common)
         timer = t
         if observer == nil {
-            observer = NotificationCenter.default.addObserver(
-                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-            ) { [weak self] _ in
-                self?.screenLayer.screensChanged()
-                self?.rebuild()
+            MainActor.assumeIsolated {
+                observer = Displays.onMove { [weak self] in
+                    self?.screenLayer.screensChanged()
+                    self?.rebuild()
+                }
             }
             // macOS tells every program when a menu opens somewhere.
             _ = DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.HIToolbox.beginMenuTrackingNotification"), object: nil, queue: .main) { [weak self] _ in

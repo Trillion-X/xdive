@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CoreGraphics
 import XdiveCore
 
@@ -38,9 +39,34 @@ public enum Displays {
 
     /// The NSScreen for a display id.
     public static func screen(for id: CGDirectDisplayID) -> NSScreen? {
-        NSScreen.screens.first {
-            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
-        }
+        NSScreen.screens.first { number(of: $0) == id }
+    }
+
+    private static func number(of screen: NSScreen) -> CGDirectDisplayID? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    /// A screen as a window knows it: which one, where it lies, what the menu bar and the Dock leave of it, and how fine it is.
+    public struct Place: Equatable, Sendable {
+        public var id: CGDirectDisplayID?
+        public var frame, free: CGRect
+        public var scale: CGFloat
+    }
+
+    @MainActor public static var places: [Place] {
+        NSScreen.screens.map { Place(id: number(of: $0), frame: $0.frame, free: $0.visibleFrame, scale: $0.backingScaleFactor) }
+    }
+
+    /// Tells you when a screen comes, goes or moves, or has another size, menu bar or Dock. macOS says the same when only its brightest white
+    /// has changed: nine times a second when a film in HDR has ended. Whoever makes windows anew then is busy just when you hold a key.
+    @MainActor public static func onMove(of places: @escaping @MainActor () -> [Place] = { Displays.places }, _ moved: @escaping @MainActor () -> Void) -> AnyCancellable {
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .map { _ in }
+            .prepend(())
+            .map { MainActor.assumeIsolated { places() } }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { _ in MainActor.assumeIsolated { moved() } }
     }
 
     /// Quartz global (top-left origin) -> AppKit global (bottom-left of the main screen).
