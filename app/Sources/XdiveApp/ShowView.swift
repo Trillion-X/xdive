@@ -122,6 +122,22 @@ struct ShowPicture: View {
     }
 }
 
+/// The one button, below the words. A click anywhere does the same.
+struct ShowButton: View {
+    let button: Show.Words
+    let now: ShowNow
+    let press: () -> Void
+
+    var body: some View {
+        let ready = Show.shown(button, at: now.time), stage = now.stage
+        if ready > 0 {
+            IconButton(name: button.say, title: button.say, variant: .primary, action: press)
+                .opacity(ready).offset(y: (1 - ShowEase.out(ready)) * 14 * stage.unit)
+                .position(x: stage.size.width / 2, y: (button.y + (stage.isLow ? -0.6 : 0)) * stage.size.height)
+        }
+    }
+}
+
 /// A player's face: a friend's picture, or a product's logo on paper.
 struct ShowFace: View {
     var image: NSImage?

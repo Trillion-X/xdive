@@ -133,6 +133,8 @@ struct StepsLight {
         (light, mark) = (film.light, (film.metal.middle, film.metal.size, isLit ? 1 : 0))
         (on, self.isCalm) = (LightOnMotion(MacLook.current.rows(), isCalm: isCalm), isCalm)
         if !isLit { (light.dark, light.beam, light.pool) = (0, 0, 0) }
+        // The film leaves the desktop soft, and it stays so.
+        if light.soft > 0, isLit { on.go(to: [], by: 100) }
     }
 
     /// With Reduce Motion nothing runs over the screen.
@@ -179,8 +181,6 @@ struct StepsLight {
         // While the light is on something it is dark round that by itself (`LightOnView`, as dark as here). As one comes the other goes, and it
         // never gets lighter in between.
         picture.light.dark = max(0, 1 - (1 - light.dark) / max(1 - soft.share * shade * light.dark, 0.001))
-        // On a soft desktop no sharp edge of a window catches the light.
-        picture.stage.windows = []
         (picture.metal.middle, picture.metal.size, picture.metal.seen) = (mark.at, mark.size, mark.seen)
         picture.rings = rings.map { ring in
             let part = min((now - ring.began) / 1.9, 1)

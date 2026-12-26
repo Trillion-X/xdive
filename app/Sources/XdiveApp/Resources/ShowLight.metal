@@ -7,7 +7,7 @@ using namespace metal;
 
 struct Stage {
     float4 size;     // width and height in pixels, pixels for one unit, seconds
-    float4 house;    // how dark, how much dust, how much brighter than white the display can be, how many samples for the mark
+    float4 house;    // how dark, how much of that the light takes away, how much brighter than white the display can be, how many samples for the mark
     float4 lamp;     // the lamp, the middle of its pool
     float4 pool;     // half its width and height, the beam, the pool
     float4 mark;     // where the mark's middle is, pixels for one world unit, how much it is there
@@ -243,13 +243,13 @@ fragment float4 showLight(Corner in [[stage_in]], constant Stage &s [[buffer(0)]
 
     // Dust, seen only where there is light.
     float lit = saturate(beam * 1.8 + pool * 0.45);
-    if (lit > 0.004 && s.house.y > 0.0) {
+    if (lit > 0.004) {
         for (int layer = 0; layer < 3; layer++) {
             float cell = unit * (46.0 + 34.0 * float(layer));
             float2 q = p / cell + float2(sin(time * 0.11 + float(layer)) * 0.35, time * (0.05 + 0.03 * float(layer))) + float(layer) * 31.7, id = floor(q), h = hash2(id);
             float2 at = 0.2 + 0.6 * h + 0.13 * float2(sin(time * (0.4 + h.x) + h.y * 40.0), cos(time * (0.3 + h.y) + h.x * 40.0));
             float r = unit * (0.7 + 1.5 * hash(id + 3.3)) / cell, twinkle = 0.45 + 0.55 * sin(time * (0.7 + 1.6 * h.y) + h.x * 30.0);
-            light += warm * smoothstep(r * 1.9, r * 0.2, length(fract(q) - at)) * step(0.52, hash(id + 9.1)) * twinkle * lit * 0.85 * s.house.y;
+            light += warm * smoothstep(r * 1.9, r * 0.2, length(fract(q) - at)) * step(0.52, hash(id + 9.1)) * twinkle * lit * 0.85;
         }
     }
 
@@ -275,7 +275,7 @@ fragment float4 showLight(Corner in [[stage_in]], constant Stage &s [[buffer(0)]
         light += warm * smoothstep(1.9 * unit, 0.0, d) * (touched * 1.3 + lit * 0.10);
     }
 
-    float cover = dark * (1.0 - saturate(shown));
+    float cover = dark * (1.0 - saturate(shown) * s.house.y);
     float4 c = float4(float3(0.039, 0.039, 0.047) * cover, cover);
     if (s.eye.w > 0.0) {
         // At home the hall is the desktop itself, as dark as it is now.

@@ -104,11 +104,8 @@ import XdiveCore
     /// A step as a person sees it: their desktop, the light over it, and what stands there. Nothing opens for it. `passed`: so long after
     /// they pressed "Allow" in it.
     static func picture(showing card: String, after passed: Double? = nil, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
-        guard let file = Bundle.xdiveClient.file("show.json", in: "mac-look-app"), let data = try? Data(contentsOf: file), let show = try? JSONDecoder().decode(Show.self, from: data),
-              let light = ShowLight(source: Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal")), ShowType.isHere else { return nil }
-        func share(_ x: Double, _ y: Double, _ wide: Double, _ high: Double) -> CGRect { CGRect(x: x * size.width, y: y * size.height, width: wide * size.width, height: high * size.height) }
-        let windows = [share(0.32, 0.19, 0.47, 0.55), share(0.07, 0.11, 0.32, 0.38), share(0.68, 0.47, 0.25, 0.38)]
-        let guide = guide(showing: card, stage: size), stage = ShowStage(size: size, pointer: CGPoint(x: size.width * 0.4, y: size.height * 0.42), windows: windows), places = StepsPlaces(stage: stage)
+        guard let sheet = Sheet(size, desk: desk, isDark: isDark, scale: scale) else { return nil }
+        let (show, stage) = (sheet.show, sheet.stage), guide = guide(showing: card, stage: size), places = StepsPlaces(stage: stage)
         var now = ShowNow(show, at: show.ends, alive: 70, on: stage, name: ""), steps = StepsLight(after: now, isLit: true)
         if guide.stage == nil { steps.rise(at: -100) }
         func go(_ guide: FirstMinuteGuide, by seconds: Double) { steps.go(to: .init(guide, after: now, show, places, at: StepsPlaces.still, onStage: { $0 }), at: 0, by: seconds, home: .zero, unit: stage.unit) }
@@ -117,33 +114,66 @@ import XdiveCore
             for _ in 0..<Int(passed * 60) { go(guide, by: 1 / 60) }
         } else { go(guide, by: 100) }
         steps.paint(&now, at: 0)
-        func paint(_ view: some View) -> CGImage? {
-            let painter = ImageRenderer(content: view.frame(width: size.width, height: size.height, alignment: .topLeading).environment(\.livingAvatarStatic, true))
-            painter.scale = scale
-            return painter.cgImage
+        if let settings = guide.macWindows.first {  // where Settings would be
+            let high = sheet.all.height, (page, scale) = (sheet.page, sheet.scale)
+            page.setFillColor(isDark ? CGColor(gray: 0.16, alpha: 1) : CGColor(gray: 0.95, alpha: 1))
+            page.addPath(CGPath(roundedRect: CGRect(x: settings.minX * scale, y: high - settings.maxY * scale, width: settings.width * scale, height: settings.height * scale), cornerWidth: 12 * scale, cornerHeight: 12 * scale, transform: nil))
+            page.fillPath()
         }
-        let settings = guide.macWindows.first
-        let under = desk == nil ? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: windows.map { .init(frame: $0, app: "", icon: nil) }, isDark: isDark)) : desk
-        let over = paint(ZStack(alignment: .topLeading) {
+        return sheet.picture(now, soft: steps.soft, atLeast: steps.light.dark, shade: steps.shade, ZStack(alignment: .topLeading) {
             if let world = guide.world as? SampleFirstMinute, let somebody = world.somebody {
                 if case .them(_, let size) = world.stands { cursor(of: somebody, size: size).environment(\.colorScheme, .dark) } else if world.stands == nil { cursor(of: somebody) }
             }
             StepsView(guide: guide, places: places, isStill: true, allowed: passed ?? 10)
             GuideView.placed(guide.pointer).environment(\.colorScheme, isDark ? .dark : .light)
         })
-        let high = CGFloat(Int(size.height * scale)), all = CGRect(x: 0, y: 0, width: CGFloat(Int(size.width * scale)), height: high)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let page = CGContext(data: nil, width: Int(all.width), height: Int(high), bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
-        page.interpolationQuality = .high
-        if let under { page.draw(under, in: all) }
-        if let settings {  // where Settings would be
-            page.setFillColor(isDark ? CGColor(gray: 0.16, alpha: 1) : CGColor(gray: 0.95, alpha: 1))
-            page.addPath(CGPath(roundedRect: CGRect(x: settings.minX * scale, y: high - settings.maxY * scale, width: settings.width * scale, height: settings.height * scale), cornerWidth: 12 * scale, cornerHeight: 12 * scale, transform: nil))
-            page.fillPath()
+    }
+
+    /// One moment of the film before the steps, over their desktop.
+    static func film(at time: Double, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
+        guard let sheet = Sheet(size, desk: desk, isDark: isDark, scale: scale) else { return nil }
+        let now = ShowNow(sheet.show, at: time, on: sheet.stage, name: "Sam")
+        if now.hall != nil { sheet.light.hang(ShowDesks.pictures(sheet.show, stage: sheet.stage, wallpaper: desk, windows: [], isDark: isDark)) }
+        return sheet.picture(now, soft: LightOnNow(share: now.light.soft), atLeast: 0, shade: 0, ZStack {
+            ShowPicture(show: sheet.show, now: now, faces: .shipped, isStill: true)
+            ShowButton(button: sheet.show.button, now: now) {}
+        }.environment(\.macLook, .stage).environment(\.colorScheme, .dark))
+    }
+
+    /// A desktop to draw on: the one that is handed to it, or one that is made up.
+    @MainActor private struct Sheet {
+        let show: Show, light: ShowLight, stage: ShowStage, page: CGContext, all: CGRect, isDark: Bool, scale: CGFloat
+
+        init?(_ size: CGSize, desk: CGImage?, isDark: Bool, scale: CGFloat) {
+            func share(_ x: Double, _ y: Double, _ wide: Double, _ high: Double) -> CGRect { CGRect(x: x * size.width, y: y * size.height, width: wide * size.width, height: high * size.height) }
+            let windows = [share(0.32, 0.19, 0.47, 0.55), share(0.07, 0.11, 0.32, 0.38), share(0.68, 0.47, 0.25, 0.38)]
+            guard let file = Bundle.xdiveClient.file("show.json", in: "mac-look-app"), let data = try? Data(contentsOf: file), let show = try? JSONDecoder().decode(Show.self, from: data), ShowType.isHere,
+                  let light = ShowLight(source: Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal")), let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let page = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+            (self.show, self.light, self.page, self.isDark, self.scale) = (show, light, page, isDark, scale)
+            stage = ShowStage(size: size, pointer: CGPoint(x: size.width * 0.4, y: size.height * 0.42), windows: windows)
+            all = CGRect(x: 0, y: 0, width: page.width, height: page.height)
+            page.interpolationQuality = .high
+            if let under = desk ?? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: windows.map { .init(frame: $0, app: "", icon: nil) }, isDark: isDark)) { page.draw(under, in: all) }
         }
-        if steps.soft.share > 0, let soft = page.makeImage().flatMap({ steps.soft.over($0, area: CGRect(origin: .zero, size: size), isDark: isDark, atLeast: steps.light.dark, shade: steps.shade) }) { page.draw(soft, in: all) }
-        if let lit = page.makeImage().flatMap({ light.picture(now, over: $0, scale: scale) }) { page.draw(lit, in: all) }
-        if let over { page.draw(over, in: all) }
-        return page.makeImage()
+
+        private func paint(_ view: some View) -> CGImage? {
+            let painter = ImageRenderer(content: view.frame(width: stage.size.width, height: stage.size.height, alignment: .topLeading).environment(\.livingAvatarStatic, true))
+            painter.scale = scale
+            return painter.cgImage
+        }
+
+        /// What macOS's soft layer lets through of the light behind it: measured in 60 frames of a real screen (macOS 15.7), so that a file is
+        /// as dark as what somebody sees.
+        private static let keeps = 0.53
+
+        /// The softness, the light, and on top of both whoever is there.
+        func picture(_ now: ShowNow, soft: LightOnNow, atLeast dark: Double, shade: Double, _ top: some View) -> CGImage? {
+            if soft.share > 0, let softly = page.makeImage().flatMap({ soft.over($0, area: CGRect(origin: .zero, size: stage.size), isDark: isDark, atLeast: dark, shade: shade, keeps: Self.keeps) }) { page.draw(softly, in: all) }
+            if let lit = page.makeImage().flatMap({ light.picture(now, over: $0, scale: scale) }) { page.draw(lit, in: all) }
+            if let top = paint(top) { page.draw(top, in: all) }
+            return page.makeImage()
+        }
     }
 
     /// Whoever is here, as the app's own cursors draw them: over everything else.

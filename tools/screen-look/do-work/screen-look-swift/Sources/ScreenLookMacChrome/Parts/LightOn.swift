@@ -86,8 +86,10 @@ public struct LightOnNow: Equatable, Sendable {
     }
 
     /// How much of the dark is there: 0 is day.
-    public var share = 0.0
-    public var lit: [Lit] = []
+    public var share: Double
+    public var lit: [Lit]
+
+    public init(share: Double = 0, lit: [Lit] = []) { (self.share, self.lit) = (share, lit) }
 
     /// How dark it is here, 0 to 1.
     public func dark(at point: CGPoint, _ look: LightOnLook) -> Double {
@@ -231,7 +233,8 @@ public final class LightOnView: NSView {
     public override func isAccessibilityElement() -> Bool { false }
 
     /// `area`: what this view covers, in the same points as the things. `dark`: as dark as this at least, where words stand on it.
-    /// `shade`: how much of that dark there is. Under a lamp that makes a dark of its own, 0 leaves only the softness.
+    /// `shade`: how much of that dark there is. Under a lamp that makes a dark of its own, 0 leaves only the softness. With Reduce
+    /// Transparency there is no softness, and all of the dark stands in for it: what lies behind can't be read there either.
     public func show(_ now: LightOnNow, in area: CGRect, atLeast dark: Double = 0, shade part: Double = 1) {
         let isSeen = now.share > 0.002
         CATransaction.begin()
@@ -241,7 +244,7 @@ public final class LightOnView: NSView {
         guard isSeen else { return shown = nil }
         let isPlain = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         let colour = NSColor(colours.colour(isPlain ? look.dark : look.mac.dark, scheme: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light))
-        shade.layer?.backgroundColor = colour.withAlphaComponent(max(colour.alphaComponent, dark) * part).cgColor
+        shade.layer?.backgroundColor = colour.withAlphaComponent(max(colour.alphaComponent, dark) * (isPlain ? 1 : part)).cgColor
         guard now != shown || area != self.area || shadeHole.frame != bounds || soft.isHidden != isPlain else { return }
         (shown, self.area, shadeHole.frame, softHole.frame, soft.isHidden) = (now, area, bounds, bounds, isPlain)
         let darks = now.darks(of: area, step: Self.step, look, falls)
@@ -286,8 +289,9 @@ extension LightOnNow {
         return darks
     }
 
-    /// The same over a picture of a screen, for a file: macOS blurs only what is on a real one.
-    public func over(_ desk: CGImage, area: CGRect, _ colours: MacLook = .current, isDark: Bool, atLeast dark: Double = 0, shade part: Double = 1) -> CGImage? {
+    /// The same over a picture of a screen, for a file: macOS blurs only what is on a real one. `keeps`: how much light its soft layer lets
+    /// through, for whoever brings the dark themself and gets that on top.
+    public func over(_ desk: CGImage, area: CGRect, _ colours: MacLook = .current, isDark: Bool, atLeast dark: Double = 0, shade part: Double = 1, keeps: Double = 1) -> CGImage? {
         let look: LightOnLook = colours.rows(), whole = CGRect(x: 0, y: 0, width: desk.width, height: desk.height), scale = Double(desk.width) / area.width
         let falls = (0...256).map { look.fall(Double($0) / 256 * look.edge) }, own = NSColor(colours.colour(look.dark, scheme: isDark ? .dark : .light)).usingColorSpace(.sRGB) ?? .black
         // Mixed in the screen's own numbers, as macOS does it. Core Image's own way would leave the dark far too bright.
@@ -298,7 +302,8 @@ extension LightOnNow {
             let cut = CIImage(cgImage: mask).transformed(by: CGAffineTransform(scaleX: whole.width / Double(mask.width), y: whole.height / Double(mask.height))).clampedToExtent().cropped(to: whole)
             return cover.applyingFilter("CIBlendWithAlphaMask", parameters: [kCIInputBackgroundImageKey: page, kCIInputMaskImageKey: cut])
         }
-        let soft = lay(page.clampedToExtent().applyingGaussianBlur(sigma: look.blur * scale).cropped(to: whole), over: page, through: softly)
+        let glass = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1 - keeps)).composited(over: page.clampedToExtent().applyingGaussianBlur(sigma: look.blur * scale))
+        let soft = lay(glass.cropped(to: whole), over: page, through: softly)
         let both = lay(CIImage(color: shade).cropped(to: whole).composited(over: soft), over: soft, through: darkly)
         return CIContext(options: [.workingColorSpace: space]).createCGImage(both, from: whole, format: .RGBA8, colorSpace: space)
     }

@@ -180,10 +180,12 @@ import XdiveCore
             // A Mac without a graphics card, like one inside another computer: dark all the same, so that every word can be read.
             floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
         }
-        if let steps { floor.dark.show(steps.soft, in: CGRect(origin: corner, size: stage.size), atLeast: steps.light.dark, shade: steps.shade) }
+        // In the film all the dark is the lamp's own, and only the softness comes from here.
+        let soft = steps?.soft ?? LightOnNow(share: picture.light.soft), dark = (steps?.light ?? picture.light).dark, shade = steps?.shade ?? 0
+        floor.dark.show(soft, in: CGRect(origin: corner, size: stage.size), atLeast: dark, shade: shade)
         for other in others {
             other.floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
-            if let steps { other.floor.dark.show(steps.soft, in: other.frame, atLeast: steps.light.dark, shade: steps.shade) }
+            other.floor.dark.show(soft, in: other.frame, atLeast: dark, shade: shade)
         }
         if let ends = steps?.ends, now > ends { end() }
     }
@@ -376,17 +378,13 @@ private struct ShowFront: View {
     let listen: () -> Void
 
     var body: some View {
-        let now = model.now, unit = now.stage.unit, button = show.button, ready = Show.shown(button, at: now.time), isFilm = model.part != .isOver
+        let now = model.now, isFilm = model.part != .isOver
         ZStack(alignment: .topLeading) {
             if isFilm {
                 // Everywhere is the button.
                 Color.clear.contentShape(Rectangle()).onTapGesture(perform: press).accessibilityHidden(true)
                 ShowPicture(show: show, now: now, faces: faces).opacity(1 - now.veil)
-                if ready > 0 {
-                    IconButton(name: button.say, title: button.say, variant: .primary, action: press)
-                        .opacity(ready).offset(y: (1 - ShowEase.out(ready)) * 14 * unit)
-                        .position(x: now.stage.size.width / 2, y: (button.y + (now.stage.isLow ? -0.6 : 0)) * now.stage.size.height)
-                }
+                ShowButton(button: show.button, now: now, press: press)
             } else {
                 StepsView(guide: guide, places: places)
             }

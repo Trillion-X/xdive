@@ -131,6 +131,15 @@ enum Shots {
                 save(picture.map(NSBitmapImageRep.init(cgImage:)), to: card == "all" ? out.appendingPathComponent("\(one).png") : out)
             }
             exit(0)
+        case "show":
+            // Moments of the film before the steps, into the folder `--out`: `--at 43,60`. `--desk` and `--size` as above.
+            let sides = option("--size")?.split(separator: "x").compactMap { Double($0) } ?? [1470, 956]
+            let desk = option("--desk").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }
+            for time in option("--at")?.split(separator: ",").compactMap({ Double($0) }) ?? [] {
+                let picture = SampleFirstMinute.film(at: time, on: CGSize(width: sides[0], height: sides[1]), desk: desk, isDark: isDark, scale: option("--scale").flatMap(Double.init) ?? 1)
+                save(picture.map(NSBitmapImageRep.init(cgImage:)), to: out.appendingPathComponent("show-\(time).png"))
+            }
+            exit(0)
         case _ where name.hasPrefix("ask-to-see"):
             // The question in small: ask-to-see (the first time), -new (one more company), -app (only one app, none picked), -picked and
             // -long (three companies at once).

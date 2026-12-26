@@ -153,8 +153,9 @@
     { "at": 34.8, "takes": 0.6, "dark": 0.8, "beam": 0.8, "pool": 0.5, "wide": 400 },
     { "at": 43.75, "takes": 0.1, "beam": 1, "pool": 0.75, "wide": 560, "ease": "out" },
     { "at": 44.4, "takes": 0.45, "beam": 0.05, "pool": 0, "dark": 0.97 },
-    { "at": 55.4, "takes": 1.2, "dark": 0.82, "beam": 0.9, "pool": 0.7, "wide": 330, "on": { "of": "gather" } },
-    { "at": 60.25, "takes": 0.1, "dark": 0.7, "beam": 1, "pool": 1, "wide": 420, "ease": "out" },
+    { "at": 55.4, "takes": 1.2, "dark": 0.76, "lifts": 0.25, "beam": 0.9, "pool": 0.7, "wide": 330, "on": { "of": "gather" } },
+    { "at": 56.6, "takes": 0.9, "soft": 1 },
+    { "at": 60.25, "takes": 0.1, "dark": 0.7, "lifts": 1, "beam": 1, "pool": 1, "wide": 420, "ease": "out" },
     { "at": 60.8, "takes": 1.4, "dark": 0.86, "beam": 0.5, "pool": 0.4, "wide": 300, "on": { "x": 0.5, "y": 0.45 } }
   ],
   "metal": {

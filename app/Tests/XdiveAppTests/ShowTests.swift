@@ -1,4 +1,5 @@
 import AppKit
+import Metal
 import QuartzCore
 import ScreenLookMacChrome
 import SwiftUI
@@ -96,6 +97,60 @@ import Testing
     }
 
     // MARK: What there is to see
+
+    /// It waits there as long as they like, over whatever they have open. They can guess their windows, and nothing on them can be read.
+    @Test @MainActor func `while it waits for them their desktop is only guessed`() throws {
+        let (wide, high) = (1200, 800), space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let page = try #require(CGContext(data: nil, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: wide * 4, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        page.setFillColor(gray: 0.3, alpha: 1)
+        page.fill(CGRect(x: 0, y: 0, width: wide, height: high))
+        // One bright window behind the ring, full of lines as high as words are.
+        page.setFillColor(gray: 1, alpha: 1)
+        page.fill(CGRect(x: 200, y: 200, width: 700, height: 500))
+        page.setFillColor(gray: 0, alpha: 1)
+        for line in stride(from: 206, to: 700, by: 18) { page.fill(CGRect(x: 220, y: line, width: 660, height: 8)) }
+        let desk = try #require(page.makeImage())
+        // A Mac without a graphics card draws no light.
+        guard MTLCreateSystemDefaultDevice() != nil else { return }
+        func stands(at time: Double) throws -> (words: Double, window: Double) {
+            let drawn = try #require(SampleFirstMinute.film(at: time, on: CGSize(width: wide, height: high), desk: desk)), seen = try #require(drawn.dataProvider?.data as Data?)
+            let wideAs = drawn.bitsPerPixel / 8
+            func light(_ columns: Range<Int>, _ rows: Range<Int>) -> Double {
+                var sum = 0
+                for y in rows {
+                    let line: Int = y * drawn.bytesPerRow + 1
+                    for x in columns { sum += Int(seen[line + x * wideAs]) }
+                }
+                return Double(sum) / Double(columns.count * rows.count)
+            }
+            // In the ring, beside their own pointer: each row against the ones half a line above and below it, so that neither the lamp
+            // nor its dust counts. Then the window and the desktop, away from everybody.
+            var rows: [Double] = [], words = 0.0
+            for y in 250..<330 { rows.append(light(400..<460, y..<(y + 1))) }
+            for row in 9..<71 {
+                let beside: Double = (rows[row - 9] + rows[row + 9]) / 2
+                words = max(words, abs(rows[row] - beside))
+            }
+            let onWindow = light(830..<850, 300..<372), beside = light(1090..<1110, 300..<372)
+            return (words, onWindow - beside)
+        }
+        let waits = try stands(at: show.holds), before = try stands(at: 33)
+        #expect(waits.words < 4, "words behind the ring stand out by \(waits.words) of 255")
+        // A stranger chose among three: with a dark of 0.82 this window stands out by 6 of 255, with 0.68 by 11, and in between was right (0.76: 8.6).
+        #expect((7...10.5).contains(waits.window), "they can still guess their window, and it doesn't draw the eye: \(waits.window) of 255")
+        #expect(before.words > 40, "in the scenes before it their desktop is as sharp as it is: \(before.words)")
+    }
+
+    @Test func `only where it waits for them it is soft, and the steps go on from there`() {
+        let stage = stage(Self.screens[0]), ends = ShowNow(show, at: show.ends, on: stage, name: "")
+        for time in stride(from: 0.0, through: show.hall.until, by: 0.1) {
+            let light = show.light(at: time, on: stage)
+            #expect(light.soft == 0, "the room comes home to the desktop that is in its picture, and that one is sharp: \(time)")
+            if time < show.hall.home { #expect(light.lifts == 1, "\(time)") }
+        }
+        #expect(ends.light.soft == 1 && ends.light.lifts == 1, "after their click the light takes away as much of the dark as everywhere")
+        #expect(StepsLight(after: ends, isLit: true).soft.share > 0.999, "it never gets sharp in between")
+    }
 
     @Test @MainActor func `the picture on their page is there, on paper that is torn`() throws {
         let dinner = try #require(ShowPage.dinner)

@@ -110,7 +110,7 @@ import XdiveCore
         let unit = now.stage.unit, light = now.light, metal = now.metal
         var s = Stage()
         s.size = SIMD4(Float(paper.width), Float(paper.height), Float(unit * scale), Float(now.alive))
-        s.house = SIMD4(Float(light.dark), 1, Float(above), Float(samples))
+        s.house = SIMD4(Float(light.dark), Float(light.lifts), Float(above), Float(samples))
         let (lamp, on) = (at(light.lamp), at(light.on))
         s.lamp = SIMD4(lamp.0, lamp.1, on.0, on.1)
         let wide = Float(light.wide * unit * scale)
@@ -209,6 +209,8 @@ struct ShowNow {
         (self.time, self.alive, self.stage, self.name) = (time, alive, stage, name)
         you = name.isEmpty ? nil : show.cards.last { $0.who == "you" && $0.at <= time && time < $0.until + 0.3 }
         (light, metal, rings, seen) = (show.light(at: time, on: stage), show.metal(at: time, alive: alive, on: stage), show.rings(at: time, on: stage), show.seen(at: time, alive: alive, on: stage))
+        // On a soft desktop no sharp edge of a window catches the light.
+        if light.soft > 0 { self.stage.windows = [] }
         (page, ink) = (show.page(at: time, on: stage), show.ink(at: time, on: stage))
         hall = HallNow(show, at: time, on: stage)
         if let hall {

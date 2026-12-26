@@ -92,8 +92,8 @@ public struct Show: Codable, Sendable, Equatable {
     public struct Light: Codable, Sendable, Equatable {
         public var at, takes: Double
         public var ease: ShowEase?
-        /// How dark the desktop is, 0 to 1.
-        public var dark: Double?
+        /// How dark the desktop is, how much of that the light takes away again, and how soft the desktop is, all 0 to 1.
+        public var dark, lifts, soft: Double?
         /// The beam in the air, the pool it makes, and how wide that is.
         public var beam, pool, wide: Double?
         public var on: Spot?
@@ -262,7 +262,7 @@ public extension Show {
     }
 
     struct LightNow: Equatable, Sendable {
-        public var dark = 0.0, beam = 0.0, pool = 0.0, wide = 120.0
+        public var dark = 0.0, lifts = 1.0, soft = 0.0, beam = 0.0, pool = 0.0, wide = 120.0
         public var on = CGPoint.zero, lamp = CGPoint.zero
         public init() {}
     }
@@ -430,6 +430,8 @@ public extension Show {
         for cue in lights where cue.at <= time {
             let part = (cue.ease ?? .glide)(cue.takes > 0 ? (time - cue.at) / cue.takes : 1)
             now.dark = toward(now.dark, cue.dark, part)
+            now.lifts = toward(now.lifts, cue.lifts, part)
+            now.soft = toward(now.soft, cue.soft, part)
             now.beam = toward(now.beam, cue.beam, part)
             now.pool = toward(now.pool, cue.pool, part)
             now.wide = toward(now.wide, cue.wide, part)

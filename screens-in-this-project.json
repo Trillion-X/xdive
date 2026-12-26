@@ -681,6 +681,10 @@
       "part_of": "screen:xdive/first-minute"
     },
     {
+      "symbol": "ShowButton",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
       "symbol": "ShowFace",
       "part_of": "screen:xdive/first-minute"
     },
