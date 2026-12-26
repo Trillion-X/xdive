@@ -60,6 +60,8 @@ import {
 } from './theme.ts';
 import { waitingForAnswer } from './a2ui-catalog.tsx';
 import { ensureItemVersionTree } from './a2ui-renderer.ts';
+import { brush, ear, rubber, setLoudness } from './sounds/index.ts';
+import type { Sounds } from './sound.ts';
 import { readBrush, type Colour, type Touch } from './brush.ts';
 import { Drawings } from './drawings.ts';
 import { Ink, type Stroke } from './ink.ts';
@@ -67,7 +69,7 @@ import { renderPlacedItemContent, resolveScreenOrBoardKind } from './renderers.t
 import { DrawingBar, STARTER_STICKER_CATALOG, colourOf, resolveStickerAssetUrl } from './toolbar.ts';
 import { layersPanel, morePanel, replayPanel, type LayersShown, type PanelCallbacks } from './panels.ts';
 import { LiveBridgeTransport } from './bridge.ts';
-import { el, iconButton, onDrag, penPointer, wordButton } from './parts.ts';
+import { el, iconButton, onDrag, onInterruption, penPointer, wordButton } from './parts.ts';
 import { Steps } from './steps.ts';
 import { playFeel, wakeFeelSound, type FeelTone } from '../../../ui/show/feel/play-feel';
 import type {
@@ -158,7 +160,7 @@ function boxOf(path: MarkMaterialPath): Box {
 const bodyOf = (path: MarkMaterialPath) => path.operation.body.raw as { brush?: unknown; on?: string; rubs?: boolean };
 
 /** What a pen's row says about its line. A shape has none of it: it's drawn with the pen you had last. */
-const penRow = (tool: MarkToolRecord | undefined) => (tool?.raw.body ?? {}) as { brush?: unknown; widths?: number[]; width?: number };
+const penRow = (tool: MarkToolRecord | undefined) => (tool?.raw.body ?? {}) as { brush?: unknown; sound?: unknown; widths?: number[]; width?: number };
 const isPen = (tool: MarkToolRecord): boolean => !tool.mode && (tool.mapper?.kind ?? 'passthrough') === 'passthrough';
 
 /** How far a point is from a line. */
@@ -785,8 +787,15 @@ export class ScreenLayerHostApp {
     return this.activeTool()?.mode !== 'select-move';
   }
 
+  private sounds: Sounds | null = null;
+
   private updatePointerMode(): void {
     const tool = this.activeTool();
+    const row = penRow(tool);
+    const sounds = toolErases(tool) ? rubber : tool && isPen(tool) && readBrush(row.brush) ? ear.readSounds(row.sound) ?? brush : null;
+    if (this.state.interactive && sounds && sounds !== this.sounds) void ear.ready(sounds);
+    if (this.sounds && (!this.state.interactive || !sounds)) ear.putAway();
+    this.sounds = this.state.interactive ? sounds : null;
     this.viewportEl.dataset.toolMode = tool?.mode ?? 'draw';
     this.viewportEl.style.cursor = this.state.interactive ? this.pointer(tool) : '';
     this.rootEl.dataset.interactive = String(this.state.interactive);
@@ -991,17 +1000,29 @@ export class ScreenLayerHostApp {
     this.viewportEl.addEventListener('pointermove', (e) => this.handlePointerMove(e));
     this.viewportEl.addEventListener('pointerup', (e) => this.handlePointerUp(e));
     this.viewportEl.addEventListener('pointercancel', (e) => {
-      try {
-        this.viewportEl.releasePointerCapture?.(e.pointerId);
-      } catch {
-        // ignore
-      }
-      this.draftPoints = [];
-      this.activePointerId = null;
-      this.panDrag = null;
-      this.moveMarkDrag = null;
-      this.renderDraft();
+      if (this.activePointerId === null || this.activePointerId === e.pointerId) this.cancelPointer();
     });
+    this.viewportEl.addEventListener('lostpointercapture', (e) => {
+      if (this.activePointerId === e.pointerId) this.letGo();
+    });
+    onInterruption(() => this.letGo());
+  }
+
+  private cancelPointer(): void {
+    if (this.activePointerId === null && !this.panDrag && !this.moveMarkDrag) return;
+    if (this.activePointerId !== null) {
+      ear.lift();
+      try {
+        this.viewportEl.releasePointerCapture?.(this.activePointerId);
+      } catch {
+        // The pointer already left.
+      }
+    }
+    this.draftPoints = [];
+    this.activePointerId = null;
+    this.panDrag = null;
+    this.moveMarkDrag = null;
+    this.renderDraft();
   }
 
   private isEditingInput(target: EventTarget | null): boolean {
@@ -1016,8 +1037,7 @@ export class ScreenLayerHostApp {
   }
 
   /** Where the brush was in between, too, when it came there, and how hard a real pen was pressed. */
-  private touches(e: PointerEvent): MarkCoordinatePoint[] {
-    const between = e.type === 'pointermove' ? e.getCoalescedEvents?.() ?? [] : [];
+  private touches(e: PointerEvent, between: readonly PointerEvent[] = []): MarkCoordinatePoint[] {
     const tenth = (value: number) => Math.round(value * 10) / 10;
     return (between.length > 0 ? between : [e]).map((one) => {
       const { values: [x = 0, y = 0] } = this.worldPointFromPointer(one);
@@ -1070,6 +1090,8 @@ export class ScreenLayerHostApp {
   }
 
   private handlePointerDown(e: PointerEvent): void {
+    // The same hand presses again, and nobody said it had let go.
+    if (this.activePointerId === e.pointerId) this.letGo();
     // A second finger, or the side of your hand, doesn't end the line you're drawing.
     if (!this.state.interactive || this.activePointerId !== null || this.panDrag || this.moveMarkDrag) return;
     // What can be pressed is pressed. With a pen you draw over the rest, also over a card.
@@ -1140,6 +1162,10 @@ export class ScreenLayerHostApp {
       // ignore
     }
     this.renderDraft();
+    if (this.sounds) ear.down(this.sounds, {
+      x: e.clientX, y: e.clientY, at: e.timeStamp, press: this.draftPoints[0]?.weight,
+      width: this.state.strokeWidth, paper: Boolean(this.drawings.under([pt.values[0]!, pt.values[1]!, 1, 1])),
+    });
   }
 
   private handlePointerMove(e: PointerEvent): void {
@@ -1162,8 +1188,12 @@ export class ScreenLayerHostApp {
     }
 
     if (this.activePointerId !== e.pointerId || this.draftPoints.length === 0) return;
-    this.draftPoints.push(...this.touches(e));
+    const between = e.getCoalescedEvents?.() ?? [];
+    this.draftPoints.push(...this.touches(e, between));
     this.renderDraft();
+    if (this.sounds) ear.move((between.length ? between : [e]).map((one) => ({
+      x: one.clientX, y: one.clientY, at: one.timeStamp, press: one.pointerType === 'pen' && one.pressure > 0 ? one.pressure : undefined,
+    })));
   }
 
   private handlePointerUp(e: PointerEvent): void {
@@ -1173,7 +1203,12 @@ export class ScreenLayerHostApp {
       // ignore
     }
 
-    if (this.panDrag && e.pointerId === this.panDrag.pointerId) {
+    if (this.panDrag ? e.pointerId === this.panDrag.pointerId : this.moveMarkDrag || this.activePointerId === e.pointerId) this.letGo(this.touches(e));
+  }
+
+  /** The hand is gone. What it drew or moved until then stays. */
+  private letGo(last: readonly MarkCoordinatePoint[] = []): void {
+    if (this.panDrag) {
       this.panDrag = null;
       this.emit('camera:change', { camera: { ...this.state.camera } });
       return;
@@ -1194,8 +1229,9 @@ export class ScreenLayerHostApp {
       return;
     }
 
-    if (this.activePointerId !== e.pointerId || this.draftPoints.length === 0) return;
-    const pts = [...this.draftPoints, ...this.touches(e)];
+    if (this.activePointerId === null) return;
+    ear.lift();
+    const pts = [...this.draftPoints, ...last];
     this.draftPoints = [];
     this.activePointerId = null;
     if (toolErases(this.activeTool())) this.erase(pts);
@@ -2727,11 +2763,7 @@ export class ScreenLayerHostApp {
     this.state.panel = null;
     if (!next) {
       this.finishText?.();
-      this.draftPoints = [];
-      this.activePointerId = null;
-      this.panDrag = null;
-      this.moveMarkDrag = null;
-      this.renderDraft();
+      this.cancelPointer();
       // At rest everything is where it was put.
       if (this.screen && this.isMoved()) this.look(this.normal);
     }
@@ -3893,6 +3925,7 @@ export class ScreenLayerHostApp {
       if (typeof snap.interactive === 'boolean') {
         this.state.interactive = snap.interactive;
         if (!snap.interactive) {
+          this.cancelPointer();
           this.state.toolbarVisible = false;
           this.state.panel = null;
         } else if (typeof snap.toolbarVisible !== 'boolean') {
@@ -4692,6 +4725,7 @@ export class ScreenLayerHostApp {
         this.drawings.taken = taken;
         ['top', 'right', 'bottom', 'left'].forEach((edge, at) => document.documentElement.style.setProperty(`--taken-${edge}`, `${taken[at]}px`));
       },
+      setLoudness,
       setInteractive: (interactive) => this.setInteractive(interactive),
       getInteractive: () => this.state.interactive,
       setState: (partial) => this.applyStatePatch(partial),

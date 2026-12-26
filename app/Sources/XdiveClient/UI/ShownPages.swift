@@ -101,7 +101,12 @@ import XdiveCore
             self.layer?.landed(id, version: shows.number, isNew: shows.isNew)
         }
         page.isMissing = { [weak self] in self?.layer?.stands(id, version: nil) }
+        page.loudness = layer.loudness
         page.begin(sheet: isNew && number == 1 ? item["sheet"] as? [String: Any] : nil)
+    }
+
+    func setLoudness(_ share: Double) {
+        for page in shown.values { page.loudness = share }
     }
 
     func remove(_ id: String) {
@@ -170,6 +175,20 @@ private final class PressedAtOnce: WKWebView {
     private let coverAgain = NSButton()
     private let press = PagePress()
     private var sheet: WKWebView?
+    var loudness = 0.0 {
+        didSet {
+            guard let sheet else { return }
+            installSound(in: sheet.configuration.userContentController)
+            sheet.evaluateJavaScript(soundScript, completionHandler: nil)
+        }
+    }
+    private var soundScript: String {
+        "window.__xdiveInitialLoudness = \(loudness); window.xdiveSheet?.setLoudness?.(\(loudness));"
+    }
+    private func installSound(in controller: WKUserContentController) {
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: soundScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
     private var paper: [String: Any]?
     private var timeout: Task<Void, Never>?
     private var waiting: Task<Void, Never>?
@@ -288,6 +307,8 @@ private final class PressedAtOnce: WKWebView {
         if let what, let file = Bundle.xdiveClient.file("sheet.html", in: "ScreenLayer") {
             paper = what
             let config = WKWebViewConfiguration(), messages = SheetMessages()
+            config.mediaTypesRequiringUserActionForPlayback = []
+            installSound(in: config.userContentController)
             messages.page = self
             config.websiteDataStore = .nonPersistent()
             config.userContentController.add(messages, name: "xdiveSheet")
@@ -408,6 +429,7 @@ private final class PressedAtOnce: WKWebView {
         if view === web {
             finished()
         } else if view === sheet, let paper {
+            view.evaluateJavaScript(soundScript, completionHandler: nil)
             view.callAsyncJavaScript("await window.xdiveSheet.show(paper); return true", arguments: ["paper": paper],
                                      in: nil, in: .page) { [weak self, weak view] result in
                 guard let self, let view, view === self.sheet else { return }

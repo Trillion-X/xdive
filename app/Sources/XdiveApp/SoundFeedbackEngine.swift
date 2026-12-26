@@ -26,6 +26,7 @@ struct SoundCueEventID: RawRepresentable, Hashable, Identifiable, Codable, Senda
     static let agentFinished = SoundCueEventID("agent.finished")
     static let agentError = SoundCueEventID("agent.error")
     static let voiceSent = SoundCueEventID("voice.sent")
+    static let drawingBrush = SoundCueEventID("drawing.brush")
     static let stickerPlaced = SoundCueEventID("sticker.placed")
     static let handoffBetweenAIs = SoundCueEventID("handoff.between_ais")
     static let partyKnock = SoundCueEventID("party.knock")
@@ -278,6 +279,7 @@ final class SoundFeedbackEngine: ObservableObject {
         static let globalPlayRule = "soundCues.globalPlayRule"
         static let eventRules = "soundCues.eventRuleOverrides"
         static let customFiles = "soundCues.customEventFiles"
+        static let brushSeeded = "soundCues.brushSeeded"
         static let defaultsSeeded = "soundCues.defaultsSeededV1"
         static let headphonesOnly = "soundCues.headphonesOnly"
         static let snoozedUntil = "soundCues.snoozedUntil"
@@ -390,6 +392,13 @@ final class SoundFeedbackEngine: ObservableObject {
             eventRuleOverrides = [:]
         }
         customEventFiles = (defaults.dictionary(forKey: Keys.customFiles) as? [String: String]) ?? [:]
+        // An older installation already chose its rules. Add only the new one, once.
+        let brush = SoundCueEventID.drawingBrush.rawValue
+        if !defaults.bool(forKey: Keys.brushSeeded), let row = rows.events.first(where: { $0.id == brush }) {
+            if eventRuleOverrides[brush] == nil { eventRuleOverrides[brush] = row.initialOverrideRule }
+            defaults.set(eventRuleOverrides.mapValues(\.rawValue), forKey: Keys.eventRules)
+            defaults.set(true, forKey: Keys.brushSeeded)
+        }
 
         // The player's own changes (its output device list) show on the screen too.
         player.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &cancellables)
@@ -535,10 +544,15 @@ final class SoundFeedbackEngine: ObservableObject {
     /// Plays an event's sound when its rule allows it. A chime rule replaces the sound. Returns true when it played.
     @discardableResult
     func trigger(_ event: SoundCueEventID, chime: ChimeRuleItem? = nil, contextOverride: SoundCueContext? = nil, actorGain: Double = 1.0) -> Bool {
+        send(request(for: event, chime: chime, contextOverride: contextOverride, actorGain: actorGain))
+    }
+
+    private func request(for event: SoundCueEventID, chime: ChimeRuleItem? = nil,
+                         contextOverride: SoundCueContext? = nil, actorGain: Double = 1) -> SoundRequest {
         let scaled = max(0.0, min(1.0, volume * actorGain))
         let master = abs(scaled - volume) > 0.005 ? scaled : volume
         let uri = chime.map { $0.enabled ? soundURI(for: $0) : "silent" } ?? customFileURI(for: event) ?? ""
-        let request = SoundRequest(
+        return SoundRequest(
             eventId: event.rawValue,
             uri: uri,
             volume: 1.0,
@@ -551,7 +565,66 @@ final class SoundFeedbackEngine: ObservableObject {
             headphonesOnly: headphonesOnly,
             now: Date()
         )
-        return send(request)
+    }
+
+    /// WebKit plays through the Mac's default output, even if chimes go to another device.
+    func brushLoudness(held: Bool, listening: Bool, live: Bool, headphones: Bool, quiet: Bool? = nil) -> Double {
+        guard !held, !live, headphones || !(listening || headphonesOnly) else { return 0 }
+        var current = context
+        if let quiet { current.dndActive = quiet }
+        return player.answer(request(for: .drawingBrush, contextOverride: current)).played ? volume : 0
+    }
+
+    /// A change in Settings, the talk key or the output reaches even a line already under way.
+    func followBrush(held: Published<Bool>.Publisher, listening: Published<Bool>.Publisher,
+                     live: Published<Bool>.Publisher, inRoom: Published<Bool>.Publisher, schedules: ChimesAndSchedulesStore,
+                     now: @escaping () -> Date = Date.init, send: @escaping (Double) -> Void) -> AnyCancellable {
+        func changes<T>(_ value: Published<T>.Publisher) -> AnyPublisher<Void, Never> {
+            value.dropFirst().map { _ in () }.eraseToAnyPublisher()
+        }
+        let awake = $snoozedUntil.map { until -> AnyPublisher<Void, Never> in
+            guard let until, until > Date() else { return Empty<Void, Never>().eraseToAnyPublisher() }
+            return Just(()).delay(for: .seconds(until.timeIntervalSinceNow), scheduler: DispatchQueue.main).eraseToAnyPublisher()
+        }.switchToLatest()
+        // Wake only at the next start or end. Recheck the clock after sleep or a change of time zone.
+        let boundary = PassthroughSubject<Void, Never>()
+        let clock = NotificationCenter.default
+        let hours = Publishers.MergeMany([
+            changes(schedules.$schedules), boundary.eraseToAnyPublisher(),
+            clock.publisher(for: .NSSystemClockDidChange).map { _ in () }.eraseToAnyPublisher(),
+            clock.publisher(for: .NSSystemTimeZoneDidChange).map { _ in () }.eraseToAnyPublisher(),
+            NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification).map { _ in () }.eraseToAnyPublisher(),
+        ]).prepend(()).receive(on: DispatchQueue.main)
+        let alarm = hours.map { _ -> AnyPublisher<Void, Never> in
+            let date = now()
+            let times = schedules.schedules.filter { $0.enabled && $0.asksForQuiet }.flatMap { [$0.start_hhmm, $0.end_hhmm] }
+            let next = times.compactMap(AvailabilityScheduleWindow.minutes).compactMap { minute in
+                Calendar.current.nextDate(after: date, matching: DateComponents(hour: minute / 60, minute: minute % 60), matchingPolicy: .nextTime)
+            }.min()
+            guard let next else { return Empty<Void, Never>().eraseToAnyPublisher() }
+            return Just(()).delay(for: .seconds(next.timeIntervalSince(date)), scheduler: DispatchQueue.main).eraseToAnyPublisher()
+        }.switchToLatest().sink { boundary.send(()) }
+        let settings = Publishers.MergeMany([
+            changes($enabled), changes($volume), changes($packID), changes($globalPlayRule),
+            changes($eventRuleOverrides), changes($customEventFiles), changes($headphonesOnly),
+            changes($snoozedUntil), changes($context), changes(player.$outputDevices),
+            changes(player.$selectedDeviceUID), awake.eraseToAnyPublisher(), hours.eraseToAnyPublisher(),
+        ]).prepend(())
+        let voice = live.combineLatest(inRoom) { $0 || $1 }
+        let watch = Publishers.CombineLatest4(held, listening, voice, settings)
+            .receive(on: DispatchQueue.main)
+            .map { [weak self] held, listening, live, _ -> Double in
+                guard let self else { return 0 }
+                let headphones = self.player.outputDevices.first(where: \.isDefault)
+                    .map { SoundRoute.isHeadphones(transport: $0.transport) } ?? false
+                return self.brushLoudness(held: held, listening: listening, live: live, headphones: headphones, quiet: schedules.isQuiet(at: now()))
+            }
+            .removeDuplicates()
+            .sink(receiveValue: send)
+        return AnyCancellable {
+            alarm.cancel()
+            watch.cancel()
+        }
     }
 
     /// Plays an event named by its id (open strings, as the service sends them).
@@ -599,8 +672,9 @@ final class SoundFeedbackEngine: ObservableObject {
     }
 
     private func customFileURI(for event: SoundCueEventID) -> String? {
-        guard let path = customEventFiles[event.rawValue], FileManager.default.fileExists(atPath: path) else { return nil }
-        return path
+        if let path = customEventFiles[event.rawValue], FileManager.default.fileExists(atPath: path) { return path }
+        // All packs share the same real stroke.
+        return event == .drawingBrush ? "pack:\(Self.defaultPackID)/drawing.brush.wav" : nil
     }
 
     /// The uri the shared player plays for a chime: its file while that exists, else its preset, else the first preset.

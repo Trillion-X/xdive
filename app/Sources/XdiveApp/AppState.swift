@@ -1516,6 +1516,7 @@ final class AppState: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published private(set) var talkKeyHeld = false
+    private var brushSound: AnyCancellable?
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -1706,6 +1707,11 @@ final class AppState: ObservableObject {
         overlay.screenLayer.setVisibleToModel(drawingsVisible)
         overlay.screenLayer.isPaused = !drawingOn
         if reachesService {
+            brushSound = SoundFeedbackEngine.shared.followBrush(
+                held: overlay.hand.$isHeld, listening: $listening, live: $live, inRoom: $isHeardInRoom, schedules: chimesAndSchedules
+            ) {
+                [weak layer = overlay.screenLayer] share in layer?.setLoudness(share)
+            }
             AvatarStyleStore.shared.keepCharacter = { [weak self] actor, character in
                 Task { @MainActor [weak self] in self?.setCharacter(of: actor, to: character) }
             }

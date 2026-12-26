@@ -275,6 +275,14 @@
       ]
     },
     {
+      "id": "drawing.brush",
+      "label": "The brush while you draw",
+      "description": "Hear the bristles and the paper as you draw and erase.",
+      "symbol": "paintbrush",
+      "default_rule": "always",
+      "inherit_global": false
+    },
+    {
       "id": "handoff.between_ais",
       "label": "AI handoff",
       "description": "Soft ascending interval when work hands off between teammates",

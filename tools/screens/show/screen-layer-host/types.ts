@@ -438,6 +438,7 @@ export type BridgeEventListener = (event: BridgeEvent) => void;
 export interface XdiveLayerBridge {
   /** What the menu bar and the Dock take at each edge of this screen: top, right, bottom, left. The bar and the sheet stand beside them. */
   setTaken(taken: [number, number, number, number]): void;
+  setLoudness(share: number): void;
   setInteractive(interactive: boolean): void;
   getInteractive(): boolean;
   setState(partial: Record<string, unknown>): void;

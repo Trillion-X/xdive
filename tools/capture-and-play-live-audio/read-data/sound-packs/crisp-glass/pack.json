@@ -12,6 +12,7 @@
     "agent.finished": "agent.finished.wav",
     "agent.error": "agent.error.wav",
     "voice.sent": "voice.sent.wav",
-    "sticker.placed": "sticker.placed.wav"
+    "sticker.placed": "sticker.placed.wav",
+    "drawing.brush": "drawing.brush.wav"
   }
 }

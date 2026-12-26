@@ -198,6 +198,14 @@ import WebKit
         let views = try #require(window.contentView).subviews.compactMap { $0 as? WKWebView }
         try #require(views.count == 2)
         let page = views[0], sheet = views[1]
+        #expect(sheet.configuration.mediaTypesRequiringUserActionForPlayback.isEmpty)
+        #expect(page.configuration.userContentController.userScripts.isEmpty)
+        _ = try await sheet.evaluateJavaScript("window.xdiveSheet.setLoudness = v => { window.heard = v }; 0")
+        for level in [0.35, 0, 0.58] {
+            ctrl.setLoudness(level)
+            let heard = try await sheet.evaluateJavaScript("window.heard") as? Double
+            #expect(heard == level)
+        }
         func receives(_ value: Double) async -> Bool {
             for _ in 0..<200 {
                 if let seen = try? await page.evaluateJavaScript("window.share") as? Double, seen == value { return true }

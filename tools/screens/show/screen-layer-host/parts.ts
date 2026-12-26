@@ -130,3 +130,9 @@ export function onDrag(handle: HTMLElement, mayStart: (e: PointerEvent) => boole
     for (const kind of TO_THE_END) window.addEventListener(kind, follow);
   });
 }
+
+/** The page goes away under the hand, and no pointerup comes. Another window in front isn't that: the hand goes on. */
+export function onInterruption(stop: () => void, signal?: AbortSignal): void {
+  window.addEventListener('pagehide', stop, { signal });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); }, { signal });
+}

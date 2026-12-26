@@ -7,6 +7,57 @@ import WebKit
 @testable import XdiveCore
 
 @Suite(.serialized) struct ScreenLayerHostControllerTests {
+    @MainActor @Test func theBrushHearsTheLatestVolumeOnEveryDisplay() async throws {
+        let ctrl = ScreenLayerHostController()
+        ctrl.opensWindows = false
+        defer { ctrl.hide() }
+        #expect(ctrl.loudness == 0)
+        ctrl.setLoudness(0.4)
+        ctrl.rebuild(on: [DrawingPage.left, DrawingPage.right], service: nil)
+        try #require(ctrl.hostedWebViews.count == 2)
+        for web in ctrl.hostedWebViews {
+            #expect(web.configuration.mediaTypesRequiringUserActionForPlayback.isEmpty)
+            for _ in 0..<500 {
+                if (try? await web.evaluateJavaScript("!!window.xdiveLayerBridge") as? Bool) == true { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let initial = try await web.evaluateJavaScript("window.__xdiveInitialLoudness") as? Double
+            #expect(initial == 0.4)
+            _ = try await web.evaluateJavaScript("window.xdiveLayerBridge.setLoudness = v => { window.heard = v }; 0")
+        }
+        for level in [0.0, 0.7, -1, 2] {
+            ctrl.setLoudness(level)
+            for web in ctrl.hostedWebViews {
+                let heard = try await web.evaluateJavaScript("window.heard") as? Double
+                #expect(heard == min(1, max(0, level)))
+            }
+        }
+    }
+
+    @MainActor @Test func aReloadAfterThePenWasPutAwayStartsWithItAway() async throws {
+        let ctrl = ScreenLayerHostController()
+        ctrl.opensWindows = false
+        defer { ctrl.hide() }
+        ctrl.rebuild(on: [DrawingPage.left], service: nil)
+        let web = try #require(ctrl.hostedWebViews.first)
+        ctrl.setInteractive(true)
+        ctrl.setLoudness(0.5)
+        ctrl.setInteractive(false)
+        #expect(!ctrl.pendingScripts.contains(ScreenLayerHostController.scriptForSetInteractive(true)))
+        for _ in 0..<500 {
+            if (try? await web.evaluateJavaScript("!!window.xdiveLayerBridge") as? Bool) == true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        _ = try await web.evaluateJavaScript("window.beforeReload = true")
+        web.reload()
+        var started: Bool?
+        for _ in 0..<500 where started == nil {
+            started = try? await web.evaluateJavaScript("window.beforeReload ? null : window.__xdiveInitialInteractive") as? Bool
+            if started == nil { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        #expect(started == false)
+    }
+
     @MainActor
     @Test func transparentPanelDefaultsToClickThroughAndNonActivating() {
         let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1440, heightPt: 900, scale: 2)

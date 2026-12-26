@@ -464,6 +464,7 @@ export class Drawings {
     const there = new Set(pages.map((page) => page.id));
     for (const [id, one] of this.frames) {
       if (there.has(id)) continue;
+      one.sheet?.stop();
       one.root.remove();
       this.frames.delete(id);
     }

@@ -222,6 +222,150 @@ struct CoordinatorActivityAndSoundCuesTests {
 
     // MARK: - 3. Sound Context Gating, Drop-In Files & Custom Pack Discovery (answered by the shared player, no sound made)
 
+    @MainActor @Test func theBrushFollowsThePlayerAndLeavesTheMicrophoneClear() throws {
+        let suite = "ai.xdive.test.brush.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defaults.set(["voice.sent": "off"], forKey: "soundCues.eventRuleOverrides")
+        let engine = SoundFeedbackEngine(defaults: defaults, userSoundsDir: dir)
+        engine.checkOnly = true
+        engine.volume = 0.63
+        func level(held: Bool = false, listening: Bool = false, live: Bool = false, headphones: Bool = false) -> Double {
+            engine.brushLoudness(held: held, listening: listening, live: live, headphones: headphones)
+        }
+        #expect(engine.effectiveRule(for: .voiceSent) == .off)
+        #expect(engine.ruleSelection(for: .drawingBrush) == .explicit(.always))
+        #expect(level() == 0.63)
+        #expect(level(held: true, headphones: true) == 0)
+        #expect(level() == 0.63)
+        #expect(level(listening: true) == 0)
+        #expect(level(listening: true, headphones: true) == 0.63)
+        #expect(level(live: true, headphones: true) == 0)
+        #expect(level() == 0.63)
+        engine.headphonesOnly = true
+        #expect(level() == 0)
+        engine.headphonesOnly = false
+        #expect(level() == 0.63)
+        engine.enabled = false
+        #expect(level() == 0)
+        engine.enabled = true
+        #expect(level() == 0.63)
+        engine.volume = 0
+        #expect(level() == 0)
+        engine.volume = 0.45
+        #expect(level() == 0.45)
+        engine.packID = "silent"
+        #expect(level() == 0)
+        engine.packID = "retro-synth"
+        #expect(level() == 0.45)
+        engine.context = SoundCueContext(dndActive: true)
+        #expect(level() == 0)
+        engine.context = SoundCueContext(deskWindowVisible: true)
+        #expect(level() == 0.45)
+        engine.setRuleSelection(.explicit(.off), for: .drawingBrush)
+        #expect(level() == 0)
+        #expect(engine.preview(.drawingBrush))
+        let path = try #require(answeredFile(engine.lastAnswer))
+        #expect(path.hasSuffix("/crisp-glass/drawing.brush.wav"))
+        let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+        #expect(file.processingFormat.sampleRate == 48000 && file.length == 33600)
+        engine.resetEvent(.drawingBrush)
+        #expect(level() == 0.45)
+        engine.setRuleSelection(.inheritGlobal, for: .drawingBrush)
+        #expect(level() == 0)
+        engine.context = SoundCueContext()
+        #expect(level() == 0.45)
+        let again = SoundFeedbackEngine(defaults: defaults, userSoundsDir: dir)
+        #expect(again.ruleSelection(for: .drawingBrush) == .inheritGlobal)
+    }
+
+    @MainActor @Test func aStrokeAlreadyUnderWayHearsChangesAndTheEndOfASnooze() async throws {
+        let state = makeIsolatedState()
+        let engine = SoundFeedbackEngine(defaults: state.defaults, userSoundsDir: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        engine.volume = 0.42
+        var heard: [Double] = []
+        let store = ChimesAndSchedulesStore(fileURL: engine.userSoundsDir.appendingPathComponent("hours.json"))
+        var now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        let watch = engine.followBrush(held: state.overlay.hand.$isHeld, listening: state.$listening, live: state.$live,
+                                       inRoom: state.$isHeardInRoom, schedules: store, now: { now }) { heard.append($0) }
+        defer { watch.cancel() }
+        func expectNext(_ value: Double) async throws {
+            for _ in 0..<300 where heard.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(heard.first == value)
+            if !heard.isEmpty { heard.removeFirst() }
+        }
+        try await expectNext(0.42)
+        state.overlay.hand.hold()
+        try await expectNext(0)
+        state.overlay.hand.drop()
+        try await expectNext(0.42)
+        state.live = true
+        try await expectNext(0)
+        state.live = false
+        try await expectNext(0.42)
+        state.isHeardInRoom = true
+        try await expectNext(0)
+        state.isHeardInRoom = false
+        try await expectNext(0.42)
+        state.isHeardInRoom = true
+        try await expectNext(0)
+        state.live = true
+        state.isHeardInRoom = false
+        state.live = false
+        try await expectNext(0.42)
+        let hour = Calendar.current.component(.hour, from: now)
+        let quiet = AvailabilityScheduleWindow(label: "Quiet", days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                                               start_hhmm: "\(hour):00", end_hhmm: "\(hour + 1):00")
+        store.schedules = [quiet]
+        try await expectNext(0)
+        engine.context = SoundCueContext(popoverIsOpen: true)
+        engine.volume = 0.35
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(heard.isEmpty)
+        now.addTimeInterval(3600)
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        try await expectNext(0.35)
+        engine.context = SoundCueContext(dndActive: true)
+        engine.volume = 0.42
+        try await expectNext(0.42)
+        now.addTimeInterval(-3600)
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        try await expectNext(0)
+        store.schedules = []
+        try await expectNext(0.42)
+        engine.setRuleSelection(.explicit(.off), for: .drawingBrush)
+        try await expectNext(0)
+        engine.resetEvent(.drawingBrush)
+        try await expectNext(0.42)
+        engine.volume = 0.23
+        try await expectNext(0.23)
+        engine.snooze(for: 0.2)
+        try await expectNext(0)
+        try await expectNext(0.23)
+    }
+
+    @MainActor @Test func quietHoursStartAndEndWithoutAnotherSound() async throws {
+        let state = makeIsolatedState()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = ChimesAndSchedulesStore(fileURL: dir.appendingPathComponent("hours.json"))
+        let engine = SoundFeedbackEngine(defaults: state.defaults, userSoundsDir: dir)
+        engine.volume = 0.5
+        let noon = try #require(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()))
+        store.schedules = [AvailabilityScheduleWindow(label: "Quiet", days: ["sun", "mon", "tue", "wed", "thu", "fri", "sat"],
+                                                       start_hhmm: "12:00", end_hhmm: "13:00")]
+        for (boundary, levels) in [(noon, [0.5, 0.0]), (noon.addingTimeInterval(3600), [0.0, 0.5])] {
+            let start = Date()
+            var heard: [Double] = []
+            let watch = engine.followBrush(held: state.overlay.hand.$isHeld, listening: state.$listening, live: state.$live,
+                                           inRoom: state.$isHeardInRoom, schedules: store,
+                                           now: { boundary.addingTimeInterval(Date().timeIntervalSince(start) - 0.3) }) { heard.append($0) }
+            defer { watch.cancel() }
+            for _ in 0..<300 where heard.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(heard == levels)
+        }
+    }
+
     @MainActor
     @Test func soundCueContextGatingHonorsChatOpenChatClosedAlwaysAndOff() throws {
         let suiteName = "ai.xdive.test.soundcues.\(UUID().uuidString)"

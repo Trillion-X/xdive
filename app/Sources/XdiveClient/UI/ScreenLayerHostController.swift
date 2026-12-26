@@ -213,6 +213,20 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     private var newOn: [WKWebView] = []
     public var hasNewDrawing: Bool { !newOn.isEmpty && (isInteractive || clock() - leftAt < 8) }
     @MainActor lazy var pages = ShownPages(layer: self)
+    private(set) var loudness = 0.0
+
+    @MainActor public func setLoudness(_ share: Double) {
+        loudness = share.isFinite ? min(1, max(0, share)) : 0
+        for host in hosts {
+            installBootScript(in: host.webView.configuration.userContentController, on: host.panel.display)
+            host.webView.evaluateJavaScript(soundScript, completionHandler: nil)
+        }
+        pages.setLoudness(loudness)
+    }
+
+    private var soundScript: String {
+        "window.__xdiveInitialLoudness = \(loudness); window.xdiveLayerBridge?.setLoudness?.(\(loudness));"
+    }
 
     @MainActor public func drawing() async -> Drawing? {
         guard hasNewDrawing, let web = newOn.last,
@@ -553,13 +567,19 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         }
     }
 
+    // A page that reloads during a call must start quietly too.
+    private func installBootScript(in controller: WKUserContentController, on display: DisplayGeometry) {
+        let source = soundScript + "window.__xdiveInitialInteractive = \(isInteractive);"
+            + Self.scriptForScreen(display, of: displays, main: CGMainDisplayID())
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
     private func makeTransparentWebView(on display: DisplayGeometry, size: CGSize) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(WeakScriptMessageHandler(delegate: self), name: Self.messageHandlerName)
-        let bootScriptSource = "window.__xdiveInitialInteractive = \(isInteractive);" + Self.scriptForScreen(display, of: displays, main: CGMainDisplayID())
-        config.userContentController.addUserScript(
-            WKUserScript(source: bootScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-        )
+        installBootScript(in: config.userContentController, on: display)
         let webView = ScreenLayerWebView(frame: CGRect(origin: .zero, size: size), configuration: config)
         webView.isInteractiveMode = { [weak self] in self?.isInteractive ?? false }
         webView.onDropImageURLs = { [weak self] urls, dropPt in
@@ -669,6 +689,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         let keyHost = hosts.first(where: { $0.panel.frame.contains(pointerAppKit) }) ?? hosts.first
         for host in hosts {
             host.panel.applyInteractiveMode(interactive)
+            if changed { installBootScript(in: host.webView.configuration.userContentController, on: host.panel.display) }
             guard opensWindows else { continue }
             if interactive {
                 host.panel.orderFrontRegardless()
@@ -687,9 +708,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         publishPlaces()
         if interactive { installEscapeMonitor() } else { removeEscapeMonitor() }
         if interactive { hosts.forEach(tellTaken) }
-        if notifyWebView {
-            evaluateInAll(Self.scriptForSetInteractive(interactive))
-        }
+        if notifyWebView { tellInteractive() }
         if changed {
             if !interactive { leftAt = clock() }
             else { receiverScript = nil }
@@ -860,16 +879,20 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     // MARK: - JS Evaluation & Queueing
 
-    private func evaluateInAll(_ script: String, excluding excludedWebView: WKWebView? = nil) {
+    // A page still loading gets the current pen at startup. Replaying earlier changes would wake the sound card.
+    private func tellInteractive(excluding sender: WKWebView? = nil) {
+        for host in hosts where host.ready && host.webView !== sender {
+            host.webView.evaluateJavaScript(Self.scriptForSetInteractive(isInteractive), completionHandler: nil)
+        }
+    }
+
+    private func evaluateInAll(_ script: String) {
         guard !hosts.isEmpty else {
             queueScript(script)
             return
         }
         var anyPending = false
         for host in hosts {
-            if let excludedWebView, host.webView === excludedWebView {
-                continue
-            }
             if host.ready {
                 host.webView.evaluateJavaScript(script, completionHandler: nil)
             } else {
@@ -917,6 +940,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         (hosts[idx].ready, hosts[idx].isStillThere) = (true, false)
         tellTaken(hosts[idx])
         // Synchronize initial click-through/interactive state (overrides screen-layer-host boot default).
+        webView.evaluateJavaScript(soundScript, completionHandler: nil)
         webView.evaluateJavaScript(Self.scriptForSetInteractive(isInteractive), completionHandler: nil)
         if let theme = lastAppliedTheme, let script = Self.scriptForSetTheme(theme) {
             webView.evaluateJavaScript(script, completionHandler: nil)
@@ -1016,7 +1040,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             if senderReady, let interactive = payload["interactive"] as? Bool, interactive != isInteractive {
                 setInteractive(interactive, notifyWebView: false)
                 if let webView {
-                    evaluateInAll(Self.scriptForSetInteractive(interactive), excluding: webView)
+                    tellInteractive(excluding: webView)
                 }
             }
         case "toolbar:done":

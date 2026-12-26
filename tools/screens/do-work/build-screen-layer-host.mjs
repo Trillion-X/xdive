@@ -158,7 +158,7 @@ export async function buildScreenLayerHost({ cssOnly = false } = {}) {
   }
 
   const uiCatalog = generateUiCatalog();
-  const bundled = { bundle: true, format: 'iife', platform: 'browser', target: 'es2022', minify: true };
+  const bundled = { loader: { '.mp3': 'dataurl' }, bundle: true, format: 'iife', platform: 'browser', target: 'es2022', minify: true };
   const [, sheet] = await Promise.all([
     esbuild.build({
       ...bundled,
@@ -170,6 +170,8 @@ export async function buildScreenLayerHost({ cssOnly = false } = {}) {
       plugins: [makeScreenLayerPlugin()],
     }),
     esbuild.build({ ...bundled, entryPoints: [resolve(SRC_DIR, 'sheet-page.ts')], write: false }),
+    // The listening test supplies its own recordings. This bundle stays out of the app.
+    esbuild.build({ ...bundled, entryPoints: [resolve(SRC_DIR, 'sound.ts')], globalName: 'Sound', outfile: resolve(SCREENS_ROOT, '.scratch/sound.js') }),
   ]);
   writeFileSync(OUT_SHEET, `<!doctype html>
 <html lang="en">
