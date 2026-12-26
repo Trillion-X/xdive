@@ -442,7 +442,7 @@ struct VoiceStackSettingsSection: View {
     }
 
     var body: some View {
-        SettingsSection(title: "Voice & Ears Stack") {
+        SettingsSection(title: "Voice") {
             if let snap = activeSnapshot {
                 if let problem = store.errorMessage, !isAdding {
                     NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true) { store.errorMessage = nil }
@@ -490,7 +490,7 @@ struct VoiceStackSettingsSection: View {
                 }
 
                 if !voiceEngineOptions.isEmpty {
-                    SettingsRow(title: "Live voice engine") {
+                    SettingsRow(title: "When you talk live") {
                         ScreenLookDropdown(
                             selection: Binding(
                                 get: { snap.active.voiceEngineId ?? snap.voiceEngines.first?.id ?? "" },
@@ -503,12 +503,12 @@ struct VoiceStackSettingsSection: View {
                             minWidth: 184,
                             maxWidth: 256,
                             popoverMinWidth: 270,
-                            accessibilityLabel: "Live voice engine"
+                            accessibilityLabel: "When you talk live"
                         )
                     }
                 }
 
-                SettingsRow(title: "Ears (speech recognition)") {
+                SettingsRow(title: "How xdive hears you") {
                     ScreenLookDropdown(
                         selection: Binding(
                             get: { snap.active.sttEngineId ?? snap.sttEngines.first?.id ?? "" },
@@ -521,11 +521,11 @@ struct VoiceStackSettingsSection: View {
                         minWidth: 184,
                         maxWidth: 256,
                         popoverMinWidth: 270,
-                        accessibilityLabel: "Ears (speech recognition)"
+                        accessibilityLabel: "How xdive hears you"
                     )
                 }
 
-                SettingsRow(title: "Voice (speech engine)") {
+                SettingsRow(title: "How your AIs sound") {
                     ScreenLookDropdown(
                         selection: Binding(
                             get: { snap.active.ttsEngineId ?? snap.ttsEngines.first?.id ?? "" },
@@ -542,7 +542,7 @@ struct VoiceStackSettingsSection: View {
                         minWidth: 184,
                         maxWidth: 256,
                         popoverMinWidth: 270,
-                        accessibilityLabel: "Voice (speech engine)"
+                        accessibilityLabel: "How your AIs sound"
                     )
                 }
 

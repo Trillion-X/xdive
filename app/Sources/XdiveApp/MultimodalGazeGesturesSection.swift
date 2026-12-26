@@ -84,7 +84,7 @@ enum MultimodalGazeLabels {
 
     static func skinLabel(for skin: GazeCursorSkinOption) -> String {
         switch skin.id.lowercased() {
-        case "reticle": return "Reticle"
+        case "reticle": return "Crosshairs"
         case "soft_dot": return "Soft Dot"
         case "halo_ring": return "Halo Ring"
         case "gaze-fovea-ring": return "Ring"

@@ -1213,7 +1213,7 @@ struct ActorSurfaceTileView: View {
                         ) {
                             submitComposer()
                         }
-                        .disabled(!canSubmitComposer)
+                        .disabledWhen(!canSubmitComposer)
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -1355,7 +1355,7 @@ struct ActorSurfaceTileView: View {
             ) {
                 drawingState.clear()
             }
-            .disabled(!drawingState.hasStrokes)
+            .disabledWhen(!drawingState.hasStrokes)
 
             ScreenLookTactileButton(
                 title: "Done",

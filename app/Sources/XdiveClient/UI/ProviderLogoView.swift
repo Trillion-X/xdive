@@ -646,6 +646,16 @@ public struct ProviderLogoView: View {
         appPath = item.app_path
     }
 
+    private var fallbackSymbol: String {
+        switch ProviderBrand.normalizeSlug(name) {
+        case "harnessrouter-uhp": "arrow.triangle.branch"
+        case "custom-a2a": "server.rack"
+        case "custom-mcp": "powerplug"
+        case "custom-acp": "link"
+        default: "sparkles"
+        }
+    }
+
     private var isDark: Bool { colorScheme == .dark }
 
     private static func srgb(_ hex: UInt32, opacity: Double = 1.0) -> Color {
@@ -705,11 +715,11 @@ public struct ProviderLogoView: View {
             case .logo(let logo):
                 picture(of: logo)
             case .symbol:
-                Image(systemName: "app.dashed")
+                Image(systemName: fallbackSymbol)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .padding(size * 0.08)
-                    .foregroundStyle(foreground ?? Theme.Palette.ink3)
+                    .foregroundStyle(foreground ?? Theme.Palette.ink2)
             }
         }
         .frame(width: size, height: size)

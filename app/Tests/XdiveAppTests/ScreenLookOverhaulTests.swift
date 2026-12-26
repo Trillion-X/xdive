@@ -10,31 +10,6 @@ import XdiveCore
 
 @Suite(.serialized) struct ScreenLookOverhaulTests {
     @MainActor
-    @Test func speechRecognitionHidesPhantomCloudWithoutKeyAndVoiceTooltipReflectsCascadedDuplex() {
-        let localOnly = SpeechRecognitionSection.recognitionOptions(
-            cloudConfigured: false,
-            readyModels: [LocalSpeechModel.all[0]],
-            selectedModelID: LocalSpeechModel.all[0].id
-        )
-        #expect(!localOnly.contains { $0.label == "Cloud" })
-        #expect(localOnly.contains { $0.label.contains("(on this computer)") })
-        #expect(!localOnly.contains { $0.label.contains("on this Mac") })
-
-        let withCloud = SpeechRecognitionSection.recognitionOptions(
-            cloudConfigured: true,
-            readyModels: [LocalSpeechModel.all[0]],
-            selectedModelID: ""
-        )
-        #expect(withCloud.contains { $0.label == "Cloud" })
-
-        let help = SettingsHelpCatalog.voiceLocal
-        #expect(help.title == "Voice stays on this computer")
-        let summary = help.summary ?? ""
-        #expect(!summary.contains("Live streaming stays off"))
-        #expect(summary.contains("cascaded_duplex"))
-    }
-
-    @MainActor
     @Test func screenLookLabelsEliminateRawMachineSlugs() {
         #expect(ScreenLookLabels.triggerOperation("show_everyone") == "Open all actor surfaces")
         #expect(ScreenLookLabels.triggerOperation("party_set_mode:lock") == "Lock screen access")

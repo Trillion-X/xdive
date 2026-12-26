@@ -17,7 +17,7 @@ enum SettingsHelpCatalog {
 
     static let agentAvatars = SettingHelpContent(
         id: "settings.agent-avatars",
-        title: "Agent avatars",
+        title: "Faces",
         summary: "Where your AIs get their characters from. To change one of them, right-click its cursor and choose Character."
     )
 
@@ -25,9 +25,9 @@ enum SettingsHelpCatalog {
         id: "settings.input-mode",
         title: "Input mode",
         items: [
-            SettingHelpItem(symbol: InputMode.background.symbol, label: "Keep mouse", detail: "Your AIs work in the background."),
-            SettingHelpItem(symbol: InputMode.guide.symbol, label: "Guide", detail: "They point, and you click."),
-            SettingHelpItem(symbol: InputMode.drive.symbol, label: "Take over", detail: "They use your real mouse and keyboard."),
+            SettingHelpItem(symbol: InputMode.background.symbol, label: InputMode.background.plainLabel, detail: "Your AIs work in the background."),
+            SettingHelpItem(symbol: InputMode.guide.symbol, label: InputMode.guide.plainLabel, detail: "They point, and you click."),
+            SettingHelpItem(symbol: InputMode.drive.symbol, label: InputMode.drive.plainLabel, detail: "They use your real mouse and keyboard."),
         ]
     )
 
@@ -101,8 +101,8 @@ enum SettingsHelpCatalog {
 
     static let allowDrive = SettingHelpContent(
         id: "settings.allow-drive",
-        title: "Allow Drive mode",
-        summary: "Lets agents use your real mouse and keyboard when an app needs direct control. Press Esc twice anytime to stop immediately."
+        title: "Let them take over the mouse",
+        summary: "Your AIs can use your mouse and keyboard when you choose Take over. Press Esc twice to stop them."
     )
 
     static let pointerTolerance = SettingHelpContent(
@@ -135,28 +135,10 @@ enum SettingsHelpCatalog {
         summary: "Opens while you hold the push-to-talk shortcut, or stays open while Live is on. Unplugged devices fall back to the system default."
     )
 
-    static let voiceLocal = SettingHelpContent(
-        id: "settings.voice-local",
-        title: "Voice stays on this computer",
-        summary: "Turns your speech into words locally right on this computer so no audio leaves your device. Local speech works with Live streaming (cascaded_duplex) without sending audio off this computer."
-    )
-
     static let voiceLanguage = SettingHelpContent(
         id: "settings.voice-language",
         title: "Spoken language",
         summary: "The language you speak. Used by speech recognition and passed to the model so it reads your requests accurately."
-    )
-
-    static let speechRecognition = SettingHelpContent(
-        id: "settings.speech-recognition",
-        title: "Speech recognition",
-        summary: "Pick an on-device model on this computer, or use Cloud transcription when a cloud speech API key is saved."
-    )
-
-    static let longHorizonMemory = SettingHelpContent(
-        id: "settings.long-horizon-memory",
-        title: "Long-term memory",
-        summary: "Keeps recent context ready right away, lets you search past conversations on this computer, and archives older sessions privately."
     )
 
     static let speakReplies = SettingHelpContent(
@@ -196,12 +178,6 @@ enum SettingsHelpCatalog {
         summary: "When this is off, xdive's own cursors, pills and panel are left out of the pictures AIs get."
     )
 
-    static let localMemory = SettingHelpContent(
-        id: "settings.local-memory",
-        title: "Local memory",
-        summary: "Saves a short summary of your recent tasks and preferences in ~/.xdive/memory.json (readable only by you) so you don't have to repeat yourself."
-    )
-
     static let appNotes = SettingHelpContent(
         id: "settings.app-notes",
         title: "Notes for one app",
@@ -231,18 +207,10 @@ enum SettingsMetrics {
     static let sidebarMinWidth: CGFloat = 212
     static let sidebarIdealWidth: CGFloat = 224
     static let sidebarMaxWidth: CGFloat = 244
-    /// Concentric sidebar row geometry:
-    /// `22pt` icon tile (`r = 6pt`) with equal `4pt` leading/vertical corner inset (`px == py == 4`)
-    /// inside a `10pt` row (`concentricOuter(inner: 6, inset: 4) == 10`), which itself sits `8pt`
-    /// inside macOS 26 Tahoe's `18pt` floating sidebar (`26 - 8 = 18`, `18 - 8 = 10`).
     static let sidebarIconSize: CGFloat = 22
-    static let sidebarIconCornerRadius: CGFloat = SettingsSidebarIconTile.cornerRadius(for: sidebarIconSize)
     static let sidebarRowCornerInset: CGFloat = 4
     static let sidebarRowTrailingPadding: CGFloat = 8
-    static let sidebarRowCornerRadius: CGFloat = Theme.Radius.concentricOuter(
-        inner: sidebarIconCornerRadius,
-        inset: sidebarRowCornerInset
-    )
+    static let sidebarRowCornerRadius = Theme.Radius.concentricInner(outer: Theme.Radius.tahoeSidebar, inset: Theme.Radius.tahoeSidebarInset)
     /// Equal leading & vertical inset around the sidebar profile orb slot (`px == py == 5`).
     static let sidebarProfileRowCornerInset: CGFloat = 5
     static let windowWidth: CGFloat = 820
@@ -324,7 +292,7 @@ struct SettingsView: View {
         case history = "History"
         case profiles = "Profiles"
         case voice = "Voice"
-        case harnesses = "Harnesses"
+        case harnesses = "Your AI apps"
         case models = "Models"
         case safety = "Safety"
         case shortcuts = "Shortcuts"
@@ -333,7 +301,7 @@ struct SettingsView: View {
 
         var id: String { rawValue }
 
-        var address: String { "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
+        var address: String { self == .harnesses ? "screen:xdive/pane-harnesses" : "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
 
         var iconSymbol: String {
             switch self {
@@ -341,31 +309,14 @@ struct SettingsView: View {
             case .screen: return "scribble.variable"
             case .sharing: return "rectangle.on.rectangle"
             case .history: return "clock.arrow.circlepath"
-            case .profiles: return "person.crop.circle.fill"
+            case .profiles: return "person.fill"
             case .voice: return "mic.fill"
             case .harnesses: return "square.stack.3d.up"
             case .models: return "cpu"
             case .safety: return "shield.fill"
             case .shortcuts: return "command"
             case .privacy: return "lock.fill"
-            case .about: return "info.circle.fill"
-            }
-        }
-
-        var badgeTone: TactileIconBadge.Tone {
-            switch self {
-            case .general: return .graphite
-            case .screen: return .cobalt
-            case .sharing: return .emerald
-            case .history: return .teal
-            case .profiles: return .cobalt
-            case .voice: return .crimson
-            case .harnesses: return .indigo
-            case .models: return .indigo
-            case .safety: return .amber
-            case .shortcuts: return .slate
-            case .privacy: return .emerald
-            case .about: return .graphite
+            case .about: return "info"
             }
         }
 
@@ -373,29 +324,29 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
+                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "faces", "agent avatars", "vibrant critters", "cool flat animals", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
             case .screen:
                 return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
-                return ["sharing", "share screen", "screen share", "viewer link", "join", "collaborate"]
+                return ["sharing", "share screen", "screen share", "viewer link", "join", "collaborate", "spoken replies", "preferred device", "phone", "watch", "cross-device continuity"]
             case .history:
                 return ["history", "tasks", "runs", "log", "logs", "recent", "timing", "conversations"]
             case .profiles:
-                return ["profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
+                return ["not enrolled", "your voice isn't set up", "float popover", "dock popover to menu bar", "keep xdive on the screen", "put xdive back in the menu bar", "reticle", "crosshairs", "profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
-                return ["voice", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
+                return ["voice & ears stack", "ears (speech recognition)", "voice (speech engine)", "live voice engine", "audio format: live mic stream", "how xdive hears you", "how your ais sound", "when you talk live", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
             case .harnesses:
-                return ["harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
+                return ["another ai", "custom a2a peer", "custom mcp", "custom acp", "harnessrouter (uhp)", "harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
             case .models:
                 return ["models", "model", "thinks with", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "own server", "api key", "keychain", "brain"]
             case .safety:
-                return ["safety", "confirm", "risky", "countdown", "drive", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
+                return ["safety", "confirm", "risky", "countdown", "allow drive mode", "let them take over the mouse", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
-                return ["privacy", "private mode", "see your screen", "screen", "memory", "fts5", "3-tier", "long-horizon", "long-term", "recall", "quiet turns", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
+                return ["system & app protection override", "click and type for you", "privacy", "private mode", "see your screen", "screen", "memory", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
             case .about:
-                return ["about", "version", "diagnostic", "report", "support", "membership"]
+                return ["model-agnostic", "works with every ai", "about", "version", "diagnostic", "report", "support", "membership"]
             }
         }
 
@@ -477,16 +428,6 @@ struct SettingsView: View {
         if item.installed { return ("Installed", true) }
         if item.definition.category == "protocol" { return ("Available", false) }
         return ("Not installed", false)
-    }
-
-    static func audioFormatLabel(for state: AppState) -> String {
-        let fmt = PCMConverter.outputFormat
-        let khz = Int((fmt.sampleRate / 1000.0).rounded())
-        let channels = fmt.channelCount == 1 ? "mono" : "\(fmt.channelCount) ch"
-        if state.companion.microphoneUID != nil || state.voiceOn {
-            return "\(khz) kHz \(channels) · Live mic stream"
-        }
-        return "Live mic stream"
     }
 
     var body: some View {
@@ -583,7 +524,7 @@ struct SettingsView: View {
         screens.finished("screen:xdive/pane-safety") { SettingsSafetyPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-shortcuts") { SettingsShortcutsPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-privacy") {
-            SettingsPrivacyPane(state: state, capabilities: capabilities, onCompactTitleChange: onCompactTitleChange)
+            SettingsPrivacyPane(state: state, onCompactTitleChange: onCompactTitleChange)
         }
         screens.finished("screen:xdive/pane-about") { SettingsAboutPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         return screens.marked(selectedPane.address)
@@ -595,7 +536,7 @@ struct SettingsView: View {
 struct SettingsGeneralPane: View {
     /// None of the three to pick from is Preview, so without this line nothing would say why AIs only plan.
     static func whyNothingIsClicked(in mode: InputMode) -> String? {
-        mode == .dryRun ? "AIs can't click or type right now. Choose Keep mouse to let them." : nil
+        mode == .dryRun ? "AIs can't click or type right now. Choose \(InputMode.background.plainLabel) to let them." : nil
     }
 
     @ObservedWhileSeen var state: AppState
@@ -661,7 +602,6 @@ struct SettingsGeneralPane: View {
                     help: SettingsHelpCatalog.inputMode
                 ) {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-                        .frame(width: 296)
                 }
 
                 SettingsRow(
@@ -788,7 +728,7 @@ struct SettingsSafetyPane: View {
 
             SettingsSection(title: "Direct control") {
                 SettingsToggleRow(
-                    title: "Allow Drive mode",
+                    title: SettingsHelpCatalog.allowDrive.title,
                     help: SettingsHelpCatalog.allowDrive,
                     isOn: $state.driveConsent
                 )
@@ -892,7 +832,6 @@ struct SettingsModelsPane: View {
 
 struct SettingsPrivacyPane: View {
     @ObservedWhileSeen var state: AppState
-    @ObservedWhileSeen var capabilities: CapabilitiesSettingsStore
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
     @StateObject private var appNotes = AppNotesModel()
@@ -952,7 +891,7 @@ struct SettingsPrivacyPane: View {
                 }
             }
 
-            memorySection
+            if !memoryContents.isEmpty { savedMemory }
             appNotesSection
 
             SettingsSection(title: "Permissions") {
@@ -960,9 +899,9 @@ struct SettingsPrivacyPane: View {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
                 permissionRow(
-                    ControlPermission.name(),
+                    "Click and type for you",
                     allowed?.accessibility,
-                    subtitle: allowed.flatMap { InputReadiness.staleGrantNote($0) } ?? ControlPermission.note()
+                    subtitle: allowed.flatMap { InputReadiness.staleGrantNote($0) } ?? "This lets xdive click and type in other apps."
                 ) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
@@ -987,6 +926,7 @@ struct SettingsPrivacyPane: View {
                 }
             }
         }
+        .onAppear { memoryContents = state.memory.load() }
         .refreshesWhenSeen(askMacOS)
     }
 
@@ -1027,83 +967,32 @@ struct SettingsPrivacyPane: View {
 
     // MARK: Memory & App Notes
 
-    private var memorySection: some View {
-        let totalCount = memoryContents.preferences.count + memoryContents.tasks.count
-        return SettingsSection(title: "Local memory") {
-            if let problem = capabilities.problem {
-                NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true) { capabilities.problem = nil }
-                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            }
-            SettingsToggleRow(
-                title: "Remember recent tasks and preferences",
-                help: SettingsHelpCatalog.localMemory,
-                isOn: $state.companion.memoryEnabled
-            )
-
-            SettingsToggleRow(
-                title: "Long-term memory",
-                help: SettingsHelpCatalog.longHorizonMemory,
-                isOn: Binding(
-                    get: { capabilities.longHorizonFTS5Enabled },
-                    set: { capabilities.setLongHorizonFTS5($0) }
-                )
-            )
-
-            SettingsToggleRow(
-                title: "Remember quiet turns",
-                isOn: Binding(
-                    get: { capabilities.rememberQuietTurns },
-                    set: { capabilities.setRememberQuietTurns($0) }
-                )
-            )
-            .disabled(!capabilities.longHorizonFTS5Enabled)
-            .opacity(capabilities.longHorizonFTS5Enabled ? 1.0 : 0.55)
-
-            SettingsRow(
-                title: "Stored memory",
-                subtitle: memoryContents.isEmpty
-                    ? "Nothing remembered yet"
-                    : "\(totalCount) \(totalCount == 1 ? "item" : "items") saved locally"
-            ) {
+    private var savedMemory: some View {
+        SettingsGroupCard {
+            SettingsRow(title: "Saved on this Mac") {
                 HStack(spacing: ScreenLookControlMetrics.gap) {
-                    if !memoryContents.isEmpty {
-                        ScreenLookTactileButton(title: showingMemoryItems ? "Hide items" : "View items", variant: .secondary) {
-                            withAnimation(Theme.Motion.snappy) { showingMemoryItems.toggle() }
-                        }
+                    ScreenLookTactileButton(title: showingMemoryItems ? "Hide memory" : "View memory", variant: .secondary) {
+                        withAnimation(Theme.Motion.snappy) { showingMemoryItems.toggle() }
                     }
                     ScreenLookTactileButton(title: "Clear memory", variant: .destructive) {
                         state.clearMemory()
                         memoryContents = state.memory.load()
                         showingMemoryItems = false
                     }
-                    .disabled(memoryContents.isEmpty)
                 }
             }
-
             if showingMemoryItems {
-                ForEach(memoryContents.preferences) { e in
-                    SettingsRow(title: "Preference") {
-                        Text(e.text)
-                            .font(T.callout)
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .textSelection(.enabled)
-                    }
-                }
-                ForEach(memoryContents.tasks) { e in
-                    SettingsRow(title: "Task") {
-                        Text(e.text)
-                            .font(T.callout)
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                    }
-                }
+                let lines = memoryContents.preferences.map { "Preference: \($0.text)" }
+                    + memoryContents.tasks.map { "Task: \($0.text)" } + [memoryContents.memory].compactMap { $0 }
+                Text(lines.joined(separator: "\n"))
+                    .font(T.callout)
+                    .foregroundStyle(P.ink2)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                    .padding(.bottom, SettingsMetrics.rowVerticalPadding)
             }
         }
-        .onAppear { memoryContents = state.memory.load() }
     }
 
     /// Per-app notes (#143): the brain keeps them and sends an app's notes
@@ -1132,13 +1021,13 @@ struct SettingsPrivacyPane: View {
                     subtitle: (appNotes.answer.apps[app] ?? []).joined(separator: " · ")
                 ) {
                     ScreenLookTactileButton(title: "Remove", variant: .destructive) { remove(app) }
-                        .disabled(appNotes.working)
+                        .disabledWhen(appNotes.working)
                 }
             }
 
             SettingsRow(title: "New note") {
                 HStack(spacing: 8) {
-                    ScreenLookTextField(placeholder: "One line, up to 200 chars", text: $noteText)
+                    ScreenLookTextField(placeholder: "One line, up to 200 characters", text: $noteText)
                         .frame(minWidth: 96, maxWidth: 210)
                         .accessibilityLabel("New note")
                     ScreenLookTactileButton(title: "Add note", variant: .secondary) {
@@ -1147,17 +1036,26 @@ struct SettingsPrivacyPane: View {
                     .disabled(appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
-            if let err = appNotes.error, !err.isEmpty {
-                Text(err)
-                    .font(T.caption)
-                    .foregroundStyle(P.cutaway)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-                    .padding(.bottom, SettingsMetrics.rowVerticalPadding)
+            if appNotes.error == AppNotesModel.unreachable {
+                SettingsRow(title: AppNotesModel.unreachable) {
+                    ScreenLookTactileButton(title: "Try again", variant: .secondary) {
+                        if state.servesOnly || !state.disclosureAccepted {
+                            state.serveOnly()
+                            if state.answersAlone { appNotes.refresh() }
+                        } else {
+                            state.connect()
+                        }
+                    }
+                    .disabled(state.status == .connecting || appNotes.working)
+                }
+            } else if let err = appNotes.error, !err.isEmpty {
+                SettingsRow(title: err) { EmptyView() }
             }
         }
         .onAppear { appNotes.refresh() }
+        .onChange(of: state.letsAIsIn) { _, ready in
+            if ready && appNotes.error == AppNotesModel.unreachable { appNotes.refresh() }
+        }
     }
 
     private func remove(_ app: String) {
@@ -1281,11 +1179,6 @@ struct SettingsVoicePane: View {
                     )
                 }
 
-                SettingsRow(title: "Audio format") {
-                    Text(SettingsView.audioFormatLabel(for: state))
-                        .font(T.mono)
-                        .foregroundStyle(P.ink2)
-                }
             }
 
             if let problem = state.voiceProblem ?? capabilities.problem {
@@ -1394,7 +1287,7 @@ struct SettingsAboutPane: View {
                         Text("xdive")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(P.ink)
-                        Text("Version \(Xdive.buildIdentity()) · Open source, model-agnostic")
+                        Text("Version \(Xdive.buildIdentity()) · Open source · Works with every AI")
                             .font(T.callout)
                             .foregroundStyle(P.ink2)
                     }
@@ -1497,7 +1390,7 @@ private struct SpeechModelsOnThisMac: View {
                             if await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("waveform") }).answer == .press { models.remove(m.id) }
                         }
                     }
-                    .disabled(models.working != nil)
+                    .disabledWhen(models.working != nil)
                 }
             }
         }
@@ -1753,58 +1646,18 @@ extension SettingsToggleRow {
     }
 }
 
-// MARK: - Crisp Monochrome Icon Tile (Pure White in Light Mode, Lifted Neutral in Dark Mode)
-
-/// Crisp monochrome squircle icon tile shared by Settings sidebar rows (`22pt`) and centered
-/// Hero Headers (`52pt`):
-/// - Light mode (both selected & unselected): pure `Color.white` fill + subtle neutral outer border
-///   and ultra-subtle contact shadow — ZERO inverted muddy gray fill.
-/// - Dark mode: clean lifted neutral fill (`Color.white.opacity(0.16 / 0.09)`) + subtle outer hairline.
-struct SettingsSidebarIconTile: View {
+/// Keep a common alignment column even when the symbols have different widths.
+struct SettingsIcon: View {
     let symbol: String
     var selected: Bool = false
     var size: CGFloat = 22
 
-    @Environment(\.colorScheme) private var colorScheme
-
-    static func cornerRadius(for size: CGFloat) -> CGFloat {
-        max(5, round(size * 0.27))
-    }
-
     var body: some View {
-        let isDark = colorScheme == .dark
-        let isHero = size >= 40
-        let corner = Self.cornerRadius(for: size)
-        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
-
-        let fill: Color = isDark
-            ? Color.white.opacity(selected ? 0.16 : 0.09)
-            : Color.white
-
-        let border: Color = isDark
-            ? Color.white.opacity(selected ? 0.18 : 0.11)
-            : Color.black.opacity(selected ? 0.14 : 0.09)
-
-        let shadowOpacity: Double = isDark
-            ? (selected ? 0.24 : 0.14)
-            : (selected ? 0.08 : 0.04)
-
-        ZStack {
-            shape
-                .fill(fill)
-                .shadow(
-                    color: Color.black.opacity(shadowOpacity),
-                    radius: isHero ? 4 : 1,
-                    y: isHero ? 2 : 0.5
-                )
-            shape
-                .strokeBorder(border, lineWidth: isHero ? 0.75 : 0.5)
-            Image(systemName: symbol)
-                .font(.system(size: round(size * 0.48), weight: selected ? .semibold : .medium))
-                .foregroundStyle(selected ? P.ink : P.ink2)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        Image(systemName: symbol)
+            .font(.system(size: round(size * 0.62), weight: .medium))
+            .foregroundStyle(selected ? P.ink : P.ink2)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
 
@@ -1931,6 +1784,10 @@ struct SettingsSidebarProfileRow: View {
     let selected: Bool
     let action: () -> Void
 
+    private var voiceStatus: String {
+        profile.voiceSignature.completed ? "Your voice is set up" : "Your voice isn't set up"
+    }
+
     var body: some View {
         SettingsSidebarRow(selected: selected, cornerInset: SettingsMetrics.sidebarProfileRowCornerInset, action: action) {
             HStack(spacing: 10) {
@@ -1941,10 +1798,12 @@ struct SettingsSidebarProfileRow: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(P.ink)
                         .lineLimit(1)
-                    Text(profile.active ? "Active profile" : "Not enrolled")
+                    Text(voiceStatus)
                         .font(.system(size: 10.5))
                         .foregroundStyle(P.ink3)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
@@ -1952,7 +1811,7 @@ struct SettingsSidebarProfileRow: View {
                     .foregroundStyle(P.ink3)
             }
         }
-        .accessibilityLabel("\(profile.active ? "Active profile" : "Profile"): \(profile.name). Open Profiles settings.")
+        .accessibilityLabel("\(profile.active ? "Active profile" : "Profile"): \(profile.name). \(voiceStatus). Open Profiles settings.")
     }
 }
 
@@ -1964,7 +1823,7 @@ struct SettingsSidebarPaneRow: View {
     var body: some View {
         SettingsSidebarRow(selected: selected, action: action) {
             HStack(spacing: 9) {
-                SettingsSidebarIconTile(symbol: pane.iconSymbol, selected: selected, size: SettingsMetrics.sidebarIconSize)
+                SettingsIcon(symbol: pane.iconSymbol, selected: selected, size: SettingsMetrics.sidebarIconSize)
                 Text(pane.rawValue)
                     .font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? P.ink : P.ink2)
@@ -2253,7 +2112,7 @@ private struct ScreenLookOptionCard: View {
                         .lineLimit(1)
                     Spacer(minLength: 2)
                     if selected {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: "checkmark")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(P.canopy)
                             .accessibilityHidden(true)
@@ -2306,7 +2165,7 @@ struct AvatarStylePickerRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s8) {
             HStack(spacing: 5) {
-                Text("Agent avatars")
+                Text(SettingsHelpCatalog.agentAvatars.title)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(P.ink3)
                 SettingHelpButton(SettingsHelpCatalog.agentAvatars)
@@ -2335,7 +2194,7 @@ struct AvatarStylePickerRow: View {
     }
 }
 
-/// Companion action card in `Settings > General > Agent avatars` that copies an L082 banana-explicit
+/// Companion action card in `Settings > General > Faces` that copies an L082 banana-explicit
 /// self-contained prompt instructing any AI to propose 3 personalized styles, generate 24+ portraits
 /// (with connected tools OR clean Gemini/ChatGPT manual fallback), and drop them into
 /// `~/.xdive/avatar-styles/<style-slug>/` for zero-recompile auto-discovery.
@@ -2345,32 +2204,14 @@ struct CreateCustomAvatarsCard: View {
     @ViewState private var copied = false
     @ViewState private var hovered = false
     @ViewState private var resetTask: Task<Void, Never>?
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let isDark = colorScheme == .dark
-
         Button(action: copyPromptToClipboard) {
             VStack(spacing: Theme.Space.s8) {
-                HStack(spacing: -8) {
-                    previewDot(color: isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), size: 28)
-                    ZStack {
-                        Circle()
-                            .fill(P.canopy.opacity(isDark ? 0.22 : 0.14))
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(P.canopy.opacity(isDark ? 0.45 : 0.30), style: StrokeStyle(lineWidth: 1.25, dash: [3, 2.5]))
-                            )
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(P.canopy)
-                    }
-                    .frame(width: 38, height: 38)
-                    .zIndex(1)
-                    previewDot(color: isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), size: 28)
-                }
-                .frame(height: 48)
-                .frame(maxWidth: .infinity)
+                Image(systemName: "sparkles")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(P.canopy)
+                    .frame(height: 48)
+                    .frame(maxWidth: .infinity)
 
                 Text(copied ? CustomAvatarPromptCatalog.copiedButtonTitle : CustomAvatarPromptCatalog.cardTitle)
                     .font(.system(size: 12.5, weight: .medium))
@@ -2388,16 +2229,6 @@ struct CreateCustomAvatarsCard: View {
         .onDisappear { resetTask?.cancel() }
         .xdiveTooltip(CustomAvatarPromptCatalog.buttonTitle)
         .accessibilityLabel(CustomAvatarPromptCatalog.buttonTitle)
-    }
-
-    private func previewDot(color: Color, size: CGFloat) -> some View {
-        Circle()
-            .fill(color)
-            .overlay(
-                Circle()
-                    .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08), lineWidth: 0.75)
-            )
-            .frame(width: size, height: size)
     }
 
     func copyPromptToClipboard() {
@@ -2437,21 +2268,12 @@ private struct AvatarStyleOptionCard: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: Theme.Space.s8) {
-                Group { if let definition { previewTrio(definition) } else { oneOfEach } }
-                    .frame(height: 48)
-                    .frame(maxWidth: .infinity)
-
-                Text(title)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? P.ink : P.ink2)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, Theme.Space.s12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
-            .background(GlassSurfaceBackground(elevated: selected, hovered: hovered, cornerRadius: Theme.Radius.card))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+            Group { if let definition { previewTrio(definition) } else { oneOfEach } }
+                .frame(height: 48)
+                .frame(maxWidth: .infinity)
+                .padding(Theme.Space.s12)
+                .background(GlassSurfaceBackground(elevated: selected, hovered: hovered, cornerRadius: Theme.Radius.card))
+                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
@@ -2490,10 +2312,8 @@ private struct AvatarStyleOptionCard: View {
                 LivingActorAvatar(
                     actorId: "Neon",
                     size: 40,
-                    speaking: true,
-                    speechLevel: 0.65,
+                    speaking: false,
                     lookOverride: CGPoint(x: 0.0, y: -0.06),
-                    mouthOverride: 0.48,
                     styleOverride: .illustratedCharacter
                 )
                 LivingActorAvatar(
@@ -2525,10 +2345,8 @@ private struct AvatarStyleOptionCard: View {
                 LivingActorAvatar(
                     actorId: centerId,
                     size: 40,
-                    speaking: true,
-                    speechLevel: 0.65,
+                    speaking: false,
                     lookOverride: CGPoint(x: 0.0, y: -0.04),
-                    mouthOverride: 0.46,
                     styleOverride: definition.preference,
                     definitionOverride: definition
                 )
@@ -2556,10 +2374,8 @@ private struct AvatarStyleOptionCard: View {
                     kindOverride: .nimbus,
                     emotion: .happy,
                     size: 42,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    lookOverride: CGPoint(x: 0.0, y: -0.06),
-                    mouthOverride: 0.50
+                    speaking: false,
+                    lookOverride: CGPoint(x: 0.0, y: -0.06)
                 )
                 GlobsAvatarView(
                     actorId: "Clover",
@@ -2585,10 +2401,8 @@ private struct AvatarStyleOptionCard: View {
                     shapeIdOverride: "flower",
                     colorIdOverride: "clay",
                     size: 42,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    lookOverride: CGPoint(x: 0.0, y: -0.05),
-                    mouthOverride: 0.48
+                    speaking: false,
+                    lookOverride: CGPoint(x: 0.0, y: -0.05)
                 )
                 GeometricAvatarView(
                     actorId: "Theo",
@@ -2612,10 +2426,8 @@ private struct AvatarStyleOptionCard: View {
                     actorId: "Seed-san",
                     modelIdOverride: "seed-san",
                     size: 40,
-                    speaking: true,
-                    speechLevel: 0.65,
-                    lookOverride: CGPoint(x: 0.0, y: -0.04),
-                    mouthOverride: 0.46
+                    speaking: false,
+                    lookOverride: CGPoint(x: 0.0, y: -0.04)
                 )
                 VrmAvatarView(
                     actorId: "Nova",
@@ -2691,6 +2503,7 @@ struct SettingsHarnessesPane: View {
         return base.filter { item in
             let fields = [
                 item.name,
+                item.displayName,
                 item.id,
                 item.harnessKind,
                 item.provider ?? "",
@@ -2770,10 +2583,10 @@ struct SettingsHarnessesPane: View {
     @ViewBuilder
     private func row(_ item: PeerCatalogItem) -> some View {
         let isReady = isItemReady(item), isOpen = expandedItemID == item.id
-        SettingsRow(title: item.name, leading: AnyView(ProviderLogoView(provider: item.id, maker: item.provider, size: 20).frame(width: 24, height: 24))) {
+        SettingsRow(title: item.displayName, leading: AnyView(ProviderLogoView(provider: item.id, maker: item.provider, size: 20).frame(width: 24, height: 24))) {
             Group {
                 if isReady {
-                    ScreenLookTactileButton(symbol: "slider.horizontal.3", variant: .subtle, isOpen: isOpen, tooltip: "Set up", accessibilityLabelText: "Set up \(item.name)") { toggle(item) }
+                    ScreenLookTactileButton(symbol: "slider.horizontal.3", variant: .subtle, isOpen: isOpen, tooltip: "Set up", accessibilityLabelText: "Set up \(item.displayName)") { toggle(item) }
                 } else {
                     ScreenLookTactileButton(title: isOpen ? "Done" : "Set up", variant: .secondary, isOpen: isOpen) { toggle(item) }
                 }

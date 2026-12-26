@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import ScreenLookMacChrome
 import CoreVideo
 import Foundation
@@ -9,7 +10,7 @@ import XdiveClient
 import XdiveCore
 @testable import XdiveApp
 
-private final class MockFaceCameraBackend: CameraCaptureBackend {
+final class MockFaceCameraBackend: CameraCaptureBackend {
     var devices: [CameraDeviceDescriptor]
     private(set) var isRunning: Bool = false
     private(set) var activeDeviceUID: String?
@@ -353,6 +354,28 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
     }
 
     @MainActor
+    @Test func permissionRestoresTheRecordButtonWithoutRecording() async throws {
+        let mic = FakeEnrollmentMic()
+        let controller = ProfileSetupController(makeMic: { mic })
+        controller.refreshMicrophoneAccess(.denied)
+        #expect(controller.enrollmentPhase == .needsMicrophone)
+        try await withAScreenReader {
+            let sheet = VoiceSignatureEnrollmentSheet(controller: controller).environment(\.profileShotStatic, true)
+            let window = hidden(sheet, size: CGSize(width: 430, height: 430))
+            try await settle(window)
+            #expect(labels(in: window.contentView).contains("Open System Settings"))
+            #expect(!labels(in: window.contentView).contains("Start recording"))
+            controller.refreshMicrophoneAccess(.authorized)
+            try await settle(window)
+            #expect(labels(in: window.contentView).contains("Start recording"))
+            #expect(!mic.started)
+        }
+        controller.enrollmentPhase = .failed("Not enough sound")
+        controller.refreshMicrophoneAccess(.authorized)
+        #expect(controller.enrollmentPhase == .failed("Not enough sound"))
+    }
+
+    @MainActor
     @Test func voiceEnrollmentStateTransitionsAndWavPayload() async {
         let state = makeTestAppState()
         let fakeMic = FakeEnrollmentMic()
@@ -561,6 +584,25 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
         session.advanceTick(dt: 3.1)
         #expect(session.phase == FaceCalibrationSession.phaseFailed)
         #expect(goodBackend.isRunning == false)
+    }
+
+    @MainActor
+    @Test func faceRetakeNeedsAnEligibleCamera() async throws {
+        let backend = MockFaceCameraBackend(devices: [])
+        let bus = SharedCameraBus(config: .default, backend: backend)
+        let session = FaceCalibrationSession(busFactory: { bus }, canUseCamera: { _ in true })
+        let busy = FaceCalibrationSession(busFactory: { bus }, canUseCamera: { _ in false })
+        try await withAScreenReader {
+            for available in [false, true] {
+                backend.devices = available ? [CameraDeviceDescriptor(uniqueID: "fake", localizedName: "Camera", isBuiltIn: true)] : []
+                #expect(session.cameraIsFree() == available)
+                #expect(!busy.cameraIsFree())
+                let window = hidden(FaceRecognitionSetupSheet(controller: .previewSample(), session: session), size: CGSize(width: 460, height: 480))
+                try await settle(window)
+                #expect(labels(in: window.contentView).contains("Take it again") == available)
+                #expect(!backend.isRunning)
+            }
+        }
     }
 
     @MainActor

@@ -417,7 +417,7 @@
       "part_of": "screen:xdive/settings"
     },
     {
-      "symbol": "SettingsSidebarIconTile",
+      "symbol": "SettingsIcon",
       "part_of": "screen:xdive/settings"
     },
     {
@@ -463,10 +463,6 @@
     {
       "symbol": "SpeechBubble",
       "part_of": "screen:xdive/screen-overlay"
-    },
-    {
-      "symbol": "SpeechRecognitionSection",
-      "part_of": "screen:xdive/pane-voice"
     },
     {
       "symbol": "StepGlyph",
@@ -1365,7 +1361,7 @@
     },
     {
       "address": "screen:xdive/pane-harnesses",
-      "title": "Harnesses",
+      "title": "Your AI apps",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
@@ -1374,7 +1370,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Sidebar row Harnesses"
+      "opened_by": "Sidebar row Your AI apps"
     },
     {
       "address": "screen:xdive/pane-models",

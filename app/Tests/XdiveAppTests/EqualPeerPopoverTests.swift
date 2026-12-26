@@ -9,6 +9,22 @@ import Testing
 @MainActor
 @Suite("Equal-Peer Multiplayer Popover Proofs & Direct Routing", .serialized)
 struct EqualPeerPopoverTests {
+    @Test func theFilterOnlyOffersRealChoices() {
+        let one = ActorSeen(id: "a", name: "One", voice: nil, working_on: nil, speaking: false)
+        var two = ActorSeen(id: "b", name: "Two", voice: nil, working_on: nil, speaking: false)
+        #expect(RoomKindFilter.Choices([]).isEmpty)
+        #expect(RoomKindFilter.Choices([one, two]).isEmpty)
+        two.capabilities = ["continuous_listen"]
+        let choices = RoomKindFilter.Choices([one, two])
+        #expect(choices.ways.count == 2)
+        for way in choices.ways {
+            let key = "type:" + way.id
+            #expect(choices.contains(key))
+            #expect(RoomKindFilter.filter([one, two], selectedKind: key).count == 1)
+            #expect(!RoomKindFilter.Choices([one]).contains(key))
+        }
+    }
+
     private func makeIsolatedState(suiteSuffix: String = UUID().uuidString) throws -> (AppState, UserDefaults, String) {
         let suite = "ai.xdive.equal-peer-tests.\(suiteSuffix)"
         let store = try #require(UserDefaults(suiteName: suite))
@@ -899,7 +915,7 @@ struct EqualPeerPopoverTests {
     /// `PermissionsModel`, which first asks macOS to list xdive there.
     @Test func permissionNoticeUsesTheNameSystemSettingsShows() {
         let prompt = PopoverView.permissionPrompt(for: "Accessibility is off for xdive.")
-        #expect(prompt?.label == "\(ControlPermission.name()) off")
+        #expect(prompt?.label == "Your AIs can't click or type for you.")
         #expect(prompt?.pane == "Privacy_Accessibility")
         #expect(PopoverView.permissionPrompt(for: "The brain is offline.") == nil)
     }

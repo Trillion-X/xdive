@@ -792,7 +792,6 @@ enum Shots {
                         SettingsSection(title: "Behavior") {
                             SettingsRow(title: "Input mode") {
                                 ModeSegments(mode: .constant(.background), driveAllowed: true)
-                                    .frame(width: 290)
                             }
                             SettingsToggleRow(title: "Show the buddy", isOn: .constant(true))
                             SettingsToggleRow(title: "Follow my cursor when idle", isOn: .constant(true))

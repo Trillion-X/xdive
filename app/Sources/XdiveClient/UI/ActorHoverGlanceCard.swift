@@ -1669,7 +1669,11 @@ public struct ActorHoverGlanceCard: View {
                         loading: loadingHarnesses,
                         isPresented: openInBinding,
                         group: openInGroup ?? ownOpenInGroup,
-                        onLoad: onLoadHarnesses
+                        onLoad: onLoadHarnesses,
+                        onChatHere: onSendMessage == nil ? nil : {
+                            audioBinding.wrappedValue = false
+                            messageBinding.wrappedValue = true
+                        }
                     ) { chosen in
                         onOpenIn?(actor, chosen)
                     }

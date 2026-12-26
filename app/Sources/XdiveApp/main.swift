@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var iconPresses: Any?
     private var popoverSpaceObserver: NSObjectProtocol?
     private var popoverMoveObserver: NSObjectProtocol?
-    private var screenParamsObserver: NSObjectProtocol?
+    private var screenParamsObserver: AnyCancellable?
     private var popoverScreen: NSScreen?
     /// The screen on which somebody is shown the icon, by a tour or in the first minute: the one they look at.
     private var shownOn: CGDirectDisplayID?
@@ -367,13 +367,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
         state.speech.mayFetch = true
-        screenParamsObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
+        screenParamsObserver = Displays.onMove { [weak self] in
             self?.clampFloatingPopoverToVisibleDisplays()
-            MainActor.assumeIsolated { self?.firstMinuteMoves() }
+            self?.firstMinuteMoves()
         }
         Task { @MainActor [weak self] in
             await self?.state.partyPresence.refresh()

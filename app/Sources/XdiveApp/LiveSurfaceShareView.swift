@@ -1411,7 +1411,7 @@ struct LiveSurfaceShareView: View {
         shareYourScreenSection
         everyoneWithLinkSection
         customAccessSection
-        crossDeviceContinuitySection
+        spokenRepliesSection
         joinSharedScreenSection
         advancedConnectionRouteSection
     }
@@ -1669,7 +1669,7 @@ struct LiveSurfaceShareView: View {
 
             if controller.actorGrants.isEmpty {
                 HStack(spacing: 10) {
-                    SettingsSidebarIconTile(symbol: "person.2", selected: false, size: 28)
+                    SettingsIcon(symbol: "person.2", selected: false, size: 28)
                     Text("Everyone with a link uses the default permissions above.")
                         .font(T.callout)
                         .foregroundStyle(P.ink2)
@@ -1755,10 +1755,10 @@ struct LiveSurfaceShareView: View {
 
     // MARK: - Section 4: Cross-Device Continuity (Mac / Phone / Watch attention handoff)
 
-    private var crossDeviceContinuitySection: some View {
-        SettingsSection(title: "Cross-device continuity") {
+    private var spokenRepliesSection: some View {
+        SettingsSection(title: "Spoken replies") {
             SettingsRow(
-                title: "Active device"
+                title: "Preferred device"
             ) {
                 ScreenLookSegmentedControl(
                     selection: Binding(
@@ -1772,7 +1772,7 @@ struct LiveSurfaceShareView: View {
                         ("phone", "Phone"),
                         ("watch", "Watch"),
                     ],
-                    accessibilityLabel: "Active continuity device"
+                    accessibilityLabel: "Preferred device for spoken replies"
                 )
                 .frame(width: 224)
             }
@@ -2036,7 +2036,7 @@ private struct ActorAccessRuleRow: View {
                         provider: provider
                     )
                 } else {
-                    SettingsSidebarIconTile(
+                    SettingsIcon(
                         symbol: rule.audienceKind == .group ? "person.3.fill" : (rule.audienceKind == .anyone ? "globe" : "person.fill"),
                         selected: false,
                         size: 24

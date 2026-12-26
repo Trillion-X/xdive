@@ -136,7 +136,7 @@ import Testing
     }
 
     @Test func settingsSaysWhyOnlyInPreview() {
-        #expect(SettingsGeneralPane.whyNothingIsClicked(in: .dryRun)?.contains("Choose Keep mouse") == true)
+        #expect(SettingsGeneralPane.whyNothingIsClicked(in: .dryRun)?.contains("Choose In the background") == true)
         for mode in [InputMode.background, .guide, .drive] { #expect(SettingsGeneralPane.whyNothingIsClicked(in: mode) == nil) }
     }
 

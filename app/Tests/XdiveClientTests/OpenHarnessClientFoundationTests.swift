@@ -77,7 +77,7 @@ import Testing
         #expect(!strip.dormantDrawer.contains(where: { $0.id == "agy:archived-4" }))
     }
 
-    @Test func agentOpenInPopoverPrecisionBadgesAndReorderHelpers() {
+    @MainActor @Test func agentOpenInPopoverPrecisionBadgesAndReorderHelpers() {
         let threadHost = InstalledHarnessItem(
             id: "codex",
             name: "Codex",
@@ -110,7 +110,10 @@ import Testing
         #expect(AgentOpenInPopover.precisionBadge(for: threadHost)?.highlighted == true)
         #expect(AgentOpenInPopover.precisionBadge(for: folderPeer)?.label == "Folder")
         #expect(AgentOpenInPopover.precisionBadge(for: folderPeer)?.highlighted == false)
-        #expect(AgentOpenInPopover.precisionBadge(for: cliPeer)?.label == "CLI")
+        #expect(AgentOpenInPopover.precisionBadge(for: cliPeer) == nil)
+        let sameApp = InstalledHarnessItem(id: "codex-cli", name: "Codex CLI", provider: "openai", launch_kind: "terminal")
+        #expect(AgentOpenInPopover.precisionBadge(for: sameApp) == nil)
+        #expect(AgentOpenInPopover.apps([sameApp, folderPeer, threadHost, folderPeer]).map(\.id) == ["codex", "cursor"])
         #expect(AgentOpenInPopover.precisionBadge(for: legacyHost)?.label == "Live")
         #expect(AgentOpenInPopover.precisionBadge(for: legacyHost)?.highlighted == true)
 

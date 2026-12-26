@@ -135,6 +135,7 @@ struct PersonProfileSummary: Identifiable, Equatable, Sendable {
 
 enum VoiceEnrollmentPhase: Equatable, Sendable {
     case idle
+    case needsMicrophone
     case recording(elapsed: Double, progress: Double)
     case saving
     case enrolled(samplesCount: Int, matchScore: Double)
@@ -593,6 +594,16 @@ final class ProfileSetupController: ObservableObject {
 
     // MARK: - Nuraphone Voice Signature Capture & Enrollment
 
+    func refreshMicrophoneAccess(_ status: AVAuthorizationStatus = MicStreamer.permission) {
+        switch enrollmentPhase {
+        case .needsMicrophone where status == .authorized:
+            enrollmentPhase = .idle
+        case .idle, .failed:
+            if status == .denied || status == .restricted { enrollmentPhase = .needsMicrophone }
+        default: break
+        }
+    }
+
     func startVoiceEnrollment() {
         stopCaptureResources()
         capturedPCM = Data()
@@ -633,7 +644,9 @@ final class ProfileSetupController: ObservableObject {
             try mic.start()
             activeMic = mic
         } catch {
-            enrollmentPhase = .failed("Could not open the microphone. Check Privacy & Security > Microphone.")
+            mic.stop()
+            enrollmentPhase = .failed("xdive couldn’t open your microphone. Check that it’s connected.")
+            refreshMicrophoneAccess()
             return
         }
 
@@ -1397,7 +1410,7 @@ struct ProfileSetupView: View {
                     ScreenLookTactileButton(title: "Create", variant: .primary) {
                         submitNewProfile()
                     }
-                    .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabledWhen(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
@@ -1466,7 +1479,7 @@ struct ProfileSetupView: View {
                             ScreenLookTactileButton(title: "Save", variant: .primary) {
                                 submitRename(id: id)
                             }
-                            .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabledWhen(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
@@ -1612,11 +1625,6 @@ private struct LiveListeningOptionCard: View {
 }
 
 /// Visual 5-person silhouette stage demonstrating voice isolation vs room-wide listening at a glance.
-/// Uses the exact same canonical `SettingsSidebarIconTile` rounded-square tile as every other icon in Settings:
-/// - `isolateOwner == true`: center speaker sits in a crisp `34pt` `SettingsSidebarIconTile` while the 4 surrounding
-///   people are softly dimmed and gently out-of-focus (filtered out).
-/// - `isolateOwner == false`: center speaker (`28pt`) and all 4 surrounding people (`22pt`) sit in crisp, sharp
-///   `SettingsSidebarIconTile` containers together.
 private struct LiveListeningAvatarStage: View {
     let isolateOwner: Bool
     let ownerSeed: String
@@ -1636,9 +1644,8 @@ private struct LiveListeningAvatarStage: View {
         let isDark = colorScheme == .dark
 
         ZStack {
-            // 4 surrounding people in the same canonical rounded-square icon tile
             ForEach(Array(Self.surrounding.enumerated()), id: \.offset) { _, peer in
-                SettingsSidebarIconTile(
+                SettingsIcon(
                     symbol: "person",
                     selected: !isolateOwner && active,
                     size: peer.tileSize
@@ -1648,8 +1655,7 @@ private struct LiveListeningAvatarStage: View {
                 .offset(x: peer.dx, y: peer.dy)
             }
 
-            // Center speaker in the exact canonical rounded-square SettingsSidebarIconTile (zero circle container)
-            SettingsSidebarIconTile(
+            SettingsIcon(
                 symbol: "person",
                 selected: active,
                 size: isolateOwner ? 34 : 28
@@ -1683,6 +1689,24 @@ private struct SetupSheetHeading: View {
 // MARK: - Nuraphone Voice Signature Capture Sheet
 
 struct VoiceSignatureEnrollmentSheet: View {
+    @Environment(\.profileShotStatic) private var isPicture
+    @StateObject private var microphone = MicrophonePermission()
+
+    private func record() {
+        microphone.refresh()
+        if microphone.status == .notDetermined {
+            Task {
+                await microphone.resolve(openSettings: {})
+                guard !Task.isCancelled else { return }
+                controller.refreshMicrophoneAccess(microphone.status)
+            }
+        } else if microphone.status == .authorized {
+            controller.startVoiceEnrollment()
+        } else {
+            controller.refreshMicrophoneAccess(microphone.status)
+        }
+    }
+
     @ObservedObject var controller: ProfileSetupController
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1735,6 +1759,17 @@ struct VoiceSignatureEnrollmentSheet: View {
         .padding(Theme.Space.s20)
         .frame(width: 400)
         .background(P.surface)
+        .onAppear { if !isPicture { controller.refreshMicrophoneAccess() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if !isPicture { controller.refreshMicrophoneAccess() }
+        }
+        .task(id: controller.enrollmentPhase == .needsMicrophone) {
+            guard !isPicture else { return }
+            while controller.enrollmentPhase == .needsMicrophone {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                controller.refreshMicrophoneAccess()
+            }
+        }
         .onDisappear {
             if controller.enrollmentPhase.isRecording {
                 controller.cancelVoiceEnrollment()
@@ -1743,14 +1778,17 @@ struct VoiceSignatureEnrollmentSheet: View {
     }
 
     private var phaseIsError: Bool {
+        if controller.enrollmentPhase == .needsMicrophone { return true }
         if case .failed = controller.enrollmentPhase { return true }
         return false
     }
 
     private var phaseSubtitle: String {
         switch controller.enrollmentPhase {
+        case .needsMicrophone:
+            return "Allow xdive to use your microphone in Privacy & Security."
         case .idle:
-            return "Stays on this computer"
+            return "Your voice stays on this computer."
         case .recording(let elapsed, _):
             return String(format: "Listening… %.0f s", elapsed)
         case .saving:
@@ -1765,10 +1803,13 @@ struct VoiceSignatureEnrollmentSheet: View {
     @ViewBuilder private var actionRow: some View {
         HStack(spacing: ScreenLookControlMetrics.gap) {
             switch controller.enrollmentPhase {
-            case .idle, .failed:
-                ScreenLookTactileButton(title: "Start recording", variant: .primary) {
-                    controller.startVoiceEnrollment()
+            case .needsMicrophone:
+                ScreenLookTactileButton(title: "Open System Settings", variant: .primary) {
+                    PermissionsModel.open("Privacy_Microphone")
                 }
+            case .idle, .failed:
+                ScreenLookTactileButton(title: "Start recording", variant: .primary, action: record)
+                    .disabledWhen(microphone.requesting)
             case .recording(let elapsed, _):
                 ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     controller.cancelVoiceEnrollment()
@@ -1776,7 +1817,7 @@ struct VoiceSignatureEnrollmentSheet: View {
                 ScreenLookTactileButton(title: "Finish & save", variant: .primary) {
                     Task { await controller.finishVoiceEnrollment() }
                 }
-                .disabled(elapsed < ProfileSetupController.minEnrollmentSeconds)
+                .disabledWhen(elapsed < ProfileSetupController.minEnrollmentSeconds)
             case .saving:
                 WaitRing()
                 Text("Saving…")
@@ -1784,7 +1825,8 @@ struct VoiceSignatureEnrollmentSheet: View {
                     .foregroundStyle(P.ink2)
             case .enrolled:
                 ScreenLookTactileButton(title: "Record again", variant: .secondary) {
-                    controller.startVoiceEnrollment()
+                    controller.cancelVoiceEnrollment()
+                    record()
                 }
                 ScreenLookTactileButton(title: "Done", variant: .primary) {
                     controller.cancelVoiceEnrollment()
@@ -1900,6 +1942,7 @@ final class FaceCalibrationSession: ObservableObject {
 
     private let busFactory: () -> SharedCameraBus
     private let permissionChecker: () async -> Bool
+    private let canUseCamera: (String) -> Bool
     private var activeBus: SharedCameraBus?
     private var subscriptionToken: CameraSubscriptionToken?
     private var tickTimer: Timer?
@@ -1918,12 +1961,17 @@ final class FaceCalibrationSession: ObservableObject {
         poses: [FaceCalibrationPose] = FaceCalibrationPose.defaultPoses,
         noFrameTimeoutSeconds: Double = 4.5,
         busFactory: (() -> SharedCameraBus)? = nil,
-        permissionChecker: (() async -> Bool)? = nil
+        permissionChecker: (() async -> Bool)? = nil,
+        canUseCamera: @escaping (String) -> Bool = { uid in
+            guard let device = AVCaptureDevice(uniqueID: uid) else { return false }
+            return device.isConnected && !device.isSuspended && !device.isInUseByAnotherApplication
+        }
     ) {
         self.poses = poses.isEmpty ? FaceCalibrationPose.defaultPoses : poses
         self.noFrameTimeoutSeconds = max(2.5, noFrameTimeoutSeconds)
         self.busFactory = busFactory ?? { SharedCameraBus(config: Self.loadCameraBusConfig()) }
         self.permissionChecker = permissionChecker ?? { await Self.requestCameraPermission() }
+        self.canUseCamera = canUseCamera
     }
 
     var currentPose: FaceCalibrationPose {
@@ -1967,14 +2015,11 @@ final class FaceCalibrationSession: ObservableObject {
         }
     }
 
-    /// Inspects eligible cameras without opening any stream.
-    func inspectEligibleCameraSummary() -> (cameraName: String?, excludedCount: Int) {
+    /// Check the same device the bus will choose, without starting a stream.
+    func cameraIsFree() -> Bool {
         let bus = busFactory()
-        let all = bus.listAllDevicesWithSafety()
-        let excludedCount = all.filter(\.excluded).count
-        let eligible = all.filter { !$0.excluded }.map(\.device)
-        let selected = CameraDeviceSelector.select(from: eligible, config: bus.currentConfig())
-        return (selected?.localizedName, excludedCount)
+        guard let camera = CameraDeviceSelector.select(from: bus.listEligibleDevices(), config: bus.currentConfig()) else { return false }
+        return canUseCamera(camera.uniqueID)
     }
 
     /// Starts real 3-pose guided face capture over `SharedCameraBus`.
@@ -2045,7 +2090,7 @@ final class FaceCalibrationSession: ObservableObject {
             switch busError {
             case .noEligibleCamera(let excludedCount):
                 if excludedCount > 0 {
-                    fail("No built-in camera available. Protected streaming and studio cameras stay untouched — connect or enable a built-in webcam to calibrate.")
+                    fail("Connect a camera or turn on your built-in camera.")
                 } else {
                     fail("No camera found. Connect a webcam or check Privacy & Security > Camera.")
                 }
@@ -2311,6 +2356,7 @@ final class FaceCalibrationSession: ObservableObject {
 struct FaceRecognitionSetupSheet: View {
     @ObservedObject var controller: ProfileSetupController
     @StateObject private var session: FaceCalibrationSession
+    @State private var cameraFree: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -2319,7 +2365,9 @@ struct FaceRecognitionSetupSheet: View {
         session: FaceCalibrationSession? = nil
     ) {
         self.controller = controller
-        _session = StateObject(wrappedValue: session ?? FaceCalibrationSession())
+        let camera = session ?? FaceCalibrationSession()
+        _session = StateObject(wrappedValue: camera)
+        _cameraFree = State(initialValue: camera.cameraIsFree())
     }
 
     var body: some View {
@@ -2354,6 +2402,13 @@ struct FaceRecognitionSetupSheet: View {
         .padding(Theme.Space.s20)
         .frame(width: 430)
         .background(P.surface)
+        .task(id: session.phase) {
+            guard session.phase != FaceCalibrationSession.phaseCapturing, session.phase != FaceCalibrationSession.phaseSaving else { return }
+            while !Task.isCancelled {
+                cameraFree = session.cameraIsFree()
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
         .onDisappear {
             session.cancel()
         }
@@ -2373,7 +2428,7 @@ struct FaceRecognitionSetupSheet: View {
                     .frame(width: 146, height: 146)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
             } else if isCompleted {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: "checkmark")
                     .font(.system(size: 52, weight: .medium))
                     .foregroundStyle(P.landed)
             } else if isFailed {
@@ -2397,7 +2452,7 @@ struct FaceRecognitionSetupSheet: View {
             if isCapturing {
                 let poseID = session.currentPose.id
                 if poseID == "turn_left" || poseID == "turn_right" {
-                    Image(systemName: poseID == "turn_left" ? "chevron.left.circle.fill" : "chevron.right.circle.fill")
+                    Image(systemName: poseID == "turn_left" ? "chevron.left" : "chevron.right")
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(.white, P.canopy)
                         .offset(x: poseID == "turn_left" ? -64 : 64)
@@ -2426,7 +2481,7 @@ struct FaceRecognitionSetupSheet: View {
         case FaceCalibrationSession.phaseSaving: "Saving"
         case FaceCalibrationSession.phaseCompleted: "Your face is saved"
         case FaceCalibrationSession.phaseFailed: "That didn't work"
-        default: status.completed ? "Your face is saved" : "Look at the camera"
+        default: status.completed ? "Your face is saved" : (cameraFree ? "Look at the camera" : "No camera is available.")
         }
     }
 
@@ -2435,7 +2490,8 @@ struct FaceRecognitionSetupSheet: View {
         switch session.phase {
         case FaceCalibrationSession.phaseCapturing, FaceCalibrationSession.phaseSaving: nil
         case FaceCalibrationSession.phaseFailed: session.errorMessage ?? "Check your camera, then try again."
-        default: session.inspectEligibleCameraSummary().cameraName == nil ? "No free camera. Connect one." : "Stays on this computer"
+        default: cameraFree || session.phase == FaceCalibrationSession.phaseCompleted || controller.activeProfile?.faceRecognition.completed == true
+            ? "Your face stays on this computer." : "Connect a camera or close the app using it."
         }
     }
 
@@ -2450,8 +2506,8 @@ struct FaceRecognitionSetupSheet: View {
             case FaceCalibrationSession.phaseSaving:
                 WaitRing()
             case FaceCalibrationSession.phaseCompleted:
-                ScreenLookTactileButton(title: "Take it again", variant: .secondary) {
-                    beginGuidedCapture()
+                if cameraFree {
+                    ScreenLookTactileButton(title: "Take it again", variant: .secondary, action: beginGuidedCapture)
                 }
                 ScreenLookTactileButton(title: "Done", variant: .primary) {
                     dismiss()
@@ -2461,16 +2517,13 @@ struct FaceRecognitionSetupSheet: View {
                     ScreenLookTactileButton(title: "Open Camera Settings", variant: .secondary) {
                         PermissionsModel.open("Privacy_Camera")
                     }
-                }
-                ScreenLookTactileButton(title: "Try again", variant: .primary) {
-                    beginGuidedCapture()
+                } else if cameraFree {
+                    ScreenLookTactileButton(title: "Try again", variant: .primary, action: beginGuidedCapture)
                 }
             default:
-                ScreenLookTactileButton(
-                    title: status.completed ? "Take it again" : "Start",
-                    variant: status.completed ? .secondary : .primary
-                ) {
-                    beginGuidedCapture()
+                if cameraFree {
+                    ScreenLookTactileButton(title: status.completed ? "Take it again" : "Start",
+                                            variant: status.completed ? .secondary : .primary, action: beginGuidedCapture)
                 }
             }
         }
@@ -2478,6 +2531,7 @@ struct FaceRecognitionSetupSheet: View {
     }
 
     private func beginGuidedCapture() {
+        guard session.cameraIsFree() else { cameraFree = false; return }
         Task {
             await session.startCapture { payload in
                 await controller.calibrateSetup(.faceRecognition, data: payload)
@@ -2558,7 +2612,7 @@ struct SilentSpeechSetupSheet: View {
             HStack(spacing: ScreenLookControlMetrics.gap) {
                 ScreenLookTextField(placeholder: "Yes, stop, next…", text: $word) { learn() }
                 ScreenLookTactileButton(title: "Teach", variant: .primary, action: learn)
-                    .disabled(word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabledWhen(word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if !words.isEmpty {
                     ScreenLookTactileButton(title: motionBridge.isListening ? "Stop" : "Try it", variant: .secondary, isActive: motionBridge.isListening) {
                         motionBridge.isListening ? motionBridge.stop() : motionBridge.start()
@@ -2612,7 +2666,7 @@ struct CustomGesturesSetupSheet: View {
         ("dismiss_pending", "Dismiss"),
         ("pause_mic", "Pause microphone"),
         ("toggle_live", "Start or stop Live"),
-        ("undock", "Float popover"),
+        ("undock", ScreenLookLabels.triggerOperation("undock")),
         ("show_everyone", "Open all actor surfaces"),
         ("party_set_mode:lock", "Lock your room"),
     ].filter { AIDesktops.areOn || $0.0 != "show_everyone" }

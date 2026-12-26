@@ -262,6 +262,18 @@ import XdiveCore
 
     // MARK: Going around
 
+    @Test func theEmptyRoomButtonTakesMeHome() async throws {
+        let day = Day([])
+        day.step.open()
+        await day.until("you are in the room") { day.room }
+        try await withAScreenReader {
+            let window = hidden(RoomView(day.step), size: CGSize(width: 1024, height: 720))
+            try await settle(window)
+            try press("Back to my screen", in: window.contentView)
+            await day.until("you are home") { day.isHome }
+        }
+    }
+
     @Test func escapeIsOneStepBack() async throws {
         let day = Day(["Nova", "Kai"])
         await day.open(["Nova", "Kai"])

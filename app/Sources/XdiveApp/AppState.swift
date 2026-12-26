@@ -989,7 +989,6 @@ final class AppState: ObservableObject {
             if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
                 shortcutsChanged?()
             }
-            if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
             if companion.talkMode != oldValue.talkMode { talkModeChanged(from: oldTalkMode(oldValue)) }
             if companion.agentVoices != oldValue.agentVoices { sendAgentVoices() }
         }
@@ -1283,6 +1282,8 @@ final class AppState: ObservableObject {
     }
     /// The first minute is on their screen. Where it stopped the last time says nothing about that.
     var isShownRound = false
+    /// It has yet to ask them whether AIs may see their screen.
+    var willAskToSee = false
     /// They have no AI yet and went to get their first one. xdive says when one is here.
     var waitsForFirstAI: Bool {
         get { defaults.bool(forKey: "waitsForFirstAI") }
@@ -1603,14 +1604,6 @@ final class AppState: ObservableObject {
     /// company from the recipients. The setting alone never counts.
     var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
 
-    /// "Voice stays on this Mac" turned on or off: Live streams the microphone
-    /// to its model, so turning it on ends Live; then restart our brain.
-    func setVoiceLocal(_ on: Bool) {
-        voiceLocal = on
-        if on && live { endLive(notify: true) }
-        brainSettingsChanged()
-    }
-
     // MARK: - What leaves the Mac
 
     /// What xdive itself sends now, and to whom: what the brain says, and the text of its answers while the app speaks them with OpenAI.
@@ -1659,13 +1652,18 @@ final class AppState: ObservableObject {
         Task { await surfaceShare.stopShowingThisScreen() }
     }
 
-    /// An AI was told that it may not look yet. They're asked right then, and after the yes it goes on by itself: the service tells it. Whoever
-    /// said "Later" isn't asked again before they write to an AI the next time, and the first minute asks when it's time for that.
+    /// An AI was told that it may not look yet. They're asked right then, and after the yes it goes on by itself: the service tells it. The
+    /// first minute asks when it's time for that. Whoever said "Later" isn't asked again before they write to an AI the next time, and no AI
+    /// waits for that: it hears "Later" at once.
     func aiWantsToLook(_ id: String) {
-        guard !disclosureAccepted, !isShownRound, written.times != writtenAtLater else { return }
+        guard !disclosureAccepted, !(isShownRound && willAskToSee) else { return }
+        guard !isShownRound, written.times != writtenAtLater else { return sayLater() }
         wantsToLook = id
         askForTheYes(isWanted: true)
     }
+
+    /// Whoever waits for the yes answers without it.
+    func sayLater() { Task { await askService(["op": "look_later"]) } }
 
     func acceptDisclosure() {
         let wanted = needsDisclosure  // something tried to connect before
@@ -1698,7 +1696,7 @@ final class AppState: ObservableObject {
     /// needs it. Later to Live alone leaves everything they agreed to as it is.
     func putOffDisclosure() {
         (wantsToLook, writtenAtLater) = (nil, written.times)
-        Task { await askService(["op": "look_later"]) }  // whoever waited for the yes answers without it
+        sayLater()
         needsDisclosure = false
         wantsLive = false
         if !disclosureAccepted || session == nil { failPending(CompanionNotice.nothingSent.full) }
@@ -2146,9 +2144,7 @@ final class AppState: ObservableObject {
             // before anything is sent, and ask with the name of who gets it.
             // Queued requests wait for the answer.
             guard self.disclosureAccepted else { return self.holdForTheYes() }
-            self.rememberedTaskIDs.removeAll()
             self.watchLinks.removeAll()  // task ids restart with each brain session
-            self.sendMemory()  // before any queued request, so its plan gets it
             self.voices = created.speaks == true ? created.voices ?? [] : []
             self.sendAgentVoices()
             if self.listeningOff { s.setMicPaused(true) }
@@ -4402,8 +4398,6 @@ final class AppState: ObservableObject {
         answerNote = !ok ? "Insert did not run" : dryRun ? "Dry run: planned, nothing typed" : "Inserted"
     }
 
-    /// Task ids of this session already in memory (ids restart per brain session).
-    var rememberedTaskIDs = Set<String>()
     /// Live-watch page of each job the brain has announced and that has not finished (task id -> URL).
     var watchLinks: [Int: String] = [:]
     /// The page of the newest job still running, for the menu bar's "Watch live"; nil when none runs.
@@ -4411,27 +4405,9 @@ final class AppState: ObservableObject {
 
     func watchLink(_ w: WatchLink) { watchLinks[w.task_id] = w.url }
 
-    func remember(task: String) {
-        memory.record(task: task)
-        sendMemory()
-    }
-
-    /// The planner context for the brain: the memory when on, else "".
-    var memoryContext: String { companion.memoryEnabled ? memory.context() : "" }
-
-    func sendMemory(allowEmpty: Bool = false) {
-        guard status == .connected else { return }
-        let context = memoryContext
-        let isEmpty = context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if !allowEmpty && isEmpty {
-            return
-        }
-        session?.setMemory(context, clear: allowEmpty && isEmpty)
-    }
-
     func clearMemory() {
         try? memory.clear()
-        sendMemory(allowEmpty: true)
+        if status == .connected { session?.setMemory("", clear: true) }
         objectWillChange.send()
     }
 
@@ -4444,11 +4420,6 @@ final class AppState: ObservableObject {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         if t.state == "done" && prevState != "done" {
             triggerSoundCue(.agentFinished)
-        }
-        // Task ids restart with each brain session; this set is cleared on connect.
-        if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: false),
-           rememberedTaskIDs.insert(t.task_id).inserted {
-            remember(task: t.title)
         }
         HistoryStore.save(tasks, session: brainSession)
     }

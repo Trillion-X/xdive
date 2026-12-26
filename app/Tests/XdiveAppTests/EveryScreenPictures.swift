@@ -1,4 +1,5 @@
 import AppKit
+import SharedCameraBus
 import Metal
 import QuartzCore
 import ScreenLookMacChrome
@@ -83,12 +84,12 @@ struct EveryScreenPictures {
         }
     }
 
-    private func save(_ view: NSView, _ name: String) throws {
+    func save(_ view: NSView, _ name: String) throws {
         view.layoutSubtreeIfNeeded()
         try write(try #require(Self.drawn(view), "\(name)"), name)
     }
 
-    private func write(_ picture: NSBitmapImageRep, _ name: String) throws {
+    func write(_ picture: NSBitmapImageRep, _ name: String) throws {
         let folder = try #require(Self.folder)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try picture.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name).png"))
@@ -239,7 +240,11 @@ struct EveryScreenPictures {
         let panel = PopoverView(state: state)
         state.rooms = [RoomSummary(id: "main", name: "Main", peerCount: 3), RoomSummary(id: "launch", name: "Launch week", peerCount: 5), RoomSummary(id: "studio", name: "Studio", peerCount: 1)]
         try await draw("room-switcher", .none) { panel.roomSwitcherCard.frame(width: 320).padding(28).background(Color(nsColor: .underPageBackgroundColor)) }
-        try await draw("filter-popover", .bubble) { panel.kindFilterList }
+        var listener = Self.mina
+        listener.capabilities = ["continuous_listen", "concurrent_respond"]
+        let mixed = try self.state([Self.ada, listener])
+        try await draw("filter-popover", .bubble) { PopoverView(state: mixed).kindFilterList }
+        try await draw("menu-bar-popover--mixed") { PopoverView(state: mixed) }
         try await draw("drops-inbox-popover--empty", .bubble) { panel.dropsInboxPopoverView }
         state.dropsInbox = [("person:sam-lee", "Notes for the review on Monday, and the two photos from the court"), ("ai:theo", "The build log")].enumerated().map {
             LocketDropItem(id: "\($0.offset)", fromActorID: $0.element.0, toActorID: "actor:local", payloadKind: "text", text: $0.element.1, hasImage: false, strokeCount: 0, deliveredChannel: "inbox", acked: false, createdAt: nil)
@@ -259,13 +264,16 @@ struct EveryScreenPictures {
             ScreenLookAudioMixerPanel(voiceMuted: .constant(false), voiceVolume: .constant(0.7), sfxMuted: .constant(true), sfxVolume: .constant(0.4), speaker: "Ada",
                                       peers: [Self.ada, Self.theo], mutedActorIDs: [Self.theo.id], onTogglePeerMute: { _ in })
         }
+        try await draw("sound-mixer-popover--voice-muted", .bubble) {
+            ScreenLookAudioMixerPanel(voiceMuted: .constant(true), voiceVolume: .constant(0.7), sfxMuted: .constant(false), sfxVolume: .constant(0.4))
+        }
         try await draw("actor-open-in-popover", .bubble) { AgentOpenInPopover(actorName: "Ada", harnesses: OpenInHoverTests.harnesses, staticRender: true, onSelect: { _ in }) }
-        try await draw("actor-open-in-popover--none", .bubble) { AgentOpenInPopover(actorName: "Ada", harnesses: [], staticRender: true, onSelect: { _ in }) }
+        try await draw("actor-open-in-popover--none", .bubble) { AgentOpenInPopover(actorName: "Ada", harnesses: [], staticRender: true, onChatHere: {}, onSelect: { _ in }) }
         try await draw("setting-help", .bubble) { SettingHelpPopoverCard(content: SettingsHelpCatalog.inputMode) }
         let chimes = ChimesAndSchedulesSettingsSection(store: ChimesAndSchedulesStore())
         try await draw("chime-sound-popover") { chimes.soundLibraryPopover(for: ChimeRuleItem(event_kind: "task_finished")) }
-        try await draw("notifications-popover--empty", .bubble) { NoticeCenterView(center: NoticeFeed().center, faces: .xdive, onAction: { _, _, _ in }).frame(width: 340, height: 200) }
-        try await draw("notifications-popover", .bubble) { NoticeCenterView(center: Self.notices().center, faces: .xdive, onAction: { _, _, _ in }).frame(width: 340, height: 420).environment(\.livingFaceStill, true) }
+        try await draw("notifications-popover--empty", .bubble) { PopoverView.NoticeList(center: NoticeFeed().center, onAction: { _, _, _ in }).frame(width: 340, height: 200) }
+        try await draw("notifications-popover", .bubble) { PopoverView.NoticeList(center: Self.notices().center, onAction: { _, _, _ in }).frame(width: 340, height: 420).environment(\.livingFaceStill, true) }
     }
 
     static func notices() -> NoticeFeed {
@@ -512,10 +520,17 @@ struct EveryScreenPictures {
             SettingsView(state: closed, navigation: SettingsNavigationState(selectedPane: .privacy))
         }
 
-        for (name, kind) in [("voice-signature-sheet", ProfileSetupKind.voiceSignature), ("face-recognition-sheet", .faceRecognition), ("silent-speech-sheet", .silentSpeech), ("custom-gestures-sheet", .customGestures)] {
+        for (name, kind) in [("voice-signature-sheet", ProfileSetupKind.voiceSignature), ("silent-speech-sheet", .silentSpeech), ("custom-gestures-sheet", .customGestures)] {
             try await draw(name) { kind.setupSheet(controller: .previewSample()) }
         }
-        for (name, phase) in [("recording", VoiceEnrollmentPhase.recording(elapsed: 4, progress: 0.4)), ("done", .enrolled(samplesCount: 1, matchScore: 0.97)), ("failed", .failed("Could not open the microphone. Check Privacy & Security > Microphone."))] {
+        for available in [true, false] {
+            let camera = CameraDeviceDescriptor(uniqueID: "fake", localizedName: "Camera", isBuiltIn: true)
+            let bus = SharedCameraBus(config: .default, backend: MockFaceCameraBackend(devices: available ? [camera] : []))
+            try await draw(available ? "face-recognition-sheet" : "face-recognition-sheet--no-camera") {
+                FaceRecognitionSetupSheet(controller: .previewSample(), session: FaceCalibrationSession(busFactory: { bus }, canUseCamera: { _ in true }))
+            }
+        }
+        for (name, phase) in [("recording", VoiceEnrollmentPhase.recording(elapsed: 4, progress: 0.4)), ("done", .enrolled(samplesCount: 1, matchScore: 0.97)), ("failed", .needsMicrophone), ("unplugged", .failed("xdive couldn’t open your microphone. Check that it’s connected."))] {
             func controller() -> ProfileSetupController {
                 let controller = ProfileSetupController.previewSample()
                 controller.enrollmentPhase = phase
@@ -531,6 +546,7 @@ struct EveryScreenPictures {
 
     /// What the service would say, for the pages that ask it.
     nonisolated static func service(_ line: String) -> (Int, String) {
+        if line.hasSuffix("app-notes") { return (200, #"{"ok":true,"apps":{"Mail":["Keep replies short."]},"enabled":true}"#) }
         if line.hasSuffix("thinks-with") { return (200, Zz.many) }
         if line.contains("voice-stack") { return (200, Zz.stack) }
         return (404, "{}")

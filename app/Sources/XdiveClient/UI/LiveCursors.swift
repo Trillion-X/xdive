@@ -84,6 +84,8 @@ public final class LiveCursor: ObservableObject, Identifiable {
     @Published public fileprivate(set) var word: String
     /// What it said just now, until you had time to read it.
     @Published public fileprivate(set) var says: String?
+    /// When it said that. The same words can come again.
+    public fileprivate(set) var saidAt: Double?
     /// Under the word: who works on the same file, or, while you rest on it, what exactly it does.
     @Published public fileprivate(set) var lines: [String] = []
     /// What it did before, the newest first.
@@ -825,6 +827,7 @@ public final class LiveCursors: ObservableObject {
         cursor.set(\.parts, one.choice.parts ?? Self.usualParts)
         cursor.set(\.size, size(one.choice))
         cursor.set(\.says, says[one.row.id]?.words)
+        cursor.saidAt = says[one.row.id]?.since
         cursor.set(\.status, one.friend?.state ?? (one.row.needsYou || one.actor.question != nil ? .needsYou : one.actor.speaking ? .speaking : one.row.isWorking ? .working : .idle))
         if resting != cursor.id {
             cursor.set(\.lines, others.first.map { ["Same file as \(ActiveActors.shortName(for: $0.actor.name))"] } ?? [])

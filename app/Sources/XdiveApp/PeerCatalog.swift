@@ -5,6 +5,26 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
+extension RoomKindFilter {
+    struct Choices: Equatable {
+        let ways: [ActorCapabilities.InteractionType]
+        let kinds: [String]
+
+        init(_ actors: [ActorSeen]) {
+            let ids = Set(actors.map { ActorCapabilities.interactionType(for: $0).id })
+            ways = ids.count > 1 ? ActorCapabilities.sixInteractionTypes.filter { ids.contains($0.id) } : []
+            let names = RoomKindFilter.availableKinds(actors: actors, catalog: nil)
+            kinds = names.count > 1 ? names : []
+        }
+
+        var isEmpty: Bool { ways.isEmpty && kinds.isEmpty }
+
+        func contains(_ selection: String) -> Bool {
+            ways.contains { "type:" + $0.id == selection } || kinds.contains { $0.caseInsensitiveCompare(selection) == .orderedSame }
+        }
+    }
+}
+
 // MARK: - Open-DATA Peer Catalog & Multi-Room Wire Models (Zero Closed Vendor Enums)
 
 struct PeerCatalogPayload: Codable, Equatable, Sendable {
@@ -700,8 +720,18 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
 
 extension PeerCatalogItem {
     /// Its name without what stands in brackets or after a dash behind it.
+    var displayName: String {
+        switch id {
+        case "custom-a2a": return "An AI on another server"
+        case "custom-mcp": return "An AI that uses MCP"
+        case "custom-acp": return "An AI that uses ACP"
+        case "harnessrouter-uhp": return "HarnessRouter"
+        default: return name
+        }
+    }
+
     var shortName: String {
-        let words = name.components(separatedBy: " (")[0].replacingOccurrences(of: " — ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = displayName.components(separatedBy: " (")[0].replacingOccurrences(of: " — ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         return words.isEmpty ? name : words
     }
 }
@@ -1525,7 +1555,7 @@ struct InlineHarnessSetupDrawer: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if hasSavedKey {
-                    Label("Saved", systemImage: "checkmark.circle.fill")
+                    Label("Saved", systemImage: "checkmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(P.landed)
                 }
@@ -1548,7 +1578,7 @@ struct InlineHarnessSetupDrawer: View {
                     height: 26,
                     onSubmit: { saveAndVerifyAPIKey(method: method, account: envVar, skipVerify: false) }
                 )
-                .accessibilityLabel("\(item.name) \(envVar)")
+                .accessibilityLabel("\(item.displayName) \(envVar)")
 
                 ScreenLookTactileButton(
                     title: apiKeyBusy ? "Saving…" : "Save & Verify",
@@ -1556,7 +1586,7 @@ struct InlineHarnessSetupDrawer: View {
                 ) {
                     saveAndVerifyAPIKey(method: method, account: envVar, skipVerify: false)
                 }
-                .disabled(apiKeyBusy || apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabledWhen(apiKeyBusy || apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             if let apiKeyStatus {
@@ -1582,7 +1612,7 @@ struct InlineHarnessSetupDrawer: View {
     private func localCLISection(_ method: PeerSetupMethod) -> some View {
         let command = (method.installCommand ?? item.setup?.installCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let binary = (method.binary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayCmd = command.isEmpty ? (binary.isEmpty ? "Install \(item.name)" : binary) : command
+        let displayCmd = command.isEmpty ? (binary.isEmpty ? "Install \(item.displayName)" : binary) : command
 
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
@@ -1669,7 +1699,7 @@ struct InlineHarnessSetupDrawer: View {
                 }
                 Spacer(minLength: 4)
                 if mcpConnectedLocal {
-                    Label("Connected", systemImage: "checkmark.circle.fill")
+                    Label("Connected", systemImage: "checkmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(P.landed)
                 } else {
@@ -1679,7 +1709,7 @@ struct InlineHarnessSetupDrawer: View {
                     ) {
                         connectMCP(harnessID: harnessID)
                     }
-                    .disabled(mcpBusy)
+                    .disabledWhen(mcpBusy)
                 }
                 ScreenLookTactileButton(title: "Recheck", variant: .subtle) {
                     recheckMCP(harnessID: harnessID)
@@ -1720,7 +1750,7 @@ struct InlineHarnessSetupDrawer: View {
                 height: 26,
                 onSubmit: { saveEndpoint() }
             )
-            .accessibilityLabel("\(item.name) endpoint URL")
+            .accessibilityLabel("\(item.displayName) endpoint URL")
 
             HStack(spacing: 6) {
                 ScreenLookTactileButton(
@@ -1736,7 +1766,7 @@ struct InlineHarnessSetupDrawer: View {
                 ScreenLookTactileButton(title: "Save", variant: .primary) {
                     saveEndpoint()
                 }
-                .disabled(endpointBusy || endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabledWhen(endpointBusy || endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             if let endpointStatus {
@@ -2236,7 +2266,7 @@ struct AddPeerLauncherView: View {
                     symbol: ready ? "plus" : "wrench.and.screwdriver",
                     variant: .primary,
                     fillsWidth: true,
-                    accessibilityLabelText: ready ? "Add \(item.name) to room" : "Set up \(item.name)"
+                    accessibilityLabelText: ready ? "Add \(item.displayName) to room" : "Set up \(item.displayName)"
                 ) {
                     if !ready && expandedSetupItemID != item.id {
                         withAnimation(Theme.Motion.snappy) {
@@ -2246,7 +2276,7 @@ struct AddPeerLauncherView: View {
                         submitCatalogItem(item)
                     }
                 }
-                .disabled(isSubmitting)
+                .disabledWhen(isSubmitting)
             }
         }
     }

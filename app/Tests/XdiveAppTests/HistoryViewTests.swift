@@ -122,13 +122,7 @@ import Testing
 
 @Test func settingsPlainEnglishCopyContainsNoInternalJargon() {
     let screenLookSummary = SettingsHelpCatalog.screenLook.summary ?? ""
-    let memorySummary = SettingsHelpCatalog.longHorizonMemory.summary ?? ""
     #expect(!screenLookSummary.isEmpty)
     #expect(!screenLookSummary.contains("DATA tokens"))
     #expect(!screenLookSummary.contains("Trillion Screen Look"))
-    #expect(!SettingsHelpCatalog.longHorizonMemory.title.contains("FTS5"))
-    #expect(!SettingsHelpCatalog.longHorizonMemory.title.contains("3-tier"))
-    #expect(!memorySummary.isEmpty)
-    #expect(!memorySummary.contains("FTS5"))
-    #expect(!memorySummary.contains("hot ring"))
 }

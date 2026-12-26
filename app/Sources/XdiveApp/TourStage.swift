@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuartzCore
 import ScreenLookMacChrome
 import SwiftUI
@@ -87,7 +88,7 @@ struct TourLight {
         (panel.contentView, panel.allowsBecomingKey) = (ClickThroughHostingView(rootView: TourWordsView(guide: guide)), false)
         return panel
     }()
-    private var frames: CADisplayLink?
+    private var frames: CADisplayLink?, screens: AnyCancellable?
     private var last = 0.0, bells = 0, wasDark = false, isOver = false
 
     /// `dark`: the screens the first minute leaves in the dark. It goes on with them.
@@ -123,11 +124,11 @@ struct TourLight {
     func begin() {
         sound.play(.under, at: CACurrentMediaTime() + 0.2, again: true, level: 0)
         raise()
-        NotificationCenter.default.addObserver(self, selector: #selector(raise), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        screens = Displays.onMove { [weak self] in self?.raise() }
     }
 
     /// One floor for each screen. A screen can come or go in between, and on those that stay it stays dark.
-    @objc private func raise() {
+    private func raise() {
         let screens = NSScreen.screens, had = floors
         floors = screens.map { screen in
             guard var one = had.first(where: { $0.fits(screen) }) else { return DarkScreen(screen, drawer, level: ShowTheatre.below) }
@@ -191,8 +192,7 @@ struct TourLight {
 
     private func close() {
         frames?.invalidate()
-        frames = nil
-        NotificationCenter.default.removeObserver(self)
+        (frames, screens) = (nil, nil)
         floors.forEach { $0.panel.orderOut(nil) }
         floors = []
         words.orderOut(nil)

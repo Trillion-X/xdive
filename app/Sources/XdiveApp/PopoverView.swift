@@ -1034,7 +1034,7 @@ struct PopoverView: View {
     }
 
     private var noticesPopoverView: some View {
-        NoticeList { noticeAction($0, $1, $2) }
+        NoticeList(center: NoticeFeed.shared.center) { noticeAction($0, $1, $2) }
             .frame(width: 340)
             .frame(maxHeight: 420)
     }
@@ -1059,12 +1059,17 @@ struct PopoverView: View {
         }
     }
 
-    private struct NoticeList: View {
+    struct NoticeList: View {
+        @ObservedObject var center: NoticeCenter
         let onAction: (NoticeRecord, NoticeAction, String?) -> Void
         @ObservedObject private var icons = AppIcons.shared
 
         var body: some View {
-            NoticeCenterView(center: NoticeFeed.shared.center, faces: .xdive, onAction: onAction)
+            if center.rows.isEmpty {
+                EmptyPlace("Questions and updates from your room appear here.", symbol: "bell", isSmall: true)
+            } else {
+                NoticeCenterView(center: center, faces: .xdive, onAction: onAction)
+            }
         }
     }
 
@@ -1104,7 +1109,9 @@ struct PopoverView: View {
     var dropsInboxPopoverView: some View {
         MenuCard(state.dropsInbox.isEmpty ? nil : "Drops") {
             if state.dropsInbox.isEmpty {
-                EmptyPlace("No drops", symbol: "tray")
+                EmptyPlace("Notes and pictures sent to you appear here.", symbol: "tray", press: "Check again", isSmall: true) {
+                    Task { _ = await state.refreshDropsInbox() }
+                }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Theme.Space.s16) {
@@ -1137,7 +1144,7 @@ struct PopoverView: View {
                 ScreenLookTactileButton(symbol: "arrow.up", variant: .primary, isBusy: quickDropSending, tooltip: "Send", accessibilityLabelText: "Send") {
                     submitQuickDrop(to: actor)
                 }
-                .disabled(quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabledWhen(quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }
@@ -1586,9 +1593,6 @@ struct PopoverView: View {
                     .font(.system(size: 12, weight: state.showsAllRooms ? .semibold : .regular))
                     .foregroundStyle(P.ink)
                 Spacer(minLength: 4)
-                Text("\(ActiveActors.strip(from: state.actors, connectedNames: connectedActorNames).visible.count)")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(P.ink3)
             }
             .padding(.leading, 8)
             .padding(.trailing, ScreenLookControlMetrics.height + 6)
@@ -1723,20 +1727,16 @@ struct PopoverView: View {
     }
 
     var kindFilterList: some View {
-        let here = liveAgents.visible, kinds = RoomKindFilter.availableKinds(actors: here, catalog: nil)
+        let choices = RoomKindFilter.Choices(liveAgents.visible)
         return MenuCard {
             MenuCardLines {
                 kindFilterRow("Everybody", kind: nil)
-                ForEach(ActorCapabilities.sixInteractionTypes) { way in
+                ForEach(choices.ways) { way in
                     kindFilterRow(way.label, kind: "type:\(way.id)", mark: AnyView(picture(of: way)))
-                        .disabled(!here.contains { ActorCapabilities.interactionType(for: $0).id == way.id })
                 }
+                ForEach(choices.kinds, id: \.self) { kindFilterRow(RoomKindFilter.displayLabel(for: $0, catalog: state.peerCatalog), kind: $0) }
             }
-            if kinds.count > 1 {
-                MenuCardLines(isApart: true) {
-                    ForEach(kinds, id: \.self) { kindFilterRow(RoomKindFilter.displayLabel(for: $0, catalog: state.peerCatalog), kind: $0) }
-                }
-            }
+            .padding(.vertical, Theme.Space.s4)
         }
     }
 
@@ -1756,7 +1756,6 @@ struct PopoverView: View {
                 HStack(spacing: 0) {
                     ForEach(signs, id: \.self) { Image(systemName: $0).font(.system(size: 11, weight: .medium)).foregroundStyle(P.ink2).frame(width: 20, height: 20) }
                 }
-                .background(Capsule().fill(P.glassWell))
             }
         }
         .frame(width: 60, alignment: .leading)
@@ -1765,7 +1764,7 @@ struct PopoverView: View {
     /// Pinned Row 2 toolbar: `[Room · N here ⌄] [+] [Filter ⌄]` — Spacer — `[Live] [💬 N] [All]`
     @ViewBuilder
     private var roomToolbarRow: some View {
-        let visible = liveAgents.visible
+        let visible = liveAgents.visible, choices = RoomKindFilter.Choices(visible)
         HStack(spacing: ScreenLookControlMetrics.gap) {
             roomHeaderTitle
 
@@ -1775,7 +1774,7 @@ struct PopoverView: View {
             .accessibilityLabel(showAddPeerLauncher ? "Close" : "Add an AI")
             .xdiveTooltip(showAddPeerLauncher ? "Close" : "Add an AI")
 
-            if !liveAgents.visible.isEmpty { kindFilterTrigger }
+            if !choices.isEmpty { kindFilterTrigger }
 
             AISearch(list: aiList)
 
@@ -1807,6 +1806,10 @@ struct PopoverView: View {
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
+        }
+        .onChange(of: choices, initial: true) { _, available in
+            if let selectedKindFilter, !available.contains(selectedKindFilter) { self.selectedKindFilter = nil }
+            if available.isEmpty { hoverPopoverGroup.dismiss(id: "filter") }
         }
     }
 
@@ -2593,9 +2596,9 @@ struct PopoverView: View {
     /// The macOS privacy page a problem points at, named the way System Settings names it.
     static func permissionPrompt(for text: String) -> (label: String, pane: String)? {
         let lower = text.lowercased()
-        if lower.contains("screen recording") { return ("Screen Recording off", "Privacy_ScreenCapture") }
+        if lower.contains("screen recording") { return ("Your AIs can't see your screen.", "Privacy_ScreenCapture") }
         if lower.contains("accessibility") || lower.contains("protection override") {
-            return ("\(ControlPermission.name()) off", "Privacy_Accessibility")
+            return ("Your AIs can't click or type for you.", "Privacy_Accessibility")
         }
         if lower.contains("microphone is off") || lower.contains("microphone is blocked") {
             return ("Microphone off", "Privacy_Microphone")

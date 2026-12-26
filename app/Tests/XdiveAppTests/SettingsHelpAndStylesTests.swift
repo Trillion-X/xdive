@@ -9,6 +9,48 @@ import XdiveCore
 @testable import XdiveApp
 
 @Suite(.serialized) struct SettingsHelpAndStylesTests {
+    @MainActor @Test func unavailableActionsUseTheNeutralButton() {
+        for tone in [IconButton.Variant.primary, .destructive] {
+            let button = IconButton(name: "Send", symbol: "arrow.up", variant: tone, tint: .red) {}
+            #expect(button.appearance(disabled: true).variant == .secondary)
+            #expect(button.appearance(disabled: true).tint == nil)
+            #expect(button.appearance(disabled: false).variant == tone)
+        }
+    }
+
+    @MainActor @Test func shortcutWordsOnlyChangeTheWidth() {
+        func size(_ key: String) -> CGSize { NSHostingView(rootView: ShortcutKeys([key])).fittingSize }
+        for look in [MacLook.current, .stage] {
+            for key in ["⌃ control", "⌥ option", "⌘ command", "⌘", "V"] {
+                let cap = Keycap(text: key, raised: true).environment(\.macLook, look)
+                #expect(NSHostingView(rootView: cap).fittingSize.height == 46)
+            }
+        }
+        let command = size("⌘")
+        #expect(command.height == 32)
+        for key in ["A", "Esc", "Space", "Return"] {
+            #expect(size(key).height == command.height)
+        }
+        #expect(size("Return").width > command.width)
+    }
+
+    @MainActor @Test func facesAreFindableByBothNames() {
+        #expect(SettingsHelpCatalog.agentAvatars.title == "Faces")
+        for term in ["Faces", "Agent avatars"] {
+            #expect(SettingsView.Pane.matching(term).contains(.general))
+        }
+    }
+
+    @MainActor @Test func iconsHaveNoTileBehindThem() throws {
+        for pane in SettingsView.Pane.allCases { #expect(!pane.iconSymbol.split(separator: ".").contains("circle")) }
+        for scheme in [ColorScheme.light, .dark] {
+            let view = SettingsIcon(symbol: "minus", selected: true).environment(\.colorScheme, scheme)
+            let image = try #require(ImageRenderer(content: view).cgImage)
+            let pixels = NSBitmapImageRep(cgImage: image)
+            #expect(pixels.colorAt(x: image.width / 2, y: 3)?.alphaComponent == 0)
+        }
+    }
+
     /// As a window draws it, not as `ImageRenderer` does: macOS 15 squeezed the strip of colour into the track there, so on and off
     /// looked alike.
     @MainActor @Test func aSwitchIsRedAllOverWhenItIsOnAndNowhereWhenItIsOff() throws {
@@ -142,7 +184,7 @@ import XdiveCore
         let inputHelp = SettingsHelpCatalog.inputMode
         #expect(inputHelp.title == "Input mode")
         #expect(inputHelp.items.count == 3)
-        #expect(inputHelp.items.map(\.label) == ["Keep mouse", "Guide", "Take over"])
+        #expect(inputHelp.items.map(\.label) == ["In the background", "Guide", "Take over"])
         #expect(inputHelp.items[0].detail.localizedCaseInsensitiveContains("background"))
         #expect(inputHelp.items[1].detail.localizedCaseInsensitiveContains("you click"))
         #expect(inputHelp.items[2].detail.localizedCaseInsensitiveContains("real mouse"))
@@ -630,7 +672,7 @@ private struct SettingsRaycastWindowProof: View {
                 }
             }
             SettingsSection(title: "Direct control") {
-                SettingsToggleRow(title: "Allow Drive mode", help: SettingsHelpCatalog.allowDrive, isOn: .constant(false))
+                SettingsToggleRow(title: "Let them take over the mouse", help: SettingsHelpCatalog.allowDrive, isOn: .constant(false))
                 SettingsRow(title: "Emergency stop") {
                     HStack(spacing: 8) {
                         Text("Always on").font(T.caption).foregroundStyle(P.ink3)
@@ -652,7 +694,7 @@ private struct SettingsRaycastWindowProof: View {
                     XdiveMark(size: 36)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("xdive").font(.system(size: 15, weight: .semibold)).foregroundStyle(P.ink)
-                        Text("Version \(Xdive.version) · Open source, model-agnostic").font(T.callout).foregroundStyle(P.ink2)
+                        Text("Version \(Xdive.version) · Open source · Works with every AI").font(T.callout).foregroundStyle(P.ink2)
                     }
                     Spacer(minLength: 12)
                     ScreenLookTactileButton(title: "Membership Card", variant: .secondary) {}

@@ -106,7 +106,7 @@ struct ScreenLookAudioMixerPanel: View {
     private func channel(_ name: String, symbol: String, off: String, isMuted: Binding<Bool>, volume: Binding<Double>, usual: Double) -> some View {
         let isOff = isMuted.wrappedValue || volume.wrappedValue <= 0.001
         return GridRow {
-            ScreenLookTactileButton(symbol: isOff ? off : symbol, variant: .subtle, isActive: isOff, tint: isOff ? P.cutaway : nil,
+            ScreenLookTactileButton(symbol: isOff ? off : symbol, variant: .subtle,
                                     tooltip: isOff ? "Turn on" : "Mute", accessibilityLabelText: isOff ? "Turn \(name) on" : "Mute \(name)") {
                 isMuted.wrappedValue = !isOff
                 if isOff, volume.wrappedValue <= 0.01 { volume.wrappedValue = usual }
@@ -147,8 +147,8 @@ enum ScreenLookLabels {
 
     static func triggerOperation(_ raw: String) -> String {
         switch raw.lowercased() {
-        case "undock": return "Float popover"
-        case "dock": return "Dock to menu bar"
+        case "undock": return "Keep xdive on the screen"
+        case "dock": return "Put xdive back in the menu bar"
         case "show_everyone": return "Open all actor surfaces"
         case "party_set_mode:lock": return "Lock screen access"
         case "party_set_mode:knock": return "Ask before joining"

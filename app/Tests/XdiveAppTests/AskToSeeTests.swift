@@ -215,7 +215,7 @@ import Testing
         #expect(one.raised.count == asked && one.question.panel == nil && one.state.wantsToLook == nil)
         // The first minute asks when it's time for that.
         let inIt = Person()
-        inIt.state.isShownRound = true
+        (inIt.state.isShownRound, inIt.state.willAskToSee) = (true, true)
         inIt.state.handleCoordinatorActivityEvent(type: "ai:wants", payload: ["what": "look", "actor": ["id": "mcp_juno"]])
         #expect(inIt.raised.isEmpty && !inIt.state.needsDisclosure)
         // The yes opens the session. The service tells the AI, and it goes on.
@@ -225,6 +225,23 @@ import Testing
         #expect(agrees.state.disclosureAccepted && agrees.state.wantsToLook == nil && !agrees.started.isEmpty)
         agrees.state.aiWantsToLook("mcp_juno")
         #expect(agrees.question.panel == nil, "there is nothing left to ask")
+    }
+
+    /// No AI waits for a question that nobody is asked: it hears "Later" at once, and answers without it.
+    @Test func whoComesAfterLaterHearsItAtOnce() async throws {
+        let one = Person()
+        var told = 0
+        one.state.controlSocketSend = { @MainActor _, what, _ in
+            if what["op"] as? String == "look_later" { told += 1 }
+            return [:]
+        }
+        one.state.aiWantsToLook("mcp_juno")
+        one.question.later()
+        for _ in 0..<1000 where told < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(told == 1)
+        one.state.aiWantsToLook("mcp_theo")
+        for _ in 0..<1000 where told < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(told == 2 && one.question.panel == nil && one.state.wantsToLook == nil)
     }
 
     /// Four things that go out, to three companies, all of them new.
