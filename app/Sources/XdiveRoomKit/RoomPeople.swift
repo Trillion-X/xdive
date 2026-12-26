@@ -218,7 +218,7 @@ struct RoomAsk: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 8) {
-                RoomButton("Pause", isFirst: false) { room.answer(ask, false) }
+                RoomButton("Not now", isFirst: false) { room.answer(ask, false) }
                 if ask.isDestructive { HoldButton(title: "Hold to allow", said: "Allow") { room.answer(ask, true) } } else { RoomButton("Allow") { room.answer(ask, true) } }
             }
         }

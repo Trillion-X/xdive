@@ -125,7 +125,7 @@ public struct WatchRoomDeckView: View {
                         WatchFeelCatalog.shared.trigger(id: "xdive-barge-in-paused")
                         Task { await transport.respondToConfirm(item: item, allow: false) }
                     } label: {
-                        Text("Pause")
+                        Text("Not now")
                             .font(look.font(.caption, weight: .semibold))
                             .foregroundStyle(look.inkColor)
                             .frame(maxWidth: .infinity, minHeight: 38)
