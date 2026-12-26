@@ -69,6 +69,13 @@ private func distance(_ name: String, from app: URL) async throws -> Double {
 @Suite(.serialized)
 @MainActor
 struct AppIconTruthTests {
+    @Test func bareMarksStayBareEvenWhenTheAppIsInstalled() throws {
+        let path = try #require(NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.calculator")).path
+        for (name, mark) in [("antigravity", ProviderBrand.antigravity), ("claude-desktop", .anthropic)] {
+            #expect(AppIcons.shared.source(of: name, appPath: path) == .logo(mark))
+        }
+    }
+
     @Test func everyInstalledAppShowsItsOwnIcon() async throws {
         let file = try #require(XdiveDataRegistry.discoverJSON(relativePath: "tools/route-model-calls/read-data/agent-harnesses.json"))
         let catalog = try JSONDecoder().decode(Catalog.self, from: file)

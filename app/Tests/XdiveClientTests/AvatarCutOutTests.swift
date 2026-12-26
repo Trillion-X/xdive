@@ -98,6 +98,19 @@ import Testing
         }
         // The bar is 32 high and 7.7 wide: it reaches out of its room, and beside it is only the blue.
         #expect(try seen("bar", [(0, 0), (0, -15), (0, -17), (0, -20), (4.9, 0), (8, 0), (-8, 0), (8, 8)]) == "rrwbwbbb")
+        // The straight right edge of the bar stays solid, with a separate question mark at the top right.
+        let waiting = LivingActorAvatar(actorId: "bar", size: 28, status: .needsYou, lookOverride: .zero, definitionOverride: pack)
+        for reduced in [true, false] {
+            let pixels = try Self.pixels(waiting.padding(6).environment(\._accessibilityReduceMotion, reduced), .dark)
+            func orange(_ x: Int, _ y: Int) -> Bool {
+                let i = (y * 80 + x) * 4
+                return pixels[i] > 200 && pixels[i + 1] > 52 && pixels[i + 2] < 155
+            }
+            #expect((16..<64).allSatisfy { orange(48, $0) })
+            let mark = (4..<36).map { y in (56..<78).filter { x in orange(x, y) }.count }
+            #expect(mark.reduce(0, +) > 35)
+            #expect(mark.split(separator: 0).count == 2, "The hook and its dot are distinct")
+        }
         // A solid field has no subject. Near the diagonal the whole picture is still there.
         #expect(try seen("full", [(0, 0), (13, 13), (16.8, 0), (19, 0), (18, 18)]) == "rrwbb")
     }

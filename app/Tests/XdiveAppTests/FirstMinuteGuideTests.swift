@@ -477,11 +477,13 @@ import XdiveCore
         let able = world.callable(look.call.apps), guide = guide(at: .call)
         try #require(able.count == 2)
         try await until { guide.card?.id == "call-next" }
-        #expect(guide.card?.words.text == "\(able[0].name) is not signed in." && guide.card?.words.press == "Call \(able[1].name)")
+        #expect(guide.card?.words.title == "\(able[0].name) couldn’t come.")
+        #expect(guide.card?.words.text == nil && guide.card?.words.press == "Call \(able[1].name)")
         guide.press()
         #expect(guide.card?.id == "call-comes")
         try await until { guide.card?.id == "call-failed" }
         #expect(guide.card?.words.title == "\(able[1].name) couldn’t come.")
+        #expect(guide.card?.words.text == "\(able[1].name) is not signed in.")
         world.calls = { _ in nil }
         guide.press()  // it is signed in now
         try await until { world.did == ["call \(able[0].id)", "call \(able[1].id)", "call \(able[0].id)"] }
