@@ -51,18 +51,8 @@ import XdiveCore
             )
         )
 
-        // Level 3: Sidebar row (10pt) -> equal 4pt leading/vertical inset -> icon tile (6pt).
         #expect(SettingsMetrics.sidebarIconSize == 22)
-        #expect(SettingsMetrics.sidebarIconCornerRadius == 6)
         #expect(SettingsMetrics.sidebarRowCornerInset == 4)
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: SettingsMetrics.sidebarRowCornerRadius,
-                inner: SettingsMetrics.sidebarIconCornerRadius,
-                insetX: SettingsMetrics.sidebarRowCornerInset,
-                insetY: SettingsMetrics.sidebarRowCornerInset
-            )
-        )
     }
 
     @Test func sharedControlsSatisfyConcentricInvariants() {

@@ -231,18 +231,10 @@ enum SettingsMetrics {
     static let sidebarMinWidth: CGFloat = 212
     static let sidebarIdealWidth: CGFloat = 224
     static let sidebarMaxWidth: CGFloat = 244
-    /// Concentric sidebar row geometry:
-    /// `22pt` icon tile (`r = 6pt`) with equal `4pt` leading/vertical corner inset (`px == py == 4`)
-    /// inside a `10pt` row (`concentricOuter(inner: 6, inset: 4) == 10`), which itself sits `8pt`
-    /// inside macOS 26 Tahoe's `18pt` floating sidebar (`26 - 8 = 18`, `18 - 8 = 10`).
     static let sidebarIconSize: CGFloat = 22
-    static let sidebarIconCornerRadius: CGFloat = SettingsIcon.cornerRadius(for: sidebarIconSize)
     static let sidebarRowCornerInset: CGFloat = 4
     static let sidebarRowTrailingPadding: CGFloat = 8
-    static let sidebarRowCornerRadius: CGFloat = Theme.Radius.concentricOuter(
-        inner: sidebarIconCornerRadius,
-        inset: sidebarRowCornerInset
-    )
+    static let sidebarRowCornerRadius = Theme.Radius.concentricInner(outer: Theme.Radius.tahoeSidebar, inset: Theme.Radius.tahoeSidebarInset)
     /// Equal leading & vertical inset around the sidebar profile orb slot (`px == py == 5`).
     static let sidebarProfileRowCornerInset: CGFloat = 5
     static let windowWidth: CGFloat = 820
