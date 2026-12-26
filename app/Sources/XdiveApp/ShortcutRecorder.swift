@@ -4,6 +4,27 @@ import XdiveClient
 import XdiveCore
 import SwiftUI
 
+/// The keys of a shortcut, each as the key it is.
+struct ShortcutKeys: View {
+    private let keys: [String], lit: Bool
+
+    init(_ keys: [String], lit: Bool = false) { (self.keys, self.lit) = (keys, lit) }
+
+    /// "⌥⌘K" is three keys, "⇧⌘Space" too.
+    static func apart(_ shortcut: String) -> [String] {
+        let signs = shortcut.prefix { "⌃⌥⇧⌘".contains($0) }, key = shortcut.dropFirst(signs.count)
+        return signs.map(String.init) + (key.isEmpty ? [] : [String(key)])
+    }
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s4) {
+            ForEach(Array(keys.enumerated()), id: \.offset) { Keycap(text: $1, lit: lit, raised: true) }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Shows a shortcut and records a new one: press Change, then either a key combo
 /// (e.g. ⌥⌘K) or a modifier-only chord (e.g. ⌃⌥ and release).
 /// Esc cancels. A shortcut macOS already uses is refused with the reason;
@@ -28,7 +49,7 @@ struct ShortcutRecorder: View {
     private var displayedText: String {
         if recording {
             if !heldModifiers.isEmpty {
-                return heldModifiers.sorted().map(\.symbol).joined() + "…"
+                return heldModifiers.sorted().map(\.symbol).joined()
             }
             return "Press keys"
         }
@@ -38,8 +59,10 @@ struct ShortcutRecorder: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 8) {
-                Keycap(text: displayedText, lit: recording)
-                ScreenLookTactileButton(title: recording ? "Cancel" : "Change", variant: .secondary) { recording ? stop() : start() }
+                if recording || current != nil {
+                    ShortcutKeys(recording && heldModifiers.isEmpty ? ["Press keys"] : ShortcutKeys.apart(displayedText), lit: recording)
+                }
+                ScreenLookTactileButton(title: recording ? "Cancel" : current == nil ? "Add" : "Change", variant: .secondary) { recording ? stop() : start() }
                 if clearable, current != nil, !recording {
                     ScreenLookTactileButton(title: "Remove", variant: .secondary) {
                         problem = nil

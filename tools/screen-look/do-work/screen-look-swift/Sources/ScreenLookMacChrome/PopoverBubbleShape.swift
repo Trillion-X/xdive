@@ -9,6 +9,8 @@ public struct PopoverBubbleShape: InsettableShape {
     public static let defaultArrowHeight: CGFloat = 8
     public static let defaultApexRadius: CGFloat = 2.5
     public static let defaultBaseFilletRadius: CGFloat = 4
+    /// What a bubble keeps free at each edge around whatever is in it, without the room for its triangle.
+    public static let insets = EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
 
     public var cornerRadius: CGFloat
     public var arrowWidth: CGFloat

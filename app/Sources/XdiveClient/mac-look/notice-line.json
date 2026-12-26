@@ -1,0 +1,18 @@
+{
+  "_about": "One line that says something happened (NoticeLine): its sign, its words, at most one button that does something about it, and a way to close it. `cornerRadius` is a button's corner (icon-button.json, regular) and `inset` together. How it comes and goes stands in feeling.json.",
+  "cornerRadius": 16,
+  "inset": 8,
+  "side": 14,
+  "gap": 10,
+  "minHeight": 44,
+  "symbolSize": 14,
+  "symbolWeight": "medium",
+  "wordSize": 13,
+  "wordWeight": "medium",
+  "lines": 3,
+  "ink": "ink",
+  "tones": {
+    "news": { "symbol": "ink_2", "ground": "glass_well" },
+    "problem": { "symbol": "cutaway", "ground": { "light": "cutaway@0.10", "dark": "cutaway@0.15" } }
+  }
+}

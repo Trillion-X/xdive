@@ -4,7 +4,7 @@ import Testing
 @testable import XdiveClient
 @testable import XdiveCore
 
-/// With "Start the brain automatically" on, a program the app did not start
+/// With "Start xdive's service by itself" on, a program the app did not start
 /// that holds the brain's port gets no session: it could be another user's
 /// process or a sandboxed app.
 @MainActor

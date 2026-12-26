@@ -58,10 +58,10 @@ import Testing
 
     @Test func theConnectionNoticesFitAndExplain() {
         let r = CompanionNotice.reconnecting(reason: "The network connection was lost.", attempt: 2, of: 5)
-        #expect(r.short == "Lost the brain. Reconnecting" && r.short.count <= 40)
+        #expect(r.short == "Lost the connection. Trying again" && r.short.count <= 40)
         #expect(r.full.contains("The network connection was lost.") && r.full.contains("try 2 of 5"))
         let g = CompanionNotice.gaveUp(reason: "Could not connect to the server.", tries: 5)
-        #expect(g.short == "Can't reach the brain" && g.full.contains("after 5 tries") && g.full.contains("Settings > Brain"))
+        #expect(g.short == "xdive can't connect" && g.full.contains("after 5 tries") && g.full.contains(BrainLaunch.advanced))
         #expect(CompanionNotice.reconnected.short == "Back online")
     }
 

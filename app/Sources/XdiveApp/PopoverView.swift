@@ -331,7 +331,7 @@ struct PopoverView: View {
     static let maxCompactHeight: CGFloat = 420
     /// Expanded ceiling when the inline room view is open without a custom height.
     static let maxExpandedChatHeight: CGFloat = 520
-    /// While the list of AIs is there.
+    /// While the list of AIs is there, or the AIs to add.
     static let maxListHeight: CGFloat = 700
     /// Continuous corner radius of the unified popover card silhouette.
     static let cornerRadius: CGFloat = PopoverBubbleShape.defaultCornerRadius
@@ -369,7 +369,7 @@ struct PopoverView: View {
             screenMaxHeight: screenMaxHeight,
             expandedSectionOpen: state.coordinatorChatExpanded || state.addPeerLauncherOpen,
             customHeight: state.popoverCustomHeight,
-            listIsTall: state.showsAIs
+            listIsTall: state.showsAIs || state.addPeerLauncherOpen
         )
     }
 
@@ -433,6 +433,8 @@ struct PopoverView: View {
 
     @ViewState private var activityHeight: CGFloat = 0
     @ViewState private var middleContentHeight: CGFloat = 0
+    /// How tall everything under the middle is. The message box grows with what is written.
+    @ViewState private var belowHeight: CGFloat = 0
     @ViewState private var chatThreadHeight: CGFloat = 92
     @ViewState private var isChatNearBottom: Bool = true
     @ViewState private var smoothScrollTask: Task<Void, Never>? = nil
@@ -460,6 +462,7 @@ struct PopoverView: View {
     @ViewState private var quickDropSending = false
     @ViewState private var installedHarnesses: [InstalledHarnessItem] = []
     @ViewState private var loadingHarnesses = false
+    @ViewState private var joining: String?
     @ViewState private var harnessesByActorID: [String: [InstalledHarnessItem]] = [:]
     @ViewState private var loadingHarnessesActorIDs: Set<String> = []
     @FocusState private var inlineComposerFocused: Bool
@@ -553,7 +556,7 @@ struct PopoverView: View {
             screenMaxHeight: screenMax,
             expandedSectionOpen: coordinatorChatExpanded || showAddPeerLauncher,
             customHeight: preferredHeight ?? state.popoverCustomHeight,
-            listIsTall: state.showsAIs
+            listIsTall: state.showsAIs || showAddPeerLauncher
         )
     }
 
@@ -568,6 +571,9 @@ struct PopoverView: View {
     private var hasConnectedLiveAgents: Bool {
         !liveAgents.visible.isEmpty || !state.connectedActorNames.isEmpty
     }
+
+    /// No AI is here and none can come. Before the yes to being seen there is no session, and AIs can come all the same.
+    var isCutOff: Bool { !state.letsAIsIn && (state.servesOnly || !hasConnectedLiveAgents) }
 
     private var hasActivity: Bool {
         (state.answerIsProblem && state.answer != nil) || state.current != nil
@@ -755,18 +761,22 @@ struct PopoverView: View {
     @ViewBuilder
     private var middleContent: some View {
         VStack(spacing: 10) {
-            equalPeerRoomMiddleContent
+            if isCutOff {
+                ScreenOpener.open("screen:xdive/connection-notice") { brainProblem }
+            } else {
+                equalPeerRoomMiddleContent
+            }
 
             if let decision = state.pendingDecisions.first(where: { asker(of: $0) == nil }) {
                 ScreenOpener.open("screen:xdive/peer-decision-card") { peerDecisionCard(decision) }
             }
 
-            if let note = state.brainNote, state.status != .connected, !hasConnectedLiveAgents {
-                ScreenOpener.open("screen:xdive/connection-notice") { brainProblem(note) }
+            if let problem = state.peerDispatchError, !problem.isEmpty {
+                NoticeLine(problem, symbol: "exclamationmark.circle", isProblem: true, press: problem == AppState.turnedOff ? "Turn it on" : nil,
+                           act: { if !state.pressedByAnAI() { state.turnMicrophoneOn() } }) { state.peerDispatchError = nil }
             }
-
             if let note = state.talkMovedNote ?? state.shortcutNote {
-                ScreenOpener.open("screen:xdive/talk-moved-notice") { shortcutNotice(note, dismissable: state.talkMovedNote != nil) }
+                ScreenOpener.open("screen:xdive/talk-moved-notice") { shortcutNotice(note) }
             }
             if let note = state.updateNote {
                 ScreenOpener.open("screen:xdive/update-notice") { updateNotice(note) }
@@ -787,12 +797,9 @@ struct PopoverView: View {
                 }
             }
         if let maxH = effectiveMaxHeight, !shotStatic {
-            let arrowH: CGFloat = showArrow ? Self.arrowHeight : 0
-            // Exact top+bottom chrome around `adaptiveMiddleSection` so overflowing content
-            // settles cleanly at `effectiveMaxHeight` without clipping or dead voids.
-            let bottomChrome: CGFloat = state.current != nil ? 0 : (liveAgents.visible.isEmpty ? 50 : 108)
-            let chromeHeight: CGFloat = arrowH + 32 + 28 + 10 + 28 + 10 + bottomChrome
-            let maxMiddle = max(100, (maxH - chromeHeight).rounded(.down))
+            // What stands above and below it, so it scrolls in exactly the room that is left.
+            let above = (showArrow ? Self.arrowHeight : 0) + 16 + 2 * (ScreenLookControlMetrics.height + 10)
+            let maxMiddle = max(100, (maxH - above - belowHeight - 16).rounded(.down))
             if state.showsAIs, !coordinatorChatExpanded, !showAddPeerLauncher, !showRoomSwitcherCard {
                 GivesWay(most: maxMiddle) { measured }
             } else if middleContentHeight > maxMiddle {
@@ -821,18 +828,26 @@ struct PopoverView: View {
             arrowOffsetX: arrowOffsetX
         )
 
-        let cardBody = VStack(spacing: 10) {
-            header
+        let cardBody = VStack(spacing: 0) {
+            VStack(spacing: 10) {
+                header
 
-            roomToolbarRow
+                if !isCutOff { roomToolbarRow }
 
-            adaptiveMiddleSection
-
-            if !liveAgents.visible.isEmpty && state.current == nil {
-                peerComposerSection
-            } else if state.current == nil {
-                askField
+                adaptiveMiddleSection
             }
+
+            VStack(spacing: 0) {
+                Group {
+                    if !liveAgents.visible.isEmpty && state.current == nil {
+                        peerComposerSection
+                    } else if state.current == nil, !isCutOff {
+                        askField
+                    }
+                }
+                .padding(.top, 10)
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { belowHeight = $0 }
         }
         .padding(.top, activeArrowHeight + 16)
         .padding(.horizontal, 16)
@@ -1062,89 +1077,45 @@ struct PopoverView: View {
         }
     }
 
-    private var dropsInboxPopoverView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Drops inbox")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(P.ink)
-                Spacer()
-                Button {
-                    Task { _ = await state.refreshDropsInbox() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(P.ink2)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Refresh drops inbox")
-            }
-
+    var dropsInboxPopoverView: some View {
+        MenuCard(state.dropsInbox.isEmpty ? nil : "Drops") {
             if state.dropsInbox.isEmpty {
-                Text("No waiting drops right now.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(P.ink3)
-                    .padding(.vertical, 8)
+                EmptyPlace("No drops", symbol: "tray")
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: Theme.Space.s16) {
                         ForEach(state.dropsInbox) { drop in
-                            HStack(alignment: .top, spacing: 8) {
+                            HStack(alignment: .top, spacing: Theme.Space.s8) {
+                                LivingActorAvatar(actorId: drop.fromActorID, size: 28, showCornerBadge: false)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(drop.senderDisplayName)
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(P.ink)
-                                    Text(drop.summaryText)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(P.ink2)
-                                        .lineLimit(2)
+                                    Text(drop.senderDisplayName).font(T.headline).foregroundStyle(P.ink)
+                                    Text(drop.summaryText).font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
                                 }
-                                Spacer(minLength: 4)
-                                ScreenLookTactileButton(title: "Done", variant: .secondary) {
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                ScreenLookTactileButton(title: "Done", variant: .subtle, accessibilityLabelText: "Done with the drop from \(drop.senderDisplayName)") {
                                     Task { _ = await state.acknowledgeDrop(dropID: drop.id) }
                                 }
-                                .fixedSize()
-                                .accessibilityLabel("Acknowledge drop from \(drop.senderDisplayName)")
                             }
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(P.glassHover))
                         }
                     }
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: 240)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
-        .frame(width: 280)
     }
 
-    private func quickDropPopoverView(for actor: ActorSeen) -> some View {
+    func quickDropPopoverView(for actor: ActorSeen) -> some View {
         let short = ActiveActors.shortName(for: actor.name)
-        let label = short.isEmpty ? actor.name : short
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("Drop to \(label)")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(P.ink)
-            TextField("Write a quick note…", text: $quickDropText)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12))
-                .onSubmit {
-                    submitQuickDrop(to: actor)
-                }
-            HStack {
-                Spacer()
-                ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
-                    dropTargetActor = nil
-                }
-                ScreenLookTactileButton(title: "Drop", variant: .primary, isBusy: quickDropSending) {
+        return MenuCard("Note to \(short.isEmpty ? actor.name : short)") {
+            HStack(spacing: Theme.Space.s8) {
+                ScreenLookTextField(placeholder: "Write a note", text: $quickDropText) { submitQuickDrop(to: actor) }
+                ScreenLookTactileButton(symbol: "arrow.up", variant: .primary, isBusy: quickDropSending, tooltip: "Send", accessibilityLabelText: "Send") {
                     submitQuickDrop(to: actor)
                 }
                 .disabled(quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(12)
-        .frame(width: 260)
-        .background(P.surface)
     }
 
     private func submitQuickDrop(to actor: ActorSeen) {
@@ -1216,30 +1187,6 @@ struct PopoverView: View {
         }
     }
 
-    var statusText: (word: String, color: Color, pulsing: Bool) {
-        switch state.status {
-        case .off:
-            // Before the yes to "May your AIs see your screen?" there is no session, and AIs can come all the same.
-            return state.letsAIsIn || !state.servesOnly && hasConnectedLiveAgents ? ("Ready", P.landed, false) : ("Offline", P.ink3, false)
-        case .connecting:
-            return hasConnectedLiveAgents ? ("Ready", P.landed, false) : ("Connecting", P.ink2, true)
-        case .unreachable:
-            return hasConnectedLiveAgents ? ("Ready", P.landed, false) : ("Offline", P.cutaway, false)
-        case .connected:
-            let s = state.menuBarActivity.displayLabel
-            switch s {
-            case .idle: return ("Ready", P.landed, false)
-            case .listening: return ("Listening", P.canopy, true)
-            case .thinking: return ("Thinking", P.canopy, true)
-            case .working: return ("Working", P.canopy, true)
-            case .waiting: return ("Waiting", P.ink, true)
-            case .paused: return ("Paused", P.ink3, false)
-            case .error: return ("Error", P.cutaway, false)
-            case .done: return ("Ready", P.landed, false)
-            }
-        }
-    }
-
     // MARK: - Header (1 clean line: brand + quiet Party pill + utility icons; drag to tear off / redock)
 
     /// Plain human tooltip copy for the Show All / Hide All agent cursors header toggle.
@@ -1256,9 +1203,6 @@ struct PopoverView: View {
     }
 
     var header: some View {
-        let status = statusText
-        // The status only speaks up when something is wrong; "Ready" is never news.
-        let showProblem = status.word != "Ready" && (state.status != .connected || state.menuBarActivity.displayLabel == .error)
         let partyDesc = state.partyPresence.currentDescriptor
         let partyTint: Color? = {
             switch state.partyPresence.effectiveMode {
@@ -1286,24 +1230,6 @@ struct PopoverView: View {
         )
 
         return HStack(spacing: 5) {
-            if showProblem {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(status.color)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text(status.word)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(P.ink2)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .xdiveTooltip(state.brainNote ?? "Not connected", visibleTriggerLabel: status.word)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Status: \(status.word)")
-            }
-
             Color.clear
                 .frame(minWidth: 16, maxWidth: .infinity, minHeight: 28, maxHeight: 28)
                 .overlay {
@@ -1335,6 +1261,7 @@ struct PopoverView: View {
                             surfaceShare: state.surfaceShare,
                             roomDisplayName: state.activeRoomDisplayName,
                             controlSocketPort: state.controlSocketPort,
+                            onTryAgain: ensureInviteLinkReady,
                             inviteCopied: $inviteCopied,
                             showShareQRPopover: $showShareQRPopover,
                             // Otherwise this closes, and the list with it, as soon as the pointer moves onto the list.
@@ -1345,19 +1272,17 @@ struct PopoverView: View {
                 .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
 
                 // Hand / Screen access (unified hover + direct-click popover)
-                if !showProblem {
-                    ScreenLookTactileButton(symbol: partyDesc.symbol, variant: .subtle, isOpen: handActive, tint: partyTint) {
-                        hoverPopoverGroup.toggleClickPin(id: "hand")
-                    }
-                    .screenLookHoverPopover(id: "hand", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                        ScreenOpener.open("screen:xdive/screen-access-popover") {
-                            PartyPresenceHoverContent(controller: state.partyPresence) {
-                                hoverPopoverGroup.dismiss(id: "hand")
-                            }
+                ScreenLookTactileButton(symbol: partyDesc.symbol, variant: .subtle, isOpen: handActive, tint: partyTint) {
+                    hoverPopoverGroup.toggleClickPin(id: "hand")
+                }
+                .screenLookHoverPopover(id: "hand", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                    ScreenOpener.open("screen:xdive/screen-access-popover") {
+                        PartyPresenceHoverContent(controller: state.partyPresence) {
+                            hoverPopoverGroup.dismiss(id: "hand")
                         }
                     }
-                    .accessibilityLabel("Screen access: \(partyDesc.plainLabel)")
                 }
+                .accessibilityLabel("Screen access: \(partyDesc.plainLabel)")
 
                 // Notifications list (unified hover + direct-click popover), left of the tray
                 NoticeBellButton(center: NoticeFeed.shared.center, isOpen: noticesActive) {
@@ -1402,7 +1327,7 @@ struct PopoverView: View {
                             voiceVolume: $state.voiceVolume,
                             sfxMuted: sfxMutedBinding,
                             sfxVolume: $soundEngine.volume,
-                            isSpeakingNow: speakingActor != nil,
+                            speaker: speakingActor.map { ActiveActors.shortName(for: $0.name) },
                             onSkipCurrentReply: { state.stopSpeakingNow() },
                             peers: liveAgents.visible,
                             mutedActorIDs: state.mutedActorIDs,
@@ -1416,7 +1341,6 @@ struct PopoverView: View {
                             }
                         )
                     }
-                    .frame(width: 276)
                 }
                 .accessibilityLabel("Adjust AI voice, sound effects, and peer mutes")
 
@@ -1542,7 +1466,7 @@ struct PopoverView: View {
         let visibleCount = max(0, liveAgents.visible.count - aiList.helpersHere)
         let titleText = state.showsAllRooms ? "All rooms · \(visibleCount)" : state.rooms.count > 1
             ? "\(state.activeRoomDisplayName) · \(visibleCount)"
-            : "Room · \(visibleCount) here"
+            : visibleCount == 0 ? "Room" : "Room · \(visibleCount) here"
         ScreenLookTactileButton(title: titleText, variant: .subtle, isOpen: showRoomSwitcherCard, opensMenu: true, truncates: true) {
             withAnimation(Theme.Motion.snappy) {
                 showRoomSwitcherCard.toggle()
@@ -1557,7 +1481,7 @@ struct PopoverView: View {
     }
 
     @ViewBuilder
-    private var roomSwitcherCard: some View {
+    var roomSwitcherCard: some View {
         let roomsList = state.rooms.isEmpty
             ? [RoomSummary(id: "main", name: "Main", peerCount: liveAgents.visible.count, shared: state.surfaceShare.isLive)]
             : state.rooms
@@ -1682,101 +1606,44 @@ struct PopoverView: View {
             : msgs
         let hiddenCount = max(0, msgs.count - displayedMsgs.count)
 
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("Room messages (\(msgs.count))")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(P.ink)
-                Spacer(minLength: 4)
-                ScreenLookTactileButton(symbol: "xmark", variant: .subtle) {
-                    withAnimation(Theme.Motion.snappy) {
-                        coordinatorChatExpanded = false
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: Theme.Space.s12) {
+                if hiddenCount > 0 || liveBurstExpanded && voiceCount >= RoomMessageCoalescer.liveBurstCollapseThreshold {
+                    ScreenLookTactileButton(title: hiddenCount > 0 ? "Show earlier" : "Hide earlier", symbol: hiddenCount > 0 ? "chevron.up" : "chevron.down", variant: .subtle) {
+                        withAnimation(Theme.Motion.snappy) { liveBurstExpanded.toggle() }
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                .accessibilityLabel("Hide room messages")
+                ForEach(displayedMsgs) { $0.isUser ? AnyView(mine($0)) : AnyView(theirs($0)) }
             }
-            if msgs.isEmpty {
-                Text("Nobody wrote anything yet.")
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(P.ink3)
-                    .padding(.vertical, 4)
-            } else {
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if hiddenCount > 0 {
-                            Button {
-                                withAnimation(Theme.Motion.snappy) {
-                                    liveBurstExpanded = true
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "waveform")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(P.canopy)
-                                    Text("Earlier live session · \(hiddenCount) \(hiddenCount == 1 ? "turn" : "turns")")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .foregroundStyle(P.ink2)
-                                    Spacer(minLength: 4)
-                                    Text("Show")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(P.canopy)
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
-                                        .fill(P.glassWell)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        } else if liveBurstExpanded && voiceCount >= RoomMessageCoalescer.liveBurstCollapseThreshold {
-                            Button {
-                                withAnimation(Theme.Motion.snappy) {
-                                    liveBurstExpanded = false
-                                }
-                            } label: {
-                                Text("Collapse earlier live turns")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(P.ink3)
-                                    .padding(.horizontal, 4)
-                            }
-                            .buttonStyle(.plain)
-                        }
+            .padding(.vertical, Theme.Space.s4)
+        }
+        .defaultScrollAnchor(.bottom)
+        .frame(maxHeight: 260)
+        .fixedSize(horizontal: false, vertical: true)
+    }
 
-                        ForEach(displayedMsgs) { msg in
-                            let isMine = msg.isUser
-                            let timeLabel = RoomMessageCoalescer.formattedLocalTime(msg.timestamp)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(msg.senderName)
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(isMine ? P.ink2 : P.landed)
-                                    Spacer(minLength: 4)
-                                    Text(timeLabel)
-                                        .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                                        .foregroundStyle(P.ink3)
-                                }
-                                Text(msg.text)
-                                    .font(.system(size: 11.5, weight: .regular))
-                                    .foregroundStyle(P.ink)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
-                                    .fill(P.glassWell)
-                            )
-                        }
-                    }
+    private func mine(_ message: RoomMessageCoalescer.CoalescedMessage) -> some View {
+        Text(message.text).font(T.body).foregroundStyle(P.ink).textSelection(.enabled)
+            .padding(.horizontal, Theme.Space.s12).padding(.vertical, Theme.Space.s8)
+            .background(RoundedRectangle(cornerRadius: PopoverRoomMetrics.composerTrayRadius, style: .continuous).fill(P.glassWell))
+            .padding(.leading, 64).frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityLabel("You: \(message.text)")
+    }
+
+    private func theirs(_ message: RoomMessageCoalescer.CoalescedMessage) -> some View {
+        let who = state.actors.first { ActiveActors.shortName(for: $0.name).caseInsensitiveCompare(message.senderName) == .orderedSame }
+        return HStack(alignment: .top, spacing: Theme.Space.s8) {
+            LivingActorAvatar(actorId: who?.id ?? message.senderName, size: 28, showCornerBadge: false)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s6) {
+                    Text(message.senderName).font(T.headline).foregroundStyle(P.ink)
+                    Text(RoomMessageCoalescer.formattedLocalTime(message.timestamp)).font(T.caption).foregroundStyle(P.ink3)
                 }
-                .frame(maxHeight: 220)
+                Text(message.text).font(T.body).foregroundStyle(P.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassControlFace(elevated: false, cornerRadius: PopoverRoomMetrics.cardRadius)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -1809,7 +1676,6 @@ struct PopoverView: View {
     /// Open-DATA Row-2 filter trigger + hover-popover listing `"All"` plus every declared `harness_kind`.
     @ViewBuilder
     private var kindFilterTrigger: some View {
-        let kinds = RoomKindFilter.availableKinds(actors: liveAgents.visible, catalog: state.peerCatalog)
         let active = hoverPopoverGroup.activeID == "filter"
         let labelText: String = {
             guard let selectedKindFilter, !selectedKindFilter.isEmpty else { return "Filter" }
@@ -1827,68 +1693,49 @@ struct PopoverView: View {
             hoverPopoverGroup.toggleClickPin(id: "filter")
         }
         .screenLookHoverPopover(id: "filter", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-            ScreenOpener.open("screen:xdive/filter-popover") {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Filter by how they work")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(P.ink3)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-
-                    kindFilterRow(label: "All", kind: nil)
-
-                    ForEach(ActorCapabilities.sixInteractionTypes) { interaction in
-                        kindFilterRow(label: interaction.label, kind: "type:\(interaction.id)")
-                    }
-
-                    if !kinds.isEmpty {
-                        Divider()
-                            .padding(.vertical, 3)
-                            .padding(.horizontal, 6)
-                        ForEach(kinds, id: \.self) { kind in
-                            kindFilterRow(
-                                label: RoomKindFilter.displayLabel(for: kind, catalog: state.peerCatalog),
-                                kind: kind
-                            )
-                        }
-                    }
-                }
-                .padding(4)
-                .frame(width: 248)
-            }
+            ScreenOpener.open("screen:xdive/filter-popover") { kindFilterList }
         }
         .accessibilityLabel("Filter peers by kind: \(labelText)")
     }
 
-    private func kindFilterRow(label: String, kind: String?) -> some View {
-        let isSelected = selectedKindFilter?.lowercased() == kind?.lowercased()
-        return Button {
-            withAnimation(Theme.Motion.snappy) {
-                selectedKindFilter = kind
-            }
-            hoverPopoverGroup.dismiss(id: "filter")
-        } label: {
-            HStack(spacing: 8) {
-                Text(label)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? P.ink : P.ink2)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(P.canopy)
+    var kindFilterList: some View {
+        let here = liveAgents.visible, kinds = RoomKindFilter.availableKinds(actors: here, catalog: nil)
+        return MenuCard {
+            MenuCardLines {
+                kindFilterRow("Everybody", kind: nil)
+                ForEach(ActorCapabilities.sixInteractionTypes) { way in
+                    kindFilterRow(way.label, kind: "type:\(way.id)", mark: AnyView(picture(of: way)))
+                        .disabled(!here.contains { ActorCapabilities.interactionType(for: $0).id == way.id })
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                    .fill(isSelected ? P.glassHover : Color.clear)
-            )
-            .contentShape(Rectangle())
+            if kinds.count > 1 {
+                MenuCardLines(isApart: true) {
+                    ForEach(kinds, id: \.self) { kindFilterRow(RoomKindFilter.displayLabel(for: $0, catalog: state.peerCatalog), kind: $0) }
+                }
+            }
         }
-        .buttonStyle(.plain)
+    }
+
+    private func kindFilterRow(_ label: String, kind: String?, mark: AnyView? = nil) -> some View {
+        ScreenLookMenuRow(label: label, mark: mark, isSelected: selectedKindFilter?.lowercased() == kind?.lowercased()) {
+            withAnimation(Theme.Motion.snappy) { selectedKindFilter = kind }
+            hoverPopoverGroup.dismiss(id: "filter")
+        }
+    }
+
+    /// What an AI does at the same time stands together in one piece. What comes after it stands apart.
+    private func picture(of way: ActorCapabilities.InteractionType) -> some View {
+        let takesIn = way.continuousListen ? "ear" : "text.alignleft", together = way.concurrentRespond || way.concurrentDo
+        let first = (way.continuousListen || !together ? [takesIn] : []) + (way.concurrentRespond ? ["bubble.left"] : []) + (way.concurrentDo ? ["hand.point.up.left"] : [])
+        return HStack(spacing: Theme.Space.s4) {
+            ForEach(together ? [first] : [first, ["bubble.left"]], id: \.self) { signs in
+                HStack(spacing: 0) {
+                    ForEach(signs, id: \.self) { Image(systemName: $0).font(.system(size: 11, weight: .medium)).foregroundStyle(P.ink2).frame(width: 20, height: 20) }
+                }
+                .background(Capsule().fill(P.glassWell))
+            }
+        }
+        .frame(width: 60, alignment: .leading)
     }
 
     /// Pinned Row 2 toolbar: `[Room · N here ⌄] [+] [Filter ⌄]` — Spacer — `[Live] [💬 N] [All]`
@@ -1899,20 +1746,12 @@ struct PopoverView: View {
             roomHeaderTitle
 
             ScreenLookTactileButton(symbol: showAddPeerLauncher ? "xmark" : "plus", variant: .subtle, isOpen: showAddPeerLauncher) {
-                withAnimation(Theme.Motion.snappy) {
-                    showAddPeerLauncher.toggle()
-                    state.addPeerLauncherOpen = showAddPeerLauncher
-                }
-                if showAddPeerLauncher && state.peerCatalog == nil && state.decisionsTransport == nil && state.peerTransport == nil {
-                    Task { @MainActor in
-                        await state.refreshPeerCatalog()
-                    }
-                }
+                toggleAddPeer()
             }
-            .accessibilityLabel("Add peer")
-            .xdiveTooltip("Add peer to room")
+            .accessibilityLabel(showAddPeerLauncher ? "Close" : "Add an AI")
+            .xdiveTooltip(showAddPeerLauncher ? "Close" : "Add an AI")
 
-            kindFilterTrigger
+            if !liveAgents.visible.isEmpty { kindFilterTrigger }
 
             AISearch(list: aiList)
 
@@ -1923,9 +1762,9 @@ struct PopoverView: View {
                 }
                 .xdiveTooltip(Self.liveButtonTooltip(isLiveOn: isLiveOn), visibleTriggerLabel: "Live")
 
-                if !visibleRoomMessages.isEmpty || coordinatorChatExpanded {
+                if !visibleRoomMessages.isEmpty {
                     ScreenLookTactileButton(
-                        title: visibleRoomMessages.isEmpty ? nil : "\(visibleRoomMessages.count)",
+                        title: "\(visibleRoomMessages.count)",
                         symbol: "bubble.left.and.bubble.right",
                         variant: .subtle,
                         isOpen: coordinatorChatExpanded
@@ -1944,6 +1783,49 @@ struct PopoverView: View {
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private func toggleAddPeer() {
+        withAnimation(Theme.Motion.snappy) {
+            showAddPeerLauncher.toggle()
+            state.addPeerLauncherOpen = showAddPeerLauncher
+        }
+        if showAddPeerLauncher && state.peerCatalog == nil && state.decisionsTransport == nil && state.peerTransport == nil {
+            Task { @MainActor in await state.refreshPeerCatalog() }
+        }
+    }
+
+    /// The AIs this Mac has already: one press, and one is here. Under them the line that calls any other.
+    private var nobodyHere: some View {
+        VStack(spacing: 10) {
+            if let ready = state.peerCatalog?.readyToJoin {
+                if !ready.isEmpty {
+                    PictureTileGrid(size: .small) {
+                        ForEach(ready.prefix(5)) { item in
+                            PictureTile(title: item.shortName, spoken: "Add to the room", size: .small) { join(item) } picture: { _ in
+                                if joining == item.id { WaitRing() } else { ProviderLogoView(provider: item.id, maker: item.provider, size: 30) }
+                            }
+                        }
+                        PictureTile(title: "More", size: .small, action: toggleAddPeer) { _ in Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(P.ink2) }
+                    }
+                }
+            } else {
+                // Which AIs are on this computer isn't known yet. Their place is kept, so nothing jumps when they come.
+                WaitRing().frame(maxWidth: .infinity, minHeight: 80)
+            }
+            BringInRow(state: state, title: "Bring in your AI")
+                .glassControlFace(cornerRadius: PopoverRoomMetrics.cardRadius)
+                .modifier(ScreenMark(corner: PopoverRoomMetrics.cardRadius))
+        }
+    }
+
+    private func join(_ item: PeerCatalogItem) {
+        guard joining == nil else { return }
+        joining = item.id
+        Task { @MainActor in
+            _ = await state.spawnPeer(PeerSpawnRequest(item))
+            joining = nil
         }
     }
 
@@ -1973,17 +1855,14 @@ struct PopoverView: View {
                 addPeerLauncherPanel
             }
 
-            if coordinatorChatExpanded {
+            if coordinatorChatExpanded, !visibleRoomMessages.isEmpty {
                 ScreenOpener.open("screen:xdive/room-messages") { roomMessagesFeedSection }
             }
 
-            if visible.isEmpty {
-                // It is there for them, so without them it says how they come.
-                if liveAgents.visible.isEmpty, !showAddPeerLauncher, state.letsAIsIn {
-                    BringInRow(state: state, title: "Bring in your AI")
-                        .glassControlFace(cornerRadius: PopoverRoomMetrics.cardRadius)
-                        .modifier(ScreenMark(corner: PopoverRoomMetrics.cardRadius))
-                }
+            if liveAgents.visible.isEmpty {
+                if !showAddPeerLauncher { nobodyHere }
+            } else if visible.isEmpty {
+                EmptyPlace("Nobody here works like that", symbol: "line.3.horizontal.decrease", press: "Show everybody", isSmall: true) { selectedKindFilter = nil }
             } else {
                 TeammatesView(
                     actors: visible,
@@ -2054,18 +1933,8 @@ struct PopoverView: View {
                 )
             }
 
-            if state.voiceCaptureMode == .liveDuplex && !hasStreamingVoicePeer && !visible.isEmpty {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(P.canopy.opacity(0.75))
-                        .frame(width: 5, height: 5)
-                        .accessibilityHidden(true)
-                    Text("None of these AIs can hear you live. Click + to add one that can.")
-                        .font(.system(size: 10.5, weight: .regular))
-                        .foregroundStyle(P.ink3)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 4)
+            if state.voiceCaptureMode == .liveDuplex, !hasStreamingVoicePeer, !visible.isEmpty {  // taking turns, everybody hears you
+                NoticeLine("None of these AIs can hear you live", symbol: "ear", press: showAddPeerLauncher ? nil : "Add one", act: toggleAddPeer)
             }
         }
         .onChange(of: place, initial: true) { _, now in aiList.go(to: now) }
@@ -2210,7 +2079,7 @@ struct PopoverView: View {
                     state.peerDispatchError = res.error ?? "Your message didn't reach any AI."
                 }
             } else if res.targets.isEmpty || !res.delivered {
-                state.peerDispatchError = res.error ?? "No AI is connected yet. Click + to add one."
+                state.peerDispatchError = res.error ?? "No AI is here yet."
             } else {
                 let labelsByID = Dictionary(
                     uniqueKeysWithValues: visible.map { ($0.id, ActiveActors.shortName(for: $0.name)) }
@@ -2324,32 +2193,6 @@ struct PopoverView: View {
         let placeholder = talkLine ?? composerPlaceholder
 
         VStack(alignment: .leading, spacing: 6) {
-            if let dispatchError = state.peerDispatchError, !dispatchError.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(P.cutaway)
-                        .accessibilityHidden(true)
-                    Text(dispatchError)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(P.cutaway)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if dispatchError == AppState.turnedOff {
-                        Spacer(minLength: 0)
-                        Button("Turn it on") { if !state.pressedByAnAI() { state.turnMicrophoneOn() } }
-                            .buttonStyle(LinkButton(color: P.canopy))
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: PopoverRoomMetrics.composerTrayRadius, style: .continuous)
-                        .fill(P.cutaway.opacity(colorScheme == .dark ? 0.14 : 0.08))
-                )
-            }
-
             if isMentionPickerVisible {
                 inlineMentionPickerDropdown(options: filteredMentionOptions)
                     .transition(.opacity)
@@ -2569,12 +2412,12 @@ struct PopoverView: View {
                 // Bottom action row INSIDE the borderless tonal Liquid Glass composer container
                 HStack(spacing: ScreenLookControlMetrics.gap) {
                     if mode == .turnDictate {
-                        // Lossless single-turn dictation: [ ✕ ] Cancel + fixed 28pt wave + [ ✓ ] Done + [ ↑ ] Send
+                        // Lossless single-turn dictation: [ ✕ ] Cancel, the wave (a press stops, and the words can be edited), [ ↑ ] Send
                         ScreenLookTactileButton(symbol: "xmark", variant: .subtle) {
                             state.cancelTurnDictation()
                         }
                         .accessibilityLabel("Cancel dictation")
-                        .xdiveTooltip("Cancel dictation without sending")
+                        .xdiveTooltip("Cancel")
 
                         PopoverLiveWaveView(
                             meter: state.overlay.model.audioMeter,
@@ -2587,25 +2430,21 @@ struct PopoverView: View {
                             state.finishTurnDictation(autoSend: false)
                         }
                         .frame(maxWidth: .infinity)
-
-                        ScreenLookTactileButton(symbol: "checkmark", variant: .subtle) {
-                            state.finishTurnDictation(autoSend: false)
-                        }
-                        .accessibilityLabel("Finish dictating into draft")
-                        .xdiveTooltip("Done dictating (edit before sending)")
+                        .accessibilityLabel("Stop, and edit it first")
+                        .xdiveTooltip("Stop, and edit it first")
 
                         ScreenLookTactileButton(symbol: "arrow.up", variant: .primary) {
                             state.finishTurnDictation(autoSend: true)
                         }
                         .accessibilityLabel("Finish dictating and send")
-                        .xdiveTooltip("Finish dictating and send")
+                        .xdiveTooltip("Send")
                     } else {
                         // Idle composer: [ @ ] Mention, space, [ 🎙 ] Dictate + [ ↑ ] Send. While you talk, the wave is in the middle.
                         ScreenLookTactileButton(symbol: "at", variant: .subtle, isActive: isMentionPickerVisible) {
                             toggleMentionPickerButton()
                         }
                         .accessibilityLabel("Mention a peer")
-                        .xdiveTooltip("Mention a peer (@)")
+                        .xdiveTooltip("Mention", shortcut: "@")
 
                         if mode == .turnTalk {
                             PopoverLiveWaveView(
@@ -2626,7 +2465,7 @@ struct PopoverView: View {
                                 if !state.pressedByAnAI() { state.startTurnDictation() }
                             }
                             .accessibilityLabel("Dictate message")
-                            .xdiveTooltip("Dictate a single message (won't send until Done or Send)")
+                            .xdiveTooltip("Dictate")
                         }
 
                         ScreenLookTactileButton(symbol: "arrow.up", variant: canSend ? .primary : .subtle) {
@@ -2680,68 +2519,21 @@ struct PopoverView: View {
 
     // MARK: - Conditional Notices
 
-    func brainProblem(_ note: String) -> some View {
-        let failed: Bool = { if case .unreachable = state.status { return true }; return false }()
-        return HStack(alignment: .center, spacing: 8) {
-            if failed {
-                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(P.cutaway)
-            } else {
-                ProgressView().controlSize(.mini)
-            }
-            Text(note).font(T.caption).foregroundStyle(P.ink2).lineLimit(2)
-                .textSelection(.enabled)
-            Spacer(minLength: 0)
-            if failed { Button("Retry") { state.connect() }.buttonStyle(LinkButton(color: P.canopy)) }
+    @ViewBuilder
+    var brainProblem: some View {
+        if state.status == .connecting {
+            EmptyPlace(state.brainNote ?? "Starting xdive", isSmall: true) { WaitRing() }
+        } else {
+            EmptyPlace(state.brainNote ?? "xdive isn't running", symbol: "moon.zzz", press: "Try again", isSmall: true) { state.connect() }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .glassControlFace(cornerRadius: Theme.Radius.card)
-        .accessibilityElement(children: .combine)
     }
 
-    func modelOffer(_ offer: ModelChoice.Offer) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(P.hold)
-                Text(offer.note).font(T.callout).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .accessibilityElement(children: .combine)
-            HStack(spacing: 8) {
-                ScreenLookTactileButton(title: offer.title, variant: .primary) { if !state.acceptModelOffer() { openSettings() } }
-                if offer.provider != nil {
-                    Button("Other models") { openSettings() }.buttonStyle(LinkButton())
-                }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassControlFace(cornerRadius: Theme.Radius.card)
-        .onAppear { if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() } }
-    }
-
-    func shortcutNotice(_ note: String, dismissable: Bool) -> some View {
-        HStack(alignment: .center, spacing: 6) {
-            Image(systemName: "keyboard").font(.system(size: 10.5)).foregroundStyle(P.hold)
-            Text(note).font(T.caption).foregroundStyle(P.ink2).lineLimit(2)
-            Spacer(minLength: 0)
-            if dismissable {
-                Button("OK") { state.talkMovedNote = nil }.buttonStyle(LinkButton(color: P.ink))
-            } else {
-                Button("Change") { openSettings() }.buttonStyle(LinkButton(color: P.ink))
-            }
-        }
+    func shortcutNotice(_ note: String) -> some View {
+        NoticeLine(note, symbol: "keyboard", press: "Change", act: openSettings, close: state.talkMovedNote == nil ? nil : { state.talkMovedNote = nil })
     }
 
     func updateNotice(_ note: String) -> some View {
-        HStack(alignment: .center, spacing: 6) {
-            Image(systemName: "arrow.down.circle").font(.system(size: 10.5)).foregroundStyle(P.sky)
-            Text(note).font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
-            Spacer(minLength: 0)
-            Button("Download…") { state.openUpdate() }.buttonStyle(LinkButton(color: P.ink))
-            Button("Later") { state.updateNote = nil }.buttonStyle(LinkButton())
-        }
-        .accessibilityElement(children: .contain)
+        NoticeLine(note, symbol: "arrow.down.circle", press: "Download…", act: { state.openUpdate() }) { state.updateNote = nil }
     }
 
     // MARK: - Active Task & Problem Banner (zero spoken-reply Copy/Insert dictation relic)
@@ -2763,55 +2555,9 @@ struct PopoverView: View {
     }
 
     func problemCard(_ text: String) -> some View {
-        Group {
-            if let perm = Self.permissionPrompt(for: text) {
-                HStack(spacing: 8) {
-                    Image(systemName: "lock.shield")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(P.cutaway)
-                    Text(perm.label)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(P.ink)
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    ScreenLookTactileButton(title: "Open Settings", variant: .subtle) {
-                        PermissionsModel.open(perm.pane)
-                    }
-                    ScreenLookTactileButton(symbol: "xmark", variant: .subtle) {
-                        state.answer = nil
-                    }
-                    .iconTooltip("Dismiss")
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .glassControlFace(cornerRadius: Theme.Radius.card)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(P.cutaway)
-                            .padding(.top, 2)
-                        Text(text)
-                            .font(.system(size: 12.5, weight: .regular))
-                            .lineSpacing(3)
-                            .foregroundStyle(P.ink.opacity(0.90))
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        ScreenLookTactileButton(symbol: "xmark", variant: .subtle) {
-                            state.answer = nil
-                        }
-                        .iconTooltip("Dismiss")
-                    }
-                }
-                .padding(11)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .glassControlFace(cornerRadius: Theme.Radius.card)
-            }
-        }
+        let missing = Self.permissionPrompt(for: text)
+        return NoticeLine(missing?.label ?? text, symbol: missing == nil ? "exclamationmark.circle" : "lock.shield", isProblem: true,
+                          press: missing.map { _ in "Open Settings" }, act: { missing.map { PermissionsModel.open($0.pane) } }) { state.answer = nil }
     }
 
     /// Deterministic per-seat avatar seed: prefers the actor's unique seat/client `id`
@@ -2887,7 +2633,7 @@ struct PopoverView: View {
                         size: 26,
                         status: needsApproval ? .needsYou : ((activeTaskActor?.speaking ?? false) ? .speaking : .working),
                         speechLevel: 0,
-                        provider: activeTaskActor.flatMap { ActiveActors.provider(for: $0, fallback: state.provider) } ?? state.provider
+                        provider: activeTaskActor.flatMap { ActiveActors.provider(for: $0, fallback: nil) }
                     )
                     Text(activeTaskActorName)
                         .font(.system(size: 12.5, weight: .semibold))
@@ -3098,6 +2844,7 @@ struct InviteHoverPopoverView: View {
     @ObservedObject var surfaceShare: LiveSurfaceShareController
     let roomDisplayName: String
     let controlSocketPort: Int
+    var onTryAgain: () -> Void = {}
     @Binding var inviteCopied: Bool
     @Binding var showShareQRPopover: Bool
     var onShareListOpenChanged: (Bool) -> Void = { _ in }
@@ -3105,74 +2852,52 @@ struct InviteHoverPopoverView: View {
     @ViewState private var shareListAnchor = NSView()
 
     var body: some View {
-        let liveLink = surfaceShare.shareLink ?? ""
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Invite anyone to \(roomDisplayName)")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(P.ink)
-
-            HStack(spacing: 8) {
-                if !liveLink.isEmpty {
-                    Text(liveLink)
-                        .font(.system(size: 10.5, weight: .regular, design: .monospaced))
-                        .foregroundStyle(P.ink2)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else if surfaceShare.isOffline {
-                    Text("Not connected — copy local invite")
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(P.ink3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text("Starting room link…")
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(P.ink3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                ScreenLookTactileButton(symbol: inviteCopied ? "checkmark" : "doc.on.doc", variant: .subtle, tint: inviteCopied ? P.landed : nil) {
-                    let textToCopy = liveLink.isEmpty ? GroupCallInvite.line(port: controlSocketPort) : liveLink
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(textToCopy, forType: .string)
-                    surfaceShare.linkHandedOut()
-                    withAnimation(Theme.Motion.snappy) { inviteCopied = true }
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(1500))
-                        withAnimation(Theme.Motion.snappy) { inviteCopied = false }
+        let link = surfaceShare.shareLink ?? ""
+        if link.isEmpty, surfaceShare.isOffline {
+            MenuCard("No connection", isNarrow: true) {
+                MenuCardLines {
+                    ScreenLookMenuRow(label: "Try again", symbol: "arrow.clockwise", action: onTryAgain)
+                    ScreenLookMenuRow(label: inviteCopied ? "Copied" : "Copy invite for an AI", symbol: inviteCopied ? "checkmark" : "sparkles") {
+                        copy(GroupCallInvite.line(port: controlSocketPort))
                     }
                 }
-                .iconTooltip("Copy link and share your screen")
-
-                if !liveLink.isEmpty {
-                    ScreenLookTactileButton(symbol: "square.and.arrow.up", variant: .subtle, isOpen: shareListOpen) {
-                        RoomLinkShareList.open(liveLink, sharing: surfaceShare, from: shareListAnchor) {
+            }
+        } else {
+            MenuCard("Invite to \(roomDisplayName)", isNarrow: true) {
+                MenuCardLines {
+                    ScreenLookMenuRow(label: inviteCopied ? "Copied" : "Copy link", symbol: inviteCopied ? "checkmark" : "link") { copy(link) }
+                        .iconTooltip("Copy link and share your screen")
+                    ScreenLookMenuRow(label: "Send link…", symbol: "square.and.arrow.up", isHighlighted: shareListOpen) {
+                        RoomLinkShareList.open(link, sharing: surfaceShare, from: shareListAnchor) {
                             shareListOpen = $0
                             onShareListOpenChanged($0)
                         }
                     }
                     .background(ShareListAnchor(view: shareListAnchor))
                     .iconTooltip("Send link and share your screen")
-
-                    ScreenLookTactileButton(symbol: "qrcode", variant: .subtle, isOpen: showShareQRPopover) {
+                    ScreenLookMenuRow(label: "QR code", symbol: "qrcode", isHighlighted: showShareQRPopover) {
                         showShareQRPopover.toggle()
                         surfaceShare.linkHandedOut()
                     }
                     .iconTooltip("Show QR code and share your screen")
                     .popover(isPresented: $showShareQRPopover, arrowEdge: .bottom) {
-                        ScreenOpener.open("screen:xdive/share-qr-popover") { ShareQRCodePopoverContent(link: liveLink) }
+                        ScreenOpener.open("screen:xdive/share-qr-popover") { ShareQRCodePopoverContent(link: link) }
                     }
                 }
+                .disabled(link.isEmpty)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, lifted: false)
-            )
         }
-        .padding(4)
-        .frame(width: 288)
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        surfaceShare.linkHandedOut()
+        withAnimation(Theme.Motion.snappy) { inviteCopied = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            withAnimation(Theme.Motion.snappy) { inviteCopied = false }
+        }
     }
 }
 

@@ -53,7 +53,7 @@ enum Shots {
 
         let w: NSWindow
         switch name {
-        case "popover", "popover-demo", "popover-idle", "popover-8-actors",
+        case "popover", "popover-idle", "popover-8-actors",
              "popover-chat-typing", "popover-chat-voice", "popover-chat-working":
             configurePopoverShot(name: name, state: state)
             let live = argv.contains("--live")
@@ -142,11 +142,12 @@ enum Shots {
             exit(0)
         case _ where name.hasPrefix("ask-to-see"):
             // The question in small: ask-to-see (the first time), -new (one more company), -app (only one app, none picked), -picked,
-            // -long (three companies at once) and -wants (an AI wants to look).
+            // -long (everything goes somewhere) and -wants (an AI wants to look).
             let how = name.dropFirst("ask-to-see".count)
             state.status = .off
             state.consent = .init(accepted: how == "-new" ? ["OpenAI"] : how == "-long" ? [] : nil)
-            state.brainReportsSpecs = ["anthropic:claude-opus-5-6", "openrouter:google/gemini-3.1-flash-lite"].suffix(how == "-long" ? 2 : 0) + (how == "-new" ? ["anthropic:claude-opus-5-6"] : [])
+            state.brainGoesTo = how == "-new" ? ["words": "Anthropic"]
+                : how == "-long" ? ["words": "Anthropic", "pictures": "your server at studio.example.com", "speech": "OpenAI", "voice": "OpenAI"] : [:]
             let question = AskToSee(state: state)
             if how == "-wants" {
                 state.handleCoordinatorActivityEvent(type: "actors:updated", payload: ["actors": [["id": "juno", "name": "Juno", "provider": "claude"]]])
@@ -290,14 +291,7 @@ enum Shots {
     }
 
     private static func configurePopoverShot(name: String, state: AppState) {
-        if name == "popover-demo" {
-            state.provider = "Demo"
-            state.model = "demo"
-            state.tasks = []
-            state.chatgptSignIn = .chatgpt
-            state.keyIsSaved = { _ in false }
-            state.overlay.model.micLevel = 0.0
-        } else if name == "popover-idle" {
+        if name == "popover-idle" {
             state.label = .idle
             state.tasks = state.tasks.filter { $0.state != "active" }
             state.overlay.model.micLevel = 0.0
@@ -925,10 +919,7 @@ enum Shots {
     /// Sample tasks shaped like the design mock. Never saved to disk.
     static func sample() -> AppState {
         let s = AppState.shared
-        s.keyIsSaved = { _ in true }  // the sample has a working model: no Keychain read, no offer
-        s.provider = "OpenAI"
-        s.model = "gpt-6-luna"
-        s.chatgptSignIn = .missing  // and the Codex CLI is never run for a shot
+        s.keyIsSaved = { _ in true }  // no Keychain read
         s.status = .connected
         s.label = .waiting
         s.mode = .background

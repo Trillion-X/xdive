@@ -264,9 +264,7 @@ private final class PretendMic: MicrophoneStreaming {
 
     /// Everything a click needs before somebody can talk: the yes, the permissions and a service that is there.
     func letsYouTalk() {
-        state.provider = "OpenAI"
-        state.model = "gpt-6-luna"
-        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients))
         state.startAudioWatch = { _ in {} }
         state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
         state.recordReadiness = { _ in }

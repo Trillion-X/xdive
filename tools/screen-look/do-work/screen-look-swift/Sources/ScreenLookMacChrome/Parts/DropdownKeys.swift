@@ -30,6 +30,15 @@ enum DropdownKeys {
         }?.value
     }
 
+    /// The options that have every typed word in their label or their group's name (case and accents ignored), in the same order.
+    static func found<Value: Hashable>(_ text: String, in options: [ScreenLookDropdownOption<Value>]) -> [ScreenLookDropdownOption<Value>] {
+        let words = text.split(separator: " ")
+        return options.filter { option in
+            let says = "\(option.label) \(option.group ?? "")"
+            return words.allSatisfy { says.localizedStandardContains($0) }
+        }
+    }
+
     static func isEnabled<Value: Hashable>(_ value: Value, in options: [ScreenLookDropdownOption<Value>]) -> Bool {
         options.contains { $0.value == value && $0.isEnabled }
     }

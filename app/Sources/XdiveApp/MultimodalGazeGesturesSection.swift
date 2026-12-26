@@ -133,6 +133,9 @@ struct GazeGesturesPersistenceDocument: Equatable, Codable {
 
 @MainActor
 final class MultimodalGazeGesturesStore: ObservableObject {
+    /// The page and the gestures sheet over it show the same switch.
+    static let shared = MultimodalGazeGesturesStore()
+
     @Published var cameraConfig: CameraBusConfig
     @Published var discoveredCameras: [(device: CameraDeviceDescriptor, excluded: Bool)] = []
     /// Read by `refreshCameras`. Asking macOS here would hold up the page while it is being built.
@@ -459,7 +462,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
 // MARK: - Settings Section View (Canonical Screen Look Primitives)
 
 struct MultimodalGazeGesturesSection: View {
-    @StateObject private var store = MultimodalGazeGesturesStore()
+    @ObservedObject private var store = MultimodalGazeGesturesStore.shared
     @ObservedWhileSeen private var gaze: GazeCursorState = .shared
     @ViewState private var showingAddBlinkForm = false
 
@@ -486,7 +489,6 @@ struct MultimodalGazeGesturesSection: View {
             ScreenLookDropdownOption(
                 value: "",
                 label: "Automatic",
-                subtitle: "Built-in camera preferred",
                 symbol: "video"
             )
         ]
@@ -521,7 +523,6 @@ struct MultimodalGazeGesturesSection: View {
         SettingsSection(title: "Eye tracking & blinks") {
             SettingsToggleRow(
                 title: "Eye gaze & blink gestures",
-                subtitle: "Uses your camera for eye tracking, blinks, and head gestures.",
                 isOn: Binding(
                     get: { gaze.gazeEnabled },
                     set: { store.setGazeEnabled($0) }
@@ -530,7 +531,6 @@ struct MultimodalGazeGesturesSection: View {
 
             SettingsToggleRow(
                 title: "Hand gestures",
-                subtitle: "Detect pinch, open palm, two-finger tap, point & hold, and wrist flick.",
                 isOn: Binding(
                     get: { store.handGesturesEnabled },
                     set: { store.setHandGesturesEnabled($0) }
@@ -539,7 +539,6 @@ struct MultimodalGazeGesturesSection: View {
 
             SettingsToggleRow(
                 title: "Show live eye cursor",
-                subtitle: "Turn off anytime — eye tracking and blinks keep working silently in the background.",
                 isOn: Binding(
                     get: { gaze.showGazeCursor },
                     set: { store.setShowGazeCursor($0) }
@@ -547,14 +546,13 @@ struct MultimodalGazeGesturesSection: View {
             )
 
             SettingsRow(
-                title: "Eye cursor skin",
-                subtitle: "Pick how the pointer looks on screen"
+                title: "Eye cursor look"
             ) {
                 if cursorSkinOptions.count <= 3 {
                     ScreenLookSegmentedControl(
                         selection: activeSkinSelection,
                         options: cursorSkinOptions,
-                        accessibilityLabel: "Eye cursor skin"
+                        accessibilityLabel: "Eye cursor look"
                     )
                     .frame(width: 248)
                 } else {
@@ -565,7 +563,7 @@ struct MultimodalGazeGesturesSection: View {
                         minWidth: 168,
                         maxWidth: 236,
                         popoverMinWidth: 248,
-                        accessibilityLabel: "Eye cursor skin"
+                        accessibilityLabel: "Eye cursor look"
                     )
                 }
             }
@@ -667,8 +665,7 @@ struct MultimodalGazeGesturesSection: View {
                 .padding(.vertical, 10)
             } else {
                 SettingsRow(
-                    title: "Custom blink",
-                    subtitle: "Bind a blink sequence to any action"
+                    title: "Custom blink"
                 ) {
                     ScreenLookTactileButton(
                         title: "Add blink",

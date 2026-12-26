@@ -110,7 +110,7 @@ public struct MacSettingsRow<Trailing: View>: View {
                     Text(title)
                         .font(.system(size: CGFloat(rows.title.size), weight: rows.title.weight.value))
                         .foregroundStyle(look.colour(rows.title.colour, scheme: scheme))
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let help {
                         help
                     }
@@ -119,7 +119,6 @@ public struct MacSettingsRow<Trailing: View>: View {
                     Text(subtitle)
                         .font(.system(size: CGFloat(rows.subtitle.size), weight: rows.subtitle.weight.value))
                         .foregroundStyle(subtitleColour ?? look.colour(rows.subtitle.colour, scheme: scheme))
-                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

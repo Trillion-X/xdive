@@ -30,7 +30,7 @@ struct OnYourScreenPane: View {
             }
 
             SettingsSection(title: "Drawing") {
-                SettingsRow(title: "Draw on the screen", subtitle: "A pen, arrows, shapes and words, on top of every app.") {
+                SettingsRow(title: "Draw on the screen") {
                     ScreenLookTactileButton(title: "Draw", symbol: "scribble.variable", shortcut: "⌘⇧D") { state.openDrawingAndLayersToolbar() }
                 }
                 SettingsToggleRow(title: "Let xdive draw on my screen", help: SettingsHelpCatalog.drawingOn, isOn: $state.drawingOn)
@@ -38,7 +38,7 @@ struct OnYourScreenPane: View {
             }
 
             SettingsSection(title: "Stickers and pictures") {
-                SettingsRow(title: "Paste a picture", subtitle: hasNoPicture ? "Copy a picture or a GIF first." : "Anything you copied, as a sticker.") {
+                SettingsRow(title: "Paste a picture", subtitle: hasNoPicture ? "Copy a picture or a GIF first." : nil) {
                     ScreenLookTactileButton(title: "Paste", symbol: "doc.on.clipboard", shortcut: "⌘V") { hasNoPicture = !state.stickCopied() }
                 }
                 ScreenOpener.open("screen:xdive/gifs-and-stickers") {

@@ -140,7 +140,7 @@ struct RoomLinkShareListTests {
                 host.appearance = NSAppearance(named: look)
                 host.frame = CGRect(origin: .zero, size: host.fittingSize)
                 host.layoutSubtreeIfNeeded()
-                #expect(host.fittingSize.width == 288, "the buttons push the view wider")
+                #expect(host.fittingSize.width == CGFloat(MacLook.current.rows(MenuCardLook.self).narrow), "a line pushes the card wider")
                 let picture = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: picture)
                 if let folder = ProcessInfo.processInfo.environment["XDIVE_SHOTS"] {

@@ -88,9 +88,10 @@ import Testing
         #expect(localMic.starts == 1)
         localState.setLive(false)
 
-        // Cloud Live (local STT off) without consent -> still gated behind disclosure before opening mic.
+        // A company's live voice without consent -> still gated behind disclosure before opening mic.
         let (cloudState, cloudMic, cloudStore, cloudSuite) = try makeState(model: "", voiceLocal: false, brain: false)
         defer { cloudStore.removePersistentDomain(forName: cloudSuite) }
+        cloudState.brainGoesTo = ["voice": "Google"]
         cloudState.consent = Disclosure.Consent(accepted: [])
         cloudState.setLive(true)
         #expect(cloudState.live == false)

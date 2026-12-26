@@ -107,7 +107,7 @@ fn open(door: &Value) -> Option<TcpStream> {
             &format!("http://{addr}/api/auth/websocket-ticket"),
             "POST",
             "{}",
-            Some(&bearer),
+            &[("Authorization", &format!("Bearer {bearer}"))],
             timeout,
         )
         .ok()?;

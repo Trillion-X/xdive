@@ -23,7 +23,7 @@ use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -1298,6 +1298,7 @@ struct HandleInner {
 /// when CoreAI is unused or unavailable.
 pub struct LiteRtHandle {
     paths: Option<LiteRtPaths>,
+    loads: OnceLock<bool>,
     inner: Mutex<HandleInner>,
     status: Arc<Mutex<LiteRtStatus>>,
 }
@@ -1324,6 +1325,7 @@ impl LiteRtHandle {
         };
         Self {
             paths,
+            loads: OnceLock::new(),
             inner: Mutex::new(HandleInner {
                 tx: None,
                 thread: None,
@@ -1332,8 +1334,17 @@ impl LiteRtHandle {
         }
     }
 
+    /// Whether it can answer: its files are here, and this program may load the library. A signed app may only load what the same
+    /// people signed. The library stays loaded, because the first answer needs it.
     pub fn is_available(&self) -> bool {
-        self.paths.is_some()
+        let loads = |paths: &LiteRtPaths| {
+            let Err(why) = LitertLib::open(&paths.lib_path).map(std::mem::forget) else { return true };
+            eprintln!("[litert] {why}");
+            let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            (status.available, status.last_error) = (false, Some(why));
+            false
+        };
+        self.paths.as_ref().is_some_and(|paths| *self.loads.get_or_init(|| loads(paths)))
     }
 
     pub fn paths(&self) -> Option<&LiteRtPaths> {
@@ -1682,6 +1693,9 @@ mod tests {
         let st = handle.status();
         assert!(!st.loaded);
         assert!(st.last_error.is_some());
+        // The files being there isn't enough: a signed app may not load every library.
+        assert!(!handle.is_available());
+        assert_eq!(handle.status_json()["available"], json!(false));
 
         let off = LiteRtHandle::unavailable();
         assert!(!off.is_available());

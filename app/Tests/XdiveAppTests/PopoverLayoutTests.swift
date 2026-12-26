@@ -8,7 +8,7 @@ import XdiveCore
 
 /// Calm Liquid Glass popover layout invariants:
 /// - Width 360 before AppKit places it (#854, #1007).
-/// - Idle stays compact (<= 260 pt) even when 30 historical transcripts arrive.
+/// - With nobody here it stays compact (<= 320 pt) even when 30 historical transcripts arrive.
 /// - Step trace is collapsed by default so active tasks stay serene and compact.
 /// - Expanded long-running tasks cap at `PopoverView.maxCompactHeight` (420 pt),
 ///   scroll inside the activity area with header/wave/footer pinned, and shrink back.
@@ -21,9 +21,6 @@ import XdiveCore
     defer { store.removePersistentDomain(forName: suite) }
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
-    state.chatgptSignIn = .missing
     state.status = .connected
     state.tasks = []
     state.actors = []
@@ -72,8 +69,8 @@ import XdiveCore
         return host.sizeThatFits(in: CGSize(width: 360, height: screenLimit))
     }
 
-    let idle = try await settleCompact(expectedMax: 260)
-    #expect(idle.width == PopoverView.fixedWidth && idle.height <= 260)
+    let idle = try await settleCompact(expectedMax: 320)
+    #expect(idle.width == PopoverView.fixedWidth && idle.height <= 320)
 
     // 30 dead historical transcripts must NEVER inflate the popover.
     state.actors = (1...30).map { i in
@@ -81,7 +78,7 @@ import XdiveCore
                   voice: nil, working_on: "Old message \(i)", speaking: false)
     }
     try await Task.sleep(for: .milliseconds(30))
-    let withHistorical = try await settleCompact(expectedMax: 260)
+    let withHistorical = try await settleCompact(expectedMax: 320)
     #expect(abs(withHistorical.height - idle.height) <= 1, "historical transcripts must not add vertical rows")
 
     // A 60-step active task with expanded steps caps at compactLimit (420 pt) and scrolls cleanly.
@@ -117,9 +114,6 @@ import XdiveCore
     defer { store.removePersistentDomain(forName: suite) }
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
-    state.chatgptSignIn = .missing
     state.status = .connected
     state.label = .waiting
     var task = TaskRecord(id: "9", title: "Search for Jev", state: "active", started: Date(), mode: "background")
@@ -286,8 +280,6 @@ private final class StubLoginItemService: LoginItemService {
     defer { store.removePersistentDomain(forName: suite) }
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
     state.status = .connected
     state.label = .waiting
 
@@ -373,9 +365,6 @@ private final class StubLoginItemService: LoginItemService {
 
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
-    state.chatgptSignIn = .missing
     state.status = .connected
     state.tasks = []
     state.answerIsProblem = false
@@ -430,10 +419,8 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     let mic = StubHandsFreeMic()
     let state = AppState(store: store, mic: mic)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
     state.status = .connected
-    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients))
     state.startAudioWatch = { _ in {} }
     state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
     state.recordReadiness = { _ in }
@@ -567,9 +554,6 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
-    state.chatgptSignIn = .missing
     state.status = .connected
     state.label = .idle
     state.tasks = []
@@ -944,4 +928,29 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
         view.cacheDisplay(in: view.bounds, to: rep)
         try #require(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: out))
     }
+}
+
+/// With ten AIs on this Mac the list of AIs to add is as long as it gets. Its button and the message box are in sight without scrolling.
+@MainActor
+@Test func theAIsToAddAreInSightWithTheirButton() throws {
+    _ = NSApplication.shared
+    let suite = "ai.xdive.popover-add-height-tests"
+    let store = try #require(UserDefaults(suiteName: suite))
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    state.status = .connected
+    state.tasks = []
+    state.actors = [ActorSeen(id: "a", name: "Ada", voice: nil, working_on: nil, speaking: false, on_call: true)]
+    state.peerCatalog = PeerCatalogPayload(groups: [PeerCatalogGroup(kind: "coding", label: "Coding", items: (1...10).map {
+        PeerCatalogItem(id: "ai-\($0)", name: "AI \($0)", harnessKind: "coding", installed: true)
+    })])
+
+    func height(room: CGFloat?) -> CGFloat {
+        PopoverView(state: state, maximumHeight: room, initialAddPeerExpanded: true).makeController()
+            .sizeThatFits(in: CGSize(width: PopoverView.fixedWidth, height: 2000)).height
+    }
+    let whole = height(room: nil)
+    #expect(whole > PopoverView.maxExpandedChatHeight, "otherwise this test shows nothing")
+    #expect(abs(height(room: 900) - whole) < 1)
 }

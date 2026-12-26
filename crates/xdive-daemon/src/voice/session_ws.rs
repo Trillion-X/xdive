@@ -2100,7 +2100,7 @@ fn handle_text_frame(
                 "session_id": sess.session_id,
                 "live_picture": state.socket_path(),
                 "brain": format!("{DAEMON_NAME}/{DAEMON_VERSION}"),
-                "provider": state.config().app_provider.clone().unwrap_or_else(|| "local:splash".to_string()),
+                "goes_to": voice_rt.goes_to(),
                 "stt": if readiness["parakeet_stt_ready"].as_bool().unwrap_or(false) { active_stt_id } else { "local".to_string() },
                 "voice_local": true,
                 "speaks": speaks,

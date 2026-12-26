@@ -1,7 +1,7 @@
 import Foundation
-import XdiveClient
-import XdiveCore
 @testable import XdiveApp
+@testable import XdiveClient
+@testable import XdiveCore
 
 /// An app like the one of somebody new who agreed to what is sent: made-up settings, no real keys, and no AI program runs.
 @MainActor
@@ -12,12 +12,19 @@ func onboardingState(loginItem: LaunchAtLogin = LaunchAtLogin()) -> AppState {
     store.removePersistentDomain(forName: suite)
     let s = AppState(store: store, loginItem: loginItem)
     s.keyIsSaved = { _ in false }
-    s.chatgptSignIn = .chatgpt  // no `codex` process in tests
     s.speechModel = ""
-    s.provider = "OpenAI"
-    s.model = "gpt-6-luna"
     s.captureMode = .screen
     s.voiceOn = true
-    s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: false)))
+    s.consent = Disclosure.Consent(accepted: Set(s.recipients))
     return s
+}
+
+extension AppState {
+    /// The service is there, and says who gets what.
+    @MainActor func connected(_ goesTo: Disclosure.GoesTo) {
+        let session = ClientSession(config: SessionConfig())
+        (self.session, status) = (session, .connecting)
+        wire(session)
+        session.events.connected(SessionCreated(session: "s", goes_to: goesTo))
+    }
 }

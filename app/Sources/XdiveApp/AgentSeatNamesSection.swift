@@ -114,7 +114,6 @@ struct AgentSeatNamesSection: View {
         SettingsSection(title: "Agent names") {
             SettingsRow(
                 title: "Favorite call-names",
-                subtitle: defaultNames.isEmpty ? "Unlimited dynamic names active" : "\(defaultNames.count) favorite \(defaultNames.count == 1 ? "name" : "names") · unlimited dynamic names after",
                 help: Self.helpContent
             ) {
                 ScreenLookTactileButton(title: showingAddName ? "Close" : "Add favorite", variant: .secondary) {

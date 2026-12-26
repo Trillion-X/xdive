@@ -29,6 +29,8 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, ActorSurface
         return _stoppedCalls
     }
 
+    /// What happens while macOS starts a picture.
+    var whileStarting: (@Sendable () async -> Void)?
     var openWindows: [ActorSurfaceWindowCandidate] = []
     private(set) var windowEnded: (@Sendable (String) -> Void)?
 
@@ -91,6 +93,7 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, ActorSurface
         lock.lock()
         _startedDisplayCalls += 1
         lock.unlock()
+        await whileStarting?()
         var buffer: CVPixelBuffer?
         if CVPixelBufferCreate(nil, 64, 48, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess, let buffer {
             onBuffer(buffer)
@@ -377,6 +380,78 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(!share.isSharing && !share.isStreamingMedia && share.shareLink == nil)
         #expect(screen.stoppedCalls == 1, "the screen is still captured")
         #expect(share.statusNote == "Sharing stopped because the room closed. Start again for a new link.")
+    }
+
+    /// The person takes back their yes to being seen (Settings > Privacy). A share ends with it, and the next one asks before anything goes out.
+    @MainActor
+    @Test func takingTheYesBackEndsAShareAndTheNextOneAsks() async throws {
+        let screen = MockCaptureBackend(), state = onboardingState()
+        var closed = 0, asked = 0
+        state.ensureBrain = { _, _ in }  // never the real service
+        state.showDisclosure = { asked += 1 }
+        let share = LiveSurfaceShareController(
+            appState: state,
+            videoSender: RoomVideoSender(captureBackend: screen, room: QuietRoom()),
+            transport: { payload in
+                if payload["op"] as? String == "surface_stop" { closed += 1 }
+                return ["ok": true, "room_id": "room-1", "signal_url": "https://join.example", "host_token": "h", "stopped": true, "revoked": true,
+                        "public_url": "https://join.example/r/room-1#t=p", "reach_scope": "global", "e2ee_key": roomKey]
+            }
+        )
+        state.surfaceShare = share
+        #expect(await share.startSharing())
+        for _ in 0..<40 where !share.isStreamingMedia { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(share.isStreamingMedia && asked == 0)
+
+        state.letAIsSee(false)
+        for _ in 0..<40 where share.isSharing { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!share.isSharing && !share.isStreamingMedia && !share.videoSender.isRunning && share.shareLink == nil)
+        #expect(closed == 1 && screen.stoppedCalls == 1 && asked == 0)
+
+        _ = await share.startSharing()
+        for _ in 0..<40 where share.isSharing { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(asked == 1 && !share.isSharing && closed == 2)
+        #expect(screen.startedDisplayCalls == 1, "a picture went out before the yes")
+    }
+
+    /// In a friend's room too, and also when the picture is only just starting. The friend's room goes on.
+    @MainActor
+    @Test func takingTheYesBackReachesAShareThatIsStillStarting() async throws {
+        final class FriendsRoom: RoomVideoRoomTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var calls: [String] = []
+            var asked: [String] { lock.withLock { calls } }
+            func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
+                lock.withLock { calls.append("\(method) \(path)") }
+                return path.hasSuffix("/join") ? ["peer": ["actor_id": "ben", "acl_mode": "draw"]] : [:]
+            }
+            func readEvents(origin: URL, roomID: String, token: String, onOpen: @escaping @Sendable () -> Void,
+                            onEvent: @escaping @Sendable (String, [String: Any]) -> Void) async throws {
+                onOpen()
+                try await Task.sleep(for: .seconds(3600))
+            }
+        }
+        let screen = MockCaptureBackend(), room = FriendsRoom(), state = onboardingState()
+        state.ensureBrain = { _, _ in }  // never the real service
+        let friends = RoomVideoSender(captureBackend: screen, room: room)
+        let share = LiveSurfaceShareController(appState: state, guestRoom: friends, transport: { _ in [:] }, openURL: { _ in false })
+        state.surfaceShare = share
+        share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
+        #expect(share.joinSharedScreen())
+        screen.whileStarting = {
+            await MainActor.run { state.letAIsSee(false) }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        // The room needs a moment before anything can be shared in it.
+        for _ in 0..<40 where screen.startedDisplayCalls == 0 {
+            await share.toggleSharingInRoom()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(screen.startedDisplayCalls == 1 && screen.stoppedCalls == 1, "the picture it had started ends")
+        #expect(share.sharedInRoom == nil && !room.asked.contains("POST rooms/room-1/surfaces"))
+        #expect(share.joinError == "Sharing stopped, because nobody can see your screen now.")
+        #expect(share.isInFriendsRoom && friends.isRunning)
+        share.leaveRoom()
     }
 
     /// Without Accessibility nobody can say where a password is. The link that was made for it is closed again.

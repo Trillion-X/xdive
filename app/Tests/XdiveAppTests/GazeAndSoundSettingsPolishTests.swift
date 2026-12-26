@@ -185,7 +185,6 @@ import XdiveClient
         #expect(gazeSrc.contains("ScreenLookTactileButton("))
         #expect(gazeSrc.contains("title: \"Calibrate\""))
         #expect(gazeSrc.contains("Add blink"))
-        #expect(gazeSrc.contains("Pick how the pointer looks on screen"))
 
         // Zero raw developer jargon and ZERO user-facing OBS/Sony/bus hardcoding in MultimodalGazeGesturesSection UI
         let viewStart = try #require(gazeSrc.range(of: "struct MultimodalGazeGesturesSection: View"))
@@ -219,7 +218,6 @@ import XdiveClient
         #expect(profileControlsSrc.contains("label: \"Same as above\""))
         #expect(profileControlsSrc.contains("placeholder: \"Same as above\""))
         #expect(profileControlsSrc.contains("When chat is closed"))
-        #expect(profileControlsSrc.contains("Built-in packs or your own audio files"))
         #expect(profileControlsSrc.contains("title: \"Choose file\""))
         #expect(profileControlsSrc.contains("SoundEffectsSettingsActions.selectPack"))
         for forbidden in [

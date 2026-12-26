@@ -19,7 +19,7 @@ import TrillionScreens
 //   XdiveApp --shot settings-speed --out DIR
 //                                     click through every Settings page and back: the milliseconds until
 //                                     each page was drawn, and what it looked like right then
-//   xdive --self-test DIR             a dry run with the Demo model and the app's own brain,
+//   xdive --self-test DIR             from the consent to a session with the app's own service,
 //                                     settings isolated (see SelfTest.swift)
 
 /// Borderless, transparent, non-activating `ScreenLookTopPinnedPanel` for the menu-bar popover.
@@ -386,20 +386,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DefaultMicrophoneWatch.start { [weak self] in self?.state.microphoneMayWorkAgain() }
         state.recordStatus()  // what `xdive-client doctor` reports for this app, not for a terminal
-        // Look for a signed-in Codex CLI up front, so a user on the Demo model
-        // or without a key is offered the ChatGPT plan without opening Settings.
-        // A provider the user never chose is the first model that works here
-        // (ModelChoice.firstWorking); the slow checks finish before connecting.
         switch state.start {
-        case .firstMinute(let beat):
-            state.pickFirstModel {}
-            MainActor.assumeIsolated { beginFirstMinute(from: beat) }
+        case .firstMinute(let beat): MainActor.assumeIsolated { beginFirstMinute(from: beat) }
         case .work:
-            state.pickFirstModel { [weak self] in
-                guard let self else { return }
-                if self.state.modelOffer != nil, self.state.chatgptSignIn == .unchecked { self.state.checkChatGPTPlan() }
-                self.state.connect()
-            }
+            state.connect()
             MainActor.assumeIsolated { waitForTheFirstAI() }
         }
     }
@@ -1345,7 +1335,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.actorSurfaceHub.shutdown()
         }
         state.session?.close()
-        state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
         state.brain.stop()  // only stops a brain this app started
         SecureFieldMask.restoreManualAccessibility()  // Electron apps and browsers go back as they were
     }
@@ -1364,11 +1353,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         b.imagePosition = .imageOnly
         b.image = StatusIcon.image(activity: activity, status: state.status, pendingDecisionsCount: pendingCount)
         listenItem.title = state.listeningOff ? "Resume listening" : "Pause listening"
-        let snapshot = state.sixSurfaceSnapshot
         let label = activity.displayLabel
         let word = label == .idle ? "" : ", \(label.word)"
         let speakerSuffix: String = {
-            guard snapshot.speakerVerified, let name = snapshot.speakerName, !name.isEmpty else { return "" }
+            guard state.activeSpeakerVerified, let name = state.activeSpeakerName, !name.isEmpty else { return "" }
             return " · Verified voice: \(name)"
         }()
         if let notice = state.voiceGateNotice {

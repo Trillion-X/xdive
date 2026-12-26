@@ -149,9 +149,7 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
         "custom-mcp": "custom",
         "custom-acp": "custom",
         "custom-openai-compatible": "custom",
-        "cline": "custom",
-        "roo-code": "custom",
-        "mastra": "custom",
+        "github-copilot-cli": "github-copilot",
     ]
 
     private static let tokenAliases: [(tokens: Set<String>, canonical: String)] = [
@@ -175,7 +173,7 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
         (["t3", "t3code"], "t3-code"),
         (["pi"], "pi"),
         (["lmstudio", "glimmer"], "local"),
-        (["mcp", "acp", "custom", "cline", "roo", "mastra"], "custom"),
+        (["mcp", "acp", "custom"], "custom"),
     ]
 
     private static let displayNames: [String: String] = [

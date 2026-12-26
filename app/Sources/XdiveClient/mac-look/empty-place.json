@@ -1,0 +1,11 @@
+{
+  "_about": "A place with nothing in it yet, or one that could not be filled (EmptyPlace): the real thing it is about, one line, and the button that fills it or tries again. `page` is a whole page or window, `small` a popover or a small card, whose button is a quiet one. `wide` is where the line breaks.",
+  "sizes": {
+    "page": { "symbolSize": 30, "thingGap": 14, "lineSize": 15, "buttonGap": 16, "wide": 320, "around": 32 },
+    "small": { "symbolSize": 22, "thingGap": 9, "lineSize": 13, "buttonGap": 12, "wide": 220, "around": 16 }
+  },
+  "symbolWeight": "regular",
+  "lineWeight": "semibold",
+  "ink": "ink",
+  "symbolInk": "ink_2"
+}

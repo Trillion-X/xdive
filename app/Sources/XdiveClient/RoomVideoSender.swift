@@ -681,7 +681,8 @@ public final class RoomVideoSender {
             self?.stopSharing(id)
             onEnded(why)
         }
-        guard started, run == self.run else { return nil }
+        // Stopped while it was starting.
+        guard started, run == self.run, shares[id] != nil else { return nil }
         do {
             _ = try await post(target, "surfaces", ["surface_id": id, "kind": scopeID == "window" ? "window" : "display", "title": title, "acl_mode": "draw"])
         } catch {
@@ -693,6 +694,11 @@ public final class RoomVideoSender {
         if isGuest { others.mine = Set(shares.keys) }
         for link in links.values where link.checked { ensureVideoSenders(link) }
         return id
+    }
+
+    /// Stops every one of this Mac's screens, also one that is still starting. The room goes on.
+    public func stopSharing() {
+        shares.keys.forEach(stopSharing)
     }
 
     /// Stops one of this Mac's screens. The room goes on.

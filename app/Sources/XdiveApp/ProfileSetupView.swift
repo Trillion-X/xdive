@@ -156,7 +156,7 @@ enum BrainControlSocketError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .socketUnavailable(let msg): return msg
-        case .invalidResponse: return "The brain returned an unreadable response."
+        case .invalidResponse: return "xdive's service gave an answer that can't be read. Try again."
         case .serverError(let msg): return msg
         }
     }
@@ -211,7 +211,7 @@ enum BrainControlSocketClient {
             }
         }
         guard connected == 0 else {
-            throw BrainControlSocketError.socketUnavailable("Brain is not connected yet.")
+            throw BrainControlSocketError.socketUnavailable("xdive isn't connected yet.")
         }
 
         var framed = requestData
@@ -1522,7 +1522,6 @@ struct ProfileSetupView: View {
                     isolateOwner: true,
                     ownerSeed: activeProfile?.name ?? "You",
                     title: "Only my voice",
-                    subtitle: "Focuses on you and filters out others.",
                     selected: controller.voiceGateEnabled
                 ) {
                     guard !controller.voiceGateEnabled else { return }
@@ -1533,7 +1532,6 @@ struct ProfileSetupView: View {
                     isolateOwner: false,
                     ownerSeed: activeProfile?.name ?? "You",
                     title: "Anyone nearby",
-                    subtitle: "Listens clearly to everyone in the room.",
                     selected: !controller.voiceGateEnabled
                 ) {
                     guard controller.voiceGateEnabled else { return }
@@ -1585,7 +1583,6 @@ private struct LiveListeningOptionCard: View {
     let isolateOwner: Bool
     let ownerSeed: String
     let title: String
-    let subtitle: String
     let selected: Bool
     let action: () -> Void
 
@@ -1596,18 +1593,10 @@ private struct LiveListeningOptionCard: View {
             VStack(alignment: .center, spacing: 10) {
                 LiveListeningAvatarStage(isolateOwner: isolateOwner, ownerSeed: ownerSeed, active: selected)
 
-                VStack(alignment: .center, spacing: 3) {
-                    Text(title)
-                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? P.ink : P.ink2)
-                        .lineLimit(1)
-
-                    Text(subtitle)
-                        .font(T.callout)
-                        .foregroundStyle(selected ? P.ink2 : P.ink3)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? P.ink : P.ink2)
+                    .lineLimit(1)
             }
             .padding(.horizontal, Theme.Space.s12)
             .padding(.vertical, 14)
@@ -1618,7 +1607,6 @@ private struct LiveListeningOptionCard: View {
         .onHover { hovered = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
-        .accessibilityHint(subtitle)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -1762,13 +1750,13 @@ struct VoiceSignatureEnrollmentSheet: View {
     private var phaseSubtitle: String {
         switch controller.enrollmentPhase {
         case .idle:
-            return "Speak naturally once. Works automatically on any mic and stays private on this computer."
+            return "Stays on this computer"
         case .recording(let elapsed, _):
-            return String(format: "Listening… %.1f s · keep speaking naturally.", elapsed)
+            return String(format: "Listening… %.0f s", elapsed)
         case .saving:
             return "Saving your voice signature…"
         case .enrolled:
-            return "Voice ready on this computer. Works automatically on any mic."
+            return "Your voice is saved"
         case .failed(let message):
             return message
         }
@@ -1790,8 +1778,7 @@ struct VoiceSignatureEnrollmentSheet: View {
                 }
                 .disabled(elapsed < ProfileSetupController.minEnrollmentSeconds)
             case .saving:
-                ProgressView()
-                    .controlSize(.small)
+                WaitRing()
                 Text("Saving…")
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
@@ -2346,20 +2333,18 @@ struct FaceRecognitionSetupSheet: View {
             // Guided circular camera viewfinder + real-time 3-pose progress ring
             viewfinderStage(status: status)
 
-            // 3-step pose pill tracker (Center -> Left -> Right)
-            poseStepsRow
-
-            // Live instruction / error / ready caption
             VStack(spacing: Theme.Space.s4) {
                 Text(headlineText(status: status))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(P.ink)
                     .multilineTextAlignment(.center)
-                Text(subtitleText(status: status))
-                    .font(T.callout)
-                    .foregroundStyle(session.phase == FaceCalibrationSession.phaseFailed ? P.cutaway : P.ink2)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let note {
+                    Text(note)
+                        .font(T.callout)
+                        .foregroundStyle(P.ink2)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.horizontal, Theme.Space.s8)
 
@@ -2445,71 +2430,22 @@ struct FaceRecognitionSetupSheet: View {
         .frame(width: 180, height: 180)
     }
 
-    private var poseStepsRow: some View {
-        HStack(spacing: 8) {
-            ForEach(Array(session.poses.enumerated()), id: \.element.id) { idx, pose in
-                let done = session.completedPoses.contains(where: { $0.poseID == pose.id })
-                    || session.phase == FaceCalibrationSession.phaseCompleted
-                let active = session.phase == FaceCalibrationSession.phaseCapturing && session.currentPoseIndex == idx
-
-                HStack(spacing: 5) {
-                    Image(systemName: done ? "checkmark.circle.fill" : pose.symbol)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(done ? P.landed : (active ? P.canopy : P.ink3))
-                    Text(pose.title)
-                        .font(.system(size: 11.5, weight: active || done ? .semibold : .medium))
-                        .foregroundStyle(done || active ? P.ink : P.ink3)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(active ? P.canopy.opacity(0.14) : (done ? P.landed.opacity(0.12) : P.glassWell))
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(active ? P.canopy.opacity(0.45) : Color.clear, lineWidth: 1)
-                )
-            }
-        }
-    }
-
     private func headlineText(status: ProfileSetupStatus) -> String {
         switch session.phase {
-        case FaceCalibrationSession.phaseCapturing:
-            return session.currentPose.title
-        case FaceCalibrationSession.phaseSaving:
-            return "Saving face profile…"
-        case FaceCalibrationSession.phaseCompleted:
-            return "Face profile ready"
-        case FaceCalibrationSession.phaseFailed:
-            return "Could not capture face"
-        default:
-            return status.completed ? "Face profile is ready" : "Guided 3-step face capture"
+        case FaceCalibrationSession.phaseCapturing: session.currentPose.title
+        case FaceCalibrationSession.phaseSaving: "Saving"
+        case FaceCalibrationSession.phaseCompleted: "Your face is saved"
+        case FaceCalibrationSession.phaseFailed: "That didn't work"
+        default: status.completed ? "Your face is saved" : "Look at the camera"
         }
     }
 
-    private func subtitleText(status: ProfileSetupStatus) -> String {
+    /// What stands in the way, or where it stays. Nothing while a pose is on.
+    private var note: String? {
         switch session.phase {
-        case FaceCalibrationSession.phaseCapturing:
-            let cam = session.cameraName ?? "Built-in camera"
-            return "\(session.currentPose.instruction) Using \(cam) without interrupting active streaming or studio cameras."
-        case FaceCalibrationSession.phaseSaving:
-            return "Verified \(session.completedPoses.count) poses (\(session.totalCapturedFrames) live frames) locally on this computer."
-        case FaceCalibrationSession.phaseCompleted:
-            return "Saved \(session.completedPoses.count) verified poses locally on this computer. Uses your built-in camera without interrupting active streaming or studio cameras."
-        case FaceCalibrationSession.phaseFailed:
-            return session.errorMessage ?? "Check your camera connection and try again."
-        default:
-            let info = session.inspectEligibleCameraSummary()
-            if let cam = info.cameraName {
-                return "Uses \(cam) without interrupting active streaming or studio cameras. We’ll capture 3 quick poses — center, left, and right."
-            }
-            if info.excludedCount > 0 {
-                return "Active streaming and studio cameras stay untouched. Enable or connect a built-in webcam to calibrate."
-            }
-            return "Your face profile stays private on this computer. Uses your built-in camera without interrupting active streaming or studio cameras."
+        case FaceCalibrationSession.phaseCapturing, FaceCalibrationSession.phaseSaving: nil
+        case FaceCalibrationSession.phaseFailed: session.errorMessage ?? "Check your camera, then try again."
+        default: session.inspectEligibleCameraSummary().cameraName == nil ? "No free camera. Connect one." : "Stays on this computer"
         }
     }
 
@@ -2522,13 +2458,9 @@ struct FaceRecognitionSetupSheet: View {
                     session.cancel()
                 }
             case FaceCalibrationSession.phaseSaving:
-                ProgressView()
-                    .controlSize(.small)
-                Text("Saving…")
-                    .font(T.callout)
-                    .foregroundStyle(P.ink2)
+                WaitRing()
             case FaceCalibrationSession.phaseCompleted:
-                ScreenLookTactileButton(title: "Calibrate again", variant: .secondary) {
+                ScreenLookTactileButton(title: "Take it again", variant: .secondary) {
                     beginGuidedCapture()
                 }
                 ScreenLookTactileButton(title: "Done", variant: .primary) {
@@ -2545,8 +2477,8 @@ struct FaceRecognitionSetupSheet: View {
                 }
             default:
                 ScreenLookTactileButton(
-                    title: status.completed ? "Recalibrate face" : "Start face calibration",
-                    variant: .primary
+                    title: status.completed ? "Take it again" : "Start",
+                    variant: status.completed ? .secondary : .primary
                 ) {
                     beginGuidedCapture()
                 }
@@ -2571,107 +2503,97 @@ struct SilentSpeechSetupSheet: View {
     @ObservedObject var controller: ProfileSetupController
     @ObservedObject private var motionBridge: HeadphoneSilentSpeechBridge = .shared
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var wordsDraft = "yes, stop, next"
-    @ViewState private var enrollWord = "yes"
-    @ViewState private var isEnrollingWord = false
-    @ViewState private var busy = false
+    @ViewState private var word = ""
+    @ViewState private var isLearning = false
+    @ViewState private var wasMissed = false
+    @Environment(\.macLook) private var look
+
+    private var words: [String] { motionBridge.templates.map(\.word) }
+    private var isShutOut: Bool { ["denied", "restricted"].contains(motionBridge.authorizationState) }
 
     var body: some View {
-        let status = controller.activeProfile?.silentSpeech ?? .empty
-        VStack(alignment: .leading, spacing: Theme.Space.s16) {
+        let ring: Color = isLearning ? P.canopy : words.isEmpty ? P.hairlineStrong : P.landed
+        VStack(spacing: Theme.Space.s16) {
             SetupSheetHeading(title: "Silent speech") { dismiss() }
 
-            VStack(alignment: .leading, spacing: Theme.Space.s8) {
-                HStack(spacing: Theme.Space.s8) {
-                    Circle()
-                        .fill(motionBridge.isListening ? P.landed : (status.completed ? P.canopy : P.ink3.opacity(0.45)))
-                        .frame(width: 8, height: 8)
-                    Text(motionBridge.isListening ? motionBridge.status.displayText : status.displayLabel)
-                        .font(T.headline)
-                        .foregroundStyle(P.ink)
-                }
-                Text("Uses AirPods head motion to recognize silently mouthed cues locally on this computer.")
-                    .font(T.callout)
-                    .foregroundStyle(P.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
+            Image(systemName: "airpodspro")
+                .font(.system(size: 52, weight: .light))
+                .foregroundStyle(isLearning ? P.canopy : P.ink2)
+                .frame(width: 154, height: 154)
+                .background(Circle().fill(P.glassWell))
+                .padding(Theme.Space.s8)
+                .overlay(Circle().strokeBorder(ring, lineWidth: 4.5))
+                .accessibilityHidden(true)
 
-                if !motionBridge.isHardwareAvailable {
-                    Text(HeadphoneMotionStatus.unavailable.displayText)
-                        .font(T.caption)
-                        .foregroundStyle(P.ink3)
-                } else if motionBridge.sampleRateHz > 0 {
-                    Text(String(format: "Sensor: %@ · %.0f Hz · %d template(s)", motionBridge.sensorLocation, motionBridge.sampleRateHz, motionBridge.templates.count))
-                        .font(T.caption)
-                        .foregroundStyle(P.ink3)
-                }
+            Text(headline)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(P.ink)
+                .multilineTextAlignment(.center)
 
-                ScreenLookTextField(placeholder: "Trained cues (comma separated)", text: $wordsDraft)
-
-                HStack(spacing: Theme.Space.s8) {
-                    ScreenLookTextField(placeholder: "Word to enroll (e.g. yes)", text: $enrollWord)
-                    ScreenLookTactileButton(
-                        title: isEnrollingWord ? "Stop & save" : "Train cue",
-                        variant: .secondary,
-                        isActive: isEnrollingWord
-                    ) {
-                        if isEnrollingWord {
-                            _ = motionBridge.finishEnrollment()
-                            isEnrollingWord = false
-                        } else {
-                            motionBridge.beginEnrollment(word: enrollWord)
-                            isEnrollingWord = motionBridge.isHardwareAvailable
-                        }
-                    }
-                    .disabled(enrollWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    ScreenLookTactileButton(
-                        title: motionBridge.isListening ? "Stop live" : "Start live",
-                        variant: .secondary,
-                        isActive: motionBridge.isListening
-                    ) {
-                        if motionBridge.isListening {
-                            motionBridge.stop()
-                        } else {
-                            motionBridge.start()
-                        }
+            if !words.isEmpty {
+                WrapLayout(look: look, spacing: Theme.Space.s6, isCentred: true) {
+                    ForEach(words, id: \.self) { word in
+                        Text(word)
+                            .font(T.callout)
+                            .foregroundStyle(P.ink)
+                            .padding(.horizontal, Theme.Space.s12)
+                            .padding(.vertical, Theme.Space.s4)
+                            .background(Capsule().fill(P.glassWell))
                     }
                 }
             }
-            .padding(Theme.Space.s12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(GlassSurfaceBackground(elevated: false, cornerRadius: Theme.Radius.card))
-
-            HStack {
-                Spacer()
-                ScreenLookTactileButton(
-                    title: busy ? "Saving…" : "Save head motion setup",
-                    variant: .primary
-                ) {
-                    let words = wordsDraft
-                        .split(separator: ",")
-                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { !$0.isEmpty }
-                    busy = true
-                    Task {
-                        await controller.calibrateSetup(
-                            .silentSpeech,
-                            data: [
-                                "model_ref": "local:headphone-motion",
-                                "trained_words": words.isEmpty ? ["yes", "stop"] : words,
-                                "confidence_threshold": 0.85,
-                                "template_count": motionBridge.templates.count,
-                            ]
-                        )
-                        busy = false
-                        dismiss()
-                    }
-                }
-                .disabled(busy)
-            }
+            action
         }
         .padding(Theme.Space.s20)
-        .frame(width: 440)
+        .frame(width: 400)
         .background(P.surface)
+        .onDisappear { motionBridge.stop() }
+    }
+
+    private var headline: String {
+        if isShutOut { return "xdive can't feel your AirPods move" }
+        if !motionBridge.isHardwareAvailable { return "Put in your AirPods" }
+        if isLearning { return "Say “\(word)” without a sound" }
+        if wasMissed { return "That was too short. Teach it again." }
+        if motionBridge.isListening, let heard = motionBridge.lastMatch { return "“\(heard.word)”" }
+        return words.isEmpty ? "Teach it a word" : "It knows these"
+    }
+
+    @ViewBuilder private var action: some View {
+        if isShutOut {
+            ScreenLookTactileButton(title: "Open Settings", variant: .primary) { PermissionsModel.open("Privacy_Motion") }
+        } else if isLearning {
+            ScreenLookTactileButton(title: "Got it", variant: .primary, action: keep)
+        } else if motionBridge.isHardwareAvailable {
+            HStack(spacing: ScreenLookControlMetrics.gap) {
+                ScreenLookTextField(placeholder: "Yes, stop, next…", text: $word) { learn() }
+                ScreenLookTactileButton(title: "Teach", variant: .primary, action: learn)
+                    .disabled(word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if !words.isEmpty {
+                    ScreenLookTactileButton(title: motionBridge.isListening ? "Stop" : "Try it", variant: .secondary, isActive: motionBridge.isListening) {
+                        motionBridge.isListening ? motionBridge.stop() : motionBridge.start()
+                    }
+                }
+            }
+        }
+    }
+
+    private func learn() {
+        wasMissed = false
+        motionBridge.beginEnrollment(word: word)
+        isLearning = motionBridge.isHardwareAvailable
+    }
+
+    /// Each word is saved as soon as it is learned.
+    private func keep() {
+        isLearning = false
+        wasMissed = motionBridge.finishEnrollment() == nil
+        guard !wasMissed else { return }
+        word = ""
+        Task {
+            await controller.calibrateSetup(.silentSpeech, data: ["model_ref": "local:headphone-motion", "trained_words": words, "confidence_threshold": 0.85,
+                                                                  "template_count": motionBridge.templates.count])
+        }
     }
 }
 
@@ -2680,7 +2602,7 @@ struct SilentSpeechSetupSheet: View {
 /// What each hand gesture does. The five xdive can recognise; the choices are saved with the other triggers.
 struct CustomGesturesSetupSheet: View {
     @ObservedObject var triggers: ProfileTriggersStore
-    @ObservedObject private var tracker = VisionMultimodalTracker.shared
+    @ObservedObject private var camera = MultimodalGazeGesturesStore.shared
     @Environment(\.dismiss) private var dismiss
 
     init(controller: ProfileSetupController) {
@@ -2710,6 +2632,9 @@ struct CustomGesturesSetupSheet: View {
             SetupSheetHeading(title: "Custom gestures", button: "Done") { dismiss() }
 
             SettingsGroupCard {
+                SettingsToggleRow(title: "Hand gestures", isOn: Binding(get: { camera.handGesturesEnabled }, set: { camera.setHandGesturesEnabled($0) }))
+            }
+            SettingsGroupCard {
                 ForEach(Self.gestures, id: \.id) { gesture in
                     let chosen = triggers.operation(forGesture: gesture.id)
                     let own = Self.actions.contains { $0.id == chosen } ? [] : [(chosen, ScreenLookLabels.triggerOperation(chosen))]
@@ -2729,11 +2654,6 @@ struct CustomGesturesSetupSheet: View {
                 }
             }
 
-            if !tracker.handGesturesEnabled {
-                Text("Hand gestures are off. Turn them on in Settings > Profiles.")
-                    .font(T.caption)
-                    .foregroundStyle(P.ink3)
-            }
         }
         .padding(Theme.Space.s20)
         .frame(width: 460)

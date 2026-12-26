@@ -89,7 +89,8 @@ private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
     var calls: [String] { lock.withLock { all } }
     var peer: [String: Any] = [:]
     var ways: [String: Any] = [:]
-    private(set) var say: @Sendable (String, [String: Any]) -> Void = { _, _ in }
+    private var tell: @Sendable (String, [String: Any]) -> Void = { _, _ in }
+    var say: @Sendable (String, [String: Any]) -> Void { lock.withLock { tell } }
 
     func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
         lock.withLock { all.append("\(method) \(path)") }
@@ -105,7 +106,7 @@ private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
         onEvent: @escaping @Sendable (String, [String: Any]) -> Void
     ) async throws {
         if gone { throw RoomVideoRoomGone() }
-        say = onEvent
+        lock.withLock { tell = onEvent }
         onOpen()
         try await Task.sleep(for: .seconds(3600))
     }

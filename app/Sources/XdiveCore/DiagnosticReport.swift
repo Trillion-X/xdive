@@ -20,10 +20,8 @@ public enum DiagnosticReport {
         public var macModel: String
         public var mode: String
         public var captureMode: String
-        public var provider: String
-        public var model: String
-        /// "saved", "missing" or "not-needed".
-        public var modelKey: String
+        /// Who gets what the person says to xdive: a company, or "this Mac".
+        public var thinksWith: String
         public var brain: String
         public var permissions: InputReadiness.Permissions
         public var lastTask: LastTask?
@@ -31,16 +29,14 @@ public enum DiagnosticReport {
         public var lastProblem: String?
 
         public init(appVersion: String, macOS: String, macModel: String, mode: String, captureMode: String,
-                    provider: String, model: String, modelKey: String, brain: String,
+                    thinksWith: String, brain: String,
                     permissions: InputReadiness.Permissions, lastTask: LastTask? = nil, lastProblem: String? = nil) {
             self.appVersion = appVersion
             self.macOS = macOS
             self.macModel = macModel
             self.mode = mode
             self.captureMode = captureMode
-            self.provider = provider
-            self.model = model
-            self.modelKey = modelKey
+            self.thinksWith = thinksWith
             self.brain = brain
             self.permissions = permissions
             self.lastTask = lastTask
@@ -63,8 +59,8 @@ public enum DiagnosticReport {
     }
 
     /// What the user is told before copying.
-    public static let contents = "Copies the app and macOS versions, mode, model name, which permissions are on, "
-        + "whether a key is saved, the last task's state, and error lines from the brain logs, for a GitHub issue. "
+    public static let contents = "Copies the app and macOS versions, mode, who thinks for xdive, which permissions are on, "
+        + "the last task's state, and error lines from the brain logs, for a GitHub issue. "
         + "No keys, no request text and nothing seen on screen."
 
     /// Lines kept from each log, newest last.
@@ -81,7 +77,7 @@ public enum DiagnosticReport {
         out.append("macOS: \(f.macOS)")
         out.append("Mac: \(f.macModel)")
         out.append("Mode: \(f.mode), capture: \(f.captureMode)")
-        out.append("Model: \(clean(f.provider)) / \(clean(f.model)), key: \(f.modelKey)")
+        out.append("Thinks with: \(clean(f.thinksWith))")
         out.append("Brain: \(clean(f.brain))")
         let p = f.permissions
         out.append("Screen Recording: preflight \(onOff(p.screenRecording)), frames seen \(yesNo(p.screenFramesSeen))")

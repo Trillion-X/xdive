@@ -13,7 +13,7 @@ import Testing
         state.autoStartBrain = true
         state.brainURL = "ws://127.0.0.1:8765/v1/session"
         var started: [String] = []
-        state.ensureBrain = { [unowned state] _, _ in started.append(state.brainProviderSpec) }  // never answers: no real service
+        state.ensureBrain = { [unowned state] _, _ in started.append(state.servesOnly ? "serves" : "runs") }  // never answers: no real service
         return (state, { started })
     }
 
@@ -66,15 +66,23 @@ import Testing
         var asked = 0
         state.showDisclosure = { asked += 1 }
         state.serveOnly()
-        #expect(started() == ["fake:demo"])
+        #expect(started() == ["serves"])
         #expect(state.brainAccounts.isEmpty, "no key is read for it")
         #expect(state.session == nil && state.status == .off)
-        // Another model picked meanwhile starts nothing and asks nothing.
+        // A key saved meanwhile starts nothing and asks nothing.
         state.brainIsRunning = { true }
-        state.chooseModel("Anthropic")
-        #expect(state.provider == "Anthropic")
-        #expect(started() == ["fake:demo"])
+        state.keySaved()
+        #expect(started() == ["serves"])
         #expect(state.session == nil && !state.needsDisclosure && asked == 0)
+    }
+
+    /// The way `--self-test` goes in the finished app: the service alone, then the person's yes, then a session.
+    @Test func theSelfTestGetsFromTheServiceAloneToASession() {
+        let (state, started) = newPerson()
+        state.connect()
+        #expect(started() == ["serves"] && SelfTest.nobodySeesAnything(state))
+        state.letAIsSee(true)
+        #expect(started() == ["serves", "runs"] && state.status == .connecting && !SelfTest.nobodySeesAnything(state))
     }
 
     @Test func everythingElseAsksFirst() {
@@ -87,7 +95,7 @@ import Testing
         #expect(asked == 0 && state.session == nil)
         state.startListening()
         #expect(asked == 1 && state.needsDisclosure && state.session == nil && !state.listening)
-        #expect(started() == ["fake:demo"])
+        #expect(started() == ["serves"])
     }
 
     /// Somebody who has used xdive before updates it: their Mac stays silent and bright, and xdive goes straight to work.
@@ -108,12 +116,13 @@ import Testing
         state.firstMinuteBeat = "eyes"  // also when they ended it in the middle after asking for it
         #expect(state.start == .work)
         // What they agreed to still counts, and only another company brings a question.
-        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+        state.consent = Disclosure.Consent(accepted: ["somebody else"])
         state.ensureBrain = { _, _ in }
         var asked = 0
         state.showDisclosure = { asked += 1 }
         state.connect()
         #expect(asked == 0 && !state.needsDisclosure)
+        state.voiceEngine = .openai
         state.consent = Disclosure.Consent(accepted: ["somebody else"])
         state.connect()
         #expect(asked == 1 && state.needsDisclosure && state.session == nil)
@@ -127,18 +136,46 @@ import Testing
         state.letScreenBeSeen = { told.append($0) }
         state.serveOnly()
         state.connect()
-        state.chooseModel("Anthropic")
         state.captureMode = .app
         state.privateApp = "Safari"
         state.ask("What is on my screen?")
         state.startListening()
         #expect(state.session == nil && !told.contains(true))
-        #expect(Set(started()) == ["fake:demo"] && state.brainAccounts.isEmpty, "nobody is there to send it to")
+        #expect(Set(started()) == ["serves"] && state.brainAccounts.isEmpty, "nobody is there to send it to")
         state.acceptDisclosure()
         #expect(told == [true])
         // Who had agreed before is seen from the start on. A new company alone shuts nothing on this Mac, but it gets no session.
         state.consent = Disclosure.Consent()
         #expect(told == [true, false])
+    }
+
+    /// Settings > Privacy. Off ends what looks at the screen at once. Nothing but the person turns it on again.
+    @Test func theYesCanBeTakenBack() {
+        let (state, started) = newPerson()
+        var told: [Bool] = [], asked = 0
+        state.letScreenBeSeen = { told.append($0) }
+        state.showDisclosure = { asked += 1 }
+        state.letAIsSee(true)
+        #expect(told == [true] && state.disclosureAccepted && started() == ["runs"])
+        #expect(asked == 0, "the switch is the yes")
+
+        state.session = ClientSession(config: SessionConfig())
+        (state.listening, state.pendingText) = (true, ["What is on my screen?"])
+        state.letAIsSee(false)
+        #expect(told == [true, false] && state.consent == Disclosure.Consent())
+        #expect(state.session == nil && state.status == .off && !state.listening && !state.live)
+        #expect(started() == ["runs", "serves"] && state.brainAccounts.isEmpty, "everybody at work keeps a cursor")
+        #expect(asked == 0 && !state.needsDisclosure, "nobody asks right after a no")
+
+        // Whatever connects by itself, and the next start of the app.
+        state.connect()
+        state.keySaved()
+        state.captureMode = .app
+        #expect(told == [true, false] && asked == 0 && state.session == nil)
+        #expect(AppState(store: UserDefaults(suiteName: "ai.xdive.app.onboarding-tests")!).consent.accepted == nil)
+        // The next thing that needs the screen asks again.
+        state.startListening()
+        #expect(asked == 1 && state.needsDisclosure && !state.listening && state.session == nil)
     }
 
     /// The next start of the app, a closed window, a changed setting: xdive connects by itself, and nobody asked for anything.
@@ -148,7 +185,7 @@ import Testing
         state.showDisclosure = { asked += 1 }
         state.connect()
         #expect(asked == 0 && !state.needsDisclosure && state.session == nil && state.status == .off)
-        #expect(started() == ["fake:demo"] && state.brainAccounts.isEmpty, "everybody at work has a cursor")
+        #expect(started() == ["serves"] && state.brainAccounts.isEmpty, "everybody at work has a cursor")
     }
 
     /// Without the yes no session opens, and AIs can come all the same. So nothing says that xdive is off, unless its service really is.
@@ -157,13 +194,13 @@ import Testing
         var service = BrainProcess.Outcome.started
         state.ensureBrain = { _, done in done(service) }
         state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }  // no real service is asked who is here
-        #expect(PopoverView(state: state).statusText.word == "Offline" && !state.letsAIsIn)
+        #expect(PopoverView(state: state).isCutOff && !state.letsAIsIn)
         state.connect()
         #expect(state.session == nil && state.status == .off && !state.disclosureAccepted)
-        #expect(PopoverView(state: state).statusText.word == "Ready" && state.letsAIsIn && state.sixSurfaceSnapshot.settingsStatusText == "Ready")
+        #expect(!PopoverView(state: state).isCutOff && state.letsAIsIn)
         service = .failed("Its port is taken.")
         state.connect()
-        #expect(PopoverView(state: state).statusText.word == "Offline" && !state.letsAIsIn)
+        #expect(PopoverView(state: state).isCutOff && !state.letsAIsIn)
     }
 
     /// The service can end while it is alone. Then no AI can come. xdive says so and starts it again, and nobody has to do anything.
@@ -175,18 +212,18 @@ import Testing
             done(.started)
         }
         state.decisionsBaseURLOverride = URL(string: "http://127.0.0.1:\(service.port)/")
-        func comes(_ word: String) async throws -> Bool {
-            for _ in 0..<1500 where PopoverView(state: state).statusText.word != word { try await Task.sleep(for: .milliseconds(10)) }
-            return PopoverView(state: state).statusText.word == word && state.sixSurfaceSnapshot.settingsStatusText == word && state.letsAIsIn == (word == "Ready")
+        func isThere(_ there: Bool) async throws -> Bool {
+            for _ in 0..<1500 where PopoverView(state: state).isCutOff == there { try await Task.sleep(for: .milliseconds(10)) }
+            return PopoverView(state: state).isCutOff != there && state.letsAIsIn == there
         }
         state.connect()
-        #expect(try await comes("Ready"))
+        #expect(try await isThere(true))
         for _ in 0..<500 where !service.isHeard { try await Task.sleep(for: .milliseconds(10)) }
         #expect(starts == 1)
         service.end()
-        #expect(try await comes("Offline"))
+        #expect(try await isThere(false))
         let next = try await ServiceLine(port: service.port)
-        #expect(try await comes("Ready"))
+        #expect(try await isThere(true))
         #expect(starts > 1, "it was started again")
         next.end()
     }
@@ -219,10 +256,10 @@ import Testing
         let (state, started) = newPerson()
         state.serveOnly()
         state.acceptDisclosure()
-        #expect(started() == ["fake:demo"], "a yes alone starts nothing")
+        #expect(started() == ["serves"], "a yes alone starts nothing")
         state.serveOnly(false)
         state.connect()
-        #expect(started() == ["fake:demo", "openai:gpt-6-luna"])
+        #expect(started() == ["serves", "runs"])
         #expect(!state.brainAccounts.isEmpty)
     }
 
@@ -253,7 +290,7 @@ import Testing
     @Test func itOnlyGoesLiveWhenTheEyesAreOverAndThePersonAgreed() {
         let (state, started) = newPerson()
         let world = FirstMinuteInApp(state: state)
-        #expect(started() == ["fake:demo"] && state.servesOnly)
+        #expect(started() == ["serves"] && state.servesOnly)
         #expect(world.sent == state.disclosureText && !world.facts.agreed)
         world.remember(.voice)
         #expect(started().count == 1, "nobody agreed yet")
@@ -262,7 +299,7 @@ import Testing
         world.remember(.eyes)
         #expect(started().count == 1, "macOS may still close it")
         world.remember(.voice)
-        #expect(started() == ["fake:demo", "openai:gpt-6-luna"] && !state.servesOnly)
+        #expect(started() == ["serves", "runs"] && !state.servesOnly)
         #expect(state.firstMinuteBeat == "voice")
         world.remember(nil)
         #expect(started().count == 2 && state.firstMinuteBeat == nil)
@@ -282,7 +319,7 @@ import Testing
     /// somebody has just allowed still arrives.
     @Test func nobodyWaitsForMacOSWhileTheyAreShownRound() async throws {
         let (state, _) = newPerson(), mac = BusyMac()
-        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients))
         state.readPermissions = mac.answer
         let steps = FirstMinuteInApp(state: state), tour = TourInApp(state: state, icon: { nil }, click: {}, popover: { nil }, room: { nil }) {}
         #expect(mac.waitedFor == 2, "each asks once before it begins")

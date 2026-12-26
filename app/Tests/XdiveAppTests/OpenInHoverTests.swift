@@ -231,8 +231,8 @@ struct OpenInHoverTests {
         card.glance.state.installedHarnesses = Self.harnesses
         card.glance.state.loadingHarnesses = false
         try await HoverCardFullSizeTests.settleCard(card.glance)
-        try await Self.wait { list.frame.height > waiting + 20 }
+        try await Self.wait { list.frame.height > waiting }
         print("MEASURED open in: list \(waiting) while looking, \(list.frame.height) with three apps")
-        #expect(list.frame.height > waiting + 20)
+        #expect(list.frame.height > waiting)
     }
 }

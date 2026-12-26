@@ -583,13 +583,9 @@ impl NativeHttpCheckClient {
     ) -> Result<(u16, String), String> {
         let url = chat_completions_url(&ep.base_url);
         let payload = serde_json::to_string(body).map_err(|e| e.to_string())?;
-        simple_json_request(
-            &url,
-            "POST",
-            &payload,
-            ep.api_key.as_deref(),
-            Duration::from_millis(ep.timeout_ms.clamp(500, 30_000)),
-        )
+        let bearer = ep.api_key.as_ref().map(|key| format!("Bearer {key}"));
+        let headers: Vec<(&str, &str)> = bearer.iter().map(|bearer| ("Authorization", bearer.as_str())).collect();
+        simple_json_request(&url, "POST", &payload, &headers, Duration::from_millis(ep.timeout_ms.clamp(500, 30_000))).map_err(|e| e.to_string())
     }
 
     fn parse_predicate_reply(status: u16, body: &str, ep: &ResolvedRoleEndpoint) -> Result<PredicateResponse, String> {

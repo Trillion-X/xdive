@@ -67,199 +67,65 @@ struct ScreenLookSwitchButton: View {
     }
 }
 
-// MARK: - 5b. Canonical Screen Look Audio Controls Mixer (`ScreenLookAudioMixerPanel`)
+// MARK: - 5b. The sound card
 
-/// Compact inline/popover Screen Look Audio Controls panel separating AI Voice playback
-/// from Sound Effects (both with tactile mute buttons and `ScreenLookTactileSlider` 0–100%),
-/// optional per-peer mute toggles, plus an optional subtle `"Skip reply"` pill when an agent is speaking.
+/// How loud the AIs and xdive's own sounds are, a way past the answer that is being spoken, and who is quiet.
 struct ScreenLookAudioMixerPanel: View {
     @Binding var voiceMuted: Bool
     @Binding var voiceVolume: Double
     @Binding var sfxMuted: Bool
     @Binding var sfxVolume: Double
-    var isSpeakingNow: Bool = false
-    var onSkipCurrentReply: (() -> Void)? = nil
+    /// Who speaks now.
+    var speaker: String? = nil
+    var onSkipCurrentReply: () -> Void = {}
     var peers: [ActorSeen] = []
     var mutedActorIDs: Set<String> = []
-    var onTogglePeerMute: ((String) -> Void)? = nil
-    var onInteractingChanged: ((Bool) -> Void)? = nil
+    var onTogglePeerMute: (String) -> Void = { _ in }
+    var onInteractingChanged: (Bool) -> Void = { _ in }
 
-    private var voiceEffectivelyMuted: Bool { voiceMuted || voiceVolume <= 0.001 }
-    private var sfxEffectivelyMuted: Bool { sfxMuted || sfxVolume <= 0.001 }
-
-    private func isPeerMuted(_ peer: ActorSeen) -> Bool {
-        mutedActorIDs.contains(peer.id) || mutedActorIDs.contains(peer.name.lowercased())
-    }
+    /// As wide as the buttons above, so every word in the card starts at one edge.
+    private static let face: CGFloat = 28
 
     var body: some View {
-        let voiceSliderBinding = Binding<Double>(
-            get: { voiceEffectivelyMuted ? 0 : voiceVolume },
-            set: { next in
-                voiceVolume = max(0, min(1, next))
-                voiceMuted = next <= 0.001
+        MenuCard {
+            Grid(alignment: .leading, horizontalSpacing: Theme.Space.s8, verticalSpacing: Theme.Space.s4) {
+                channel("Voice", symbol: "speaker.wave.2.fill", off: "speaker.slash.fill", isMuted: $voiceMuted, volume: $voiceVolume, usual: 1)
+                channel("Effects", symbol: "bell.fill", off: "bell.slash.fill", isMuted: $sfxMuted, volume: $sfxVolume, usual: 0.72)
             }
-        )
-        let sfxSliderBinding = Binding<Double>(
-            get: { sfxEffectivelyMuted ? 0 : sfxVolume },
-            set: { next in
-                sfxVolume = max(0, min(1, next))
-                sfxMuted = next <= 0.001
-            }
-        )
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("Audio Controls")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(P.ink2)
-                Spacer(minLength: 4)
-                if isSpeakingNow, let onSkipCurrentReply {
-                    ScreenLookTactileButton(
-                        title: "Skip current reply",
-                        symbol: "forward.end.fill",
-                        variant: .subtle,
-                        tooltip: "Stop the current spoken reply without muting",
-                        accessibilityLabelText: "Skip current reply",
-                        action: onSkipCurrentReply
-                    )
-                }
-            }
-
-            // AI Voice channel
-            HStack(spacing: 8) {
-                ScreenLookTactileButton(
-                    symbol: voiceEffectivelyMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                    variant: .subtle,
-                    isActive: voiceEffectivelyMuted,
-                    tint: voiceEffectivelyMuted ? P.cutaway : nil,
-                    tooltip: voiceEffectivelyMuted ? "Unmute AI voice" : "Mute AI voice",
-                    accessibilityLabelText: voiceEffectivelyMuted ? "Unmute AI voice" : "Mute AI voice"
-                ) {
-                    let nextMuted = !voiceEffectivelyMuted
-                    voiceMuted = nextMuted
-                    if !nextMuted && voiceVolume <= 0.01 {
-                        voiceVolume = 1.0
+            if speaker != nil || !peers.isEmpty {
+                MenuCardLines(high: 204) {
+                    if let speaker {
+                        ScreenLookMenuRow(label: "Skip \(speaker)", mark: AnyView(Image(systemName: "forward.end.fill").foregroundStyle(P.ink2).frame(width: Self.face)), action: onSkipCurrentReply)
                     }
-                }
-
-                Text("AI Voice")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(P.ink)
-                    .frame(width: 78, alignment: .leading)
-                    .lineLimit(1)
-
-                ScreenLookTactileSlider(
-                    value: voiceSliderBinding,
-                    in: 0...1,
-                    compact: true,
-                    muted: voiceEffectivelyMuted,
-                    accessibilityLabel: "AI Voice volume"
-                )
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { _ in onInteractingChanged?(true) }
-                        .onEnded { _ in onInteractingChanged?(false) }
-                )
-
-                Text(voiceEffectivelyMuted ? "Off" : "\(Int((voiceVolume * 100).rounded()))%")
-                    .font(T.mono.monospacedDigit())
-                    .foregroundStyle(voiceEffectivelyMuted ? P.ink3 : P.ink2)
-                    .frame(width: 34, alignment: .trailing)
-                    .lineLimit(1)
-            }
-
-            // Sound Effects channel
-            HStack(spacing: 8) {
-                ScreenLookTactileButton(
-                    symbol: sfxEffectivelyMuted ? "bell.slash.fill" : "bell.fill",
-                    variant: .subtle,
-                    isActive: sfxEffectivelyMuted,
-                    tint: sfxEffectivelyMuted ? P.cutaway : nil,
-                    tooltip: sfxEffectivelyMuted ? "Unmute sound effects" : "Mute sound effects",
-                    accessibilityLabelText: sfxEffectivelyMuted ? "Unmute sound effects" : "Mute sound effects"
-                ) {
-                    let nextMuted = !sfxEffectivelyMuted
-                    sfxMuted = nextMuted
-                    if !nextMuted && sfxVolume <= 0.01 {
-                        sfxVolume = 0.72
-                    }
-                }
-
-                Text("Sound Effects")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(P.ink)
-                    .frame(width: 78, alignment: .leading)
-                    .lineLimit(1)
-
-                ScreenLookTactileSlider(
-                    value: sfxSliderBinding,
-                    in: 0...1,
-                    compact: true,
-                    muted: sfxEffectivelyMuted,
-                    accessibilityLabel: "Sound Effects volume"
-                )
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { _ in onInteractingChanged?(true) }
-                        .onEnded { _ in onInteractingChanged?(false) }
-                )
-
-                Text(sfxEffectivelyMuted ? "Off" : "\(Int((sfxVolume * 100).rounded()))%")
-                    .font(T.mono.monospacedDigit())
-                    .foregroundStyle(sfxEffectivelyMuted ? P.ink3 : P.ink2)
-                    .frame(width: 34, alignment: .trailing)
-                    .lineLimit(1)
-            }
-
-            if !peers.isEmpty, let onTogglePeerMute {
-                Rectangle()
-                    .fill(P.hairline)
-                    .frame(height: 0.5)
-                    .padding(.vertical, 2)
-
-                Text("Peers")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(P.ink3)
-
-                let peerRows = VStack(alignment: .leading, spacing: 4) {
-                    ForEach(peers, id: \.id) { peer in
-                        let muted = isPeerMuted(peer)
-                        let short = ActiveActors.shortName(for: peer.name)
-                        let displayName = short.isEmpty ? peer.name : short
-                        HStack(spacing: 8) {
-                            Text(displayName)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(muted ? P.ink3 : P.ink)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-
-                            ScreenLookTactileButton(
-                                symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                                variant: .subtle,
-                                isActive: muted,
-                                tint: muted ? P.cutaway : nil,
-                                accessibilityLabelText: muted ? "Unmute \(displayName)" : "Mute \(displayName)"
-                            ) {
-                                onTogglePeerMute(peer.id)
-                            }
-                        }
-                    }
-                }
-
-                if peers.count > 4 {
-                    ScrollView(.vertical, showsIndicators: true) {
-                        peerRows
-                    }
-                    .frame(maxHeight: 112)
-                } else {
-                    peerRows
+                    ForEach(peers, id: \.id) { line($0) }
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.card)
+    }
+
+    private func channel(_ name: String, symbol: String, off: String, isMuted: Binding<Bool>, volume: Binding<Double>, usual: Double) -> some View {
+        let isOff = isMuted.wrappedValue || volume.wrappedValue <= 0.001
+        return GridRow {
+            ScreenLookTactileButton(symbol: isOff ? off : symbol, variant: .subtle, isActive: isOff, tint: isOff ? P.cutaway : nil,
+                                    tooltip: isOff ? "Turn on" : "Mute", accessibilityLabelText: isOff ? "Turn \(name) on" : "Mute \(name)") {
+                isMuted.wrappedValue = !isOff
+                if isOff, volume.wrappedValue <= 0.01 { volume.wrappedValue = usual }
+            }
+            Text(name).font(T.body).foregroundStyle(P.ink)
+            ScreenLookTactileSlider(value: Binding { isOff ? 0 : volume.wrappedValue } set: { next in
+                volume.wrappedValue = max(0, min(1, next))
+                isMuted.wrappedValue = next <= 0.001
+            }, in: 0...1, compact: true, muted: isOff, accessibilityLabel: "\(name) volume")
+                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in onInteractingChanged(true) }.onEnded { _ in onInteractingChanged(false) })
+        }
+    }
+
+    private func line(_ peer: ActorSeen) -> some View {
+        let isQuiet = mutedActorIDs.contains(peer.id) || mutedActorIDs.contains(peer.name.lowercased())
+        let short = ActiveActors.shortName(for: peer.name), name = short.isEmpty ? peer.name : short
+        return ScreenLookMenuRow(label: name, mark: AnyView(LivingActorAvatar(actorId: peer.id, size: Self.face, showCornerBadge: false)),
+                                 trailingSymbol: isQuiet ? "speaker.slash.fill" : "speaker.wave.2.fill") { onTogglePeerMute(peer.id) }
+            .accessibilityLabel(isQuiet ? "Let \(name) speak" : "Mute \(name)")
     }
 }
 
