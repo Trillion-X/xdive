@@ -24,8 +24,13 @@ public extension IconButton {
         tooltipShortcut: String? = nil, accessibilityLabelText: String? = nil, action: @escaping () -> Void
     ) {
         let words = title.flatMap { $0.isEmpty ? nil : $0 }
-        self.init(name: accessibilityLabelText ?? words ?? tooltip ?? "Button", symbol: symbol, title: words, shortcut: shortcut,
-                  variant: variant, isActive: isActive, isOpen: isOpen, opensMenu: opensMenu, isBusy: isBusy, tint: tint,
+        // A lone symbol keeps its hit area. Only controls with words need the raised face.
+        let alone = words == nil && symbol != nil && variant == .subtle
+        let selected = alone && (isActive || isOpen)
+        let name = accessibilityLabelText ?? words ?? tooltip ?? "Button"
+        self.init(name: selected ? name + ", selected" : name, symbol: symbol, title: words, shortcut: shortcut,
+                  variant: variant, isActive: !alone && isActive, isOpen: !alone && isOpen, opensMenu: opensMenu, isBusy: isBusy,
+                  tint: tint ?? (selected ? Theme.Palette.canopy : nil),
                   fillsWidth: fillsWidth, truncates: truncates, tooltip: tooltip, tooltipShortcut: tooltipShortcut,
                   minWidth: minWidth.map { Double($0) }, action: action)
     }
