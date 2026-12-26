@@ -64,8 +64,14 @@ public final class ScreenLayerPanel: NSPanel {
         didSet { OwnWindows.set(windowNumber, ignoresMouseEvents: ignoresMouseEvents) }
     }
 
+    /// The last press here was xDive's own, for an AI. No AI answers a question, also not with the pen out.
+    private(set) var isPressedByAI = false
+
     public override func sendEvent(_ event: NSEvent) {
-        if !allowKeyFocus && OverlayPanel.dropsInjected(event.type, event.cgEvent) { return }
+        let isOurs = OverlayPanel.dropsInjected(event.type, event.cgEvent), isKey = [.keyDown, .keyUp, .flagsChanged].contains(event.type)
+        if [.keyDown, .leftMouseDown].contains(event.type) { isPressedByAI = isOurs }
+        // With the pen out only its keys come through: what you say is written that way, too.
+        if isOurs && !(allowKeyFocus && isKey) { return }
         super.sendEvent(event)
     }
 
@@ -259,6 +265,12 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     func given(_ id: String, to who: [String: String]) {
         guard let id = Self.encodeJSONString(id), let actor = Self.encodeJSON(who) else { return }
         evaluateInAll("window.xdiveLayerBridge?.given(\(id),\(actor));")
+    }
+
+    /// The service took this answer. Its own word to the page may not get there: the page of the app itself has no line to the service.
+    func answered(_ decision: [String: Any]) {
+        guard let decision = Self.encodeJSON(decision) else { return }
+        evaluateInAll("window.xdiveLayerBridge?.answered(\(decision));")
     }
 
     /// Nobody has it yet, so the button is there for it again.
@@ -966,6 +978,8 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         let payload = dict["payload"] as? [String: Any] ?? [:]
 
         switch type {
+        case "decision:respond" where hosts.contains { $0.webView === webView && $0.panel.isPressedByAI }:
+            return
         case "decision:places":
             guard !hidden, let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
             questions(payload["cards"] as? [[String: Any]] ?? [], on: idx)

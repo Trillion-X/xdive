@@ -419,6 +419,7 @@ extension AppState {
         if !answered, let place, let targetDecision, !pendingDecisions.contains(where: { $0.id == decisionID }) {
             pendingDecisions.insert(targetDecision, at: min(place, pendingDecisions.count))
         }
+        if answered, let decision = reply?["decision"] as? [String: Any] { overlay.screenLayer.answered(decision) }
         return answered
     }
 

@@ -12,6 +12,8 @@ import type { BridgeEvent, Saving } from './types.ts';
 export interface LiveTransportCallbacks {
   onServerSnapshot: (snapshot: Record<string, unknown>) => void;
   onServerMessage: (message: Record<string, unknown>) => void;
+  /** The line to the service broke, or is back. */
+  onLine: (isThere: boolean) => void;
 }
 
 export class LiveBridgeTransport {
@@ -106,6 +108,7 @@ export class LiveBridgeTransport {
     try {
       const ws = new WebSocket(this.wsUrl);
       this.ws = ws;
+      ws.addEventListener('open', () => this.callbacks.onLine(true));
       ws.addEventListener('message', (ev) => {
         try {
           const parsed = JSON.parse(String(ev.data)) as Record<string, unknown>;
@@ -119,6 +122,7 @@ export class LiveBridgeTransport {
       ws.addEventListener('close', () => {
         if (this.ws === ws) this.ws = null;
         if (!this.closed) {
+          this.callbacks.onLine(false);
           this.reconnectTimer = window.setTimeout(() => this.connectWs(), 2000);
         }
       });

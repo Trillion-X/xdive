@@ -160,6 +160,28 @@ import WebKit
         #expect(!refused(point), "a page from an unplugged screen cannot take a press")
     }
 
+    @MainActor @Test func noAIAnswersAQuestionAlsoNotWithThePenOut() throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        let panel = try #require(layer.hostedPanels.first), web = try #require(layer.hostedWebViews.first)
+        var answers = 0
+        layer.onBridgeEvent = { type, _ in if type == "decision:respond" { answers += 1 } }
+        layer.setInteractive(true)
+        let click = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 10, y: 10), mouseButton: .left))
+        let key = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true))
+        for event in [click, key] {
+            for (isAI, count) in [(true, 0), (false, 1)] {
+                event.setIntegerValueField(.eventSourceUserData, value: isAI ? Xdive.eventTag : 0)
+                answers = 0
+                panel.sendEvent(try #require(NSEvent(cgEvent: event)))
+                layer.handleScriptMessage(body: ["type": "decision:respond", "payload": ["item_id": "ask", "choice_id": "Tea"]], from: web)
+                #expect(answers == count, "\(event.type) \(isAI)")
+            }
+        }
+    }
+
     @MainActor @Test func theBundledPageProtectsTheVisiblePartOfAQuestionUntilHidden() async throws {
         let layer = ScreenLayerHostController()
         layer.opensWindows = false
@@ -176,6 +198,13 @@ import WebKit
         _ = try await web.evaluateJavaScript(put + "0")
         for _ in 0..<100 where !protected() { try await Task.sleep(for: .milliseconds(10)) }
         #expect(protected() && !layer.isInteractive)
+        // This page has no line to the service: the app tells it that the answer is taken.
+        layer.answered(["item_id": "ask", "status": "Tea", "chosen_id": "Tea"])
+        for _ in 0..<100 where protected() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!protected())
+        _ = try await web.evaluateJavaScript("window.xdiveLayerBridge.answered({ item_id: 'ask', status: 'pending' })")
+        for _ in 0..<100 where !protected() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(protected())
         layer.hide()
         #expect(!protected())
         layer.handleScriptMessage(body: ["type": "decision:places", "payload": ["cards": [card]]], from: web)

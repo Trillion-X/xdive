@@ -255,6 +255,54 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     assert.equal(await at({ x: -3000, y: 0, width: 5000, height: 3000 }), 0, 'over the whole screen, its answers beside it');
     assert.equal(await at({ x: 0, y: 0, width: 5000, height: 3000 }), 1, 'just as big, and you can answer it');
     assert.equal(await at({}, 0.2), 0, 'as good as invisible');
+    // The slider of a layer changes what you see in place.
+    const fade = (opacity) => panel.page.evaluate((seen) => window.xdiveLayerBridge.setLayerOpacity('/workspace/default', seen), opacity);
+    const held = async () => (await panel.told('decision:places')).at(-1).cards.length;
+    await fade(1);
+    await panel.page.waitForFunction(() => window.told.filter((one) => one.type === 'decision:places').at(-1).payload.cards.length === 1);
+    await fade(0.2);
+    assert.equal(await held(), 0, 'faded away');
+    assert.equal(await at({ crop: { x: 0, y: 0, width: 1, height: 0.2 } }), 1);
+    const button = panel.page.locator(card('ask', '[data-decision-choice="Coffee"]')), box = await button.boundingBox();
+    const isHit = () => button.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [box.x + box.width / 2, box.y + box.height / 2]);
+    assert.ok(await isHit(), 'what crops a picture never hides an answer');
+    // The page grows smaller, and the answers are beside it.
+    await panel.page.setViewportSize({ width: SCREEN.width, height: 80 });
+    await panel.page.waitForFunction(() => window.told.filter((one) => one.type === 'decision:places').at(-1).payload.cards.length === 0);
+    await panel.close();
+  });
+
+  it('a waiting question lies above the other cards while the pen is away', async () => {
+    const cover = note('cover', 60, 40, { width: 500, height: 400, z_index: 900 });
+    const panel = await inApp(emptyService({ items: [question(), cover] }), false);
+    const tea = panel.page.locator(card('ask', '[data-decision-choice="Tea"]'));
+    await tea.waitFor();
+    const isAbove = () => panel.page.evaluate(() => {
+      const [ask, over] = ['ask', 'cover'].map((id) => Number(getComputedStyle(document.querySelector(`.sl-item-card[data-item-id="${id}"]`)).zIndex) || 0);
+      return ask > over;
+    });
+    assert.ok(await isAbove());
+    await tea.click();
+    assert.equal((await panel.told('decision:respond')).length, 1);
+    await panel.state(() => window.xdiveLayerBridge.setInteractive(true));
+    assert.ok(!await isAbove(), 'with the pen out everything lies where you put it');
+    await panel.close();
+  });
+
+  it('a question holds your pointer only while somebody takes the answer', async () => {
+    const panel = await inApp(emptyService({ items: [question()] }), false);
+    const held = async () => (await panel.told('decision:places')).at(-1)?.cards.length;
+    await panel.page.locator(card('ask', '[data-decision-choice="Tea"]')).waitFor();
+    assert.equal(await held(), 1);
+    await panel.state(() => window.sockets[0].dispatchEvent(new Event('close')));
+    assert.equal(await held(), 0, 'the service is away');
+    await panel.page.waitForFunction(() => window.sockets.length === 2);
+    await panel.state(() => window.sockets[1].dispatchEvent(new Event('open')));
+    assert.equal(await held(), 1, 'and back');
+    // The app says that the answer is taken, also when the service's own word doesn't get here.
+    await panel.state(() => window.xdiveLayerBridge.answered({ item_id: 'ask', status: 'Tea', chosen_id: 'Tea' }));
+    assert.equal(await held(), 0);
+    await panel.page.locator('.sl-a2ui-decision.is-resolved').waitFor();
     await panel.close();
   });
 

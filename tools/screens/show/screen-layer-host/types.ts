@@ -460,6 +460,8 @@ export interface XdiveLayerBridge {
   drawing(): Promise<Given | null>;
   /** This AI has it now. */
   given(id: string, who: Receiver): void;
+  /** The service took your answer to a question. The app tells it too, for a page that has no line to the service just now. */
+  answered(decision: Record<string, unknown>): void;
   /** Nobody has it: it's yours to give again. */
   notGiven(id: string): void;
   /** This page can be seen under the drawing, so that one is to change. */

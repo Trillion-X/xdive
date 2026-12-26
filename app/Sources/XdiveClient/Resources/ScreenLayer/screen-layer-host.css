@@ -286,6 +286,9 @@ body {
 .sl-root[data-interactive=false] .sl-item-card {
   pointer-events: none !important;
 }
+.sl-root[data-interactive=false] .sl-item-card[data-waiting] {
+  z-index: 2147483000 !important;
+}
 .sl-item-card[data-waiting] {
   min-width: 280px;
   min-height: 200px;

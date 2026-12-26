@@ -111,6 +111,8 @@ import type {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PRESSED = '.sl-toolbar-shell, .sl-inline-text-editor, .sl-item-header, .sl-item-resize, button, a, input, textarea, select, [contenteditable="true"]';
+/** Nobody answers a question they can hardly see. */
+const HARDLY_SEEN = 0.5;
 const WAITING_MIN_WIDTH = 280;
 const WAITING_MIN_HEIGHT = 200;
 const TOOLBAR_STORAGE_KEY = 'sl:toolbar-placement:v1';
@@ -311,6 +313,9 @@ export class ScreenLayerHostApp {
   private questions: HTMLElement[] = [];
   private lastPlaces = '[]';
   /** The answers are drawn a moment after their card. */
+  private isCutOff = false;
+  private drawnAnew = 0;
+  private looksAgain = 0;
   private drawn = new MutationObserver(() => this.reportQuestions());
   /** What is open at a card: one thing, at one card. */
   private openAt: { id: string; what: 'more' | 'why' | 'comments' } | null = null;
@@ -590,13 +595,20 @@ export class ScreenLayerHostApp {
     this.transport = new LiveBridgeTransport({
       onServerSnapshot: (snap) => this.applyStatePatch(snap, true),
       onServerMessage: (msg) => this.handleServerMessage(msg),
+      onLine: (isThere) => {
+        this.isCutOff = !isThere;
+        this.reportQuestions();
+      },
     });
 
     this.wireViewportInput();
     this.takePen(this.state.selectedToolId);
     this.drawings.drawingIsOpen(initialInteractive);
     this.lookAtInk();
-    window.addEventListener('resize', () => this.lookAtInk());
+    window.addEventListener('resize', () => {
+      this.lookAtInk();
+      this.reportQuestions();
+    });
     this.updatePointerMode();
     this.renderAll();
     this.transport.start();
@@ -1876,10 +1888,10 @@ export class ScreenLayerHostApp {
       l.path === path ? { ...l, opacity: clamped } : l,
     );
 
-    // Crossing 0 <-> >0 adds or removes item nodes; otherwise update their opacity in-place
+    // Crossing 0 <-> >0 adds or removes item nodes, and crossing half a question's hold on your pointer; otherwise update their opacity in-place
     // so dragging the range slider stays smooth without destroying the input mid-drag.
     this.renderMarks();
-    if ((prevOpacity === 0) !== (clamped === 0)) {
+    if ((prevOpacity === 0) !== (clamped === 0) || (prevOpacity < HARDLY_SEEN) !== (clamped < HARDLY_SEEN)) {
       this.renderItems();
     } else {
       const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(path) : path.replace(/"/g, '\\"');
@@ -3206,15 +3218,21 @@ export class ScreenLayerHostApp {
   /** The app adds this display's origin. Never send the same places twice. */
   private reportQuestions(): void {
     if (!this.screen || (!this.questions.length && this.lastPlaces === '[]')) return;
-    const cards = this.questions.flatMap((card) => {
+    // A card that is drawn anew gets its answers a moment later, and keeps its place until then.
+    const before = JSON.parse(this.lastPlaces || '[]') as { id: string }[];
+    const isFresh = performance.now() - this.drawnAnew < 1000;
+    // While the service is away nobody takes an answer.
+    const cards = (this.isCutOff ? [] : this.questions).flatMap((card) => {
+      if (isFresh && !card.querySelector('.sl-a2ui-decision')) return before.filter((one) => one.id === card.dataset.itemId);
       const { x, y, width, height } = card.getBoundingClientRect();
-      const isWhole = x >= 0 && y >= 0 && x + width <= innerWidth && y + height <= innerHeight;
-      // One that lies partly beside the screen takes your pointer only while you can reach an answer on it.
-      const reach = isWhole ? [card] : [...card.querySelectorAll('[data-decision-choice]:enabled')];
-      if (!width || !height || !reach.some((one) => {
-        const at = one.getBoundingClientRect();
-        return meet([0, 0, innerWidth, innerHeight], [at.x, at.y, at.width, at.height]);
-      })) return [];
+      // It takes your pointer only while you can reach an answer on it: not one beside the screen, and not one that is scrolled away.
+      const screen = new DOMRect(0, 0, innerWidth, innerHeight);
+      const canReach = [...card.querySelectorAll('[data-decision-choice]:enabled')].some((one) => {
+        const at = one.getBoundingClientRect(), [left, top] = [at.x + at.width / 2, at.y + at.height / 2];
+        return at.width > 0 && [screen, card.getBoundingClientRect(), one.parentElement!.getBoundingClientRect()]
+          .every((place) => left >= place.left && left <= place.right && top >= place.top && top <= place.bottom);
+      });
+      if (!canReach) return [];
       return [{ id: card.dataset.itemId, x, y, width, height }];
     });
     const places = JSON.stringify(cards);
@@ -3270,6 +3288,9 @@ export class ScreenLayerHostApp {
     }
     this.itemCleanups = [];
     this.questions = [];
+    this.drawnAnew = performance.now();
+    window.clearTimeout(this.looksAgain);
+    this.looksAgain = window.setTimeout(() => this.reportQuestions(), 1100);
     this.drawn.disconnect();
     this.itemsLayerEl.innerHTML = '';
 
@@ -3470,7 +3491,8 @@ export class ScreenLayerHostApp {
           },
         });
         if (cleanup) this.itemCleanups.push(cleanup);
-        if (body.dataset.waiting && !isSingleFocusHidden && effectiveAlpha >= 0.5) {  // nobody answers what they can hardly see
+        if (body.dataset.waiting && !isSingleFocusHidden && effectiveAlpha >= HARDLY_SEEN) {
+          body.style.clipPath = '';  // its answers are always there to press
           card.dataset.waiting = 'true';
           this.questions.push(card);
           this.drawn.observe(body, { childList: true, subtree: true });
@@ -3973,13 +3995,17 @@ export class ScreenLayerHostApp {
     }
   }
 
+  private answered(decision: Record<string, unknown>): void {
+    this.readDecision(decision);
+    this.renderItems();
+  }
+
   private handleServerMessage(msg: Record<string, unknown>): void {
     const type = String(msg.type ?? '');
     if (type === 'state' && msg.state && typeof msg.state === 'object') {
       this.applyStatePatch(msg.state as Record<string, unknown>, true);
     } else if ((type === 'decision:resolved' || type === 'decision:updated') && msg.decision && typeof msg.decision === 'object') {
-      this.readDecision(msg.decision as Record<string, unknown>);
-      this.renderItems();
+      this.answered(msg.decision as Record<string, unknown>);
     } else if (type === 'mark:operation' && msg.operation && typeof msg.operation === 'object') {
       this.appendOperation(msg.operation as Record<string, unknown>, true);
     } else if (type === 'mark:style' && msg.style && typeof msg.style === 'object') {
@@ -4692,6 +4718,7 @@ export class ScreenLayerHostApp {
         this.drawings.given(id, who);
         this.renderChrome();
       },
+      answered: (decision) => this.answered(decision),
       notGiven: (id) => this.drawings.notGiven(id),
       drawnOn: (id, page) => this.drawings.drawnOn(id, page),
       stands: (id, version) => this.drawings.stands(id, version),

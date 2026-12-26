@@ -43,6 +43,11 @@ body {
   pointer-events: none !important;
 }
 
+/* With the pen away a waiting question lies above the other cards: a press on what covers it would answer what you can't see. */
+.sl-root[data-interactive="false"] .sl-item-card[data-waiting] {
+  z-index: 2147483000 !important;
+}
+
 /* Waiting questions stay wide and tall enough for their answers. */
 .sl-item-card[data-waiting] {
   min-width: 280px;
