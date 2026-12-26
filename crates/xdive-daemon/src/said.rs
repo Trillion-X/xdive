@@ -4,9 +4,12 @@
 use crate::hub_ops::NOBODY;
 use crate::state::DaemonState;
 use serde_json::{json, Map, Value};
+use std::time::Instant;
 
 /// One line, and how it came.
 pub struct Said<'a> {
+    pub called_by_name: bool,
+    pub room: &'a [String],
     pub text: &'a str,
     pub modality: &'a str,
     /// The connection it came over. None is the person at this computer.
@@ -27,11 +30,19 @@ impl DaemonState {
     /// so does every line said hands free to nobody in particular: it never wakes an AI that takes turns.
     pub fn whom_it_reaches(&self, said_to: &[String], row: &Value) -> (Vec<String>, bool) {
         let meant = if said_to.is_empty() { self.targeted_actor_ids_snapshot() } else { said_to.to_vec() };
+        self.reaches(meant, row)
+    }
+
+    pub(crate) fn reaches(&self, meant: Vec<String>, row: &Value) -> (Vec<String>, bool) {
         let for_somebody = !meant.is_empty();
         let mut reaches = if for_somebody { meant } else { self.collect_broadcast_actor_targets(None) };
         reaches.retain(|who| who != NOBODY);
         if row["route_only_to_live_stream_capable"] == true || (row["vad_auto_endpoint"] == true && !for_somebody) {
             reaches.retain(|who| self.peer_supports_live_stream(who));
+        }
+        if !for_somebody && row["vad_auto_endpoint"] != true {
+            reaches = self.newest_first(reaches);
+            reaches.truncate(3);
         }
         (reaches, for_somebody)
     }
@@ -75,10 +86,13 @@ impl DaemonState {
             event.insert("id".to_string(), json!(id));
         }
         let _ = self.append_or_update_desk_event(&event);
-        let dispatched = if targets.is_empty() { Vec::new() } else { self.tell(&words, targets, said.wakes.then_some(modality)) };
+        let dispatched = if from.is_none() {
+            self.tell_each(said, targets)
+        } else if targets.is_empty() { Vec::new() } else { self.tell(&words, targets, said.wakes.then_some(modality)) };
         let unreachable: Vec<&Value> = dispatched.iter().filter(|told| told["mode"] == "setup_required" || told["mode"] == "inbox_only").collect();
         let problem = match unreachable.first() {
             Some(told) => Some(self.why_not(told)),
+            None if targets.is_empty() && said.room.len() > 1 && !said.answered => crate::wake::load_default_rules()["for_nobody"].as_str().map(String::from),
             None => (targets.is_empty() && !said.answered).then(|| self.why_nobody_got_it()),
         };
         let mut told = json!({
@@ -97,6 +111,55 @@ impl DaemonState {
         };
         self.broadcast_ws(&with(json!({ "type": "room:message_delivered", "text": said.text, "modality": modality, "broadcast": said.for_all })));
         with(json!({ "ok": true, "dispatched": dispatched, "engine": "rust" }))
+    }
+
+    fn tell_each(&self, said: &Said, targets: &[String]) -> Vec<Value> {
+        let when = Instant::now();
+        let people = if said.room.is_empty() { targets } else { said.room };
+        let keys = self.room_keys(people);
+        let takers = self.room_keys(targets);
+        let mut lines = vec![said.text.to_string(); targets.len()];
+        if people.len() > 1 && !targets.is_empty() {
+            let rules = crate::wake::load_default_rules();
+            let listed = self.list_actors(None);
+            let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
+            let names: Vec<_> = people.iter().map(|id| {
+                let row = crate::chats::who_is(rows, id).unwrap_or(&Value::Null);
+                let name = row["name"].as_str().unwrap_or(id);
+                (name, crate::chats::introduced(name, "", &crate::chats::program_and_chat(row, &[]).1))
+            }).collect();
+            let room = self.room();
+            for (key, line) in takers.iter().zip(&mut lines) {
+                let mut others = Vec::new();
+                let mut asked = Vec::new();
+                for (other, (name, title)) in keys.iter().zip(&names).filter(|(other, _)| *other != key) {
+                    if others.len() < 8 { others.push(title.clone()); }
+                    if takers.contains(other) { asked.push(*name); }
+                }
+                let fill = |field: &str, slot: &str, value: String| rules[field].as_str().unwrap_or_default().replace(slot, &value);
+                if names.len() > 9 { others.push(fill("more_in_room", "{count}", (names.len() - 9).to_string())); }
+                let before = room.before(key);
+                let ending = |field: &str| rules[field].as_str().unwrap_or_default().to_string();
+                let values = std::collections::HashMap::from([
+                    ("words".into(), said.text.to_string()), ("others".into(), others.join(", ")),
+                    ("called".into(), if said.called_by_name { ending("called_by_name") } else { String::new() }),
+                    ("ending".into(), if said.called_by_name { String::new() } else { ending("not_called") }),
+                    ("asked".into(), if asked.is_empty() { String::new() } else { fill(if asked.len() == 1 { "asked_also" } else { "asked_too" }, "{names}", asked.join(", ")) }),
+                    ("before".into(), if before.is_empty() { before } else { fill("said_before", "{lines}", before) }),
+                ]);
+                *line = crate::wake::interpolate_template(rules["in_a_room"].as_str().unwrap_or("{words}"), &values, true);
+            }
+        }
+        if said.modality == "voice" { self.said_in_room(said.text, keys, when); }
+        let mut dispatched = Vec::new();
+        for ((target, key), line) in targets.iter().zip(takers).zip(lines) {
+            let told = self.tell(&line, std::slice::from_ref(target), said.wakes.then_some(said.modality));
+            if !told.iter().any(|t| matches!(t["mode"].as_str(), Some("setup_required" | "inbox_only" | "skipped_kicked"))) {
+                self.told_in_room(key, when);
+            }
+            dispatched.extend(told);
+        }
+        dispatched
     }
 
     /// What somebody who is here is called.
@@ -137,7 +200,7 @@ mod tests {
         let comes = |id: &str, name: &str| state.register_present(id, json!({ "name": name }).as_object().unwrap()).unwrap();
         let reaches = |named: &[&str], mode: &str| {
             let (whom, for_somebody) = state.whom_it_reaches(&named.iter().map(|who| who.to_string()).collect::<Vec<_>>(), &state.capture_mode(mode));
-            let said = Said { text: "What did you find?", modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false };
+            let said = Said { called_by_name: false, room: &[], text: "What did you find?", modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false };
             let told = state.hand_over(&said, &whom);
             (whom.join(" "), for_somebody, told["error"].as_str().unwrap_or("").to_string())
         };
@@ -163,7 +226,7 @@ mod tests {
             assert!(reaches_nobody());
         }
         // Somebody is chosen and here, and nothing can wake them: their words wait, and that is said.
-        let said = Said { text: "What did you find?", modality: "voice", from: None, event_id: None, for_all: false, wakes: true, answered: false };
+        let said = Said { called_by_name: false, room: &[], text: "What did you find?", modality: "voice", from: None, event_id: None, for_all: false, wakes: true, answered: false };
         let told = state.hand_over(&said, &["bot-two".to_string()]);
         assert_eq!((&told["delivered"], &told["error"]), (&json!(false), &json!("Two didn't get this yet: xDive can't wake it. It hears it the next time it listens.")));
         // An AI app whose own command isn't on this computer hears it then, too. An AI that is only a command never does.

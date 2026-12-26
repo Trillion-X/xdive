@@ -6062,8 +6062,9 @@ mod tests {
         assert_eq!(asked, ["", "\"Is it done?\" ->"], "it gets ready while they talk, and thinks once, in the pause");
         assert_eq!(says(&[&emma], "Hmm, let me look!", |_| {}, 700), None, "the same twice in a row");
         assert_eq!(thought_of.try_iter().filter(|(_, asked)| !asked.is_empty()).count(), 2, "it tried another way");
-        assert_eq!(says(&[&emma, &max], "Let me see.", |_| {}, 700), None, "several got it, and nobody speaks for all");
-        assert_eq!(thought_of.try_iter().count(), 0);
+        assert_eq!(says(&[&max, &emma], "Let me see.", |_| {}, 5_000), said("Let me see."), "of several, the one they talked with last");
+        assert_eq!(says(&[&emma], "Hm, let me look.", |_| {}, 5_000), said("Hm, let me look."));
+        thought_of.try_iter().count();
         let has_answered = |state: &DaemonState| {
             state.tts_echo().mark_tts_started("Yes, since noon.", 1);
             state.tts_echo().mark_tts_stopped();

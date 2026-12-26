@@ -779,7 +779,7 @@ impl FastReplyClient {
         let trimmed_user_text = decision.text.trim();
         let row = state.capture_mode(capture_mode);
         let hands_free = row["vad_auto_endpoint"] == true;
-        let (actors_woken, for_somebody) = state.whom_it_reaches(&decision.target_actors, &row);
+        let (actors_woken, for_somebody) = state.reaches(decision.target_actors.clone(), &row);
         let own_voice = |adapter: Option<&str>| {
             state.voice_runtime().resolve_voice_engine_entry(adapter).filter(|engine| hands_free && engine["wire_dialect"] == "local_cascade_inproc")
         };
@@ -788,7 +788,7 @@ impl FastReplyClient {
         let mut dispatched = Value::Null;
         if !trimmed_user_text.is_empty() {
             let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
-            let said = crate::said::Said { text: &decision.text, modality: "voice", from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
+            let said = crate::said::Said { called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality: "voice", from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
             let mut told = state.hand_over(&said, &actors_woken);
             if row["first_words"] == true {
                 state.says_first_words(&told, trimmed_user_text);

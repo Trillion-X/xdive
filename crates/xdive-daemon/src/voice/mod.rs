@@ -24,6 +24,7 @@ pub mod own_voice_echo;
 pub mod own_voice_level;
 pub mod parakeet_stt;
 pub mod ring_buffer;
+pub(crate) mod room;
 pub mod session_ws;
 pub mod smart_turn;
 pub mod speaker_gate;

@@ -645,6 +645,64 @@ pub fn find_name_match(candidate: &str, text: &str) -> Option<usize> {
     None
 }
 
+fn sound(word: &str) -> Vec<u8> {
+    let mut w: String = word.to_lowercase().chars().filter(char::is_ascii_lowercase).collect();
+    for (a, b) in [
+        ("ph", "f"), ("gh", "g"), ("rh", "r"), ("wh", "w"), ("ck", "k"), ("sch", "S"), ("sh", "S"), ("ch", "C"),
+        ("tch", "C"), ("th", "T"), ("qu", "kw"), ("x", "ks"), ("ce", "se"), ("ci", "si"), ("c", "k"), ("z", "s"),
+        ("ee", "i"), ("ea", "i"), ("ie", "i"), ("ey", "i"), ("y", "i"), ("oo", "u"), ("ou", "u"), ("ow", "o"),
+        ("ai", "e"), ("ay", "e"), ("ah", "a"), ("oh", "o"), ("er", "a"), ("j", "J"), ("dg", "J"),
+    ] {
+        if w.contains(a) { w = w.replace(a, b); }
+    }
+    let mut sounds = w.into_bytes();
+    sounds.dedup();
+    sounds
+}
+
+fn far(a: &[u8], b: &[u8]) -> f64 {
+    let near = [b"bp", b"dt", b"gk", b"vf", b"mn", b"SC", b"Ss", b"Tt", b"Tf", b"JC", b"lr"];
+    let mut row: Vec<f64> = (0..=b.len()).map(|n| n as f64).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut last = std::mem::replace(&mut row[0], (i + 1) as f64);
+        for (j, y) in b.iter().enumerate() {
+            let cost = if x == y { 0.0 } else if b"aeiou".contains(x) && b"aeiou".contains(y) { 0.5 }
+                else if near.iter().any(|pair| pair.contains(x) && pair.contains(y)) { 0.6 } else { 1.0 };
+            let next = (row[j + 1].min(row[j]) + 1.0).min(last + cost);
+            last = std::mem::replace(&mut row[j + 1], next);
+        }
+    }
+    row[b.len()]
+}
+
+fn called_by_sound<'a>(active: &[&'a ActorEntry], text: &str) -> Option<&'a ActorEntry> {
+    if active.is_empty() { return None; }
+    let mut calls = Vec::new();
+    for sentence in text.split(['.', '!', '?', '…']) {
+        let words: Vec<_> = sentence.split(|c: char| !c.is_ascii_alphabetic() && c != '\'').filter(|w| !w.is_empty()).collect();
+        for (i, word) in words.iter().enumerate() {
+            if i < 2 || i + 2 >= words.len() { calls.push(sound(word)); }
+            if i + 1 < words.len() && (i == 0 || i + 2 == words.len()) {
+                calls.push(sound(&words[i..=i + 1].concat()));
+            }
+        }
+    }
+    let (mut best, mut called) = (0.8, None);
+    for actor in active {
+        let name = sound(&actor.name);
+        if name.len() < 3 { continue; }
+        for call in &calls {
+            let longer = name.len().max(call.len());
+            if name.len().abs_diff(call.len()) > longer / 5 { continue; }
+            let like = 1.0 - far(&name, call) / longer as f64;
+            if like > best || (like == best && called.is_none()) {
+                (best, called) = (like, Some(*actor));
+            }
+        }
+    }
+    called
+}
+
 pub fn classify_intent(text: &str, patterns: &IntentPatterns) -> IntentClassification {
     let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if cleaned.is_empty() {
@@ -937,6 +995,12 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
         }
         if let Some((pos, neg_len)) = best_hit {
             name_hits.push((pos, neg_len, actor));
+        }
+    }
+    if req.spoken && name_hits.is_empty() {
+        if let Some(actor) = called_by_sound(&active, &req.text) {
+            return finish("addressed", select_ack_mode(req, &intent, false, true),
+                vec![to_target(actor, "addressed_name")], Vec::new(), Vec::new(), false, "called_by_sound");
         }
     }
     name_hits.sort_by_key(|(pos, neg_len, _)| (*pos, *neg_len));
@@ -1672,6 +1736,25 @@ mod tests {
             use_config_triggers: true,
             fast_tier_policy: None,
             config: cfg,
+        }
+    }
+
+    #[test]
+    fn only_a_spoken_call_without_an_exact_name_is_heard_by_sound() {
+        let actors = vec![actor("a", "Kero", true, "socket"), actor("b", "Milo", true, "socket")];
+        let hears = |words: &str, spoken| {
+            let mut req = base_req(words, actors.clone(), load_shipped_config());
+            req.spoken = spoken;
+            req.addressed_only = true;
+            route_turn(&req).targets.into_iter().map(|t| t.id).collect::<Vec<_>>()
+        };
+        assert_eq!(hears("Cairo, how far are you?", true), ["a"]);
+        assert_eq!(hears("Ready? Hey My lo!", true), ["b"]);
+        assert_eq!(hears("Cairo, how far are you, Milo?", true), ["b"]);
+        assert!(hears("Cairo, how far are you?", false).is_empty());
+        for words in ["We visited Cairo on Tuesday.", "Can you see this?", "What time is it?",
+                      "The train is here.", "Please check the file.", "Thanks for the help."] {
+            assert!(hears(words, true).is_empty(), "{words}");
         }
     }
 

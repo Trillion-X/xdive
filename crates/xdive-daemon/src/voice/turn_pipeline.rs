@@ -634,6 +634,10 @@ pub struct TurnDecision {
     pub potion: Option<PotionClassification>,
     pub router_result: Option<Value>,
     pub router_us: u64,
+    #[serde(default)]
+    pub room: Vec<String>,
+    #[serde(default)]
+    pub called_by_name: bool,
     pub target_actors: Vec<String>,
 }
 
@@ -1507,6 +1511,8 @@ pub fn route_what_was_said_to(
             potion: None,
             router_result: None,
             router_us: t0.elapsed().as_micros() as u64,
+            room: chosen.to_vec(),
+            called_by_name: false,
             target_actors: Vec::new(),
         };
     }
@@ -1515,38 +1521,9 @@ pub fn route_what_was_said_to(
 
     // Build active actors list for libturn_router.dylib addressing
     let actors_val = state.list_actors(None);
-    let listeners = actors_val
-        .get("actors")
-        .cloned()
-        .unwrap_or_else(|| Value::Array(Vec::new()));
-
-    let router_req = json!({
-        "text": trimmed,
-        "fast_tier_policy": profile.fast_tier_policy,
-        "listeners": listeners,
-    });
-    let router_res = state.route_turn(&router_req).ok();
-
-    let named: Vec<String> = router_res
-        .as_ref()
-        .filter(|r| r["kind"] != "broadcast") // everybody is nobody in particular
-        .and_then(|r| {
-            r.get("targets")
-                .or_else(|| r.get("addressed"))
-                .and_then(|v| v.as_array())
-        })
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| {
-                    v.as_str()
-                        .map(String::from)
-                        .or_else(|| v.get("id").and_then(|x| x.as_str()).map(String::from))
-                        .or_else(|| v.get("name").and_then(|x| x.as_str()).map(String::from))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let target_actors = who_is_meant(actors_val["actors"].as_array().map_or(&[][..], Vec::as_slice), chosen, &named);
+    let rows = actors_val["actors"].as_array().map_or(&[][..], Vec::as_slice);
+    let router_res = state.spoken_route(rows, chosen, trimmed, Some(&profile.fast_tier_policy));
+    let (target_actors, called_by_name) = state.takers(rows, chosen, trimmed, router_res.as_ref(), true);
 
     // Evaluate final action combining mic-mute intent + backchannel guard + Potion ONNX classifier
     // + libturn_router + fast_tier_policy. Real sentences/feedback/questions (>= min_engaged_words
@@ -1672,6 +1649,8 @@ pub fn route_what_was_said_to(
         coalesce_grace_ms: profile.coalesce_grace_ms,
         profile: profile.profile_id.clone(),
         potion: potion_res,
+        room: chosen.to_vec(),
+        called_by_name,
         router_result: router_res,
         router_us: t0.elapsed().as_micros() as u64,
         target_actors,
@@ -1680,7 +1659,7 @@ pub fn route_what_was_said_to(
 
 /// Whom a line is for: whom the person had chosen, and of several those they name in it. A name that isn't among them is only talked about,
 /// unless none of those they chose is here.
-fn who_is_meant(rows: &[Value], chosen: &[String], named: &[String]) -> Vec<String> {
+pub(super) fn who_is_meant(rows: &[Value], chosen: &[String], named: &[String]) -> Vec<String> {
     let id_of = |who: &String| crate::chats::who_is(rows, who).and_then(|row| row["id"].as_str()).unwrap_or(who).to_string();
     let chosen: Vec<String> = chosen.iter().map(id_of).collect();
     let named: Vec<String> = named.iter().map(id_of).filter(|who| !crate::hub_ops::is_somebody(&chosen) || chosen.contains(who)).collect();

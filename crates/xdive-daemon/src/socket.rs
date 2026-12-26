@@ -1161,6 +1161,9 @@ pub fn dispatch_op(
             if !synthesize_only {
                 let speaker_id = client.or_else(|| said(&["actor_id", "speaker_id"])).unwrap_or("");
                 let speaker_name = name.as_deref().unwrap_or(if matches!(speaker_id, "" | "client") { "Peer" } else { speaker_id });
+                if !speaker_id.is_empty() {
+                    state.spoke_in_room(speaker_id, speaker_name, aloud);
+                }
                 let id = format!("say:{}", crate::state::now_epoch_ms());
                 state.broadcast_ws(&json!({ "type": "desk:event", "event": {
                     "id": id,
@@ -1270,16 +1273,24 @@ pub fn dispatch_op(
                     "engine": "rust",
                 }));
             }
+            let modality = req.get("modality").and_then(|v| v.as_str()).unwrap_or("text");
+            let (targets, called_by_name) = if modality == "voice" && !crate::surfaces_party::is_an_ai(client) {
+                state.who_takes(&allowed_targets, text)
+            } else {
+                (allowed_targets.clone(), false)
+            };
             let said = crate::said::Said {
+                called_by_name,
+                room: &allowed_targets,
                 text,
-                modality: req.get("modality").and_then(|v| v.as_str()).unwrap_or("text"),
+                modality,
                 from: client,
                 event_id: None,
                 for_all: !had_explicit_targets,
                 wakes: req.get("invoke_bridge").and_then(|v| v.as_bool()).unwrap_or(true),
                 answered: false,
             };
-            let mut resp = state.hand_over(&said, &allowed_targets);
+            let mut resp = state.hand_over(&said, &targets);
             if !skipped_kicked.is_empty() {
                 resp["skipped_kicked"] = json!(skipped_kicked);
             }

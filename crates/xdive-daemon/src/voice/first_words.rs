@@ -17,7 +17,7 @@ const TOO_LATE: Duration = Duration::from_secs(5);
 const VOICE_RESTS_AFTER: Duration = Duration::from_secs(60);
 
 /// Takes a page and what somebody said, and gives back a few words. When nothing was said yet it only gets ready.
-type Model = dyn Fn(&str, &str) -> Option<String> + Send + Sync;
+pub(super) type Model = dyn Fn(&str, &str) -> Option<String> + Send + Sync;
 
 /// Who thinks, about which words, whose turn it is, and what comes out.
 type Thought = (String, String, usize, mpsc::Receiver<Option<String>>);
@@ -50,6 +50,10 @@ impl FirstWords {
         *open(&self.model) = Arc::new(model);
     }
 
+    pub(super) fn model(&self) -> Arc<Model> {
+        Arc::clone(&open(&self.model))
+    }
+
     pub fn too_late(&self) -> usize {
         self.turn.fetch_add(1, Ordering::AcqRel) + 1
     }
@@ -57,7 +61,7 @@ impl FirstWords {
     /// `who` begins to think about these words.
     fn begins(&self, who: &str, said: &str) -> Thought {
         let (tells, words) = mpsc::channel();
-        let (model, last, turn) = (Arc::clone(&open(&self.model)), Arc::clone(&self.last), self.turn.load(Ordering::Acquire));
+        let (model, last, turn) = (self.model(), Arc::clone(&self.last), self.turn.load(Ordering::Acquire));
         let (name, about) = (who.to_string(), said.to_string());
         let _ = thread::Builder::new().name("xdive-first-words".into()).spawn(move || {
             crate::live_pictures::somebody_waits();
@@ -115,15 +119,23 @@ fn fit_to_say(words: &str, said: &str) -> Option<String> {
 }
 
 impl DaemonState {
-    /// The one AI they talk to, when its answer is to be heard.
-    fn who_answers_aloud(&self) -> Option<String> {
-        let mut chosen = self.targeted_actor_ids_snapshot();
-        (chosen.len() == 1 && crate::hub_ops::is_somebody(&chosen) && self.voice_runtime().speaks_replies()).then(|| chosen.remove(0))
+    /// Before a word is heard, get the likeliest voice ready.
+    fn who_answers_aloud(&self, said: Option<&str>) -> Option<String> {
+        let chosen = self.targeted_actor_ids_snapshot();
+        let who = if chosen.len() == 1 || (said.is_none() && !chosen.is_empty()) {
+            self.newest_first(chosen)
+        } else {
+            let listed = self.list_actors(None);
+            let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
+            let route = said.and_then(|words| self.spoken_route(rows, &chosen, words, None));
+            self.takers(rows, &chosen, said.unwrap_or_default(), route.as_ref(), false).0
+        };
+        who.into_iter().next().filter(|id| id != crate::hub_ops::NOBODY && self.voice_runtime().speaks_replies())
     }
 
     /// Somebody could talk to an AI from now on. Its voice says something that nobody hears, and then it is awake.
     pub fn wakes_its_voice(self: &Arc<Self>) {
-        let Some(who) = self.who_answers_aloud() else { return };
+        let Some(who) = self.who_answers_aloud(None) else { return };
         let mut woken = open(&self.first_words().woken);
         if woken.as_ref().is_some_and(|(whose, at)| *whose == who && at.elapsed() < VOICE_RESTS_AFTER) {
             return;
@@ -141,8 +153,8 @@ impl DaemonState {
         self.wakes_its_voice();
         let (state, turn) = (Arc::clone(self), self.first_words().too_late());
         let _ = thread::Builder::new().name("xdive-first-words-ready".into()).spawn(move || {
-            if let Some(who) = state.who_answers_aloud() {
-                let model = Arc::clone(&open(&state.first_words().model));
+            if let Some(who) = state.who_answers_aloud(None) {
+                let model = state.first_words().model();
                 model(&page(&state.called(&who).unwrap_or_default(), turn), "");
             }
         });
@@ -150,15 +162,15 @@ impl DaemonState {
 
     /// What somebody has said sounds finished. The one AI they talk to thinks of its first words, before it is sure that they are done.
     pub fn thinks_of_first_words(&self, said: &str) {
-        if let Some(who) = self.who_answers_aloud() {
-            self.first_words().think(&self.called(&who).unwrap_or_default(), said);
+        if let Some(who) = self.who_answers_aloud(Some(said.trim())) {
+            self.first_words().think(&self.called(&who).unwrap_or_default(), said.trim());
         }
     }
 
     /// The one who got it says them, unless somebody speaks already, or they talk on.
     pub fn says_first_words(self: &Arc<Self>, told: &Value, said: &str) {
-        let [one] = told["dispatched"].as_array().map_or(&[][..], Vec::as_slice) else { return };
-        if told["error"].is_string() || one["mode"] == "local_cascade_inproc" || !self.voice_runtime().speaks_replies() {
+        let Some(one) = told["dispatched"].as_array().and_then(|all| all.first()) else { return };
+        if matches!(one["mode"].as_str(), Some("local_cascade_inproc" | "setup_required" | "inbox_only" | "skipped_kicked")) || !self.voice_runtime().speaks_replies() {
             return;
         }
         let (state, who, said, since) = (Arc::clone(self), one["actor_id"].as_str().unwrap_or_default().to_string(), said.to_string(), now_epoch_ms());

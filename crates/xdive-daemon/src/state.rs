@@ -2181,6 +2181,7 @@ pub struct DaemonState {
     engines: NativeEngines,
     inner: Arc<RwLock<InnerState>>,
     litert_coreai: Arc<crate::litert_coreai::LiteRtHandle>,
+    pub(crate) room: Mutex<crate::voice::room::Room>,
     first_words: crate::voice::first_words::FirstWords,
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
@@ -2362,6 +2363,7 @@ impl DaemonState {
                 byo_models_store: init_byo_store,
             })),
             litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
+            room: Default::default(),
             first_words: Default::default(),
             tts_echo: Arc::clone(&tts_echo),
             voice_runtime: Arc::new(crate::voice::VoiceRuntime::new_with_config_path(
@@ -6004,7 +6006,7 @@ impl DaemonState {
     /// What a woken chat answered in writing stands beside its cursor, and with "Speak replies" on its first sentences are spoken
     /// (`answers` in `wake.json`). One that said something out loud itself since it was woken has answered already.
     fn say_its_answer(self: &Arc<Self>, actor_id: &str, answer: &str, woken_ms: i64, rules: &Value) {
-        if self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) {
+        if !answer.contains(char::is_alphanumeric) || self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) {
             return;
         }
         let most = rules["answers"]["spoken_letters"].as_u64().unwrap_or(240) as usize;
@@ -10032,6 +10034,16 @@ mod unit_tests {
             "y": 100.0
         });
         assert!(state.place_sticker(bad_req.as_object().unwrap(), "person").is_err());
+    }
+
+    #[test]
+    fn a_dash_is_neither_said_nor_shown() {
+        let (dir, state) = make_isolated_peer_state("dash");
+        let state = Arc::new(state);
+        let (_, events) = state.subscribe_ws();
+        state.say_its_answer("bot", " - ", now_epoch_ms(), &Value::Null);
+        assert!(events.recv_timeout(std::time::Duration::from_millis(150)).is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 
     fn make_isolated_peer_state(tag: &str) -> (PathBuf, DaemonState) {
