@@ -2854,6 +2854,16 @@
           ],
           "description": "The same key for this actor across connections and restarts."
         },
+        "connections": {
+          "description": "Every connection its chat has, and id is the one in use.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "lifecycle": {
           "type": [
             "string",
