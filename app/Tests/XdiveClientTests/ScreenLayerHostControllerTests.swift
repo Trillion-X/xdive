@@ -182,6 +182,38 @@ import WebKit
         #expect(!protected(), "a late message cannot bring a hidden panel back")
     }
 
+    @MainActor @Test func aConnectionGetsItsNameBeforeThePenEverComesOut() async throws {
+        let overlay = OverlayController(), layer = overlay.screenLayer
+        (overlay.opensWindows, layer.opensWindows) = (false, false)
+        let old = "mcp_rust_01_23", current = "mcp_rust_04_56"
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        let web = try #require(layer.hostedWebViews.first)
+        layer.syncPlacedItems([PlacedItem(item_id: "ask", space: "screen", kind: "decision", made_by: old,
+                                          payload: ["title": .string("Which drink?"), "choices": .array([.string("Tea"), .string("Coffee")])])])
+        func check(_ name: String) async throws {
+            let lines = "['.sl-item-meta', '.sl-a2ui-decision-subtitle'].map(s => document.querySelector(s)?.textContent ?? '')"
+            let expected = [name, name.isEmpty ? "Needs you" : name + " · Needs you"]
+            for _ in 0..<250 {
+                if try await web.evaluateJavaScript(lines) as? [String] == expected { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(try await web.evaluateJavaScript(lines) as? [String] == expected)
+        }
+        try await check("")
+        var actor = ActorSeen(id: current, name: "Helper", voice: nil, working_on: nil, speaking: false, sessionId: "chat", connections: [old])
+        overlay.cursors.know([actor], connected: [])
+        try await check("Helper")
+        let makers = try #require(layer.makers)
+        #expect(!layer.isInteractive && !makers.people.contains { $0.name == "Helper" })
+        #expect([old, current, "chat"].allSatisfy { makers.names[$0] == "Helper" })
+        actor.name = "Guide"
+        overlay.cursors.know([actor], connected: [])
+        try await check("Guide")
+        overlay.cursors.know([], connected: [])
+        try await check("")
+    }
+
     @MainActor
     @Test func allOverlayPanelsDefaultToReadOnlySharingWhileCaptureFilterControlsModelVisibility() {
         _ = NSApplication.shared

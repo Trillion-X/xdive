@@ -372,6 +372,7 @@ export interface MakersShown {
   others: boolean;
   by: Record<string, boolean>;
   people?: PersonHere[];
+  names?: Record<string, string>;
 }
 
 /** Somebody whose things are here. `makers`: the names they made them under. */

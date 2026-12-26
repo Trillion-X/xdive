@@ -20,7 +20,7 @@ import { XDIVE_A2UI_CATALOG_ID, renderA2uiWidget, type RenderA2uiWidgetOptions }
 import type { PlacedItemRecord, RecipeVersionNode } from './types.ts';
 
 export interface ItemRendererContext {
-  answer?: RenderA2uiWidgetOptions['answer'];
+  decision?: RenderA2uiWidgetOptions['decision'];
   actor: string;
   onPatchScreen: (itemId: string, ops: unknown[], actor: string, note: string) => RecipeVersionNode;
   onRevertScreen: (itemId: string, targetVersionId: string, actor: string) => RecipeVersionNode;
@@ -485,7 +485,7 @@ const RENDERER_TABLE: Record<string, RendererFn> = {
     return renderA2uiWidget(body, {
       item,
       actor: ctx.actor,
-      answer: ctx.answer,
+      decision: ctx.decision,
       onPatch: ctx.onPatchScreen,
       onRevert: ctx.onRevertScreen,
       onImproveRequested: ctx.onImproveRequested,

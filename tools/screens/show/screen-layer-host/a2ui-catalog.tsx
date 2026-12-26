@@ -3223,33 +3223,13 @@ const xdiveBuiltinCatalogRenderers = {
       const choices = Array.isArray(props.choices) ? props.choices : [];
       const sourceRefs = Array.isArray(props.sourceRefs) ? props.sourceRefs : [];
 
-      const rawMaker = toText(props.madeBy || props.workerId || '').trim();
-      const friendlyMaker = (() => {
-        if (!rawMaker) return '';
-        if (/\s/.test(rawMaker) && !/^(?:present:|actor:|worker[:_-]|t3-|cli:|mcp[:_-])/i.test(rawMaker)) {
-          return rawMaker;
-        }
-        const machine = /^(?:present:|actor:|worker[:_-]|t3-|cli:|mcp[:_-])/i.test(rawMaker)
-          || /[-_:][0-9a-f]{6,}$/i.test(rawMaker)
-          || /^[a-z0-9]+(?:[-_:][a-z0-9]+)+$/i.test(rawMaker);
-        if (!machine) return rawMaker;
-        let cleaned = rawMaker
-          .replace(/^(?:present:|actor:|worker[:_-]|t3-|cli:|mcp[:_-]|agent[:_-]|subagent[:_-])+/i, '')
-          .replace(/[-_:][0-9a-f]{6,}$/i, '');
-        if (cleaned.includes(':')) {
-          const parts = cleaned.split(':').filter(Boolean);
-          cleaned = parts[parts.length - 1] ?? cleaned;
-        }
-        cleaned = cleaned.replace(/[-_]+/g, ' ').trim();
-        return cleaned ? cleaned.replace(/\b[a-z]/g, (ch) => ch.toUpperCase()) : rawMaker;
-      })();
-
+      const maker = toText(props.madeBy ?? '').trim();
       const statusLabel = isResolved
         ? status.replace(/[-_]+/g, ' ').replace(/\b[a-z]/g, (ch) => ch.toUpperCase())
         : 'Needs you';
 
       const subtitleParts: string[] = [];
-      if (friendlyMaker) subtitleParts.push(friendlyMaker);
+      if (maker) subtitleParts.push(maker);
       subtitleParts.push(statusLabel);
       if (typeof props.confidence === 'number') {
         subtitleParts.push(`${Math.round(props.confidence * 100)}%`);

@@ -3241,6 +3241,7 @@ export class ScreenLayerHostApp {
         head: it.version_tree?.headId ?? '',
         cc: (this.state.commentsByItem[it.id] ?? []).length,
         data: it.data,
+        maker: this.nameOf(it.made_by, it.kind === 'decision'),
         answer: this.answers.get(it.id),
       })),
     });
@@ -3277,6 +3278,7 @@ export class ScreenLayerHostApp {
       const isSingleFocusTarget = singleFocusApplies && sf.focused_item_id === item.id;
       const isSingleFocusHidden = singleFocusApplies && sf.focused_item_id !== item.id;
 
+      const maker = this.nameOf(item.made_by, item.kind === 'decision');
       const isSticker = item.kind === 'sticker';
       const card = document.createElement('div');
       card.className = `sl-item-card${isSticker ? ' is-sticker' : ''}${this.state.selectedItemId === item.id ? ' is-selected' : ''}${isCollapsed ? ' is-collapsed-pill' : ''}${isItemLocked ? ' is-locked' : ''}${isSpotlightFocus ? ' is-spotlight-focus' : ''}${isSpotlightDimmed ? ' is-spotlight-dimmed' : ''}${isSingleFocusTarget ? ' is-single-focus-target' : ''}${isSingleFocusHidden ? ' is-single-focus-hidden' : ''}`;
@@ -3307,7 +3309,7 @@ export class ScreenLayerHostApp {
         pillBtn.type = 'button';
         pillBtn.className = 'sl-clutter-pill-btn';
         pillBtn.dataset.testid = 'collapsed-item-pill';
-        pillBtn.textContent = `${item.title || item.kind} · ${item.made_by}`;
+        pillBtn.textContent = [item.title || item.kind, maker].filter(Boolean).join(' · ');
         pillBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           if (!this.state.expandedItemIds.includes(item.id)) {
@@ -3333,10 +3335,9 @@ export class ScreenLayerHostApp {
 
       const meta = document.createElement('div');
       meta.className = 'sl-item-meta';
-      const maker = this.nameOf(item.made_by);
       const isNamed = Boolean(item.title) && item.title !== item.kind && item.title !== resolveScreenOrBoardKind(item.kind).label;
       meta.append(el('span', 'sl-item-title', {}, isNamed ? item.title! : maker));
-      if (isNamed && item.title !== maker) meta.append(el('span', 'sl-item-badge', {}, maker));
+      if (isNamed && maker && item.title !== maker) meta.append(el('span', 'sl-item-badge', {}, maker));
 
       const comments = this.state.commentsByItem[item.id] ?? [];
       const isOpen = this.openAt?.id === item.id ? this.openAt.what : null;
@@ -3428,7 +3429,7 @@ export class ScreenLayerHostApp {
       } else {
         const { rendererOwner, cleanup } = renderPlacedItemContent(body, item, {
           actor: this.state.actor,
-          answer: this.answers.get(item.id),
+          decision: item.kind === 'decision' ? { ...this.answers.get(item.id), madeBy: maker } : undefined,
           onPatchScreen: (id, ops, actor, note) => this.patchScreenItem(id, ops, actor, note),
           onRevertScreen: (id, targetId, actor) => this.revertScreenItem(id, targetId, actor),
           onImproveRequested: (id, prompt, headId) => {
@@ -3666,10 +3667,13 @@ export class ScreenLayerHostApp {
   }
 
   /** What somebody goes by: "actor:human" is you, "agent:juno" is Juno. */
-  private nameOf(maker: string): string {
-    const known = this.state.makers.people?.find((one) => one.makers.includes(maker));
-    if (known) return known.name;
+  private nameOf(maker: string, knownOnly = false): string {
+    const { names, people } = this.state.makers;
     if (this.isYours(maker)) return 'You';
+    if (knownOnly && names) return Object.hasOwn(names, maker) ? names[maker]! : '';
+    const known = people?.find((one) => one.makers.includes(maker));
+    if (known) return known.name;
+    if (knownOnly) return '';
     const last = (maker.split(':').pop() ?? '').replace(/[-_]+/g, ' ').trim();
     return last ? last[0]!.toUpperCase() + last.slice(1) : maker;
   }

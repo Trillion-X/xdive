@@ -162,12 +162,23 @@ public final class WhoseThings: ObservableObject {
 
     private func tellPanel() {
         let others = showsEverybodys
-        let known = cursors.actors.flatMap { [$0.id, $0.sessionId, $0.name].compactMap { $0 } } + settings.choices.keys + onPanel.map(\.by)
-            + Self.alsoYou + [yours()?.id].compactMap { $0 }
+        // A question can come over any connection of a chat, before the pen ever comes out.
+        var known = Set(settings.choices.keys).union(onPanel.map(\.by)).union(Self.alsoYou)
+        if let id = yours()?.id { known.insert(id) }
+        var names: [String: String] = [:]
+        for actor in cursors.actors {
+            let name = ActiveActors.shortName(for: actor.name)
+            var aliases = [actor.id, actor.name, name] + (actor.connections ?? [])
+            if let session = actor.sessionId { aliases.append(session) }
+            if actor.id.hasPrefix(LiveCursors.byChat) { aliases.append(String(actor.id.dropFirst(LiveCursors.byChat.count))) }
+            known.formUnion(aliases)
+            guard !ActiveActors.isInternalTransportID(actor.name) else { continue }
+            for alias in aliases where !alias.isEmpty && names[alias] == nil { names[alias] = name }
+        }
         let by = Dictionary(known.map { (CursorSettings.key($0), shows($0)) }, uniquingKeysWith: { first, _ in first }).filter { $0.value != others }
         panel.setMakers(.init(others: others, by: by, people: people.map {
             .init(id: $0.id, name: $0.name, isYou: $0.isYou, face: panel.isInteractive ? picture(of: $0.face) : "", shown: $0.isShown, makers: $0.makers.sorted())
-        }))
+        }, names: names))
     }
 
     /// While you draw, the bar shows the faces of those whose things are there.

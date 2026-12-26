@@ -421,7 +421,7 @@ export function buildLocalImprovePatch(recipe: unknown, prompt: string): unknown
 }
 
 export interface RenderA2uiWidgetOptions {
-  answer?: { status: string; chosenId?: string };
+  decision?: { madeBy: string; status?: string; chosenId?: string };
   item: PlacedItemRecord;
   actor: string;
   onPatch: (itemId: string, ops: unknown[], actor: string, note: string) => RecipeVersionNode;
@@ -573,7 +573,7 @@ export function renderA2uiWidget(container: HTMLElement, opts: RenderA2uiWidgetO
       const update = message.updateComponents as { components?: Record<string, unknown>[] } | undefined;
       for (const part of update?.components ?? []) {
         if (part.component !== 'DecisionCard') continue;
-        Object.assign(part, opts.answer);
+        Object.assign(part, opts.decision);
         if (waitingForAnswer(part.status, part.chosenId) && Array.isArray(part.choices) && part.choices.some((one) => one?.id && !one.disabled)) {
           container.dataset.waiting = 'true';
         }

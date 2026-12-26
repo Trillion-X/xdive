@@ -39,7 +39,7 @@ let browser;
 const emptyService = (also = {}) => ({ ops: [], items: [], posts: [], away: 0, ...also });
 
 /** The drawing page of one screen, opened as the app opens it. */
-async function open({ screen, service = emptyService(), query = '' } = {}) {
+async function open({ screen, service = emptyService(), query = '', interactive = true } = {}) {
   const context = await browser.newContext({ viewport: SCREEN });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
@@ -85,7 +85,7 @@ async function open({ screen, service = emptyService(), query = '' } = {}) {
     const file = path.join(BUILT, pathname.slice(1).replace('assets/', ''));
     return route.fulfill({ path: pathname !== '/' && fs.existsSync(file) ? file : path.join(BUILT, 'screen-layer-host.html') });
   });
-  await page.goto(`${ADDRESS}screen-layer-host.html?interactive=1${query}`);
+  await page.goto(`${ADDRESS}screen-layer-host.html?interactive=${Number(interactive)}${query}`);
   await page.waitForFunction(() => window.xdiveLayerBridge);
 
   const panel = {
@@ -137,9 +137,9 @@ async function open({ screen, service = emptyService(), query = '' } = {}) {
   return panel;
 }
 
-async function inApp(service) {
+async function inApp(service, interactive = true) {
   const whole = [0, 0, SCREEN.width, SCREEN.height];
-  const panel = await open({ screen: { here: whole, main: true, all: [whole] }, service });
+  const panel = await open({ screen: { here: whole, main: true, all: [whole] }, service, interactive });
   await panel.state(() => window.xdiveLayerBridge.setReceiver({ id: 'juno', name: 'Juno', face: '' }));
   return panel;
 }
@@ -237,6 +237,25 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     assert.equal((await places()).at(-1).cards.length, 1);
     await panel.state(() => window.xdiveLayerBridge.removeItem('ask'));
     assert.deepEqual((await places()).at(-1), { cards: [] });
+    await panel.close();
+  });
+
+  it('names the maker on both lines as soon as the app knows, with the pen away', async () => {
+    const item = question({ worker_id: 'worker_123', made_by: 'mcp_rust_01234_56789' });
+    const panel = await inApp(emptyService({ items: [item] }), false);
+    const lines = async () => [
+      await panel.page.locator(card('ask', '.sl-item-meta')).innerText(),
+      await panel.page.locator(card('ask', '.sl-a2ui-decision-subtitle')).innerText(),
+    ];
+    assert.deepEqual(await lines(), ['Which drink?', 'Needs you']);
+    const maker = { id: 'helper', name: 'Helper', isYou: false, makers: [item.made_by], face: '', shown: true };
+    await panel.page.evaluate((who) => window.xdiveLayerBridge.setMakers({ others: true, by: {}, people: [who] }), maker);
+    assert.deepEqual(await lines(), ['Which drink?\nHelper', 'Helper · Needs you']);
+    await panel.page.evaluate((id) => window.xdiveLayerBridge.setMakers({ others: true, by: {}, names: { [id]: 'Guide' } }), item.made_by);
+    assert.deepEqual(await lines(), ['Which drink?\nGuide', 'Guide · Needs you']);
+    await panel.state(() => window.xdiveLayerBridge.setMakers({ others: true, by: {}, people: [] }));
+    assert.deepEqual(await lines(), ['Which drink?', 'Needs you']);
+    assert.equal((await panel.told('decision:places')).length, 1, 'the question stayed in its place');
     await panel.close();
   });
 

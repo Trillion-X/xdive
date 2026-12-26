@@ -796,6 +796,8 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         /// By the names their things are made under, in small letters.
         public var by: [String: Bool] = [:]
         public var people: [Person] = []
+        /// The names we know even before the drawing bar opens.
+        public var names: [String: String] = [:]
 
         /// Somebody whose things are there. `face`: a picture as a `data:` link, for the drawing bar.
         public struct Person: Encodable, Equatable {
