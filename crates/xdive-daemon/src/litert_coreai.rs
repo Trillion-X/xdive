@@ -1293,12 +1293,30 @@ struct HandleInner {
     thread: Option<JoinHandle<()>>,
 }
 
+#[cfg(unix)]
+fn check_loadable(path: &Path) -> Result<(), String> {
+    let file = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+    unsafe {
+        let handle = dlopen(file.as_ptr(), RTLD_NOW);
+        if handle.is_null() { return Err(format!("dlopen failed: {}", last_dlerror())); }
+        dlclose(handle);
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_loadable(_: &Path) -> Result<(), String> {
+    Err("only supported on Unix".to_string())
+}
+
 /// Shareable, thread-safe handle to the optional Apple Neural Engine CoreAI LiteRT-LM worker.
 /// Lazily spawns its dedicated inference thread on first call so daemon startup pays zero cost
 /// when CoreAI is unused or unavailable.
 pub struct LiteRtHandle {
-    paths: Option<LiteRtPaths>,
-    loads: OnceLock<bool>,
+    fixed: Option<LiteRtPaths>,
+    rediscover: bool,
+    ready: OnceLock<LiteRtPaths>,
+    last_probe: Mutex<Option<Instant>>,
     inner: Mutex<HandleInner>,
     status: Arc<Mutex<LiteRtStatus>>,
 }
@@ -1306,7 +1324,9 @@ pub struct LiteRtHandle {
 impl LiteRtHandle {
     /// Discover CoreAI dylib + model on disk without loading them into memory yet.
     pub fn discover() -> Self {
-        Self::from_paths(LiteRtPaths::discover())
+        let mut handle = Self::unavailable();
+        handle.rediscover = true;
+        handle
     }
 
     /// Construct a handle explicitly disabled / unavailable (useful for unit tests).
@@ -1316,7 +1336,7 @@ impl LiteRtHandle {
 
     pub fn from_paths(paths: Option<LiteRtPaths>) -> Self {
         let initial_status = LiteRtStatus {
-            available: paths.is_some(),
+            available: false,
             loaded: false,
             model: paths.as_ref().map(|p| p.model_path.display().to_string()),
             latency_ms: None,
@@ -1324,8 +1344,10 @@ impl LiteRtHandle {
             last_error: None,
         };
         Self {
-            paths,
-            loads: OnceLock::new(),
+            fixed: paths,
+            rediscover: false,
+            ready: OnceLock::new(),
+            last_probe: Mutex::new(None),
             inner: Mutex::new(HandleInner {
                 tx: None,
                 thread: None,
@@ -1334,21 +1356,54 @@ impl LiteRtHandle {
         }
     }
 
-    /// Whether it can answer: its files are here, and this program may load the library. A signed app may only load what the same
-    /// people signed. The library stays loaded, because the first answer needs it.
+    /// Cache a success for this worker's lifetime. A miss only postpones the next
+    /// discovery, so a model downloaded after launch works on the next turn.
     pub fn is_available(&self) -> bool {
-        let loads = |paths: &LiteRtPaths| {
-            let Err(why) = LitertLib::open(&paths.lib_path).map(std::mem::forget) else { return true };
-            eprintln!("[litert] {why}");
-            let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            (status.available, status.last_error) = (false, Some(why));
-            false
-        };
-        self.paths.as_ref().is_some_and(|paths| *self.loads.get_or_init(|| loads(paths)))
+        self.probe_at(Instant::now(), || {
+            let paths = if self.rediscover { LiteRtPaths::discover() } else { self.fixed.clone() };
+            let Some(paths) = paths else { return Ok(None) };
+            // Both binaries weak-link the framework. The loader alone can accept
+            // them on an older Mac, even though calling into them would fail.
+            #[cfg(target_os = "macos")]
+            {
+                let data: Value = serde_json::from_str(crate::check_verifier::DEFAULT_MULTIMODAL_ENDPOINTS_JSON).unwrap();
+                let framework = data["providers"]["local_coreai_npu"]["required_framework"].as_str().unwrap();
+                check_loadable(Path::new(framework)).map_err(|_| "only supported on a Mac with the required framework".to_string())?;
+            }
+            check_loadable(&paths.dispatch_dir.join(LITERT_DISPATCH_FILENAME))?;
+            LitertLib::open(&paths.lib_path).map(std::mem::forget)?;
+            Ok(Some(paths))
+        })
+    }
+
+    fn probe_at(&self, now: Instant, probe: impl FnOnce() -> Result<Option<LiteRtPaths>, String>) -> bool {
+        if self.ready.get().is_some() { return true; }
+        let mut last = self.last_probe.lock().unwrap_or_else(|e| e.into_inner());
+        if self.ready.get().is_some() { return true; }
+        if last.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(5)) {
+            return false;
+        }
+        *last = Some(now);
+        let result = probe();
+        let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        match result {
+            Ok(Some(paths)) => {
+                status.model = Some(paths.model_path.display().to_string());
+                status.available = true;
+                status.last_error = None;
+                let _ = self.ready.set(paths);
+                true
+            }
+            other => {
+                status.available = false;
+                status.last_error = other.err();
+                false
+            }
+        }
     }
 
     pub fn paths(&self) -> Option<&LiteRtPaths> {
-        self.paths.as_ref()
+        self.ready.get().or(self.fixed.as_ref())
     }
 
     pub fn status(&self) -> LiteRtStatus {
@@ -1366,9 +1421,10 @@ impl LiteRtHandle {
     }
 
     fn ensure_worker(&self) -> Result<mpsc::Sender<WorkerCmd>, String> {
-        let Some(paths) = self.paths.clone() else {
-            return Err("LiteRT-LM CoreAI engine unavailable (dylib or model missing)".to_string());
-        };
+        if !self.is_available() {
+            return Err(self.status().last_error.unwrap_or_else(|| "Model or runtime unavailable".to_string()));
+        }
+        let paths = self.ready.get().expect("successful probe").clone();
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref tx) = inner.tx {
             return Ok(tx.clone());
@@ -1678,6 +1734,18 @@ mod tests {
         assert_eq!(idx, 1);
         assert!(p > 0.85 && p < 1.0);
         assert!(softmax_best(&[]).is_none());
+    }
+
+    #[test]
+    fn a_failed_probe_can_recover_without_restarting_or_polling() {
+        let handle = LiteRtHandle::unavailable();
+        let at = Instant::now();
+        assert!(!handle.probe_at(at, || Ok(None)));
+        assert!(!handle.probe_at(at + Duration::from_secs(2), || panic!("too soon")));
+        assert!(!handle.probe_at(at + Duration::from_secs(5), || Err("load failed".into())));
+        assert!(handle.probe_at(at + Duration::from_secs(10), || Ok(Some(LiteRtPaths::new("a".into(), "b".into(), "c".into())))));
+        assert_eq!(handle.paths().unwrap().model_path, PathBuf::from("c"));
+        assert!(handle.is_available() && handle.status().last_error.is_none());
     }
 
     #[test]
