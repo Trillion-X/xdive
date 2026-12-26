@@ -2,6 +2,8 @@ import AppKit
 import CoreGraphics
 import Foundation
 import SwiftUI
+import Vision
+import CoreImage
 
 // MARK: - Eye-Blink Overlay Open-DATA Model (`eye-blink-overlay.json`)
 
@@ -47,20 +49,17 @@ public struct AvatarEyeOverlayRect: Codable, Hashable, Sendable, Equatable {
 
 public struct AvatarBlinkOverlayAvatar: Codable, Hashable, Sendable, Equatable {
     public let file: String?
-    public let backdropHex: String?
     public let accentHex: String?
     public let leftEye: AvatarEyeOverlayRect
     public let rightEye: AvatarEyeOverlayRect
 
     public init(
         file: String? = nil,
-        backdropHex: String? = nil,
         accentHex: String? = nil,
         leftEye: AvatarEyeOverlayRect,
         rightEye: AvatarEyeOverlayRect
     ) {
         self.file = file
-        self.backdropHex = backdropHex
         self.accentHex = accentHex
         self.leftEye = leftEye
         self.rightEye = rightEye
@@ -136,6 +135,12 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
     /// The pictures that are cut out already, each with its edge. None: that picture fills its square.
     private var cutOuts: [String: CutOutPicture?] = [:]
 
+    // All sizes of a portrait share one local Vision request, including a failed request.
+    private var foregrounds: [String: Task<CGImage?, Never>] = [:]
+    private var prepared: [String: CGImage] = [:]
+    private static let vision = DispatchQueue(label: "xdive.portrait.foreground", qos: .utility)
+    private static let ci = CIContext()
+
     private init() {}
 
     /// Forgets the files that changed on disk since they were read, so an edited custom pack shows its new PNGs and
@@ -146,6 +151,8 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
         return lock.withLock {
             let isAnyNew = !stale.isEmpty || !unreadableImagePaths.isEmpty
             for path in stale {
+                foregrounds[path] = nil
+                prepared[path] = nil
                 imagesByPath[path] = nil
                 manifestsByPath[path] = nil
                 changedByPath[path] = nil
@@ -162,9 +169,51 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
         let key = "\(face.imageURL?.path ?? face.emoji ?? "") \(edge)"
         if let known = lock.withLock({ cutOuts[key] }) { return known }
         let picture = face.imageURL.flatMap { image(at: $0) } ?? face.emoji.map(AvatarEmoji.picture)
-        let made = picture?.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap { CutOutPicture($0, edge: edge) }
+        let original = face.imageURL.flatMap { url in lock.withLock { prepared[url.path] } }
+            ?? picture?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let made = original.flatMap { CutOutPicture($0, edge: edge) }
         lock.withLock { cutOuts[key] = .some(made) }
         return made
+    }
+
+    /// No square flashes on screen while the Mac separates a subject from its background.
+    func prepare(_ url: URL) async {
+        guard let image = image(at: url), let original = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let key = url.path
+        let job: Task<CGImage?, Never> = lock.withLock {
+            if let running = foregrounds[key] { return running }
+            let task = Task<CGImage?, Never> {
+                await withCheckedContinuation { answer in
+                    Self.vision.async { answer.resume(returning: Self.foreground(original)) }
+                }
+            }
+            foregrounds[key] = task
+            return task
+        }
+        guard let ready = await job.value else { return }
+        lock.withLock {
+            guard imagesByPath[key] === image, prepared[key] == nil else { return }
+            prepared[key] = ready
+            cutOuts = cutOuts.filter { !$0.key.hasPrefix(key + " ") }
+        }
+    }
+
+    private static func foreground(_ image: CGImage) -> CGImage? {
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        if let _ = try? handler.perform([request]), let result = request.results?.first, !result.allInstances.isEmpty,
+           let mask = try? result.generateMaskedImage(ofInstances: result.allInstances, from: handler, croppedToInstancesExtent: false) {
+            let pixels = CIImage(cvPixelBuffer: mask)
+            if let subject = ci.createCGImage(pixels, from: pixels.extent), CutOutPicture(subject, edge: 0) != nil { return subject }
+        }
+        let w = image.width, h = image.height, r = CGFloat(min(w, h)) * 0.13
+        guard let canvas = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        canvas.addPath(CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil))
+        canvas.clip()
+        canvas.draw(image, in: bounds)
+        return canvas.makeImage()
     }
 
     private static func lastChanged(_ path: String) -> Date? {
@@ -360,106 +409,6 @@ public enum ImagePackAvatarRenderer {
         return Array(picked.prefix(count))
     }
 
-    /// Renders a circular portrait from an image pack with optional live code-driven eyelid blink overlay,
-    /// subtle gaze micro-parallax, and speaking ring highlight.
-    public static func drawImagePackPortrait(
-        in context: inout GraphicsContext,
-        size: CGSize,
-        actorId: String,
-        definition: AvatarStyleDefinition,
-        isDark: Bool,
-        look: CGPoint,
-        blink: Double,
-        mouthOpen: Double,
-        speaking: Bool,
-        suppressInternalBorder: Bool = false,
-        cache: ImagePackAvatarCache = .shared
-    ) {
-        let side = min(size.width, size.height)
-        guard side > 1 else { return }
-
-        let resolved = resolve(actorId: actorId, definition: definition, cache: cache)
-        let nsImage = resolved?.imageURL.flatMap { cache.image(at: $0) }
-        guard let resolved, nsImage != nil || resolved.emoji != nil else {
-            // Graceful fallback if a custom pack folder was emptied on disk after discovery.
-            let fallbackTraits = GeometricActorTraits.forActor(actorId)
-            GeometricAvatarView.drawShape(
-                in: &context,
-                size: size,
-                traits: fallbackTraits,
-                isDark: isDark,
-                look: look,
-                blink: blink,
-                mouthOpen: mouthOpen,
-                speaking: speaking,
-                circularFrame: true,
-                suppressInternalBorder: suppressInternalBorder
-            )
-            return
-        }
-
-        let ox = (size.width - side) * 0.5
-        let oy = (size.height - side) * 0.5
-        let ringInset: CGFloat = suppressInternalBorder ? 0.0 : (speaking ? side * 0.04 : side * 0.015)
-        let circleRect = CGRect(
-            x: ox + ringInset,
-            y: oy + ringInset,
-            width: side - ringInset * 2,
-            height: side - ringInset * 2
-        )
-        let circlePath = Path(ellipseIn: circleRect)
-
-        // Subtle speaking halo when no external statusRing owns the outer ring.
-        if speaking && !suppressInternalBorder {
-            let accent = resolved.blinkEntry?.accentHex.flatMap(colorFromHex)
-                ?? Theme.Palette.canopy
-            let haloAlpha = 0.28 + 0.26 * mouthOpen
-            context.stroke(
-                Path(ellipseIn: CGRect(x: ox + side * 0.012, y: oy + side * 0.012, width: side * 0.976, height: side * 0.976)),
-                with: .color(accent.opacity(haloAlpha)),
-                lineWidth: max(1.2, side * 0.07)
-            )
-        }
-
-        // Fill clean backdrop matching the character's studio palette to avoid edge fringing on parallax.
-        let backdropColor = resolved.blinkEntry?.backdropHex.flatMap(colorFromHex)
-            ?? (isDark ? Color(white: 0.16) : Color(white: 0.94))
-        context.fill(circlePath, with: .color(backdropColor))
-
-        // Subtle living micro-parallax (clamped to <= 1.8% so the bust never clips awkwardly)
-        // plus tiny joyful breathing bounce while speaking.
-        let zoom: CGFloat = definition.pictureScale + (speaking ? CGFloat(mouthOpen) * 0.018 : 0.0)
-        let drawSide = circleRect.width * zoom
-        let parallaxX = CGFloat(look.x) * circleRect.width * 0.016
-        let parallaxY = CGFloat(look.y) * circleRect.height * 0.012
-        let imageRect = CGRect(
-            x: circleRect.midX - drawSide * 0.5 + parallaxX,
-            y: circleRect.midY - drawSide * 0.5 + parallaxY,
-            width: drawSide,
-            height: drawSide
-        )
-
-        context.drawLayer { layer in
-            layer.clip(to: circlePath)
-            if let nsImage {
-                layer.draw(layer.resolve(Image(nsImage: nsImage)), in: imageRect)
-            } else if let emoji = resolved.emoji {
-                layer.draw(Text(emoji).font(.system(size: imageRect.width * 0.9)), at: CGPoint(x: imageRect.midX, y: imageRect.midY))
-            }
-
-            drawEyelids(of: resolved, in: &layer, imageRect: imageRect, blink: blink)
-        }
-
-        // Crisp subtle hairline edge when no external statusRing owns the border.
-        if !suppressInternalBorder {
-            context.stroke(
-                circlePath,
-                with: .color(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)),
-                lineWidth: max(0.5, side * 0.018)
-            )
-        }
-    }
-
     /// The live eyelids over a picture, where its `eye-blink-overlay.json` says its eyes are.
     static func drawEyelids(of face: ResolvedImagePackAvatar, in context: inout GraphicsContext, imageRect: CGRect, blink: Double) {
         let clampedBlink = LivingCharacterMotion.clamp(blink, min: 0, max: 1)
@@ -568,10 +517,10 @@ public enum CustomAvatarPromptCatalog {
 
     ### Step 2 — Visual specification for the pack (24+ cohesive portraits)
     Once I pick a style, every portrait in the pack must follow these exact rules:
-    - **Count:** At least **24 distinct characters** (diverse faces, hairstyles, accessories, outfits, and distinct soft backdrop colors so every teammate is instantly recognizable at a glance).
-    - **Framing & Format:** Square **1:1** bust portraits (centered face, neck, and shoulders filling the bottom edge), exported as crisp **256×256 PNG** files.
+    - **Count:** At least **24 distinct characters** (diverse faces, hairstyles, accessories, and outfits so every teammate is instantly recognizable at a glance).
+    - **Framing & Format:** Square **1:1** bust portraits on **transparent backgrounds**. Keep the whole silhouette visible, including hair, ears and shoulders. Leave clear space at the sides and export as crisp **256×256 PNG** files.
     - **Lighting & Consistency:** Identical art style, camera angle, head scale, eye height (~43% from top), and uniform soft lighting across all 24+ characters.
-    - **Small-size legibility:** Bold, crisp silhouettes and facial features that stay clearly legible even at **24px–40px** circular avatar chips.
+    - **Small-size legibility:** Bold, crisp silhouettes and facial features that stay clearly legible even at **24px–40px**.
     - **Zero junk:** **Zero text, zero letters, zero numbers, zero logos, zero watermarks, zero floating props, and zero uncanny artifacts.**
     - **Optional live blinking:** If possible, also record normalized `[0, 1]` top-left-origin eye coordinates (`leftEye`, `rightEye`, `eyelidColor`, `creaseColor`) in `eye-blink-overlay.json` so xdive animates natural live eye blinks over the portraits.
 

@@ -218,8 +218,6 @@ public struct AvatarStyleDefinition: Hashable, Identifiable, Sendable, Equatable
     public let isUserCustomPack: Bool
     /// The set draws every emoji: its own pictures, and the system's for the rest.
     public let everyEmoji: Bool
-    /// How much of the circle a picture takes.
-    public let pictureScale: CGFloat
     /// Its `style.json` says that people may send these pictures to one another.
     public let mayPassOn: Bool
 
@@ -246,7 +244,6 @@ public struct AvatarStyleDefinition: Hashable, Identifiable, Sendable, Equatable
         blinkOverlayURL: URL? = nil,
         isUserCustomPack: Bool = false,
         everyEmoji: Bool = false,
-        pictureScale: CGFloat = 1.04,
         mayPassOn: Bool = false
     ) {
         self.id = id
@@ -263,7 +260,6 @@ public struct AvatarStyleDefinition: Hashable, Identifiable, Sendable, Equatable
         self.blinkOverlayURL = blinkOverlayURL
         self.isUserCustomPack = isUserCustomPack
         self.everyEmoji = everyEmoji
-        self.pictureScale = pictureScale
         self.mayPassOn = mayPassOn
     }
 }
@@ -538,12 +534,10 @@ public final class AvatarStyleRegistry: @unchecked Sendable {
         let defaultEmotion: String?
         let licence: AvatarStyleEntry.Licence?
         let everyEmoji: Bool?
-        let pictureScale: Double?
 
         enum CodingKeys: String, CodingKey {
             case id, name, description, subtitle, kind, avatars, licence
             case everyEmoji = "every_emoji"
-            case pictureScale = "picture_scale"
             case blinkOverlay = "blink_overlay"
             case defaultEmotion = "default_emotion"
         }
@@ -560,7 +554,6 @@ public final class AvatarStyleRegistry: @unchecked Sendable {
             self.defaultEmotion = try? c.decode(String.self, forKey: .defaultEmotion)
             self.licence = try? c.decode(AvatarStyleEntry.Licence.self, forKey: .licence)
             self.everyEmoji = try? c.decode(Bool.self, forKey: .everyEmoji)
-            self.pictureScale = try? c.decode(Double.self, forKey: .pictureScale)
         }
     }
 
@@ -642,7 +635,6 @@ public final class AvatarStyleRegistry: @unchecked Sendable {
                 blinkOverlayURL: blinkURL,
                 isUserCustomPack: own,
                 everyEmoji: manifest?.everyEmoji == true,
-                pictureScale: manifest?.pictureScale.map { CGFloat($0) } ?? 1.04,
                 mayPassOn: manifest?.licence?.mayPassOn == true
             )
             packs.append(DiscoveredUserPack(entry: entry, definition: definition))
