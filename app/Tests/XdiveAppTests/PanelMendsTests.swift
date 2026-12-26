@@ -48,6 +48,7 @@ extension PanelMendsTests {
         #expect(!open.showsConversation)
         state.coordinatorMessages = [.init(id: "1", isUser: false, senderName: "Ada", text: "All done.", partial: false, modality: "text", timestamp: Date())]
         #expect(open.showsConversation)
+        #expect(!open.showsAllAsChosen && state.whoHears == .everybody)
         #expect(!PopoverView(state: state).showsConversation)
         #expect(state.coordinatorMessages.count == 1)
     }

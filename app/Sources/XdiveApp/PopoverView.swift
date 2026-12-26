@@ -599,7 +599,7 @@ struct PopoverView: View {
         (state.answerIsProblem && state.answer != nil) || state.current != nil
     }
 
-    var showsAllAsChosen: Bool { !isLiveOn && state.whoHears == .everybody }
+    var showsAllAsChosen: Bool { !showsConversation && !isLiveOn && state.whoHears == .everybody }
 
     private var isLiveOn: Bool { state.voiceCaptureMode == .liveDuplex || state.live }
 
