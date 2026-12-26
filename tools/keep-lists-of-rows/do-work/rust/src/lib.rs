@@ -42,6 +42,7 @@ struct Row {
     icon: Option<String>,
     folded: bool,
     pinned: bool,
+    also: bool,
     /// Fields somebody else added to the record. They stay.
     more: Map<String, Value>,
 }
@@ -66,7 +67,7 @@ impl Row {
         if let Some(parent) = &self.parent {
             out.insert("parent".into(), json!([parent]));
         }
-        for (field, yes) in [("folded", self.folded), ("pinned", self.pinned)] {
+        for (field, yes) in [("folded", self.folded), ("pinned", self.pinned), ("also", self.also)] {
             if yes {
                 out.insert(field.into(), json!(1));
             }
@@ -86,6 +87,7 @@ impl Row {
             icon: take(&mut more, "icon"),
             folded: more.remove("folded").is_some_and(|value| value == 1),
             pinned: more.remove("pinned").is_some_and(|value| value == 1),
+            also: more.remove("also").is_some_and(|value| value == 1),
             more,
         })
     }
@@ -100,6 +102,9 @@ impl Row {
         let mut out = Map::from_iter([("id".to_string(), json!(id)), ("folded".to_string(), json!(self.folded)), ("pinned".to_string(), json!(self.pinned))]);
         for (field, text) in [("key", &self.key), ("parent", &self.parent), ("order", &self.order), ("name", &self.name), ("colour", &self.colour), ("icon", &self.icon)] {
             put_text(&mut out, field, text);
+        }
+        if self.also {
+            out.insert("also".into(), json!(true));
         }
         out
     }
@@ -126,7 +131,7 @@ impl Head {
                 field("name", "Name", "text"), field("key", "Key", "text"),
                 { "id": "parent", "label": "Inside", "kind": "link", "links_to": id, "max_links": 1 },
                 field("order", "Order", "text"), field("colour", "Colour", "text"), field("icon", "Icon", "text"),
-                field("folded", "Folded", "number"), field("pinned", "Pinned", "number"),
+                field("folded", "Folded", "number"), field("pinned", "Pinned", "number"), field("also", "Also here", "number"),
             ],
             "indexes": [{ "name": "manual_order", "fields": ["order"] }],
             "ordering": { "index": "manual_order" },
@@ -176,7 +181,7 @@ pub struct Changed {
     pub gone_lists: Vec<String>,
     pub rows: Vec<Value>,
     pub gone: Vec<Value>,
-    /// The ids of the rows that `add` and `group` were about.
+    /// The ids of the rows that `add`, `also` and `group` were about.
     pub made: Vec<String>,
 }
 
@@ -443,8 +448,43 @@ impl Lists {
         }
     }
 
+    /// After a move, a merge or an undo, keep one place per group. The own row always wins.
+    fn settle(&mut self, edit: &mut Edit, list: &str) {
+        let Some(rows) = self.lists.get(list).map(|there| &there.rows) else { return };
+        if !rows.values().any(|row| row.also) { return }
+        let mut own = HashSet::new();
+        let mut places = HashSet::new();
+        for row in rows.values().filter(|row| !row.also) {
+            own.insert(row.key.clone());
+            places.insert((row.key.clone(), row.parent.clone()));
+        }
+        // Only a promotion needs the full reading order. Otherwise compare just the extra places.
+        let mut extras: Vec<_> = rows.iter().filter(|(_, row)| row.also).collect();
+        let ids: Vec<String> = if extras.iter().any(|(_, row)| !own.contains(&row.key)) {
+            self.show(list, &[], &|_| None).iter().filter(|row| row["also"] == true)
+                .filter_map(|row| row["id"].as_str().map(String::from)).collect()
+        } else {
+            extras.sort_by_key(|(id, row)| (!row.pinned, &row.order, *id));
+            extras.into_iter().map(|(id, _)| id.clone()).collect()
+        };
+        for id in &ids {
+            let Some(row) = self.row(list, id) else { continue };
+            let group = row.parent.as_deref().and_then(|id| self.row(list, id));
+            if !group.is_some_and(|parent| parent.key.is_none()) || !places.insert((row.key.clone(), row.parent.clone())) {
+                self.set(edit, list, id, None);
+            } else if own.insert(row.key.clone()) {
+                self.set(edit, list, id, Some(Row { also: false, ..row.clone() }));
+            }
+        }
+    }
+
     /// Writes what really changed, all or nothing.
     fn save(&mut self, mut edit: Edit, by: &str, says: String, how: How) -> Result<Changed, String> {
+        if !matches!(how, How::Step(_)) {
+            for list in edit.rows.keys().map(|(list, _)| list.clone()).collect::<HashSet<_>>() {
+                self.settle(&mut edit, &list);
+            }
+        }
         edit.rows.retain(|(list, id), before| self.row(list, id) != before.as_ref());
         edit.heads.retain(|list, before| self.lists.get(list).map(|list| &list.head) != before.as_ref());
         if edit.rows.is_empty() && edit.heads.is_empty() && !matches!(how, How::Undid(_)) {
@@ -480,7 +520,9 @@ impl Lists {
     }
 
     fn write(&self, edit: &Edit, by: &str, says: &str, how: &How) -> Result<Option<i64>, sqlite::Problem> {
-        for list in edit.heads.keys() {
+        // A list written by an older version needs the new field when it gains an extra place.
+        let added = edit.rows.iter().filter(|((list, id), was)| was.is_none() && self.row(list, id).is_some_and(|row| row.also));
+        for list in edit.heads.keys().chain(added.map(|((list, _), _)| list)).collect::<HashSet<_>>() {
             match self.lists.get(list) {
                 Some(there) => self.db.run("INSERT OR REPLACE INTO lists VALUES (?1, ?2)", &[list, &there.head.record(list).to_string()])?,
                 None => self.db.run("DELETE FROM lists WHERE id = ?1", &[list])?,
@@ -517,7 +559,7 @@ impl Lists {
         }
     }
 
-    /// One call, one step. Verbs: add, move, name, colour, icon, fold, pin, group, ungroup, remove.
+    /// One call, one step. Verbs: add, also, move, name, colour, icon, fold, pin, group, ungroup, remove.
     pub fn change(&mut self, verb: &str, args: &Value, ask: &Ask) -> Result<Changed, String> {
         let (mut changed, made) = self.together(ask, |step| step.run(verb, args))?;
         changed.made = made;
@@ -594,7 +636,10 @@ impl Lists {
         }
         let mut made = Vec::new();
         let mut back = Vec::new();
-        for change in changes["rows"].as_array().unwrap_or(&none) {
+        // Undo promotions before giving a removed row its key back.
+        let mut changes: Vec<_> = changes["rows"].as_array().unwrap_or(&none).iter().collect();
+        changes.sort_by_key(|change| change[3].is_null());
+        for change in changes {
             let (Some(list), Some(id)) = (change[0].as_str(), change[1].as_str()) else { continue };
             let (before, after) = (Row::read(&change[2]), Row::read(&change[3]));
             let current = self.row(list, id).cloned();
@@ -604,12 +649,15 @@ impl Lists {
                     continue;
                 }
                 (Some(before), None, None) => {
-                    let taken = before.key.is_some() && self.lists.get(list).is_some_and(|there| there.rows.values().any(|row| row.key == before.key));
+                    let taken = !before.also && before.key.is_some() && self.lists.get(list).is_some_and(|there| there.rows.values().any(|row| !row.also && row.key == before.key));
                     if taken {
                         continue;
                     }
                     before
                 }
+                (None, Some(after), _) if after.also => continue,
+                // A promoted row somebody moved to the top cannot become an extra place again.
+                (Some(before), Some(_), Some(row)) if before.also && !row.also && row.parent.is_none() => continue,
                 (before, Some(after), Some(mut row)) => {
                     // A row the step itself made for a key said nothing before. What it said since stays.
                     let Some(before) = before.or_else(|| after.key.clone().map(|key| Row { key: Some(key), ..Row::default() })) else { continue };
@@ -618,13 +666,13 @@ impl Lists {
                         (row.parent, row.order, row.pinned) = (before.parent, before.order, before.pinned);
                     }
                     macro_rules! back { ($($field:ident),*) => { $( if row.$field == after.$field { row.$field = before.$field; } )* } }
-                    back!(key, name, colour, icon, folded);
+                    back!(key, name, colour, icon, folded, also);
                     row
                 }
                 _ => continue,
             };
             back.push((list.to_string(), id.to_string()));
-            self.set(&mut edit, list, id, Some(row).filter(|row| !(row.key.is_some() && row.plain())));
+            self.set(&mut edit, list, id, Some(row));
         }
         // What went back may now sit in a group that is gone, or in itself: it stays where it was instead, or goes to the top.
         let mut again = true;
@@ -651,11 +699,18 @@ impl Lists {
             }
         }
         // What the step made goes last, so what it took in has left first. What came into it since moves up.
+        // Remove the extra places first. A later one may still need the original top row.
+        made.sort_by_key(|(list, id)| !self.row(list, id).is_some_and(|row| row.also));
         for (list, id) in made {
             let ask = Ask { list: &list, by, whose: "", present: &[], same: &|_| None, label: "", room: None };
             let mut work = Step::new(self, &ask);
             work.edit = std::mem::take(&mut edit);
-            work.lift(&id, true);
+            let row = work.row(&id);
+            if !row.also && row.key.is_some() && work.rows().into_iter().flatten().any(|(_, other)| other.also && other.key == row.key) {
+                work.put(&id, Row { key: row.key, ..Row::default() });
+            } else {
+                work.lift(&id, true);
+            }
             edit = std::mem::take(&mut work.edit);
         }
         for (list, before, after) in &heads {
@@ -768,7 +823,7 @@ impl<'a> Step<'a> {
             if rows.contains_key(handle) {
                 return Ok(handle.to_string());
             }
-            if let Some((id, _)) = rows.iter().find(|(_, row)| row.key.as_deref().is_some_and(|k| k == key || k == handle)) {
+            if let Some((id, _)) = rows.iter().find(|(_, row)| !row.also && row.key.as_deref().is_some_and(|k| k == key || k == handle)) {
                 return Ok(id.clone());
             }
         }
@@ -884,6 +939,10 @@ impl<'a> Step<'a> {
             Spot::Into(target) => (target.clone(), false),
         };
         if let Some(parent) = &parent {
+            let target = self.row(parent);
+            if target.also || (target.key.is_some() && moved.iter().any(|id| self.row(id).also)) {
+                return Err("An extra place has to be inside a group.".into());
+            }
             let above = self.above(parent);
             if moved.iter().any(|id| id == parent || above.contains(id)) {
                 return Err("A group can't go inside itself.".into());
@@ -930,7 +989,10 @@ impl<'a> Step<'a> {
     /// The row `id` now stands for `key`.
     fn becomes(&mut self, id: &str, key: String) {
         let Some(row) = self.lists.row(self.ask.list, id).cloned() else { return };
-        let other = self.rows().into_iter().flatten().find(|(other, row)| *other != id && row.key.as_ref() == Some(&key)).map(|(other, _)| other.clone());
+        if row.also {
+            return self.put(id, Row { key: Some(key), ..row });
+        }
+        let other = self.rows().into_iter().flatten().find(|(other, row)| *other != id && !row.also && row.key.as_ref() == Some(&key)).map(|(other, _)| other.clone());
         let Some(other) = other else {
             self.put(id, Row { key: Some(key), ..row });
             return;
@@ -1004,6 +1066,12 @@ impl<'a> Step<'a> {
 
     /// Runs a verb of `change`. Gives the sentence without who, and the ids of what was added.
     pub fn run(&mut self, verb: &str, args: &Value) -> Result<(String, Vec<String>), String> {
+        let done = self.apply(verb, args)?;
+        self.lists.settle(&mut self.edit, self.ask.list);
+        Ok(done)
+    }
+
+    fn apply(&mut self, verb: &str, args: &Value) -> Result<(String, Vec<String>), String> {
         if verb == "add" {
             return self.add(args);
         }
@@ -1019,6 +1087,23 @@ impl<'a> Step<'a> {
         }
         let what = self.counted(&ids);
         let says = match verb {
+            "also" => {
+                let Some(Spot::Into(Some(group))) = self.spot(args)? else { return Err("Choose a group.".into()) };
+                let target = self.row(&group);
+                if target.key.is_some() { return Err("Choose a group.".into()) }
+                let mut made = Vec::new();
+                let mut here: HashSet<_> = self.rows().into_iter().flatten().filter(|(_, row)| row.parent.as_ref() == Some(&group))
+                    .filter_map(|(_, row)| row.key.clone()).collect();
+                for id in ids {
+                    let key = self.row(&id).key.ok_or("A group can only be in one place.")?;
+                    if here.insert(key) {
+                        made.push(self.extra(&id)?);
+                    }
+                }
+                self.move_to(made.clone(), &Spot::Into(Some(group)), true)?;
+                let name = target.name.map_or("a group".into(), |name| format!("“{name}”"));
+                return Ok((format!("put {what} also into {name}"), made));
+            }
             "move" => {
                 let spot = self.spot(args)?.ok_or("Say where: before, after or into.")?;
                 let into = match &spot {
@@ -1041,7 +1126,7 @@ impl<'a> Step<'a> {
                         "fold" => row.folded = yes,
                         _ => row.pinned = yes,
                     }
-                    if row.key.is_some() && row.plain() {
+                    if row.key.is_some() && row.plain() && !self.rows().into_iter().flatten().any(|(_, other)| other.also && other.key == row.key) {
                         self.drop_row(id);
                     } else if self.lists.row(self.ask.list, id) != Some(&row) {
                         self.put(id, row);
@@ -1090,7 +1175,7 @@ impl<'a> Step<'a> {
                 Some(key) => {
                     let none = HashMap::new();
                     let rows = self.rows().unwrap_or(&none);
-                    rows.iter().find(|(_, row)| row.key.as_ref() == Some(key)).map_or_else(|| free_id(rows, key), |(id, _)| id.clone())
+                    rows.iter().find(|(_, row)| !row.also && row.key.as_ref() == Some(key)).map_or_else(|| free_id(rows, key), |(id, _)| id.clone())
                 }
                 None => self.new_id(),
             };
@@ -1119,6 +1204,16 @@ impl<'a> Step<'a> {
         Ok((format!("added {}", self.counted(&ids)), ids))
     }
 
+    fn extra(&mut self, id: &str) -> Result<String, String> {
+        let row = self.row(id);
+        let key = row.key.clone().ok_or("A group can only be in one place.")?;
+        // A previously unplaced key still needs its own row, even when it goes away.
+        if self.lists.row(self.ask.list, id).is_none() { self.put(id, row); }
+        let extra = free_id(self.rows().unwrap(), &format!("also:{key}"));
+        self.put(&extra, Row { key: Some(key), also: true, ..Row::default() });
+        Ok(extra)
+    }
+
     /// `rows` with a `name` make one group; `groups` makes several in one step.
     fn group(&mut self, args: &Value) -> Result<(String, Vec<String>), String> {
         let specs = match &args["groups"] {
@@ -1129,10 +1224,15 @@ impl<'a> Step<'a> {
         let mut taken = Vec::new();
         let mut names = Vec::new();
         for spec in &specs {
-            let ids = self.topmost(self.found(spec)?);
+            let mut ids = self.topmost(self.found(spec)?);
             let Some(first) = ids.first() else { return Err("Say which rows to group.".into()) };
-            let row = self.row(first);
-            let at = self.level(row.parent.as_deref(), row.pinned).iter().position(|id| id == first).unwrap_or(usize::MAX);
+            // If the first one was already grouped, put the next group beside that one.
+            let anchor = if taken.contains(first) { made.last().cloned().unwrap_or_default() } else { first.clone() };
+            let row = self.row(&anchor);
+            let at = self.level(row.parent.as_deref(), row.pinned).iter().position(|id| id == &anchor).unwrap_or(0) + usize::from(taken.contains(first));
+            for id in &mut ids {
+                if taken.contains(id) { *id = self.extra(id)?; } else { taken.push(id.clone()); }
+            }
             let group = self.new_id();
             let name = text(spec, "name")?;
             names.push(name.clone());
@@ -1140,7 +1240,6 @@ impl<'a> Step<'a> {
             self.place(std::slice::from_ref(&group), row.parent.as_deref(), row.pinned, at);
             self.place(&ids, Some(&group), false, 0);
             made.push(group);
-            taken.extend(ids);
         }
         let what = self.counted(&taken);
         let says = match (&names[..], made.len()) {

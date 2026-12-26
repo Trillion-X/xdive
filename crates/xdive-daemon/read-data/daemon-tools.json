@@ -1088,7 +1088,17 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "Names of the AIs or groups that go in, first one highest."
+                  "description": "Names of AIs or groups to move here, first one highest. Name an AI in several groups and it stands in each. The first is its own place. Keep (also here) on extra places when you send the list back."
+                },
+                "also": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Show these AIs here too. They keep their other places."
+                },
+                "remove": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Take these AIs out of just this group. An AI with no other place goes back to the top level."
                 },
                 "colour": {
                   "type": "string",

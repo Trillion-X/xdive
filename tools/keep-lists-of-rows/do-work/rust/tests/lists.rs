@@ -468,3 +468,226 @@ fn trillion_can_read_a_list_as_it_is() {
         std::fs::write(into, kept.to_string()).unwrap();
     }
 }
+
+impl Here {
+    fn shown(&self) -> Vec<Value> {
+        self.lists.show("ais", &self.present, &unchanged)
+    }
+
+    fn places(&self, key: &str) -> Vec<Value> {
+        self.shown().into_iter().filter(|row| row["key"] == key).collect()
+    }
+
+    fn check_places(&self) {
+        let rows = self.shown();
+        let mut own = std::collections::HashSet::new();
+        let mut places = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        for row in &rows {
+            assert!(ids.insert(row["id"].as_str().unwrap()));
+            if let Some(key) = row["key"].as_str() {
+                assert!(places.insert((key, row["parent"].as_str())), "{rows:?}");
+                if row["also"] == true {
+                    assert!(row["parent"].is_string() && row["order"].is_string());
+                    assert!(rows.iter().any(|group| group["id"] == row["parent"] && group["key"].is_null()));
+                } else {
+                    assert!(row.get("also").is_none() && own.insert(key), "{rows:?}");
+                }
+            }
+        }
+        for key in &self.present {
+            assert!(own.contains(key.as_str()), "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn also_keeps_the_top_place_and_is_read_again() {
+    let mut here = Here::new("again", &["a", "b", "c"]);
+    let group = here.call("group", json!({"name":"Films","rows":["ai:b"]})).made.remove(0);
+    let before = here.shown();
+    let args = json!({"rows":["ai:a","ai:c"],"into":group});
+    let done = here.call("also", args.clone());
+    assert_eq!(done.says, "You put 2 AIs also into “Films”");
+    assert_eq!(here.reads(), ["a", "Films", "  b", "  a", "  c", "c"]);
+    assert!(here.call("also", args).is_empty());
+    let shown = here.shown();
+    here.reopen();
+    here.check_places();
+    assert_eq!(here.shown(), shown);
+    let kept = here.lists.as_trillion("ais").unwrap();
+    assert!(kept["list"]["fields"].as_array().unwrap().iter().any(|f| f["id"] == "also" && f["kind"] == "number"));
+    assert_eq!(kept["rows"].as_array().unwrap().iter().filter(|row| row["values"]["also"] == 1).count(), 2);
+    here.undo();
+    assert_eq!(here.shown(), before);
+}
+
+#[test]
+fn only_a_key_can_stand_also_in_a_group() {
+    let mut here = Here::new("only", &["a", "b"]);
+    let group = here.call("add", json!({"name":"Films"})).made.remove(0);
+    for (row, into) in [(&group[..], &group[..]), ("ai:a", ""), ("ai:a", "ai:b")] {
+        assert!(here.try_by("You", "also", json!({"row":row, "into":into})).is_err());
+    }
+    here.call("also", json!({"row":"ai:a","into":group}));
+    let also = here.places("ai:a").into_iter().find(|row| row["also"] == true).unwrap();
+    assert!(here.try_by("You", "move", json!({"row":"ai:b","into":also["id"]})).is_err());
+    here.call("move", json!({"row":also["id"],"into":""}));
+    assert_eq!(here.places("ai:a").len(), 1);
+    here.check_places();
+}
+
+#[test]
+fn keys_mean_their_own_place_even_when_another_reads_first() {
+    let mut here = Here::new("own", &["a", "b"]);
+    let group = here.call("add", json!({"name":"Films"})).made.remove(0);
+    here.call("also", json!({"row":"ai:a","into":group}));
+    for (verb, args) in [("name", json!({"row":"ai:a","name":"Ada"})), ("add", json!({"key":"ai:a"})), ("pin", json!({"row":"ai:a"}))] {
+        here.call(verb, args);
+    }
+    assert_eq!(here.reads(), ["Ada*", "Films", "  a", "b"]);
+    let before = here.shown();
+    here.call("move", json!({"row":"ai:a","into":group}));
+    assert_eq!(here.reads(), ["Films", "  Ada", "b"]);
+    here.check_places();
+    here.undo();
+    assert_eq!(here.shown(), before);
+}
+
+#[test]
+fn repeated_groups_are_siblings_and_the_first_remaining_place_becomes_its_own() {
+    let mut here = Here::new("first", &["a"]);
+    let groups = here.call("group", json!({"groups":[
+        {"name":"One","rows":["ai:a"]},{"name":"Two","rows":["ai:a"]},{"name":"Three","rows":["ai:a"]}
+    ]})).made;
+    assert_eq!(here.reads(), ["One", "  a", "Two", "  a", "Three", "  a"]);
+    here.call("move", json!({"row":groups[2],"before":groups[0]}));
+    assert_eq!(here.reads(), ["Three", "  a", "One", "  a", "Two", "  a"]);
+    let before = here.shown();
+    here.call("remove", json!({"row":"ai:a"}));
+    here.check_places();
+    assert_eq!(here.places("ai:a")[0]["id"], before[1]["id"]);
+    assert!(here.places("ai:a")[0].get("also").is_none());
+    here.undo();
+    assert_eq!(here.shown(), before);
+}
+
+#[test]
+fn taking_a_group_apart_drops_clashes_and_extra_top_places() {
+    let mut here = Here::new("apart", &["a", "b"]);
+    let outer = here.call("group", json!({"rows":["ai:a"],"name":"Outer"})).made.remove(0);
+    let inner = here.call("add", json!({"name":"Inner","into":outer})).made.remove(0);
+    here.call("also", json!({"rows":["ai:a","ai:b"],"into":inner}));
+    let before = here.shown();
+    here.call("ungroup", json!({"row":inner}));
+    assert_eq!(here.reads(), ["Outer", "  a", "  b", "b"]);
+    here.call("ungroup", json!({"row":outer}));
+    assert_eq!(here.reads(), ["a", "b"]);
+    here.undo();
+    here.undo();
+    assert_eq!(here.shown(), before);
+}
+
+#[test]
+fn rekey_keeps_the_other_groups_once() {
+    let mut here = Here::new("both", &["a", "b"]);
+    let one = here.call("group", json!({"rows":["ai:a"],"name":"One"})).made.remove(0);
+    let two = here.call("group", json!({"rows":["ai:b"],"name":"Two"})).made.remove(0);
+    let three = here.call("add", json!({"name":"Three"})).made.remove(0);
+    here.call("also", json!({"rows":["ai:a","ai:b"],"into":three}));
+    here.call("also", json!({"row":"ai:a","into":two}));
+    here.call("also", json!({"row":"ai:b","into":one}));
+    here.lists.rekey(None, &|key| (key == "ai:a").then(|| "ai:b".to_string())).unwrap();
+    here.present = ais(&["b"]);
+    here.check_places();
+    assert_eq!(here.places("ai:b").len(), 3);
+    assert!(here.places("ai:a").is_empty());
+    assert_eq!(here.places("ai:b").iter().find(|row| row["also"] != true).unwrap()["parent"], two);
+}
+
+#[test]
+fn undo_keeps_later_places_and_a_later_move() {
+    let mut here = Here::new("keep", &["a"]);
+    let one = here.call("group", json!({"rows":["ai:a"],"name":"One"})).made.remove(0);
+    let two = here.call("add", json!({"name":"Two"})).made.remove(0);
+    let three = here.call("add", json!({"name":"Three"})).made.remove(0);
+    let moved = here.call("move", json!({"row":"ai:a","into":two}));
+    here.call("also", json!({"row":"ai:a","into":one}));
+    here.lists.undo(moved.step, None, "You").unwrap();
+    here.check_places();
+    assert_eq!(here.places("ai:a").len(), 1);
+    let added = here.call("also", json!({"row":"ai:a","into":two}));
+    here.call("move", json!({"row":added.made[0],"into":three}));
+    let now = here.shown();
+    here.lists.undo(added.step, None, "You").unwrap();
+    assert_eq!(here.shown(), now);
+}
+
+#[test]
+fn two_hundred_random_changes_and_the_way_back() {
+    let mut here = Here::new("random", &["a", "b", "c", "d"]);
+    let mut seed = 327u64;
+    let mut pick = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 32) as usize % n
+    };
+    // At most fifty steps stay on disk. Check every one in each batch.
+    for _ in 0..4 {
+        let mut past = Vec::new();
+        for n in 0..50 {
+            let before = here.shown();
+            let row = &before[pick(before.len())]["id"];
+            let ai = &here.present[pick(here.present.len())];
+            let groups: Vec<_> = before.iter().filter(|row| row["key"].is_null()).map(|row| &row["id"]).collect();
+            let group = groups.get(pick(groups.len().max(1))).copied().cloned().unwrap_or(json!(""));
+            let (verb, args) = match pick(13) {
+                0 => ("add", json!({"name":format!("G{n}")})),
+                1 => ("name", json!({"row":row,"name":"New"})),
+                2 => ("colour", json!({"row":row,"colour":"#fff"})),
+                3 => ("icon", json!({"row":row,"icon":"leaf"})),
+                4 => ("fold", json!({"row":row})),
+                5 => ("pin", json!({"row":row,"pinned":pick(2)==1})),
+                6 => ("ungroup", json!({"row":group})),
+                7 => ("remove", json!({"row":row})),
+                8 => ("group", json!({"groups":[{"rows":[ai]},{"rows":[ai]}]})),
+                9 => ("group", json!({"rows":[row,ai]})),
+                10 => ("move", json!({"row":row,"into":group})),
+                11 => ("move", json!({"row":row,"before":ai})),
+                _ => ("also", json!({"row":ai,"into":group})),
+            };
+            if let Ok(done) = here.try_by("Ada", verb, args.clone()) {
+                if done.step.is_some() { past.push((before, verb, args)); }
+            }
+            here.check_places();
+        }
+        while let Some((before, verb, args)) = past.pop() {
+            here.undo();
+            here.check_places();
+            assert_eq!(here.shown(), before, "{verb} {args}");
+        }
+        assert!(here.lists.lists().is_empty());
+    }
+}
+
+#[test]
+fn undo_does_not_take_away_a_top_place_needed_since() {
+    let mut here = Here::new("top", &["a"]);
+    let one = here.call("add", json!({"name":"One"})).made.remove(0);
+    let two = here.call("add", json!({"name":"Two"})).made.remove(0);
+    let added = here.call("also", json!({"row":"ai:a","into":one}));
+    here.call("also", json!({"row":"ai:a","into":two}));
+    here.lists.undo(added.step, None, "You").unwrap();
+    assert_eq!(here.reads(), ["One","Two","  a","a"]);
+    here.check_places();
+}
+
+#[test]
+fn undo_keeps_a_promoted_row_moved_to_the_top_later() {
+    let mut here = Here::new("later-top", &["a"]);
+    here.call("group", json!({"groups":[{"rows":["ai:a"]},{"rows":["ai:a"]}]}));
+    let taken = here.call("remove", json!({"row":"ai:a"}));
+    here.call("move", json!({"row":"ai:a","into":""}));
+    let now = here.shown();
+    here.lists.undo(taken.step, None, "You").unwrap();
+    assert_eq!(here.shown(), now);
+}

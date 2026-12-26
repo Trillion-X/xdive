@@ -13,6 +13,8 @@ const NO_CHANGE: &str = "Nothing changed: it is already so.";
 struct Group {
     name: String,
     of: Vec<String>,
+    also: Vec<String>,
+    remove: Vec<String>,
     colour: Option<String>,
     icon: Option<String>,
     /// The group this one goes inside; "" is the top of the list.
@@ -48,8 +50,8 @@ fn names(value: &Value, field: &str) -> Result<Vec<String>, String> {
 
 fn group_of(spec: &Value) -> Result<Group, String> {
     let fields = spec.as_object().ok_or("Each of `groups` is like {\"name\": \"Writers\", \"of\": [\"Juno\"]}.")?;
-    if let Some(other) = fields.keys().find(|field| !["name", "of", "colour", "icon", "into"].contains(&field.as_str())) {
-        return Err(format!("A group has no `{other}`. It takes name, of, colour, icon and into."));
+    if let Some(other) = fields.keys().find(|field| !["name", "of", "also", "remove", "colour", "icon", "into"].contains(&field.as_str())) {
+        return Err(format!("A group has no `{other}`. It takes name, of, also, remove, colour, icon and into."));
     }
     let text = |field: &str| spec[field].as_str().map(|text| text.trim().to_string());
     let name = text("name").filter(|name| !name.is_empty()).ok_or("Each of `groups` needs a name.")?;
@@ -58,7 +60,8 @@ fn group_of(spec: &Value) -> Result<Group, String> {
     if colour.as_deref().is_some_and(|colour| !hex(colour)) {
         return Err("A colour is written like #ff8800.".to_string());
     }
-    Ok(Group { name, of: names(&spec["of"], "of")?, colour, icon: text("icon"), into: text("into") })
+    Ok(Group { name, of: names(&spec["of"], "of")?, also: names(&spec["also"], "also")?,
+        remove: names(&spec["remove"], "remove")?, colour, icon: text("icon"), into: text("into") })
 }
 
 fn wanted(req: &Map<String, Value>) -> Result<Wanted, String> {
@@ -209,9 +212,21 @@ struct Names<'a> {
 }
 
 impl Names<'_> {
+    fn bare<'a>(&self, said: &'a str) -> &'a str {
+        if let Some((name, room)) = said.rsplit_once(", in ") {
+            if self.view.room.is_none() && self.rooms.all.iter().any(|(_, called)| called == room) { return name }
+        }
+        said
+    }
+
     fn find(&self, said: &str) -> Result<Thing, String> {
         // What the list itself writes after a name.
-        let said = said.strip_suffix(" (pinned)").unwrap_or(said).trim();
+        let said = self.bare(said).trim_end_matches(" (also here)").trim_end_matches(" (pinned)");
+        if let Some(name) = said.strip_suffix(" (you)") {
+            if self.people.here_in(self.view).any(|ai| ai.key == self.people.me && self.people.written(ai, self.view) == name) {
+                return Ok(Thing::Ai(self.people.me.clone()));
+            }
+        }
         if let Some(found) = self.named(said, None)? {
             return Ok(found);
         }
@@ -309,7 +324,7 @@ fn is_group(row: &Value) -> bool {
 
 /// An AI's rows are known by key, a group's by id: an id can be given to a row only when it gets one.
 fn mark(row: &Value) -> &str {
-    row["key"].as_str().unwrap_or_else(|| text(row, "id"))
+    if row["also"] == true { text(row, "id") } else { row["key"].as_str().unwrap_or_else(|| text(row, "id")) }
 }
 
 impl<'a> Picture<'a> {
@@ -365,9 +380,11 @@ fn sentence(before: &Picture, after: &Picture, apart: &HashSet<String>, names: &
     }
     let mut moved: Vec<(String, String)> = Vec::new();
     let mut only_ais = true;
-    let mut out = Vec::new();
+    let mut moved_keys = HashSet::new();
+    let mut out: Vec<_> = before.rows.iter().filter(|row| !is_group(row) && after.row(text(row, "id")).is_none()
+        && row["parent"].as_str().is_some_and(|id| !apart.contains(id))).map(called).collect();
     for row in after.rows {
-        let was = before.by_mark(mark(row));
+        let was = before.row(text(row, "id"));
         let old = was.and_then(|was| was["parent"].as_str());
         let new = row["parent"].as_str();
         // What moved up because its group was taken apart is said by saying that.
@@ -377,6 +394,7 @@ fn sentence(before: &Picture, after: &Picture, apart: &HashSet<String>, names: &
         match new.and_then(|id| after.row(id)) {
             Some(group) => {
                 only_ais &= !is_group(row);
+                moved_keys.insert(text(row, "key"));
                 moved.push((called(row), called(group)));
             }
             None if old.is_some() => out.push(called(row)),
@@ -389,7 +407,8 @@ fn sentence(before: &Picture, after: &Picture, apart: &HashSet<String>, names: &
         let noun = if only_ais { "AIs" } else { "of them" };
         parts.push(match targets.as_slice() {
             [one] => format!("put {} into {one}", some(&who, noun)),
-            many => format!("put {} {noun} into {} groups", who.len(), many.len()),
+            many if only_ais && moved_keys.len() == 1 => format!("put {} into {} groups", who[0], many.len()),
+            many => format!("put {} {noun} into {} groups", if only_ais { moved_keys.len() } else { who.len() }, many.len()),
         });
     }
     if !out.is_empty() {
@@ -438,12 +457,20 @@ fn arrange(step: &mut Step, wanted: &Wanted, names: &Names) -> Result<HashSet<St
     let order = all(&wanted.order);
     let ungroup = all(&wanted.ungroup);
     let mut groups = Vec::new();
+    let mut taken = HashSet::new();
     for group in &wanted.groups {
         let mut of = all(&group.of);
         let mut seen = HashSet::new();
-        of.retain(|thing| seen.insert(thing.clone()));
         let into = group.into.as_ref().filter(|into| !into.is_empty()).map(|into| all(std::slice::from_ref(into)));
-        groups.push((group, of, into.and_then(|things| things.into_iter().next())));
+        let mut also = Vec::new();
+        for (thing, said) in of.iter().zip(&group.of) {
+            if !seen.insert(thing.clone()) { continue }
+            if names.bare(said).ends_with(" (also here)") || !taken.insert(thing.clone()) {
+                also.push(thing.clone());
+            }
+        }
+        of.retain(|thing| seen.remove(thing));
+        groups.push((group, of, into.and_then(|things| things.into_iter().next()), also, all(&group.remove), all(&group.also)));
     }
     for (group, ..) in &groups {
         if names.groups.get(&group.name.to_lowercase()).is_some_and(|there| there.0 > 1) {
@@ -455,14 +482,11 @@ fn arrange(step: &mut Step, wanted: &Wanted, names: &Names) -> Result<HashSet<St
             wrong.push(format!("{} is not a group.", names.called(key)));
         }
     }
-    let mut taken: HashSet<&Thing> = HashSet::new();
-    for thing in groups.iter().flat_map(|group| &group.1) {
-        if !taken.insert(thing) {
-            let name = match thing {
-                Thing::Ai(key) => names.called(key),
-                Thing::Group(low) => names.groups.get(low).map_or_else(|| low.clone(), |group| group.1.clone()),
-            };
-            wrong.push(format!("{name} is in two groups of this call. Put each in one."));
+    for (_, _, _, also, remove, add) in &groups {
+        for thing in also.iter().chain(remove).chain(add) {
+            if let Thing::Group(low) = thing {
+                wrong.push(format!("{} is a group, so choose an AI instead.", names.groups[low].1));
+            }
         }
     }
     if pin.iter().any(|thing| unpin.contains(thing)) {
@@ -493,6 +517,7 @@ fn arrange(step: &mut Step, wanted: &Wanted, names: &Names) -> Result<HashSet<St
                     }
                 }
             }
+            None if !group.remove.is_empty() => return Err(format!("There is no group “{}”.", group.name)),
             None => {
                 let made = step.run("add", &json!({ "name": group.name, "colour": group.colour, "icon": group.icon }))?.1;
                 ids.extend(made.into_iter().next().map(|id| (low, id)));
@@ -506,14 +531,29 @@ fn arrange(step: &mut Step, wanted: &Wanted, names: &Names) -> Result<HashSet<St
     let handles = |things: &[Thing], ids: &HashMap<String, String>| things.iter().map(|thing| handle(thing, ids)).collect::<Result<Vec<_>, _>>();
     let group_id = |name: &str, ids: &HashMap<String, String>| ids.get(&name.to_lowercase()).cloned().ok_or_else(|| format!("There is no group “{name}”."));
 
-    for (group, of, _) in &groups {
-        let of = handles(of, &ids)?;
-        if of.is_empty() {
-            continue;
-        }
+    for (group, of, _, also, remove, _) in &groups {
         let id = group_id(&group.name, &ids)?;
+        for key in handles(remove, &ids)? {
+            let now = step.show();
+            let mut places = now.iter().filter(|row| row["key"] == key);
+            let several = places.clone().count() > 1;
+            if let Some(row) = places.find(|row| row["parent"] == id) {
+                step.run(if several { "remove" } else { "move" }, &json!({ "row": row["id"], "into": "" }))?;
+            }
+        }
+        let extra = handles(also, &ids)?;
+        if !extra.is_empty() {
+            step.run("also", &json!({ "rows": extra, "into": id }))?;
+        }
+        if of.is_empty() { continue }
         let now = step.show();
         let now = Picture { rows: &now };
+        let mut of = handles(of, &ids)?;
+        for key in &mut of {
+            if extra.contains(key) {
+                if let Some(row) = now.inside(&id).find(|row| row["key"] == key.as_str()) { *key = mark(row).to_string(); }
+            }
+        }
         // Those it names come first; who is in it already stays below them.
         let first = now.inside(&id).find(|row| row["pinned"] == false && !of.iter().any(|one| one == mark(row)));
         match first {
@@ -521,7 +561,7 @@ fn arrange(step: &mut Step, wanted: &Wanted, names: &Names) -> Result<HashSet<St
             None => step.run("move", &json!({ "rows": of, "into": id }))?,
         };
     }
-    for (group, _, into) in &groups {
+    for (group, _, into, ..) in &groups {
         if group.into.is_none() {
             continue;
         }
@@ -542,6 +582,12 @@ fn arrange(step: &mut Step, wanted: &Wanted, names: &Names) -> Result<HashSet<St
             Some(first) => step.run("move", &json!({ "rows": order, "before": text(first, "id") }))?,
             None => step.run("move", &json!({ "rows": order, "into": "" }))?,
         };
+    }
+    // Explicit extra places come after moves, even when the AI started in that group.
+    for (group, .., add) in &groups {
+        if !add.is_empty() {
+            step.run("also", &json!({ "rows": handles(add, &ids)?, "into": group_id(&group.name, &ids)? }))?;
+        }
     }
     // A group that this call emptied goes.
     let named: HashSet<String> = groups.iter().map(|group| group.0.name.to_lowercase()).collect();
@@ -583,7 +629,7 @@ fn lines(rows: &[Value], view: &View, people: &People, rooms: &Rooms, present: u
         None => "The AIs of all rooms, top first:".to_string(),
     }];
     let here: HashSet<&str> = people.here_in(view).map(|ai| ai.key.as_str()).collect();
-    let shows = |row: &Value| is_group(row) || here.contains(mark(row));
+    let shows = |row: &Value| is_group(row) || here.contains(text(row, "key"));
     let picture = Picture { rows };
     for row in rows {
         let depth = row["depth"].as_u64().unwrap_or(0) as usize;
@@ -601,9 +647,10 @@ fn lines(rows: &[Value], view: &View, people: &People, rooms: &Rooms, present: u
             };
             let looks = if after.is_empty() { String::new() } else { format!(" ({})", after.join(", ")) };
             format!("Group “{}”{looks}:{rest}", text(row, "name"))
-        } else if let Some(ai) = people.get(mark(row)).filter(|_| shows(row)) {
+        } else if let Some(ai) = people.get(text(row, "key")).filter(|_| shows(row)) {
             after.extend((ai.key == people.me).then(|| "you".to_string()));
             after.extend((row["pinned"] == true).then(|| "pinned".to_string()));
+            after.extend((row["also"] == true).then(|| "also here".to_string()));
             let marks: String = after.iter().map(|word| format!(" ({word})")).collect();
             let room = view.room.is_none().then(|| format!(", in {}", rooms.name(&ai.room))).unwrap_or_default();
             format!("{}{marks}{room}", people.written(ai, view))
@@ -650,6 +697,7 @@ pub(crate) fn organize(state: &DaemonState, req: &Map<String, Value>, client: Op
         };
         let changed = lists.undo(Some(step), None, &by).map_err(refuse)?;
         tell(state, &changed);
+        tell(state, &lists.rekey(None, &same_ai(state)).map_err(refuse)?);
         // Show the list where it happened.
         let touched = changed.rows.iter().chain(&changed.gone).find_map(|row| rooms.view_of(row["list"].as_str()?));
         view = touched.filter(|_| wanted.room.is_none()).unwrap_or(view);
@@ -733,6 +781,49 @@ mod tests {
     }
 
     #[test]
+    fn one_ai_in_two_groups_stays_one_ai() {
+        let folder = folder("organize-one");
+        let state = start(&folder);
+        four(&state);
+        let ask = |args| say(&state, "mcp_0", args).unwrap();
+        let first = ask(json!({"groups":[{"name":"A","of":["Ann"]},{"name":"B","of":["Ann"]}]}));
+        assert!(first.starts_with("Juno put Ann into 2 groups."), "{first}");
+        let switched = ask(json!({"groups":[{"name":"A","also":["Ann"]},{"name":"B","of":["Ann"]}]}));
+        assert_eq!(&list(&switched)[..4], ["Group “A”:","  Ann (also here)","Group “B”:","  Ann"]);
+        let same = ask(json!({"groups":[{"name":"A","of":["Ann (also here)"]},{"name":"B","of":["Ann"]}]}));
+        assert!(same.starts_with("Nothing changed"), "{same}");
+        assert_eq!(steps(&state), 2);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn also_here_is_a_place_not_another_ai() {
+        let folder = folder("organize-also");
+        let state = start(&folder);
+        four(&state);
+        let ask = |args| say(&state, "mcp_0", args).unwrap();
+        let groups = json!({"groups":[{"name":"Media","of":["Ann","Colin"]},{"name":"Ethös","of":["Vupas","Ann"]}]});
+        let first = ask(groups.clone());
+        assert_eq!(list(&first), ["Group “Media”:","  Ann","  Colin","Group “Ethös”:","  Vupas","  Ann (also here)","Juno (you)"]);
+        assert!(ask(groups).starts_with("Nothing changed"));
+        let more = ask(json!({"groups":[{"name":"Media","also":["Juno"]}]}));
+        assert!(list(&more).contains(&"  Juno (you) (also here)"));
+        let back = ask(json!({"groups":[{"name":"Media","of":["Ann","Colin","Juno (you) (also here)"]},
+                                          {"name":"Ethös","of":["Vupas","Ann (also here)"]}]}));
+        assert!(back.starts_with("Nothing changed"), "{back}");
+        assert_eq!(steps(&state), 2);
+        let less = ask(json!({"groups":[{"name":"Media","remove":["Ann"]}]}));
+        assert_eq!(list(&less), ["Group “Media”:","  Colin","  Juno (you) (also here)","Group “Ethös”:","  Vupas","  Ann","Juno (you)"]);
+        let less = ask(json!({"groups":[{"name":"Media","remove":["Juno"]}]}));
+        assert_eq!(list(&less), ["Group “Media”:","  Colin","Group “Ethös”:","  Vupas","  Ann","Juno (you)"]);
+        ask(json!({"undo":true}));
+        assert_eq!(list(&ask(json!({"undo":true}))), list(&more));
+        assert!(say(&state, "mcp_0", json!({"groups":[{"name":"Media","also":["Ethös"]}]})).is_err());
+        assert_eq!(steps(&state), 2);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn organize_this_for_me_is_one_step_in_names_and_one_undo_takes_it_back() {
         let folder = folder("organize");
         let state = start(&folder);
@@ -804,7 +895,7 @@ mod tests {
             (json!({ "groups": [{ "name": "A", "colour": "orange" }] }), "A colour is written like #ff8800."),
             (json!({ "undo": true, "pin": ["Ann"] }), "Send undo alone."),
             (json!({ "room": "Attic" }), "There is no room “Attic”."),
-            (json!({ "groups": [{ "name": "A", "of": ["Ann"] }, { "name": "B", "of": ["Ann"] }] }), "Ann is in two groups of this call."),
+            (json!({ "groups": [{ "name": "A", "of": ["C"] }, { "name": "B", "of": ["C"] }, { "name": "C" }] }), "C is a group, so choose an AI instead."),
         ] {
             let refused = say(&state, "mcp_0", args.clone()).unwrap_err();
             assert!(refused.contains(said), "{args}: {refused}");

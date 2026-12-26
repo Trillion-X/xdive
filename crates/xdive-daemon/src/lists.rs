@@ -4,7 +4,7 @@
 //! The AIs of a room are one list and the view of all rooms is another, with an order of its own.
 //!
 //! There are two ways in, to the same lists, and each change is told in `lists:changed`:
-//! - The app's screens ask on the control socket: `lists_show`, `lists_add`, `lists_move`, `lists_name`, `lists_colour`,
+//! - The app's screens ask on the control socket: `lists_show`, `lists_add`, `lists_also`, `lists_move`, `lists_name`, `lists_colour`,
 //!   `lists_icon`, `lists_fold`, `lists_pin`, `lists_group`, `lists_ungroup`, `lists_remove` and `lists_undo`. They go by
 //!   row id or key, and get `{ ok, list, … }`.
 //! - An AI has one tool, `xdive_organize` (`organize.rs`). It goes by names and answers in words.
@@ -233,6 +233,31 @@ mod tests {
             let name = row["name"].as_str().or_else(|| row["called"].as_str()).unwrap_or_else(|| row["key"].as_str().unwrap_or("group"));
             format!("{}{name}", "  ".repeat(row["depth"].as_u64().unwrap() as usize))
         }).collect()
+    }
+
+    #[test]
+    fn the_same_ai_can_be_shown_in_several_groups() {
+        let folder = folder("also");
+        let state = start(&folder);
+        let ann = peer(&state, "Ann", "main");
+        let bo = peer(&state, "Bo", "main");
+        let made = call(&state, "lists_group", None, json!({"groups":[
+            {"name":"Media","rows":[ann,bo]}, {"name":"Books","rows":[ann]}
+        ]}));
+        let third = call(&state, "lists_add", None, json!({"name":"Ethös"}))["made"][0].clone();
+        let before = call(&state, "lists_show", None, json!({}))["rows"].clone();
+        let done = call(&state, "lists_also", None, json!({"rows":[ann,bo],"into":third}));
+        assert_eq!(done["says"], "You put 2 AIs also into “Ethös”");
+        assert_eq!(reads(&state, json!({}), &[&ann,&bo]), ["Media","  Ann","  Bo","Books","  Ann","Ethös","  Ann","  Bo"]);
+        let shown = call(&state, "lists_show", None, json!({}));
+        let places: Vec<_> = shown["rows"].as_array().unwrap().iter().filter(|row| row["key"] == ann).collect();
+        assert!(places[0].get("also").is_none());
+        assert!(places[1..].iter().all(|row| row["also"] == true && row["called"] == "Ann" && row["away"] == false));
+        let bad = json!({"rows":[made["made"][0]],"into":third});
+        assert_eq!(crate::socket::dispatch_op(&state, "lists_also", bad.as_object().unwrap(), None, None).unwrap_err().message(), "A group can only be in one place.");
+        call(&state, "lists_undo", None, json!({"step":done["step"]}));
+        assert_eq!(call(&state, "lists_show", None, json!({}))["rows"], before);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
