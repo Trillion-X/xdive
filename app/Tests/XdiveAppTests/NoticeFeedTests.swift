@@ -207,6 +207,12 @@ import XdiveCore
         #expect(record(f, "needs:other")?.face?.id == nil)
         f.actorsSeen([b], muted: [])
         #expect(record(f, "needs:other")?.face?.id == b.id)
+        f.actorsSeen([b], muted: [], roster: [a, b])
+        #expect(record(f, "needs:other")?.face == nil)
+        #expect(state(f, "ai:second")?.first != "ai-needs-you")
+        f.answerNotTaken("other", stillAsked: false)
+        f.actorsSeen([b], muted: [])
+        #expect(record(f, "needs:other")?.actions.isEmpty == true)
     }
 
     @Test func aQuestionShowsWhoAsksAndCountsOnce() {

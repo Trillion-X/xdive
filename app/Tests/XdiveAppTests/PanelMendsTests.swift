@@ -110,6 +110,10 @@ extension PanelMendsTests {
         #expect(state.displayedActors.allSatisfy { $0.question == nil })
         state.actors = [b]
         #expect(state.displayedActors.first?.question == "Which?")
+        let first = state.displayedActors.first?.questionID
+        #expect(first == "pick")
+        state.pendingDecisions = [.init(id: "again", title: "Which?", madeBy: a.name)]
+        #expect(state.displayedActors.first?.questionID == "again")
     }
 
     @Test func oneLineBesideTheFaceAndPrivateQuestionsStayHere() throws {
