@@ -2,7 +2,7 @@
 //!
 //! Replaces the 1.17 GB Python `:8767` `/v1/session` voice brain with in-process Rust:
 //! - `audio_capture`: 13-byte `MediaFrame` codec, `AudioRingBuffer`, `liblive_audio_dsp.dylib` DSP, `ort` Silero VAD, barge-in
-//! - `ring_buffer`: Zero-copy power-of-two `AudioRingBuffer` (262,144 × i16, 512 KB, 5 cursors)
+//! - `ring_buffer`: Zero-copy power-of-two `AudioRingBuffer` (262,144 × i16, 512 KB)
 //! - `stt_registry`: Engine-agnostic Open-DATA `SttRegistry` (`voice-engines.json`, fail-closed SPDX gate)
 //! - `smart_turn`: Smart Turn v3.2 semantic EOT ONNX scorer (`silence_floor_ms: 600` + prosodic fallback)
 //! - `clause_fsm`: Dual-clock `ClauseBoundaryFsm` + Pattern 65 speculative taint & rollback ledger

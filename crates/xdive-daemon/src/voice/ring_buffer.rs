@@ -1,11 +1,10 @@
 //! Zero-copy power-of-two `AudioRingBuffer` (`262,144 × i16` = 16.384 s @ 16 kHz = 512 KB).
 //!
 //! Replaces `Vec::drain(..drop_n)` O(n) memmoves and per-frame heap churn in `audio_capture.rs`
-//! with a single contiguous heap-allocated slice, an atomic monotonic write cursor, and 5
-//! independent read cursors (`Silero`, `SmartTurn`, `SpeakerGate`, `PrimaryStt`, `EarlybirdSidecar`).
+//! with a single contiguous heap-allocated slice and an atomic monotonic write cursor.
 //!
 //! Post-init operations (`push`, `slices_from`, `trailing_slices`, `rewind_preroll_300ms`,
-//! `cursor_unread_slices`, `advance_cursor`, `reset`) perform **zero heap allocations**.
+//! `reset`) perform **zero heap allocations**.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,32 +16,12 @@ pub const RING_MASK: usize = RING_CAPACITY_SAMPLES - 1;
 pub const PRE_ROLL_300MS_SAMPLES: usize = 4_800;
 /// 8.0 s Smart Turn trailing window at 16 kHz (`128,000` samples).
 pub const SMART_TURN_WINDOW_SAMPLES: usize = 128_000;
-/// Number of independent reader cursors tracked by `AudioRingBuffer`.
-pub const NUM_RING_CURSORS: usize = 5;
-
-/// The 5 independent lock-free / zero-copy consumer cursors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(usize)]
-pub enum RingCursorKind {
-    /// 512-sample (32 ms) Silero VAD frame reader.
-    Silero = 0,
-    /// Trailing 128,000-sample (8.0 s) Smart Turn v3.2 pause-tick reader.
-    SmartTurn = 1,
-    /// Continuous `[utterance_start .. current]` (>= 180 ms) WeSpeaker owner verifier.
-    SpeakerGate = 2,
-    /// Primary STT `[clause_start .. current]` (or incremental chunk delta) reader.
-    PrimaryStt = 3,
-    /// Optional 80 ms (1,280-sample) predictive sidecar reader (e.g. Earlybird-29M).
-    EarlybirdSidecar = 4,
-}
-
 /// Fixed power-of-two circular PCM16 buffer with zero-copy `(head, tail)` slice views.
 pub struct AudioRingBuffer {
     buf: Box<[i16]>,
     capacity: usize,
     mask: usize,
     write_idx: AtomicU64,
-    cursors: [u64; NUM_RING_CURSORS],
 }
 
 impl Default for AudioRingBuffer {
@@ -59,7 +38,6 @@ impl AudioRingBuffer {
             capacity: RING_CAPACITY_SAMPLES,
             mask: RING_MASK,
             write_idx: AtomicU64::new(0),
-            cursors: [0; NUM_RING_CURSORS],
         }
     }
 
@@ -73,7 +51,6 @@ impl AudioRingBuffer {
             capacity,
             mask: capacity - 1,
             write_idx: AtomicU64::new(0),
-            cursors: [0; NUM_RING_CURSORS],
         })
     }
 
@@ -193,39 +170,6 @@ impl AudioRingBuffer {
             .max(oldest)
     }
 
-    #[inline]
-    pub fn cursor(&self, kind: RingCursorKind) -> u64 {
-        self.cursors[kind as usize]
-    }
-
-    #[inline]
-    pub fn set_cursor(&mut self, kind: RingCursorKind, pos: u64) {
-        let oldest = self.oldest_available_sample();
-        let w = self.write_cursor();
-        self.cursors[kind as usize] = pos.clamp(oldest, w);
-    }
-
-    /// Advance a consumer cursor by `delta`, clamped to `write_cursor()`. Returns new cursor.
-    #[inline]
-    pub fn advance_cursor(&mut self, kind: RingCursorKind, delta: u64) -> u64 {
-        let oldest = self.oldest_available_sample();
-        let w = self.write_cursor();
-        let next = self.cursors[kind as usize]
-            .max(oldest)
-            .saturating_add(delta)
-            .min(w);
-        self.cursors[kind as usize] = next;
-        next
-    }
-
-    /// Return zero-copy unread `(head, tail)` slices for the given consumer cursor.
-    #[inline]
-    pub fn cursor_unread_slices(&self, kind: RingCursorKind) -> (&[i16], &[i16]) {
-        let w = self.write_cursor();
-        let start = self.cursors[kind as usize];
-        self.slices_from(start, w)
-    }
-
     /// Copy `[start_sample, end_sample)` into caller-owned reusable `out` buffer (clearing `out` first).
     /// Performs zero allocations when `out.capacity() >= end - start`.
     #[inline]
@@ -265,10 +209,9 @@ impl AudioRingBuffer {
         (acc / total as f64).sqrt()
     }
 
-    /// Reset write cursor and all 5 consumer cursors to zero without reallocating.
+    /// Reset the write cursor to zero without reallocating.
     pub fn reset(&mut self) {
         self.write_idx.store(0, Ordering::Release);
-        self.cursors = [0; NUM_RING_CURSORS];
     }
 }
 
@@ -303,11 +246,6 @@ mod tests {
         let mut ring = AudioRingBuffer::with_capacity_pow2(16).unwrap();
         let first: Vec<i16> = (0..12).collect();
         ring.push(&first);
-        ring.set_cursor(RingCursorKind::Silero, 8);
-        ring.set_cursor(RingCursorKind::SmartTurn, 4);
-        ring.set_cursor(RingCursorKind::SpeakerGate, 6);
-        ring.set_cursor(RingCursorKind::PrimaryStt, 10);
-        ring.set_cursor(RingCursorKind::EarlybirdSidecar, 11);
 
         // Wrap past index 16: push [12..20]. Backing holds [16,17,18,19, 4,5,6,7, 8,9,10,11, 12,13,14,15].
         let second: Vec<i16> = (12..20).collect();
@@ -319,22 +257,6 @@ mod tests {
         let (head, tail) = ring.slices_from(10, 20);
         assert_eq!(head, &[10, 11, 12, 13, 14, 15]);
         assert_eq!(tail, &[16, 17, 18, 19]);
-
-        // Verify 5 independent cursors did not interfere with each other.
-        let (s_h, s_t) = ring.cursor_unread_slices(RingCursorKind::Silero);
-        assert_eq!([s_h, s_t].concat(), (8..20).collect::<Vec<i16>>());
-        let (p_h, p_t) = ring.cursor_unread_slices(RingCursorKind::PrimaryStt);
-        assert_eq!([p_h, p_t].concat(), (10..20).collect::<Vec<i16>>());
-        let (e_h, e_t) = ring.cursor_unread_slices(RingCursorKind::EarlybirdSidecar);
-        assert_eq!([e_h, e_t].concat(), (11..20).collect::<Vec<i16>>());
-        let (st_h, st_t) = ring.cursor_unread_slices(RingCursorKind::SmartTurn);
-        assert_eq!([st_h, st_t].concat(), (4..20).collect::<Vec<i16>>());
-        let (sg_h, sg_t) = ring.cursor_unread_slices(RingCursorKind::SpeakerGate);
-        assert_eq!([sg_h, sg_t].concat(), (6..20).collect::<Vec<i16>>());
-
-        // Advance one cursor without moving any other.
-        assert_eq!(ring.advance_cursor(RingCursorKind::Silero, 4), 12);
-        assert_eq!(ring.cursor(RingCursorKind::PrimaryStt), 10);
 
         // Trailing slice wraps cleanly with zero copies into reusable scratch buffer.
         let (tr_h, tr_t) = ring.trailing_slices(6);

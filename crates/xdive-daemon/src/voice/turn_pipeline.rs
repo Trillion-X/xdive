@@ -7,6 +7,7 @@
 //!   + patient `turn_release_silence_floor_ms: 600` / `turn_release_hangover_ms: 950`)
 
 use crate::state::DaemonState;
+use crate::voice::audio_capture::PauseVerdict;
 use crate::voice::clause_fsm::{
     contains_phrase, ClauseCompleteness, SideEffectClass, DEFAULT_CLAUSE_SMART_TURN_THRESHOLD,
     DEFAULT_EARLY_PAUSE_TICKS_MS, DEFAULT_HANGOVER_MS, DEFAULT_SILENCE_FLOOR_MS,
@@ -436,8 +437,6 @@ pub struct TurnReleaseProfile {
     pub coalesce_grace_ms: u64,
     pub vad_min_hangover_ms: u64,
     pub incomplete_hold_ms: u64,
-    pub hesitation_bonus_ms: u64,
-    pub pause_budget_ms: u64,
     pub fast_tier_policy: String,
     #[serde(default = "default_early_pause_ticks")]
     pub early_pause_ticks_ms: Vec<u64>,
@@ -451,12 +450,6 @@ pub struct TurnReleaseProfile {
     pub turn_release_smart_turn_threshold: f32,
     #[serde(default)]
     pub speculative_correction: SpeculativeCorrectionConfig,
-    #[serde(default)]
-    pub hesitation_words: Vec<String>,
-    #[serde(default)]
-    pub incomplete_trailing_words: Vec<String>,
-    #[serde(default)]
-    pub mid_clause_trailing_chars: Vec<String>,
     #[serde(default)]
     pub ai_interruption_mode: AiInterruptionModePolicy,
     #[serde(default)]
@@ -488,8 +481,6 @@ impl Default for TurnReleaseProfile {
             coalesce_grace_ms: 0,
             vad_min_hangover_ms: DEFAULT_HANGOVER_MS,
             incomplete_hold_ms: 1600,
-            hesitation_bonus_ms: 600,
-            pause_budget_ms: 950,
             fast_tier_policy: "ack_and_deliver".to_string(),
             early_pause_ticks_ms: default_early_pause_ticks(),
             turn_release_silence_floor_ms: default_silence_floor(),
@@ -497,23 +488,6 @@ impl Default for TurnReleaseProfile {
             clause_smart_turn_threshold: default_clause_st_threshold(),
             turn_release_smart_turn_threshold: default_release_st_threshold(),
             speculative_correction: SpeculativeCorrectionConfig::default(),
-            hesitation_words: vec![
-                "um", "uh", "uhh", "umm", "er", "erm", "hmm", "hm", "ah", "eh",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect(),
-            incomplete_trailing_words: vec![
-                "actually", "to", "and", "but", "or", "so", "because", "like", "that", "with",
-                "for", "if", "when", "just", "gonna", "want", "wanna", "trying", "about",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect(),
-            mid_clause_trailing_chars: vec![",", ";", ":", "-", "\u{2014}", "\u{2013}", "\u{2026}"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
             ai_interruption_mode: AiInterruptionModePolicy::default(),
             stay_quiet_policy: StayQuietPolicy::default(),
             end_call_policy: EndCallPolicy::default(),
@@ -521,7 +495,24 @@ impl Default for TurnReleaseProfile {
     }
 }
 
+/// Whether a text ends the way a sentence does, in any script. Quotes and brackets that close after the sign don't count.
+pub fn ends_a_sentence(text: &str) -> bool {
+    let said = text.trim_end_matches(|c: char| c.is_whitespace() || "\"')]}\u{bb}\u{ab}\u{2019}\u{2018}\u{201d}\u{201c}\u{203a}\u{2039}」』）】》〉".contains(c));
+    !said.ends_with("..") && said.ends_with(['.', '!', '?', '。', '！', '？', '؟', '۔', '।'])
+}
+
 impl TurnReleaseProfile {
+    /// What a pause means. `written_end`: whether the recognizer wrote the end of a sentence, `None` if it never writes any.
+    pub fn judge_pause(&self, sentence_prob: f32, written_end: Option<bool>) -> PauseVerdict {
+        let sounds_over = sentence_prob >= self.clause_smart_turn_threshold;
+        let second = written_end.unwrap_or(sentence_prob >= self.turn_release_smart_turn_threshold);
+        match (sounds_over, second) {
+            (true, true) => PauseVerdict::Over,
+            (false, false) => PauseVerdict::GoesOn,
+            _ => PauseVerdict::Unsure,
+        }
+    }
+
     /// Whether somebody ends the call: the whole sentence is one of the phrases of `end_call_policy` in `turn-routing.json`.
     /// Only xdive's name, "please" or a filler like "okay" may stand around it, so "leave the call open" ends nothing.
     pub fn is_end_call_command(&self, text: &str) -> bool {
@@ -537,40 +528,9 @@ impl TurnReleaseProfile {
         })
     }
 
-    /// Returns extra continuation hold milliseconds when the utterance ends mid-thought
-    /// (trailing hesitation, trailing incomplete conjunction/preposition, or comma/dash),
-    /// matching `turn-routing.json` `continuation` rules (B-29).
-    pub fn continuation_hold_ms(&self, text: &str) -> u64 {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return 0;
-        }
-        for ch in &self.mid_clause_trailing_chars {
-            if trimmed.ends_with(ch.as_str()) {
-                return self.incomplete_hold_ms.min(1800);
-            }
-        }
-        let last_word = trimmed
-            .split_whitespace()
-            .last()
-            .unwrap_or("")
-            .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
-            .to_lowercase();
-        if last_word.is_empty() {
-            return 0;
-        }
-        if self.hesitation_words.iter().any(|w| w == &last_word) {
-            return (self.incomplete_hold_ms / 2 + self.hesitation_bonus_ms).min(1800);
-        }
-        if self.incomplete_trailing_words.iter().any(|w| w == &last_word) {
-            return (self.incomplete_hold_ms / 2).max(650).min(1500);
-        }
-        0
-    }
-
     /// Classify an early-pause clause candidate for the dual-clock `ClauseBoundaryFsm`.
-    /// Never dispatches incomplete fragments, hesitations, or mid-clause trailing chars.
-    pub fn evaluate_clause_completeness(&self, text: &str) -> ClauseCompleteness {
+    /// `unfinished`: the recognizer writes full stops and wrote none here, so nothing is done with it yet.
+    pub fn evaluate_clause_completeness(&self, text: &str, unfinished: bool) -> ClauseCompleteness {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return ClauseCompleteness::IncompleteHold {
@@ -587,12 +547,10 @@ impl TurnReleaseProfile {
             }
         }
 
-        for ch in &self.mid_clause_trailing_chars {
-            if trimmed.ends_with(ch.as_str()) {
-                return ClauseCompleteness::IncompleteHold {
-                    reason: format!("mid_clause_trailing_char:{ch}"),
-                };
-            }
+        if unfinished {
+            return ClauseCompleteness::IncompleteHold {
+                reason: "no_sentence_end".to_string(),
+            };
         }
 
         let words: Vec<String> = trimmed
@@ -603,19 +561,6 @@ impl TurnReleaseProfile {
             })
             .filter(|w| !w.is_empty())
             .collect();
-
-        if let Some(last) = words.last() {
-            if self.hesitation_words.iter().any(|w| w == last) {
-                return ClauseCompleteness::IncompleteHold {
-                    reason: format!("trailing_hesitation:{last}"),
-                };
-            }
-            if self.incomplete_trailing_words.iter().any(|w| w == last) {
-                return ClauseCompleteness::IncompleteHold {
-                    reason: format!("trailing_incomplete_word:{last}"),
-                };
-            }
-        }
 
         let padded = format!(" {lower} ");
         let matches_any = |kws: &[String]| -> bool {
@@ -1386,12 +1331,6 @@ pub fn load_turn_release_profile(discovery_roots: &[PathBuf], requested_profile:
         if let Some(v) = p.get("incomplete_hold_ms").and_then(|x| x.as_u64()) {
             profile.incomplete_hold_ms = v;
         }
-        if let Some(v) = p.get("hesitation_bonus_ms").and_then(|x| x.as_u64()) {
-            profile.hesitation_bonus_ms = v;
-        }
-        if let Some(v) = p.get("pause_budget_ms").and_then(|x| x.as_u64()) {
-            profile.pause_budget_ms = v;
-        }
         if let Some(v) = p.get("vad_min_hangover_ms").and_then(|x| x.as_u64()) {
             profile.vad_min_hangover_ms = v;
         }
@@ -1464,32 +1403,6 @@ pub fn load_turn_release_profile(discovery_roots: &[PathBuf], requested_profile:
                 if !v.is_empty() {
                     profile.speculative_correction.readonly_keywords = v;
                 }
-            }
-        }
-    }
-    if let Some(cont) = val.get("continuation") {
-        let parse_list = |key: &str| -> Option<Vec<String>> {
-            cont.get(key)
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(|s| s.to_lowercase()))
-                        .collect()
-                })
-        };
-        if let Some(list) = parse_list("hesitation_words") {
-            if !list.is_empty() {
-                profile.hesitation_words = list;
-            }
-        }
-        if let Some(list) = parse_list("incomplete_trailing_words") {
-            if !list.is_empty() {
-                profile.incomplete_trailing_words = list;
-            }
-        }
-        if let Some(list) = parse_list("mid_clause_trailing_chars") {
-            if !list.is_empty() {
-                profile.mid_clause_trailing_chars = list;
             }
         }
     }
@@ -1593,9 +1506,6 @@ pub fn route_voice_turn(
 
     let router_req = json!({
         "text": trimmed,
-        "surface": "live_call",
-        "profile": profile.profile_id,
-        "coalesce_grace_ms": profile.coalesce_grace_ms,
         "fast_tier_policy": profile.fast_tier_policy,
         "listeners": listeners,
     });
@@ -1926,6 +1836,33 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_ends_with_its_sign_in_every_script() {
+        for over in ["What?\"", "Ja.", "نعم؟", "好。", "ہاں۔", "हाँ।", "Stop!", "(So it is.)", "„Komm.“ ", "« Oui. »", "走！」", "Really?!"] {
+            assert!(ends_a_sentence(over), "{over:?} is over");
+        }
+        for open in ["and,", "so…", "so...", "to", "", "\"", "three things:"] {
+            assert!(!ends_a_sentence(open), "{open:?} goes on");
+        }
+    }
+
+    #[test]
+    fn the_sound_and_the_full_stop_decide_together() {
+        let profile = TurnReleaseProfile::default();
+        for (prob, written, verdict) in [
+            (0.6, Some(true), PauseVerdict::Over),
+            (0.6, Some(false), PauseVerdict::Unsure),
+            (0.4, Some(true), PauseVerdict::Unsure),
+            (0.4, Some(false), PauseVerdict::GoesOn),
+            // A recognizer that writes no signs leaves it to the sound alone.
+            (0.72, None, PauseVerdict::Over),
+            (0.6, None, PauseVerdict::Unsure),
+            (0.4, None, PauseVerdict::GoesOn),
+        ] {
+            assert_eq!(profile.judge_pause(prob, written), verdict, "{prob} {written:?}");
+        }
+    }
+
+    #[test]
     fn load_turn_release_profile_respects_data_without_850ms_clamp_and_classifies_clauses() {
         let tmp_dir = std::env::temp_dir().join(format!("xdive_turn_prof_test_{}", std::process::id()));
         let read_data = tmp_dir.join("tools/talk-to-my-ais-by-voice/read-data");
@@ -1960,31 +1897,31 @@ mod tests {
 
         // Clause completeness classification
         assert!(matches!(
-            prof.evaluate_clause_completeness("open Safari and"),
+            prof.evaluate_clause_completeness("open Safari and", true),
             ClauseCompleteness::IncompleteHold { .. }
         ));
         assert!(matches!(
-            prof.evaluate_clause_completeness("highlight the button,"),
+            prof.evaluate_clause_completeness("highlight the button,", true),
             ClauseCompleteness::IncompleteHold { .. }
         ));
         assert!(matches!(
-            prof.evaluate_clause_completeness("wait no click the second one"),
+            prof.evaluate_clause_completeness("wait no click the second one", true),
             ClauseCompleteness::SelfCorrection { .. }
         ));
         assert!(matches!(
-            prof.evaluate_clause_completeness("delete the project folder"),
+            prof.evaluate_clause_completeness("delete the project folder", false),
             ClauseCompleteness::ActionableClause { side_effect_class: SideEffectClass::IrreversibleMutation }
         ));
         assert!(matches!(
-            prof.evaluate_clause_completeness("open Safari"),
+            prof.evaluate_clause_completeness("open Safari", false),
             ClauseCompleteness::ActionableClause { side_effect_class: SideEffectClass::ConfirmHeldMutation }
         ));
         assert!(matches!(
-            prof.evaluate_clause_completeness("highlight the first button"),
+            prof.evaluate_clause_completeness("highlight the first button", false),
             ClauseCompleteness::ActionableClause { side_effect_class: SideEffectClass::ReversibleUiDraft }
         ));
         assert!(matches!(
-            prof.evaluate_clause_completeness("check the localhost tab"),
+            prof.evaluate_clause_completeness("check the localhost tab", false),
             ClauseCompleteness::ActionableClause { side_effect_class: SideEffectClass::ReadonlyPrefetch }
         ));
     }

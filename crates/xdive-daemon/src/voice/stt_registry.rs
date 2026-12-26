@@ -60,6 +60,8 @@ pub struct SttHypothesis {
     #[serde(default)]
     pub predicted_next: Vec<(String, f32)>,
     pub eou_prob: Option<f32>,
+    #[serde(default)]
+    pub writes_punctuation: bool,
     pub is_stable: bool,
     pub authoritative_for_commit: bool,
     pub latency_ms: f64,
@@ -270,6 +272,9 @@ pub struct StreamingCapability {
     pub static_shape_buckets_ms: Vec<u32>,
     #[serde(default)]
     pub emits_native_eou: bool,
+    /// Whether it writes a full stop where a sentence ends. Said only where it's known.
+    #[serde(default)]
+    pub writes_punctuation: bool,
     #[serde(default)]
     pub eou_token_id: Option<i32>,
     #[serde(default = "default_lead_ms")]
@@ -319,6 +324,7 @@ impl Default for StreamingCapability {
             max_window_ms: default_max_window_ms(),
             static_shape_buckets_ms: default_buckets(),
             emits_native_eou: false,
+            writes_punctuation: false,
             eou_token_id: None,
             lead_ms: default_lead_ms(),
             guess_words: default_guess_words(),
@@ -841,6 +847,7 @@ impl SttAdapter for FluidAudioCoreMlAdapter {
                 words: Vec::new(),
                 predicted_next: Vec::new(),
                 eou_prob: None,
+                writes_punctuation: self.streaming.writes_punctuation,
                 is_stable: is_final || audio_ms >= self.streaming.min_audio_ms,
                 authoritative_for_commit: self.streaming.authoritative_for_commit,
                 latency_ms: tr.latency_ms,
@@ -975,6 +982,7 @@ impl SttAdapter for OnnxTdtAdapter {
             words: Vec::new(),
             predicted_next: Vec::new(),
             eou_prob: None,
+            writes_punctuation: self.streaming.writes_punctuation,
             is_stable: is_final || audio_ms >= self.streaming.min_audio_ms,
             authoritative_for_commit: self.streaming.authoritative_for_commit,
             latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
@@ -1759,6 +1767,14 @@ impl SttRegistry {
     pub fn active_adapter(&self) -> Option<Arc<dyn SttAdapter>> {
         let g = self.inner.read().ok()?;
         g.adapters.get(&g.active_engine_id).cloned()
+    }
+
+    /// A stand-in recognizer for tests that need words without a model.
+    #[cfg(test)]
+    pub(crate) fn use_adapter(&self, adapter: Arc<dyn SttAdapter>) {
+        let mut g = self.inner.write().unwrap();
+        g.active_engine_id = adapter.engine_id().to_string();
+        g.adapters.insert(adapter.engine_id().to_string(), adapter);
     }
 
     /// Returns the active adapter when authoritative, else the highest-priority installed
@@ -2546,6 +2562,7 @@ mod tests {
                     words: Vec::new(),
                     predicted_next: Vec::new(),
                     eou_prob: None,
+                    writes_punctuation: false,
                     is_stable: true,
                     authoritative_for_commit: true,
                     latency_ms: 0.1,
@@ -2702,6 +2719,7 @@ mod tests {
                     words: Vec::new(),
                     predicted_next: Vec::new(),
                     eou_prob: None,
+                    writes_punctuation: false,
                     is_stable: true,
                     authoritative_for_commit: true,
                     latency_ms: 0.1,

@@ -7,15 +7,17 @@
 pub mod realtime;
 
 use crate::state::{constant_time_eq, now_epoch_ms, DaemonState, DAEMON_NAME, DAEMON_VERSION};
-use crate::voice::audio_capture::{AudioCapturePipeline, EarlyPauseTick, MediaFrame, MediaKind, VadEvent};
+use crate::voice::audio_capture::{
+    AudioCapturePipeline, EarlyPauseTick, MediaFrame, MediaKind, PauseAnswer, QuietNeeded, VadEvent,
+};
 use crate::voice::clause_fsm::{
     AiInterjectionReady, ClauseBoundaryFsm, ClauseFsmAction, ClauseFsmConfig,
     EarlyPauseDedupDecision, PromotionOutcome, RollbackOutcome, SessionSpeculativeLedger,
     SideEffectClass, SpeculativeClauseReceipt, SpeculativeResultHandle, SpeculativeWaitOutcome,
     SPECULATIVE_TAINT_TAG,
 };
-use crate::voice::ring_buffer::SMART_TURN_WINDOW_SAMPLES;
-use crate::voice::turn_pipeline::route_voice_turn;
+use crate::voice::ring_buffer::{RING_CAPACITY_SAMPLES, SMART_TURN_WINDOW_SAMPLES};
+use crate::voice::turn_pipeline::{ends_a_sentence, route_voice_turn};
 use crate::ws::{owner_proof, read_ws_frame_ex, send_ws_close, write_ws_frame, WsFrameEx};
 use crate::voice::clause_fsm::TurnCancelToken;
 use realtime::{
@@ -35,20 +37,6 @@ use std::time::{Duration, Instant};
 
 static NEXT_EVT_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_TURN_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Default)]
-struct PendingContinuation {
-    session_id: String,
-    text: String,
-    gen: u64,
-}
-
-static PENDING_CONTINUATION: std::sync::OnceLock<(Mutex<PendingContinuation>, Condvar)> =
-    std::sync::OnceLock::new();
-
-fn pending_continuation() -> &'static (Mutex<PendingContinuation>, Condvar) {
-    PENDING_CONTINUATION.get_or_init(|| (Mutex::new(PendingContinuation::default()), Condvar::new()))
-}
 
 enum SlotState<T> {
     Pending { epoch: u64 },
@@ -1178,6 +1166,12 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     );
     audio_cap.set_tts_echo(Arc::clone(state.tts_echo()));
     audio_cap.set_early_pause_ticks_ms(profile.early_pause_ticks_ms.clone());
+    audio_cap.set_modality_policy(&state.modality_routing_policy());
+    audio_cap.set_quiet_needed(QuietNeeded {
+        over: profile.turn_release_silence_floor_ms,
+        unsure: profile.turn_release_hangover_ms,
+        goes_on: profile.incomplete_hold_ms,
+    });
 
     let clause_fsm_cfg = ClauseFsmConfig {
         early_pause_ticks_ms: profile.early_pause_ticks_ms.clone(),
@@ -1734,6 +1728,7 @@ fn handle_binary_frame(
                 tick,
                 pcm_16k,
                 smart_turn_pcm,
+                audio_cap.pause_answer(),
                 Arc::clone(&sess.active_utterance_epoch),
                 Arc::clone(&sess.last_user_partial),
                 Arc::clone(&sess.last_interjection_epoch),
@@ -1797,7 +1792,7 @@ fn handle_text_frame(
                 sess.target_app = Some(app.to_string());
             }
             if let Some(ms) = data.get("end_on_silence_ms").and_then(|v| v.as_u64()) {
-                audio_cap.set_hangover_ms(ms);
+                audio_cap.set_end_on_silence_ms(ms);
             }
             if let Some(sr) = data.get("sample_rate").and_then(|v| v.as_u64()) {
                 let rate = sr as u32;
@@ -2974,6 +2969,7 @@ fn spawn_early_pause_worker(
     tick: EarlyPauseTick,
     pcm_16k: Vec<i16>,
     smart_turn_pcm: Vec<i16>,
+    pause_answer: Arc<Mutex<Option<PauseAnswer>>>,
     active_utterance_epoch: Arc<AtomicU64>,
     last_user_partial: Arc<Mutex<(u64, String)>>,
     last_interjection_epoch: Arc<AtomicU64>,
@@ -3020,7 +3016,7 @@ fn spawn_early_pause_worker(
 
             let voice_rt = state.voice_runtime();
             let during_tts = tick.captured_during_tts || state.tts_echo().is_playing_or_grace();
-            let after_speaking = !during_tts && state.tts_echo().began_after_speaking(pcm_16k.len() as u64 / 16);
+            let after_speaking = !during_tts && state.tts_echo().began_after_speaking(tick.speech_ms + tick.quiet_ms);
 
             // 1. Early WeSpeaker owner verification (>= 180 ms, sticky per utterance_epoch >= 0.45).
             let gate_enabled = state
@@ -3044,12 +3040,7 @@ fn spawn_early_pause_worker(
                 return;
             }
 
-            // 2. Smart Turn v3.2 semantic end-of-turn / clause probability.
-            let st_res = voice_rt
-                .smart_turn_scorer()
-                .score_pcm16(&smart_turn_pcm, tick.quiet_ms);
-
-            // 3. Active local STT engine hypothesis from SttRegistry (early-pause windowed).
+            // 2. Active local STT engine hypothesis from SttRegistry (early-pause windowed).
             let reg = voice_rt.stt_registry();
             let _ = reg.reload_if_changed();
             let Some(adapter) = reg.authoritative_adapter_for_transcribe() else {
@@ -3063,7 +3054,7 @@ fn spawn_early_pause_worker(
                 return;
             }
 
-            // 4. TtsEchoTracker own-voice suppression check.
+            // 3. TtsEchoTracker own-voice suppression check.
             let echo_eval = state.tts_echo().evaluate_transcript(
                 &hyp.text,
                 during_tts,
@@ -3091,15 +3082,37 @@ fn spawn_early_pause_worker(
                 &last_user_partial,
             );
 
-            // 5. Evaluate dual-clock ClauseBoundaryFsm with Pattern 65 taint policy.
+            // 4. Whether the thought is over: the sentence model, asked once for each pause, and the recognizer's own full stop.
             let profile = voice_rt.turn_profile();
-            let completeness = profile.evaluate_clause_completeness(&hyp.text);
+            let written_end = hyp.writes_punctuation.then(|| ends_a_sentence(&hyp.text));
+            let known = pause_answer.lock().ok().and_then(|a| *a).filter(|a| a.pause == tick.pause);
+            let (sentence_prob, sentence_backend) = match known {
+                Some(answer) => (answer.sentence_prob, "onnx_cpu".to_string()),
+                None => {
+                    let scored = voice_rt.smart_turn_scorer().score_pcm16(&smart_turn_pcm, tick.quiet_ms);
+                    (scored.probability, scored.backend)
+                }
+            };
+            if sentence_backend == "onnx_cpu" && !echo_detected {
+                if let Ok(mut answer) = pause_answer.lock() {
+                    let verdict = profile.judge_pause(sentence_prob, written_end);
+                    *answer = Some(PauseAnswer { pause: tick.pause, verdict, sentence_prob });
+                }
+            }
+
+            // In a mode where nothing leaves before the thought is over, that was all.
+            if !tick.speculation {
+                return;
+            }
+
+            // 5. Evaluate dual-clock ClauseBoundaryFsm with Pattern 65 taint policy.
+            let completeness = profile.evaluate_clause_completeness(&hyp.text, written_end == Some(false));
             let gates = crate::voice::clause_fsm::EarlyPauseGates {
                 quiet_ms: tick.quiet_ms,
                 speech_ms: tick.speech_ms,
                 after_db: tick.after_db,
                 frozen_noise_db: tick.frozen_noise_db,
-                smart_turn_prob: st_res.probability,
+                smart_turn_prob: sentence_prob,
                 owner_verified,
                 owner_score,
                 echo_detected,
@@ -3279,8 +3292,8 @@ fn spawn_early_pause_worker(
                                 "execution_started": execution_started,
                                 "silent_speculative": execution_started,
                                 "quiet_ms": tick.quiet_ms,
-                                "smart_turn_prob": st_res.probability,
-                                "smart_turn_backend": st_res.backend,
+                                "smart_turn_prob": sentence_prob,
+                                "smart_turn_backend": sentence_backend,
                                 "owner_score": owner_score,
                                 "stt_latency_ms": hyp.latency_ms,
                             });
@@ -3343,7 +3356,8 @@ fn spawn_audio_turn_worker(
 
             // Run speaker gate & Parakeet ONNX STT concurrently!
             let state_gate = Arc::clone(&state);
-            let pcm_gate = pcm_16k.clone();
+            let voice_from = pcm_16k.len().saturating_sub(RING_CAPACITY_SAMPLES);
+            let pcm_gate = pcm_16k[voice_from..].to_vec();
             let gate_handle = thread::spawn(move || {
                 state_gate
                     .voice_runtime()
@@ -3483,64 +3497,8 @@ fn spawn_audio_turn_worker(
                 raw_transcript
             );
 
-            // B-29: Coalesce trailing incomplete clauses / hesitations from turn-routing.json
-            // so mid-sentence pauses ("actually...", "and then...") merge cleanly before firing!
             let profile = voice_rt.turn_profile();
-            let (cont_lock, cont_cvar) = pending_continuation();
-            let merged_text = {
-                let mut g = cont_lock.lock().unwrap_or_else(|e| e.into_inner());
-                let combined = if g.session_id == session_id && !g.text.is_empty() {
-                    format!("{} {}", g.text.trim(), raw_transcript.trim())
-                } else {
-                    raw_transcript.trim().to_string()
-                };
-                g.session_id = session_id.clone();
-                g.gen = turn_id;
-                cont_cvar.notify_all();
-                let hold_ms = profile.continuation_hold_ms(&combined);
-                if hold_ms > 0 && combined.split_whitespace().count() <= 14 {
-                    g.text = combined.clone();
-                    send_envelope(
-                        &tx,
-                        "live.transcript",
-                        Some(&session_id),
-                        started,
-                        json!({
-                            "role": "user",
-                            "text": combined,
-                            "partial": true,
-                            "final": false,
-                            "utterance_epoch": utterance_epoch,
-                        }),
-                    );
-                    let deadline = Instant::now() + Duration::from_millis(hold_ms);
-                    while g.gen == turn_id {
-                        let rem = deadline.saturating_duration_since(Instant::now());
-                        if rem.is_zero() {
-                            break;
-                        }
-                        let (guard, _) = cont_cvar
-                            .wait_timeout(g, rem)
-                            .unwrap_or_else(|e| e.into_inner());
-                        g = guard;
-                    }
-                    if g.gen != turn_id {
-                        // A newer spoken chunk arrived and absorbed this fragment!
-                        let rbs = spec_ledger
-                            .lock()
-                            .map(|mut l| l.rollback_epoch(utterance_epoch, "continuation_superseded"))
-                            .unwrap_or_default();
-                        emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
-                        ticket.skip();
-                        return;
-                    }
-                    std::mem::take(&mut g.text)
-                } else {
-                    g.text.clear();
-                    combined
-                }
-            };
-            let transcript = merged_text;
+            let transcript = raw_transcript.trim().to_string();
 
             // Reconcile any early-pause speculative clauses against the authoritative FinalCommit
             // transcript: promote verbatim executed matches (clearing taint, preventing double-exec),
@@ -3676,7 +3634,7 @@ fn spawn_audio_turn_worker(
             // After the answer is on its way, so learning never slows it.
             if !during_tts && gate_res.is_some_and(|g| g.admitted) {
                 let through = if pressed_to_talk { "push_to_talk" } else { "live_mic" };
-                voice_rt.speaker_gate().learn_from_speech(&state, &pcm_16k, through);
+                voice_rt.speaker_gate().learn_from_speech(&state, &pcm_16k[voice_from..], through);
             }
         });
 }
@@ -5635,5 +5593,128 @@ mod tests {
         assert!(all_items.iter().any(|i| i["id"] == "harnessrouter-uhp"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    struct AlwaysHears(&'static str);
+    impl crate::voice::stt_registry::SttAdapter for AlwaysHears {
+        fn engine_id(&self) -> &str { "stand-in" }
+        fn variant_id(&self) -> &str { "v1" }
+        fn backend(&self) -> &str { "stub" }
+        fn compute_unit(&self) -> &str { "cpu" }
+        fn authoritative_for_commit(&self) -> bool { true }
+        fn mode(&self) -> crate::voice::stt_registry::SttMode {
+            crate::voice::stt_registry::StreamingCapability::default().to_stt_mode()
+        }
+        fn feed_chunk(&self, pcm: &[i16], from: u64, _pause: bool, _last: bool) -> Result<Option<crate::voice::stt_registry::SttHypothesis>, String> {
+            Ok(Some(crate::voice::stt_registry::SttHypothesis {
+                engine_id: "stand-in".into(),
+                variant_id: "v1".into(),
+                span_start_sample: from,
+                span_end_sample: from + pcm.len() as u64,
+                text: self.0.into(),
+                words: Vec::new(),
+                predicted_next: Vec::new(),
+                eou_prob: Some(0.95),
+                writes_punctuation: true,
+                is_stable: true,
+                authoritative_for_commit: true,
+                latency_ms: 0.1,
+            }))
+        }
+        fn reset_utterance(&self) {}
+    }
+
+    /// What a session sends while somebody speaks five times with four pauses between, what it sends once they are done, and the
+    /// turns that came of it.
+    fn five_pieces_of_a_thought(mode: &str) -> (Vec<Value>, Vec<Value>, Vec<String>) {
+        let state = test_daemon_state();
+        state.voice_runtime().stt_registry().use_adapter(Arc::new(AlwaysHears("Check the localhost tab.")));
+        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+        let (tts_playing, barge_in_cancel, mic_paused) = (Arc::default(), Arc::default(), Arc::default());
+        let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+        let session_cancel = TurnCancelToken::new();
+        let mut cap = AudioCapturePipeline::new(16_000, 950, None, Arc::clone(&tts_playing), Arc::clone(&barge_in_cancel));
+        cap.set_modality_policy(&state.modality_routing_policy());
+        cap.set_capture_mode(mode);
+        let mut sess = SessionRuntimeState {
+            session_id: "sess-pauses".into(),
+            screen: Arc::clone(state.computer_rpc()),
+            is_desk: false,
+            session_open: true,
+            is_owner: true,
+            mic_state: "open".into(),
+            input_sample_rate: 16_000,
+            pressed_to_talk: false,
+            live_provider: None,
+            live_adapter_id: None,
+            peer_streams: Arc::default(),
+            tool_pool: Arc::new(ToolWorkerPool::new(1, 8, Vec::new(), session_cancel.clone())),
+            audio_seq: 0,
+            mode: "background".into(),
+            target_app: None,
+            frontmost_app: None,
+            voice_override: None,
+            synthesize_only_tts: true,
+            clock_offset_s: None,
+            session_cancel: session_cancel.clone(),
+            active_utterance_epoch: Arc::default(),
+            last_user_partial: Arc::new(Mutex::new((u64::MAX, String::new()))),
+            last_interjection_epoch: Arc::new(AtomicU64::new(u64::MAX)),
+            active_interjection_cancel: Arc::default(),
+            tts_active_speakers: Arc::default(),
+            clause_fsm: Arc::new(Mutex::new(ClauseBoundaryFsm::new(ClauseFsmConfig::default()))),
+            spec_ledger: Arc::new(Mutex::new(SessionSpeculativeLedger::new(session_cancel))),
+            early_pause_busy: Arc::default(),
+            last_dictation_preview_at: None,
+            dictation_preview_busy: Arc::default(),
+        };
+        let mut hear = |ms: usize, loud: f64| {
+            let sound: Vec<i16> = (0..ms * 16).map(|i| ((i as f64 * 0.0864).sin() * loud) as i16).collect();
+            for piece in sound.chunks(320) {
+                let payload = piece.iter().flat_map(|s| s.to_le_bytes()).collect();
+                let frame = MediaFrame { kind: MediaKind::Pcm16, ts: 0.0, seq: 1, payload }.encode();
+                handle_binary_frame(&frame, &state, &mut sess, &mut cap, &tts_playing, &barge_in_cancel, &mic_paused, &turn_queue, &tx, Instant::now());
+                while sess.early_pause_busy.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+        };
+        hear(1_000, 0.0);
+        for _ in 0..4 {
+            hear(1_000, 5_000.0);
+            hear(800, 0.0);
+        }
+        hear(1_000, 5_000.0);
+        let before = drain_envelopes(&rx);
+        hear(2_000, 0.0);
+        // The end of the queue comes after everything that was said.
+        let (done, turns) = mpsc::channel();
+        let queue = Arc::clone(&turn_queue);
+        thread::spawn(move || {
+            while let Some(turn) = queue.pop_next_ready() {
+                let _ = done.send(turn.text);
+            }
+        });
+        let mut said: Vec<String> = turns.recv_timeout(Duration::from_secs(20)).into_iter().collect();
+        while let Ok(more) = turns.recv_timeout(Duration::from_millis(300)) {
+            said.push(more);
+        }
+        (before, drain_envelopes(&rx), said)
+    }
+
+    #[test]
+    fn nothing_leaves_before_a_thought_is_over_where_the_row_of_the_mode_says_so() {
+        let acts = |sent: &[Value]| {
+            sent.iter().filter(|e| matches!(e["type"].as_str(), Some("coordinator:speculative_dispatch" | "coordinator:ai_interjection_ready"))).count()
+        };
+        let (before, after, turns) = five_pieces_of_a_thought("turn_talk");
+        assert!(before.iter().any(|e| e["type"] == "live.transcript" && e["data"]["partial"] == true), "the pauses were not heard: {before:?}");
+        assert_eq!((acts(&before), acts(&after)), (0, 0));
+        assert!(!before.iter().any(|e| e["type"] == "input.audio.ended"));
+        assert_eq!(turns, ["Check the localhost tab."]);
+
+        // The same sound in live_duplex, where the first words may be acted on at once.
+        let (before, _, _) = five_pieces_of_a_thought("live_duplex");
+        assert!(acts(&before) > 0, "{before:?}");
     }
 }

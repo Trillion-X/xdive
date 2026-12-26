@@ -159,6 +159,7 @@
           12000
         ],
         "emits_native_eou": false,
+        "writes_punctuation": true,
         "authoritative_for_commit": true,
         "preferred_compute_unit": "cpu"
       }
@@ -236,6 +237,7 @@
           12000
         ],
         "emits_native_eou": false,
+        "writes_punctuation": true,
         "authoritative_for_commit": true,
         "preferred_compute_unit": "cpu_and_neural_engine"
       }

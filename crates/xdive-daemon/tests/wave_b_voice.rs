@@ -493,10 +493,10 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
     );
     let _ = ws_read_until_type(&mut ws, "mic.state", 8);
 
-    // Stream speech PCM16 + 400 ms trailing silence as 32 ms MediaFrame(Pcm16) chunks
+    // Stream speech PCM16 + 2 s trailing silence as 32 ms MediaFrame(Pcm16) chunks
     let mut seq = 1u32;
     let mut full_stream = pcm_16k.clone();
-    full_stream.extend(std::iter::repeat(0_i16).take(6400)); // 400 ms silence (> 280 ms snappy hangover)
+    full_stream.extend(std::iter::repeat(0_i16).take(32_000)); // 2 s of silence: enough for every verdict about the pause
     for chunk in full_stream.chunks(512) {
         let mut payload = Vec::with_capacity(chunk.len() * 2);
         for &s in chunk {

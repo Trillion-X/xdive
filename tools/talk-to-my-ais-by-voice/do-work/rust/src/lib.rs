@@ -208,116 +208,11 @@ impl Default for IntentPatterns {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
-pub struct TurnReleaseProfile {
-    pub pause_budget_ms: u64,
-    pub coalesce_grace_ms: u64,
-    pub incomplete_hold_ms: u64,
-    pub hesitation_bonus_ms: u64,
-    pub joined_fragment_bonus_ms: u64,
-    pub queued_chunk_hold_ms: u64,
-    pub vad_min_hangover_ms: u64,
-    pub vad_noise_escape_ms: u64,
-    pub smart_turn_ask_floor_ms: u64,
-    pub max_total_hold_ms: u64,
-}
-
-impl Default for TurnReleaseProfile {
-    fn default() -> Self {
-        Self {
-            pause_budget_ms: 2400,
-            coalesce_grace_ms: 1300,
-            incomplete_hold_ms: 3200,
-            hesitation_bonus_ms: 900,
-            joined_fragment_bonus_ms: 700,
-            queued_chunk_hold_ms: 250,
-            vad_min_hangover_ms: 1350,
-            vad_noise_escape_ms: 1650,
-            smart_turn_ask_floor_ms: 450,
-            max_total_hold_ms: 8500,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
-pub struct TurnReleaseOverrides {
-    pub pause_budget_ms: Option<u64>,
-    pub coalesce_grace_ms: Option<u64>,
-    pub incomplete_hold_ms: Option<u64>,
-    pub hesitation_bonus_ms: Option<u64>,
-    pub joined_fragment_bonus_ms: Option<u64>,
-    pub queued_chunk_hold_ms: Option<u64>,
-    pub vad_min_hangover_ms: Option<u64>,
-    pub vad_noise_escape_ms: Option<u64>,
-    pub smart_turn_ask_floor_ms: Option<u64>,
-    pub max_total_hold_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
-pub struct TurnReleaseConfig {
-    pub default_profile: String,
-    pub surface_profiles: HashMap<String, String>,
-    pub profiles: HashMap<String, TurnReleaseProfile>,
-}
-
-impl Default for TurnReleaseConfig {
-    fn default() -> Self {
-        Self {
-            default_profile: "thoughtful".to_string(),
-            surface_profiles: HashMap::new(),
-            profiles: HashMap::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
-pub struct ContinuationRule {
-    pub hold_continuation_ms: u64,
-    pub queued_chunk_hold_ms: u64,
-    pub short_unterminated_max_words: usize,
-    pub hesitation_words: Vec<String>,
-    pub mid_clause_trailing_chars: Vec<String>,
-    pub incomplete_trailing_words: Vec<String>,
-}
-
-impl Default for ContinuationRule {
-    fn default() -> Self {
-        Self {
-            hold_continuation_ms: 2400,
-            queued_chunk_hold_ms: 250,
-            short_unterminated_max_words: 5,
-            hesitation_words: vec![
-                "um", "uh", "uhh", "umm", "er", "erm", "hmm", "hm", "ah", "ahh", "eh",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect(),
-            mid_clause_trailing_chars: vec![",", ";", ":", "-", "—", "–", "…"]
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            incomplete_trailing_words: vec![
-                "actually", "to", "and", "but", "or", "so", "because", "like", "that", "with",
-                "for", "if", "when", "just", "gonna", "want", "um", "uh",
-            ]
-            .into_iter()
-            .map(String::from)
-            .collect(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
 pub struct RoutingConfig {
     pub default_scope: String,
     pub conversation_s: f64,
     pub fast_tier_policy: String,
     pub anonymous_mcp_default_policy: String,
-    pub turn_release: TurnReleaseConfig,
-    pub continuation: ContinuationRule,
     pub session_id_keys: Vec<String>,
     pub hand_out: HandOutRule,
     pub all_actor_patterns: Vec<String>,
@@ -333,8 +228,6 @@ impl Default for RoutingConfig {
             conversation_s: 180.0,
             fast_tier_policy: "silent_on_agent_delivery".to_string(),
             anonymous_mcp_default_policy: "fallback_only".to_string(),
-            turn_release: TurnReleaseConfig::default(),
-            continuation: ContinuationRule::default(),
             session_id_keys: vec![
                 "CLAUDE_CODE_SESSION_ID".to_string(),
                 "T3CODE_THREAD_ID".to_string(),
@@ -413,24 +306,6 @@ pub struct RouteRequest {
     #[serde(default)]
     pub conversation_age_s: Option<f64>,
     #[serde(default)]
-    pub source: String,
-    #[serde(default)]
-    pub live_vad: bool,
-    #[serde(default)]
-    pub has_queued_continuation: bool,
-    #[serde(default)]
-    pub is_sounding: bool,
-    #[serde(default)]
-    pub surface: Option<String>,
-    #[serde(default)]
-    pub turn_release_profile: Option<String>,
-    #[serde(default)]
-    pub turn_release_overrides: Option<TurnReleaseOverrides>,
-    #[serde(default)]
-    pub was_joined: bool,
-    #[serde(default)]
-    pub held_ms_so_far: u64,
-    #[serde(default)]
     pub trigger_bindings: Vec<TriggerBinding>,
     #[serde(default = "default_signal_modality")]
     pub signal_modality: String,
@@ -485,10 +360,6 @@ pub struct RoutePlan {
     pub hand_out_tasks: Vec<String>,
     pub ambiguous_names: Vec<String>,
     pub fallback_to_planner: bool,
-    pub hold_continuation: bool,
-    pub hold_ms: u64,
-    pub turn_release_profile: String,
-    pub coalesce_grace_ms: u64,
     pub intent: IntentClassification,
     pub matched_triggers: Vec<MatchedTrigger>,
     pub signal_modality: String,
@@ -879,262 +750,6 @@ fn dedupe_targets_by_session(pairs: Vec<(&ActorEntry, TargetDecision)>) -> Vec<T
         .collect()
 }
 
-fn lookup_ci<'a, V>(map: &'a HashMap<String, V>, key: &str) -> Option<(&'a str, &'a V)> {
-    let needle = key.trim();
-    if needle.is_empty() {
-        return None;
-    }
-    if let Some((k, v)) = map.get_key_value(needle) {
-        return Some((k.as_str(), v));
-    }
-    map.iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(needle))
-        .map(|(k, v)| (k.as_str(), v))
-}
-
-/// Resolve the active Turn-Release Policy profile from DATA (`turn_release.profiles` +
-/// `turn_release.surface_profiles`), applying any explicit user/session overrides.
-pub fn resolve_turn_release_profile(req: &RouteRequest) -> (String, TurnReleaseProfile) {
-    let tr = &req.config.turn_release;
-    let fallback_profile = || {
-        let rule = &req.config.continuation;
-        let hold = if rule.hold_continuation_ms == 0 {
-            2400
-        } else {
-            rule.hold_continuation_ms
-        };
-        let queued = if rule.queued_chunk_hold_ms == 0 {
-            250
-        } else {
-            rule.queued_chunk_hold_ms
-        };
-        TurnReleaseProfile {
-            pause_budget_ms: hold,
-            coalesce_grace_ms: 0,
-            incomplete_hold_ms: hold,
-            hesitation_bonus_ms: 750,
-            joined_fragment_bonus_ms: 500,
-            queued_chunk_hold_ms: queued,
-            vad_min_hangover_ms: 1150,
-            vad_noise_escape_ms: 1400,
-            smart_turn_ask_floor_ms: 350,
-            max_total_hold_ms: 8500,
-        }
-    };
-
-    let (mut name, mut profile) = if let Some(explicit) = req.turn_release_profile.as_deref() {
-        if let Some((k, p)) = lookup_ci(&tr.profiles, explicit) {
-            (k.to_string(), p.clone())
-        } else if let Some((_, mapped)) = lookup_ci(&tr.surface_profiles, explicit) {
-            if let Some((k, p)) = lookup_ci(&tr.profiles, mapped) {
-                (k.to_string(), p.clone())
-            } else {
-                (explicit.trim().to_string(), fallback_profile())
-            }
-        } else if let Some((k, p)) = lookup_ci(&tr.profiles, &tr.default_profile) {
-            (k.to_string(), p.clone())
-        } else {
-            (tr.default_profile.clone(), fallback_profile())
-        }
-    } else if let Some(surface) = req.surface.as_deref() {
-        if let Some((_, mapped)) = lookup_ci(&tr.surface_profiles, surface) {
-            if let Some((k, p)) = lookup_ci(&tr.profiles, mapped) {
-                (k.to_string(), p.clone())
-            } else {
-                (mapped.clone(), fallback_profile())
-            }
-        } else if let Some((k, p)) = lookup_ci(&tr.profiles, surface) {
-            (k.to_string(), p.clone())
-        } else if let Some((k, p)) = lookup_ci(&tr.profiles, &tr.default_profile) {
-            (k.to_string(), p.clone())
-        } else {
-            (tr.default_profile.clone(), fallback_profile())
-        }
-    } else if let Some((k, p)) = lookup_ci(&tr.profiles, &tr.default_profile) {
-        (k.to_string(), p.clone())
-    } else {
-        ("default".to_string(), fallback_profile())
-    };
-
-    if name.trim().is_empty() {
-        name = "default".to_string();
-    }
-
-    if let Some(ov) = &req.turn_release_overrides {
-        if let Some(v) = ov.pause_budget_ms {
-            profile.pause_budget_ms = v;
-        }
-        if let Some(v) = ov.coalesce_grace_ms {
-            profile.coalesce_grace_ms = v;
-        }
-        if let Some(v) = ov.incomplete_hold_ms {
-            profile.incomplete_hold_ms = v;
-        }
-        if let Some(v) = ov.hesitation_bonus_ms {
-            profile.hesitation_bonus_ms = v;
-        }
-        if let Some(v) = ov.joined_fragment_bonus_ms {
-            profile.joined_fragment_bonus_ms = v;
-        }
-        if let Some(v) = ov.queued_chunk_hold_ms {
-            profile.queued_chunk_hold_ms = v;
-        }
-        if let Some(v) = ov.vad_min_hangover_ms {
-            profile.vad_min_hangover_ms = v;
-        }
-        if let Some(v) = ov.vad_noise_escape_ms {
-            profile.vad_noise_escape_ms = v;
-        }
-        if let Some(v) = ov.smart_turn_ask_floor_ms {
-            profile.smart_turn_ask_floor_ms = v;
-        }
-        if let Some(v) = ov.max_total_hold_ms {
-            profile.max_total_hold_ms = v;
-        }
-    }
-
-    (name, profile)
-}
-
-/// Decide whether a hands-free live utterance should be held in `line_join` and coalesced with
-/// the person's next words before waking any actor, governed by the resolved DATA Turn-Release Policy.
-pub fn should_hold_continuation(
-    req: &RouteRequest,
-    intent: &IntentClassification,
-    profile: &TurnReleaseProfile,
-) -> (bool, u64, u64, &'static str) {
-    let src = req.source.trim().to_ascii_lowercase();
-    if src == "push_to_talk" || src == "held_release" || !req.spoken {
-        return (false, 0, 0, "immediate");
-    }
-    let rule = &req.config.continuation;
-    let queued_ms = if profile.queued_chunk_hold_ms == 0 {
-        rule.queued_chunk_hold_ms.max(50)
-    } else {
-        profile.queued_chunk_hold_ms
-    };
-    let incomplete_ms = if profile.incomplete_hold_ms == 0 {
-        rule.hold_continuation_ms.max(500)
-    } else {
-        profile.incomplete_hold_ms
-    };
-
-    // 1. Another live speech chunk is already queued behind this one -> always merge before waking!
-    if req.has_queued_continuation {
-        return (true, queued_ms, 0, "queued_continuation_chunk");
-    }
-
-    let cap = |ms: u64| -> u64 {
-        if profile.max_total_hold_ms > 0 {
-            ms.min(profile.max_total_hold_ms.saturating_sub(req.held_ms_so_far))
-        } else {
-            ms
-        }
-    };
-
-    // Respect max_total_hold_ms safety ceiling so a thought never stalls unboundedly.
-    if profile.max_total_hold_ms > 0 && req.held_ms_so_far >= profile.max_total_hold_ms {
-        return (false, 0, 0, "max_hold_budget_reached");
-    }
-
-    let trimmed = req.text.trim();
-    let tokens = word_tokens(trimmed);
-
-    // 2. Person is actively speaking again right now -> merge before waking!
-    if req.is_sounding {
-        let ms = cap(incomplete_ms.max(profile.coalesce_grace_ms));
-        if ms > 0 {
-            return (true, ms, profile.coalesce_grace_ms, "speaker_still_talking");
-        }
-        return (false, 0, 0, "max_hold_budget_reached");
-    }
-
-    // 3. Remaining clause/grace heuristics apply only on continuous hands-free VAD streams (`live_vad == true`),
-    //    and never delay pure local mic check-ins or cursor queries.
-    if !req.live_vad || intent.is_local_only_intent {
-        return (false, 0, 0, "complete");
-    }
-    if trimmed.is_empty() || tokens.is_empty() {
-        return (false, 0, 0, "empty");
-    }
-
-    // 3a. Ends on an incomplete trailing word (e.g. "I want you to actually", "and", "to", "um")
-    if let Some(last) = tokens.last() {
-        if rule
-            .incomplete_trailing_words
-            .iter()
-            .any(|w| w.eq_ignore_ascii_case(last))
-        {
-            let ms = cap(incomplete_ms);
-            if ms > 0 {
-                return (true, ms, profile.coalesce_grace_ms, "incomplete_trailing_word");
-            }
-        }
-    }
-
-    // Strip trailing quotes/brackets/whitespace to inspect true trailing punctuation.
-    let unquoted = trimmed.trim_end_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '”' | '’')
-    });
-    let ends_with_ellipsis = unquoted.ends_with("...") || unquoted.ends_with('…');
-
-    // 3b. Ends on mid-clause punctuation (comma, dash, colon, semicolon, ellipsis)
-    let has_mid_clause_punct = ends_with_ellipsis
-        || rule
-            .mid_clause_trailing_chars
-            .iter()
-            .any(|s| !s.is_empty() && unquoted.ends_with(s.as_str()));
-    if has_mid_clause_punct {
-        let ms = cap(incomplete_ms);
-        if ms > 0 {
-            return (true, ms, profile.coalesce_grace_ms, "mid_clause_punctuation");
-        }
-    }
-
-    // 3c. Short clause with no terminal sentence punctuation (. ? !)
-    let has_terminal_punct = !ends_with_ellipsis
-        && unquoted
-            .chars()
-            .next_back()
-            .map(|c| matches!(c, '.' | '?' | '!'))
-            .unwrap_or(false);
-    if !has_terminal_punct && tokens.len() <= rule.short_unterminated_max_words {
-        let ms = cap(incomplete_ms);
-        if ms > 0 {
-            return (true, ms, profile.coalesce_grace_ms, "short_unterminated_clause");
-        }
-    }
-
-    // 4. Coalescing grace window + hesitation/disfluency & joined-fragment extension:
-    //    Protects multi-part thoughts ("Please see my um What's on my clipboard?" -> "And then start an agent to...")
-    //    across all surfaces according to the active DATA Turn-Release Policy.
-    let has_hesitation = tokens.iter().any(|tok| {
-        rule.hesitation_words
-            .iter()
-            .any(|h| h.eq_ignore_ascii_case(tok))
-    });
-    let mut grace = profile.coalesce_grace_ms;
-    if has_hesitation {
-        grace = grace.saturating_add(profile.hesitation_bonus_ms);
-    }
-    if req.was_joined {
-        grace = grace.saturating_add(profile.joined_fragment_bonus_ms);
-    }
-    let capped_grace = cap(grace);
-    if capped_grace > 0 {
-        let reason = if has_hesitation {
-            "hesitation_coalesce_grace"
-        } else if req.was_joined {
-            "joined_coalesce_grace"
-        } else {
-            "coalesce_grace"
-        };
-        return (true, capped_grace, capped_grace, reason);
-    }
-
-    (false, 0, 0, "complete")
-}
-
 fn active_actors(actors: &[ActorEntry]) -> Vec<&ActorEntry> {
     actors
         .iter()
@@ -1227,16 +842,6 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
     };
     let matched_triggers = match_trigger_bindings(req);
 
-    let (profile_name, release_profile) = resolve_turn_release_profile(req);
-    let is_voice_phrase = signal_modality.eq_ignore_ascii_case("voice_phrase");
-    let (hold_continuation, hold_ms, coalesce_grace_ms, hold_reason) = if !is_voice_phrase {
-        (false, 0, 0, "non_voice_signal")
-    } else if !matched_triggers.is_empty() && !req.has_queued_continuation && !req.is_sounding {
-        (false, 0, 0, "matched_trigger")
-    } else {
-        should_hold_continuation(req, &intent, &release_profile)
-    };
-
     let finish = |kind: &str,
                   ack_mode: String,
                   targets: Vec<TargetDecision>,
@@ -1251,34 +856,13 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
             hand_out_tasks,
             ambiguous_names,
             fallback_to_planner,
-            hold_continuation,
-            hold_ms,
-            turn_release_profile: profile_name.clone(),
-            coalesce_grace_ms,
             intent: intent.clone(),
             matched_triggers: matched_triggers.clone(),
             signal_modality: signal_modality.clone(),
-            reason: if hold_continuation {
-                hold_reason.to_string()
-            } else {
-                reason.to_string()
-            },
+            reason: reason.to_string(),
             elapsed_us: t0.elapsed().as_micros() as u64,
         }
     };
-
-    // 0. If this is an unfinished hands-free live continuation fragment, hold & merge before routing/waking!
-    if hold_continuation {
-        return finish(
-            "hold_continuation",
-            "silent_ack".to_string(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            false,
-            hold_reason,
-        );
-    }
 
     // 1. Hand-out syntax (`hand out: task1 | task2`)
     if let Some(re) = compile_ci(&cfg.hand_out.prefix_pattern) {
@@ -2081,15 +1665,6 @@ mod tests {
             actors,
             conversation_actor_id: None,
             conversation_age_s: None,
-            source: "live".to_string(),
-            live_vad: false,
-            has_queued_continuation: false,
-            is_sounding: false,
-            surface: None,
-            turn_release_profile: None,
-            turn_release_overrides: None,
-            was_joined: false,
-            held_ms_so_far: 0,
             trigger_bindings: Vec::new(),
             signal_modality: "voice_phrase".to_string(),
             speaker_verified: false,
@@ -2290,164 +1865,12 @@ mod tests {
     }
 
     #[test]
-    fn holds_unfinished_live_continuations_and_never_holds_ptt_or_held_release() {
-        let cfg = load_shipped_config();
-        let actors = vec![actor("a1", "Neon", true, "socket")];
-
-        // 1. Live VAD trailing incomplete word ("I want you to actually") -> HOLD with thoughtful profile (3200 ms)!
-        let mut req_trailing = base_req("I want you to actually", actors.clone(), cfg.clone());
-        req_trailing.live_vad = true;
-        req_trailing.surface = Some("agent_chat".to_string());
-        let r1 = route_turn(&req_trailing);
-        assert!(r1.hold_continuation);
-        assert_eq!(r1.kind, "hold_continuation");
-        assert_eq!(r1.reason, "incomplete_trailing_word");
-        assert_eq!(r1.turn_release_profile, "thoughtful");
-        assert_eq!(r1.hold_ms, 3200);
-
-        // 2. Queued continuation chunk waiting -> HOLD & merge immediately!
-        let mut req_queued = base_req("Okay, let's continue all the work.", actors.clone(), cfg.clone());
-        req_queued.live_vad = true;
-        req_queued.has_queued_continuation = true;
-        let r2 = route_turn(&req_queued);
-        assert!(r2.hold_continuation);
-        assert_eq!(r2.reason, "queued_continuation_chunk");
-
-        // 3. Complete merged sentence on snappy live_call -> IMMEDIATE DELIVER (0 ms grace)!
-        let mut req_snappy = base_req(
-            "Okay, let's continue all the work. I want you to actually finish everything.",
-            actors.clone(),
-            cfg.clone(),
-        );
-        req_snappy.live_vad = true;
-        req_snappy.surface = Some("live_call".to_string());
-        let r3 = route_turn(&req_snappy);
-        assert!(!r3.hold_continuation);
-        assert_eq!(r3.turn_release_profile, "snappy");
-        assert_eq!(r3.targets.len(), 1);
-
-        // 4. Held release or Push-to-Talk NEVER re-holds even on incomplete word!
-        let mut req_release = base_req("I want you to actually", actors.clone(), cfg.clone());
-        req_release.live_vad = true;
-        req_release.source = "held_release".to_string();
-        assert!(!route_turn(&req_release).hold_continuation);
-
-        let mut req_ptt = base_req("I want you to actually", actors, cfg);
-        req_ptt.live_vad = true;
-        req_ptt.source = "push_to_talk".to_string();
-        assert!(!route_turn(&req_ptt).hold_continuation);
-    }
-
-    #[test]
-    fn turn_release_policy_protects_hesitations_across_all_surfaces_and_honors_custom_profiles() {
-        let mut cfg = load_shipped_config();
-        let actors = vec![actor("a1", "Neon", true, "socket")];
-
-        // Exact Dec 19 15:18 live failure: "Please see my um What's on my clipboard?" (was_joined=true on agent_chat)
-        // Must hold with hesitation + joined-fragment coalescing grace (1300 + 900 + 700 = 2900 ms) instead of firing early!
-        let mut req_clip = base_req("Please see my um What's on my clipboard?", actors.clone(), cfg.clone());
-        req_clip.live_vad = true;
-        req_clip.surface = Some("agent_chat".to_string());
-        req_clip.was_joined = true;
-        let r_clip = route_turn(&req_clip);
-        assert!(r_clip.hold_continuation);
-        assert_eq!(r_clip.reason, "hesitation_coalesce_grace");
-        assert_eq!(r_clip.turn_release_profile, "thoughtful");
-        assert_eq!(r_clip.hold_ms, 2900);
-
-        // Second half "And then start an agent to" -> trailing incomplete word holds 3200 ms!
-        let mut req_to = base_req("And then start an agent to", actors.clone(), cfg.clone());
-        req_to.live_vad = true;
-        req_to.surface = Some("agent_chat".to_string());
-        let r_to = route_turn(&req_to);
-        assert!(r_to.hold_continuation);
-        assert_eq!(r_to.reason, "incomplete_trailing_word");
-        assert_eq!(r_to.hold_ms, 3200);
-
-        // Mid-clause punctuation (comma / ellipsis) -> holds!
-        let mut req_comma = base_req("First check my clipboard,", actors.clone(), cfg.clone());
-        req_comma.live_vad = true;
-        req_comma.surface = Some("live_call".to_string());
-        let r_comma = route_turn(&req_comma);
-        assert!(r_comma.hold_continuation);
-        assert_eq!(r_comma.reason, "mid_clause_punctuation");
-        assert_eq!(r_comma.hold_ms, 1600);
-
-        let mut req_ellip = base_req("Check my clipboard...", actors.clone(), cfg.clone());
-        req_ellip.live_vad = true;
-        req_ellip.surface = Some("live_call".to_string());
-        assert_eq!(route_turn(&req_ellip).reason, "mid_clause_punctuation");
-
-        // Snappy live_call STILL gives hesitation grace when speaker says "um", while releasing clean lines at 0 ms!
-        let mut req_snappy_um = base_req("Check my um clipboard please.", actors.clone(), cfg.clone());
-        req_snappy_um.live_vad = true;
-        req_snappy_um.surface = Some("live_call".to_string());
-        let r_snappy_um = route_turn(&req_snappy_um);
-        assert!(r_snappy_um.hold_continuation);
-        assert_eq!(r_snappy_um.reason, "hesitation_coalesce_grace");
-        assert_eq!(r_snappy_um.hold_ms, 600);
-
-        // Pure local check-in ("Can you hear me?") NEVER waits for coalescing grace even on thoughtful surface!
-        let mut req_checkin = base_req("Can you hear me?", actors.clone(), cfg.clone());
-        req_checkin.live_vad = true;
-        req_checkin.surface = Some("agent_chat".to_string());
-        req_checkin.fast_tier_policy = Some("silent_on_agent_delivery".to_string());
-        let r_checkin = route_turn(&req_checkin);
-        assert!(!r_checkin.hold_continuation);
-        assert_eq!(r_checkin.ack_mode, "local_only");
-
-        // Dictation surface resolves deliberate profile (2200 ms coalesce grace, 4500 ms incomplete hold).
-        let mut req_dict = base_req("Here is paragraph one.", actors.clone(), cfg.clone());
-        req_dict.live_vad = true;
-        req_dict.surface = Some("dictation".to_string());
-        let r_dict = route_turn(&req_dict);
-        assert!(r_dict.hold_continuation);
-        assert_eq!(r_dict.turn_release_profile, "deliberate");
-        assert_eq!(r_dict.hold_ms, 2200);
-
-        // Max total hold budget guarantees bounded release (never holds forever).
-        let mut req_cap = base_req("Please see my um What's on my clipboard?", actors.clone(), cfg.clone());
-        req_cap.live_vad = true;
-        req_cap.surface = Some("agent_chat".to_string());
-        req_cap.held_ms_so_far = 8500;
-        let r_cap = route_turn(&req_cap);
-        assert!(!r_cap.hold_continuation);
-        assert_eq!(r_cap.targets.len(), 1);
-
-        // Open DATA profile map (zero closed enums) + per-user overrides work without touching code!
-        cfg.turn_release.profiles.insert(
-            "studio-podcast".to_string(),
-            TurnReleaseProfile {
-                coalesce_grace_ms: 1750,
-                incomplete_hold_ms: 3500,
-                hesitation_bonus_ms: 500,
-                ..TurnReleaseProfile::default()
-            },
-        );
-        let mut req_custom = base_req("This is a test sentence.", actors, cfg);
-        req_custom.live_vad = true;
-        req_custom.turn_release_profile = Some("studio-podcast".to_string());
-        req_custom.turn_release_overrides = Some(TurnReleaseOverrides {
-            coalesce_grace_ms: Some(1900),
-            ..TurnReleaseOverrides::default()
-        });
-        let r_custom = route_turn(&req_custom);
-        assert!(r_custom.hold_continuation);
-        assert_eq!(r_custom.turn_release_profile, "studio-podcast");
-        assert_eq!(r_custom.hold_ms, 1900);
-    }
-
-    #[test]
     fn matches_open_signal_triggers_across_modalities_and_enforces_speaker_verification() {
         let cfg = load_shipped_config();
         let actors = vec![actor("a1", "Maya", true, "socket")];
 
-        // 1. Starter DATA binding ("undock") matches immediately even under live_vad!
-        let mut req_undock = base_req("Undock.", actors.clone(), cfg.clone());
-        req_undock.live_vad = true;
-        req_undock.surface = Some("agent_chat".to_string());
-        let r_undock = route_turn(&req_undock);
-        assert!(!r_undock.hold_continuation);
+        // 1. Starter DATA binding ("undock") matches immediately!
+        let r_undock = route_turn(&base_req("Undock.", actors.clone(), cfg.clone()));
         assert_eq!(r_undock.matched_triggers.len(), 1);
         assert_eq!(r_undock.matched_triggers[0].id, "starter:surface-undock");
         assert_eq!(r_undock.matched_triggers[0].operations[0].op, "surface_undock");

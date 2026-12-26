@@ -115,6 +115,19 @@
       "accumulate_into_composer_draft": true,
       "route_only_to_live_stream_capable": false,
       "allow_turn_only_peers": true
+    },
+    "turn_talk": {
+      "vad_auto_endpoint": true,
+      "early_pause_speculation": false,
+      "client_silence_watchdog": false,
+      "max_utterance_s": 300.0,
+      "accumulate_into_composer_draft": false,
+      "route_only_to_live_stream_capable": false,
+      "allow_turn_only_peers": true,
+      "over_after_ms": 600,
+      "unsure_after_ms": 1400,
+      "incomplete_hold_ms": 4000,
+      "filler_only_drop_list": ["um", "uh", "hmm", "hm"]
     }
   },
   "room_message_coalescing": {
