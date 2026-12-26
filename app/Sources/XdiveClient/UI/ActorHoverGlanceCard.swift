@@ -1253,6 +1253,10 @@ public struct ActorHoverGlanceCard: View {
     public var thumbnail: CGImage?
     /// A live picture is on its way: its place is there already, so the card opens at its full size.
     public var awaitsPicture: Bool
+    /// What you circled or drew, when the card is open to ask about it.
+    var about: String?
+    /// What stands in its box by itself. That's never a draft of yours.
+    var beginning: String?
     public var windowAppName: String?
     public var windowTitle: String?
     public var hasVirtualDisplay: Bool
@@ -1300,9 +1304,6 @@ public struct ActorHoverGlanceCard: View {
     @ViewState private var messageDraft = ""
     /// What you had begun to write to each AI, so a card that closes loses none of it.
     @MainActor static var drafts: [String: String] = [:]
-    /// What you circled on the screen, when the card is open to ask about it.
-    @MainActor static var about: String?
-    @MainActor static var beginning: String?
     /// Who has a cursor because of what they do now. Their card never says the opposite.
     @MainActor static var isAtWork: (ActorSeen) -> Bool = { _ in false }
     /// The AI you are saying a message to, and what ends that. What you said is kept.
@@ -1345,6 +1346,8 @@ public struct ActorHoverGlanceCard: View {
         speechLevel: Double = 0,
         thumbnail: CGImage? = nil,
         awaitsPicture: Bool = false,
+        about: String? = nil,
+        beginning: String? = nil,
         windowAppName: String? = nil,
         windowTitle: String? = nil,
         hasVirtualDisplay: Bool = false,
@@ -1381,6 +1384,8 @@ public struct ActorHoverGlanceCard: View {
         self.speechLevel = speechLevel
         self.thumbnail = thumbnail
         self.awaitsPicture = awaitsPicture
+        self.about = about
+        self.beginning = beginning
         self.windowAppName = windowAppName
         self.windowTitle = windowTitle
         self.hasVirtualDisplay = hasVirtualDisplay
@@ -1948,7 +1953,7 @@ public struct ActorHoverGlanceCard: View {
     private func hoverMessageComposer(shortName: String, messageBinding: Binding<Bool>) -> some View {
         let trayRadius: CGFloat = 16
         let railInset: CGFloat = 8 // same rail as PopoverView peerComposerTray (16 tray - 8 inset = 8 button corner)
-        let ask = Self.about.map { "Ask \(shortName) about \($0)…" } ?? "Message \(shortName)…"
+        let ask = about.map { "Ask \(shortName) about \($0)…" } ?? "Message \(shortName)…"
         // The box itself says that the message went.
         let placeholder = sentNotice ? "Sent." : ask
         let canSend = !messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending
@@ -2074,10 +2079,10 @@ public struct ActorHoverGlanceCard: View {
                 .padding(.top, 10)
                 .padding(.bottom, 4)
                 .onAppear {
-                    if messageDraft.isEmpty, let begun = Self.drafts[actor.id] ?? Self.beginning { messageDraft = begun }
+                    if messageDraft.isEmpty, let begun = Self.drafts[actor.id] ?? beginning { messageDraft = begun }
                 }
                 .onChange(of: messageDraft) { _, text in
-                    Self.drafts[actor.id] = text.isEmpty || text == Self.beginning ? nil : text
+                    Self.drafts[actor.id] = text.isEmpty || text == beginning ? nil : text
                 }
                 .onReceive(Self.kept) { id in
                     if id == actor.id { messageDraft = Self.drafts[id] ?? messageDraft }
@@ -2294,6 +2299,8 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var speechLevel: Double = 0
     @Published public var thumbnail: CGImage?
     @Published var awaitsPicture = false
+    @Published var about: String?
+    @Published var beginning: String?
     @Published public var windowAppName: String?
     @Published public var windowTitle: String?
     @Published public var hasVirtualDisplay: Bool = false
@@ -2331,6 +2338,8 @@ public final class ActorHoverGlanceState: ObservableObject {
         avatarKey = nil
         thumbnail = nil
         awaitsPicture = false
+        about = nil
+        beginning = nil
         windowAppName = nil
         windowTitle = nil
         hasVirtualDisplay = false
@@ -2406,6 +2415,8 @@ private struct ActorHoverGlanceHostView: View {
                     speechLevel: state.speechLevel,
                     thumbnail: state.thumbnail,
                     awaitsPicture: state.awaitsPicture,
+                    about: state.about,
+                    beginning: state.beginning,
                     windowAppName: state.windowAppName,
                     windowTitle: state.windowTitle,
                     hasVirtualDisplay: state.hasVirtualDisplay,
@@ -2849,8 +2860,6 @@ public final class ActorHoverGlanceController: ObservableObject {
     /// Immediately closes the hover card and cancels any pending dwell or capture tasks.
     public func dismissImmediately() {
         ActorHoverGlanceCard.stopHearing(state.actor?.id)
-        ActorHoverGlanceCard.about = nil
-        ActorHoverGlanceCard.beginning = nil
         pendingHoverActorID = nil
         isPointerInsideCard = false
         dwellTask?.cancel()

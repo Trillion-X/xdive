@@ -1048,7 +1048,7 @@ public final class OverlayController {
     ) {
         let controller = actorHoverGlance
         syncHoverGlanceHandlers(to: controller)
-        ActorHoverGlanceCard.about = hand.called
+        controller.state.about = hand.called
         controller.presentImmediately(
             actor: actor,
             avatarKey: ActiveActors.shortName(for: actor.name),
@@ -1085,7 +1085,7 @@ public final class OverlayController {
             }
             let open = {
                 self.hand.isAbout(drawing)
-                ActorHoverGlanceCard.beginning = beginning
+                self.actorHoverGlance.state.beginning = beginning
                 self.presentActorHoverGlance(for: actor, anchorRect: thing ?? CGRect(origin: Displays.pointer, size: .zero),
                                              expandMessage: true, openPanelWindow: self.opensWindows)
             }
@@ -1101,7 +1101,7 @@ public final class OverlayController {
                 guard self.hand.holds == holds, self.hand.drawings == drawings else { return }
                 guard sent else { return open() }
                 self.hand.done()
-                if ActorHoverGlanceCard.about != nil { self.dismissActorHoverGlance() }
+                if self._actorHoverGlance?.state.about != nil { self.dismissActorHoverGlance() }
             }
         }
         if let given { ask(given) } else { hand.whenHere(ask) }
