@@ -178,14 +178,15 @@ public final class BuddyModel: ObservableObject {
     }
     /// Dedicated isolated audio meter observed directly by voice waveform leaf views.
     public let audioMeter = AudioSignalMeter()
-    @Published public var micLevel: Double = 0 {
+    /// Not published: it changes with every frame, and only the wave draws it, from the meter.
+    public var micLevel: Double = 0 {
         didSet {
             if !updatingAudioMeter {
                 audioMeter.update(level: micLevel, bands: hasRealBands ? micBands : Self.fallbackBands(for: micLevel))
             }
         }
     }
-    @Published public var micBands: [Double] = Array(repeating: 0, count: AudioSignalMeter.bandCount)
+    public var micBands: [Double] = Array(repeating: 0, count: AudioSignalMeter.bandCount)
     @Published public var ink: [Ink] = []
     /// The companion and what hangs from it. Everybody's cursors have their own switch.
     @Published public var visible = true

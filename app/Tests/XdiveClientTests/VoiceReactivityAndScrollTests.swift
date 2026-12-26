@@ -187,7 +187,12 @@ import Testing
         let cancellable = model.audioMeter.objectWillChange.sink { _ in
             publishCount += 1
         }
-        defer { cancellable.cancel() }
+        var whole = 0
+        let overlay = model.objectWillChange.sink { whole += 1 }
+        defer {
+            cancellable.cancel()
+            overlay.cancel()
+        }
 
         // 60 silent frames publish ZERO updates (0% UI churn while silent).
         for step in 1...60 {
@@ -202,5 +207,6 @@ import Testing
         #expect(publishCount > 0)
         #expect(model.audioMeter.level > 0.30)
         #expect(model.audioMeter.bands[0] > 0.30)
+        #expect(whole == 0, "only the wave is drawn again when you speak, not everything on the screen")
     }
 }

@@ -274,8 +274,8 @@ struct ActorListScrollTests {
         #expect(menu.list != nil, "the list's scroll view was not found")
         say("\(count) AIs, load \(load()): opened in \(Int(menu.openedMs)) ms of main thread, \(menu.rowsAtOpen) rows built; content \(Int(menu.list?.documentView?.frame.width ?? 0)) pt, seen \(Int(menu.list?.contentSize.width ?? 0)) pt")
 
-        let idle = try await menu.rest(2000)
-        say("\(count) AIs idle: \(idle.rows) rows built, \(idle.faces) faces drawn in 2 s; main thread \(Int(idle.mainMsPerSecond)) ms each second, process \(Int(idle.processMsPerSecond)) ms")
+        let idle = try await menu.rest(3000)  // no longer does a row of them go without a blink
+        say("\(count) AIs idle: \(idle.rows) rows built, \(idle.faces) faces drawn in 3 s; main thread \(Int(idle.mainMsPerSecond)) ms each second, process \(Int(idle.processMsPerSecond)) ms")
         #expect(idle.faces > 0, "nothing moves in this window, so the numbers do not stand for the menu")
 
         let scrolled = try await scrollByScript(menu, seconds: 5)
@@ -331,6 +331,11 @@ struct ActorListScrollTests {
         listening.cancel()
         say("the same list again told the popover to draw \(told) times")
         #expect(told == 0)
+        // Somebody else changed. For the others only the seconds went on, and that is not news.
+        let titled = ais.map { var ai = $0; if ai.id == ais[2].id { ai.sessionTitle = "Something new" }; return ai }
+        let before = menu.state.actors
+        menu.state.handleCoordinatorActivityEvent(type: "actors:updated", payload: Made.sent(titled, quietFor: 15))
+        #expect(zip(before, menu.state.actors).filter { $0 != $1 }.map(\.0.id) == [ais[2].id])
         ais = menu.state.actors
         try await happens("one AI starts working on something", changes: [ais[30].id]) {
             menu.state.handleCoordinatorActivityEvent(type: "actor:update", payload: ["id": ais[30].id, "working_on": "reading"])
@@ -441,7 +446,7 @@ struct ActorListScrollTests {
         if isAlone { #expect(covered.mainMsPerSecond < 30) }
         menu.close()
         // Among all the other tests somebody always draws. That is not this menu, so it must not count.
-        let another = try Menu(Made.ais(3))
+        let another = try Menu(Made.ais(20))
         defer { another.close() }
         try await Task.sleep(for: .milliseconds(500))
         let before = another.probe.faces

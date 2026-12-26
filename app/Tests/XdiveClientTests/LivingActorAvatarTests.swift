@@ -386,4 +386,28 @@ import Testing
             #expect(purplePixels >= 12, "expected visible Qwen purple mark pixels in right circle (\(scheme)), found \(purplePixels)")
         }
     }
+
+    /// It is asked how it looks 15 times a second, or 30 while it speaks. It is drawn when that is something else.
+    @MainActor @Test(arguments: [false, true]) func aFaceIsDrawnAgainOnlyWhenItLooksDifferent(_ speaks: Bool) async throws {
+        let probe = DrawProbe()
+        let face = LivingActorAvatar(actorId: "Ada", size: 28, speaking: speaks, speechLevel: 0.6, lookOverride: .zero, blinkOverride: 0, styleOverride: .illustratedCharacter)
+        let host = NSHostingView(rootView: face.environment(\.drawProbe, probe).environment(\._accessibilityReduceMotion, false))
+        host.frame = NSRect(x: 0, y: 0, width: 28, height: 28)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)  // never shown
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func pass(_ seconds: Double) async throws -> Int {
+            let before = probe.faces, end = CACurrentMediaTime() + seconds
+            while CACurrentMediaTime() < end {
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return probe.faces - before
+        }
+        _ = try await pass(0.3)
+        let drawn = try await pass(1)
+        #expect(speaks ? drawn > 3 : drawn == 0, "drawn \(drawn) times in a second")
+    }
 }

@@ -407,10 +407,7 @@ struct ActorRow: Identifiable, Equatable {
     var id: String { actor.id }
 
     static func == (lhs: ActorRow, rhs: ActorRow) -> Bool {
-        // The service counts on how long an AI has been quiet with every list it sends. No tile shows it.
-        var actor = lhs.actor
-        actor.idleSeconds = rhs.actor.idleSeconds
-        return actor == rhs.actor && lhs.face == rhs.face && lhs.isOnCall == rhs.isOnCall
+        lhs.actor == rhs.actor && lhs.face == rhs.face && lhs.isOnCall == rhs.isOnCall
             && lhs.needsAttention == rhs.needsAttention && lhs.speechLevel == rhs.speechLevel && lhs.selected == rhs.selected
             && lhs.targeted == rhs.targeted && lhs.hasAnyTargets == rhs.hasAnyTargets && lhs.tall == rhs.tall
             && lhs.disabled == rhs.disabled && lhs.offers == rhs.offers

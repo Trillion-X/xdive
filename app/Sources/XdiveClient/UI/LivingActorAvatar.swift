@@ -466,8 +466,7 @@ public struct LivingActorAvatar: View {
         return Group {
             if paused {
                 avatarCanvas(
-                    now: 0,
-                    paused: true,
+                    moment(tTraits, activeKind, now: nil),
                     tTraits: tTraits,
                     gTraits: gTraits,
                     geoTraits: geoTraits,
@@ -480,10 +479,9 @@ public struct LivingActorAvatar: View {
                 )
             } else {
                 // Blinks and glances stay smooth at 15 frames a second. A moving mouth needs 30.
-                TimelineWhileSeen(framesPerSecond: speaking ? 30 : 15) { date in
+                TimelineWhileSeen(framesPerSecond: speaking ? 30 : 15, look: { moment(tTraits, activeKind, now: $0.timeIntervalSinceReferenceDate) }) {
                     avatarCanvas(
-                        now: date.timeIntervalSinceReferenceDate,
-                        paused: false,
+                        $0,
                         tTraits: tTraits,
                         gTraits: gTraits,
                         geoTraits: geoTraits,
@@ -524,10 +522,26 @@ public struct LivingActorAvatar: View {
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder
+    /// What moves in a face. While that stays the same, nothing is drawn.
+    private struct Moment: Equatable {
+        var gaze: CGPoint, blink: Double, mouth: Double
+        /// Only a glob moves all over, all the time.
+        var time: Double
+    }
+
+    /// `now` nil: it stands still.
+    private func moment(_ traits: LivingCharacterTraits, _ kind: AvatarStyleKind, now: Double?) -> Moment {
+        let gaze = resolvedGaze(traits: traits, now: now ?? 0, paused: now == nil)
+        return Moment(
+            gaze: CGPoint(x: (gaze.x * 100).rounded() / 100, y: (gaze.y * 100).rounded() / 100),  // eyes that have arrived rest
+            blink: resolvedBlink(traits: traits, now: now ?? 0, paused: now == nil),
+            mouth: resolvedMouth(traits: traits, now: now ?? 0, paused: now == nil),
+            time: kind == .globs ? now ?? 0 : 0
+        )
+    }
+
     private func avatarCanvas(
-        now: Double,
-        paused: Bool,
+        _ moment: Moment,
         tTraits: LivingCharacterTraits,
         gTraits: GlobCharacterTraits,
         geoTraits: GeometricActorTraits,
@@ -538,11 +552,8 @@ public struct LivingActorAvatar: View {
         drawnAs: String,
         picture: CutOutPicture?
     ) -> some View {
-        let gaze = resolvedGaze(traits: tTraits, now: now, paused: paused)
-        let blink = resolvedBlink(traits: tTraits, now: now, paused: paused)
-        let mouth = resolvedMouth(traits: tTraits, now: now, paused: paused)
-
-        Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: false) { context, canvasSize in
+        let (gaze, blink, mouth) = (moment.gaze, moment.blink, moment.mouth)
+        return Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: false) { context, canvasSize in
             #if DEBUG
             let began = CACurrentMediaTime()
             defer { probe?.faces += 1; probe?.faceSeconds += CACurrentMediaTime() - began }
@@ -588,7 +599,7 @@ public struct LivingActorAvatar: View {
                     blink: blink,
                     mouthOpen: mouth,
                     speaking: speaking,
-                    time: paused ? 0 : now,
+                    time: moment.time,
                     circularFrame: true,
                     suppressInternalBorder: statusRing != nil
                 )

@@ -38,6 +38,7 @@ extension Trait where Self == HeldMotion {
         @MainActor init(_ names: [String] = ["Ada", "Neon"]) throws {
             store = try #require(UserDefaults(suiteName: suite))
             cursors = LiveCursors(settings: CursorSettings(defaults: store), look: LiveCursorsTests.look, see: nil)
+            cursors.untouched = { 0 }
             cursors.know(names.map(Day.somebody), connected: [])
             open(Day.frame)
         }
@@ -768,6 +769,23 @@ extension Trait where Self == HeldMotion {
         #expect(CursorDesk(screens: [Self.screen], windows: [film, chat], filled: [Self.screen.bounds]).free(for: home).isEmpty)
         #expect(CursorDesk(screens: [Self.screen], windows: [chat], filled: [Self.screen.bounds]).free(for: home) == [Self.screen.free])
         #expect(CursorDesk(screens: [Self.screen], windows: [film, chat]).free(for: home) == [Self.screen.free])
+    }
+
+    @Test func nobodyIsThereToSeeAFaceBlink() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada"), Day.row("Neon"))
+        day.pass(1)
+        let ada = try #require(day["Ada"])
+        #expect(ada.awake)
+        day.cursors.untouched = { 301 }
+        day.hear(Day.row("Ada", "Running tests", step: 1), Day.row("Neon"))
+        day.act("Ada", 600, 400)
+        day.pass(2)
+        #expect(!ada.awake && ada.open && ada.place.tip == CGPoint(x: 600, y: 400), "it still goes where it works, and says what it does")
+        day.cursors.untouched = { 0 }
+        day.hear(Day.row("Ada", "Editing code", step: 2), Day.row("Neon"))
+        day.pass(0.2)
+        #expect(ada.awake)
     }
 
     @Test func whoNeedsYouComesOnceThenWaitsAndTheDoneOneSaysSoAndGoes() throws {

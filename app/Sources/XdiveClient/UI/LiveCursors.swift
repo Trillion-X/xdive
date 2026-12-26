@@ -171,7 +171,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
 
     /// What it says now. A new word opens the card for a while; words never change faster than they can be read. True: it has
     /// taken up something else, and has just said so.
-    fileprivate func settle(_ row: AIAtWork, held: Bool, resting: Bool, now: Double, _ seconds: CursorSecondsRows) -> Bool {
+    fileprivate func settle(_ row: AIAtWork, held: Bool, resting: Bool, isSeen: Bool, now: Double, _ seconds: CursorSecondsRows) -> Bool {
         if let aside, now >= aside.until { self.aside = nil }
         let said = aside?.word ?? row.say
         if said != word, now - wordSince >= seconds.betweenWords {
@@ -185,7 +185,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
         }
         let isNew = said != word || now - wordSince < seconds.word || says != nil
         set(\.open, parts.contains(.words) || resting || parts.contains(.news) && (held || isNew))
-        set(\.awake, resting || isNew || status == .needsYou && now - wordSince < seconds.toYou)
+        set(\.awake, isSeen && (resting || isNew || status == .needsYou && now - wordSince < seconds.toYou))
         set(\.past, resting || parts.contains(.past) ? before.map { "\($0.word) · \(Self.ago(now - $0.until))" } : [])
         return isElse
     }
@@ -266,6 +266,9 @@ public final class LiveCursors: ObservableObject {
     /// The lines that say exactly what one AI does. Asked only while you rest on its cursor.
     public var ask: ((String) async -> [String])?
     public var onTouch: ((LiveCursor, Touch) -> Void)?
+    /// For how long you have touched nothing. After five minutes nobody is there to see a face blink, so they all hold still.
+    var untouched: () -> Double = { CGEventType(rawValue: ~0).map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) } ?? 0 }
+    private static let awayAfter = 300.0
     /// You want to see everybody at once.
     public var onEverybody: (() -> Void)?
     /// The cursor whose card you have open to talk to it: it holds still.
@@ -735,7 +738,7 @@ public final class LiveCursors: ObservableObject {
         // A person's name is always there: that is how you know who points.
         let held = !one.row.isWorking || !others.isEmpty || cursor.isPerson
         let isLooked = [resting, menuOf, grabbed.flatMap { $0.isCarried ? $0.id : nil }].contains(cursor.id)
-        if cursor.settle(one.row, held: held, resting: isLooked, now: now, look.seconds) {
+        if cursor.settle(one.row, held: held, resting: isLooked, isSeen: untouched() < Self.awayAfter, now: now, look.seconds) {
             // A new kind of work, a question or an end: the face shows it with the word.
             play(one.row.isWorking ? one.row.kind : one.row.state, on: cursor)
         }
