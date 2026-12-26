@@ -196,6 +196,19 @@ import XdiveCore
         #expect(state(f, "ai:a")?[1] == "Running tests")
     }
 
+    @Test func theAskersIDWinsOverASharedName() {
+        let f = feed()
+        let a = actor("first", "Atlas"), b = actor("second", "ATLAS")
+        f.actorsSeen([a, b], muted: [])
+        f.decisionsPending([.init(id: "pick", title: "Which?", madeBy: "Atlas", workerID: " second ")])
+        #expect(record(f, "needs:pick")?.face?.id == b.id)
+        #expect(record(f, "ai:first") == nil)
+        f.decisionsPending([.init(id: "other", title: "Where?", madeBy: "atlas")])
+        #expect(record(f, "needs:other")?.face?.id == nil)
+        f.actorsSeen([b], muted: [])
+        #expect(record(f, "needs:other")?.face?.id == b.id)
+    }
+
     @Test func aQuestionShowsWhoAsksAndCountsOnce() {
         let f = feed()
         f.actorsSeen([actor("mcp_1", "Atlas", session: "a")], muted: [])

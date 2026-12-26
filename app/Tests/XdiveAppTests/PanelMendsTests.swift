@@ -97,6 +97,20 @@ extension PanelMendsTests {
 }
 
 extension PanelMendsTests {
+    @Test func onlyTheAskerGetsTheQuestion() {
+        let state = onboardingState()
+        let a = EveryScreenPictures.theo
+        var b = a
+        b.id = "second"
+        state.actors = [a, b]
+        state.pendingDecisions = [.init(id: "pick", title: "Which?", madeBy: a.name, workerID: b.id)]
+        #expect(state.displayedActors.filter { $0.question != nil }.map(\.id) == [b.id])
+        state.pendingDecisions = [.init(id: "pick", title: "Which?", madeBy: a.name)]
+        #expect(state.displayedActors.allSatisfy { $0.question == nil })
+        state.actors = [b]
+        #expect(state.displayedActors.first?.question == "Which?")
+    }
+
     @Test func oneLineBesideTheFaceAndPrivateQuestionsStayHere() throws {
         let state = onboardingState()
         var actor = EveryScreenPictures.theo

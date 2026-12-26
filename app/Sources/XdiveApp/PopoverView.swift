@@ -1974,7 +1974,8 @@ struct PopoverView: View {
 
     /// The AI in the list who asks this. Without one, the question has a card of its own.
     private func asker(of decision: PeerDecisionItem) -> ActorSeen? {
-        RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter).first { decision.asked(by: $0) }
+        guard let ai = decision.asker(in: state.actors) else { return nil }
+        return RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter).first { $0.id == ai.id }
     }
 
     /// What each AI asks, by its id: the first question first.
@@ -2006,7 +2007,7 @@ struct PopoverView: View {
 
     /// Peer-attributed inline approval card (`"<Peer> asks: <title>"`).
     private func peerDecisionCard(_ decision: PeerDecisionItem) -> some View {
-        let asker = decision.peerName(matching: liveAgents.visible)
+        let asker = decision.peerName(matching: state.actors)
         return VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(asker) asks: \(decision.title)")

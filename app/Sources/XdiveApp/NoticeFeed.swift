@@ -32,6 +32,8 @@ final class NoticeFeed {
     /// (an id or a lowercased name).
     private var atWork: [AIAtWork]?
     private var actors: [ActorSeen] = []
+    private var roster: [ActorSeen] = []
+    private var decisions: [CoordinatorDecisionItem] = []
     private var muted: Set<String> = []
 
     /// Who works now is told again after a restart, so it is not saved.
@@ -51,7 +53,9 @@ final class NoticeFeed {
     }
 
     /// The AIs the app shows now, and whom the person muted.
-    func actorsSeen(_ list: [ActorSeen], muted: Set<String>) {
+    func actorsSeen(_ list: [ActorSeen], muted: Set<String>, roster: [ActorSeen]? = nil) {
+        self.roster = roster ?? list
+        if !decisions.isEmpty { bring(decisions.map(question)) }
         actors = list
         self.muted = muted
         refresh()
@@ -95,6 +99,7 @@ final class NoticeFeed {
 
     /// The answers the app is waiting for, as the service lists them. One that has gone was answered, or its time ran out.
     func decisionsPending(_ items: [CoordinatorDecisionItem]) {
+        decisions = items
         bring(items.map(question), closing: "needs:")
         refresh()
     }
@@ -133,10 +138,10 @@ final class NoticeFeed {
     /// Brings every AI's row to what both lists say now. Working and idle are no news. A finish and a question are.
     private func refresh() {
         var next: [NoticeRecord] = []
-        let pending = unanswered("needs:")
+        let pending = decisions.compactMap { item in item.asker(in: roster).map { ($0.id, item.displayQuestion) } }
         func question(for actor: ActorSeen?) -> String? {
             guard let actor else { return nil }
-            return pending.first { $0.face?.id == actor.id }?.title
+            return pending.first { $0.0 == actor.id }?.1
         }
         for work in atWork ?? [] where work.parent == nil { // one that another AI started for itself has no row
             let actor = actors.first(where: work.isWork)
@@ -184,7 +189,7 @@ final class NoticeFeed {
     }
 
     private func question(_ item: CoordinatorDecisionItem) -> NoticeRecord {
-        let asker = actors.first { item.asked(by: $0) }
+        let asker = item.asker(in: roster)
         let name = asker.map { title($0) } ?? item.actorName ?? item.workerID
         let id = "needs:\(item.id)"
         return NoticeRecord(id: id, kind: name == nil ? "needs-you" : "ai-needs-you", title: item.displayQuestion, detail: item.summary,

@@ -1163,10 +1163,13 @@ final class AppState: ObservableObject {
     }
 
     private func syncOverlayActors() {
+        let questions = Dictionary(pendingDecisions.compactMap { item in
+            item.asker(in: actors).map { ($0.id, item) }
+        }, uniquingKeysWith: { first, _ in first })
         let next = actors.map { actor in
             var shown = actor
             shown.activity = currentWork.first { $0.isWork(of: actor) }
-            shown.question = pendingDecisions.first { $0.asked(by: actor) }?.displayQuestion
+            shown.question = questions[actor.id]?.displayQuestion
             return shown
         }
         if next != displayedActors { displayedActors = next }
@@ -2725,7 +2728,7 @@ final class AppState: ObservableObject {
     private func observeActorWorkTransitions(_ nextActors: [ActorSeen]) {
         let shownActors = ActiveActors.strip(from: nextActors, connectedNames: connectedActorNames).visible
         let muted = mutedActorIDs
-        Task { @MainActor in NoticeFeed.shared.actorsSeen(shownActors, muted: muted) }
+        Task { @MainActor in NoticeFeed.shared.actorsSeen(shownActors, muted: muted, roster: nextActors) }
         var nextWork: [String: String] = [:]
         for actor in nextActors {
             let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -5347,11 +5350,5 @@ extension CoordinatorDecisionItem {
     var displayQuestion: String {
         let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? "Waiting for you" : text
-    }
-
-    func asked(by actor: ActorSeen) -> Bool {
-        [madeBy, workerID].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.contains {
-            !$0.isEmpty && (actor.id.caseInsensitiveCompare($0) == .orderedSame || actor.name.caseInsensitiveCompare($0) == .orderedSame)
-        }
     }
 }
