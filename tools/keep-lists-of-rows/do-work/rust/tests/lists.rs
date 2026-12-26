@@ -573,6 +573,22 @@ fn repeated_groups_are_siblings_and_the_first_remaining_place_becomes_its_own() 
 }
 
 #[test]
+fn a_name_and_a_colour_stay_when_the_first_place_goes() {
+    let mut here = Here::new("stays", &["a"]);
+    let groups = here.call("group", json!({"groups":[{"name":"One","rows":["ai:a"]},{"name":"Two","rows":["ai:a"]}]})).made;
+    here.call("name", json!({"row":"ai:a","name":"Ada"}));
+    here.call("colour", json!({"row":"ai:a","colour":"blue"}));
+    let before = here.shown();
+    let own = here.places("ai:a").into_iter().find(|row| row.get("also").is_none()).unwrap();
+    assert_eq!(own["parent"], groups[0]);
+    here.call("remove", json!({"row":own["id"]}));
+    let left = here.places("ai:a").remove(0);
+    assert_eq!((&left["parent"], &left["name"], &left["colour"]), (&json!(groups[1]), &json!("Ada"), &json!("blue")), "{left}");
+    here.undo();
+    assert_eq!(here.shown(), before);
+}
+
+#[test]
 fn taking_a_group_apart_drops_clashes_and_extra_top_places() {
     let mut here = Here::new("apart", &["a", "b"]);
     let outer = here.call("group", json!({"rows":["ai:a"],"name":"Outer"})).made.remove(0);

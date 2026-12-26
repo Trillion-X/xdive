@@ -2,7 +2,9 @@
 //!
 //! A small model says which one, by what the groups say they are for (`says`) and what the chat is called. It is the model of
 //! the company the chat talks to anyway (`ask` of its row in `agent-harnesses.json`): what a chat is about goes to nobody else.
-//! The person can name one program for all of them instead (`SORTED_BY`). The chat itself hears nothing of it.
+//! The groups' names and what they say they are for go along with the question.
+//! It asks nobody before the person said so (`SORTED_BY`): with `true` each company about its own chats, or the one program
+//! they name about all. The chat itself hears nothing of it.
 //!
 //! What the person arranged stays. Only an AI without a place goes anywhere, and only into a group that was there before it
 //! came and isn't closed. A helper goes where the AI that started it was, also into a closed one: it belongs to that AI.
@@ -32,7 +34,8 @@ const GONE: Duration = Duration::from_secs(90);
 /// The questions that were answered, as hashes, the newest last. No title is in it.
 const ANSWERED: &str = "lists-answered.json";
 const ANSWERED_KEPT: usize = 2000;
-/// The setting of this computer that names the program that is asked about every new chat, by its id or an alias.
+/// The setting of this computer that lets new chats be sorted: `true`, or the one program that is asked about every new chat, by
+/// its id or an alias. Without it, or with `false`, nobody is asked. Only the person sets it (`capabilities_set_preferences`).
 pub(crate) const SORTED_BY: &str = "new_ais_are_sorted_by";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -233,17 +236,25 @@ fn meant<'a>(said: &str, groups: &'a [Group]) -> Option<&'a Group> {
     only(&|group| group.called().to_lowercase() == said || line(group) == said).or_else(|| only(&|group| group.name.to_lowercase() == said))
 }
 
-/// Whom the person named to sort new chats. Empty when they named nobody, and none when the settings can't be read just now,
-/// while another program writes them: they may name somebody, so nobody else is asked meanwhile.
-fn named_to_sort(state: &DaemonState) -> Option<String> {
+/// Who may be asked about new chats.
+enum Sorts {
+    Nobody,
+    EachItsOwn,
+    Only(String),
+}
+
+/// Whom the person lets sort new chats. None when the settings can't be read just now, while another program writes them:
+/// they may name somebody, so nobody else is asked meanwhile.
+fn who_sorts(state: &DaemonState) -> Option<Sorts> {
     let settings = match std::fs::read_to_string(state.data_dir_resolved().join(DEFAULT_CAPABILITIES_SETTINGS_FILENAME)) {
         Ok(settings) => serde_json::from_str::<Value>(&settings).ok()?,
         Err(problem) if problem.kind() == io::ErrorKind::NotFound => Value::Null,
         Err(_) => return None,
     };
     match &settings[SORTED_BY] {
-        Value::Null => Some(String::new()),
-        named => named.as_str().map(|named| named.trim().to_string()),
+        Value::Null | Value::Bool(false) => Some(Sorts::Nobody),
+        Value::Bool(true) => Some(Sorts::EachItsOwn),
+        named => named.as_str().map(|named| if named.trim().is_empty() { Sorts::Nobody } else { Sorts::Only(named.trim().to_string()) }),
     }
 }
 
@@ -296,9 +307,11 @@ fn round(state: &DaemonState, here: &[There], came: &dyn Fn(&str) -> Option<i64>
     if due.is_empty() {
         return;
     }
-    let Some(named) = named_to_sort(state) else {
-        due.iter().for_each(|new| memory.has_failed(asks(new)));
-        return;
+    let named = match who_sorts(state) {
+        Some(Sorts::Nobody) => return,
+        Some(Sorts::EachItsOwn) => String::new(),
+        Some(Sorts::Only(named)) => named,
+        None => return due.iter().for_each(|new| memory.has_failed(asks(new))),
     };
     let (_, programs) = wake::load_runtime_rules_and_catalog(None);
     let mut questions: BTreeMap<(String, String, String), (&Value, Vec<New>)> = BTreeMap::new();
@@ -392,7 +405,13 @@ mod tests {
             let state = start(&folder);
             let films = call(&state, "lists_add", json!({ "name": "Films", "says": "Everything that moves" }))["made"][0].clone();
             call(&state, "lists_add", json!({ "rows": [{ "name": "Live" }], "into": films }));
-            World { state, folder, here: Vec::new(), memory: Memory::default(), asked: RefCell::default() }
+            let world = World { state, folder, here: Vec::new(), memory: Memory::default(), asked: RefCell::default() };
+            world.sorted_by(json!(true));
+            world
+        }
+
+        fn sorted_by(&self, who: Value) {
+            call(&self.state, "capabilities_set_preferences", json!({ (SORTED_BY): who }));
         }
 
         fn come(&mut self, rows: &[Value]) {
@@ -609,10 +628,35 @@ mod tests {
         world.round(NOW, Ok("{\"1\": \"Films\"}"));
         assert_eq!((world.asked(), world.places()), (1, vec!["c -".to_string(), "d -".into()]));
         // Nobody named: each company is asked about its own.
-        std::fs::write(&settings, "{\"new_ais_are_sorted_by\": \"\"}").unwrap();
+        std::fs::write(&settings, "{\"new_ais_are_sorted_by\": true}").unwrap();
         world.come(&of_others("A whole film"));
         world.round(NOW, Ok("{\"1\": \"Films\"}"));
         assert_eq!((who(&world), world.places()), (vec!["claude-code".to_string(), "codex".into()], vec!["c Films".to_string(), "d -".into()]));
+    }
+
+    #[test]
+    fn nobody_is_asked_before_the_person_said_so() {
+        let mut world = World::new("arrive-off");
+        world.come(&[chat("a", "Cut the trailer")]);
+        for off in [Value::Null, json!(false), json!("")] {
+            world.sorted_by(off);
+            world.round(NOW, Ok("{\"1\": \"Films\"}"));
+            assert_eq!((world.asked(), world.memory.failed.len(), world.places()), (0, 0, vec!["a -".to_string()]));
+        }
+        world.sorted_by(json!(true));
+        world.round(NOW, Ok("{\"1\": \"Films\"}"));
+        assert_eq!((world.asked(), world.places()), (1, vec!["a Films".to_string()]));
+    }
+
+    #[test]
+    fn no_ai_chooses_who_reads_the_titles() {
+        let world = World::new("arrive-who-sets");
+        let set = |client: Option<&str>, asked: Value| crate::socket::dispatch_op(&world.state, "capabilities_set_preferences", asked.as_object().unwrap(), client, None);
+        assert!(matches!(set(Some("mcp_rust_1"), json!({ (SORTED_BY): "codex" })), Err(crate::state::DaemonError::Forbidden(_))));
+        assert!(matches!(who_sorts(&world.state), Some(Sorts::EachItsOwn)));
+        assert!(set(Some("mcp_rust_1"), json!({ "remember_quiet_turns": true })).is_ok());
+        assert!(set(None, json!({ (SORTED_BY): "codex" })).is_ok());
+        assert!(matches!(who_sorts(&world.state), Some(Sorts::Only(named)) if named == "codex"));
     }
 
     #[test]

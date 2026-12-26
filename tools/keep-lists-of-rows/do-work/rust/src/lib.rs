@@ -505,7 +505,12 @@ impl Lists {
             if !group.is_some_and(|parent| parent.key.is_none()) || !places.insert((row.key.clone(), row.parent.clone())) {
                 self.set(edit, list, id, None);
             } else if own.insert(row.key.clone()) {
-                self.set(edit, list, id, Some(Row { also: false, ..row.clone() }));
+                // What its first place said of it, its name and colour, goes along.
+                let was = edit.rows.iter().filter(|((of, _), _)| of == list).filter_map(|(_, before)| before.as_ref()).find(|was| !was.also && was.key == row.key);
+                let mut texts = was.map(|was| was.texts.clone()).unwrap_or_default();
+                texts.extend(row.texts.clone());
+                let row = Row { also: false, texts, ..row.clone() };
+                self.set(edit, list, id, Some(row));
             }
         }
     }

@@ -345,6 +345,10 @@ pub fn dispatch_op(
         | "sound_gesture_delete" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
             "Gestures and sounds are the person's own. Ask them, or use the screen with xdive_act.".to_string(),
         )),
+        // It says which company reads what the person's new chats are called.
+        "capabilities_set_preferences" if crate::surfaces_party::is_an_ai(client) && req.contains_key(crate::lists::arrive::SORTED_BY) => {
+            Err(DaemonError::Forbidden("Only the person says who sorts new chats.".to_string()))
+        }
         "status" | "hello" => Ok(state.status_payload()),
         "ping" => Ok(json!({ "ok": true, "pong": true, "daemon": crate::state::DAEMON_NAME })),
         "metrics" => Ok(state.metrics_payload()),
