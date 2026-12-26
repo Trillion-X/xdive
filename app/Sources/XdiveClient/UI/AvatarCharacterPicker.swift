@@ -99,7 +99,7 @@ public struct AvatarCharacterPicker: View {
 
     private func list(worn: AvatarCharacter?) -> some View {
         ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: Theme.Space.s8) {
+            LazyVStack(alignment: .leading, spacing: Theme.Space.s16) {
                 ForEach(rows) { row in line(row, worn: worn) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -107,22 +107,18 @@ public struct AvatarCharacterPicker: View {
         .frame(minHeight: 120, idealHeight: Self.listHeight, maxHeight: Self.listHeight)
     }
 
-    /// One set: its name, and its faces beside each other.
+    /// Each set scrolls independently and keeps its name for VoiceOver.
     private func line(_ row: Row, worn: AvatarCharacter?) -> some View {
         let definition = store.registry.definition(for: AvatarStylePreference(rawValue: row.id))
-        return VStack(alignment: .leading, spacing: Theme.Space.s4) {
-            Text(row.title)
-                .font(Theme.Typography.caption.weight(.semibold))
-                .foregroundStyle(Theme.Palette.ink2)
-                .lineLimit(1)
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: Theme.Space.s4) {
-                    ForEach(row.characters, id: \.self) { face($0, of: definition, chosen: $0 == worn) }
-                }
+        return ScrollView(.horizontal) {
+            LazyHStack(spacing: Theme.Space.s4) {
+                ForEach(row.characters, id: \.self) { face($0, of: definition, chosen: $0 == worn) }
             }
-            .scrollIndicators(.never)
-            .frame(height: Self.faceSize + 4)
         }
+        .scrollIndicators(.never)
+        .frame(height: Self.faceSize + 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(row.title)
     }
 
     private func actions(worn: AvatarCharacter?) -> some View {

@@ -104,7 +104,7 @@ import XdiveCore
         typealias Pane = SettingsView.Pane
         #expect(Pane.harnesses.address == "screen:xdive/pane-harnesses")
         let aliases: [Pane: [String]] = [
-            .general: ["Keep mouse", "In the background"], .safety: ["Allow Drive mode"],
+            .general: ["Keep mouse", "In the background", "Cool Flat Animals", "Vibrant Critters"], .safety: ["Allow Drive mode"],
             .profiles: ["Reticle", "Dock popover to menu bar", "Not enrolled"],
             .harnesses: ["Harnesses", "Custom A2A Peer", "HarnessRouter (UHP)", "Your AI apps"],
             .voice: ["Voice & Ears Stack", "Audio format: Live mic stream", "How xdive hears you"],

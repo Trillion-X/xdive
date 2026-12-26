@@ -348,7 +348,7 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
+                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "vibrant critters", "cool flat animals", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
             case .screen:
                 return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
@@ -2329,18 +2329,11 @@ private struct AvatarStyleOptionCard: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: Theme.Space.s8) {
-                Group { if let definition { previewTrio(definition) } else { oneOfEach } }
-                    .frame(height: 48)
-                    .frame(maxWidth: .infinity)
-
-                Text(title)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? P.ink : P.ink2)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, Theme.Space.s12)
-            .padding(.vertical, 10)
+            Group { if let definition { previewTrio(definition) } else { oneOfEach } }
+                .frame(height: 48)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, Theme.Space.s12)
+            .padding(.vertical, Theme.Space.s12)
             .frame(maxWidth: .infinity)
             .background(GlassSurfaceBackground(elevated: selected, hovered: hovered, cornerRadius: Theme.Radius.card))
             .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
