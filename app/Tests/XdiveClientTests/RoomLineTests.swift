@@ -96,6 +96,32 @@ import Testing
         #expect(!road.line.isUrgent(at: road.t) && road.took < 3, "\(road.took) \(road.bursts)")
     }
 
+    /// WebRTC goes on thinking that it carries 6 Mbit while nothing at all comes back.
+    @Test func aDeadLineIsSeenByItsSilence() {
+        var line = RoomLine(most: 60e6), heard = 0.0
+        func ask(_ t: Double, hears: Bool) -> Bool {
+            heard += hears ? 500 : 0
+            #expect(line.burst(.init(carries: 6e6, packets: t * 100, heads: t * 3200, heard: heard), at: t) == nil && !line.fell)
+            return line.isBack
+        }
+        for t in 1...20 { #expect(!ask(Double(t), hears: true) && !line.isUrgent(at: Double(t) + 1), "all is well") }
+        #expect(!ask(21, hears: false) && !line.isUrgent(at: 21.4) && line.isUrgent(at: 21.5), "from now on ten times a second")
+        #expect(!ask(21.6, hears: true), "what is lost in so short a time comes again by itself")
+        for t in stride(from: 22.6, to: 25, by: 0.1) { #expect(!ask(t, hears: false)) }
+        #expect(ask(25, hears: true), "it is back: a whole picture now")
+        #expect(!ask(25.1, hears: true) && !line.isUrgent(at: 26), "once")
+        #expect(line.isUrgent(at: 50) && !line.isUrgent(at: 56), "whoever stays away isn't asked about forever")
+    }
+
+    @Test func aLateAnswerAndAnotherWayAreNoSilence() {
+        var line = RoomLine(most: 60e6)
+        func isBack(_ heard: Double, at t: Double) -> Bool { _ = line.burst(.init(carries: 6e6, packets: t * 100, heads: t * 3200, heard: heard), at: t); return line.isBack }
+        #expect(!isBack(1000, at: 1) && !isBack(9000, at: 4), "nobody looked for three seconds, and it went on all the time")
+        #expect(!isBack(100_000, at: 5) && !isBack(500, at: 6) && !isBack(900, at: 7.1), "WebRTC took another way and counts anew")
+        for t in stride(from: 8.1, to: 9.5, by: 0.1) { #expect(!isBack(900, at: t)) }
+        #expect(!isBack(100, at: 9.5) && isBack(600, at: 9.6), "the way is forgotten while nothing comes: it is back only when something does")
+    }
+
     @Test func itIsAskedAgainUntilABurstIsOut() {
         var line = RoomLine(most: 60e6)
         func hears(_ carries: Double, _ packets: Double, _ heads: Double, at t: Double) -> Double? { line.burst(.init(carries: carries, packets: packets, heads: heads), at: t)?.most }

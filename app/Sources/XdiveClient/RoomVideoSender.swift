@@ -833,7 +833,7 @@ public final class RoomVideoSender {
                     link.pc.setBitrates(start: guess * 1.01, most: most - 1)
                     link.pc.setBitrates(most: most)
                 }
-                if link.line?.fell == true { self.beginAnew(link) } else if link.line?.isThin != wasThin { self.gate(link) }
+                if link.line.map({ $0.fell || $0.isBack }) == true { self.beginAnew(link) } else if link.line?.isThin != wasThin { self.gate(link) }
             }
         }
     }

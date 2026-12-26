@@ -8,9 +8,9 @@ import WebRTC
 /// answers what the line takes. So a line that is down gets a small burst again and again, the more rarely the longer it is down. When
 /// one gets through, the next is three times as fast, until one doesn't: that is what the line carries now.
 struct RoomLine {
-    /// What WebRTC says about a line: the bits a second it is taken to carry, and how many packets were sent, with how many bytes in them
-    /// that are no part of a picture.
-    struct Says: Sendable { var carries = 0.0, packets = 0.0, heads = 0.0 }
+    /// What WebRTC says about a line: the bits a second it is taken to carry, how many packets were sent, with how many bytes in them
+    /// that are no part of a picture, and how many bytes came from the other side.
+    struct Says: Sendable { var carries = 0.0, packets = 0.0, heads = 0.0, heard = 0.0 }
 
     /// The most it may ever be sent, and the most right now, in bits a second.
     let most: Double
@@ -19,6 +19,15 @@ struct RoomLine {
     private(set) var isThin = false
     /// It went down just now. What waits for it is old, and more than it carries in seconds.
     private(set) var fell = false
+    /// Something came from the other side again just now, after so long without a word that the pictures sent meanwhile are lost.
+    /// WebRTC doesn't see that a line is dead: no answer comes, so it goes on thinking what it thought. And the friend's program asks for
+    /// a whole picture only every three seconds.
+    private(set) var isBack = false
+    private var heardAt: Double?
+    /// How often it was looked at since then, and nothing had come. A late answer of WebRTC's is no silence.
+    private var quietLooks = 0
+    /// What is lost in a shorter time is sent again by itself.
+    private static let silence = 2.0
     /// What it carried before, and since when it carries far less than that.
     private var carried = 0.0, down: Double?
     /// The last WebRTC said. It says none while too much waits for the line.
@@ -28,7 +37,9 @@ struct RoomLine {
     private var last = Says()
 
     /// It is to be looked at ten times a second now, for a burst is due, on its way, or just came back. Otherwise it may take a while.
-    func isUrgent(at now: Double) -> Bool { down != nil && times == 0 && now >= next || now < asked + (times > 0 ? 3 : 1) }
+    func isUrgent(at now: Double) -> Bool {
+        down != nil && times == 0 && now >= next || now < asked + (times > 0 ? 3 : 1) || heardAt.map { (1.5..<30).contains(now - $0) } ?? false
+    }
 
     /// How fast the first burst is. A line that is almost gone still carries that in a moment.
     private static let first = 1e6
@@ -39,6 +50,13 @@ struct RoomLine {
     /// makes it send one. While answers get later or sooner it sends none, so it is asked again and again until one is out.
     mutating func burst(_ says: Says, at now: Double) -> (guess: Double, most: Double)? {
         defer { last = says }
+        isBack = false
+        if says.heard > last.heard {
+            isBack = quietLooks > 1 && heardAt.map { now - $0 >= Self.silence } ?? false
+            (heardAt, quietLooks) = (now, 0)
+        } else if says.heard == last.heard {
+            quietLooks += 1
+        } // Less than before: WebRTC took another way to the same person and forgot the old one. That says nothing.
         carried = max(carried, says.carries)
         if says.carries > 0 { guess = says.carries }
         fell = down == nil && says.carries < carried / 4
@@ -87,7 +105,7 @@ extension RoomLine.Says {
         for stat in report.statistics.values {
             func number(_ name: String) -> Double { (stat.values[name] as? NSNumber)?.doubleValue ?? 0 }
             switch stat.type {
-            case "candidate-pair": carries = max(carries, number("availableOutgoingBitrate"))
+            case "candidate-pair": (carries, heard) = (max(carries, number("availableOutgoingBitrate")), heard + number("bytesReceived"))
             case "outbound-rtp": (packets, heads) = (packets + number("packetsSent"), heads + number("headerBytesSent"))
             default: break
             }
