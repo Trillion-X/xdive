@@ -96,11 +96,31 @@ private final class PretendMic: MicrophoneStreaming {
     private let suite: String
     /// Whom a click chose to talk to, each time.
     var targets: [[String]] { chosen.targets }
-    private final class Chosen { var targets: [[String]] = [] }
+    var follows: [[String]] { chosen.follows }
+    var toldEverybody: Bool { chosen.toldEverybody }
+    private final class Chosen {
+        var targets: [[String]] = []
+        var follows: [[String]] = []
+        var toldEverybody = false
+    }
+
+    // At the socket both calls look alike. Listen where the view tells them apart.
+    private struct WithBindings: View {
+        @ObservedObject var state: AppState
+        let chosen: Chosen
+        @State private var focus: String?
+        @State private var targets: [String] = []
+
+        var body: some View {
+            TeammatesView(actors: state.actors, list: state.aiList, focusedActorID: $focus, targetedActorIDs: $targets,
+                           onSelectTargets: { chosen.targets.append($0) }, onFollow: { chosen.follows.append($0) })
+                .frame(width: 424)
+        }
+    }
     private let chosen = Chosen()
     var list: AIList { state.aiList }
 
-    init(_ ais: [ActorSeen], still: Bool = true, dark: Bool = false, width: CGFloat? = nil, arrange: (ListService) -> Void = { _ in }) async throws {
+    init(_ ais: [ActorSeen], still: Bool = true, dark: Bool = false, width: CGFloat? = nil, listen: Bool = false, arrange: (ListService) -> Void = { _ in }) async throws {
         _ = NSApplication.shared
         UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
         suite = "ai.xdive.ai-list-screen-tests.\(UUID().uuidString)"
@@ -111,7 +131,12 @@ private final class PretendMic: MicrophoneStreaming {
         state.onSoundCue = { _ in }
         arrange(service)
         state.controlSocketSend = { [service, chosen] _, request, _ in
-            if request["op"] as? String == "set_targeted_actors" { chosen.targets.append(request["targeted_actor_ids"] as? [String] ?? []) }
+            if request["op"] as? String == "set_targeted_actors" {
+                let ids = request["targeted_actor_ids"] as? [String] ?? []
+                if !listen { chosen.targets.append(ids) }
+                if ids.isEmpty && request["nobody"] as? Bool != true { chosen.toldEverybody = true }
+                return ["ok": true]
+            }
             guard (request["op"] as? String)?.hasPrefix("lists_") == true else { throw URLError(.cannotConnectToHost) }
             return try await service.send(request)
         }
@@ -119,7 +144,12 @@ private final class PretendMic: MicrophoneStreaming {
         state.actors = ais
         self.state = state
         service.hears.append(state.aiList)
-        let view = PopoverView(state: state, maximumHeight: 937, preferredWidth: width)
+        let callbacks = chosen
+        let view = Group {
+            if listen { WithBindings(state: state, chosen: callbacks) } else {
+                PopoverView(state: state, maximumHeight: 937, preferredWidth: width)
+            }
+        }
             .environment(\.drawProbe, probe)
             .environment(\.avatarStyleOverride, AvatarStylePreference(rawValue: "illustrated-character"))
             .environment(\.livingAvatarStatic, still)
@@ -133,7 +163,7 @@ private final class PretendMic: MicrophoneStreaming {
         if still {
             var look: ReorderLook = MacLook.current.rows()
             look.speed = 0
-            for drag in [state.aiList.inStrip, state.aiList.inList] { drag.look = { look } }
+            for drag in [state.aiList.names, state.aiList.lines] { drag.look = { look } }
         }
         draw()
         state.setPopoverOpen(true)
@@ -154,40 +184,42 @@ private final class PretendMic: MicrophoneStreaming {
     }
 
     func close() {
+        listening.removeAll()
         state.setPopoverOpen(false)
         window.orderOut(nil)
         window.contentViewController = nil
         UserDefaults().removePersistentDomain(forName: suite)
     }
 
-    /// The part that turns presses into drags. It is as long as the list.
-    var sight: ReorderListener? {
-        if let known, known.window != nil, known.axis == (list.isWhole ? .vertical : .horizontal) { return known }
-        known = found(ReorderListener.self, in: window.contentView).first
-        return known
-    }
-    private weak var known: ReorderListener?
-
-    func scroll(to start: CGFloat) {
-        guard let clip = sight?.enclosingScrollView?.contentView else { return }
-        let whole = clip.documentView?.frame.size ?? .zero
-        let start = min(start, max(0, list.isWhole ? whole.height - clip.bounds.height : whole.width - clip.bounds.width))
-        clip.scroll(to: list.isWhole ? CGPoint(x: 0, y: start) : CGPoint(x: start, y: 0))
-        draw()
+    // The names are on the left. The open group's lines have their own listener on the right.
+    private var listeners: [ReorderListener] {
+        found(ReorderListener.self, in: window.contentView).filter { $0.axis == .vertical }.sorted {
+            $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
+        }
     }
 
-    /// The middle of a tile, or `share` of the way through it, as the window counts.
-    func point(_ id: String, _ share: CGFloat = 0.5) throws -> CGPoint {
-        let sight = try #require(sight)
-        let now = list.drag.now
+    var sight: ReorderListener? { listeners.first }
+
+    func point(_ id: String, _ share: CGFloat = 0.5, across: CGFloat = 72) throws -> CGPoint {
+        let right = list.inside != nil && list.lines.rows.contains { $0.id == id }
+        let sight = try #require(right ? listeners.dropFirst().first : self.sight)
+        let drag = right ? list.lines : list.names
+        let now = drag.now
         let spots = ReorderSpots(
-            rows: ReorderDrag.rest(of: list.drag.rows, without: now?.ids ?? []), held: now?.length ?? 0,
-            spacing: list.isWhole ? AIWholeList.gap : ScreenLookControlMetrics.gap, beside: 0.3
+            rows: ReorderDrag.rest(of: drag.rows, without: now?.ids ?? []), held: now?.length ?? 0, spacing: 0, beside: 0.3
         )
-        let index = try #require(spots.rows.firstIndex { $0.id == id })
+        let index = try #require(spots.rows.firstIndex { $0.id == id }, "Looking for \(id) among \(spots.rows.map(\.id))")
         let along = spots.starts(gap: now?.gap ?? -1)[index] + spots.rows[index].length * share
-        return sight.convert(list.isWhole ? CGPoint(x: 90, y: along) : CGPoint(x: along, y: sight.bounds.height / 2), to: nil)
+        return sight.convert(CGPoint(x: across, y: along), to: nil)
     }
+
+    /// The actual face SwiftUI drew, independently of the drag's hit test.
+    func face(_ i: Int) throws -> CGPoint {
+        let box = try #require(probe.places[Made.ai(i).id]?())
+        return window.convertPoint(fromScreen: CGPoint(x: box.midX, y: CGDisplayBounds(CGMainDisplayID()).height - box.midY))
+    }
+
+    private var listening: [ReorderListener] = []
 
     func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws {
         let event = try #require(NSEvent.mouseEvent(
@@ -195,7 +227,13 @@ private final class PretendMic: MicrophoneStreaming {
             context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
         ))
         // As the app does it: the drag hears it first, the window gets what is left.
-        guard let left = sight.map({ $0.hear(event) }) ?? event, let view = window.contentView else { return }
+        if type == .leftMouseDown { listening = listeners }
+        var left = event
+        for listener in listening {
+            guard let next = listener.hear(left) else { return }
+            left = next
+        }
+        guard let view = window.contentView else { return }
         if window.isVisible { return window.sendEvent(left) }
         // A window that is never shown passes nothing on, so the view under the pointer gets a drag's events from here.
         switch type {
@@ -213,6 +251,7 @@ private final class PretendMic: MicrophoneStreaming {
     /// A click the way macOS brings it. From macOS 27 on SwiftUI hears none that is handed to the view itself, so for
     /// this long the window is there for real. It lies outside every display.
     func press(_ point: CGPoint) async throws {
+        try #require(NSScreen.screens.allSatisfy { !$0.frame.intersects(window.frame) })
         window.orderFrontRegardless()
         try mouse(.leftMouseDown, point)
         try await wait(30)
@@ -290,7 +329,9 @@ private final class PretendMic: MicrophoneStreaming {
         let from = try await take(id)
         let first = try point(target, share)
         try await drag(from: from, to: first)
-        try #require(list.drag.isDragging, "nothing is in the air")
+        let held = [list.names, list.lines].compactMap { $0.now?.id }
+        let areas = listening.map { $0.convert($0.visibleRect, to: nil) }
+        try #require(held == [id], "Pressed at \(from) in \(areas)")
         var at = first
         for _ in 0..<3 {
             try await wait(60)
@@ -321,8 +362,8 @@ private final class PretendMic: MicrophoneStreaming {
 @MainActor private func twoGroups(_ service: ListService, room: String = "main") {
     let id = room == "main" ? "ais-main" : "ais"
     var all = AIArrangement((0..<14).map { ListRow(id: key($0), isGroup: false) })
-    all.group([key(3), key(4), key(5), key(6)], as: ListRow(id: "g100", isGroup: true, name: "Launch", colour: "#7C4DFF", icon: "sparkles", isFolded: true))
-    all.group([key(8), key(9)], as: ListRow(id: "g101", isGroup: true, name: "Research", colour: "#14A5A5", icon: "book.fill", isFolded: true))
+    all.group([key(3), key(4), key(5), key(6)], as: ListRow(id: "g100", isGroup: true, name: "Launch", colour: "#7C4DFF", icon: "sparkles"))
+    all.group([key(8), key(9)], as: ListRow(id: "g101", isGroup: true, name: "Research", colour: "#14A5A5", icon: "book.fill"))
     all.move(["g100", "g101"], to: .before(key(0)))
     all.change([key(1)]) { $0.isPinned = true }
     service.lists[id] = all
@@ -338,18 +379,156 @@ extension ActorListScrollTests {
         defer { stage.close() }
         let before = order(stage)
         try await stage.press(try stage.point(key(1), 0.7))
-        #expect(order(stage) == before && stage.list.drag.now == nil)
+        #expect(order(stage) == before && stage.list.names.now == nil)
         #expect(stage.targets == [[Made.ai(1).id]], "it chooses whom to talk to, as before")
-        stage.list.group([key(2), key(3)])
+        try await stage.press(try stage.point(key(1)))
+        #expect(stage.targets == [[Made.ai(1).id], []])
+    }
+
+    @Test func onePressOpensTheGroupAndTheNextLetsEverybodyHear() async throws {
+        let stage = try await Stage(Made.ais(7), listen: true) { twoGroups($0) }
+        defer { stage.close() }
+        let members = [3, 4, 5, 6]
+        try await stage.press(try stage.point("g100"))
+        #expect(stage.list.inside == "g100")
+        #expect(stage.list.lines.rows.map(\.id) == members.map(key))
+        #expect(stage.list.hearers == members.map(key))
+        #expect(stage.targets == [members.map { Made.ai($0).id }])
+        try await stage.press(try stage.point("g100"))
+        #expect(stage.list.inside == nil && stage.list.whoHears == .everybody)
+        #expect(stage.targets == [members.map { Made.ai($0).id }, []])
+        #expect(stage.follows.isEmpty)
+    }
+
+    @Test func anEmptyGroupNeverMeansEverybody() async throws {
+        let stage = try await Stage(Made.ais(3), listen: true) { twoGroups($0) }
+        defer { stage.close() }
+        try await stage.press(try stage.point("g100"))
+        #expect(stage.list.whoHears == .group("g100") && stage.list.hearers.isEmpty)
+        #expect(stage.list.nobodyHears?.contains("Launch") == true)
+        #expect(stage.targets == [[]], "a press on it ends what was said to the one before")
+    }
+
+    @Test func aDepartureAndAReturnFollowTheGroupWithoutAnotherPress() async throws {
+        let stage = try await Stage(Made.ais(5), listen: true) { twoGroups($0) }
+        defer { stage.close() }
+        try await stage.press(try stage.point("g100"))
+        let pair = [Made.ai(3).id, Made.ai(4).id]
+        stage.state.actors = Made.ais(4)
+        try await stage.wait(400)
+        #expect(stage.follows == [[pair[0]]])
+        stage.state.actors = Made.ais(5)
+        try await stage.wait(400)
         await stage.list.settled()
-        stage.list.naming = nil
+        try await stage.wait(300)
+        #expect(stage.list.hearers == [key(3), key(4)])
+        #expect(stage.follows == [[pair[0]], pair])
+        #expect(stage.targets == [pair])
+    }
+
+    @Test(arguments: [1, 3]) func aPickedAIThatLeavesNeverMeansEverybody(_ count: Int) async throws {
+        // When the last one goes the popover replaces the list with its empty state.
+        let stage = try await Stage(Made.ais(count), listen: count > 1)
+        defer { stage.close() }
+        let picked = count - 1
+        try await stage.press(try stage.point(key(picked)))
+        stage.state.actors = Made.ais(picked)
         try await stage.wait(500)
-        let group = try #require(firstGroup(stage.list)?.id)
-        #expect(stage.list.arrangement.row(group)?.isFolded == true)
-        try await stage.press(try stage.point(group, 0.8))
-        #expect(stage.list.arrangement.row(group)?.isFolded == false, "a click opens the group")
-        try await stage.press(try stage.point(group, 0.8))
-        #expect(stage.list.arrangement.row(group)?.isFolded == true, "and folds it")
+        #expect(stage.list.whoHears == .ais([key(picked)]))
+        #expect(stage.list.hearers.isEmpty)
+        #expect(stage.list.nobodyHears?.contains(Made.ai(picked).name) == true)
+        if count > 1 {
+            #expect(stage.targets == [[Made.ai(picked).id]])
+            #expect(stage.follows == [[]])
+        } else {
+            #expect(!stage.toldEverybody)
+        }
+    }
+
+    @Test func returnPicksTheFirstMatchInTheList() async throws {
+        var ais = (0..<7).map { Made.ai($0, room: $0 == 4 ? "studio" : "main") }
+        // Only the group matches "Launch".
+        ais[1].sessionTitle = "Write the spring invitation"
+        let stage = try await Stage(ais) { twoGroups($0, room: "all") }
+        defer { stage.close() }
+        stage.state.showsAllRooms = true
+        try await stage.wait(400)
+        await stage.list.settled()
+        for (word, first) in [("Echo", 4), ("payment", 5), ("t3 code", 5), ("Studio", 4), ("Launch", 3)] {
+            stage.list.letGo()
+            stage.list.search = word
+            try await stage.wait(400)
+            let field = try #require(found(NSTextField.self, in: stage.window.contentView).first { $0.stringValue == word })
+            stage.window.makeFirstResponder(field)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.insertNewline(nil)
+            try await stage.wait(400)
+            #expect(stage.list.picked == [key(first)], "Return while looking for \(word)")
+            #expect(stage.list.search == nil)
+        }
+    }
+
+    private struct OneRow: View {
+        let row: AIRoomsRow
+        let list: AIList
+        @Namespace private var walk
+
+        var body: some View {
+            AIRoomsRowView(row: row, list: list, hands: AIHands(), walk: walk)
+                .frame(width: row.side == .line ? row.measure.right : row.measure.width)
+                .environment(\.livingAvatarStatic, true)
+                .environment(\.popoverShotStatic, true)
+        }
+    }
+
+    // Give the view only its width. SeenRows normally gives it the height we are checking.
+    private func checkHeight(_ row: AIRoomsRow, at source: SourceLocation = #_sourceLocation) {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: OneRow(row: row, list: AIList()))
+        let drawn = host.fittingSize.height
+        #expect(abs(drawn - row.length) <= 1, "\(row.side) measured \(row.length), drew \(drawn)", sourceLocation: source)
+    }
+
+    private func ai(_ i: Int) -> AIInList {
+        AIInList(key: key(i), actor: Made.ai(i), face: Made.ai(i).id)
+    }
+
+    @Test func aPlainRowTakesItsMeasuredHeight() {
+        checkHeight(AIRoomsRow(thing: .ai(ai(0)), side: .whole, measure: AIRoomsMeasure(width: 448)))
+    }
+
+    @Test func twoLinesOfFacesTakeTheirMeasuredHeight() {
+        let group = AIGroupHere(row: ListRow(id: "art", isGroup: true), name: "Art", things: (0..<17).map { .ai(ai($0)) })
+        let row = AIRoomsRow(thing: .group(group), side: .whole, measure: AIRoomsMeasure(width: 448))
+        #expect(row.faces?.crowd.height == 2 * AICrowd.line)
+        checkHeight(row)
+    }
+
+    @Test func aTitleOnTwoLinesTakesItsMeasuredHeight() {
+        var actor = Made.ai(1)
+        actor.sessionTitle = "Write the invitation to the first show of the spring season"
+        let boris = AIInList(key: key(1), actor: actor, face: actor.id)
+        let row = AIRoomsRow(thing: .ai(boris), side: .line, measure: AIRoomsMeasure(width: 448))
+        #expect(row.plate > AIRoomsMeasure.plate)
+        checkHeight(row)
+    }
+
+    @Test(arguments: [false, true], [2, 3])
+    func aQuestionAndItsAnswersTakeTheirMeasuredHeight(_ long: Bool, _ count: Int) {
+        let title = long ? "Should we send the invitation to everyone who came to the spring show, or only to the artists who stayed for dinner?" : "Send it?"
+        let answers = ["Send it", "Wait until tomorrow", "Ask me later"].prefix(count).map { CoordinatorDecisionChoice(id: $0, label: $0) }
+        var ada = ai(0)
+        ada.question = CoordinatorDecisionItem(id: "invite", title: title, choices: answers)
+        let measure = AIRoomsMeasure(width: 448)
+        checkHeight(AIRoomsRow(thing: .ai(ada), side: .whole, measure: measure))
+        checkHeight(AIRoomsRow(thing: .ai(ada), side: .line, measure: measure))
+        let group = AIGroupHere(row: ListRow(id: "art", isGroup: true), name: "Art", things: [.ai(ada), .ai(ai(1))])
+        checkHeight(AIRoomsRow(thing: .group(group), side: .whole, measure: measure))
+        // Proof adds another button even where the menu limits quick answers to two.
+        if count == 3 {
+            ada.question?.proofURL = URL(string: "https://example.org/invitation")
+            checkHeight(AIRoomsRow(thing: .ai(ada), side: .line, measure: measure))
+        }
     }
 
     @Test func aClickOpensTheMicrophoneAndSaysWhoHearsYou() async throws {
@@ -498,40 +677,40 @@ extension ActorListScrollTests {
     }
 
     /// The list scrolls and nothing around it does, so the search above it and a notice below it can always be seen.
-    @Test func theWholeListGivesWayToANotice() async throws {
+    @Test func theListGivesWayToANotice() async throws {
         let stage = try await Stage(Made.ais(42))
         defer { stage.close() }
         func scrolling() -> [NSScrollView] {
             found(NSScrollView.self, in: stage.window.contentView).filter { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 1 }
         }
-        stage.list.isWhole = true
         try await stage.wait(600)
         let alone = try #require(scrolling().first?.frame.height)
-        #expect(scrolling().count == 1 && abs(alone - AIWholeList.maxHeight) < 1, "\(scrolling().map(\.frame))")
+        #expect(scrolling().count == 1 && alone <= AIRoomsMeasure.most + 1, "\(scrolling().map(\.frame))")
         stage.state.shortcutNote = "Another app has the shortcut ⌥Space. Choose a different one in Settings, under Shortcuts."
         try await stage.wait(600)
         let beside = try #require(scrolling().first?.frame.height)
-        #expect(scrolling().count == 1 && beside < alone && beside > AIWholeList.leastHeight, "\(scrolling().map(\.frame))")
+        #expect(scrolling().count == 1 && beside < alone && beside > AIRoomsMeasure.least, "\(scrolling().map(\.frame))")
         #expect(stage.window.frame.height <= PopoverView.maxListHeight)
-        try stage.picture("menu-whole-list-with-a-notice")
+        try stage.picture("menu-list-with-a-notice")
+        stage.state.shortcutNote = nil
+        try await stage.wait(600)
+        let restored = try #require(scrolling().first?.frame.height)
+        #expect(abs(restored - alone) <= 1)
     }
 
-    /// The first group brings room above every tile, also above those that did not change.
-    @Test func everyTileStandsOnOneLine() async throws {
-        let stage = try await Stage(Made.ais(6))
+    @Test func aFaceCanLeaveItsRowForAnotherGroup() async throws {
+        let stage = try await Stage(Made.ais(10)) { twoGroups($0) }
         defer { stage.close() }
-        func roomAboveTheFirst() throws -> CGFloat {
-            let strip = try #require(stage.sight), tile = try #require(stage.probe.places[Made.ai(0).id]?())
-            let frame = stage.window.convertToScreen(strip.convert(strip.bounds, to: nil))
-            return tile.minY - (CGDisplayBounds(CGMainDisplayID()).height - frame.maxY)
-        }
-        let before = try roomAboveTheFirst()
-        stage.list.group([key(2), key(3)])
-        await stage.list.settled()
-        stage.list.naming = nil
-        try await stage.wait(500)
-        let after = try roomAboveTheFirst()
-        #expect(abs(after - before - Theme.Space.s4) < 0.5, "\(before) and then \(after)")
+        let from = try stage.face(4)
+        let to = try stage.point("g101")
+        try stage.mouse(.leftMouseDown, from)
+        try await stage.drag(from: from, to: to)
+        let held = try #require(stage.list.names.now)
+        #expect(held.isGuest && held.id == key(4) && held.lit == "g101")
+        try await stage.letGo(to)
+        #expect(stage.list.arrangement.siblings(of: "g100") == [key(3), key(5), key(6)])
+        #expect(stage.list.arrangement.siblings(of: "g101") == [key(8), key(9), key(4)])
+        #expect(stage.targets.isEmpty)
     }
 
     @Test func aTileDroppedBetweenTwoStaysThere() async throws {
@@ -540,9 +719,9 @@ extension ActorListScrollTests {
         let from = try await stage.take(key(0))
         let to = try stage.point(key(2), 0.9)
         try await stage.drag(from: from, to: to)
-        #expect(stage.list.drag.isDragging)
+        #expect(stage.list.names.isDragging)
         try await stage.letGo(to)
-        #expect(stage.list.drag.now == nil)
+        #expect(stage.list.names.now == nil)
         #expect(order(stage).prefix(4) == [key(1), key(2), key(0), key(3)])
         #expect(stage.targets.isEmpty, "letting go is no click")
         #expect(stage.service.lists["ais-main"]?.rows.prefix(4).map(\.id) == [key(1), key(2), key(0), key(3)], "the service has it, too")
@@ -556,7 +735,7 @@ extension ActorListScrollTests {
         try await stage.drag(from: from, to: try stage.point(key(2), 0.9))
         #expect(stage.list.stepBack(), "Escape is for the drag, not for the menu")
         try await stage.letGo(from)
-        #expect(order(stage) == before && stage.list.drag.now == nil)
+        #expect(order(stage) == before && stage.list.names.now == nil)
         #expect(!stage.service.asked.contains { $0["op"] as? String == "lists_move" })
     }
 
@@ -567,9 +746,9 @@ extension ActorListScrollTests {
         let to = try stage.point(key(1))
         try await stage.drag(from: from, to: to)
         // A busy Mac takes longer for the way than the pointer has to rest.
-        if isAlone { #expect(stage.list.drag.now?.lit == nil, "only passing lights nothing") }
+        if isAlone { #expect(stage.list.names.now?.lit == nil, "only passing lights nothing") }
         try await stage.wait(700)
-        #expect(stage.list.drag.now?.lit == key(1))
+        #expect(stage.list.names.now?.lit == key(1))
         try await stage.letGo(to)
         let group = try #require(firstGroup(stage.list))
         #expect(stage.list.arrangement.inside(group.id).map(\.id) == [key(1), key(0)])
@@ -577,13 +756,13 @@ extension ActorListScrollTests {
         let editor = found(NSTextView.self, in: stage.window.contentView).first { $0.isFieldEditor }
         #expect(editor?.string == "Boris & Ada")
         #expect(editor?.selectedRange() == NSRange(location: 0, length: 11), "ready to be typed over")
-        try stage.picture("strip-named-light")
+        try stage.picture("list-named-light")
     }
 
     @Test func intoAGroupAndOutOfIt() async throws {
         let stage = try await Stage(Made.ais(8)) { service in
             var all = AIArrangement((0..<8).map { ListRow(id: key($0), isGroup: false) })
-            all.group([key(1), key(2)], as: ListRow(id: "g100", isGroup: true, name: "Launch", colour: "#7C4DFF", isFolded: true))
+            all.group([key(1), key(2)], as: ListRow(id: "g100", isGroup: true, name: "Launch", colour: "#7C4DFF"))
             service.lists["ais-main"] = all
         }
         defer { stage.close() }
@@ -592,50 +771,56 @@ extension ActorListScrollTests {
         try await stage.letGo(to)
         #expect(stage.list.arrangement.inside("g100").map(\.id) == [key(1), key(2), key(0)])
 
-        stage.list.fold("g100", false)
-        await stage.list.settled()
-        try await stage.wait(600)
-        to = try await stage.carry(key(2), to: key(3), 0.15)
+        try await stage.press(try stage.point("g100"))
+        try #require(stage.list.inside == "g100")
+        to = try await stage.carry(key(2), to: key(3))
+        #expect(stage.list.lines.now?.lit == key(3))
         try await stage.letGo(to)
-        #expect(stage.list.arrangement.inside("g100").map(\.id) == [key(1), key(0)])
-        #expect(order(stage) == ["g100", key(1), key(0), key(2), key(3), key(4), key(5), key(6), key(7)])
+        #expect(stage.list.arrangement.siblings(of: "g100") == [key(1), key(0)])
+        let new = try #require(stage.list.naming)
+        #expect(stage.list.arrangement.siblings(of: new) == [key(3), key(2)])
+        #expect(stage.list.arrangement.row(new)?.parent == nil)
     }
 
-    /// The whole list, at any depth: into a group in a group, and up out of both.
-    @Test func inTheWholeListItNests() async throws {
+    @Test func aLineCanGoIntoAGroupInsideTheOpenGroup() async throws {
         let stage = try await Stage(Made.ais(5)) { service in
             var all = AIArrangement((0..<5).map { ListRow(id: key($0), isGroup: false) })
-            all.group([key(2)], as: ListRow(id: "g101", isGroup: true, name: "Art", colour: "#EC4899"))
-            all.group([key(1), "g101"], as: ListRow(id: "g100", isGroup: true, name: "Launch", colour: "#7C4DFF"))
+            all.group([key(2)], as: ListRow(id: "g101", isGroup: true, name: "Art"))
+            all.group([key(0), key(1), "g101"], as: ListRow(id: "g100", isGroup: true, name: "Launch"))
             service.lists["ais-main"] = all
         }
         defer { stage.close() }
-        stage.list.isWhole = true
-        try await stage.wait(600)
-        var to = try await stage.carry(key(0), to: "g101")
+        try await stage.press(try stage.point("g100"))
+        try #require(stage.list.inside == "g100")
+        let to = try await stage.carry(key(0), to: "g101")
         try await stage.wait(700)
+        #expect(stage.list.lines.now?.lit == "g101")
         try await stage.letGo(to)
         #expect(stage.list.arrangement.inside("g101").map(\.id) == [key(2), key(0)])
         #expect(stage.list.arrangement.above(key(0)) == ["g101", "g100"])
-        to = try await stage.carry(key(2), to: key(4), 0.9)
-        try await stage.letGo(to)
-        #expect(order(stage) == ["g100", key(1), "g101", key(0), key(3), key(4), key(2)])
-        #expect(stage.list.arrangement.row(key(2))?.parent == nil)
+        // Press the sign. A short name ends just before the first face.
+        try await stage.press(try stage.point("g101", across: AIRoomsMeasure.post / 2))
+        #expect(stage.list.inside == "g101")
+        #expect(stage.list.hearers == [key(2), key(0)])
     }
 
-    @Test func theAppsOwnEventsReachTheDrag() async throws {
-        let stage = try await Stage(Made.ais(4))
+    @Test(arguments: [false, true]) func theAppsOwnEventsReachTheDrag(_ inside: Bool) async throws {
+        let stage = try await Stage(Made.ais(7)) { twoGroups($0) }
         defer { stage.close() }
-        let from = try stage.point(key(0))
-        for (type, x) in [(NSEvent.EventType.leftMouseDown, CGFloat(0)), (.leftMouseDragged, 3), (.leftMouseDragged, 30)] {
+        if inside { try await stage.press(try stage.point("g100")) }
+        let id = inside ? key(3) : key(0)
+        let from = try stage.face(inside ? 3 : 0)
+        for (type, y) in [(NSEvent.EventType.leftMouseDown, CGFloat(0)), (.leftMouseDragged, 3), (.leftMouseDragged, 30)] {
             let event = try #require(NSEvent.mouseEvent(
-                with: type, location: CGPoint(x: from.x + x, y: from.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                with: type, location: CGPoint(x: from.x, y: from.y - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: stage.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
             ))
             NSApp.sendEvent(event)
         }
-        print("MEASURED a press sent through the app starts a drag: \(stage.list.drag.isDragging)")
-        stage.list.drag.cancel()
+        let held = [stage.list.names, stage.list.lines].compactMap { $0.now?.id }
+        #expect(held == [id])
+        stage.list.names.cancel()
+        stage.list.lines.cancel()
     }
 
     @Test func aRoomsNameGoesThere() async throws {
@@ -647,50 +832,47 @@ extension ActorListScrollTests {
         try await stage.wait(300)
         #expect(stage.list.place == .allRooms && order(stage).count == 3)
         #expect(stage.service.asked.last?["all"] as? Bool == true)
-        let tile = try stage.point(key(2), 0)
         let sight = try #require(stage.sight)
-        let low = sight.convert(CGPoint(x: 0, y: sight.bounds.height - 12), to: nil).y
-        try await stage.press(CGPoint(x: tile.x + 16, y: low))
+        try await stage.press(try stage.point(key(2), across: sight.bounds.width - 45))
         #expect(!stage.state.showsAllRooms && stage.state.activeRoomID == "studio")
         #expect(stage.list.place == .room("studio"))
     }
 
     /// 100 AIs in 8 groups, one of them dragged back and forth.
-    @Test(arguments: [false, true]) func aDragKeepsUp(_ whole: Bool) async throws {
+    @Test func aDragKeepsUp() async throws {
         let stage = try await Stage(Made.ais(100), still: false) { service in
             var all = AIArrangement((0..<100).map { ListRow(id: key($0), isGroup: false) })
             for group in 0..<8 {
-                all.group((0..<6).map { key(group * 12 + $0) }, as: ListRow(id: "g10\(group)", isGroup: true, name: "Group \(group)", colour: "#7C4DFF", isFolded: group % 2 == 1))
+                all.group((0..<6).map { key(group * 12 + $0) }, as: ListRow(id: "g10\(group)", isGroup: true, name: "Group \(group)", colour: "#7C4DFF"))
             }
             service.lists["ais-main"] = all
         }
         defer { stage.close() }
-        stage.list.isWhole = whole
         try await stage.wait(900)
         let still = try await turns(120) {}
-        let from = try await stage.take(key(0))
+        let from = try await stage.take("g100")
         let clip = try #require(stage.sight?.enclosingScrollView)
         let seen = clip.convert(clip.bounds, to: nil)
-        let (low, high) = whole ? (seen.minY + 10, seen.maxY - 10) : (seen.minX + 10, seen.maxX - 10)
+        let (low, high) = (seen.minY + 10, seen.maxY - 10)
         var gaps = Set<Int>(), inTheAir = 0, atTheEnd = 0, at = from, way: CGFloat = 1
         let built = stage.probe.built.count
         func move() throws {
-            var along = (whole ? at.y : at.x) + way * 9
+            var along = at.y + way * 9
             if along > high || along < low {
                 // A while at each end, where the list goes along.
                 along = min(high, max(low, along))
                 atTheEnd += 1
                 if atTheEnd == 40 { (atTheEnd, way) = (0, -way) }
             }
-            if whole { at.y = along } else { at.x = along }
+            at.y = along
             try stage.mouse(.leftMouseDragged, at)
-            if let gap = stage.list.drag.now?.gap { gaps.insert(gap) }
-            inTheAir += stage.list.drag.isDragging ? 1 : 0
+            if let gap = stage.list.names.now?.gap { gaps.insert(gap) }
+            inTheAir += stage.list.names.isDragging ? 1 : 0
         }
         let dragged = try await turns(300, move)
         var loads = [0.0, 0.0, 0.0]
         getloadavg(&loads, 3)
-        let place = whole ? "whole list" : "strip"
+        let place = "list"
         for (what, now) in [("nothing dragged", still), ("a drag", dragged)] {
             let all = now.all
             print(String(format: "MEASURED drag in the %@, 100 AIs in 8 groups, load %.0f, %@: the main thread works %.0f ms each second, in turns of p50 %.1f, p99 %.1f, at most %.1f ms; %d of %d turns over 16.7 ms",
@@ -704,7 +886,7 @@ extension ActorListScrollTests {
         if let pictures {
             let look = Process()
             look.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
-            look.arguments = ["\(ProcessInfo.processInfo.processIdentifier)", "4", "2", "-mayDie", "-file", "\(pictures)/sample-drag-\(whole ? "list" : "strip").txt"]
+            look.arguments = ["\(ProcessInfo.processInfo.processIdentifier)", "4", "2", "-mayDie", "-file", "\(pictures)/sample-drag-list.txt"]
             look.standardOutput = FileHandle.nullDevice
             look.standardError = FileHandle.nullDevice
             try look.run()
@@ -727,45 +909,39 @@ extension ActorListScrollTests {
 
     // MARK: Pictures
 
-    @Test(arguments: [false, true]) func picturesOfTheStrip(_ dark: Bool) async throws {
+    @Test(arguments: [false, true]) func picturesOfGroups(_ dark: Bool) async throws {
         guard pictures != nil else { return }
         let side = dark ? "dark" : "light"
         let stage = try await Stage(Made.ais(14), dark: dark) { twoGroups($0) }
         defer { stage.close() }
-        try stage.picture("strip-groups-\(side)")
-        stage.list.fold("g100", false)
+        try stage.picture("list-groups-\(side)")
+        stage.list.press(group: "g100")
         await stage.list.settled()
         try await stage.wait(700)
-        try stage.picture("strip-open-\(side)")
-        stage.list.fold("g100", true)
+        try stage.picture("list-open-\(side)")
+        stage.list.press(group: "g100")
         await stage.list.settled()
         try await stage.wait(700)
-
-        stage.scroll(to: 170)
-        try await stage.wait(200)
         let from = try await stage.carry(key(0), to: "g101", 0.1)
         try await stage.drag(from: from, to: CGPoint(x: from.x, y: from.y + 5), steps: 4)
         try await stage.wait(500)
-        try stage.picture("strip-drag-\(side)")
-        stage.list.drag.cancel()
+        try stage.picture("list-drag-\(side)")
+        stage.list.names.cancel()
         try await stage.letGo(from)
         let over = try await stage.carry(key(2), to: key(0))
         try await stage.wait(900)
-        try stage.picture("strip-held-over-\(side)")
-        #expect(stage.list.drag.now?.lit == key(0))
-        stage.list.drag.cancel()
+        try stage.picture("list-held-over-\(side)")
+        #expect(stage.list.names.now?.lit == key(0))
+        stage.list.names.cancel()
         try await stage.letGo(over)
-        stage.scroll(to: 0)
 
-        service(stage).change("group", ["room": "main", "rows": [key(0), key(2)], "name": "Today", "colour": "#F97316"], by: "Axel", says: "Axel put 2 AIs into “Today”")
+        stage.service.change("group", ["room": "main", "rows": [key(0), key(2)], "name": "Today", "colour": "#F97316"], by: "Axel", says: "Axel put 2 AIs into “Today”")
         await stage.list.settled()
         try await stage.wait(700)
         try stage.picture("undo-\(side)")
     }
 
-    private func service(_ stage: Stage) -> ListService { stage.service }
-
-    @Test(arguments: [false, true]) func picturesOfTheWholeList(_ dark: Bool) async throws {
+    @Test(arguments: [false, true]) func picturesOfNestedGroups(_ dark: Bool) async throws {
         guard pictures != nil else { return }
         let side = dark ? "dark" : "light"
         let stage = try await Stage(Made.ais(9), dark: dark) { service in
@@ -776,26 +952,23 @@ extension ActorListScrollTests {
             service.lists["ais-main"] = all
         }
         defer { stage.close() }
-        stage.list.isWhole = true
         try await stage.wait(700)
         try stage.picture("list-\(side)")
-        let shown = stage.list.arrangement.rows.map(\.id)
-        stage.list.choose(key(0), adding: false, through: false, of: shown)
-        stage.list.choose(key(2), adding: true, through: false, of: shown)
-        stage.list.choose(key(3), adding: true, through: false, of: shown)
+        stage.list.press(ai: key(0))
+        stage.list.press(ai: key(2), adding: true)
+        stage.list.press(ai: key(3), adding: true)
         try await stage.wait(500)
         try stage.picture("list-chosen-\(side)")
-        stage.list.chooseNone()
+        stage.list.letGo()
+        stage.list.press(group: "g100")
         try await stage.wait(500)
-        let to = try await stage.carry(key(0), to: "g101")
+        try stage.picture("list-nested-\(side)")
+        let to = try await stage.carry(key(3), to: "g101")
         try await stage.wait(600)
-        try stage.picture("list-drag-\(side)")
-        #expect(stage.list.drag.now?.lit == "g101")
-        stage.list.drag.cancel()
+        try stage.picture("list-nested-drag-\(side)")
+        #expect(stage.list.lines.now?.lit == "g101")
+        stage.list.lines.cancel()
         try await stage.letGo(to)
-        stage.scroll(to: 4000)
-        try await stage.wait(400)
-        try stage.picture("list-ready-made-\(side)")
         stage.list.fitting = .look("g100")
         try await stage.wait(500)
         try stage.picture("group-look-\(side)")
@@ -813,13 +986,9 @@ extension ActorListScrollTests {
         let stage = try await Stage(ais, dark: dark)
         defer { stage.close() }
         try stage.picture("helpers-\(side)")
-        let nest = AIArrangement.nest + "ai:t3:boris"
-        try await stage.press(try stage.point(nest, 0.8))
-        #expect(stage.list.arrangement.row(nest)?.isFolded == false, "a click opens it")
-        try stage.picture("helpers-open-\(side)")
-        stage.list.isWhole = true
-        try await stage.wait(700)
-        try stage.picture("helpers-list-\(side)")
+        try await stage.press(try stage.face(1))
+        #expect(stage.list.picked == ["ai:t3:boris"])
+        try stage.picture("helpers-picked-\(side)")
     }
 
     @Test(arguments: [false, true]) func picturesOfAllRooms(_ dark: Bool) async throws {
@@ -832,8 +1001,8 @@ extension ActorListScrollTests {
         try await stage.wait(500)
         await stage.list.settled()
         try await stage.wait(500)
-        try stage.picture("rooms-strip-\(side)")
-        stage.list.isWhole = true
+        try stage.picture("rooms-\(side)")
+        stage.list.press(group: "g100")
         try await stage.wait(600)
         try stage.picture("rooms-list-\(side)")
     }
@@ -843,9 +1012,6 @@ extension ActorListScrollTests {
         let side = dark ? "dark" : "light"
         for (name, ais) in [("one", Made.ais(1)), ("forty", Made.ais(40))] {
             let stage = try await Stage(ais, dark: dark)
-            try stage.picture("\(name)-strip-\(side)")
-            stage.list.isWhole = true
-            try await stage.wait(600)
             try stage.picture("\(name)-list-\(side)")
             stage.close()
         }
@@ -853,13 +1019,13 @@ extension ActorListScrollTests {
         long[0].name = "Wolfeschlegelsteinhausenbergerdorff"
         let stage = try await Stage(long, dark: dark) { service in
             var all = AIArrangement((0..<4).map { ListRow(id: key($0), isGroup: false) })
-            all.group([key(1), key(2)], as: ListRow(id: "g100", isGroup: true, name: "Everything we still want to do before the spring release", colour: "#2563EB", icon: "leaf.fill", isFolded: true, isPinned: true))
+            all.group([key(1), key(2)], as: ListRow(id: "g100", isGroup: true, name: "Everything we still want to do before the spring release", colour: "#2563EB", icon: "leaf.fill", isPinned: true))
             service.lists["ais-main"] = all
         }
-        try stage.picture("long-strip-\(side)")
-        stage.list.isWhole = true
-        try await stage.wait(600)
         try stage.picture("long-list-\(side)")
+        stage.list.press(group: "g100")
+        try await stage.wait(600)
+        try stage.picture("long-open-\(side)")
         stage.close()
     }
 }

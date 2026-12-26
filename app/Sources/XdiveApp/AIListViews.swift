@@ -4,261 +4,182 @@ import SwiftUI
 import XdiveClient
 import XdiveCore
 
-// The person's list of AIs on the screen: what both the strip and the whole list show, and the parts they share.
-// The strip itself is in `TeammatesView.swift`.
+// What belongs to the list of the person's AIs beside its rows: the menus of a right click, the search, and the line that
+// says what somebody else did. The rows are in `AIRooms.swift` and `AIRoomsRow.swift`.
 
-/// One tile or line of the list as it reads.
-enum AIListItem: Identifiable, Equatable {
-    case ai(String, ActorSeen, ListRow)
-    case group(GroupInside)
-    /// The end of an open group. It has no picture: it is where "inside" becomes "outside" for a drag.
-    case end(of: String, isPinned: Bool)
-    case offer(ReadyMadeGroup)
+/// What can be done with an AI, or with everybody who was picked when it is one of them. The groups come first: a check mark
+/// says where it is, and one press puts it there or takes it out.
+struct AIMenu: View {
+    let list: AIList
+    let ai: AIInList
+    let groups: [GroupChoice]
+    let hands: AIHands
 
-    var id: String {
-        switch self {
-        case .ai(let key, _, _): return key
-        case .group(let group): return group.row.id
-        case .end(let group, _): return Self.endMark + group
-        case .offer(let ready): return AIList.offerID(ready)
-        }
-    }
-
-    static let endMark = "end:"
-
-    /// The person's order with who is here now. Whoever isn't here has no tile and keeps the place.
-    static func all(
-        _ arrangement: AIArrangement, ais: [(key: String, actor: ActorSeen)], needing: Set<String> = [], hidesEmpty: Bool = false, opensAll: Bool = false
-    ) -> [AIListItem] {
-        let here = Dictionary(ais.map { ($0.key, $0.actor) }, uniquingKeysWith: { first, _ in first })
-        let rows = arrangement.seating(ais.map(\.key)).rows
-        var out: [AIListItem] = []
-        var at = 0
-        /// The rows in `parent`, starting where the last ones ended.
-        func add(_ parent: String?, depth: Int, isShown: Bool) -> [ActorSeen] {
-            var members: [ActorSeen] = []
-            while at < rows.count, rows[at].parent == parent {
-                let row = rows[at]
-                at += 1
-                guard row.isGroup else {
-                    guard let actor = here[row.key] else { continue }
-                    members.append(actor)
-                    if isShown { out.append(.ai(row.id, actor, row)) }
-                    continue
-                }
-                let place = out.count
-                let isOpen = opensAll || !row.isFolded
-                let inside = add(row.id, depth: depth + 1, isShown: isShown && isOpen)
-                members += inside
-                guard isShown, !(hidesEmpty && inside.isEmpty) else { continue }
-                let needs = inside.contains { needing.contains($0.id) }
-                out.insert(.group(GroupInside(row: row, members: inside, needs: needs, isOpen: isOpen, depth: depth)), at: place)
-                if isOpen { out.append(.end(of: row.id, isPinned: row.isPinned)) }
-            }
-            return AIArrangement.distinctMembers(members)
-        }
-        _ = add(nil, depth: 0, isShown: true)
-        return out
-    }
-
-    /// The same as the drag knows it.
-    func forDragging(length: CGFloat, inTheAir: CGFloat? = nil) -> ReorderRow<String> {
-        switch self {
-        case .ai(let key, _, let row): return ReorderRow(id: key, kind: .thing, parent: row.parent, isPinned: row.isPinned, length: length)
-        case .group(let group):
-            return ReorderRow(id: id, kind: .group, parent: group.row.parent, isPinned: group.row.isPinned, length: length, lengthInTheAir: inTheAir)
-        case .end(let group, let isPinned): return ReorderRow(id: id, kind: .end, parent: group, isPinned: isPinned, length: length)
-        case .offer: return ReorderRow(id: id, kind: .offer, length: length)
-        }
-    }
-}
-
-/// Where the ground of an open group starts or ends.
-enum GroundMark: Equatable {
-    case start(GroupInside)
-    case end(String)
-}
-
-extension AIListItem {
-    var ground: GroundMark? {
-        switch self {
-        case .group(let group) where group.isOpen: return .start(group)
-        case .end(let id, _): return .end(id)
-        default: return nil
-        }
-    }
-}
-
-/// A group with who is in it and here, however deep.
-struct GroupInside: Equatable {
-    let row: ListRow
-    let members: [ActorSeen]
-    /// One of them waits for the person.
-    let needs: Bool
-    let isOpen: Bool
-    let depth: Int
-
-    var tint: Color? { row.colour.map { Theme.color(hex: $0) } }
-
-    static func == (lhs: GroupInside, rhs: GroupInside) -> Bool {
-        // Nothing here shows how long somebody has been quiet, or what a member is called.
-        lhs.row == rhs.row && lhs.members.map(\.id) == rhs.members.map(\.id) && lhs.needs == rhs.needs && lhs.isOpen == rhs.isOpen && lhs.depth == rhs.depth
-    }
-}
-
-/// The grounds of all open groups, one under the other where one is in another.
-struct GroupGrounds: View {
-    let spans: [Span]
-    let axis: Axis
-
-    struct Span: Identifiable, Equatable {
-        let id: String
-        let start: CGFloat
-        let length: CGFloat
-        let depth: Int
-        let tint: Color?
-        let isLit: Bool
-    }
-
-    /// How far the ground of a group inside another one stays from its edge.
-    static let step: CGFloat = 2
-
-    static func spans(_ marks: [GroundMark?], places: RowPlaces<String>, lit: String?) -> [Span] {
-        var starts: [String: (CGFloat, GroupInside)] = [:]
-        var out: [Span] = []
-        for (mark, start) in zip(marks, places.starts) {
-            switch mark {
-            case .start(let group): starts[group.row.id] = (start, group)
-            case .end(let id):
-                guard let (from, group) = starts[id] else { continue }
-                out.append(Span(id: id, start: from, length: start - from, depth: group.depth, tint: group.tint, isLit: lit == id))
-            case nil: break
-            }
-        }
-        return out.sorted { $0.depth < $1.depth }
-    }
+    private var ids: [String] { list.goingAlong(with: ai.id) }
+    private var keys: [String] { list.picked.contains(ai.key) ? list.picked : [ai.key] }
 
     var body: some View {
-        ForEach(spans) { span in
-            let inset = CGFloat(span.depth) * Self.step
-            GroupGround(tint: span.tint, isLit: span.isLit, cornerRadius: Theme.Radius.concentricOuter(inner: Theme.Radius.card, inset: Theme.Space.s4 - inset))
-                .frame(width: axis == .horizontal ? span.length : nil, height: axis == .horizontal ? nil : span.length)
-                .padding(axis == .horizontal ? .vertical : .trailing, inset)
-                .padding(axis == .horizontal ? .leading : .top, span.start)
-                .padding(axis == .horizontal ? [] : .leading, CGFloat(span.depth) * AIWholeList.indent)
-                .transition(.opacity)
+        ForEach(groups) { group in
+            Toggle(group.name, isOn: Binding(get: { list.are(ids, in: group.id) }, set: { list.put(ids, in: group.id, $0) }))
         }
+        newGroup
+        let others = groups.filter { !ai.groups.contains($0.id) }
+        if !ai.groups.isEmpty, !others.isEmpty {
+            Menu {
+                ForEach(others) { group in Button(group.name) { for id in ids { list.also(id, in: group.id) } } }
+            } label: {
+                Label("Also in", systemImage: "plus.square.on.square")
+            }
+        }
+        if let back = list.wayBack(ai.id) {
+            Button { list.goBack(ids, to: back.id) } label: { Label("Back to \(back.name)", systemImage: "arrow.uturn.backward") }
+        }
+        Divider()
+        there
+        Divider()
+        itself
+    }
+
+    @ViewBuilder private var newGroup: some View {
+        let offers = list.offers
+        if offers.isEmpty { Button { list.group(ids) } label: { Label("New group…", systemImage: "folder.badge.plus") } } else {
+            Menu {
+                Button("New group…") { list.group(ids) }
+                Divider()
+                ForEach(offers) { ready in Button(ready.name) { list.use(ready.id, for: ids) } }
+            } label: {
+                Label("New group", systemImage: "folder.badge.plus")
+            }
+        }
+    }
+
+    /// Where it works, and the call.
+    @ViewBuilder private var there: some View {
+        if let openIn = hands.openIn { Button { openIn(ai.actor) } label: { Label("Open in…", systemImage: "arrow.up.forward.app") } }
+        if let view = hands.viewSurface { Button { view(ai.actor) } label: { Label("View live surface", systemImage: "rectangle.inset.filled.on.rectangle") } }
+        if let viewAll = hands.viewAllSurfaces { Button(action: viewAll) { Label("View all surfaces", systemImage: "square.grid.2x2") } }
+        if let drop = hands.dropNote { Button { drop(ai.actor) } label: { Label("Drop note…", systemImage: "tray.and.arrow.down") } }
+        if !ai.isOnCall, let invite = hands.invite { Button { invite(ai.actor) } label: { Label("Invite to call", systemImage: "person.badge.plus") } }
+        if ai.isOnCall, let leave = hands.leave { Button(role: .destructive) { leave(ai.actor) } label: { Label("Kick from call", systemImage: "phone.down") } }
+    }
+
+    @ViewBuilder private var itself: some View {
+        PinButton(list: list, isPinned: ai.isPinned) { ids }
+        Button { list.fitting = .character(keys) } label: { Label("Character…", systemImage: "theatermasks") }
+        if let rename = hands.rename { Button { rename(ai.actor) } label: { Label("Rename…", systemImage: "pencil") } }
+        if let setRole = hands.setRole { Button { setRole(ai.actor) } label: { Label("Set role…", systemImage: "tag") } }
+        if let clearRole = hands.clearRole, ai.actor.ephemeralRole?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+            Button { clearRole(ai.actor) } label: { Label("Clear role", systemImage: "tag.slash") }
+        }
+        StepButtons(list: list, id: ai.id)
     }
 }
 
-/// Everything a drag does, and what else can be done with one AI or group: for a right click, the "…" and VoiceOver.
-struct AIListMenu: View {
+/// What can be done with a group.
+struct AIGroupMenu: View {
     let list: AIList
-    let id: String
-    let isGroup: Bool
-    let isPinned: Bool
-    let isInGroup: Bool
-    /// An AI with its helpers. It has no name, colour or sign of its own.
-    let isNest: Bool
-    let wayBack: GroupChoice?
+    let group: AIGroupHere
+    /// The ones it can go into.
     let groups: [GroupChoice]
 
-    init(_ list: AIList, _ row: ListRow, groups: [GroupChoice]) {
-        self.list = list
-        id = row.id
-        isGroup = row.isGroup
-        isPinned = row.isPinned
-        isInGroup = row.parent != nil && row.parent != AIArrangement.nest + row.id
-        isNest = row.starter != nil
-        wayBack = list.wayBack(row.id)
-        self.groups = groups
-    }
-
     var body: some View {
-        pin
-        Menu {
-            ForEach(groups) { group in
-                Button(group.name) { list.dropped([id], at: .into(group.id)) }
-            }
-            if !groups.isEmpty { Divider() }
-            Button("New group…") { list.group([id]) }
-        } label: {
-            Label("Move to group", systemImage: "folder")
-        }
-        if let wayBack {
-            Button { list.goBack([id], to: wayBack.id) } label: { Label("Back to \(wayBack.name)", systemImage: "arrow.uturn.backward") }
-        }
-        if isInGroup {
-            Button { list.takeOut([id]) } label: { Label("Take out of the group", systemImage: "arrow.up.forward.square") }
-        }
-        steps
+        let id = group.id
+        Button { list.naming = id } label: { Label("Rename…", systemImage: "pencil") }
+        Button { list.fitting = .look(id) } label: { Label("Color and icon…", systemImage: "paintpalette") }
+        Toggle("Open to new AIs", isOn: Binding(get: { !group.row.isClosed }, set: { list.close(id, !$0) }))
         Divider()
-        if isGroup { ofAGroup } else {
-            Button { list.fitting = .character([id]) } label: { Label("Character…", systemImage: "theatermasks") }
+        PinButton(list: list, isPinned: group.row.isPinned) { [id] }
+        StepButtons(list: list, id: id)
+        if !groups.isEmpty {
+            Menu {
+                ForEach(groups) { other in Button(other.name) { list.dropped([id], at: .into(other.id)) } }
+            } label: {
+                Label("Move to group", systemImage: "folder")
+            }
         }
-    }
-
-    private var pin: some View {
-        Button { list.pin([id], !isPinned) } label: { Label(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") }
-    }
-
-    @ViewBuilder private var steps: some View {
-        Button { list.step(id, by: -1) } label: { Label("Move up", systemImage: "arrow.up") }
-        Button { list.step(id, by: 1) } label: { Label("Move down", systemImage: "arrow.down") }
-    }
-
-    @ViewBuilder private var ofAGroup: some View {
-        if !isNest {
-            Button { list.naming = id } label: { Label("Rename…", systemImage: "pencil") }
-            Button { list.fitting = .look(id) } label: { Label("Color and icon…", systemImage: "paintpalette") }
-        }
+        if group.row.parent != nil { Button { list.takeOut([id]) } label: { Label("Take out of the group", systemImage: "arrow.up.forward.square") } }
+        Divider()
         Button { list.takeApart(id) } label: { Label("Take the group apart", systemImage: "square.on.square.dashed") }
     }
 }
 
-/// The same for VoiceOver, which reads actions one by one and has no submenus.
+private struct PinButton: View {
+    let list: AIList
+    let isPinned: Bool
+    let ids: () -> [String]
+
+    var body: some View {
+        Button { list.pin(ids(), !isPinned) } label: { Label(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") }
+    }
+}
+
+private struct StepButtons: View {
+    let list: AIList
+    let id: String
+
+    var body: some View {
+        Button { list.step(id, by: -1) } label: { Label("Move up", systemImage: "arrow.up") }
+        Button { list.step(id, by: 1) } label: { Label("Move down", systemImage: "arrow.down") }
+    }
+}
+
+/// What a drag does, for VoiceOver, which reads actions one by one and has no submenus.
 struct AIListActions: View {
     let list: AIList
-    let row: ListRow
+    let id: String
+    let isPinned: Bool
+    let isInside: Bool
 
     var body: some View {
-        Button("Move up") { list.step(row.id, by: -1) }
-        Button("Move down") { list.step(row.id, by: 1) }
-        Button("Move into the group above") { if let group = list.groupAbove(row.id) { list.move([row.id], to: .into(group)) } }
-        if row.parent != nil { Button("Take out of the group") { list.takeOut([row.id]) } }
-        Button(row.isPinned ? "Unpin" : "Pin") { list.pin([row.id], !row.isPinned) }
+        Button("Move up") { list.step(id, by: -1) }
+        Button("Move down") { list.step(id, by: 1) }
+        Button("Move into the group above") { if let group = list.groupAbove(id) { list.move([id], to: .into(group)) } }
+        if isInside { Button("Take out of the group") { list.takeOut([id]) } }
+        Button(isPinned ? "Unpin" : "Pin") { list.pin([id], !isPinned) }
     }
 }
 
-/// The "…" that comes with the pointer.
-struct MoreButton<Items: View>: View {
-    let name: String
-    @ViewBuilder let items: () -> Items
+/// The magnifier, and the field it turns into. ⌘F opens it, Escape closes it, Return takes the first one found.
+struct AISearch: View {
+    @ObservedObject var list: AIList
+    @FocusState private var isTyping: Bool
+    @Environment(\.popoverShotStatic) private var shotStatic
+
+    private static let says = "Find an AI"
 
     var body: some View {
-        Menu(content: items) {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(P.ink)
-                .frame(width: 22, height: 20)
-                .contentShape(Rectangle())
+        if let search = list.search {
+            ScreenLookSearchField(
+                prompt: Self.says,
+                // The field says goodbye with an empty word, which must not open the search again.
+                text: Binding(get: { search }, set: { if list.search != nil { list.search = $0 } }),
+                isStatic: shotStatic, height: ScreenLookControlMetrics.height, isTyping: $isTyping,
+                onSubmit: { list.takeFirst() }, onClose: { look(for: nil) }
+            )
+            .onAppear { isTyping = true }
+            .transition(.opacity)
+        } else {
+            ScreenLookTactileButton(symbol: "magnifyingglass", variant: .subtle, accessibilityLabelText: Self.says) { look(for: "") }
+                .keyboardShortcut("f")
+                .xdiveTooltip(Self.says, shortcut: "⌘F")
+            Spacer(minLength: 0)
         }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(.plain)
-        .frame(width: 22, height: 20)
-        .glassControlFace(elevated: true, cornerRadius: Theme.Radius.chip)
-        .accessibilityLabel("More for \(name)")
+    }
+
+    private func look(for words: String?) {
+        withAnimation(Theme.Motion.reduce ? nil : Theme.Motion.snappy) { list.search = words }
     }
 }
 
-/// The small pin on what is pinned.
-struct PinMark: View {
+/// Where the dragged one will land.
+struct KeptPlace: View {
+    let cornerRadius: CGFloat
+    @Environment(\.macLook) private var look
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        Image(systemName: "pin.fill")
-            .font(.system(size: 8, weight: .semibold))
-            .foregroundStyle(P.ink3)
-            .rotationEffect(.degrees(40))
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(look.colour(look.rows(ReorderLook.self).place, scheme: scheme))
             .accessibilityHidden(true)
     }
 }

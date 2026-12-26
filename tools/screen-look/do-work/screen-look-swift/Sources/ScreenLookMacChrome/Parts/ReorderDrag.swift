@@ -42,6 +42,8 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
         public var lit: ID?
         /// It was let go and is on its way to its place.
         public var isLanding = false
+        /// It isn't a row here, it only stands on one, like a face on its group. It goes into a row or back, and nobody makes room.
+        public var isGuest = false
     }
 
     /// Where the dragged one is drawn. Apart from the rest, because it changes with every move and only one view reads it.
@@ -59,6 +61,13 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
     /// The rows as they rest, all of them, and the space between them.
     public private(set) var rows: [ReorderRow<ID>] = []
     private var spacing: CGFloat = 0
+    /// What stands on a row without being one, by a point of the list, and where it is. Along the list first, then across it.
+    public var grabs: (CGPoint) -> (id: ID, place: CGRect)? = { _ in nil }
+    /// The list next to this one. Its groups and things take what is dragged over there from here; its own order stays.
+    public weak var beside: ReorderDrag?
+    /// A point of this list in its window, and back. Nil outside of what can be seen of it.
+    fileprivate var inWindow: (CGPoint) -> CGPoint? = { _ in nil }
+    fileprivate var fromWindow: (CGPoint) -> CGPoint? = { _ in nil }
     /// Which rows go along when this one is dragged. The first one is the one itself.
     public var alongWith: (ID) -> [ID] = { [$0] }
     /// Whether what is dragged may go onto or into this row.
@@ -70,8 +79,9 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
 
     private var spots: ReorderSpots<ID>?
     private var isPinned = false
-    /// Where on the dragged one the pointer took hold.
+    /// Where on the dragged one the pointer took hold, and where it was then.
     private var grip: CGPoint = .zero
+    private var home: CGPoint = .zero
     private var point: CGPoint = .zero
     private var over: ID?
     private var hold: Task<Void, Never>?
@@ -88,6 +98,7 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
         guard rows != self.rows else { return }
         self.rows = rows
         guard var now, !now.isLanding, let before = spots else { return }
+        if now.isGuest { return }
         guard rows.contains(where: { $0.id == now.id }) else { return DispatchQueue.main.async { [weak self] in self?.cancel() } }
         let next = Self.rest(of: rows, without: now.ids)
         let after = before.rows.suffix(from: min(now.gap, before.rows.count)).first { old in next.contains { $0.id == old.id } }
@@ -117,6 +128,14 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
     @discardableResult
     public func begin(at point: CGPoint) -> Bool {
         if now != nil { finish() }
+        if let guest = grabs(point) {
+            var ids = alongWith(guest.id)
+            if !ids.contains(guest.id) { ids = [guest.id] }
+            takeHold(at: point, of: guest.place.origin)
+            spots = ReorderSpots(rows: rows, held: 0, spacing: spacing, beside: 0)
+            animated(look().makeRoom) { now = Now(id: guest.id, ids: ids, length: guest.place.width, gap: rows.count, isGuest: true) }
+            return true
+        }
         guard let found = row(at: point.x), let row = rows.first(where: { $0.id == found.id }) else { return false }
         var ids = alongWith(row.id)
         if !ids.contains(row.id) { ids = [row.id] }
@@ -127,12 +146,18 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
         let gap = rest.prefix { one in before.contains { $0.id == one.id } }.count
         spots = ReorderSpots(rows: rest, held: length, spacing: spacing, beside: CGFloat(look.beside))
         isPinned = row.isPinned
-        grip = CGPoint(x: min(point.x - found.start, length - 1), y: point.y)
-        self.point = point
-        place.start = point.x - grip.x
-        place.across = 0
+        takeHold(at: point, of: CGPoint(x: max(found.start, point.x - length + 1), y: 0))
         animated(look.makeRoom) { now = Now(id: row.id, ids: ids, length: length, gap: gap) }
         return true
+    }
+
+    /// `start` is where the dragged one stands.
+    private func takeHold(at point: CGPoint, of start: CGPoint) {
+        grip = CGPoint(x: point.x - start.x, y: point.y - start.y)
+        home = start
+        self.point = point
+        place.start = start.x
+        place.across = start.y
     }
 
     public func move(to point: CGPoint) {
@@ -140,24 +165,38 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
         self.point = point
         place.start = point.x - grip.x
         place.across = point.y - grip.y
-        let meaning = spots.meaning(of: point.x, gap: next.gap) { takes(next.ids, $0) }
-        let target = meaning.over.map { spots.rows[$0] }
+        let direct = direct(next)
+        let meaning = direct.counts ? (gap: next.gap, over: nil) : spots.meaning(of: point.x, gap: next.gap) { takes(next.ids, $0) }
+        let target = direct.counts ? direct.row.flatMap { takes(next.ids, $0) ? $0 : nil } : meaning.over.map { spots.rows[$0] }
         if target?.id != over {
             over = target?.id
             hold?.cancel()
-            hold = target.map { row in
-                let look = look()
-                let seconds = row.kind == .thing ? look.holdSeconds : look.holdGroupSeconds
-                return Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                    guard !Task.isCancelled, let self, over == row.id else { return }
-                    light(row.id)
+            // Where it can mean nothing else, it lights up at once.
+            if direct.counts {
+                hold = nil
+                next.lit = over
+            } else {
+                hold = target.map { row in
+                    let look = look()
+                    let seconds = row.kind == .thing ? look.holdSeconds : look.holdGroupSeconds
+                    return Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                        guard !Task.isCancelled, let self, over == row.id else { return }
+                        light(row.id)
+                    }
                 }
             }
         }
         if next.lit != over { next.lit = nil }
         next.gap = meaning.gap
         if next != now { animated(look().makeRoom) { now = next } }
+    }
+
+    /// The row under the pointer where a row can only be gone into: for what is no row here, and over the list next to this one.
+    private func direct(_ now: Now) -> (counts: Bool, row: ReorderRow<ID>?) {
+        func row(of list: ReorderDrag, at along: CGFloat) -> ReorderRow<ID>? { list.row(at: along).flatMap { found in list.rows.first { $0.id == found.id } } }
+        if let beside, let there = inWindow(point).flatMap(beside.fromWindow) { return (true, row(of: beside, at: there.x)) }
+        return now.isGuest ? (true, row(of: self, at: point.x)) : (false, nil)
     }
 
     private func light(_ id: ID) {
@@ -170,6 +209,15 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
     public func end() {
         guard var next = now, !next.isLanding, let spots else { return }
         hold?.cancel()
+        // Into the list next to this one, or from a row into another: it is gone where it was let go.
+        let direct = direct(next)
+        if direct.counts {
+            guard let row = direct.row, next.lit == row.id else { return cancel() }
+            next.isLanding = true
+            now = next
+            drop(next.ids, row.kind == .thing ? .onto(row.id) : .into(row.id))
+            return land(at: CGPoint(x: place.start, y: place.across))
+        }
         let spot: ReorderSpot<ID>
         let target: CGFloat
         if let lit = next.lit, let index = spots.rows.firstIndex(where: { $0.id == lit }) {
@@ -183,7 +231,7 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
         next.isLanding = true
         now = next
         drop(ids, spot)
-        land(at: target)
+        land(at: CGPoint(x: target, y: 0))
     }
 
     /// Back to where it was.
@@ -195,15 +243,15 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
         next.lit = nil
         next.isLanding = true
         animated(look().makeRoom) { now = next }
-        land(at: spots.start(ofGap: next.gap))
+        land(at: next.isGuest ? home : CGPoint(x: spots.start(ofGap: next.gap), y: 0))
     }
 
-    private func land(at target: CGFloat) {
+    private func land(at target: CGPoint) {
         guard !reduceMotion() else { return finish() }
         let id = now?.id
         withAnimation(look().land.animation()) {
-            place.start = target
-            place.across = 0
+            place.start = target.x
+            place.across = target.y
         } completion: { [weak self] in
             guard let self, now?.isLanding == true, now?.id == id else { return }
             finish()
@@ -231,7 +279,7 @@ public final class ReorderDrag<ID: Hashable>: ObservableObject {
     /// A list's tiles as they stand while one is dragged: the others with a place kept for it, and which ones are only places.
     /// `rows` are the same tiles as the drag knows them.
     public static func around<Tile: Identifiable>(_ now: Now?, tiles: [Tile], rows: [ReorderRow<ID>]) -> (tiles: [Tile], held: Set<ID>) where Tile.ID == ID {
-        guard let now else { return (tiles, []) }
+        guard let now, !now.isGuest else { return (tiles, []) }
         guard !now.isLanding else { return (tiles, Set(now.ids)) }
         let there = Set(rest(of: rows, without: now.ids).map(\.id))
         var out = tiles.filter { there.contains($0.id) }
@@ -253,22 +301,35 @@ public struct ReorderSight<ID: Hashable>: NSViewRepresentable {
     private let rows: [ReorderRow<ID>]
     private let spacing: CGFloat
     private let isOn: Bool
+    private let grabs: (CGPoint) -> (id: ID, place: CGRect)?
     private let onBegin: () -> Void
 
-    public init(_ drag: ReorderDrag<ID>, axis: Axis, rows: [ReorderRow<ID>], spacing: CGFloat, isOn: Bool = true, onBegin: @escaping () -> Void = {}) {
+    public init(
+        _ drag: ReorderDrag<ID>, axis: Axis, rows: [ReorderRow<ID>], spacing: CGFloat, isOn: Bool = true,
+        grabs: @escaping (CGPoint) -> (id: ID, place: CGRect)? = { _ in nil }, onBegin: @escaping () -> Void = {}
+    ) {
         self.drag = drag
         self.axis = axis
         self.rows = rows
         self.spacing = spacing
         self.isOn = isOn
+        self.grabs = grabs
         self.onBegin = onBegin
     }
 
-    public func makeNSView(context: Context) -> ReorderListener { ReorderListener() }
+    public func makeNSView(context: Context) -> ReorderListener {
+        let view = ReorderListener()
+        // Since macOS 14 a view that doesn't clip counts what lies beside it as visible, and would take the presses there.
+        view.clipsToBounds = true
+        return view
+    }
 
     public func updateNSView(_ view: ReorderListener, context: Context) {
         drag.know(rows, spacing: spacing)
         drag.scrolled = { [weak view] in view?.scrolled ?? 0 }
+        drag.grabs = grabs
+        drag.inWindow = { [weak view] in view?.inWindow($0) }
+        drag.fromWindow = { [weak view] in view?.seen(at: $0) }
         view.axis = axis
         view.isOn = isOn
         view.look = drag.look
@@ -330,6 +391,15 @@ public final class ReorderListener: NSView {
     private func spot(_ inWindow: CGPoint) -> CGPoint {
         let here = convert(inWindow, from: nil)
         return axis == .horizontal ? here : CGPoint(x: here.y, y: here.x)
+    }
+
+    fileprivate func inWindow(_ spot: CGPoint) -> CGPoint? {
+        window == nil ? nil : convert(axis == .horizontal ? spot : CGPoint(x: spot.y, y: spot.x), to: nil)
+    }
+
+    /// Nil where nothing of the list can be seen.
+    fileprivate func seen(at inWindow: CGPoint) -> CGPoint? {
+        window != nil && visibleRect.contains(convert(inWindow, from: nil)) ? spot(inWindow) : nil
     }
 
     /// What is left of an event for everybody else: nil once it belongs to the drag.

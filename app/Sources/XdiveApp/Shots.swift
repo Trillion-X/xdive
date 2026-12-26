@@ -57,7 +57,7 @@ enum Shots {
              "popover-chat-typing", "popover-chat-voice", "popover-chat-working":
             configurePopoverShot(name: name, state: state)
             let live = argv.contains("--live")
-            if live { useLiveRoom(state, isWhole: argv.contains("--whole-list"), opens: option("--open")?.components(separatedBy: ",") ?? []) }
+            if live { useLiveRoom(state, option: option) }
             draw(popoverPreviewCanvas(
                 state: state,
                 isDark: isDark,
@@ -387,8 +387,17 @@ enum Shots {
                 initialInlineChatDraft: initialInlineChatDraft,
                 onToggleDock: {}
             )
-                .shadow(color: srgb(0x000000, opacity: isDark ? 0.65 : 0.16), radius: 24, y: 12)
-                .shadow(color: srgb(0x000000, opacity: isDark ? 0.34 : 0.07), radius: 3, y: 1)
+                // Only around the panel, as its window draws it: under the glass every face would have a gray cloud.
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous)
+                    ZStack {
+                        shape.shadow(color: srgb(0x000000, opacity: isDark ? 0.65 : 0.16), radius: 24, y: 12)
+                            .shadow(color: srgb(0x000000, opacity: isDark ? 0.34 : 0.07), radius: 3, y: 1)
+                        shape.blendMode(.destinationOut)
+                    }
+                    .padding(.top, 8)
+                    .compositingGroup()
+                }
                 .padding(.top, 28)
                 .padding(.horizontal, 34)
                 .padding(.bottom, 38)
@@ -406,35 +415,51 @@ enum Shots {
 
     /// Fills the state with the peers connected to this Mac's running daemon, through the same
     /// parser and naming the app uses. Exits when the daemon does not answer: never falls back to samples.
-    @MainActor private static func useLiveRoom(_ state: AppState, isWhole: Bool, opens: [String]) {
-        let url = ScreenLayerHostController.daemonURL().appendingPathComponent("api/actors")
-        guard let data = try? Data(contentsOf: url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rows = root["actors"] as? [[String: Any]] else {
-            fputs("--live: no answer from \(url)\n", stderr)
-            exit(1)
+    /// `--actors FILE` takes other peers, with what they ask, and `--list FILE` another order, both as the daemon would
+    /// say them. `--inside`, `--picked`, `--finds` and `--speaks` are what somebody could have pressed, typed or said.
+    @MainActor private static func useLiveRoom(_ state: AppState, option: (String) -> String?) {
+        func read(_ url: URL) -> [String: Any] {
+            guard let data = try? Data(contentsOf: url), let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                fputs("--live: no answer from \(url)\n", stderr)
+                exit(1)
+            }
+            return root
         }
+        let root = read(option("--actors").map { URL(fileURLWithPath: $0) } ?? ScreenLayerHostController.daemonURL().appendingPathComponent("api/actors"))
         let metadata = HarnessSessionMetadataResolver.shared.refreshSync()
-        state.actors = ActiveActors.presentable(AppState.parseActors(from: rows), metadata: metadata)
+        let speaks = option("--speaks")
+        state.actors = ActiveActors.presentable(AppState.parseActors(from: root["actors"] as? [[String: Any]] ?? []), metadata: metadata).map { actor in
+            var actor = actor
+            if ActiveActors.shortName(for: actor.name) == speaks { actor.speaking = true }
+            return actor
+        }
+        state.pendingDecisions = (root["decisions"] as? [[String: Any]] ?? []).compactMap(CoordinatorDecisionItem.parse)
         state.status = .connected
         state.label = .idle
         state.tasks = []
         state.answer = nil
         state.overlay.model.micLevel = 0
-        // The person's own order, folders and pins, read the way the menu reads them.
-        state.aiList.know(state.actors)
-        state.aiList.open()
-        state.aiList.isWhole = isWhole
+        // The person's own order, groups and pins, read the way the menu reads them.
+        if let file = option("--list") {
+            let reply = read(URL(fileURLWithPath: file))
+            state.controlSocketSend = { _, _, _ in reply }
+        }
+        let list = state.aiList
+        list.know(state.actors)
+        list.open()
         var isRead = false
         Task { @MainActor in
-            await state.aiList.settled()
+            await list.settled()
             isRead = true
         }
         let end = Date(timeIntervalSinceNow: 5)
         while !isRead, Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
-        // Nothing reaches the service from here on: a folder opened for a picture stays folded for the person.
+        // Nothing reaches the service from here on: what is pressed for a picture stays as it was for the person.
         state.controlSocketSend = { _, _, _ in throw URLError(.cannotConnectToHost) }
-        for group in state.aiList.groups where opens.contains(group.name) { state.aiList.fold(group.id, false) }
+        if let group = list.groups.first(where: { $0.name == option("--inside") }) { list.press(group: group.id) }
+        let picked = option("--picked")?.components(separatedBy: ",") ?? []
+        for actor in state.actors where picked.contains(ActiveActors.shortName(for: actor.name)) { list.press(ai: AIList.key(of: actor), adding: true) }
+        list.search = option("--finds")
     }
 
     /// High-resolution 3x close-up of the top-center popover region:

@@ -21,10 +21,6 @@
       "part_of": "screen:xdive/pane-sharing"
     },
     {
-      "symbol": "ActorChip",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
       "symbol": "ActorHoverGlanceHostView",
       "part_of": "screen:xdive/actor-hover-card"
     },
@@ -317,10 +313,6 @@
       "part_of": "screen:xdive/pane-profiles"
     },
     {
-      "symbol": "MultiTargetActorDetailStrip",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
       "symbol": "JoinedCard",
       "part_of": "screen:xdive/room-message-toast"
     },
@@ -501,23 +493,67 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
-      "symbol": "AIGroupChip",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "AILine",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
       "symbol": "AIListActions",
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
-      "symbol": "AIListMenu",
+      "symbol": "AIButton",
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
-      "symbol": "AIWholeList",
+      "symbol": "AIFace",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIGround",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIGroupButton",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIGroupMenu",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIMenu",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIName",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AINobody",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIQuestion",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIRooms",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIRoomsRowView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIRowsInMotion",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIRowsScroll",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AISearch",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AISign",
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
@@ -537,10 +573,6 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
-      "symbol": "GroupGrounds",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
       "symbol": "GroupNameField",
       "part_of": "screen:xdive/menu-bar-popover"
     },
@@ -549,43 +581,11 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
-      "symbol": "LinesInMotion",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "StripInMotion",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "LitRing",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "MoreButton",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "OfferLine",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "PinMark",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
       "symbol": "RoomLink",
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
       "symbol": "TheirStepLine",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "WholeListButton",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "TeammatesScrollStripView",
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {

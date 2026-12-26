@@ -61,7 +61,7 @@ struct AIFitting: View {
     }
 
     private func members(of id: String) -> [ActorSeen] {
-        let keys = Set(list.arrangement.inside(id).map(\.id))
+        let keys = Set(list.arrangement.inside(id).map(\.key))
         return ais.filter { keys.contains($0.key) }.map(\.actor)
     }
 

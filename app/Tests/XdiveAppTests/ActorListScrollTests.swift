@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import QuartzCore
+import ScreenLookMacChrome
 import SwiftUI
 import Testing
 @testable import XdiveApp
@@ -114,22 +115,17 @@ private final class Menu {
         self.host = host
     }
 
-    /// The list's own scroll view: the one as low as a row of tiles.
+    /// Find the list by the listener in its rows. Other parts of the menu can scroll too.
     var list: NSScrollView? {
-        func find(_ view: NSView) -> NSScrollView? {
-            if let scroll = view as? NSScrollView, scroll.contentSize.height <= 60 { return scroll }
-            for child in view.subviews { if let found = find(child) { return found } }
-            return nil
-        }
-        return window.contentView.flatMap(find)
+        views(ReorderListener.self, in: window.contentView).first { $0.axis == .vertical }?.enclosingScrollView
     }
 
-    var offset: CGFloat { list?.contentView.bounds.origin.x ?? 0 }
-    var farthest: CGFloat { max(0, (list?.documentView?.frame.width ?? 0) - (list?.contentSize.width ?? 0)) }
+    var offset: CGFloat { list?.contentView.bounds.origin.y ?? 0 }
+    var farthest: CGFloat { max(0, (list?.documentView?.frame.height ?? 0) - (list?.contentSize.height ?? 0)) }
 
-    func scroll(to x: CGFloat) {
+    func scroll(to y: CGFloat) {
         guard let list else { return }
-        list.contentView.scroll(to: NSPoint(x: x, y: list.contentView.bounds.origin.y))
+        list.contentView.scroll(to: NSPoint(x: list.contentView.bounds.origin.x, y: y))
         list.reflectScrolledClipView(list.contentView)
         draw()
     }
@@ -150,19 +146,24 @@ private final class Menu {
         probe.places.compactMapValues { $0() }
     }
 
-    /// The rows inside the list, from the left.
-    func seen() -> [(id: String, box: CGRect)] {
-        guard let list else { return [] }
+    /// The probe counts down from the top of the screen. AppKit counts up from the bottom.
+    private var top: CGFloat {
+        guard let list else { return 0 }
         let frame = window.convertToScreen(list.convert(list.bounds, to: nil))
-        return places().filter { $0.value.maxX > frame.minX && $0.value.minX < frame.maxX }
-            .sorted { $0.value.minX < $1.value.minX }.map { ($0.key, $0.value) }
+        return CGDisplayBounds(CGMainDisplayID()).height - frame.maxY
     }
 
-    /// The first row whose left edge is inside the list: what a person's eyes are on.
-    func firstSeen() -> (id: String, x: CGFloat)? {
-        guard let list else { return nil }
-        let left = window.convertToScreen(list.convert(list.bounds, to: nil)).minX
-        return seen().first { $0.box.minX >= left - 0.5 }.map { ($0.id, $0.box.minX) }
+    func seen() -> [(id: String, box: CGRect)] {
+        guard let list else { return [] }
+        let start = top, end = start + list.contentSize.height
+        return places().filter { $0.value.maxY > start && $0.value.minY < end }
+            .sorted { $0.value.minY < $1.value.minY }.map { ($0.key, $0.value) }
+    }
+
+    /// The first row whose top edge is inside the list.
+    func firstSeen() -> (id: String, y: CGFloat)? {
+        let start = top
+        return seen().first { $0.box.minY >= start - 0.5 }.map { ($0.id, $0.box.minY) }
     }
 
     /// The pointer arriving over a tile, as the window would hear it from a finger that keeps still while the list moves.
@@ -200,7 +201,7 @@ private struct Scrolled {
     var faceMs = 0.0
     /// The most a row moved inside the content, which only the offset may move.
     var moved: CGFloat = 0
-    var widthChanges = 0
+    var heightChanges = 0
     /// Times the popover changed size or the list moved up or down, which would push what is under the pointer.
     var boxChanges = 0
 }
@@ -209,9 +210,9 @@ private struct Scrolled {
 @MainActor
 private func scrollByScript(_ menu: Menu, seconds: Double) async throws -> Scrolled {
     var out = Scrolled()
-    var x = menu.offset, way: CGFloat = 1
+    var y = menu.offset, way: CGFloat = 1
     var known: [String: CGFloat] = [:]
-    var width = menu.list?.documentView?.frame.width ?? 0
+    var height = menu.list?.documentView?.frame.height ?? 0
     func box() -> CGRect {
         guard let list = menu.list, let view = menu.window.contentView else { return .zero }
         return list.convert(list.bounds, to: nil).union(view.frame)
@@ -221,23 +222,23 @@ private func scrollByScript(_ menu: Menu, seconds: Double) async throws -> Scrol
     let end = wallMs() + seconds * 1000
     while wallMs() < end {
         let began = threadMs(), clockBegan = wallMs()
-        x += way * 16
-        if x >= menu.farthest { x = menu.farthest; way = -1 }
-        if x <= 0 { x = 0; way = 1 }
-        menu.scroll(to: x)
+        y += way * 16
+        if y >= menu.farthest { y = menu.farthest; way = -1 }
+        if y <= 0 { y = 0; way = 1 }
+        menu.scroll(to: y)
         try await Task.sleep(for: .milliseconds(16))
         menu.draw()
         out.steps.append(threadMs() - began)
         out.clock.append(wallMs() - clockBegan)
         let offset = menu.offset
-        x = offset
+        y = offset
         for (id, rect) in menu.places() {
-            let inContent = rect.minX + offset
+            let inContent = rect.minY + offset
             if let before = known[id] { out.moved = max(out.moved, abs(inContent - before)) }
             known[id] = inContent
         }
-        let now = menu.list?.documentView?.frame.width ?? 0
-        if abs(now - width) > 0.5 { out.widthChanges += 1; width = now }
+        let now = menu.list?.documentView?.frame.height ?? 0
+        if abs(now - height) > 0.5 { out.heightChanges += 1; height = now }
         if box() != shape { out.boxChanges += 1; shape = box() }
     }
     out.rows = probe.built.count - rows
@@ -247,9 +248,9 @@ private func scrollByScript(_ menu: Menu, seconds: Double) async throws -> Scrol
 }
 
 private func line(_ s: Scrolled) -> String {
-    String(format: "step main-thread p50 %.1f p99 %.1f max %.1f ms; clock p99 %.1f max %.1f ms; %d steps; %d rows built; %d faces drawn (%.0f ms); row moved %.1f pt; content width changed %d times; popover changed size %d times",
+    String(format: "step main-thread p50 %.1f p99 %.1f max %.1f ms; clock p99 %.1f max %.1f ms; %d steps; %d rows built; %d faces drawn (%.0f ms); row moved %.1f pt; content height changed %d times; popover changed size %d times",
            percentile(s.steps, 0.5), percentile(s.steps, 0.99), s.steps.max() ?? 0,
-           percentile(s.clock, 0.99), s.clock.max() ?? 0, s.steps.count, s.rows, s.faces, s.faceMs, Double(s.moved), s.widthChanges, s.boxChanges)
+           percentile(s.clock, 0.99), s.clock.max() ?? 0, s.steps.count, s.rows, s.faces, s.faceMs, Double(s.moved), s.heightChanges, s.boxChanges)
 }
 
 /// A process sample of the main thread while the list scrolls, to see where the time goes.
@@ -271,8 +272,8 @@ struct ActorListScrollTests {
         let menu = try Menu(Made.ais(count))
         defer { menu.close() }
         try await menu.wait(700)
-        #expect(menu.list != nil, "the list's scroll view was not found")
-        say("\(count) AIs, load \(load()): opened in \(Int(menu.openedMs)) ms of main thread, \(menu.rowsAtOpen) rows built; content \(Int(menu.list?.documentView?.frame.width ?? 0)) pt, seen \(Int(menu.list?.contentSize.width ?? 0)) pt")
+        try #require(menu.farthest > 0, "the list has to scroll")
+        say("\(count) AIs, load \(load()): opened in \(Int(menu.openedMs)) ms of main thread, \(menu.rowsAtOpen) rows built; content \(Int(menu.list?.documentView?.frame.height ?? 0)) pt, seen \(Int(menu.list?.contentSize.height ?? 0)) pt")
 
         let idle = try await menu.rest(3000)  // no longer does a row of them go without a blink
         say("\(count) AIs idle: \(idle.rows) rows built, \(idle.faces) faces drawn in 3 s; main thread \(Int(idle.mainMsPerSecond)) ms each second, process \(Int(idle.processMsPerSecond)) ms")
@@ -307,8 +308,8 @@ struct ActorListScrollTests {
             menu.draw()
             let ms = threadMs() - began
             try await menu.wait(400)
-            let after = menu.places()[before.id]?.minX
-            let moved = after.map { abs($0 - before.x) }
+            let after = menu.places()[before.id]?.minY
+            let moved = after.map { abs($0 - before.y) }
             let built = menu.probe.built.dropFirst(first)
             let again = Set(built).intersection(there).subtracting(changes)
             say("\(what): \(built.count) rows built, \(again.count) of them unchanged ones built again, \(String(format: "%.1f", ms)) ms, what was seen moved \(moved.map { String(format: "%.1f pt", Double($0)) } ?? "out of sight")")
@@ -358,7 +359,7 @@ struct ActorListScrollTests {
         }
         try await happens("an AI before what is seen gets a longer title", changes: [Made.ai(2).id]) {
             if let i = ais.firstIndex(where: { $0.id == Made.ai(2).id }) {
-                ais[i].sessionTitle = "A much longer title that makes this tile as wide as a tile can be"
+                ais[i].sessionTitle = "A much longer title that takes two lines beside the name of this AI"
             }
             menu.state.actors = ais
         }
@@ -373,11 +374,11 @@ struct ActorListScrollTests {
         let frame = menu.window.convertToScreen(list.convert(list.bounds, to: nil))
         let first = menu.probe.built.count
         for step in 0..<40 {
-            menu.point(at: CGPoint(x: frame.minX + 10 + CGFloat(step) * 12, y: frame.midY))
+            menu.point(at: CGPoint(x: frame.minX + 72, y: frame.maxY - 10 - CGFloat(step) * 12))
             try await menu.wait(20)
         }
         let built = menu.probe.built.dropFirst(first)
-        say("the pointer crosses \(Int(frame.width)) pt of tiles: \(built.count) rows built for \(Set(built).count) tiles (0 means a made-up pointer is not heard here)")
+        say("the pointer crosses \(Int(frame.height)) pt of tiles: \(built.count) rows built for \(Set(built).count) tiles (0 means a made-up pointer is not heard here)")
     }
 
     /// While a person scrolls, the list under their fingers stays as it was. When they stop, the change shows and what
@@ -393,19 +394,19 @@ struct ActorListScrollTests {
         NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
         try await menu.wait(200)
         let before = try #require(menu.firstSeen())
-        let width = list.documentView?.frame.width ?? 0
+        let height = list.documentView?.frame.height ?? 0
         ais.removeAll { $0.id == Made.ai(1).id }
         ais.append(Made.ai(88))
         menu.state.actors = ais
         try await menu.wait(400)
-        let during = menu.places()[before.id]?.minX
-        let widthDuring = list.documentView?.frame.width ?? 0
+        let during = menu.places()[before.id]?.minY
+        let heightDuring = list.documentView?.frame.height ?? 0
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
         try await menu.wait(400)
-        let after = menu.places()[before.id]?.minX
-        say("a list that changes under a scroll: moved \(during.map { Double(abs($0 - before.x)) } ?? -1) pt during it and \(after.map { Double(abs($0 - before.x)) } ?? -1) pt after; content \(Int(width)) pt, \(Int(widthDuring)) during, \(Int(list.documentView?.frame.width ?? 0)) after")
-        #expect(abs((during ?? .infinity) - before.x) < 0.5 && widthDuring == width, "the list changed while somebody scrolled it")
-        #expect(abs((after ?? .infinity) - before.x) < 0.5, "what was seen moved when the change showed")
+        let after = menu.places()[before.id]?.minY
+        say("a list that changes under a scroll: moved \(during.map { Double(abs($0 - before.y)) } ?? -1) pt during it and \(after.map { Double(abs($0 - before.y)) } ?? -1) pt after; content \(Int(height)) pt, \(Int(heightDuring)) during, \(Int(list.documentView?.frame.height ?? 0)) after")
+        #expect(abs((during ?? .infinity) - before.y) < 0.5 && heightDuring == height, "the list changed while somebody scrolled it")
+        #expect(abs((after ?? .infinity) - before.y) < 0.5, "what was seen moved when the change showed")
     }
 
     /// Where the time of a step goes, taken one thing at a time.
@@ -459,15 +460,15 @@ struct ActorListScrollTests {
     @Test(arguments: [false, true])
     func picturesOfTheList(_ dark: Bool) async throws {
         guard let folder = ProcessInfo.processInfo.environment["XDIVE_WORLD_PICTURES"] else { return }
-        var ais = Made.ais(12)
+        var ais = Made.ais(30)
         ais[1].speaking = true
         ais[3].on_call = false
         ais[4].sessionTitle = nil
         let menu = try Menu(ais, still: true, dark: dark)
         defer { menu.close() }
-        for (name, x) in [("start", CGFloat(0)), ("scrolled", 430), ("end", 100_000)] {
+        for (name, y) in [("start", CGFloat(0)), ("scrolled", 430), ("end", 100_000)] {
             try await menu.wait(400)
-            menu.scroll(to: min(x, menu.farthest))
+            menu.scroll(to: min(y, menu.farthest))
             try await menu.wait(400)
             let view = try #require(menu.window.contentView)
             let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))

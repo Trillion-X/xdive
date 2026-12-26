@@ -331,7 +331,7 @@ struct PopoverView: View {
     static let maxCompactHeight: CGFloat = 420
     /// Expanded ceiling when the inline room view is open without a custom height.
     static let maxExpandedChatHeight: CGFloat = 520
-    /// While the whole list of AIs is open.
+    /// While the list of AIs is there.
     static let maxListHeight: CGFloat = 700
     /// Continuous corner radius of the unified popover card silhouette.
     static let cornerRadius: CGFloat = PopoverBubbleShape.defaultCornerRadius
@@ -353,7 +353,7 @@ struct PopoverView: View {
         screenMaxHeight: CGFloat,
         expandedSectionOpen: Bool,
         customHeight: CGFloat?,
-        listIsTall: Bool = false
+        listIsTall: Bool
     ) -> CGFloat {
         if expandedSectionOpen, let customHeight {
             return clampedHeight(customHeight, screenLimit: screenMaxHeight)
@@ -362,7 +362,20 @@ struct PopoverView: View {
         return min(screenMaxHeight, cap)
     }
 
+    /// How tall the panel may be as it stands now. The one way it's opened and resized by: with a limit of its own for the
+    /// first moment, a long list lost its top and bottom.
+    static func ceiling(for state: AppState, screenMaxHeight: CGFloat) -> CGFloat {
+        maxHeightCeiling(
+            screenMaxHeight: screenMaxHeight,
+            expandedSectionOpen: state.coordinatorChatExpanded || state.addPeerLauncherOpen,
+            customHeight: state.popoverCustomHeight,
+            listIsTall: state.showsAIs
+        )
+    }
+
     @ObservedObject var state: AppState
+    /// Watched on its own: who is where, and who hears you, changes without anything else changing.
+    @ObservedObject private var aiList: AIList
     @ObservedObject private var soundEngine: SoundFeedbackEngine = .shared
     @ObservedObject private var cursorVisibility: CursorSettings = .shared
     @ObservedObject private var peerReply: PeerReplyRequest = .shared
@@ -431,8 +444,9 @@ struct PopoverView: View {
     @ViewState private var resizeGripHovered = false
     @ViewState private var focusedActorID: String?
     @ViewState private var targetedActorIDs: [String] = []
-    @ViewState private var savedTurnTargets: [String]? = nil
     @ViewState private var pressed: Task<Void, Never>? = nil
+    /// Whom Live narrowed the choice from, and to whom.
+    @ViewState private var beforeLive: (chosen: [String], live: [String])?
     @ViewState private var selectedKindFilter: String? = nil
     @ViewState private var liveBurstExpanded: Bool = false
     @ViewState private var showAddPeerLauncher: Bool
@@ -446,8 +460,6 @@ struct PopoverView: View {
     @ViewState private var loadingHarnesses = false
     @ViewState private var harnessesByActorID: [String: [InstalledHarnessItem]] = [:]
     @ViewState private var loadingHarnessesActorIDs: Set<String> = []
-    @ViewState private var messageExpanded = false
-    @ViewState private var multiMessageExpanded = false
     @FocusState private var inlineComposerFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -483,6 +495,7 @@ struct PopoverView: View {
         onOpenSurfaceViewer: (([ActorSeen]) -> Void)? = nil
     ) {
         self.state = state
+        _aiList = ObservedObject(wrappedValue: state.aiList)
         self.openSettings = openSettings
         self.openHarnessesSettings = openHarnessesSettings
         self.maximumHeight = maximumHeight
@@ -538,7 +551,7 @@ struct PopoverView: View {
             screenMaxHeight: screenMax,
             expandedSectionOpen: coordinatorChatExpanded || showAddPeerLauncher,
             customHeight: preferredHeight ?? state.popoverCustomHeight,
-            listIsTall: state.aiListIsTall
+            listIsTall: state.showsAIs
         )
     }
 
@@ -564,28 +577,25 @@ struct PopoverView: View {
         state.listening || isLiveOn || state.voiceCaptureMode != .idle || state.menuBarActivity.isActive
     }
 
-    private var focusedActor: ActorSeen? {
-        guard targetedActorIDs.count <= 1, let id = focusedActorID else { return nil }
-        return liveAgents.visible.first(where: { $0.id == id })
-    }
-
     private var targetedActors: [ActorSeen] {
         guard !targetedActorIDs.isEmpty else { return [] }
         let byID = Dictionary(uniqueKeysWithValues: liveAgents.visible.map { ($0.id, $0) })
         return targetedActorIDs.compactMap { byID[$0] }
     }
 
-    static func syncTargetedActorsPayload(_ ids: [String]) -> [String: Any] {
+    /// An empty list is everybody. `nobody` is a group nobody is in, so that no word for it goes to everybody.
+    static func syncTargetedActorsPayload(_ ids: [String], nobody: Bool = false) -> [String: Any] {
         [
             "op": "set_targeted_actors",
             "targeted_actor_ids": ids,
+            "nobody": nobody,
         ]
     }
 
     private func syncTargetedActorsToBrain(_ ids: [String]) {
         let socketPath = state.controlSocketPath
         let send = state.controlSocketSend
-        let payload = Self.syncTargetedActorsPayload(ids)
+        let payload = Self.syncTargetedActorsPayload(ids, nobody: ids.isEmpty && aiList.whoHears != .everybody)
         Task {
             _ = try? await send(socketPath, payload, 4.0)
         }
@@ -593,26 +603,11 @@ struct PopoverView: View {
 
     private func clearTargets() {
         withAnimation(Theme.Motion.snappy) {
+            aiList.letGo()
             targetedActorIDs = []
             focusedActorID = nil
-            messageExpanded = false
-            multiMessageExpanded = false
         }
         syncTargetedActorsToBrain([])
-    }
-
-    private func sendMessage(to actors: [ActorSeen], text: String) async -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !actors.isEmpty else { return false }
-        let socketPath = state.controlSocketPath
-        let payload: [String: Any] = [
-            "op": "actor_steer",
-            "targeted_actor_ids": actors.map(\.id),
-            "text": trimmed,
-            "modality": "text",
-        ]
-        let reply = try? await state.controlSocketSend(socketPath, payload, 5.0)
-        return (reply?["ok"] as? Bool) ?? false
     }
 
     private func copyInviteAndAttach() {
@@ -686,6 +681,7 @@ struct PopoverView: View {
     private func focusChatHere(for actor: ActorSeen) {
         hoverPopoverGroup.dismissAll(recordWarmTimestamp: false)
         withAnimation(Theme.Motion.snappy) {
+            aiList.hears([AIList.key(of: actor)])
             targetedActorIDs = [actor.id]
             focusedActorID = actor.id
         }
@@ -734,24 +730,13 @@ struct PopoverView: View {
     }
 
     private func removePeer(for actor: ActorSeen) {
-        let nextTargets = targetedActorIDs.filter { $0 != actor.id }
-        withAnimation(Theme.Motion.snappy) {
-            targetedActorIDs = nextTargets
-            focusedActorID = (nextTargets.count == 1) ? nextTargets.first : nil
-            messageExpanded = false
-            multiMessageExpanded = false
-        }
-        syncTargetedActorsToBrain(nextTargets)
+        withAnimation(Theme.Motion.snappy) { aiList.letGo(of: AIList.key(of: actor)) }
         Task { @MainActor in
             let removed = await state.stopPeer(peerID: actor.id)
             if !removed {
                 state.leaveCall(for: actor)
             }
         }
-    }
-
-    private func leaveCall(for actor: ActorSeen) {
-        removePeer(for: actor)
     }
 
     /// The controller for the popover or the floating window. AppKit places
@@ -770,7 +755,7 @@ struct PopoverView: View {
         VStack(spacing: 10) {
             equalPeerRoomMiddleContent
 
-            if let decision = state.pendingDecisions.first {
+            if let decision = state.pendingDecisions.first(where: { asker(of: $0) == nil }) {
                 ScreenOpener.open("screen:xdive/peer-decision-card") { peerDecisionCard(decision) }
             }
 
@@ -804,9 +789,9 @@ struct PopoverView: View {
             // Exact top+bottom chrome around `adaptiveMiddleSection` so overflowing content
             // settles cleanly at `effectiveMaxHeight` without clipping or dead voids.
             let bottomChrome: CGFloat = state.current != nil ? 0 : (liveAgents.visible.isEmpty ? 50 : 108)
-            let chromeHeight: CGFloat = arrowH + 32 + 28 + 10 + 26 + 10 + 10 + bottomChrome
+            let chromeHeight: CGFloat = arrowH + 32 + 28 + 10 + 28 + 10 + bottomChrome
             let maxMiddle = max(100, (maxH - chromeHeight).rounded(.down))
-            if state.aiListIsTall, !coordinatorChatExpanded, !showAddPeerLauncher, !showRoomSwitcherCard {
+            if state.showsAIs, !coordinatorChatExpanded, !showAddPeerLauncher, !showRoomSwitcherCard {
                 GivesWay(most: maxMiddle) { measured }
             } else if middleContentHeight > maxMiddle {
                 ScrollView(.vertical, showsIndicators: true) {
@@ -846,8 +831,6 @@ struct PopoverView: View {
             } else if state.current == nil {
                 askField
             }
-
-            footer
         }
         .padding(.top, activeArrowHeight + 16)
         .padding(.horizontal, 16)
@@ -981,22 +964,23 @@ struct PopoverView: View {
             }
         }
         .onChange(of: state.voiceCaptureMode) { oldMode, newMode in
-            if newMode == .liveDuplex && oldMode != .liveDuplex {
-                savedTurnTargets = targetedActorIDs
-                let streamingIDs = Set(liveAgents.visible.filter { ActorCapabilities.supportsLiveStream($0) }.map(\.id))
-                let filtered = targetedActorIDs.filter { streamingIDs.contains($0) }
-                if filtered != targetedActorIDs {
-                    targetedActorIDs = filtered
-                    focusedActorID = (filtered.count == 1) ? filtered.first : nil
-                    syncTargetedActorsToBrain(filtered)
-                }
-            } else if oldMode == .liveDuplex && newMode != .liveDuplex, let restored = savedTurnTargets {
-                savedTurnTargets = nil
-                let visibleIDs = Set(liveAgents.visible.map(\.id))
-                let pruned = TeammatesSelection.prune(restored, keeping: visibleIDs)
-                targetedActorIDs = pruned
-                focusedActorID = (pruned.count == 1) ? pruned.first : nil
-                syncTargetedActorsToBrain(pruned)
+            func choose(_ ids: [String]) {
+                targetedActorIDs = ids
+                focusedActorID = ids.count == 1 ? ids.first : nil
+                syncTargetedActorsToBrain(ids)
+            }
+            if newMode == .liveDuplex, oldMode != .liveDuplex {
+                let hear = Set(liveAgents.visible.filter { ActorCapabilities.supportsLiveStream($0) }.map(\.id))
+                let live = targetedActorIDs.filter(hear.contains)
+                // Whoever was chosen stays chosen when none of them hears Live: an empty list would be everybody.
+                guard !live.isEmpty, live != targetedActorIDs else { return }
+                beforeLive = (targetedActorIDs, live)
+                choose(live)
+            } else if oldMode == .liveDuplex, newMode != .liveDuplex, let before = beforeLive {
+                beforeLive = nil
+                let back = TeammatesSelection.prune(before.chosen, keeping: Set(liveAgents.visible.map(\.id)))
+                // Somebody chosen during Live stays chosen.
+                if targetedActorIDs == before.live, !back.isEmpty { choose(back) }
             }
         }
         .popover(item: $dropTargetActor, arrowEdge: .bottom) { target in
@@ -1514,17 +1498,7 @@ struct PopoverView: View {
         return actor.id.lowercased().hasPrefix("human") ? "human · live" : "MCP"
     }
 
-    private var composerPlaceholder: String {
-        let targets = targetedActors
-        if targets.count == 1, let sole = targets.first {
-            let short = ActiveActors.shortName(for: sole.name)
-            return "Message \(short.isEmpty ? sole.name : short)…"
-        }
-        if targets.count >= 2 {
-            return "Message \(targets.count) peers…"
-        }
-        return "Message everyone…"
-    }
+    private var composerPlaceholder: String { aiList.nobodyHears ?? "Message \(aiList.hearersByName)…" }
 
     /// In the place of the placeholder while you talk: your words so far, who got the last ones, or who hears you.
     private var talkLine: String? {
@@ -1533,7 +1507,7 @@ struct PopoverView: View {
         if let got = state.whoGotIt { return got }
         if state.isMicMuted { return "Nobody hears you while the microphone is muted…" }
         if state.listeningOff { return "Nobody hears you while xDive is paused…" }
-        return Self.whoHears(targetedActors.map(\.name))
+        return aiList.nobodyHears ?? Self.whoHears(targetedActors.map(\.name))
     }
 
     static func whoHears(_ names: [String]) -> String {
@@ -1556,7 +1530,8 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var roomHeaderTitle: some View {
-        let visibleCount = liveAgents.visible.count
+        // As many as one sees: helpers stand with the AI that started them.
+        let visibleCount = max(0, liveAgents.visible.count - aiList.helpersHere)
         let titleText = state.showsAllRooms ? "All rooms · \(visibleCount)" : state.rooms.count > 1
             ? "\(state.activeRoomDisplayName) · \(visibleCount)"
             : "Room · \(visibleCount) here"
@@ -1931,7 +1906,7 @@ struct PopoverView: View {
 
             kindFilterTrigger
 
-            Spacer(minLength: 0)
+            AISearch(list: aiList)
 
             // The right-hand controls keep their full words; a long room or filter name truncates first.
             Group {
@@ -1956,14 +1931,8 @@ struct PopoverView: View {
                 }
 
                 if !visible.isEmpty {
-                    ScreenLookTactileButton(
-                        title: targetedActorIDs.isEmpty ? "All" : "All (\(targetedActorIDs.count) picked)",
-                        variant: .subtle,
-                        isActive: !targetedActorIDs.isEmpty
-                    ) {
-                        clearTargets()
-                    }
-                    .accessibilityLabel("Target all peers in room")
+                    ScreenLookTactileButton(title: "All", variant: .subtle, isActive: state.whoHears == .everybody) { clearTargets() }
+                        .accessibilityLabel("Everybody hears you")
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -2010,15 +1979,19 @@ struct PopoverView: View {
             } else {
                 TeammatesView(
                     actors: visible,
-                    list: state.aiList,
+                    list: aiList,
                     needing: waiting,
+                    questions: questions,
                     rooms: roomsByID,
                     isFiltered: selectedKindFilter != nil,
+                    width: activeWidth - 32,
+                    onAnswer: { decision, choice in
+                        Task { @MainActor in await state.respondToDecision(id: decision.id, choice: choice) }
+                    },
                     onGoToRoom: { room in
                         clearTargets()
                         withAnimation(Theme.Motion.snappy) { state.goToRoom(room.id) }
                     },
-                    onMessageSeveral: { message($0) },
                     connectedNames: connectedActorNames,
                     attentionActorID: attentionActorID,
                     focusedActorID: $focusedActorID,
@@ -2057,6 +2030,7 @@ struct PopoverView: View {
                         syncTargetedActorsToBrain(nextTargets)
                         talk(with: nextTargets)
                     },
+                    onFollow: { syncTargetedActorsToBrain($0) },
                     onViewSurface: AIDesktops.areOn ? { actor in
                         openSurfaceViewer([actor])
                     } : nil,
@@ -2086,7 +2060,12 @@ struct PopoverView: View {
                 .padding(.horizontal, 4)
             }
         }
-        .onChange(of: place, initial: true) { _, now in state.aiList.go(to: now) }
+        .onChange(of: place, initial: true) { _, now in aiList.go(to: now) }
+        // Without anybody there is no list that would say so, and all of this is built anew.
+        .onChange(of: visible.isEmpty, initial: true) { _, none in if none { aiList.know([]) } }
+        .onChange(of: focusedActorID) { _, id in
+            if let actor = visible.first(where: { $0.id == id }) { loadInstalledHarnesses(for: actor) }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Peers in room")
     }
@@ -2098,14 +2077,15 @@ struct PopoverView: View {
         return known.isEmpty ? ["main": RoomSummary(id: "main", name: "Main")] : known
     }
 
-    /// Everybody chosen in the list becomes who the next message goes to.
-    private func message(_ actors: [ActorSeen]) {
-        withAnimation(Theme.Motion.snappy) {
-            targetedActorIDs = actors.map(\.id)
-            focusedActorID = actors.count == 1 ? actors.first?.id : nil
-        }
-        syncTargetedActorsToBrain(targetedActorIDs)
-        inlineComposerFocused = true
+    /// The AI in the list who asks this. Without one, the question has a card of its own.
+    private func asker(of decision: PeerDecisionItem) -> ActorSeen? {
+        let names = [decision.madeBy, decision.workerID].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+        return RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter).first { names.contains($0.id.lowercased()) || names.contains($0.name.lowercased()) }
+    }
+
+    /// What each AI asks, by its id: the first question first.
+    private var questions: [String: PeerDecisionItem] {
+        Dictionary(state.pendingDecisions.compactMap { decision in asker(of: decision).map { ($0.id, decision) } }, uniquingKeysWith: { first, _ in first })
     }
 
     private var hasStreamingVoicePeer: Bool {
@@ -2174,22 +2154,28 @@ struct PopoverView: View {
 
     /// Direct equal-peer routing:
     /// 1. `@mentioned` peers if present
-    /// 2. else `targetedActorIDs` if non-empty
+    /// 2. else whoever is chosen in the list
     /// 3. else broadcast `actor_steer` (`targeted_actor_ids: []`) to all live peers.
     /// Fails immediately if a targeted peer disconnected.
     func sendInlineChatMessage(_ raw: String? = nil) {
         let text = (raw ?? inlineChatDraft).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        let visible = liveAgents.visible
+        // Read now, not when the screen was last drawn: a message never goes to more than the field says.
+        let chosen = aiList.ids(among: RoomKindFilter.filter(visible, selectedKind: selectedKindFilter))
+        if chosen == nil, TeammatesSelection.resolveMentionedActorIDs(in: text, actors: visible).isEmpty {
+            state.peerDispatchError = aiList.nobodyHears ?? "None of them is here right now."
+            return
+        }
         if raw == nil {
             inlineChatDraft = ""
             mentionPickerForcedOpen = false
             mentionPickerSuppressed = false
             mentionHighlightedIndex = 0
         }
-        let visible = liveAgents.visible
         let named = Self.resolveOutgoingTargetIDs(
             text: text,
-            targetedActorIDs: targetedActorIDs,
+            targetedActorIDs: chosen ?? [],
             visibleActors: visible
         )
         // Without a name the service means the room it is in.
@@ -2239,7 +2225,9 @@ struct PopoverView: View {
 
         for actor in visible {
             let short = ActiveActors.shortName(for: actor.name).trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayName = short.isEmpty ? actor.name : short
+            // Two with the same short name are told apart by the whole one.
+            let isShared = visible.contains { $0.id != actor.id && ActiveActors.shortName(for: $0.name).lowercased() == short.lowercased() }
+            let displayName = short.isEmpty || isShared ? actor.name : short
             let key = displayName.lowercased()
             guard !displayName.isEmpty, !seenNames.contains(key) else { continue }
             seenNames.insert(key)
@@ -3058,36 +3046,6 @@ struct PopoverView: View {
             return "AI voice & sound effects muted — click to adjust"
         }
         return "Adjust AI voice & sound effects"
-    }
-
-    var footer: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if targetedActors.count >= 2 {
-                MultiTargetActorDetailStrip(
-                    actors: targetedActors,
-                    messageExpanded: $multiMessageExpanded,
-                    onSendMessage: { targets, text in await sendMessage(to: targets, text: text) },
-                    onViewSurfaces: AIDesktops.areOn ? { targets in openSurfaceViewer(targets) } : nil,
-                    onTargetAll: clearTargets
-                )
-            }
-        }
-        .onChange(of: focusedActorID) { _, newValue in
-            messageExpanded = false
-            if let id = newValue, let actor = liveAgents.visible.first(where: { $0.id == id }) {
-                loadInstalledHarnesses(for: actor)
-            }
-        }
-        .onChange(of: state.actors) { _, _ in
-            guard !targetedActorIDs.isEmpty else { return }
-            let visibleIDs = Set(liveAgents.visible.map(\.id))
-            let pruned = TeammatesSelection.prune(targetedActorIDs, keeping: visibleIDs)
-            if pruned != targetedActorIDs {
-                targetedActorIDs = pruned
-                focusedActorID = (pruned.count == 1) ? pruned.first : nil
-                syncTargetedActorsToBrain(pruned)
-            }
-        }
     }
 
     func elapsed(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }

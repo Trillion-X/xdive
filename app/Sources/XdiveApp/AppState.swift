@@ -921,8 +921,10 @@ final class AppState: ObservableObject {
     @Published var rooms: [RoomSummary] = []
     /// The menu shows the AIs of all rooms, not only of the one it is in.
     @Published var showsAllRooms = false
-    /// The whole list of AIs is open, or something is dressed up in its place: the menu may be taller.
-    @Published private(set) var aiListIsTall = false
+    /// Somebody is here, so the menu has the list of AIs in it.
+    var showsAIs: Bool { !ActiveActors.strip(from: shownActors, connectedNames: connectedActorNames).visible.isEmpty }
+    /// Who hears the next message, as it was chosen in the list of AIs.
+    @Published private(set) var whoHears: WhoHears = .everybody
     /// The person's order, pins and groups of AIs.
     @MainActor private(set) lazy var aiList: AIList = {
         let list = AIList(store: defaults) { [weak self] request in
@@ -930,7 +932,7 @@ final class AppState: ObservableObject {
             return try await controlSocketSend(controlSocketPath, request, 4.0)
         }
         list.onRefused = { [weak self] in self?.showOpenInToast($0) }
-        list.onTall = { [weak self] in self?.aiListIsTall = $0 }
+        list.onWhoHears = { [weak self] next in if self?.whoHears != next { self?.whoHears = next } }
         return list
     }()
     @Published var activeRoomID: String = "main"
@@ -3003,7 +3005,8 @@ final class AppState: ObservableObject {
                     hasStreamSlot: hasStreamSlot,
                     character: character,
                     parent: row["parent"] as? String,
-                    connections: row["connections"] as? [String]
+                    connections: row["connections"] as? [String],
+                    atWork: row["at_work"] as? Bool
                 )
             )
         }

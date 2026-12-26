@@ -490,11 +490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let savedWidth = state.popoverCustomWidth ?? PopoverView.fixedWidth
         let initialWidth = PopoverView.clampedWidth(savedWidth)
         let expandedSectionOpen = state.coordinatorChatExpanded || state.addPeerLauncherOpen
-        let maxCeiling = PopoverView.maxHeightCeiling(
-            screenMaxHeight: screenMaxHeight,
-            expandedSectionOpen: expandedSectionOpen,
-            customHeight: state.popoverCustomHeight
-        )
+        let maxCeiling = PopoverView.ceiling(for: state, screenMaxHeight: screenMaxHeight)
 
         let hostView = PopoverPanelHostView(
             anchor: popoverAnchor,
@@ -1090,13 +1086,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let screen = (!popoverAnchor.isFloating ? menuBarScreen : nil)
             ?? popoverScreen ?? panel.screen ?? NSScreen.main
         let screenMaxHeight = screen.map { CommandBox.maxHeight(visibleFrame: $0.visibleFrame) } ?? PopoverView.maxHeight
-        let expandedSectionOpen = state.coordinatorChatExpanded || state.addPeerLauncherOpen
-        let maxCeiling = PopoverView.maxHeightCeiling(
-            screenMaxHeight: screenMaxHeight,
-            expandedSectionOpen: expandedSectionOpen,
-            customHeight: state.popoverCustomHeight,
-            listIsTall: state.aiListIsTall
-        )
+        let maxCeiling = PopoverView.ceiling(for: state, screenMaxHeight: screenMaxHeight)
         let clamped = CGSize(
             width: PopoverView.clampedWidth(bubbleSize.width),
             height: min(max(ceil(bubbleSize.height), 120), maxCeiling)

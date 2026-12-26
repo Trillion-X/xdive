@@ -8,20 +8,28 @@ public struct ScreenLookSearchField: View {
     /// Shows the prompt or the text as plain words, not an editable field.
     public var isStatic: Bool
     public var height: CGFloat?
+    /// Says whether somebody types in it, and puts the cursor there.
+    public var isTyping: FocusState<Bool>.Binding?
     public var onSubmit: (() -> Void)?
+    /// For a field that only comes when somebody looks for something: its clear button is always there and ends the search.
+    public var onClose: (() -> Void)?
 
     public init(
         prompt: String,
         text: Binding<String>,
         isStatic: Bool = false,
         height: CGFloat? = nil,
-        onSubmit: (() -> Void)? = nil
+        isTyping: FocusState<Bool>.Binding? = nil,
+        onSubmit: (() -> Void)? = nil,
+        onClose: (() -> Void)? = nil
     ) {
         self.prompt = prompt
         self._text = text
         self.isStatic = isStatic
         self.height = height
+        self.isTyping = isTyping
         self.onSubmit = onSubmit
+        self.onClose = onClose
     }
 
     public var body: some View {
@@ -30,7 +38,9 @@ public struct ScreenLookSearchField: View {
             text: $text,
             isStatic: isStatic,
             height: height,
-            onSubmit: onSubmit
+            isTyping: isTyping,
+            onSubmit: onSubmit,
+            onClose: onClose
         )
     }
 }
@@ -41,7 +51,9 @@ struct FieldSearchFace: View {
     @Binding var text: String
     var isStatic = false
     var height: CGFloat?
+    var isTyping: FocusState<Bool>.Binding?
     var onSubmit: (() -> Void)?
+    var onClose: (() -> Void)?
 
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
@@ -62,20 +74,21 @@ struct FieldSearchFace: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .lineLimit(1)
             } else {
-                TextField(prompt, text: $text)
+                let field = TextField(prompt, text: $text)
                     .textFieldStyle(.plain)
                     .font(rows.font.font)
                     .foregroundStyle(look.colour(rows.textColour, scheme: scheme))
                     .onSubmit { onSubmit?() }
+                if let isTyping { field.focused(isTyping) } else { field }
             }
 
-            if !text.isEmpty {
+            if !text.isEmpty || onClose != nil {
                 IconButton(
                     name: rows.clear.label,
                     symbol: rows.clear.symbol,
                     variant: .subtle,
                     tint: look.colour(rows.clear.colour, scheme: scheme)
-                ) { text = "" }
+                ) { if let onClose { onClose() } else { text = "" } }
             }
         }
         .padding(.horizontal, CGFloat(rows.horizontalPadding))

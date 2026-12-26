@@ -13,8 +13,9 @@ struct ListRow: Identifiable, Equatable {
     var name: String?
     var colour: String?
     var icon: String?
-    var isFolded = false
     var isPinned = false
+    /// No new AI goes in by itself.
+    var isClosed = false
     /// An AI with the helpers it started: they stand together by themselves, until the person puts one somewhere else.
     var starter: String?
     /// Only extra tiles need a separate AI key. A promoted tile keeps its service id.
@@ -96,12 +97,6 @@ struct AIArrangement: Equatable {
         read(under: next)
     }
 
-    /// A group can contain the same AI directly and inside another group.
-    static func distinctMembers(_ members: [ActorSeen]) -> [ActorSeen] {
-        var seen = Set<String>()
-        return members.filter { seen.insert($0.id).inserted }
-    }
-
     mutating func also(_ key: String, in group: String, as id: String) {
         guard row(group)?.isGroup == true, !rows.contains(where: { $0.key == key && $0.parent == group }) else { return }
         rows.append(ListRow(id: id, isGroup: false, parent: group, also: key))
@@ -147,7 +142,7 @@ struct AIArrangement: Equatable {
 
     /// The same with every AI's helpers under it. `starters` says who started whom among those who are here. A helper with a
     /// place of its own, pinned, in another group or in `apart`, stays there.
-    func nesting(_ starters: [String: String], apart: Set<String>, opened: Set<String>) -> AIArrangement {
+    func nesting(_ starters: [String: String], apart: Set<String>) -> AIArrangement {
         var helpers: [String: [String]] = [:]
         for row in rows {
             guard !row.isPinned, !apart.contains(row.id), let starter = starters[row.id], let above = self.row(starter) else { continue }
@@ -167,7 +162,7 @@ struct AIArrangement: Equatable {
                 return
             }
             let nest = Self.nest + id
-            known[nest] = ListRow(id: nest, isGroup: true, parent: parent, isFolded: !opened.contains(id), isPinned: row.isPinned, starter: id)
+            known[nest] = ListRow(id: nest, isGroup: true, parent: parent, isPinned: row.isPinned, starter: id)
             next[parent, default: []].append(nest)
             known[id]?.parent = nest
             known[id]?.isPinned = false
@@ -235,8 +230,15 @@ struct ReadyMadeGroup: Identifiable, Equatable {
     }
 }
 
-/// The person's lists of AIs, one for each room and one for all rooms: what the strip and the whole list show, and every way
-/// to change it. A change shows at once and goes back when the service refuses it.
+/// Who hears the next message, as the person chose it: AIs by their keys, in the order they were picked.
+enum WhoHears: Equatable {
+    case everybody
+    case group(String)
+    case ais([String])
+}
+
+/// The person's lists of AIs, one for each room and one for all rooms: what is shown, who was chosen in it, and every way to
+/// change it. A change shows at once and goes back when the service refuses it.
 @MainActor final class AIList: ObservableObject {
     enum Place: Hashable {
         case room(String)
@@ -257,7 +259,7 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         fileprivate let lists: Set<String>
     }
 
-    /// What is open in place of the strip or the list to dress something.
+    /// What is open in place of the list to dress something.
     enum Fitting: Equatable {
         case character([String])
         case look(String)
@@ -275,38 +277,39 @@ struct ReadyMadeGroup: Identifiable, Equatable {
     @Published private var theirs: TheirStep?
     /// The group whose name is being typed.
     @Published var naming: String?
-    /// The whole list stands in place of the strip.
-    @Published var isWhole = false { didSet { sayHowTall() } }
-    @Published var fitting: Fitting? { didSet { sayHowTall() } }
-    /// The rows a person chose in the whole list.
-    @Published private(set) var chosen: Set<String> = []
+    @Published var fitting: Fitting?
+    /// The group somebody went into. Its people have a line each.
+    @Published private(set) var inside: String? { didSet { sayWhoHears() } }
+    /// Who was picked by hand, by their keys. While it's nobody, everybody in the open group hears you, or everybody there is.
+    @Published private(set) var picked: [String] = [] { didSet { sayWhoHears() } }
+    /// What somebody is looking for. Nil while they aren't.
+    @Published var search: String?
     @Published private var shelf: Shelf
 
-    /// The strip and the whole list each have their own: while one goes and the other comes, both are there for a moment.
-    let inStrip = ReorderDrag<String>()
-    let inList = ReorderDrag<String>()
-    var drag: ReorderDrag<String> { isWhole ? inList : inStrip }
+    /// The names on the left, and the lines of the open group beside them.
+    let names = ReorderDrag<String>()
+    let lines = ReorderDrag<String>()
     /// Says why something the person did was not kept.
     var onRefused: (String) -> Void = { _ in }
-
-    /// Whether it needs more of the screen than the strip does.
-    var onTall: (Bool) -> Void = { _ in }
-    private var isTall = false
+    var onWhoHears: (WhoHears) -> Void = { _ in }
+    /// Return, while somebody is looking for one: the first that is shown hears you.
+    var takeFirst: () -> Void = {}
 
     private let send: Send
     private let store: UserDefaults
     /// The service's last word on each list, and what was done here since that it hasn't answered.
     private var kept: [Place: Kept] = [:]
     private var waiting: [Change] = []
-    private var names: [String: String] = [:]
-    private var present: [String] = []
+    /// What each AI is called, also those that have gone.
+    private var called: [String: String] = [:]
+    @Published private var present: [String] = []
     /// The service's ids of groups made here, by the id they had until it answered.
     private var realIDs: [String: String] = [:]
     private var line: Task<Void, Never>?
     private var isAsking = false
     private(set) var isOpen = false
     private var made = 0
-    private var firstChosen: String?
+    private var firstPicked: String?
 
     private struct Kept {
         var id: String?
@@ -319,13 +322,11 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         let does: (inout AIArrangement) -> Void
     }
 
-    /// Which ready-made groups were put away for good, and which group each of the others became, in each list.
     private struct Shelf: Codable, Equatable {
-        var away: Set<String> = []
+        /// Which group each ready-made one became, in each list.
         var used: [String: String] = [:]
-        /// Helpers the person took away from the AI that started them, and AIs whose helpers are shown, in each list.
+        /// Helpers the person took away from the AI that started them, in each list.
         var apart: Set<String> = []
-        var opened: Set<String> = []
     }
 
     private static let shelfKey = "xdive.readyMadeGroups"
@@ -335,17 +336,14 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         self.send = send
         self.store = store
         shelf = store.data(forKey: Self.shelfKey).flatMap { try? JSONDecoder().decode(Shelf.self, from: $0) } ?? Shelf()
-        for drag in [inStrip, inList] {
-            drag.drop = { [weak self] ids, spot in MainActor.assumeIsolated { self?.dropped(ids, at: spot) } }
+        lines.beside = names
+        for drag in [names, lines] {
             drag.takes = { [weak self] ids, row in MainActor.assumeIsolated { self?.takes(ids, onto: row) ?? false } }
             drag.alongWith = { [weak self] id in MainActor.assumeIsolated { self?.goingAlong(with: id) ?? [id] } }
         }
-    }
-
-    private func sayHowTall() {
-        guard isTall != (isWhole || fitting != nil) else { return }
-        isTall.toggle()
-        onTall(isTall)
+        names.drop = { [weak self] ids, spot in MainActor.assumeIsolated { self?.dropped(ids, at: spot) } }
+        // The end of the lines is the end of the group they are in.
+        lines.drop = { [weak self] ids, spot in MainActor.assumeIsolated { self?.dropped(ids, at: spot == .into(nil) ? .into(self?.inside) : spot) } }
     }
 
     // MARK: Who is there
@@ -367,7 +365,7 @@ struct ReadyMadeGroup: Identifiable, Equatable {
     /// The screen says who it shows, in its order.
     func know(_ actors: [ActorSeen]) {
         let ais = Self.keyed(actors)
-        names = Dictionary(ais.map { ($0.key, ActiveActors.shortName(for: $0.actor.name)) }, uniquingKeysWith: { first, _ in first })
+        for one in ais { called[one.key] = ActiveActors.shortName(for: one.actor.name) }
         let next = ais.map(\.key)
         let here = Set(next)
         let started = Dictionary(ais.compactMap { one in
@@ -387,11 +385,9 @@ struct ReadyMadeGroup: Identifiable, Equatable {
 
     func go(to next: Place) {
         guard place != next else { return }
-        drag.cancel()
         place = next
-        naming = nil
-        fitting = nil
-        chosen = []
+        endAll()
+        letGo()
         draw()
         ask()
     }
@@ -401,19 +397,27 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         ask()
     }
 
+    /// Who hears you stays chosen: you talk to them with the menu closed too.
     func close() {
         isOpen = false
-        drag.cancel()
         theirs = nil
-        naming = nil
-        fitting = nil
-        chosen = []
-        isWhole = false
+        endAll()
     }
 
-    /// Escape: what is going on in the list ends first. False when there was nothing.
+    private func endAll() {
+        for drag in [names, lines] { drag.cancel() }
+        naming = nil
+        fitting = nil
+        search = nil
+    }
+
+    /// Escape: what is going on in the list ends first, then who is chosen, then one step out of the group. False when there
+    /// was nothing.
     func stepBack() -> Bool {
-        if drag.isDragging { drag.cancel() } else if naming != nil { naming = nil } else if fitting != nil { fitting = nil } else if !chosen.isEmpty { chosen = [] } else { return false }
+        if let drag = [names, lines].first(where: \.isDragging) { drag.cancel() } else if naming != nil { naming = nil } else if fitting != nil { fitting = nil } else if search != nil { search = nil } else {
+            guard whoHears != .everybody else { return false }
+            if picked.isEmpty { goOut() } else { picked = [] }
+        }
         return true
     }
 
@@ -481,7 +485,7 @@ struct ReadyMadeGroup: Identifiable, Equatable {
             return ListRow(
                 id: tile, isGroup: key == nil, parent: parent.flatMap { shown[$0] }, name: row["name"] as? String,
                 colour: row["colour"] as? String, icon: row["icon"] as? String,
-                isFolded: row["folded"] as? Bool ?? false, isPinned: row["pinned"] as? Bool ?? false, also: also, serviceID: key != nil && also == nil && key != id ? id : nil
+                isPinned: row["pinned"] as? Bool ?? false, isClosed: row["closed"] as? Bool ?? false, also: also, serviceID: key != nil && also == nil && key != id ? id : nil
             )
         }
         return AIArrangement(rows)
@@ -491,9 +495,8 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         var next = (kept[place]?.arrangement ?? AIArrangement()).seating(present)
         for change in waiting where change.place == place { change.does(&next) }
         own = next
-        next = next.nesting(starters, apart: here(shelf.apart), opened: here(shelf.opened))
+        next = next.nesting(starters, apart: here(shelf.apart))
         if next != arrangement { moving { arrangement = next } }
-        chosen.formIntersection(next.rows.map(\.id))
     }
 
     private func moving(_ change: () -> Void) {
@@ -550,7 +553,7 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         ask()
     }
 
-    /// The step of somebody else that stands above the strip, when it was in this list.
+    /// The step of somebody else that stands above the list, when it was in this one.
     var theirStep: TheirStep? {
         theirs.flatMap { step in kept[place]?.id.map { step.lists.contains($0) } ?? true ? step : nil }
     }
@@ -567,28 +570,33 @@ struct ReadyMadeGroup: Identifiable, Equatable {
 
     // MARK: What a person does
 
-    /// All groups, by their names as they read, and the ready-made ones that aren't there yet.
-    var groups: [GroupChoice] {
-        own.rows.filter(\.isGroup).map { GroupChoice(id: $0.id, name: name(of: $0)) } + offers.map { GroupChoice(id: Self.offerID($0), name: $0.name) }
+    /// All groups, by their names as they read.
+    var groups: [GroupChoice] { own.rows.filter(\.isGroup).map { GroupChoice(id: $0.id, name: name(of: $0)) } }
+
+    /// The ones this group can go into: not itself, what is in it, or where it is already.
+    func choices(for group: ListRow, of groups: [GroupChoice]) -> [GroupChoice] {
+        let own = Set([group.id] + arrangement.inside(group.id).map(\.id))
+        return groups.filter { !own.contains($0.id) && $0.id != group.parent }
     }
 
-    /// The ones `row` can go into: not itself, what is in it, or where it is already.
-    func choices(for row: ListRow, of groups: [GroupChoice]) -> [GroupChoice] {
-        guard row.isGroup || row.parent != nil else { return groups }
-        let own = Set(row.isGroup ? [row.id] + arrangement.inside(row.id).map(\.id) : [])
-        return groups.filter { !own.contains($0.id) && $0.id != row.parent }
+    func name(of group: ListRow) -> String { group.name ?? "Group" }
+
+    /// The groups each AI has a place in.
+    var groupsOfEach: [String: Set<String>] {
+        own.rows.reduce(into: [:]) { all, row in if !row.isGroup, let group = row.parent { all[row.key, default: []].insert(group) } }
     }
 
-    func name(of group: ListRow) -> String {
-        guard let helpers = helpers(of: group) else { return group.name ?? "Group" }
-        return "\(helpers.starter) \(helpers.says)"
+    /// All of them have a place in it.
+    func are(_ ids: [String], in group: String) -> Bool {
+        let places = groupsOfEach
+        return ids.allSatisfy { places[own.row(plain($0))?.key ?? plain($0)]?.contains(group) == true }
     }
 
-    /// For an AI with its helpers: its name, and how many there are.
-    func helpers(of group: ListRow) -> (starter: String, says: String)? {
-        guard let starter = group.starter else { return nil }
-        let count = arrangement.inside(group.id).filter { !$0.isGroup }.count - 1
-        return (names[starter] ?? "Somebody", "and \(count) \(count == 1 ? "helper" : "helpers")")
+    /// One press puts them into a group or takes them out of it.
+    func put(_ ids: [String], in group: String, _ yes: Bool) {
+        if yes { return dropped(ids, at: .into(group)) }
+        let keys = ids.map { own.row(plain($0))?.key ?? plain($0) }
+        takeOut(own.rows.filter { !$0.isGroup && $0.parent == group && keys.contains($0.key) }.map(\.id))
     }
 
     /// A tile of an AI with its helpers stands for that AI.
@@ -608,17 +616,24 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         keepShelf()
     }
 
+    /// The service said no, so the helpers stand where they stood.
+    private func back(to before: Set<String>) {
+        shelf.apart = before
+        keepShelf()
+    }
+
     /// The AI that started this one, when the person took it away from there.
     func wayBack(_ id: String) -> GroupChoice? {
-        guard let starter = starters[id], arrangement.row(id)?.parent != AIArrangement.nest + starter else { return nil }
-        return GroupChoice(id: starter, name: names[starter] ?? "Somebody")
+        let id = plain(id)
+        guard let starter = starters[id], parent(of: id) != AIArrangement.nest + starter else { return nil }
+        return GroupChoice(id: starter, name: called[starter] ?? "Somebody")
     }
 
     func goBack(_ ids: [String], to starter: String) {
         let ids = ids.map(plain)
         let before = shelf.apart
         apart(ids, false)
-        send(ids, to: .after(starter)) { $0.shelf.apart = before }
+        send(ids, to: .after(starter)) { $0.back(to: before) }
     }
 
     /// Pinned after the ones that are, or first of those that aren't. The service would put it by the place it once had, which
@@ -635,14 +650,9 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         change("pin", { [weak self] in ["rows": self?.real(ids) ?? ids, "pinned": yes] }) { $0.change(ids) { $0.isPinned = yes } }
     }
 
-    func fold(_ id: String, _ yes: Bool) {
-        if let starter = arrangement.row(id)?.starter {
-            let mark = shelfPlace(starter)
-            if yes { shelf.opened.remove(mark) } else { shelf.opened.insert(mark) }
-            keepShelf()
-            return draw()
-        }
-        change("fold", { [weak self] in ["rows": self?.real([id]) ?? [id], "folded": yes] }) { $0.change([id]) { $0.isFolded = yes } }
+    /// Closed, new AIs stay out of it. A helper still comes with the AI that started it.
+    func close(_ id: String, _ yes: Bool) {
+        change("close", { [weak self] in ["rows": self?.real([id]) ?? [id], "closed": yes] }) { $0.change([id]) { $0.isClosed = yes } }
     }
 
     func rename(_ id: String, _ text: String) {
@@ -681,7 +691,7 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         case .after(let id), .onto(let id): spot = .after(plain(id))
         case .into: break
         }
-        send(own.topmost(ids.map(plain)), to: spot) { $0.shelf.apart = before }
+        send(own.topmost(ids.map(plain)), to: spot) { $0.back(to: before) }
     }
 
     private func send(_ ids: [String], to spot: ReorderSpot<String>, ifNot: @escaping (AIList) -> Void = { _ in }) {
@@ -704,22 +714,21 @@ struct ReadyMadeGroup: Identifiable, Equatable {
 
     /// Makes a group of them, with its name ready to be typed over.
     func group(_ ids: [String]) {
+        let before = shelf.apart
         apart(ids, true)
         let ids = own.topmost(ids.map(plain))
-        let called = ids.compactMap { names[own.row($0)?.key ?? $0] ?? own.row($0)?.name }
-        let name = called.count > 1 ? called.prefix(2).joined(separator: " & ") : "New group"
-        naming = makeGroup(ids, name: name, colour: nextColour, icon: nil)
+        let those = ids.compactMap { called[own.row($0)?.key ?? $0] ?? own.row($0)?.name }
+        let name = those.count > 1 ? those.prefix(2).joined(separator: " & ") : "New group"
+        naming = makeGroup(ids, name: name, colour: nextColour, icon: nil, apart: before)
     }
 
     @discardableResult
-    private func makeGroup(_ ids: [String], name: String, colour: String?, icon: String?) -> String? {
+    private func makeGroup(_ ids: [String], name: String, colour: String?, icon: String?, apart before: Set<String>) -> String? {
         guard !ids.isEmpty else { return nil }
         let id = "new-group-\(UUID().uuidString)"
-        // Folded, as it looks when two tiles have just become one.
         change("group", { [weak self] in
             ["rows": self?.real(ids) ?? ids, "name": name].merging(["colour": colour, "icon": icon].compactMapValues { $0 }) { $1 }
-        }, makes: id) { $0.group(ids, as: ListRow(id: id, isGroup: true, name: name, colour: colour, icon: icon)) }
-        fold(id, true)
+        }, makes: id, ifNot: { $0.back(to: before) }) { $0.group(ids, as: ListRow(id: id, isGroup: true, name: name, colour: colour, icon: icon)) }
         return id
     }
 
@@ -735,6 +744,9 @@ struct ReadyMadeGroup: Identifiable, Equatable {
             apart(arrangement.siblings(of: id).map(plain), true)
             return draw()
         }
+        // The person takes the open one apart, so they step out of it. One that somebody else took away stays chosen: a message
+        // for a few never goes to everybody by itself.
+        if inside == id { goOut() }
         change("ungroup", { [weak self] in ["rows": self?.real([id]) ?? [id]] }) { $0.takeApart(id) }
     }
 
@@ -801,50 +813,137 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         return arrangement.siblings(of: arrangement.row(id)?.parent).filter { here.contains(arrangement.row($0)?.key ?? $0) || arrangement.row($0)?.isGroup == true }
     }
 
-    // MARK: Choosing
+    // MARK: Who hears you
 
-    /// A click chooses one, or lets the only one go. With Command it adds or takes away, with Shift it takes everything
-    /// between the first one and this. `shown` is the list as it reads.
-    func choose(_ id: String, adding: Bool, through: Bool, of shown: [String]) {
-        if through, let from = firstChosen.flatMap(shown.firstIndex), let to = shown.firstIndex(of: id) {
-            chosen = Set(shown[min(from, to)...max(from, to)])
-            return
+    var whoHears: WhoHears { picked.isEmpty ? inside.map(WhoHears.group) ?? .everybody : .ais(picked) }
+
+    private func sayWhoHears() { onWhoHears(whoHears) }
+
+    /// The same in words, for the field: "Message …".
+    var hearersByName: String {
+        switch whoHears {
+        case .everybody: return "everyone"
+        case .group(let id): return arrangement.row(id).map(name) ?? "the group"
+        case .ais(let keys): return keys.count > 3 ? "\(keys.count) AIs" : ListFormatter.localizedString(byJoining: keys.map { called[$0] ?? "somebody" })
         }
-        firstChosen = id
-        if adding { chosen.formSymmetricDifference([id]) } else { chosen = chosen == [id] ? [] : [id] }
     }
 
-    func chooseNone() { chosen = [] }
+    /// Why nobody would hear a message now. To the service, nobody means everybody, so it may not go there.
+    var nobodyHears: String? {
+        guard whoHears != .everybody, hearers.isEmpty else { return nil }
+        guard case .ais(let keys) = whoHears else { return inside.flatMap(arrangement.row) == nil ? "That group isn't there any more." : "Nobody's in \(hearersByName) right now." }
+        return keys.count == 1 ? "\(hearersByName) isn't here right now." : "None of them is here right now."
+    }
 
-    /// The chosen ones as they read, and of a group everybody in it who is here.
-    var chosenAIs: [String] {
-        let here = Set(present)
-        let groups = chosen.filter { arrangement.row($0)?.isGroup == true }
-        let all = chosen.union(groups.flatMap { arrangement.inside($0).map(\.id) })
+    /// By their keys. Nobody, when everybody hears you, and when nobody who was chosen is here.
+    var hearers: [String] { hearers(among: Set(present)) }
+
+    func hearers(among here: Set<String>) -> [String] {
+        guard picked.isEmpty else { return picked.filter(here.contains) }
+        return inside.map { self.here(in: $0, among: here) } ?? []
+    }
+
+    /// The same by the ids of those who are here at this very moment. Nil when it is for somebody and none of them is.
+    func ids(among actors: [ActorSeen]) -> [String]? {
+        guard whoHears != .everybody else { return [] }
+        let ais = Self.keyed(actors)
+        let hear = Set(hearers(among: Set(ais.map(\.key))))
+        let ids = ais.filter { hear.contains($0.key) }.map(\.actor.id)
+        return ids.isEmpty ? nil : ids
+    }
+
+    /// Helpers that stand with the AI that started them, so nobody sees them as one more.
+    var helpersHere: Int {
+        let alone = Set(arrangement.rows.filter(standsAlone).map(\.key))
+        return present.filter { starters[$0] != nil && !alone.contains($0) }.count
+    }
+
+    /// An AI, and not a helper beside the one that started it, however far down.
+    private func standsAlone(_ row: ListRow) -> Bool {
+        guard !row.isGroup, let around = row.parent.flatMap(arrangement.row), let starter = around.starter else { return !row.isGroup }
+        return starter == row.id && around.parent.flatMap(arrangement.row)?.starter == nil
+    }
+
+    /// Everybody in a group who is here, however deep, each once. A helper hears it from the AI that started it.
+    func here(in group: String) -> [String] { here(in: group, among: Set(present)) }
+
+    private func here(in group: String, among here: Set<String>) -> [String] {
         var seen = Set<String>()
-        return arrangement.rows.filter { all.contains($0.id) && here.contains($0.key) && seen.insert($0.key).inserted }.map(\.key)
+        return arrangement.inside(group).filter { standsAlone($0) && here.contains($0.key) && seen.insert($0.key).inserted }.map(\.key)
+    }
+
+    /// One press goes into a group, and everybody in it hears you. The same press goes out again.
+    func press(group: String) {
+        if inside == group, picked.isEmpty { return goOut() }
+        search = nil
+        inside = group
+        picked = []
+    }
+
+    private func goOut() {
+        inside = inside.flatMap(arrangement.row)?.parent
+    }
+
+    /// A press picks one, or lets the only one go. Whoever was looked for is picked, never let go. With Command it adds or takes away, with Shift it takes everybody between
+    /// the first one and this. `shown` is who stands there, as it reads.
+    func press(ai key: String, adding: Bool = false, through: Bool = false, of shown: [String] = []) {
+        if through, let from = firstPicked.flatMap(shown.firstIndex), let to = shown.firstIndex(of: key) {
+            picked = Array(shown[min(from, to)...max(from, to)])
+            return
+        }
+        firstPicked = key
+        if adding { picked = picked.contains(key) ? picked.filter { $0 != key } : picked + [key] } else {
+            // Somebody who isn't in the open group stands outside of it.
+            if let group = inside, !arrangement.inside(group).contains(where: { $0.key == key }) { inside = nil }
+            picked = picked == [key] && search == nil ? [] : [key]
+        }
+    }
+
+    /// Everybody hears you again.
+    func letGo() {
+        inside = nil
+        picked = []
+    }
+
+    /// The person sent this one away.
+    func letGo(of key: String) {
+        if picked.contains(key) { picked.removeAll { $0 == key } }
+    }
+
+    /// Somebody else chose who hears you: the field, or the voice.
+    func hears(_ keys: [String]) {
+        guard Set(keys) != Set(hearers) || (keys.isEmpty && whoHears != .everybody) else { return }
+        if keys.isEmpty { return letGo() }
+        picked = inside.map { Set(here(in: $0)) == Set(keys) } == true ? [] : keys
     }
 
     // MARK: Dragging
 
-    private func goingAlong(with id: String) -> [String] {
-        guard isWhole, chosen.contains(id) else { return [id] }
-        return arrangement.topmost(arrangement.rows.map(\.id).filter(chosen.contains))
+    /// Whoever was picked goes along with one of them.
+    func goingAlong(with id: String) -> [String] {
+        let key = arrangement.row(plain(id))?.key ?? plain(id)
+        guard picked.contains(key) else { return [id] }
+        return [id] + picked.filter { $0 != key }.compactMap { arrangement.row(AIArrangement.nest + $0)?.id ?? arrangement.row($0)?.id }
     }
 
     private func takes(_ ids: [String], onto row: ReorderRow<String>) -> Bool {
         switch row.kind {
-        case .group where arrangement.row(row.id)?.starter != nil: return !ids.contains { arrangement.row($0)?.isGroup == true }
-        case .group, .offer: return true
+        case .group, .offer: return !ids.allSatisfy { parent(of: $0) == row.id }
         case .thing: return !ids.contains { id in arrangement.row(id).map { $0.isGroup && $0.starter == nil } ?? false }
         case .end: return false
         }
     }
 
+    /// The group a row is in. An AI and its helpers stand together in one that nobody made.
+    func parent(of id: String) -> String? {
+        let parent = arrangement.row(id)?.parent
+        return parent == AIArrangement.nest + id ? parent.flatMap(arrangement.row)?.parent : parent
+    }
+
     /// What letting go does, and a menu that says the same in words.
     func dropped(_ ids: [String], at spot: ReorderSpot<String>) {
         switch spot {
-        case .onto(let id) where ids.allSatisfy { starters[plain($0)] == id }: goBack(ids, to: id)
+        case .onto(let id) where ids.allSatisfy { starters[plain($0)] == plain(id) }: goBack(ids, to: plain(id))
         case .onto(let id): group([id] + ids)
         case .into(let id?) where arrangement.row(id)?.starter != nil: dropped(ids, at: .onto(plain(id)))
         case .into(let id?) where id.hasPrefix(Self.offer): use(String(id.dropFirst(Self.offer.count)), for: ids)
@@ -863,22 +962,18 @@ struct ReadyMadeGroup: Identifiable, Equatable {
         }
     }
 
-    /// The ones that are neither used nor put away.
+    /// The ones that aren't there yet.
     var offers: [ReadyMadeGroup] {
         let there = Set(arrangement.rows.flatMap { [$0.id, realIDs[$0.id] ?? $0.id] })
-        return ReadyMadeGroup.all.filter { !shelf.away.contains($0.id) && !(shelf.used[shelfPlace($0.id)].map(there.contains) ?? false) }
+        return ReadyMadeGroup.all.filter { !(shelf.used[shelfPlace($0.id)].map(there.contains) ?? false) }
     }
 
     func use(_ id: String, for ids: [String]) {
         guard let ready = ReadyMadeGroup.all.first(where: { $0.id == id }) else { return }
+        let before = shelf.apart
         apart(ids, true)
         let ids = own.topmost(ids.map(plain))
-        shelf.used[shelfPlace(id)] = makeGroup(ids, name: ready.name, colour: ready.colour, icon: ready.icon)
-    }
-
-    func putAway(_ id: String) {
-        moving { _ = shelf.away.insert(id) }
-        keepShelf()
+        shelf.used[shelfPlace(id)] = makeGroup(ids, name: ready.name, colour: ready.colour, icon: ready.icon, apart: before)
     }
 
     private func keepShelf() {

@@ -9,6 +9,10 @@ public struct FaceCutOut: Equatable {
     var round: CGFloat
     var edge: CGFloat
     var colour: Color
+
+    public init(longest: CGFloat, round: CGFloat, edge: CGFloat, colour: Color) {
+        (self.longest, self.round, self.edge, self.colour) = (longest, round, edge, colour)
+    }
 }
 
 /// A picture with nothing in it but its character, so the character can stand on its own.

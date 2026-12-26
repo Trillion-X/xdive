@@ -754,6 +754,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var parent: String?
     /// Every connection its chat has, and `id` is the one in use. One that xdive starts anew for each answer has another each time.
     public var connections: [String]?
+    /// Whether it is working right now, or resting. Nil when nobody can tell.
+    public var atWork: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -784,6 +786,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         case character
         case parent
         case connections
+        case atWork = "at_work"
     }
 
     /// Resolved call status: explicit `on_call` when provided by the brain, else inferred from live socket id or speech.
@@ -820,7 +823,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         hasStreamSlot: Bool? = nil,
         character: String? = nil,
         parent: String? = nil,
-        connections: [String]? = nil
+        connections: [String]? = nil,
+        atWork: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -850,6 +854,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.character = character
         self.parent = parent
         self.connections = connections?.sorted()
+        self.atWork = atWork
     }
 
     public init(from decoder: Decoder) throws {
@@ -882,6 +887,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.character = try c.decodeIfPresent(String.self, forKey: .character)
         self.parent = try c.decodeIfPresent(String.self, forKey: .parent)
         self.connections = try c.decodeIfPresent([String].self, forKey: .connections)?.sorted()
+        self.atWork = try c.decodeIfPresent(Bool.self, forKey: .atWork)
     }
 }
 

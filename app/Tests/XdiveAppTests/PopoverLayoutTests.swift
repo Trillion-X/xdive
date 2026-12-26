@@ -89,7 +89,7 @@ import XdiveCore
     task.steps = (1...60).map { Step(id: String($0), line: "test", text: "Step \($0)", status: .done) }
     state.tasks = [task]
     let tall = try await settleOverflow()
-    #expect(abs(tall.height - compactLimit) <= 1, "never taller than the compact 420 pt ceiling")
+    #expect(abs(tall.height - compactLimit) <= 1, "never taller than the compact 420 pt ceiling (\(tall.height))")
     let scroll = try #require(scrollView(in: host.view))
     let document = try #require(scroll.documentView)
     document.scrollToVisible(CGRect(x: 0, y: document.frame.maxY - 1, width: 1, height: 1))
@@ -143,7 +143,8 @@ import XdiveCore
     let expandedSize = expandedHost.preferredContentSize
     #expect(collapsedSize.width == PopoverView.fixedWidth)
     #expect(expandedSize.width == PopoverView.fixedWidth)
-    #expect(collapsedSize.height <= 360, "default popover with collapsed steps must stay airy and compact (\(collapsedSize.height) pt)")
+    // Three AIs stand below each other now, each with its name and what it's about.
+    #expect(collapsedSize.height <= PopoverView.maxCompactHeight, "default popover with collapsed steps must stay airy and compact (\(collapsedSize.height) pt)")
     #expect(expandedSize.height > collapsedSize.height + 100, "expanding the 5-step trace should reveal all step rows (\(expandedSize.height) vs \(collapsedSize.height))")
 }
 
@@ -372,7 +373,7 @@ private final class StubLoginItemService: LoginItemService {
     #expect(boundedHost.preferredContentSize.width <= PopoverView.fixedWidth + 0.5,
             "bounded popover width overflowed \(Int(PopoverView.fixedWidth))pt: \(boundedHost.preferredContentSize.width)")
     #expect(boundedHost.view.frame.width <= PopoverView.fixedWidth + 0.5)
-    #expect(boundedHost.preferredContentSize.height <= PopoverView.maxCompactHeight)
+    #expect(boundedHost.preferredContentSize.height <= PopoverView.maxListHeight)
 }
 
 private final class StubHandsFreeMic: MicrophoneStreaming {
@@ -654,7 +655,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 }
 
 @MainActor
-@Test func teammatesScrollStripIsEquatableAndIsolatedFromMicLevelUpdates() throws {
+@Test func onlyPickingAnAIChangesItsRowWhileTheMicRuns() throws {
     _ = NSApplication.shared
     let suite = "ai.xdive.popover-scroll-isolation-tests.\(UUID().uuidString)"
     let store = try #require(UserDefaults(suiteName: suite))
@@ -671,28 +672,15 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
         ActorSeen(id: "proc:cursor:2", name: "Cursor · xdive", voice: nil, working_on: "Editing", speaking: false, provider: "cursor", on_call: false),
     ]
 
-    let strip = ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
-    let before = TeammatesScrollStripView(
-        visible: strip.visible,
-        overflowCount: strip.overflowCount,
-        connectedNames: state.connectedActorNames,
-        attentionActorID: nil,
-        focusedActorID: nil,
-        shotStatic: false,
-        hasOpenIn: true,
-        hasMessage: true,
-        hasInvite: true,
-        hasLeave: true,
-        hasRename: true,
-        onTap: { _ in },
-        onOpenIn: { _ in },
-        onMessage: { _ in },
-        onInvite: { _ in },
-        onLeave: { _ in },
-        onRename: { _ in }
-    )
-
-    // Driving live mic levels & bands on BuddyModel does NOT mutate AppState or invalidate TeammatesScrollStripView.
+    func rows() -> [AIRoomsRow] {
+        let visible = ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames).visible
+        return AIList.keyed(visible).map { key, actor in
+            var ai = AIInList(key: key, actor: actor, face: actor.id)
+            ai.isPicked = state.aiList.picked.contains(key)
+            return AIRoomsRow(thing: .ai(ai), side: .whole, measure: AIRoomsMeasure(width: 328))
+        }
+    }
+    let before = rows()
     var appStateMutations = 0
     let cancellable = state.objectWillChange.sink { _ in appStateMutations += 1 }
     defer { cancellable.cancel() }
@@ -705,48 +693,11 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     #expect(appStateMutations == 0, "live mic level updates must never trigger AppState objectWillChange")
     #expect(state.overlay.model.audioMeter.level > 0.70)
 
-    let after = TeammatesScrollStripView(
-        visible: strip.visible,
-        overflowCount: strip.overflowCount,
-        connectedNames: state.connectedActorNames,
-        attentionActorID: nil,
-        focusedActorID: nil,
-        shotStatic: false,
-        hasOpenIn: true,
-        hasMessage: true,
-        hasInvite: true,
-        hasLeave: true,
-        hasRename: true,
-        onTap: { _ in },
-        onOpenIn: { _ in },
-        onMessage: { _ in },
-        onInvite: { _ in },
-        onLeave: { _ in },
-        onRename: { _ in }
-    )
-    #expect(before == after, "TeammatesScrollStripView must remain Equatable-equal across mic ticks and new closures")
-
-    // Changing focusedActorID cleanly breaks equality so selection updates immediately.
-    let focused = TeammatesScrollStripView(
-        visible: strip.visible,
-        overflowCount: strip.overflowCount,
-        connectedNames: state.connectedActorNames,
-        attentionActorID: nil,
-        focusedActorID: "present:mcp_neon",
-        shotStatic: false,
-        hasOpenIn: true,
-        hasMessage: true,
-        hasInvite: true,
-        hasLeave: true,
-        hasRename: true,
-        onTap: { _ in },
-        onOpenIn: { _ in },
-        onMessage: { _ in },
-        onInvite: { _ in },
-        onLeave: { _ in },
-        onRename: { _ in }
-    )
-    #expect(before != focused)
+    #expect(before == rows())
+    let first = try #require(before.first)
+    state.aiList.press(ai: first.id)
+    let after = rows()
+    #expect(first != after.first && before.dropFirst() == after.dropFirst())
 }
 
 @MainActor
@@ -822,50 +773,40 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 
 @MainActor
 @Test func multiTargetActorSelectionSupportsSingleSubsetAndAllModes() throws {
-    // 1. Plain click targets 1 actor; clicking same sole target clears back to ALL (`[]`)
-    let s1 = TeammatesSelection.apply(tappedID: "a", currentTargets: [], additive: false)
-    #expect(s1 == ["a"])
-    let s2 = TeammatesSelection.apply(tappedID: "a", currentTargets: s1, additive: false)
-    #expect(s2.isEmpty)
+    let actors = people("Ada", "Boris", "Cleo")
+    let list = AIList()
+    list.know(actors)
+    let keys = AIList.keyed(actors).map(\.key)
+    list.press(ai: keys[0])
+    #expect(list.hearers == [keys[0]])
+    list.press(ai: keys[0])
+    #expect(list.whoHears == .everybody)
+    list.press(ai: keys[0])
+    list.press(ai: keys[2], through: true, of: keys)
+    #expect(list.hearers == keys)
+    list.press(ai: keys[1], adding: true)
+    #expect(list.hearers == [keys[0], keys[2]])
 
-    // 2. Shift/Cmd additive click toggles N×N subsets cleanly
-    let m1 = TeammatesSelection.apply(tappedID: "b", currentTargets: ["a"], additive: true)
-    #expect(m1 == ["a", "b"])
-    let m2 = TeammatesSelection.apply(tappedID: "c", currentTargets: m1, additive: true)
-    #expect(m2 == ["a", "b", "c"])
-    let m3 = TeammatesSelection.apply(tappedID: "b", currentTargets: m2, additive: true)
-    #expect(m3 == ["a", "c"])
-
-    // 3. Pruning removes dissolved actors while preserving order
-    #expect(TeammatesSelection.prune(["a", "b", "c"], keeping: ["c", "a"]) == ["a", "c"])
-
-    // 4. Control payload uses `set_targeted_actors` with `targeted_actor_ids` (`[]` = ALL)
     let allPayload = PopoverView.syncTargetedActorsPayload([])
     #expect(allPayload["op"] as? String == "set_targeted_actors")
     #expect((allPayload["targeted_actor_ids"] as? [String]) == [])
 
-    let subsetPayload = PopoverView.syncTargetedActorsPayload(["a", "c"])
-    #expect((subsetPayload["targeted_actor_ids"] as? [String]) == ["a", "c"])
+    let ids = list.hearers.compactMap { key in actors.first { AIList.key(of: $0) == key }?.id }
+    let subsetPayload = PopoverView.syncTargetedActorsPayload(ids)
+    #expect((subsetPayload["targeted_actor_ids"] as? [String]) == ["Ada", "Cleo"])
 
-    // 5. MultiTargetActorDetailStrip renders cleanly within the 328pt popover interior
-    let targets = [
-        ActorSeen(id: "a", name: "Neon", voice: "af_bella", working_on: "Coordinating", speaking: false, provider: "antigravity", on_call: true),
-        ActorSeen(id: "b", name: "Flefil · Popover", voice: "af_nova", working_on: "Testing", speaking: false, provider: "antigravity", on_call: false),
-    ]
-    let stripView = MultiTargetActorDetailStrip(
-        actors: targets,
-        messageExpanded: .constant(true),
-        onSendMessage: { _, _ in true },
-        onTargetAll: {}
-    )
-    .frame(width: 328)
-    .environment(\.colorScheme, .dark)
-    .environment(\.livingAvatarStatic, true)
-    let renderer = ImageRenderer(content: stripView)
+    let view = TeammatesView(actors: actors, list: list, width: 328)
+        .frame(width: 328)
+        .environment(\.popoverShotStatic, true)
+        .environment(\.colorScheme, .dark)
+        .environment(\.livingAvatarStatic, true)
+    let renderer = ImageRenderer(content: view)
     renderer.scale = 2
     let cg = try #require(renderer.cgImage)
     #expect(cg.width == 656)
-    #expect(cg.height > 60)
+    #expect(cg.height == Int(2 * AIRoomsMeasure.row) * actors.count)
+    list.know(Array(actors.dropFirst()))
+    #expect(list.hearers == [keys[2]] && list.picked == [keys[0], keys[2]])
 }
 
 @MainActor
