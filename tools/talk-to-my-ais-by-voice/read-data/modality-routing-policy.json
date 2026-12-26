@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "about": "Open DATA modality routing and voice capture policy. Evaluates live-stream vs turn-based compatibility purely via capabilities, modalities, and open harness_kind strings — zero closed vendor enums.",
+  "about": "Open DATA modality routing and voice capture policy. Evaluates live-stream vs turn-based compatibility purely via capabilities, modalities, and open harness_kind strings — zero closed vendor enums. Who talks hands free is heard by the first of `hands_free_modes` that fits everybody they talk to: `live_duplex` for AIs that listen and speak at the same time, `turn_talk` as soon as one of them gets a whole message and answers afterwards.",
   "live_stream_capability_predicates": {
     "capabilities_any": [
       "continuous_listen",
@@ -81,6 +81,7 @@
     ],
     "default_true_when_empty": true
   },
+  "hands_free_modes": ["live_duplex", "turn_talk"],
   "capture_modes": {
     "live_duplex": {
       "vad_auto_endpoint": true,
@@ -127,6 +128,8 @@
       "over_after_ms": 600,
       "unsure_after_ms": 1400,
       "incomplete_hold_ms": 4000,
+      "closes_after_quiet_s": 300,
+      "closes_without_a_word_s": 60,
       "filler_only_drop_list": ["um", "uh", "hmm", "hm"]
     }
   },

@@ -1232,66 +1232,16 @@ pub fn dispatch_op(
                     "engine": "rust",
                 }));
             }
-            let modality = req
-                .get("modality")
-                .and_then(|v| v.as_str())
-                .unwrap_or("text");
-            let invoke_bridge = req
-                .get("invoke_bridge")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            // What an AI sends stands under its name, and reaches the others as its words, not as the person's.
-            let from = client.filter(|_| crate::surfaces_party::is_an_ai(client)).map(|ai| state.who(ai).map_or_else(|| "Another AI".to_string(), |who| who.call_name));
-            let (words, modality) = match &from {
-                Some(name) => (crate::wake::words_of_an_ai(name, text), crate::wake::FROM_AN_AI),
-                None => (text.to_string(), modality),
+            let said = crate::said::Said {
+                text,
+                modality: req.get("modality").and_then(|v| v.as_str()).unwrap_or("text"),
+                from: client,
+                event_id: None,
+                for_all: !had_explicit_targets,
+                wakes: req.get("invoke_bridge").and_then(|v| v.as_bool()).unwrap_or(true),
+                answered: false,
             };
-            let mut ev = Map::new();
-            ev.insert("actor_id".to_string(), Value::String(client.unwrap_or("actor:person").to_string()));
-            ev.insert("actor_name".to_string(), Value::String(from.clone().unwrap_or_else(|| "You".to_string())));
-            ev.insert("mine".to_string(), Value::Bool(from.is_none()));
-            ev.insert("modality".to_string(), Value::String(modality.to_string()));
-            ev.insert("text".to_string(), Value::String(text.to_string()));
-            ev.insert("partial".to_string(), Value::Bool(false));
-            let _ = state.append_or_update_desk_event(&ev);
-            let dispatched = if allowed_targets.is_empty() { Vec::new() } else { state.tell(&words, &allowed_targets, invoke_bridge.then_some(modality)) };
-            let unreachable: Vec<&Value> = dispatched.iter().filter(|r| r["mode"] == "setup_required").collect();
-            let delivered = unreachable.len() < allowed_targets.len();
-            let problem = unreachable.first().map(|r| {
-                let names = state.list_actors(None);
-                let who = names["actors"]
-                    .as_array()
-                    .and_then(|rows| crate::chats::who_is(rows, r["actor_id"].as_str().unwrap_or(""))?["name"].as_str())
-                    .unwrap_or("This AI");
-                match r["reason"].as_str() {
-                    Some("binary_not_found") => format!("{who} didn't get this: its command isn't on this computer."),
-                    Some("no_command") => format!("{who} didn't get this: it has no command to run."),
-                    _ => format!("{who} didn't get this: its voice server isn't connected."),
-                }
-            });
-            state.broadcast_ws(&json!({
-                "type": "room:message_delivered",
-                "text": text,
-                "modality": modality,
-                "broadcast": !had_explicit_targets,
-                "delivered": delivered,
-                "targets": allowed_targets,
-                "target_count": allowed_targets.len(),
-                "dispatched_count": dispatched.len(),
-                "error": problem,
-            }));
-            let mut resp = json!({
-                "ok": true,
-                "delivered": delivered,
-                "targets": allowed_targets,
-                "target_count": allowed_targets.len(),
-                "dispatched": dispatched,
-                "dispatched_count": dispatched.len(),
-                "engine": "rust",
-            });
-            if let Some(problem) = problem {
-                resp["error"] = json!(problem);
-            }
+            let mut resp = state.hand_over(&said, &allowed_targets);
             if !skipped_kicked.is_empty() {
                 resp["skipped_kicked"] = json!(skipped_kicked);
             }

@@ -17,7 +17,7 @@ use crate::voice::clause_fsm::{
     SPECULATIVE_TAINT_TAG,
 };
 use crate::voice::ring_buffer::{RING_CAPACITY_SAMPLES, SMART_TURN_WINDOW_SAMPLES};
-use crate::voice::turn_pipeline::{ends_a_sentence, route_voice_turn};
+use crate::voice::turn_pipeline::{ends_a_sentence, route_what_was_said_to};
 use crate::ws::{owner_proof, read_ws_frame_ex, send_ws_close, write_ws_frame, WsFrameEx};
 use crate::voice::clause_fsm::TurnCancelToken;
 use realtime::{
@@ -319,6 +319,10 @@ fn emit_user_partial_transcript(
     true
 }
 
+fn say_it_listens_again(tx: &SessionOutboundTx, session_id: &str, started: Instant, why: &str) {
+    send_envelope(tx, "computer.label.updated", Some(session_id), started, json!({ "label": "Listening", "detail": why }));
+}
+
 /// Emit the authoritative finalized user transcript (`partial: false, final: true`) with
 /// monotonic `utterance_epoch` and `turn_seq` strictly BEFORE any agent reply for this turn.
 fn emit_user_final_transcript(
@@ -375,11 +379,9 @@ fn execute_queued_turn(
     if !queue.clear_cancel_if_current(job.queue_epoch, barge_in_cancel) {
         return;
     }
-    // Lone filler guard in live_duplex ("so", "um", "uh"): classify as stay_quiet before
+    // Lone filler guard ("um", "uh", whatever the row of its mode lets go): classify as stay_quiet before
     // emitting any user transcript or waking any peer!
-    if job.capture_mode.eq_ignore_ascii_case("live_duplex")
-        && state.is_lone_filler_in_live_duplex(&job.text)
-    {
+    if state.is_lone_filler(&job.capture_mode, &job.text) {
         send_envelope(
             tx,
             "coordinator:silent_ack",
@@ -398,6 +400,7 @@ fn execute_queued_turn(
             "session_id": job.session_id,
             "turn_id": job.turn_id,
         }));
+        say_it_listens_again(tx, &job.session_id, started, "lone_filler");
         return;
     }
     if let Some(ref user_text) = job.user_transcript_to_emit {
@@ -998,6 +1001,23 @@ fn stream_key_from_data(data: &Value) -> String {
         .to_string()
 }
 
+/// Whoever begins to talk up to a second before they click means whom they click. The 300 ms before the first word are in it, too.
+const WITH_THE_CLICK_SAMPLES: usize = 1_300 * 16;
+
+/// Somebody talks hands free. The table says how they are heard, by whom they have chosen, and that can change at any time.
+struct HandsFree {
+    /// Whom they had chosen when it was last looked at, and when that was.
+    chosen: Vec<String>,
+    looked: Instant,
+    /// When the open thought was said, once they've clicked somebody else before it was over.
+    said: Option<Instant>,
+    /// Since when nobody says anything, and whether anything has been said at all.
+    quiet: Instant,
+    spoken: bool,
+    /// After how much quiet it closes: before the first thought, and later. Never, where the row of the mode has no number.
+    closes: [Option<Duration>; 2],
+}
+
 struct SessionRuntimeState {
     session_id: String,
     /// What this connection shows: the person's screen, or one AI's own desktop.
@@ -1031,6 +1051,7 @@ struct SessionRuntimeState {
     early_pause_busy: Arc<AtomicBool>,
     last_dictation_preview_at: Option<Instant>,
     dictation_preview_busy: Arc<AtomicBool>,
+    hands_free: Option<HandsFree>,
 }
 
 /// Entrypoint called by `ws.rs` after RFC 6455 HTTP 101 upgrade on `/v1/session`.
@@ -1220,6 +1241,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         early_pause_busy: Arc::new(AtomicBool::new(false)),
         last_dictation_preview_at: None,
         dictation_preview_busy: Arc::new(AtomicBool::new(false)),
+        hands_free: None,
     };
 
     voice_rt.register_session(&sess.session_id);
@@ -1403,6 +1425,118 @@ fn show_voices_the_screen(state: &DaemonState, voices: &PeerStreamsMap, paused: 
     }
 }
 
+/// Takes the row of the table for somebody who talks hands free, by whom they have chosen or, with nobody chosen, by who is here. The app
+/// is told when it is another one.
+fn listen_hands_free(state: &DaemonState, sess: &mut SessionRuntimeState, audio_cap: &mut AudioCapturePipeline, tx: &SessionOutboundTx, started: Instant) -> bool {
+    let Some(hands) = sess.hands_free.as_mut() else { return false };
+    let mode = state.hands_free_mode();
+    let row = state.capture_mode(&mode);
+    hands.closes = ["closes_without_a_word_s", "closes_after_quiet_s"].map(|after| row[after].as_u64().map(Duration::from_secs));
+    let is_another = mode != audio_cap.capture_mode();
+    if is_another {
+        audio_cap.set_capture_mode(&mode);
+        send_envelope(tx, "audio.mode.updated", Some(&sess.session_id), started, json!({ "mode": mode }));
+    }
+    is_another
+}
+
+/// Before each piece of sound from somebody who talks hands free: have they clicked somebody else, or left?
+fn follow_the_person(
+    state: &Arc<DaemonState>,
+    sess: &mut SessionRuntimeState,
+    audio_cap: &mut AudioCapturePipeline,
+    turn_queue: &Arc<SessionTurnQueue<QueuedTurn>>,
+    tx: &SessionOutboundTx,
+    started: Instant,
+) {
+    let Some(hands) = sess.hands_free.as_mut() else { return };
+    let chosen = state.targeted_actor_ids_snapshot();
+    if chosen != hands.chosen {
+        // What they had been saying is for whom they had chosen until now. A word that comes together with the click is for the new one.
+        if audio_cap.is_active() && !hands.chosen.is_empty() && audio_cap.buffered_samples() > WITH_THE_CLICK_SAMPLES {
+            hands.said.get_or_insert(hands.looked);
+        }
+        hands.chosen = chosen;
+        let over = if hands.said.is_some() && audio_cap.is_in_a_pause() { audio_cap.flush() } else { None };
+        if let Some(thought) = over {
+            thought_is_over(state, sess, audio_cap, turn_queue, tx, started, thought, false);
+        }
+        listen_hands_free(state, sess, audio_cap, tx, started);
+    }
+    let Some(hands) = sess.hands_free.as_mut() else { return };
+    let was_away = hands.looked.elapsed() > Duration::from_secs(2); // the microphone was muted
+    hands.looked = Instant::now();
+    if was_away || audio_cap.is_active() || state.tts_echo().is_playing_or_grace() {
+        hands.quiet = hands.looked;
+    } else if hands.closes[usize::from(hands.spoken)].is_some_and(|after| hands.quiet.elapsed() >= after) {
+        hands.quiet = hands.looked;
+        audio_cap.reset();
+        send_envelope(tx, "live.state", Some(&sess.session_id), started, json!({ "on": false, "reason": "quiet" }));
+    }
+}
+
+/// What was dictated is turned into words for the field the person writes in. They send it.
+fn write_it_down(state: &Arc<DaemonState>, sess: &mut SessionRuntimeState, tx: &SessionOutboundTx, started: Instant, pcm_16k: Vec<i16>, auto_send: bool) {
+    send_envelope(tx, "input.audio.ended", Some(&sess.session_id), started, json!({ "mode": "turn_dictate" }));
+    let utt_epoch = sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut fsm) = sess.clause_fsm.lock() {
+        fsm.reset();
+    }
+    let (state, tx, session_id) = (Arc::clone(state), tx.clone(), sess.session_id.clone());
+    let _ = thread::Builder::new().name("xdive-dictation-final".to_string()).spawn(move || {
+        let text = state.voice_runtime().transcribe_16k(&pcm_16k).map(|heard| heard.text.trim().to_string()).unwrap_or_default();
+        send_envelope(&tx, "dictation.final", Some(&session_id), started, json!({ "text": text, "auto_send": auto_send, "utterance_epoch": utt_epoch }));
+    });
+}
+
+/// A thought is over. It is turned into words and goes to whom it was said. Who `let_go` themselves is told so in any case, else only when
+/// xdive wasn't talking.
+#[allow(clippy::too_many_arguments)]
+fn thought_is_over(
+    state: &Arc<DaemonState>,
+    sess: &mut SessionRuntimeState,
+    audio_cap: &AudioCapturePipeline,
+    turn_queue: &Arc<SessionTurnQueue<QueuedTurn>>,
+    tx: &SessionOutboundTx,
+    started: Instant,
+    thought: VadEvent,
+    let_go: bool,
+) {
+    let VadEvent::End { pcm_16k, vad_end_ms, captured_during_tts, clip_rms, .. } = thought else { return };
+    cancel_active_interjection(&sess.active_interjection_cancel, "vad_end");
+    let utt_epoch = sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut fsm) = sess.clause_fsm.lock() {
+        fsm.reset();
+    }
+    let captured_during_tts = captured_during_tts && !audio_cap.last_end_was_barge_in();
+    if let_go || !captured_during_tts {
+        send_envelope(tx, "input.audio.ended", Some(&sess.session_id), started, json!({ "mode": audio_cap.capture_mode() }));
+        send_envelope(tx, "live.activity", Some(&sess.session_id), started, json!({ "who": "user", "active": false }));
+    }
+    let said = sess.hands_free.as_mut().and_then(|hands| {
+        hands.spoken = true;
+        hands.said.take()
+    });
+    spawn_audio_turn_worker(
+        Arc::clone(state),
+        sess.session_id.clone(),
+        audio_cap.capture_mode().to_string(),
+        sess.voice_override.clone(),
+        sess.synthesize_only_tts,
+        pcm_16k,
+        said.unwrap_or_else(Instant::now),
+        vad_end_ms,
+        captured_during_tts,
+        clip_rms,
+        sess.pressed_to_talk,
+        utt_epoch,
+        Arc::clone(&sess.spec_ledger),
+        turn_queue.reserve(),
+        tx.clone(),
+        started,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_binary_frame(
     bytes: &[u8],
@@ -1445,7 +1579,9 @@ fn handle_binary_frame(
         return;
     }
 
-    let active_transports = all_live_peer_transports(&sess.peer_streams);
+    follow_the_person(state, sess, audio_cap, turn_queue, tx, started);
+    // What is said to an AI that takes turns is turned into words here, and no live connection hears it.
+    let active_transports = if audio_cap.is_heard_live() { all_live_peer_transports(&sess.peer_streams) } else { Vec::new() };
     if !active_transports.is_empty() {
         sess.audio_seq = sess.audio_seq.wrapping_add(1);
         for transport in active_transports {
@@ -1568,6 +1704,12 @@ fn handle_binary_frame(
                 if let Ok(mut fsm) = sess.clause_fsm.lock() {
                     fsm.on_speech_start(new_epoch, during_tts);
                 }
+                if let Some(hands) = sess.hands_free.as_mut() {
+                    hands.said = None;
+                    if hands.chosen.is_empty() {
+                        listen_hands_free(state, sess, audio_cap, tx, started); // somebody may have come or gone
+                    }
+                }
                 // NEVER kill Kokoro playback on raw VadEvent::Start (90 ms)!
                 // While TTS is playing or in its echo-suppression grace window, suppress Start
                 // completely so Mac speaker output never self-kills Kokoro mid-word.
@@ -1659,54 +1801,8 @@ fn handle_binary_frame(
                     state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "voice_barge_in" }));
                 }
             }
-            VadEvent::End {
-                pcm_16k,
-                vad_end_ms,
-                captured_during_tts,
-                clip_rms,
-                ..
-            } => {
-                cancel_active_interjection(&sess.active_interjection_cancel, "vad_end");
-                let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
-                sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
-                if let Ok(mut fsm) = sess.clause_fsm.lock() {
-                    fsm.reset();
-                }
-                let barge_in_utterance = audio_cap.last_end_was_barge_in();
-                if !captured_during_tts || barge_in_utterance {
-                    send_envelope(
-                        tx,
-                        "input.audio.ended",
-                        Some(&sess.session_id),
-                        started,
-                        json!({}),
-                    );
-                    send_envelope(
-                        tx,
-                        "live.activity",
-                        Some(&sess.session_id),
-                        started,
-                        json!({ "who": "user", "active": false }),
-                    );
-                }
-                let ticket = turn_queue.reserve();
-                spawn_audio_turn_worker(
-                    Arc::clone(state),
-                    sess.session_id.clone(),
-                    sess.voice_override.clone(),
-                    sess.synthesize_only_tts,
-                    pcm_16k,
-                    vad_end_ms,
-                    captured_during_tts && !barge_in_utterance,
-                    clip_rms,
-                    sess.pressed_to_talk,
-                    utt_epoch,
-                    Arc::clone(&sess.spec_ledger),
-                    ticket,
-                    tx.clone(),
-                    started,
-                );
-            }
+            VadEvent::End { pcm_16k, .. } if audio_cap.is_turn_dictate() => write_it_down(state, sess, tx, started, pcm_16k, false),
+            thought @ VadEvent::End { .. } => thought_is_over(state, sess, audio_cap, turn_queue, tx, started, thought, false),
         }
     }
 
@@ -2278,16 +2374,28 @@ fn handle_text_frame(
                 .or_else(|| val.get("mode"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("live_duplex");
+            // `live` is somebody who talks hands free. Which row that is, they never have to know.
+            let now = Instant::now();
+            sess.hands_free = mode.eq_ignore_ascii_case("live").then(|| HandsFree {
+                chosen: state.targeted_actor_ids_snapshot(),
+                looked: now,
+                said: None,
+                quiet: now,
+                spoken: false,
+                closes: [None; 2],
+            });
             audio_cap.set_capture_mode(mode);
             sess.pressed_to_talk = data.get("pressed_to_talk").and_then(|v| v.as_bool()).unwrap_or(false);
             sess.last_dictation_preview_at = None;
-            send_envelope(
-                tx,
-                "audio.mode.updated",
-                Some(&sess.session_id),
-                started,
-                json!({ "mode": audio_cap.capture_mode() }),
-            );
+            if !listen_hands_free(state, sess, audio_cap, tx, started) {
+                send_envelope(
+                    tx,
+                    "audio.mode.updated",
+                    Some(&sess.session_id),
+                    started,
+                    json!({ "mode": audio_cap.capture_mode() }),
+                );
+            }
         }
 
         "input.audio.cancel" => {
@@ -2318,89 +2426,25 @@ fn handle_text_frame(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let is_dictate = explicit_mode.eq_ignore_ascii_case("turn_dictate") || audio_cap.is_turn_dictate();
-            if let Some(VadEvent::End {
-                pcm_16k,
-                vad_end_ms,
-                captured_during_tts,
-                clip_rms,
-                ..
-            }) = audio_cap.flush()
-            {
-                let barge_in_utterance = audio_cap.last_end_was_barge_in();
-                send_envelope(
-                    tx,
-                    "input.audio.ended",
-                    Some(&sess.session_id),
-                    started,
-                    json!({ "mode": if is_dictate { "turn_dictate" } else { "live_duplex" } }),
-                );
-                let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
-                sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
-                if let Ok(mut fsm) = sess.clause_fsm.lock() {
-                    fsm.reset();
-                }
-                if is_dictate {
-                    let state_bg = Arc::clone(state);
-                    let tx_bg = tx.clone();
-                    let sid_bg = sess.session_id.clone();
-                    let _ = thread::Builder::new()
-                        .name("xdive-dictation-final".to_string())
-                        .spawn(move || {
-                            let text = match state_bg.voice_runtime().transcribe_16k(&pcm_16k) {
-                                Ok(stt) => stt.text.trim().to_string(),
-                                Err(_) => String::new(),
-                            };
-                            send_envelope(
-                                &tx_bg,
-                                "dictation.final",
-                                Some(&sid_bg),
-                                started,
-                                json!({
-                                    "text": text,
-                                    "auto_send": auto_send,
-                                    "utterance_epoch": utt_epoch,
-                                }),
-                            );
-                        });
-                } else {
-                    let ticket = turn_queue.reserve();
-                    spawn_audio_turn_worker(
-                        Arc::clone(state),
-                        sess.session_id.clone(),
-                        sess.voice_override.clone(),
-                        sess.synthesize_only_tts,
-                        pcm_16k,
-                        vad_end_ms,
-                        captured_during_tts && !barge_in_utterance,
-                        clip_rms,
-                        sess.pressed_to_talk,
-                        utt_epoch,
-                        Arc::clone(&sess.spec_ledger),
-                        ticket,
-                        tx.clone(),
-                        started,
-                    );
-                }
-            } else {
-                send_envelope(
-                    tx,
-                    "input.audio.ended",
-                    Some(&sess.session_id),
-                    started,
-                    json!({ "mode": if is_dictate { "turn_dictate" } else { "live_duplex" } }),
-                );
-                if is_dictate {
-                    send_envelope(
-                        tx,
-                        "dictation.final",
-                        Some(&sess.session_id),
-                        started,
-                        json!({
-                            "text": "",
-                            "auto_send": auto_send,
-                            "utterance_epoch": sess.active_utterance_epoch.load(Ordering::Acquire),
-                        }),
-                    );
+            match audio_cap.flush() {
+                Some(VadEvent::End { pcm_16k, .. }) if is_dictate => write_it_down(state, sess, tx, started, pcm_16k, auto_send),
+                Some(thought) => thought_is_over(state, sess, audio_cap, turn_queue, tx, started, thought, true),
+                None => {
+                    let mode = if is_dictate { "turn_dictate" } else { audio_cap.capture_mode() };
+                    send_envelope(tx, "input.audio.ended", Some(&sess.session_id), started, json!({ "mode": mode }));
+                    if is_dictate {
+                        send_envelope(
+                            tx,
+                            "dictation.final",
+                            Some(&sess.session_id),
+                            started,
+                            json!({
+                                "text": "",
+                                "auto_send": auto_send,
+                                "utterance_epoch": sess.active_utterance_epoch.load(Ordering::Acquire),
+                            }),
+                        );
+                    }
                 }
             }
         }
@@ -3332,9 +3376,11 @@ fn spawn_early_pause_worker(
 fn spawn_audio_turn_worker(
     state: Arc<DaemonState>,
     session_id: String,
+    capture_mode: String,
     voice_override: Option<String>,
     synthesize_only_tts: bool,
     pcm_16k: Vec<i16>,
+    said: Instant,
     vad_end_ms: u64,
     captured_during_tts: bool,
     clip_rms: f64,
@@ -3349,9 +3395,17 @@ fn spawn_audio_turn_worker(
     let _ = thread::Builder::new()
         .name(format!("xdive-voice-stt-{turn_id}"))
         .spawn(move || {
-            let t_pipeline = Instant::now();
+            let t_pipeline = said;
             let voice_rt = state.voice_runtime();
             let during_tts = captured_during_tts || state.tts_echo().is_playing_or_grace();
+            // Nothing came of what was said: what had begun for it is taken back, and the person sees that xdive listens again.
+            let nothing_came_of_it = |why: &str| {
+                let rolled_back = spec_ledger.lock().map(|mut l| l.rollback_epoch(utterance_epoch, why)).unwrap_or_default();
+                emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rolled_back);
+                if !during_tts {
+                    say_it_listens_again(&tx, &session_id, started, why);
+                }
+            };
             let after_speaking = !during_tts && state.tts_echo().began_after_speaking(pcm_16k.len() as u64 / 16);
 
             // Run speaker gate & Parakeet ONNX STT concurrently!
@@ -3385,21 +3439,13 @@ fn spawn_audio_turn_worker(
                                 "[voice] turn={turn_id} vad_end_ms={vad_end_ms} speaker_gate_decision={} score={:?} is_me={} lexical_echo=none captured_during_tts={during_tts} stt_error={err}",
                                 g.decision, g.score, g.is_me
                             );
-                            let rbs = spec_ledger
-                                .lock()
-                                .map(|mut l| l.rollback_epoch(utterance_epoch, "speaker_gate_rejected"))
-                                .unwrap_or_default();
-                            emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                            nothing_came_of_it("speaker_gate_rejected");
                             ticket.skip();
                             return;
                         }
                     }
                     eprintln!("[voice] turn={turn_id} stt_error={err}");
-                    let rbs = spec_ledger
-                        .lock()
-                        .map(|mut l| l.rollback_epoch(utterance_epoch, "stt_error"))
-                        .unwrap_or_default();
-                    emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                    nothing_came_of_it("stt_error");
                     send_envelope(
                         &tx,
                         "error",
@@ -3438,11 +3484,7 @@ fn spawn_audio_turn_worker(
                         echo_eval.lexical_match.as_ref().map(|m| (&m.rule, m.share)),
                         raw_transcript
                     );
-                    let rbs = spec_ledger
-                        .lock()
-                        .map(|mut l| l.rollback_epoch(utterance_epoch, "self_echo"))
-                        .unwrap_or_default();
-                    emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                    nothing_came_of_it("self_echo");
                     ticket.skip();
                     return;
                 }
@@ -3461,7 +3503,7 @@ fn spawn_audio_turn_worker(
                                 "reason": g.reason,
                                 "kind": g.decision,
                                 "source": g.engine,
-                                "message": format!("Voice did not match enrolled owner ({:.2})", g.score.unwrap_or(0.0)),
+                                "message": "That didn't sound like you, so nobody got it.",
                             }),
                         );
                     }
@@ -3473,22 +3515,14 @@ fn spawn_audio_turn_worker(
                         g.latency_ms,
                         raw_transcript
                     );
-                    let rbs = spec_ledger
-                        .lock()
-                        .map(|mut l| l.rollback_epoch(utterance_epoch, "speaker_gate_rejected"))
-                        .unwrap_or_default();
-                    emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                    nothing_came_of_it("speaker_gate_rejected");
                     ticket.skip();
                     return;
                 }
             }
 
             if raw_transcript.trim().is_empty() {
-                let rbs = spec_ledger
-                    .lock()
-                    .map(|mut l| l.rollback_epoch(utterance_epoch, "empty_transcript"))
-                    .unwrap_or_default();
-                emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rbs);
+                nothing_came_of_it("empty_transcript");
                 ticket.skip();
                 return;
             }
@@ -3589,7 +3623,7 @@ fn spawn_audio_turn_worker(
                         ticket.resolve(QueuedTurn {
                             session_id,
                             turn_event_id,
-                            capture_mode: "live_duplex".to_string(),
+                            capture_mode,
                             voice_override,
                             synthesize_only_tts,
                             text: transcript.clone(),
@@ -3613,7 +3647,7 @@ fn spawn_audio_turn_worker(
                     ticket.resolve(QueuedTurn {
                         session_id,
                         turn_event_id,
-                        capture_mode: "live_duplex".to_string(),
+                        capture_mode,
                         voice_override,
                         synthesize_only_tts,
                         text: dispatch_text,
@@ -3852,7 +3886,7 @@ fn run_routed_reply(
     let voice_rt = state.voice_runtime();
     let profile = voice_rt.turn_profile();
     let potion = voice_rt.potion_classifier();
-    let decision = route_voice_turn(state, potion.as_deref(), &profile, text);
+    let decision = route_what_was_said_to(state, potion.as_deref(), &profile, text, &state.chosen_at(t_pipeline));
 
     if decision.action == "mute_mic" {
         mic_paused.store(true, Ordering::Release);
@@ -3930,7 +3964,9 @@ fn run_routed_reply(
             "[voice] turn={turn_id} router_us={} action=interrupt_stop cancelled=true",
             decision.router_us
         );
-        return;
+        if !decision.wake_actors {
+            return;
+        }
     }
 
     if decision.action == "stay_quiet" {
@@ -5624,82 +5660,160 @@ mod tests {
         fn reset_utterance(&self) {}
     }
 
-    /// What a session sends while somebody speaks five times with four pauses between, what it sends once they are done, and the
-    /// turns that came of it.
-    fn five_pieces_of_a_thought(mode: &str) -> (Vec<Value>, Vec<Value>, Vec<String>) {
-        let state = test_daemon_state();
-        state.voice_runtime().stt_registry().use_adapter(Arc::new(AlwaysHears("Check the localhost tab.")));
-        let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
-        let (tts_playing, barge_in_cancel, mic_paused) = (Arc::default(), Arc::default(), Arc::default());
-        let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
-        let session_cancel = TurnCancelToken::new();
-        let mut cap = AudioCapturePipeline::new(16_000, 950, None, Arc::clone(&tts_playing), Arc::clone(&barge_in_cancel));
-        cap.set_modality_policy(&state.modality_routing_policy());
-        cap.set_capture_mode(mode);
-        let mut sess = SessionRuntimeState {
-            session_id: "sess-pauses".into(),
-            screen: Arc::clone(state.computer_rpc()),
-            is_desk: false,
-            session_open: true,
-            is_owner: true,
-            mic_state: "open".into(),
-            input_sample_rate: 16_000,
-            pressed_to_talk: false,
-            live_provider: None,
-            live_adapter_id: None,
-            peer_streams: Arc::default(),
-            tool_pool: Arc::new(ToolWorkerPool::new(1, 8, Vec::new(), session_cancel.clone())),
-            audio_seq: 0,
-            mode: "background".into(),
-            target_app: None,
-            frontmost_app: None,
-            voice_override: None,
-            synthesize_only_tts: true,
-            clock_offset_s: None,
-            session_cancel: session_cancel.clone(),
-            active_utterance_epoch: Arc::default(),
-            last_user_partial: Arc::new(Mutex::new((u64::MAX, String::new()))),
-            last_interjection_epoch: Arc::new(AtomicU64::new(u64::MAX)),
-            active_interjection_cancel: Arc::default(),
-            tts_active_speakers: Arc::default(),
-            clause_fsm: Arc::new(Mutex::new(ClauseBoundaryFsm::new(ClauseFsmConfig::default()))),
-            spec_ledger: Arc::new(Mutex::new(SessionSpeculativeLedger::new(session_cancel))),
-            early_pause_busy: Arc::default(),
-            last_dictation_preview_at: None,
-            dictation_preview_busy: Arc::default(),
-        };
-        let mut hear = |ms: usize, loud: f64| {
+    /// Somebody at the microphone of a session, and what it makes of them.
+    struct Talk {
+        dir: std::path::PathBuf,
+        state: Arc<DaemonState>,
+        sess: SessionRuntimeState,
+        cap: AudioCapturePipeline,
+        flags: [Arc<AtomicBool>; 3],
+        queue: Arc<SessionTurnQueue<QueuedTurn>>,
+        thoughts: mpsc::Receiver<QueuedTurn>,
+        tx: SessionOutboundTx,
+        rx: SessionOutboundRx,
+        to_the_app: mpsc::Receiver<String>,
+    }
+
+    const LOUD: f64 = 5_000.0;
+
+    impl Talk {
+        /// Whatever is said there, the recognizer hears `words`.
+        fn new(words: &'static str) -> Self {
+            static N: AtomicU64 = AtomicU64::new(0);
+            static NO_MODEL: std::sync::Once = std::sync::Once::new();
+            NO_MODEL.call_once(|| std::env::set_var("XDIVE_LITERT_DISABLE", "1")); // no model on this computer in tests
+            let dir = std::env::temp_dir().join(format!("xdive-talk-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            fs::create_dir_all(&dir).unwrap();
+            // An AI that takes turns. Its program writes down what it gets, a line for each time, and answers nothing.
+            fs::write(dir.join("takes-turns.sh"), format!("printf '%s\\n' \"$1\" >> '{}'\n", dir.join("got.txt").display())).unwrap();
+            let adapters = json!({ "adapters": [{ "id": "takes-turns", "command": format!("sh {}", dir.join("takes-turns.sh").display()) }] });
+            fs::write(dir.join("custom-peer-adapters.json"), adapters.to_string()).unwrap();
+            let config = DaemonConfig { enable_native_engines: false, http_port: 0, auto_approve_rules_path: dir.join("auto-approve-rules.json"), ..DaemonConfig::default() };
+            let state = Arc::new(DaemonState::new(config));
+            state.voice_runtime().stt_registry().use_adapter(Arc::new(AlwaysHears(words)));
+            // Whoever runs this may have saved their own voice, and a tone doesn't sound like them.
+            state.set_voice_gate(json!({ "enabled": false }).as_object().unwrap()).unwrap();
+            let to_the_app = state.subscribe_ws().1;
+            let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
+            let flags: [Arc<AtomicBool>; 3] = Default::default();
+            let mut cap = AudioCapturePipeline::new(16_000, 950, None, Arc::clone(&flags[0]), Arc::clone(&flags[1]));
+            cap.set_modality_policy(&state.modality_routing_policy());
+            let queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+            let (done, thoughts) = mpsc::channel();
+            let waits = Arc::clone(&queue);
+            thread::spawn(move || {
+                while let Some(thought) = waits.pop_next_ready() {
+                    let _ = done.send(thought);
+                }
+            });
+            let session_cancel = TurnCancelToken::new();
+            let sess = SessionRuntimeState {
+                session_id: "sess-talk".into(),
+                screen: Arc::clone(state.computer_rpc()),
+                is_desk: false,
+                session_open: true,
+                is_owner: true,
+                mic_state: "open".into(),
+                input_sample_rate: 16_000,
+                pressed_to_talk: false,
+                live_provider: None,
+                live_adapter_id: None,
+                peer_streams: Arc::default(),
+                tool_pool: Arc::new(ToolWorkerPool::new(1, 8, Vec::new(), session_cancel.clone())),
+                audio_seq: 0,
+                mode: "background".into(),
+                target_app: None,
+                frontmost_app: None,
+                voice_override: None,
+                synthesize_only_tts: true,
+                clock_offset_s: None,
+                session_cancel: session_cancel.clone(),
+                active_utterance_epoch: Arc::default(),
+                last_user_partial: Arc::new(Mutex::new((u64::MAX, String::new()))),
+                last_interjection_epoch: Arc::new(AtomicU64::new(u64::MAX)),
+                active_interjection_cancel: Arc::default(),
+                tts_active_speakers: Arc::default(),
+                clause_fsm: Arc::new(Mutex::new(ClauseBoundaryFsm::new(ClauseFsmConfig::default()))),
+                spec_ledger: Arc::new(Mutex::new(SessionSpeculativeLedger::new(session_cancel))),
+                early_pause_busy: Arc::default(),
+                last_dictation_preview_at: None,
+                dictation_preview_busy: Arc::default(),
+                hands_free: None,
+            };
+            Self { dir, state, sess, cap, flags, queue, thoughts, tx, rx, to_the_app }
+        }
+
+        /// An AI comes that listens all the time (`stream`) or takes turns (`turn`).
+        fn comes(&self, name: &str, kind: &str) -> String {
+            let asked = json!({ "name": name, "harness_kind": kind, "adapter_id": "takes-turns" });
+            self.state.spawn_peer(asked.as_object().unwrap()).unwrap()["peer"]["id"].as_str().unwrap().to_string()
+        }
+
+        fn chooses(&self, who: &[&String]) {
+            self.state.set_targeted_actors(json!({ "actor_ids": who }).as_object().unwrap()).unwrap();
+        }
+
+        /// The app says how they want to be heard. Back comes how they are.
+        fn wants(&mut self, mode: &str) -> Vec<Value> {
+            let asked = json!({ "type": "audio.mode.set", "data": { "mode": mode } });
+            let [tts_playing, barge_in_cancel, mic_paused] = &self.flags;
+            handle_text_frame(&asked, &self.state, &mut self.sess, &mut self.cap, tts_playing, barge_in_cancel, mic_paused, &self.queue, &self.tx, &mpsc::channel().0, Instant::now());
+            self.sent("audio.mode.updated").iter().map(|said| said["mode"].clone()).collect()
+        }
+
+        fn hears(&mut self, ms: usize, loud: f64) {
             let sound: Vec<i16> = (0..ms * 16).map(|i| ((i as f64 * 0.0864).sin() * loud) as i16).collect();
             for piece in sound.chunks(320) {
                 let payload = piece.iter().flat_map(|s| s.to_le_bytes()).collect();
                 let frame = MediaFrame { kind: MediaKind::Pcm16, ts: 0.0, seq: 1, payload }.encode();
-                handle_binary_frame(&frame, &state, &mut sess, &mut cap, &tts_playing, &barge_in_cancel, &mic_paused, &turn_queue, &tx, Instant::now());
-                while sess.early_pause_busy.load(Ordering::Acquire) {
+                let [tts_playing, barge_in_cancel, mic_paused] = &self.flags;
+                handle_binary_frame(&frame, &self.state, &mut self.sess, &mut self.cap, tts_playing, barge_in_cancel, mic_paused, &self.queue, &self.tx, Instant::now());
+                while self.sess.early_pause_busy.load(Ordering::Acquire) {
                     thread::sleep(Duration::from_millis(1));
                 }
             }
-        };
-        hear(1_000, 0.0);
-        for _ in 0..4 {
-            hear(1_000, 5_000.0);
-            hear(800, 0.0);
         }
-        hear(1_000, 5_000.0);
-        let before = drain_envelopes(&rx);
-        hear(2_000, 0.0);
-        // The end of the queue comes after everything that was said.
-        let (done, turns) = mpsc::channel();
-        let queue = Arc::clone(&turn_queue);
-        thread::spawn(move || {
-            while let Some(turn) = queue.pop_next_ready() {
-                let _ = done.send(turn.text);
+
+        /// What was sent of this kind since the last time. The rest of it is forgotten.
+        fn sent(&self, kind: &str) -> Vec<Value> {
+            drain_envelopes(&self.rx).into_iter().filter(|said| said["type"] == kind).map(|mut said| said["data"].take()).collect()
+        }
+
+        /// The thoughts that are over since the last time.
+        fn is_over(&self) -> Vec<QueuedTurn> {
+            let mut over: Vec<QueuedTurn> = self.thoughts.recv_timeout(Duration::from_secs(20)).into_iter().collect();
+            while let Ok(more) = self.thoughts.recv_timeout(Duration::from_millis(300)) {
+                over.push(more);
             }
-        });
-        let mut said: Vec<String> = turns.recv_timeout(Duration::from_secs(20)).into_iter().collect();
-        while let Ok(more) = turns.recv_timeout(Duration::from_millis(300)) {
-            said.push(more);
+            over
         }
-        (before, drain_envelopes(&rx), said)
+
+        /// Hands on what was said. Back comes what the app is told about who got it.
+        fn hands_on(&self, thought: QueuedTurn) -> Vec<Value> {
+            let [tts_playing, barge_in_cancel, mic_paused] = &self.flags;
+            execute_queued_turn(&self.queue, thought, &self.state, tts_playing, &self.sess.tts_active_speakers, barge_in_cancel, mic_paused, &self.sess.spec_ledger, &self.sess.peer_streams, &self.tx, Instant::now());
+            let told = self.to_the_app.try_iter().filter_map(|said| serde_json::from_str::<Value>(&said).ok());
+            told.filter(|said| said["type"] == "room:message_delivered").collect()
+        }
+
+        /// What the AIs that take turns got, once there are so many lines or nothing more comes.
+        fn got(&self, lines: usize) -> Vec<String> {
+            let until = Instant::now() + Duration::from_secs(if lines == 0 { 1 } else { 20 });
+            loop {
+                let got: Vec<String> = fs::read_to_string(self.dir.join("got.txt")).unwrap_or_default().lines().map(String::from).collect();
+                if (lines > 0 && got.len() >= lines) || Instant::now() > until {
+                    return got;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    impl Drop for Talk {
+        fn drop(&mut self) {
+            self.queue.close();
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 
     #[test]
@@ -5707,14 +5821,172 @@ mod tests {
         let acts = |sent: &[Value]| {
             sent.iter().filter(|e| matches!(e["type"].as_str(), Some("coordinator:speculative_dispatch" | "coordinator:ai_interjection_ready"))).count()
         };
-        let (before, after, turns) = five_pieces_of_a_thought("turn_talk");
+        // Somebody speaks five times, with four pauses between.
+        let five_pieces = |mode: &str| {
+            let mut talk = Talk::new("Check the localhost tab.");
+            talk.wants(mode);
+            talk.hears(1_000, 0.0);
+            for _ in 0..4 {
+                talk.hears(1_000, LOUD);
+                talk.hears(800, 0.0);
+            }
+            talk.hears(1_000, LOUD);
+            let before = drain_envelopes(&talk.rx);
+            talk.hears(2_000, 0.0);
+            let turns: Vec<String> = talk.is_over().into_iter().map(|thought| thought.text).collect();
+            (before, drain_envelopes(&talk.rx), turns)
+        };
+        let (before, after, turns) = five_pieces("turn_talk");
         assert!(before.iter().any(|e| e["type"] == "live.transcript" && e["data"]["partial"] == true), "the pauses were not heard: {before:?}");
         assert_eq!((acts(&before), acts(&after)), (0, 0));
         assert!(!before.iter().any(|e| e["type"] == "input.audio.ended"));
         assert_eq!(turns, ["Check the localhost tab."]);
 
         // The same sound in live_duplex, where the first words may be acted on at once.
-        let (before, _, _) = five_pieces_of_a_thought("live_duplex");
+        let (before, _, _) = five_pieces("live_duplex");
         assert!(acts(&before) > 0, "{before:?}");
+    }
+
+    #[test]
+    fn whom_they_choose_says_how_somebody_who_talks_hands_free_is_heard() {
+        let mut talk = Talk::new("Is it done?");
+        let (takes_turns, listens) = (talk.comes("Emma", "turn"), talk.comes("Max", "stream"));
+        assert_eq!(talk.wants("live"), ["turn_talk"], "nobody is chosen, and one of those who are here takes turns");
+        let mut heard = |who: &[&String]| {
+            talk.chooses(who);
+            talk.hears(20, 0.0);
+            talk.sent("audio.mode.updated").iter().map(|said| said["mode"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(heard(&[&listens]), ["live_duplex"]);
+        assert_eq!(heard(&[&listens, &takes_turns]), ["turn_talk"]);
+        assert!(heard(&[&takes_turns]).is_empty(), "nothing changed for them");
+        assert_eq!(talk.wants("live_duplex"), ["live_duplex"], "whoever asks for a row gets that one");
+        talk.chooses(&[&listens]);
+        talk.hears(20, 0.0);
+        talk.chooses(&[&takes_turns]);
+        talk.hears(20, 0.0);
+        assert!(talk.sent("audio.mode.updated").is_empty());
+    }
+
+    #[test]
+    fn whom_they_chose_gets_the_whole_thought_once_also_when_it_takes_turns() {
+        let mut talk = Talk::new("Open the build status dashboard please.");
+        let emma = talk.comes("Emma", "turn");
+        talk.comes("Max", "turn");
+        talk.chooses(&[&emma]);
+        talk.wants("live");
+        for _ in 0..3 {
+            talk.hears(3_000, LOUD);
+            talk.hears(1_000, 0.0);
+        }
+        assert!(talk.sent("input.audio.ended").is_empty(), "they were only thinking");
+        talk.hears(1_000, 0.0);
+        assert_eq!(talk.sent("input.audio.ended"), [json!({ "mode": "turn_talk" })]);
+        let thought = talk.is_over().pop().unwrap();
+        let told = talk.hands_on(thought);
+        assert_eq!((told.len(), &told[0]["targets"], &told[0]["delivered"], &told[0]["error"]), (1, &json!([emma]), &json!(true), &Value::Null));
+        assert_eq!(talk.got(1), ["Open the build status dashboard please."]);
+        assert_eq!(talk.state.list_desk_events(None, None)["events"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn words_to_nobody_in_particular_wake_nobody_who_takes_turns_and_the_person_hears_it() {
+        let mut talk = Talk::new("That was a long day.");
+        talk.comes("Emma", "turn");
+        talk.wants("live");
+        talk.hears(1_000, LOUD);
+        talk.hears(2_000, 0.0);
+        let told = talk.hands_on(talk.is_over().pop().unwrap());
+        assert_eq!(told.last().unwrap()["error"], "Nobody got that. Click who you want to talk to.");
+        assert!(told.iter().all(|said| said["delivered"] == false), "{told:?}");
+        assert!(talk.got(0).is_empty());
+    }
+
+    #[test]
+    fn what_was_said_before_a_click_is_for_whom_they_had_chosen_then() {
+        let mut talk = Talk::new("Is it done?");
+        let (emma, max) = (talk.comes("Emma", "turn"), talk.comes("Max", "turn"));
+        talk.chooses(&[&emma]);
+        talk.wants("live");
+        let for_whom = |talk: &Talk| talk.is_over().iter().map(|thought| talk.state.chosen_at(thought.t_pipeline).join(" ")).collect::<Vec<_>>();
+        // They stop, and click before it counts as over.
+        talk.hears(2_000, LOUD);
+        talk.hears(300, 0.0);
+        talk.chooses(&[&max]);
+        talk.hears(20, 0.0);
+        assert_eq!(for_whom(&talk), [emma.as_str()]);
+        // They still talk while they click.
+        talk.chooses(&[&emma]);
+        talk.hears(2_000, LOUD);
+        talk.chooses(&[&max]);
+        talk.hears(500, LOUD);
+        talk.hears(2_000, 0.0);
+        assert_eq!(for_whom(&talk), [emma.as_str()]);
+        // It is over, and they click while it is still being turned into words.
+        talk.chooses(&[&emma]);
+        talk.hears(2_000, LOUD);
+        talk.hears(2_000, 0.0);
+        talk.chooses(&[&max]);
+        assert_eq!(for_whom(&talk), [emma.as_str()]);
+        // They begin to talk and click at the same time.
+        talk.chooses(&[&emma]);
+        talk.hears(400, LOUD);
+        talk.chooses(&[&max]);
+        talk.hears(1_000, LOUD);
+        talk.hears(2_000, 0.0);
+        assert_eq!(for_whom(&talk), [max.as_str()]);
+        // They talk, and only then click whom they mean.
+        talk.chooses(&[]);
+        talk.hears(2_000, LOUD);
+        talk.chooses(&[&emma]);
+        talk.hears(2_000, 0.0);
+        assert_eq!(for_whom(&talk), [emma.as_str()]);
+    }
+
+    #[test]
+    fn it_stops_listening_when_nobody_says_anything_any_more() {
+        let mut talk = Talk::new("Is it done?");
+        let emma = talk.comes("Emma", "turn");
+        talk.chooses(&[&emma]);
+        talk.wants("live");
+        let quiet_for = |talk: &mut Talk, seconds: u64| {
+            talk.sess.hands_free.as_mut().unwrap().quiet -= Duration::from_secs(seconds);
+            talk.hears(20, 0.0);
+            talk.sent("live.state")
+        };
+        assert!(quiet_for(&mut talk, 50).is_empty());
+        assert_eq!(quiet_for(&mut talk, 10), [json!({ "on": false, "reason": "quiet" })]);
+        assert!(quiet_for(&mut talk, 0).is_empty(), "it says so once");
+        talk.wants("live");
+        talk.hears(1_000, LOUD);
+        talk.hears(2_000, 0.0);
+        assert!(quiet_for(&mut talk, 290).is_empty(), "somebody who has talked may wait for an answer");
+        talk.state.tts_echo().mark_tts_started("It is done.", 60_000);
+        assert!(quiet_for(&mut talk, 20).is_empty(), "an AI talks");
+        talk.state.tts_echo().mark_tts_stopped();
+        assert!(quiet_for(&mut talk, 290).is_empty(), "the quiet begins after that");
+        talk.wants("live_duplex");
+        talk.hears(20, 0.0);
+        assert!(talk.sent("live.state").is_empty());
+    }
+
+    #[test]
+    fn a_thought_that_comes_to_nothing_says_so() {
+        for (words, why) in [("Um.", "lone_filler"), ("", "empty_transcript")] {
+            let mut talk = Talk::new(words);
+            let emma = talk.comes("Emma", "turn");
+            talk.chooses(&[&emma]);
+            talk.wants("live");
+            talk.hears(1_000, LOUD);
+            talk.hears(2_000, 0.0);
+            let mut told = Vec::new();
+            let says = (0..2_000).find_map(|_| {
+                thread::sleep(Duration::from_millis(10));
+                told.extend(talk.thoughts.try_recv().into_iter().flat_map(|thought| talk.hands_on(thought)));
+                talk.sent("computer.label.updated").pop()
+            });
+            assert_eq!(says, Some(json!({ "label": "Listening", "detail": why })));
+            assert!(told.is_empty(), "{told:?}");
+        }
     }
 }

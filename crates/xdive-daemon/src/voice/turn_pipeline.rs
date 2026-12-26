@@ -1476,6 +1476,17 @@ pub fn route_voice_turn(
     profile: &TurnReleaseProfile,
     text: &str,
 ) -> TurnDecision {
+    route_what_was_said_to(state, potion, profile, text, &state.targeted_actor_ids_snapshot())
+}
+
+/// The same, when the person had chosen these AIs while they said it.
+pub fn route_what_was_said_to(
+    state: &DaemonState,
+    potion: Option<&PotionTurnClassifier>,
+    profile: &TurnReleaseProfile,
+    text: &str,
+    chosen: &[String],
+) -> TurnDecision {
     let t0 = Instant::now();
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -1511,8 +1522,9 @@ pub fn route_voice_turn(
     });
     let router_res = state.route_turn(&router_req).ok();
 
-    let target_actors: Vec<String> = router_res
+    let named: Vec<String> = router_res
         .as_ref()
+        .filter(|r| r["kind"] != "broadcast") // everybody is nobody in particular
         .and_then(|r| {
             r.get("targets")
                 .or_else(|| r.get("addressed"))
@@ -1529,6 +1541,7 @@ pub fn route_voice_turn(
                 .collect()
         })
         .unwrap_or_default();
+    let target_actors = who_is_meant(actors_val["actors"].as_array().map_or(&[][..], Vec::as_slice), chosen, &named);
 
     // Evaluate final action combining mic-mute intent + backchannel guard + Potion ONNX classifier
     // + libturn_router + fast_tier_policy. Real sentences/feedback/questions (>= min_engaged_words
@@ -1584,11 +1597,14 @@ pub fn route_voice_turn(
             false,
         )
     } else if is_interrupt {
+        // It stops the voice, and whom it was said to gets it too. Unless it can only have been about the voice: one had just spoken, and
+        // none of them is at work.
+        let only_the_voice = words.len() <= sq.max_backchannel_words && state.tts_echo().has_recent_spoken() && !state.is_one_at_work(&target_actors);
         (
             "interrupt_stop".to_string(),
             "silent_ack".to_string(),
             false,
-            false,
+            !target_actors.is_empty() && !only_the_voice,
             true,
         )
     } else if is_short_backchannel || is_clear_livestream_audience {
@@ -1613,7 +1629,7 @@ pub fn route_voice_turn(
             }
             _ => false,
         };
-        if sq.quiet_for_viewers && potion_says_stay_quiet {
+        if sq.quiet_for_viewers && potion_says_stay_quiet && target_actors.is_empty() {
             (
                 "stay_quiet".to_string(),
                 "silent_ack".to_string(),
@@ -1655,6 +1671,14 @@ pub fn route_voice_turn(
         router_us: t0.elapsed().as_micros() as u64,
         target_actors,
     }
+}
+
+/// Whom a line is for: whom the person had chosen, and of several those they name in it. A name that isn't among them is only talked about.
+fn who_is_meant(rows: &[Value], chosen: &[String], named: &[String]) -> Vec<String> {
+    let id_of = |who: &String| crate::chats::who_is(rows, who).and_then(|row| row["id"].as_str()).unwrap_or(who).to_string();
+    let chosen: Vec<String> = chosen.iter().map(id_of).collect();
+    let named: Vec<String> = named.iter().map(id_of).filter(|who| chosen.is_empty() || chosen.contains(who)).collect();
+    if named.is_empty() { chosen } else { named }
 }
 
 fn classify_addressed_turn(
@@ -2014,6 +2038,42 @@ mod tests {
         );
         assert_ne!(aud.action, "stay_quiet");
         assert_eq!(route_voice_turn(&state, None, &answering, "uh huh").action, "stay_quiet");
+    }
+
+    #[test]
+    fn whom_they_chose_gets_it_and_of_several_those_they_name() {
+        let rows = [json!({ "id": "bot-one", "name": "One" }), json!({ "id": "bot-two", "name": "Two" }), json!({ "id": "bot-three", "name": "Three" })];
+        let meant = |chosen: &[&str], named: &[&str]| {
+            let ids = |who: &[&str]| who.iter().map(|who| who.to_string()).collect::<Vec<_>>();
+            who_is_meant(&rows, &ids(chosen), &ids(named)).join(" ")
+        };
+        assert_eq!(meant(&["bot-one"], &[]), "bot-one");
+        assert_eq!(meant(&["bot-one"], &["bot-two"]), "bot-one", "Two is only talked about");
+        assert_eq!(meant(&["bot-one", "bot-two"], &["Two", "bot-three"]), "bot-two");
+        assert_eq!(meant(&["bot-one", "bot-two"], &["bot-three"]), "bot-one bot-two");
+        assert_eq!(meant(&[], &["Three"]), "bot-three");
+        assert_eq!(meant(&[], &[]), "");
+    }
+
+    #[test]
+    fn whoever_is_spoken_to_gets_short_words_and_a_stop_too() {
+        let state = DaemonState::new(crate::state::DaemonConfig::default());
+        let profile = TurnReleaseProfile::default();
+        let says = |text: &str| route_what_was_said_to(&state, None, &profile, text, &["bot-one".to_string()]);
+        for short in ["Yeah.", "Okay.", "The YouTube comments under the livestream."] {
+            let decision = says(short);
+            assert_eq!((decision.action == "stay_quiet", decision.target_actors), (false, vec!["bot-one".to_string()]), "{short:?}");
+        }
+        let gets = |text: &str| {
+            let decision = says(text);
+            assert!(decision.cancel_speech, "{text:?} stops a voice");
+            decision.wake_actors
+        };
+        assert!(gets("Stop.") && gets("Stop, that's the wrong file."));
+        state.tts_echo().mark_tts_started("I looked at the file you gave me.", 4_000);
+        assert!(!gets("Stop."), "nobody is at work, so it was about the voice");
+        assert!(gets("Stop, that's the wrong file."));
+        assert!(!route_voice_turn(&state, None, &profile, "Stop, that's the wrong file.").wake_actors, "it was said to nobody");
     }
 
     #[test]

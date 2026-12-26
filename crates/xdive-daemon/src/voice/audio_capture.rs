@@ -29,6 +29,8 @@ struct CaptureMode {
     over_after_ms: Option<u64>,
     unsure_after_ms: Option<u64>,
     incomplete_hold_ms: Option<u64>,
+    #[serde(default)]
+    route_only_to_live_stream_capable: bool,
 }
 
 fn capture_modes(policy: &serde_json::Value) -> Option<HashMap<String, CaptureMode>> {
@@ -474,6 +476,11 @@ impl AudioCapturePipeline {
         self.capture_mode == "turn_dictate"
     }
 
+    /// Whether what is said is for AIs that listen all the time, so that a live connection may hear along.
+    pub fn is_heard_live(&self) -> bool {
+        self.rules().route_only_to_live_stream_capable
+    }
+
     /// The table with a row for each mode. One without `live_duplex` changes nothing.
     pub fn set_modality_policy(&mut self, policy: &serde_json::Value) {
         if let Some(modes) = capture_modes(policy) {
@@ -525,9 +532,15 @@ impl AudioCapturePipeline {
             Some(PauseVerdict::Over) => rules.over_after_ms.unwrap_or(self.quiet_needed.over),
             Some(PauseVerdict::Unsure) => rules.unsure_after_ms.unwrap_or(self.quiet_needed.unsure),
             Some(PauseVerdict::GoesOn) => rules.incomplete_hold_ms.unwrap_or(self.quiet_needed.goes_on),
-            None => self.hangover_ms,
+            None => rules.unsure_after_ms.unwrap_or(self.hangover_ms),
         };
-        needed.max(self.end_on_silence_ms)
+        // A mode with numbers of its own has weighed them against each other. Only somebody who wants more quiet than its longer one gets more.
+        if self.end_on_silence_ms > rules.unsure_after_ms.unwrap_or(0) { needed.max(self.end_on_silence_ms) } else { needed }
+    }
+
+    /// Whether the person has stopped for a moment, longer than between two sounds of a word.
+    pub fn is_in_a_pause(&self) -> bool {
+        self.silent_samples >= 120 * SILERO_RATE as usize / 1000
     }
 
     /// Non-destructive snapshot of the currently buffered utterance PCM (for `dictation.preview`).
@@ -1348,7 +1361,7 @@ mod tests {
     #[test]
     fn the_verdict_and_the_row_of_the_mode_say_how_much_quiet_a_pause_needs() {
         let verdicts = [Some(PauseVerdict::Over), Some(PauseVerdict::Unsure), Some(PauseVerdict::GoesOn), None];
-        for (mode, needs) in [("turn_talk", [600, 1_400, 4_000, 960]), ("live_duplex", [600, 960, 2_200, 960]), ("idle", [600, 960, 2_200, 960])] {
+        for (mode, needs) in [("turn_talk", [600, 1_400, 4_000, 1_400]), ("live_duplex", [600, 960, 2_200, 960]), ("idle", [600, 960, 2_200, 960])] {
             for (verdict, needs) in verdicts.into_iter().zip(needs) {
                 let mut cap = listening(mode);
                 hear(&mut cap, &speech(1_000), None);
@@ -1378,7 +1391,7 @@ mod tests {
 
     #[test]
     fn a_thought_never_ends_before_the_persons_own_setting() {
-        for (own, verdict, needs) in [(1_500, PauseVerdict::Over, 1_500), (1_500, PauseVerdict::Unsure, 1_500), (800, PauseVerdict::Over, 800), (800, PauseVerdict::GoesOn, 4_000)] {
+        for (own, verdict, needs) in [(1_500, PauseVerdict::Over, 1_500), (1_500, PauseVerdict::Unsure, 1_500), (800, PauseVerdict::Over, 600), (800, PauseVerdict::GoesOn, 4_000)] {
             let mut cap = listening("turn_talk");
             cap.set_end_on_silence_ms(own);
             hear(&mut cap, &speech(1_000), None);
@@ -1397,7 +1410,7 @@ mod tests {
             }
             answer(&cap, pause.expect("no early look at the pause"), late);
             hear(&mut cap, &speech(1_000), None);
-            assert_eq!(over_after(&mut cap, None), 960, "{late:?} came too late");
+            assert_eq!(over_after(&mut cap, None), 1_400, "{late:?} came too late");
             // The first pause of the next thought isn't that one either.
             hear(&mut cap, &speech(1_000), None);
             assert_eq!(over_after(&mut cap, Some(PauseVerdict::Over)), 600);

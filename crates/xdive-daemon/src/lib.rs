@@ -49,6 +49,7 @@ pub mod sound_gestures;
 pub mod state;
 pub mod stickers_media;
 pub mod room_bridge;
+pub mod said;
 pub mod surfaces_party;
 pub mod target_resolver;
 pub mod title_resolver;

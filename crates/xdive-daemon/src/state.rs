@@ -2121,6 +2121,8 @@ struct InnerState {
     speech_focus: Value,
     lead_mode: Value,
     targeted_actor_ids: Vec<String>,
+    /// Whom the person had chosen before, each until when.
+    chosen_before: Vec<(Instant, Vec<String>)>,
     actor_filter: Option<Value>,
     profiles: Map<String, Value>,
     active_profile_id: Option<String>,
@@ -2308,6 +2310,7 @@ impl DaemonState {
                     "active_focus_target": Value::Null,
                 }),
                 targeted_actor_ids: Vec::new(),
+                chosen_before: Vec::new(),
                 actor_filter: None,
                 profiles: init_profiles,
                 active_profile_id: init_active_profile,
@@ -3608,43 +3611,29 @@ impl DaemonState {
         false
     }
 
-    /// Check whether `text` is a lone filler word configured in `modality-routing-policy.json`.
-    pub fn is_lone_filler_in_live_duplex(&self, text: &str) -> bool {
-        let cleaned: String = text
-            .trim()
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '\'' || c == '-' || c.is_whitespace() {
-                    c.to_ascii_lowercase()
-                } else {
-                    ' '
-                }
-            })
-            .collect();
-        let words: Vec<&str> = cleaned.split_whitespace().collect();
-        if words.is_empty() || words.len() > 1 {
-            return false;
-        }
-        let w = words[0];
+    /// The row of a way to listen: `capture_modes` in `modality-routing-policy.json`.
+    pub fn capture_mode(&self, mode: &str) -> Value {
+        self.modality_routing_policy()["capture_modes"][mode].clone()
+    }
+
+    /// How somebody who talks hands free is heard right now: the first of `hands_free_modes` that fits everybody they talk to.
+    pub fn hands_free_mode(&self) -> String {
         let policy = self.modality_routing_policy();
-        let fillers: Vec<String> = policy
-            .get("capture_modes")
-            .and_then(|c| c.get("live_duplex"))
-            .and_then(|l| extract_string_list(l.get("filler_only_drop_list")))
-            .unwrap_or_else(|| {
-                vec![
-                    "so".into(),
-                    "um".into(),
-                    "uh".into(),
-                    "hmm".into(),
-                    "okay".into(),
-                    "like".into(),
-                    "and".into(),
-                    "well".into(),
-                    "actually".into(),
-                ]
-            });
-        fillers.iter().any(|f| f.eq_ignore_ascii_case(w))
+        let chosen = self.targeted_actor_ids_snapshot();
+        let them = if chosen.is_empty() { self.collect_broadcast_actor_targets(None) } else { chosen };
+        let fits = |mode: &&str| {
+            policy["capture_modes"][*mode]["route_only_to_live_stream_capable"] != true || them.iter().all(|who| self.peer_supports_live_stream(who))
+        };
+        policy["hands_free_modes"].as_array().into_iter().flatten().filter_map(Value::as_str).find(fits).unwrap_or("live_duplex").to_string()
+    }
+
+    /// Whether all that was said is one of the sounds that this mode lets go (`filler_only_drop_list`).
+    pub fn is_lone_filler(&self, mode: &str, text: &str) -> bool {
+        let only_words = |c: char| if c.is_alphanumeric() || c == '\'' || c == '-' { c } else { ' ' };
+        let said: String = text.chars().map(only_words).collect();
+        let mut words = said.split_whitespace();
+        let (Some(word), None) = (words.next(), words.next()) else { return false };
+        extract_string_list(self.capture_mode(mode).get("filler_only_drop_list")).unwrap_or_default().iter().any(|filler| filler.eq_ignore_ascii_case(word))
     }
 
     fn build_setup_payload(entry: &Value, installed: bool) -> Value {
@@ -8804,8 +8793,19 @@ impl DaemonState {
             .map_err(DaemonError::BadRequest)?;
         let (allowed, _skipped) = self.filter_kicked_targets(&cleaned);
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        guard.targeted_actor_ids = allowed.clone();
+        if guard.targeted_actor_ids != allowed {
+            let before = std::mem::replace(&mut guard.targeted_actor_ids, allowed.clone());
+            guard.chosen_before.retain(|(until, _)| until.elapsed() < std::time::Duration::from_secs(600));
+            guard.chosen_before.push((Instant::now(), before));
+        }
         Ok(crate::hub_ops::targeted_actors_payload(&allowed))
+    }
+
+    /// Whom the person had chosen at that moment. What they said then is for those, also when they have clicked somebody else since.
+    pub fn chosen_at(&self, then: Instant) -> Vec<String> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let before = guard.chosen_before.iter().find(|(until, _)| then < *until);
+        before.map_or(&guard.targeted_actor_ids, |(_, chosen)| chosen).clone()
     }
 
     pub fn get_actor_filter(&self) -> Value {

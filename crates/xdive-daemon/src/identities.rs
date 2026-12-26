@@ -1191,9 +1191,10 @@ impl IdentityStore {
                     }
                 }
             }
-            // Repair voice if missing or mismatched with locked sex while voice isn't user-locked
+            // Repair voice if missing, no longer offered or mismatched with locked sex while voice isn't user-locked
             if !ident.voice_locked && !req.voices.is_empty() {
                 let needs_voice = ident.voice_id.trim().is_empty()
+                    || !req.voices.iter().any(|v| crate::voice::fast_reply::is_voice(&v.id, &ident.voice_id))
                     || ident.sex.as_deref().map(|sex| {
                         req.voices
                             .iter()
@@ -1617,6 +1618,20 @@ mod tests {
         ));
         let _ = fs::create_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn an_ai_whose_voice_is_gone_gets_another_one_and_keeps_that() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        let comes = |voices: &[&str]| {
+            let voices = voices.iter().map(|id| VoiceChoice { id: id.to_string(), sex: Some("female".into()) }).collect();
+            store.resolve_or_assign(ResolveIdentityReq { canonical_key: "session:one".into(), voices, ..Default::default() }).unwrap().voice_id
+        };
+        assert_eq!(comes(&["kokoro-af_bella"]), "kokoro-af_bella");
+        assert_eq!(comes(&["kokoro-af_nova", "KOKORO-af_bella"]), "kokoro-af_bella", "it is still offered");
+        assert_eq!(comes(&[]), "kokoro-af_bella", "nobody says what is offered");
+        assert_eq!(comes(&["kokoro-af_nova"]), "kokoro-af_nova");
+        assert_eq!(comes(&["kokoro-af_bella", "kokoro-af_nova"]), "kokoro-af_nova", "it keeps the new one");
     }
 
     #[test]

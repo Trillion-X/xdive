@@ -763,37 +763,30 @@ impl FastReplyClient {
         cancel_flag.store(false, Ordering::Release);
         let _ = (session_id, speaker_similarity);
 
-        // Route committed STT utterance deterministically straight to compatible peers.
-        let actors_woken = if !decision.text.trim().is_empty() {
-            dispatch_to_actors_parallel_with_context(state, decision, turn_event_id, capture_mode)
-        } else {
-            Vec::new()
-        };
-
-        // Check if a targeted/broadcast streaming peer (or un-targeted solo Live room) should reply
-        // via `local_cascade_inproc` (resolved purely from `voice-engines.json` + `~/.xdive/custom-voice-engines.json`).
-        // Respects modality isolation: if the user explicitly targeted ONLY turn-based peers
-        // (`!explicit_targets.is_empty() && actors_woken.is_empty()`), do NOT hijack the turn!
         let trimmed_user_text = decision.text.trim();
-        let explicit_targets_nonempty = !decision.target_actors.is_empty()
-            || !state.targeted_actor_ids_snapshot().is_empty();
+        let row = state.capture_mode(capture_mode);
+        let hands_free = row["vad_auto_endpoint"] == true;
+        let (actors_woken, for_somebody) = state.whom_it_reaches(&decision.target_actors, &row);
+        let own_voice = |adapter: Option<&str>| {
+            state.voice_runtime().resolve_voice_engine_entry(adapter).filter(|engine| hands_free && engine["wire_dialect"] == "local_cascade_inproc")
+        };
+        // Said to nobody in particular while nobody who listens all the time is here: xdive answers itself.
+        let itself = if for_somebody || !actors_woken.is_empty() || trimmed_user_text.is_empty() { None } else { own_voice(None) };
+        let mut dispatched = Value::Null;
+        if !trimmed_user_text.is_empty() {
+            let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
+            let said = crate::said::Said { text: &decision.text, modality: "voice", from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
+            dispatched = state.hand_over(&said, &actors_woken)["dispatched"].take();
+        }
+        // For an AI that speaks with xdive's own voice it answers here, too. Every other one answers through its program (`say_its_answer`).
+        let speaks_with_it = dispatched.as_array().into_iter().flatten().find(|told| told["mode"] == "local_cascade_inproc");
         let (preferred_adapter_id, speaker_peer_id, speaker_peer_name) =
-            resolve_local_cascade_peer(state, &actors_woken);
-        let engine_entry = state
-            .voice_runtime()
-            .resolve_voice_engine_entry(preferred_adapter_id.as_deref());
-        let is_local_cascade = engine_entry
-            .as_ref()
-            .and_then(|e| e.get("wire_dialect").and_then(|v| v.as_str()))
-            == Some("local_cascade_inproc");
-        let should_run_local_cascade = is_local_cascade
-            && (!actors_woken.is_empty() || !explicit_targets_nonempty);
+            speaks_with_it.and_then(|told| told["actor_id"].as_str()).map_or((None, None, None), |who| resolve_local_cascade_peer(state, who));
+        let its_voice = speaker_peer_id.as_deref().and_then(|id| state.who(id)).map(|who| who.voice_id).filter(|voice| !voice.is_empty());
+        let voice_override = its_voice.as_deref().or(voice_override);
+        let engine_entry = if speaks_with_it.is_some() { own_voice(preferred_adapter_id.as_deref()) } else { itself };
 
-        if !trimmed_user_text.is_empty()
-            && should_run_local_cascade
-            && capture_mode.eq_ignore_ascii_case("live_duplex")
-            && !cancel_flag.load(Ordering::Acquire)
-        {
+        if !cancel_flag.load(Ordering::Acquire) {
             if let Some(entry) = engine_entry {
                 let t_llm = Instant::now();
                 let (reply_raw, model_used) =
@@ -873,6 +866,9 @@ impl FastReplyClient {
                         model_used,
                     };
                 }
+                if reply_text.is_empty() && speaker_peer_id.is_none() {
+                    state.nobody_got(trimmed_user_text);
+                }
                 // Say why in the log: a turn that ends with no answer must never look like one that worked.
                 eprintln!(
                     "[voice] answer_dropped llm_ms={llm_ms:.0} model={model_used} reason={}",
@@ -897,26 +893,12 @@ impl FastReplyClient {
     }
 }
 
-fn resolve_local_cascade_peer(
-    state: &Arc<DaemonState>,
-    actors_woken: &[String],
-) -> (Option<String>, Option<String>, Option<String>) {
+/// The engine, the id and the name of an AI that speaks with xdive's own voice.
+fn resolve_local_cascade_peer(state: &DaemonState, who: &str) -> (Option<String>, Option<String>, Option<String>) {
     let listed = state.list_actors(None);
-    let Some(actors) = listed.get("actors").and_then(|v| v.as_array()) else {
-        return (None, None, None);
-    };
-    for target in actors_woken {
-        if let Some(a) = crate::chats::who_is(actors, target) {
-            let adapter_id = a
-                .get("adapter_id")
-                .and_then(|v| v.as_str())
-                .map(String::from);
-            let id = a.get("id").and_then(|v| v.as_str()).map(String::from);
-            let name = a.get("name").and_then(|v| v.as_str()).map(String::from);
-            return (adapter_id, id, name);
-        }
-    }
-    (None, None, None)
+    let row = listed["actors"].as_array().and_then(|rows| crate::chats::who_is(rows, who));
+    let its = |field: &str| row.and_then(|row| row[field].as_str()).map(String::from);
+    (its("adapter_id"), its("id"), its("name"))
 }
 
 /// Strips hidden `<think>...</think>` blocks and markdown formatting so TTS speaks clean prose.
@@ -1114,91 +1096,6 @@ fn is_clause_ready(buf: &str) -> bool {
     words >= 9 && (trimmed.ends_with(',') || trimmed.ends_with(';') || trimmed.ends_with(':'))
 }
 
-/// Dispatch a work turn to connected AI actors & Coordinator Desk asynchronously so fast TTS never waits.
-pub fn dispatch_to_actors_parallel(state: &Arc<DaemonState>, decision: &TurnDecision) -> Vec<String> {
-    dispatch_to_actors_parallel_with_context(state, decision, None, "turn_dictate")
-}
-
-/// Dispatch with explicit canonical `turn_event_id` and modality-safe `capture_mode` gate.
-/// In `"live_duplex"`, strictly filters targets through `state.peer_supports_live_stream()` so
-/// streaming audio chunks NEVER wake turn-based CLI/MCP peers!
-pub fn dispatch_to_actors_parallel_with_context(
-    state: &Arc<DaemonState>,
-    decision: &TurnDecision,
-    turn_event_id: Option<&str>,
-    capture_mode: &str,
-) -> Vec<String> {
-    let mut targets = decision.target_actors.clone();
-    let mut is_broadcast = false;
-    if targets.is_empty() {
-        let picked = state.targeted_actor_ids_snapshot();
-        if !picked.is_empty() {
-            targets = picked;
-        } else {
-            is_broadcast = true;
-            targets = state.collect_broadcast_actor_targets(None);
-        }
-    }
-
-    if capture_mode.eq_ignore_ascii_case("live_duplex") {
-        targets.retain(|t| state.peer_supports_live_stream(t));
-    }
-
-    let state_bg = Arc::clone(state);
-    let text = decision.text.clone();
-    let targets_bg = targets.clone();
-    let event_id_owned = turn_event_id.map(|s| s.to_string());
-    let capture_mode_owned = capture_mode.to_string();
-    let _ = thread::Builder::new()
-        .name("xdive-voice-wake".to_string())
-        .spawn(move || {
-            let mut desk_ev = Map::new();
-            if let Some(ref eid) = event_id_owned {
-                if !eid.trim().is_empty() {
-                    desk_ev.insert("id".to_string(), Value::String(eid.clone()));
-                }
-            }
-            desk_ev.insert("actor_id".to_string(), Value::String("user".to_string()));
-            desk_ev.insert("actor_name".to_string(), Value::String("You".to_string()));
-            desk_ev.insert("mine".to_string(), Value::Bool(true));
-            desk_ev.insert("modality".to_string(), Value::String("voice".to_string()));
-            desk_ev.insert("text".to_string(), Value::String(text.clone()));
-            desk_ev.insert("partial".to_string(), Value::Bool(false));
-            let _ = state_bg.append_or_update_desk_event(&desk_ev);
-
-            let mut focus = Map::new();
-            focus.insert("utterance".to_string(), Value::String(text.clone()));
-            focus.insert("actor".to_string(), Value::String("user".to_string()));
-            let _ = state_bg.update_speech_focus(&focus);
-
-            let dispatched = if !targets_bg.is_empty() {
-                state_bg.tell(&text, &targets_bg, Some("voice"))
-            } else {
-                Vec::new()
-            };
-            state_bg.broadcast_ws(&json!({
-                "type": "voice:heard",
-                "text": text,
-                "targets": targets_bg,
-                "target_count": targets_bg.len(),
-                "capture_mode": capture_mode_owned,
-            }));
-            state_bg.broadcast_ws(&json!({
-                "type": "room:message_delivered",
-                "text": text,
-                "modality": "voice",
-                "capture_mode": capture_mode_owned,
-                "broadcast": is_broadcast,
-                "delivered": !targets_bg.is_empty(),
-                "targets": targets_bg,
-                "target_count": targets_bg.len(),
-                "dispatched_count": dispatched.len(),
-            }));
-        });
-
-    targets
-}
-
 fn http_request_bytes(
     parsed: &ParsedLoopbackUrl,
     method: &str,
@@ -1367,11 +1264,16 @@ pub fn fetch_voices_from_base_url(base_url: &str) -> Vec<Value> {
     Vec::new()
 }
 
+/// Whether an offered voice is the one that was asked for, by its whole id or by the end of it.
+pub(crate) fn is_voice(offered: &str, asked: &str) -> bool {
+    let (offered, asked) = (offered.to_ascii_lowercase(), asked.trim().to_ascii_lowercase());
+    !asked.is_empty() && offered.strip_suffix(&asked).is_some_and(|before| before.is_empty() || before.ends_with(['-', ':']))
+}
+
 /// Resolves a requested voice ID against live voices offered by a TTS server:
 /// exact ID match -> `-<req>` / `:<req>` suffix match -> server default -> first offered voice.
 pub fn resolve_offered_voice(requested: &str, offered: &[Value]) -> Option<String> {
     let req = requested.trim();
-    let req_lower = req.to_ascii_lowercase();
     let ids: Vec<(&str, bool)> = offered
         .iter()
         .filter_map(|row| {
@@ -1383,23 +1285,9 @@ pub fn resolve_offered_voice(requested: &str, offered: &[Value]) -> Option<Strin
     if ids.is_empty() {
         return None;
     }
-    if !req_lower.is_empty() {
-        if let Some((id, _)) = ids.iter().find(|(id, _)| id.eq_ignore_ascii_case(req)) {
-            return Some((*id).to_string());
-        }
-        let dash_suffix = format!("-{req_lower}");
-        let colon_suffix = format!(":{req_lower}");
-        if let Some((id, _)) = ids.iter().find(|(id, _)| {
-            let lower = id.to_ascii_lowercase();
-            lower.ends_with(&dash_suffix) || lower.ends_with(&colon_suffix)
-        }) {
-            return Some((*id).to_string());
-        }
-    }
-    if let Some((id, _)) = ids.iter().find(|(_, is_def)| *is_def) {
-        return Some((*id).to_string());
-    }
-    ids.first().map(|(id, _)| (*id).to_string())
+    let exactly = ids.iter().find(|(id, _)| id.eq_ignore_ascii_case(req));
+    let found = exactly.or_else(|| ids.iter().find(|(id, _)| is_voice(id, req))).or_else(|| ids.iter().find(|(_, is_default)| *is_default)).or(ids.first());
+    found.map(|(id, _)| (*id).to_string())
 }
 
 #[cfg(test)]
