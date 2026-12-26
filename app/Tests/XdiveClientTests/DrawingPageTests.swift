@@ -111,6 +111,17 @@ import WebKit
         #expect(said == [["item_id": "card:day", "choice_id": "accept", "modality": "click"]])
     }
 
+    /// Without a recipe, as most AIs place it. An answer can be just its words.
+    @Test func aPlainQuestionShowsItsWordsAndItsAnswers() async throws {
+        let page = try await DrawingPage()
+        try await page.run(App.scriptForPutItem(["id": "card:tea", "kind": "decision", "made_by": "Juno", "x": 40, "y": 60, "data": [
+            "title": "Tea or coffee?", "choices": ["Tea", ["id": "c", "label": "Coffee"]]]]))
+        let answers = "[...document.querySelectorAll('[data-decision-choice]')].map((one) => one.textContent)"
+        for _ in 0..<250 where try await page.ask("\(answers).length === 0") { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(try await page.ask(answers) == ["Tea", "Coffee"])
+        #expect(try await page.ask("document.querySelector('.sl-item-card').innerText.includes('Tea or coffee?')"))
+    }
+
     /// The app says the same to the page on every screen. A line shows where it was drawn, and nowhere else.
     @Test func aLineIsOnTheScreenItWasDrawnOn() async throws {
         let both = [DrawingPage.left, DrawingPage.right], line = ScreenLayerOp(kind: "line", nums: [1300, 100, 1500, 100])

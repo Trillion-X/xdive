@@ -256,7 +256,8 @@ export function recipeToA2uiMessages(recipe: unknown, item?: PlacedItemRecord): 
                 status: String(rec.status ?? 'pending'),
                 ...(rec.chosen_id ? { chosenId: String(rec.chosen_id) } : {}),
                 ...(Array.isArray(rec.source_refs) ? { sourceRefs: rec.source_refs } : {}),
-                ...(Array.isArray(rec.choices) ? { choices: rec.choices } : {}),
+                // An answer can be just its words.
+                ...(Array.isArray(rec.choices) ? { choices: rec.choices.map((one) => (typeof one === 'string' ? { id: one, label: one } : one)) } : {}),
               },
             ],
           },
@@ -311,7 +312,8 @@ export function ensureItemVersionTree(item: PlacedItemRecord): RecipeVersionTree
   if (item.version_tree && item.version_tree.versions && item.version_tree.headId) {
     return item.version_tree;
   }
-  const initial = item.data.messages ?? item.data.recipe ?? item.data.spec ?? [
+  const question = Array.isArray(item.data.choices) ? item.data : null;
+  const initial = item.data.messages ?? item.data.recipe ?? item.data.spec ?? question ?? [
     { version: 'v0.9', createSurface: { surfaceId: `surface:${item.id}`, catalogId: XDIVE_A2UI_CATALOG_ID } },
     {
       version: 'v0.9',
