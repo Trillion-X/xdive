@@ -56,6 +56,8 @@ public struct HandLoops: Sendable {
     private var points: [CGPoint] = []
     private var turned: [Double] = []
     private var times: [Double] = []
+    /// When the hand was last looked at.
+    private var looked = 0.0
     /// Where the hand was really seen. The points between lie on the straight way from one to the next.
     private var isSeen: [Bool] = []
     /// Where the loop that is being drawn begins.
@@ -69,16 +71,18 @@ public struct HandLoops: Sendable {
     @discardableResult
     public mutating func move(to point: CGPoint, now: Double) -> Bool {
         guard point.x.isFinite, point.y.isFinite else { return false }
+        defer { looked = now }
         guard let last = points.last, let time = times.last else {
             begin(at: point, now)
             return false
         }
-        if now - time > numbers.stands {
+        let far = hypot(point.x - last.x, point.y - last.y)
+        // It stood as long as it was seen in one place. A busy Mac looks seldom, and what goes on between two looks hasn't stood.
+        if (far < numbers.step ? now : looked) - time > numbers.stands {
             let isClosed = close()
             begin(at: point, now)
             return isClosed
         }
-        let far = hypot(point.x - last.x, point.y - last.y)
         guard far >= numbers.step else { return false }
         // A fast hand is seen seldom. Between two looks it went straight.
         let steps = min(Int(far / numbers.step), Self.mostSteps)

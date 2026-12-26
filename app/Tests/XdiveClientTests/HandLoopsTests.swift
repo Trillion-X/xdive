@@ -94,6 +94,22 @@ import XdiveCore
         #expect(loops([CGPoint(x: Double.nan, y: 0), CGPoint(x: Double.infinity, y: 9)]).closed.isEmpty)
     }
 
+    /// A busy Mac looks at the hand only a few times a second. What goes on between two looks hasn't stood still.
+    @Test func aBusyMacKnowsALoopToo() {
+        func closed(_ looks: Double, _ hand: (Double) -> CGPoint, for seconds: Double) -> Int {
+            var loops = HandLoops(Self.numbers)
+            for one in 0 ... Int(seconds * looks) { loops.move(to: hand(Double(one) / looks), now: 40 + Double(one) / looks) }
+            loops.end()
+            return loops.closed.count
+        }
+        func round(_ time: Double) -> CGPoint { CGPoint(x: 400 + 90 * cos(time / 1.8 * 2.2 * .pi), y: 300 + 60 * sin(time / 1.8 * 2.2 * .pi)) }
+        for looks in [4.0, 5, 6, 9, 60] {
+            #expect(closed(looks, round, for: 1.8) == 1, "\(looks) looks a second")
+            // Half of it, a rest, and the other half: the hand stood, and that is seen.
+            #expect(closed(looks, { round($0 < 0.9 ? $0 : max(0.9, $0 - 1.2)) }, for: 3) == 0, "\(looks) looks a second, with a rest")
+        }
+    }
+
     @Test func twoThingsInOneHoldAreTwoAndRoundAndRoundIsOne() {
         var dice = Dice(state: 3)
         let (one, other) = (CGRect(x: 200, y: 200, width: 120, height: 60), CGRect(x: 700, y: 400, width: 120, height: 60))
