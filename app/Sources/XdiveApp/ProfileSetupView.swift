@@ -2009,14 +2009,11 @@ final class FaceCalibrationSession: ObservableObject {
         }
     }
 
-    /// Inspects eligible cameras without opening any stream.
-    func inspectEligibleCameraSummary() -> (cameraName: String?, excludedCount: Int) {
+    /// Check the same device the bus will choose, without starting a stream.
+    func cameraIsFree() -> Bool {
         let bus = busFactory()
-        let all = bus.listAllDevicesWithSafety()
-        let excludedCount = all.filter(\.excluded).count
-        let eligible = all.filter { !$0.excluded }.map(\.device)
-        let selected = CameraDeviceSelector.select(from: eligible, config: bus.currentConfig())
-        return (selected?.localizedName, excludedCount)
+        guard let camera = CameraDeviceSelector.select(from: bus.listEligibleDevices(), config: bus.currentConfig()) else { return false }
+        return AVCaptureDevice(uniqueID: camera.uniqueID)?.isInUseByAnotherApplication != true
     }
 
     /// Starts real 3-pose guided face capture over `SharedCameraBus`.
@@ -2353,6 +2350,7 @@ final class FaceCalibrationSession: ObservableObject {
 struct FaceRecognitionSetupSheet: View {
     @ObservedObject var controller: ProfileSetupController
     @StateObject private var session: FaceCalibrationSession
+    @State private var cameraFree: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -2361,7 +2359,9 @@ struct FaceRecognitionSetupSheet: View {
         session: FaceCalibrationSession? = nil
     ) {
         self.controller = controller
-        _session = StateObject(wrappedValue: session ?? FaceCalibrationSession())
+        let camera = session ?? FaceCalibrationSession()
+        _session = StateObject(wrappedValue: camera)
+        _cameraFree = State(initialValue: camera.cameraIsFree())
     }
 
     var body: some View {
@@ -2396,6 +2396,13 @@ struct FaceRecognitionSetupSheet: View {
         .padding(Theme.Space.s20)
         .frame(width: 430)
         .background(P.surface)
+        .task(id: session.phase) {
+            guard session.phase != FaceCalibrationSession.phaseCapturing, session.phase != FaceCalibrationSession.phaseSaving else { return }
+            while !Task.isCancelled {
+                cameraFree = session.cameraIsFree()
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
         .onDisappear {
             session.cancel()
         }
@@ -2468,7 +2475,7 @@ struct FaceRecognitionSetupSheet: View {
         case FaceCalibrationSession.phaseSaving: "Saving"
         case FaceCalibrationSession.phaseCompleted: "Your face is saved"
         case FaceCalibrationSession.phaseFailed: "That didn't work"
-        default: status.completed ? "Your face is saved" : "Look at the camera"
+        default: status.completed ? "Your face is saved" : (cameraFree ? "Look at the camera" : "No camera is available.")
         }
     }
 
@@ -2477,7 +2484,8 @@ struct FaceRecognitionSetupSheet: View {
         switch session.phase {
         case FaceCalibrationSession.phaseCapturing, FaceCalibrationSession.phaseSaving: nil
         case FaceCalibrationSession.phaseFailed: session.errorMessage ?? "Check your camera, then try again."
-        default: session.inspectEligibleCameraSummary().cameraName == nil ? "No free camera. Connect one." : "Stays on this computer"
+        default: cameraFree || session.phase == FaceCalibrationSession.phaseCompleted || controller.activeProfile?.faceRecognition.completed == true
+            ? "Your face stays on this computer." : "Connect a camera or close the app using it."
         }
     }
 
@@ -2492,8 +2500,8 @@ struct FaceRecognitionSetupSheet: View {
             case FaceCalibrationSession.phaseSaving:
                 WaitRing()
             case FaceCalibrationSession.phaseCompleted:
-                ScreenLookTactileButton(title: "Take it again", variant: .secondary) {
-                    beginGuidedCapture()
+                if cameraFree {
+                    ScreenLookTactileButton(title: "Take it again", variant: .secondary, action: beginGuidedCapture)
                 }
                 ScreenLookTactileButton(title: "Done", variant: .primary) {
                     dismiss()
@@ -2503,16 +2511,13 @@ struct FaceRecognitionSetupSheet: View {
                     ScreenLookTactileButton(title: "Open Camera Settings", variant: .secondary) {
                         PermissionsModel.open("Privacy_Camera")
                     }
-                }
-                ScreenLookTactileButton(title: "Try again", variant: .primary) {
-                    beginGuidedCapture()
+                } else if cameraFree {
+                    ScreenLookTactileButton(title: "Try again", variant: .primary, action: beginGuidedCapture)
                 }
             default:
-                ScreenLookTactileButton(
-                    title: status.completed ? "Take it again" : "Start",
-                    variant: status.completed ? .secondary : .primary
-                ) {
-                    beginGuidedCapture()
+                if cameraFree {
+                    ScreenLookTactileButton(title: status.completed ? "Take it again" : "Start",
+                                            variant: status.completed ? .secondary : .primary, action: beginGuidedCapture)
                 }
             }
         }
@@ -2520,6 +2525,7 @@ struct FaceRecognitionSetupSheet: View {
     }
 
     private func beginGuidedCapture() {
+        guard session.cameraIsFree() else { cameraFree = false; return }
         Task {
             await session.startCapture { payload in
                 await controller.calibrateSetup(.faceRecognition, data: payload)

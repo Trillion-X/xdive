@@ -1,4 +1,5 @@
 import AppKit
+import SharedCameraBus
 import Metal
 import QuartzCore
 import ScreenLookMacChrome
@@ -496,8 +497,15 @@ struct EveryScreenPictures {
             SettingsView(state: closed, navigation: SettingsNavigationState(selectedPane: .privacy))
         }
 
-        for (name, kind) in [("voice-signature-sheet", ProfileSetupKind.voiceSignature), ("face-recognition-sheet", .faceRecognition), ("silent-speech-sheet", .silentSpeech), ("custom-gestures-sheet", .customGestures)] {
+        for (name, kind) in [("voice-signature-sheet", ProfileSetupKind.voiceSignature), ("silent-speech-sheet", .silentSpeech), ("custom-gestures-sheet", .customGestures)] {
             try await draw(name) { kind.setupSheet(controller: .previewSample()) }
+        }
+        for available in [true, false] {
+            let camera = CameraDeviceDescriptor(uniqueID: "fake", localizedName: "Camera", isBuiltIn: true)
+            let bus = SharedCameraBus(config: .default, backend: MockFaceCameraBackend(devices: available ? [camera] : []))
+            try await draw(available ? "face-recognition-sheet" : "face-recognition-sheet--no-camera") {
+                FaceRecognitionSetupSheet(controller: .previewSample(), session: FaceCalibrationSession(busFactory: { bus }))
+            }
         }
         for (name, phase) in [("recording", VoiceEnrollmentPhase.recording(elapsed: 4, progress: 0.4)), ("done", .enrolled(samplesCount: 1, matchScore: 0.97)), ("failed", .needsMicrophone), ("unplugged", .failed("xdive couldn’t open your microphone. Check that it’s connected."))] {
             func controller() -> ProfileSetupController {
