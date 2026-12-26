@@ -2467,7 +2467,6 @@ private struct AvatarStyleOptionCard: View {
                     actorId: ImagePackAvatarRenderer.previewAvatars(for: family, preferredStems: [], count: place + 1).last ?? family.id,
                     size: place == 1 ? 40 : 30,
                     speaking: false,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: 0.25 * Double(1 - place), y: -0.04),
                     styleOverride: family.preference,
                     definitionOverride: family
@@ -2485,7 +2484,6 @@ private struct AvatarStyleOptionCard: View {
                     actorId: "Ada",
                     size: 30,
                     speaking: false,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: 0.35, y: -0.05),
                     styleOverride: .illustratedCharacter
                 )
@@ -2494,7 +2492,6 @@ private struct AvatarStyleOptionCard: View {
                     size: 40,
                     speaking: true,
                     speechLevel: 0.65,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: 0.0, y: -0.06),
                     mouthOverride: 0.48,
                     styleOverride: .illustratedCharacter
@@ -2503,7 +2500,6 @@ private struct AvatarStyleOptionCard: View {
                     actorId: "Theo",
                     size: 30,
                     speaking: false,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: -0.35, y: -0.05),
                     styleOverride: .illustratedCharacter
                 )
@@ -2522,7 +2518,6 @@ private struct AvatarStyleOptionCard: View {
                     actorId: leftId,
                     size: 30,
                     speaking: false,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: 0.25, y: -0.04),
                     styleOverride: definition.preference,
                     definitionOverride: definition
@@ -2532,7 +2527,6 @@ private struct AvatarStyleOptionCard: View {
                     size: 40,
                     speaking: true,
                     speechLevel: 0.65,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: 0.0, y: -0.04),
                     mouthOverride: 0.46,
                     styleOverride: definition.preference,
@@ -2542,7 +2536,6 @@ private struct AvatarStyleOptionCard: View {
                     actorId: rightId,
                     size: 30,
                     speaking: false,
-                    showCornerBadge: false,
                     lookOverride: CGPoint(x: -0.25, y: -0.04),
                     styleOverride: definition.preference,
                     definitionOverride: definition
@@ -2556,7 +2549,6 @@ private struct AvatarStyleOptionCard: View {
                     emotion: .neutral,
                     size: 32,
                     speaking: false,
-                    circularFrame: false,
                     lookOverride: CGPoint(x: 0.42, y: -0.06)
                 )
                 GlobsAvatarView(
@@ -2566,7 +2558,6 @@ private struct AvatarStyleOptionCard: View {
                     size: 42,
                     speaking: true,
                     speechLevel: 0.65,
-                    circularFrame: false,
                     lookOverride: CGPoint(x: 0.0, y: -0.06),
                     mouthOverride: 0.50
                 )
@@ -2576,7 +2567,6 @@ private struct AvatarStyleOptionCard: View {
                     emotion: .wink,
                     size: 32,
                     speaking: false,
-                    circularFrame: false,
                     lookOverride: CGPoint(x: -0.42, y: -0.06)
                 )
             }
@@ -2588,7 +2578,6 @@ private struct AvatarStyleOptionCard: View {
                     colorIdOverride: "teal",
                     size: 32,
                     speaking: false,
-                    circularFrame: false,
                     lookOverride: CGPoint(x: 0.32, y: -0.05)
                 )
                 GeometricAvatarView(
@@ -2598,7 +2587,6 @@ private struct AvatarStyleOptionCard: View {
                     size: 42,
                     speaking: true,
                     speechLevel: 0.65,
-                    circularFrame: false,
                     lookOverride: CGPoint(x: 0.0, y: -0.05),
                     mouthOverride: 0.48
                 )
@@ -2608,7 +2596,6 @@ private struct AvatarStyleOptionCard: View {
                     colorIdOverride: "plum",
                     size: 32,
                     speaking: false,
-                    circularFrame: false,
                     lookOverride: CGPoint(x: -0.32, y: -0.05)
                 )
             }

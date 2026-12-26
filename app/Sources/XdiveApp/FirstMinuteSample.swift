@@ -116,6 +116,8 @@ import XdiveCore
         guide.begin(now: 0)
         arrive(guide)
         switch then {
+        case "left-out":
+            if let app = guide.apps.last { guide.leave(app) }
         case "on", "apps":
             world.asksWhichApps = then == "apps"
             (world.macSwitch, world.macWindows) = (CGRect(x: 900, y: 300, width: 38, height: 22), [CGRect(x: 500, y: 200, width: 480, height: 400)])
@@ -221,7 +223,7 @@ import XdiveCore
     /// The logo beside a face says which app an AI is in. A friend has none.
     static func card(of somebody: AIHere, size: CGFloat = 1) -> CursorCard<ActorIdentityStack> {
         let look: CursorLook = MacLook.current.rows(), card = look.sized(size).card
-        let face = ActorIdentityStack(actorId: somebody.name, size: card.face, provider: somebody.app == nil ? nil : "claude", bareLogos: true, cutOut: FaceCutOut(card.figure, status: .working, look: .current))
+        let face = ActorIdentityStack(actorId: somebody.name, size: card.face, provider: somebody.app == nil ? nil : "claude", cutOut: FaceCutOut(card.figure, status: .working, look: .current))
         return CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: face.totalWidth, light: tint(of: somebody)) { face }
     }
     static func cardSize(of somebody: AIHere) -> CGSize {

@@ -8,15 +8,17 @@ import Testing
 @testable import XdiveClient
 import XdiveCore
 
+private let shotsFolder = ProcessInfo.processInfo.environment["XDIVE_SHOTS"] ?? ProcessInfo.processInfo.environment["XDIVE_DESKTOPS_PICTURES"]
+
 /// Every screen xdive can show, in its states, light and dark, drawn into the folder that XDIVE_SHOTS names:
 ///
 ///     XDIVE_SHOTS=/some/folder swift test --filter EveryScreenPictures
 ///
 /// Each file is named after the screen's address: `task-card--asks--dark.png`. No window opens, nothing is captured, and
 /// every name in them is made up.
-@MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["XDIVE_SHOTS"] != nil, "Draws only when XDIVE_SHOTS names a folder"))
+@MainActor @Suite(.serialized, .enabled(if: shotsFolder != nil, "Draws only when XDIVE_SHOTS names a folder"))
 struct EveryScreenPictures {
-    static let folder = ProcessInfo.processInfo.environment["XDIVE_SHOTS"].map { URL(fileURLWithPath: $0) }
+    static let folder = shotsFolder.map { URL(fileURLWithPath: $0) }
     /// Draws only the screens whose name starts so.
     static let only = ProcessInfo.processInfo.environment["XDIVE_SHOTS_ONLY"] ?? ""
 
@@ -277,6 +279,70 @@ struct EveryScreenPictures {
     }
 
     // MARK: An AI's card, messages, what lies on the screen
+
+    private struct ListSample: View {
+        let ai: AIInList
+        @Namespace var walk
+        var body: some View {
+            AIRoomsRowView(row: AIRoomsRow(thing: .ai(ai), side: .whole, measure: AIRoomsMeasure(width: 448)),
+                           list: AIList(), hands: AIHands(), walk: walk).frame(width: 448)
+        }
+    }
+
+    @Test func facesAndLogos() async throws {
+        var arrivals = Arrivals()
+        arrivals.add(Self.ai("Kofi", "antigravity", harness: "antigravity"), isNew: false)
+        #expect(arrivals.title == "Kofi is back" && arrivals.line == "In Antigravity")
+        for count in [1, 3] {
+            if count == 3 {
+                arrivals.add(Self.theo, isNew: true)
+                arrivals.add(Self.mina, isNew: true)
+            }
+            try await draw("joined-card--\(count)", .none) {
+                JoinedCard(arrivals: arrivals, onWriteTo: { _ in }, onQuiet: {}, onDismiss: {})
+                    .frame(width: 348).padding(24).background(Color(nsColor: .underPageBackgroundColor))
+            }
+        }
+
+        for id in ["hello", "hello-left-out", "hello-ready"] where "first-minute--\(id)".hasPrefix(Self.only) {
+            for dark in [false, true] {
+                let size = CGSize(width: 1280, height: 832)
+                let photo = try #require(SampleFirstMinute.picture(showing: id, on: size, isDark: dark, scale: 2))
+                try write(NSBitmapImageRep(cgImage: photo), "first-minute--\(id)--\(dark ? "dark" : "light")")
+            }
+        }
+
+        let suite = "ai.xdive.faces.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for needs in [false, true] {
+            var actor = needs ? Self.theo : Self.ada
+            actor.sessionId = "chat"
+            let word = needs ? "needs-you" : "speaking"
+            var ai = AIInList(key: actor.id, actor: actor, face: actor.name)
+            ai.needs = needs
+            ai.marks = [actor.harnessId ?? "codex"]
+            try await draw("ai-list-row--\(word)") { ListSample(ai: ai).padding(12) }
+
+            let cursors = LiveCursors(settings: CursorSettings(defaults: defaults), see: nil)
+            cursors.untouched = { 0 }
+            cursors.know([actor], connected: [])
+            let bounds = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+            cursors.saw(CursorDesk(screens: [.init(bounds: bounds, free: bounds)],
+                windows: [.init(id: 1, pid: 10, owner: "Chat", frame: CGRect(x: 100, y: 100, width: 900, height: 700))], controls: []), now: 1000)
+            cursors.hear([AIAtWork(id: "chat", state: needs ? "needs-you" : "working", kind: needs ? "ask" : "code",
+                                    say: needs ? "Needs you" : "Editing", windows: ["Chat"])], now: 1000)
+            for i in 1...30 { cursors.step(pointer: CGPoint(x: 20, y: 980), now: 1000 + Double(i) / 60) }
+            let cursor = try #require(cursors.shown.first)
+            #expect(cursor.status == (needs ? .needsYou : .speaking))
+            try await draw("ai-cursor--\(word)", .none, size: CGSize(width: 360, height: 140)) {
+                LiveCursorFigure(cursor: cursor, chosen: true)
+                    .environment(\.motionMoment, 1000)
+                    .position(x: cursor.onLeft ? 320 : 40, y: 48)
+                    .background(Color(nsColor: .underPageBackgroundColor))
+            }
+        }
+    }
 
     @Test func cardsOfAIs() async throws {
         let quiet = Self.mina, busy = Self.theo

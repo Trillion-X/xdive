@@ -716,35 +716,3 @@ public struct ProviderLogoView: View {
         .accessibilityHidden(true)
     }
 }
-/// Full-bleed razor-sharp circular provider badge anchored at `.bottomTrailing` of a `LivingActorAvatar`.
-/// Lets the official bundled mark fill 90% of the circle with only a crisp 1pt cutout halo matching
-/// `Theme.Palette.popoverGlassBacking` (zero thick border ring or wasteful inner padding).
-public struct ProviderCornerBadge: View {
-    public static let logoFillFraction: CGFloat = 0.90
-
-    public let brand: ProviderBrand
-    public let badgeSize: CGFloat
-
-    public init(brand: ProviderBrand, badgeSize: CGFloat) {
-        self.brand = brand
-        self.badgeSize = badgeSize
-    }
-
-    public var body: some View {
-        let logoSize = badgeSize * Self.logoFillFraction
-
-        ZStack {
-            Circle()
-                .fill(Theme.Palette.surface)
-            ProviderLogoView(brand: brand, size: logoSize)
-        }
-        .frame(width: badgeSize, height: badgeSize)
-        .clipShape(Circle())
-        .background(
-            // Centered 2pt stroke behind the opaque badge circle yields an exact 1pt outer cutout halo.
-            Circle()
-                .stroke(Theme.Palette.popoverGlassBacking, lineWidth: 2)
-        )
-        .accessibilityHidden(true)
-    }
-}

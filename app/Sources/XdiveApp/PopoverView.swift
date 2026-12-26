@@ -1086,7 +1086,7 @@ struct PopoverView: View {
                     VStack(alignment: .leading, spacing: Theme.Space.s16) {
                         ForEach(state.dropsInbox) { drop in
                             HStack(alignment: .top, spacing: Theme.Space.s8) {
-                                LivingActorAvatar(actorId: drop.fromActorID, size: 28, showCornerBadge: false)
+                                LivingActorAvatar(actorId: drop.fromActorID, size: 28)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(drop.senderDisplayName).font(T.headline).foregroundStyle(P.ink)
                                     Text(drop.summaryText).font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
@@ -1634,7 +1634,7 @@ struct PopoverView: View {
     private func theirs(_ message: RoomMessageCoalescer.CoalescedMessage) -> some View {
         let who = state.actors.first { ActiveActors.shortName(for: $0.name).caseInsensitiveCompare(message.senderName) == .orderedSame }
         return HStack(alignment: .top, spacing: Theme.Space.s8) {
-            LivingActorAvatar(actorId: who?.id ?? message.senderName, size: 28, showCornerBadge: false)
+            LivingActorAvatar(actorId: who?.id ?? message.senderName, size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s6) {
                     Text(message.senderName).font(T.headline).foregroundStyle(P.ink)
@@ -1803,9 +1803,16 @@ struct PopoverView: View {
                 if !ready.isEmpty {
                     PictureTileGrid(size: .small) {
                         ForEach(ready.prefix(5)) { item in
-                            PictureTile(title: item.shortName, spoken: "Add to the room", size: .small) { join(item) } picture: { _ in
-                                if joining == item.id { WaitRing() } else { ProviderLogoView(provider: item.id, maker: item.provider, size: 30) }
+                            Button { join(item) } label: {
+                                VStack(spacing: 4) {
+                                    if joining == item.id { WaitRing() } else { ProviderLogoView(provider: item.id, maker: item.provider, size: 36) }
+                                    Text(item.shortName).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Add \(item.shortName) to the room")
                         }
                         PictureTile(title: "More", size: .small, action: toggleAddPeer) { _ in Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(P.ink2) }
                     }

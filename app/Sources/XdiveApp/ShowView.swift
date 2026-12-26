@@ -2,6 +2,7 @@ import AppKit
 import ScreenLookMacChrome
 import SwiftUI
 import XdiveCore
+import XdiveClient
 
 /// What the show borrows from its host: the logos and faces of its players.
 struct ShowFaces {
@@ -56,7 +57,7 @@ struct ShowPicture: View {
             pointer.turn = one.turn + lean
             return pointer
         }()
-        let face = ShowFace(image: faces.image(player.logo ?? player.picture ?? ""), isPerson: player.picture != nil, tint: tint, isSpeaking: one.speaks != nil)
+        let face = ShowFace(image: player.logo.flatMap(faces.image), picture: player.picture, isSpeaking: one.speaks != nil)
         // An arrow that points at something has its face behind it, wherever it stands.
         let points = min(abs(one.turn) / 12, 1), isOpen = one.open > 0.02
         let side = now.hall == nil ? show.side(of: one.who, at: now.time, on: now.stage) { Self.wide(player.name, says: $0.says, look, size: show.size * unit) } : 0
@@ -109,7 +110,7 @@ struct ShowPicture: View {
                 let size = place.one * 0.036
                 HStack(spacing: size * 0.45) {
                     if let player {
-                        ShowFace(image: faces.image(player.logo ?? player.picture ?? ""), isPerson: player.picture != nil, tint: Color(hex: player.colour), isSpeaking: false).frame(width: size * 1.35, height: size * 1.35)
+                        ShowFace(image: player.logo.flatMap(faces.image), picture: player.picture, isSpeaking: false).frame(width: size * 1.35, height: size * 1.35)
                     }
                     Text(isYou ? now.name : player?.name ?? "").font(.system(size: size, weight: .semibold)).foregroundStyle(.white)
                 }
@@ -138,26 +139,22 @@ struct ShowButton: View {
     }
 }
 
-/// A player's face: a friend's picture, or a product's logo on paper.
+/// A player's face: a friend's picture, or a product's logo.
 struct ShowFace: View {
     var image: NSImage?
-    var isPerson: Bool
-    var tint: Color
+    var picture: String?
     var isSpeaking: Bool
 
     var body: some View {
         GeometryReader { space in
             let side = min(space.size.width, space.size.height)
-            ZStack {
-                Circle().fill(isPerson ? tint : .white)
-                if let image {
-                    Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: isPerson ? .fill : .fit)
-                        .frame(width: side * (isPerson ? 1 : 0.68), height: side * (isPerson ? 1 : 0.68))
-                }
+            if let picture, let split = picture.firstIndex(of: "/") {
+                LivingActorAvatar(actorId: String(picture[picture.index(after: split)...]), size: side, speaking: isSpeaking,
+                                  styleOverride: AvatarStylePreference(rawValue: String(picture[..<split])))
+                    .environment(\.livingAvatarStatic, true)
+            } else if let image {
+                Image(nsImage: image).resizable().interpolation(.high).scaledToFit().frame(width: side, height: side)
             }
-            .frame(width: side, height: side)
-            .clipShape(Circle())
-            .overlay { Circle().strokeBorder(tint, lineWidth: side * (isSpeaking ? 0.09 : isPerson ? 0.06 : 0)) }
         }
     }
 }

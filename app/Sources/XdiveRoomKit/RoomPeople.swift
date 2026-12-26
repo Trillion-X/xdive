@@ -1,8 +1,7 @@
 #if os(iOS)
 import SwiftUI
 
-/// The people of a room as faces, each in a ring of their own colour that answers their voice. Everything about one of them is
-/// behind their face.
+/// A tap on a face shows what that person can do in this room.
 struct RoomPeople: View {
     @ObservedObject var room: LiveRoom
     let people: [RoomPeer]
@@ -44,7 +43,7 @@ struct PersonFace: View {
         let isMe = peer.id == room.me
         Button { room.opened = room.opened == peer.id ? nil : peer.id } label: {
             VStack(spacing: 4) {
-                RingedFace(room: room, peer: peer, mood: mood, size: size)
+                PeerFace(room: room, peer: peer, mood: mood, size: size)
                 if showsName {
                     // A long name shows its first word, as people call each other.
                     ViewThatFits(in: .horizontal) {
@@ -66,16 +65,13 @@ struct PersonFace: View {
     }
 }
 
-/// A face in its ring. The ring is thin while they are quiet, and grows and glows with how loud they are.
-struct RingedFace: View {
+/// The mouth follows the voice while this person speaks.
+struct PeerFace: View {
     @ObservedObject var room: LiveRoom
     let peer: RoomPeer
     let mood: FaceMood
     let size: CGFloat
     @ObservedObject private var voices: RoomVoices
-    @Environment(\.xdiveLook) private var look
-    @Environment(\.accessibilityReduceMotion) private var isStill
-
     init(room: LiveRoom, peer: RoomPeer, mood: FaceMood = .calm, size: CGFloat) {
         self.room = room
         self.peer = peer
@@ -91,28 +87,8 @@ struct RingedFace: View {
     }
 
     var body: some View {
-        let id = peer.id, isHeard = voices.speaking.contains(id), isOpen = room.isOpen(peer)
-        let colour = look.own(peer).color
-        let voice = isHeard ? loudness : nil
-        ZStack {
-            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !isHeard)) { time in
-                let level: Double = voice?(time.date.timeIntervalSinceReferenceDate) ?? 0
-                Canvas { context, whole in
-                    let middle = CGPoint(x: whole.width / 2, y: whole.height / 2)
-                    func ring(_ out: CGFloat) -> Path { Path(ellipseIn: CGRect(x: middle.x - size / 2 - out, y: middle.y - size / 2 - out, width: size + out * 2, height: size + out * 2)) }
-                    if level > 0.01 {
-                        context.drawLayer { glow in
-                            glow.addFilter(.blur(radius: 6))
-                            glow.stroke(ring(3), with: .color(colour.opacity(0.35 + 0.55 * level)), lineWidth: 4 + 12 * level)
-                        }
-                    }
-                    context.stroke(ring(isStill ? 1 : 1 + 1.6 * level), with: .color(colour.opacity(isOpen || level > 0.01 ? 1 : 0.5)), lineWidth: (isOpen ? 2.5 : 1.75) + (isStill ? 0 : 2.6 * level))
-                }
-                .frame(width: size + 44, height: size + 44)
-            }
-            RoomFace(id: id, mood: mood, voice: voice, gaze: room.gaze).frame(width: size - 3, height: size - 3)
-        }
-        .frame(width: size, height: size)
+        RoomFace(id: peer.id, mood: mood, voice: voices.speaking.contains(peer.id) ? loudness : nil, gaze: room.gaze)
+            .frame(width: size, height: size)
     }
 }
 
@@ -133,7 +109,7 @@ struct PersonCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 16) {
-                RingedFace(room: room, peer: peer, mood: .glad, size: 64)
+                PeerFace(room: room, peer: peer, mood: .glad, size: 64)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(isMe ? "You" : peer.displayName).font(look.font(.title)).foregroundStyle(look.inkColor).lineLimit(2)
                     Text(what.map { "\($0), \(may.lowercased())" } ?? may).font(look.font(.callout)).foregroundStyle(look.inkSecondaryColor)
@@ -208,7 +184,7 @@ struct RoomAsk: View {
     var body: some View {
         VStack(spacing: 16) {
             HStack(alignment: .top, spacing: 16) {
-                RingedFace(room: room, peer: room.people.first { $0.id == ask.actorID } ?? RoomPeer(id: ask.actorID, displayName: ask.actorLabel), mood: .asking, size: 56)
+                PeerFace(room: room, peer: room.people.first { $0.id == ask.actorID } ?? RoomPeer(id: ask.actorID, displayName: ask.actorLabel), mood: .asking, size: 56)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(ask.actorLabel).font(look.font(.headline)).foregroundStyle(look.inkColor)
                     // As high as its words, and never higher than half a phone.

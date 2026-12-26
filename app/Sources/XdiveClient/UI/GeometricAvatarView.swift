@@ -182,14 +182,9 @@ public struct GeometricAvatarView: View {
     public let size: CGFloat
     public let speaking: Bool
     public let speechLevel: Double
-    public let circularFrame: Bool
     public let lookOverride: CGPoint?
     public let blinkOverride: Double?
     public let mouthOverride: Double?
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.livingAvatarStatic) private var staticShot
 
     public init(
         actorId: String,
@@ -198,7 +193,6 @@ public struct GeometricAvatarView: View {
         size: CGFloat = 36,
         speaking: Bool = false,
         speechLevel: Double = 0,
-        circularFrame: Bool = false,
         lookOverride: CGPoint? = nil,
         blinkOverride: Double? = nil,
         mouthOverride: Double? = nil
@@ -209,7 +203,6 @@ public struct GeometricAvatarView: View {
         self.size = size
         self.speaking = speaking
         self.speechLevel = speechLevel
-        self.circularFrame = circularFrame
         self.lookOverride = lookOverride
         self.blinkOverride = blinkOverride
         self.mouthOverride = mouthOverride
@@ -220,43 +213,9 @@ public struct GeometricAvatarView: View {
     }
 
     public var body: some View {
-        let paused = reduceMotion || staticShot
-        let activeTraits = traits
-        return TimelineWhileSeen(paused: paused) { date in
-            let now = date.timeIntervalSinceReferenceDate
-            let look = lookOverride ?? (paused ? CGPoint(x: 0.12, y: -0.05) : CGPoint(
-                x: 0.25 * sin(now * 0.5 + Double(activeTraits.hash & 0xFF) * 0.04),
-                y: 0.12 * cos(now * 0.38 + Double((activeTraits.hash >> 8) & 0xFF) * 0.04)
-            ))
-            let blink = blinkOverride ?? (paused ? 0 : LivingCharacterMotion.blinkWeight(
-                at: abs(now.truncatingRemainder(dividingBy: 3600)),
-                schedule: activeTraits.blink
-            ))
-            let mouth = mouthOverride ?? (speaking ? (paused ? 0.52 : LivingCharacterMotion.mouthAperture(
-                speaking: true,
-                speechLevel: speechLevel,
-                time: now,
-                seed: activeTraits.hash,
-                reduceMotion: reduceMotion
-            )) : 0)
-
-            Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: false) { context, canvasSize in
-                Self.drawShape(
-                    in: &context,
-                    size: canvasSize,
-                    traits: activeTraits,
-                    isDark: colorScheme == .dark,
-                    look: look,
-                    blink: blink,
-                    mouthOpen: mouth,
-                    speaking: speaking,
-                    circularFrame: circularFrame,
-                    suppressInternalBorder: false
-                )
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        LivingActorAvatar(actorId: actorId, size: size, speaking: speaking, speechLevel: speechLevel,
+                          lookOverride: lookOverride, blinkOverride: blinkOverride, mouthOverride: mouthOverride,
+                          styleOverride: .agentShape).showing(.shape(traits))
     }
 
     /// Exact superellipse + harmonic lobes path matching `outlinePath` in `generated-shape.mjs`.
@@ -298,10 +257,7 @@ public struct GeometricAvatarView: View {
         isDark: Bool,
         look: CGPoint,
         blink: Double,
-        mouthOpen: Double,
-        speaking: Bool,
-        circularFrame: Bool = true,
-        suppressInternalBorder: Bool = false
+        mouthOpen: Double
     ) {
         let side = min(size.width, size.height)
         guard side > 1 else { return }
@@ -312,32 +268,7 @@ public struct GeometricAvatarView: View {
         let deepTint = mixColor(baseHex, with: 0x0D0B12, amount: 0.22)
         let inkColor = srgb(0x1B1920)
 
-        let shapeRadius: CGFloat
-        if circularFrame {
-            let ringInset: CGFloat = suppressInternalBorder ? 0.0 : (speaking ? 2.0 : 1.0)
-            let circleRect = CGRect(
-                x: (size.width - side) * 0.5 + ringInset,
-                y: (size.height - side) * 0.5 + ringInset,
-                width: side - ringInset * 2,
-                height: side - ringInset * 2
-            )
-            let circlePath = Path(ellipseIn: circleRect)
-            let backdrop = isDark
-                ? mixColor(baseHex, with: 0x0E0E12, amount: 0.72)
-                : mixColor(baseHex, with: 0xFFFFFF, amount: 0.84)
-            context.fill(circlePath, with: .color(backdrop))
-            shapeRadius = side * 0.37
-
-            if !suppressInternalBorder {
-                let border = speaking
-                    ? baseColor.opacity(0.90)
-                    : (isDark ? Color.white.opacity(0.22) : inkColor.opacity(0.18))
-                context.stroke(circlePath, with: .color(border), lineWidth: speaking ? max(1.0, side * 0.055) : max(0.6, side * 0.028))
-            }
-        } else {
-            shapeRadius = side * 0.43
-        }
-
+        let shapeRadius = side * 0.43
         let bodyPath = outlinePath(spec: traits.shape, center: center, radius: shapeRadius)
         let bodyRect = bodyPath.boundingRect
 

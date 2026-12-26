@@ -18,7 +18,6 @@ public struct AvatarCharacterPicker: View {
     @ViewState private var search = ""
     /// Listed when the search or the sets change, not each time the card is drawn: it can be thousands.
     @ViewState private var rows: [Row] = []
-    @Environment(\.colorScheme) private var colorScheme
 
     public init(actor: ActorSeen, others: [ActorSeen] = [], width: CGFloat, store: AvatarStyleStore = .shared, done: @escaping () -> Void) {
         self.actor = actor
@@ -163,21 +162,13 @@ public struct AvatarCharacterPicker: View {
         done()
     }
 
-    /// Drawn by what draws it on the AI, so a face in the list is the face it gets. The chosen one has a ring, and a
-    /// click on it takes it back.
     @ViewBuilder
     private func face(_ character: AvatarCharacter, of definition: AvatarStyleDefinition, chosen: Bool) -> some View {
-        let isDark = colorScheme == .dark
-        Canvas { context, size in
-            ImagePackAvatarRenderer.drawImagePackPortrait(
-                in: &context, size: size, actorId: character.name, definition: definition, isDark: isDark,
-                look: .zero, blink: 0, mouthOpen: 0, speaking: false
-            )
-        }
-        .frame(width: Self.faceSize, height: Self.faceSize)
-        .padding(2)
-        .overlay { if chosen { Circle().strokeBorder(Theme.Palette.canopy, lineWidth: 2) } }
-        .contentShape(Circle())
+        LivingActorAvatar(actorId: character.name, size: Self.faceSize, lookOverride: .zero, definitionOverride: definition)
+            .environment(\.livingAvatarStatic, true)
+            .padding(3)
+            .overlay { if chosen { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.Palette.canopy, lineWidth: 2) } }
+            .contentShape(Rectangle())
         .onHover { inside in
             if inside { store.tryOn(character, for: actor) } else { store.stopTrying(character) }
         }

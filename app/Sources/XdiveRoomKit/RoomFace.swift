@@ -81,17 +81,23 @@ struct RoomFace: View {
 
     var body: some View {
         let traits = FaceTraits.of(id)
+        let dark = look.isDark
+        let outline = CutOutPicture.pose("room \(id) \(dark)", edge: voice != nil || mood == .asking ? 0.06 : 0) { context, size in
+            traits.draw(in: &context, size: size, isDark: dark, look: .zero, blink: 0, mouth: 0, mood: .calm)
+        }
+        let colour = voice != nil ? look.brandAccentColor : look.warningColor
         TimelineView(.animation(minimumInterval: voice == nil ? 1.0 / 20 : 1.0 / 30, paused: reduceMotion)) { time in
             let now = time.date.timeIntervalSinceReferenceDate
             let level = voice?(now) ?? 0
             let at = reduceMotion ? traits.resting : follow(traits, now)
             Canvas { context, size in
-                traits.draw(in: &context, size: size, isDark: look.isDark, look: at,
-                            blink: max(mood.lids, reduceMotion ? 0 : traits.blink(at: now.truncatingRemainder(dividingBy: 3600))),
-                            mouth: level > 0.02 ? traits.mouth(at: reduceMotion ? 0 : now, level: level) : mood.mouth, mood: mood)
+                let blink = max(mood.lids, reduceMotion ? 0 : traits.blink(at: now.truncatingRemainder(dividingBy: 3600)))
+                let mouth = level > 0.02 ? traits.mouth(at: reduceMotion ? 0 : now, level: level) : mood.mouth
+                _ = outline?.draw(in: &context, size: size, longest: min(size.width, size.height) * 0.88, colour: colour) { layer, grid in
+                    traits.draw(in: &layer, size: grid, isDark: dark, look: at, blink: blink, mouth: mouth, mood: mood)
+                }
             }
         }
-        .clipShape(Circle())
         .background { GeometryReader { place in Color.clear.onAppear { eyes.centre = Self.middle(place) }.onChange(of: Self.middle(place)) { _, new in eyes.centre = new } } }
         .accessibilityHidden(true)
     }
@@ -141,8 +147,6 @@ private extension FaceTraits {
         let accent = GraphicsContext.Shading.color(ground.accent.color), blush = GraphicsContext.Shading.color(FaceInk.blush), eye = GraphicsContext.Shading.color(FaceInk.eye)
         let cx: CGFloat = 50, cy: CGFloat = 56
         func line(_ width: CGFloat) -> StrokeStyle { StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round) }
-
-        context.fill(grid.round(50, 50, 50, 50), with: .color((isDark ? ground.dark : ground.light).color))
 
         // Shoulders
         let shoulders = grid.bend((cx - 29, 99), [((cx - 23, 82), (cx, 82)), ((cx + 23, 82), (cx + 29, 99))])

@@ -1464,7 +1464,7 @@ public struct ActorHoverGlanceCard: View {
             let sessionTitle = ActiveActors.cleanedSessionTitle(for: actor)
             let isRenamingBinding = renamingExpanded ?? $fallbackRenaming
             HStack(spacing: 10) {
-                AmbientActorIdentityStack(
+                ActorIdentityStack(
                     actorId: resolvedKey,
                     size: 28,
                     status: model.status,
@@ -1604,7 +1604,7 @@ public struct ActorHoverGlanceCard: View {
                     onViewSurface?(actor)
                 }
             } else if awaitsPicture {
-                previewShape.fill(Theme.Palette.glassWell)
+                Color.clear
                     .overlay {
                         if let app = hm.harness ?? hm.model {
                             ProviderLogoView(provider: app, size: 32).opacity(0.5)

@@ -887,7 +887,6 @@ enum Shots {
                                         size: 42,
                                         speaking: spec.speaking,
                                         speechLevel: spec.speaking ? 0.7 : 0,
-                                        circularFrame: false,
                                         lookOverride: CGPoint(x: 0.25, y: -0.05),
                                         mouthOverride: spec.speaking ? 0.55 : nil
                                     )

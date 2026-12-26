@@ -60,27 +60,6 @@ import Testing
     }
 
     @MainActor
-    @Test func providerCornerBadgeFillsCircleCrisplyAcrossProvidersAndSchemes() throws {
-        #expect(ProviderCornerBadge.logoFillFraction >= 0.88 && ProviderCornerBadge.logoFillFraction <= 0.92)
-        #expect(LivingActorAvatar.cornerBadgeSize(for: 20) >= 13)
-        #expect(LivingActorAvatar.cornerBadgeSize(for: 22) >= 13)
-        #expect(LivingActorAvatar.cornerBadgeSize(for: 40) == 18)
-
-        let featured: [ProviderBrand] = [.anthropic, .openai, .gemini, .antigravity]
-        for brand in featured {
-            for scheme in [ColorScheme.dark, ColorScheme.light] {
-                let badge = ProviderCornerBadge(brand: brand, badgeSize: 13)
-                    .padding(4)
-                    .environment(\.colorScheme, scheme)
-                let renderer = ImageRenderer(content: badge)
-                renderer.scale = 2
-                let cg = try #require(renderer.cgImage, "failed to render corner badge \(brand.rawValue) in \(scheme)")
-                #expect(cg.width >= 26 && cg.height >= 26)
-            }
-        }
-    }
-
-    @MainActor
     @Test func openDataDrivenProviderBrandHandlesUnseenProvidersWithoutClosedEnum() throws {
         // Any provider added to byo-providers.json (or future provider) keeps its own id, never `.custom`, and with no
         // logo of it anywhere gets the plain symbol, never letters.

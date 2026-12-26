@@ -418,8 +418,8 @@ struct AIFace: View {
         let status = ActiveActors.status(for: ai.actor, needsAttention: ai.needs)
         let calls = status == .needsYou || status == .speaking
         ActorIdentityStack(
-            actorId: ai.face, size: size, status: status, speechLevel: ai.speechLevel, showsLogos: false, showsRing: false,
-            cutOut: FaceCutOut(longest: size, round: size * 0.94, edge: calls ? 2.5 : isClose ? 1.5 : 0, colour: calls ? status.ringColor : P.popoverGlassBacking)
+            actorId: ai.face, size: size, status: status, speechLevel: ai.speechLevel, showsLogos: false,
+            cutOut: FaceCutOut(longest: size, edge: calls ? 2.5 : isClose ? 1.5 : 0, colour: calls ? status.ringColor : P.popoverGlassBacking)
         )
         .environment(\.livingAvatarStatic, isStill || ai.rests)
         .saturation(ai.rests ? 0.4 : 1)

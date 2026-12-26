@@ -2366,21 +2366,12 @@ struct FaceRecognitionSetupSheet: View {
         let ringColor: Color = isCompleted ? P.landed : (isFailed ? P.cutaway : P.canopy)
 
         return ZStack {
-            // Recessed circular viewfinder well
-            Circle()
-                .fill(P.glassWell)
-                .frame(width: 154, height: 154)
-
             if isCapturing, let cgImage = session.previewImage {
                 Image(decorative: cgImage, scale: 1.0)
                     .resizable()
-                    .scaledToFill()
+                    .scaledToFit()
                     .frame(width: 146, height: 146)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
-                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
             } else if isCompleted {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 52, weight: .medium))
@@ -2414,13 +2405,12 @@ struct FaceRecognitionSetupSheet: View {
                 }
             }
 
-            // Track ring
-            Circle()
+            // Progress follows the camera preview.
+            RoundedRectangle(cornerRadius: 20)
                 .stroke(P.hairlineStrong, lineWidth: 4.5)
                 .frame(width: 168, height: 168)
 
-            // Live verified progress ring
-            Circle()
+            RoundedRectangle(cornerRadius: 20)
                 .trim(from: 0, to: CGFloat(isCompleted ? 1.0 : session.overallProgress))
                 .stroke(ringColor, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))

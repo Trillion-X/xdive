@@ -41,9 +41,13 @@ struct StepsPlaces {
 
     /// The same apps before their cursors are out: each is the sign people know it by, as big as there is room, with its name below.
     func signs(_ names: [String]) -> [SignPose] {
-        let look: CursorLook = MacLook.current.rows(), (tips, size) = apps(names), side = (names.count > Self.inRow ? 44.0 : 62.0) * size
-        return zip(names, tips).map { name, tip in
-            SignPose(at: CGPoint(x: tip.x + ShowPicture.wide(name, look, size: size) / 2, y: tip.y + 13 * size), side: side, size: size)
+        let (tips, size) = apps(names)
+        let side = (names.count > Self.inRow ? 44.0 : 62.0) * size
+        let step = min(stage.size.width * 0.92 / Double(max(1, min(names.count, Self.inRow))), side + Self.gap * size)
+        return tips.indices.map { index in
+            let column = index % Self.inRow, count = min(Self.inRow, names.count - index + column)
+            let x = middle.x + (Double(column) - Double(count - 1) / 2) * step
+            return SignPose(at: CGPoint(x: x, y: tips[index].y + 13 * size), side: side, size: size)
         }
     }
 

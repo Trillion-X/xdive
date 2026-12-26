@@ -163,6 +163,8 @@ final class NoticeFeed {
     private func ai(_ id: String, _ state: String, title: String, say: String? = nil, face: NoticeFace?, detail: String? = nil, news: Bool,
                     quiet: Bool) -> NoticeRecord {
         let kind = "ai-\(state)"
+        var face = face
+        face?.tone = state == "needs-you" ? "hold" : nil
         return NoticeRecord(id: id, kind: kind, title: title, detail: detail, face: face,
                             chips: [NoticeChip(text: say ?? kinds.stateWords[state] ?? state, tone: kinds.look(for: kind).rawTone)],
                             running: state == "working", actions: [Self.press], at: now(), read: !news, quiet: quiet)
@@ -173,7 +175,7 @@ final class NoticeFeed {
         let name = asker.map { title($0) } ?? item.actorName ?? item.workerID
         let id = "needs:\(item.id)"
         return NoticeRecord(id: id, kind: name == nil ? "needs-you" : "ai-needs-you", title: item.title, detail: item.summary,
-                            face: name.map { NoticeFace(name: $0, id: asker?.id ?? item.workerID, provider: asker?.provider) },
+                            face: name.map { NoticeFace(name: $0, id: asker?.id ?? item.workerID, provider: asker?.provider, tone: "hold") },
                             chips: held(id)?.chips ?? [], actions: item.choices.map { NoticeAction(id: $0.id, label: $0.label) }, at: now(), about: item.id)
     }
 
@@ -192,6 +194,7 @@ final class NoticeFeed {
 
     private func closed(_ row: NoticeRecord, _ words: String) -> NoticeRecord {
         var row = row
+        row.face?.tone = nil
         row.detail = words
         row.actions = []
         row.chips = []

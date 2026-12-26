@@ -48,12 +48,12 @@ struct AvatarCharacterTests {
 
     /// The face as any view asks for it: by a name alone. The eyes look straight ahead, or each name would look its own way.
     static func face(_ actorId: String) throws -> Data {
-        try pixels(LivingActorAvatar(actorId: actorId, size: 44, showCornerBadge: false, lookOverride: .zero))
+        try pixels(LivingActorAvatar(actorId: actorId, size: 44, lookOverride: .zero))
     }
 
     static func picture(_ character: String) throws -> Data {
         let wanted = try #require(AvatarCharacter(character))
-        return try pixels(LivingActorAvatar(actorId: wanted.name, size: 44, showCornerBadge: false, lookOverride: .zero, styleOverride: wanted.style))
+        return try pixels(LivingActorAvatar(actorId: wanted.name, size: 44, lookOverride: .zero, styleOverride: wanted.style))
     }
 
     @Test func everySetShipsSmallAndIsFoundByItsFolder() throws {
