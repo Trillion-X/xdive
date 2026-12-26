@@ -108,6 +108,36 @@ import Testing
         return desk
     }
 
+    @Test func aNewRecipientDropsEvenUnfinishedAndQueuedSpeech() {
+        for begin in [{ $0.startListening() }, { $0.startTurnDictation() }, { $0.setLive(true) }] as [(AppState) -> Void] {
+            let desk = desk(clicked: [])
+            let state = desk.state
+            state.showDisclosure = {}
+            begin(state)
+            #expect(desk.mic.isOpen)
+            let late = desk.mic.onChunk
+            late?(Data([1, 2]))
+            state.session?.events.connected(SessionCreated(session: "new", goes_to: ["voice": "Another company"]))
+            late?(Data([3, 4]))
+            #expect(!desk.mic.isOpen && !state.listening && !state.live)
+            #expect(state.voiceCaptureMode == .idle && state.needsDisclosure)
+            #expect(!state.recovery.open && state.recovery.snapshot().isEmpty)
+            state.consent.accept(state.recipients)
+            desk.connects()
+            #expect(!desk.types.contains(EventType.inputAudioEnd))
+        }
+    }
+
+    @Test func liveUsesTheDisclosedAdapterOnStartAndReconnect() throws {
+        let desk = desk(clicked: [])
+        let created = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"one","voice_local":true,"live_adapter":"picked"}"#.utf8))
+        desk.state.session?.events.connected(created)
+        desk.state.setLive(true)
+        desk.state.session?.events.connected(created)
+        let starts = desk.sent.filter { $0.type == EventType.liveStart }
+        #expect(starts.count == 2 && starts.allSatisfy { $0.data["provider"]?.string == "picked" })
+    }
+
     // MARK: The click
 
     @Test func aClickOpensTheMicrophoneAndTheServiceDecidesTheRest() {
