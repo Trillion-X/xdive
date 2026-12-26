@@ -910,7 +910,7 @@ extension Trait where Self == HeldMotion {
     @Test func whoeverYouCallLooksUpAndWhoeverGotItNods() throws {
         let day = try Day()
         day.hear(Day.row("Ada"))
-        day.pass(1)
+        day.pass(1.5)  // long enough to read its last word
         day.cursors.act("called", at: nil, by: "present:Ada", now: day.now)
         day.pass(1.0 / 60)
         let ada = try #require(day["Ada"])
