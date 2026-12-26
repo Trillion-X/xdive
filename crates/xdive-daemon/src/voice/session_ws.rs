@@ -1002,7 +1002,49 @@ fn all_live_peer_transports(streams: &PeerStreamsMap) -> Vec<Arc<dyn RealtimeTra
 
 fn live_adapter(engine: &Value) -> Option<&str> {
     engine["transport_adapter_id"].as_str().filter(|id| !id.trim().is_empty())
-        .or_else(|| (engine["wire_dialect"] == "local_cascade_inproc").then_some("cascaded_duplex"))
+        .or_else(|| engine["id"].as_str())
+}
+
+/// Use only the selected route. A server with its own URL gets a fresh
+/// descriptor without borrowing any other service's credentials.
+fn select_live_route(catalog: &mut TransportCatalog, engine: &Value) -> Option<()> {
+    let id = live_adapter(engine)?;
+    if engine["enabled"] == false || id == "auto" || id == catalog.auto_mode_alias { return None; }
+    let local = super::who_gets_the_voice(engine).is_none();
+    let address = ["base_url", "default_endpoint", "endpoint", "url"].iter().find_map(|key| engine[*key].as_str());
+    if !catalog.adapters.contains_key(id) {
+        let url = address?;
+        let at = realtime::WsUrl::parse(url).ok()?;
+        if !local && !at.is_tls { return None; }
+        let desc = serde_json::from_value(json!({
+            "id": id, "kind": "external_duplex", "local_voice": local,
+            "wire_dialect": engine["wire_dialect"].as_str()?,
+            "endpoint": { "url_template": url, "default_host": at.host }
+        })).ok()?;
+        catalog.adapters.insert(id.to_string(), desc);
+    }
+    let desc = catalog.adapters.get_mut(id)?;
+    if desc.id != id || engine["wire_dialect"] != desc.effective_dialect() { return None; }
+    if desc.kind != "cascaded_duplex" {
+        if desc.endpoint.url_template.is_empty() {
+            let url = address?;
+            desc.endpoint.default_host = realtime::WsUrl::parse(url).ok()?.host;
+            desc.endpoint.url_template = url.to_string();
+        }
+        let dest = realtime::WsUrl::parse(&desc.resolve_ws_url().ok()?).ok()?;
+        if let Some(url) = address {
+            let named = realtime::WsUrl::parse(url).ok()?;
+            if (named.host, named.port) != (dest.host.clone(), dest.port) { return None; }
+        }
+        if local {
+            if !crate::endpoint_cfg::is_loopback_host(&dest.host) { return None; }
+        } else if !dest.is_tls || dest.host != desc.endpoint.default_host || desc.local_voice {
+            return None;
+        }
+    }
+    desc.fallback_adapter = None;
+    desc.fallback_kind = None;
+    Some(())
 }
 
 fn stream_key_from_data(data: &Value) -> String {
@@ -2281,34 +2323,9 @@ fn handle_text_frame(
             let (Some(engine), Some(adapter)) = (selected.as_ref(), chosen) else {
                 return refuse("E_VOICE_UNAVAILABLE", unavailable);
             };
-            let Some(desc) = catalog.adapters.get_mut(adapter) else {
-                return refuse("E_VOICE_UNAVAILABLE", unavailable);
-            };
-            if engine["enabled"] == false || engine["wire_dialect"] != desc.effective_dialect() {
+            if select_live_route(&mut catalog, engine).is_none() {
                 return refuse("E_VOICE_UNAVAILABLE", unavailable);
             }
-            if desc.kind != "cascaded_duplex" {
-                if desc.endpoint.url_template.is_empty() {
-                    if let Some(url) = engine["default_endpoint"].as_str().or(engine["base_url"].as_str()) {
-                        desc.endpoint.url_template = url.to_string();
-                        if let Some(at) = super::parse_address(url) { desc.endpoint.default_host = at.host; }
-                    }
-                }
-                // A remote override of a local server or a different company is
-                // not covered by consent to the selected engine.
-                let host = desc.resolve_ws_url().ok().and_then(|url| super::parse_address(&url)).map(|at| at.host);
-                let local = super::who_gets_the_voice(engine).is_none();
-                if !host.is_some_and(|host| if local {
-                    crate::endpoint_cfg::is_loopback_host(&host)
-                } else {
-                    host == desc.endpoint.default_host && !desc.local_voice
-                }) {
-                    return refuse("E_VOICE_UNAVAILABLE", unavailable);
-                }
-            }
-            // An explicit Live selection may never fail over to another speaker.
-            desc.fallback_adapter = None;
-            desc.fallback_kind = None;
             let registry = default_transport_registry(catalog);
             if let Some(speak) = data.get("speak").and_then(|v| v.as_bool()) {
                 let mut patch = Map::new();
@@ -6080,7 +6097,7 @@ mod tests {
             let _ = realtime::tests::server_read_client_frame(&mut socket);
         });
         let mut talk = Talk::new("Hello");
-        let settings = json!({ "kind": "voice_engine", "id": "chosen", "base_url": url,
+        let settings = json!({ "kind": "voice_engine", "id": "chosen", "base_url": url, "installed": true,
             "wire_dialect": "openai_realtime_ws", "select": true });
         talk.state.voice_runtime().register_custom_voice_engine(settings.as_object().unwrap(), true).unwrap();
         talk.gets("session.create", json!({}));

@@ -659,12 +659,6 @@ impl VoiceRuntime {
         }
 
         let voice_manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
-        let default_voice_engine_id = voice_manifest
-            .get("default_selection_policy")
-            .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
-            .and_then(|v| v.as_str())
-            .unwrap_or("cascaded_local_splash_kokoro")
-            .to_string();
         let voice_engines: Vec<Value> = voice_manifest
             .get("engines")
             .and_then(|v| v.as_array())
@@ -870,12 +864,7 @@ impl VoiceRuntime {
             .filter(|s| !s.trim().is_empty() && ai_modes.iter().any(|m| m.id == s.trim()))
             .map(|s| s.trim().to_string())
             .unwrap_or(default_int_mode_id);
-        let active_voice_engine_id = cfg
-            .get("voice_engine_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .unwrap_or(default_voice_engine_id);
+        let live = Self::selected_voice(&voice_manifest, &cfg, None);
         json!({
             "ok": true,
             "generation": self.voice_stack_gen(),
@@ -885,7 +874,7 @@ impl VoiceRuntime {
             "tts_engines": tts_engines,
             "ai_interruption_modes": ai_modes,
             "active": {
-                "voice_engine_id": active_voice_engine_id,
+                "voice_engine_id": live.map(|engine| &engine["id"]),
                 "stt_engine_id": active_stt_id,
                 "stt_ready": reg.is_ready(),
                 "tts_engine_id": active_tts_id,
@@ -897,7 +886,7 @@ impl VoiceRuntime {
                 "ai_interruption_mode": active_int_mode,
                 "thinks_with": thinks_with::picked(&cfg, &custom_path),
             },
-            "goes_to": self.goes_to(),
+            "goes_to": self.goes_to_with(live),
         })
     }
 
@@ -908,34 +897,17 @@ impl VoiceRuntime {
         let custom_path = custom_voice_engines_path_for(&self.config_path);
         let manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
         let cfg = read_coordinator_config_at(&self.config_path);
-        let fallback_id = manifest
-            .get("default_selection_policy")
-            .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
-            .and_then(|v| v.as_str())
-            .unwrap_or("cascaded_local_splash_kokoro");
-        let chosen_id = preferred_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                cfg.get("voice_engine_id")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or(fallback_id);
-        let engines = manifest.get("engines")?.as_array()?;
-        engines
-            .iter()
-            .find(|e| {
-                e.get("id").and_then(|v| v.as_str()) == Some(chosen_id)
-                    || e.get("transport_adapter_id").and_then(|v| v.as_str()) == Some(chosen_id)
-            })
-            .or_else(|| {
-                engines
-                    .iter()
-                    .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(fallback_id))
-            })
-            .cloned()
+        Self::selected_voice(&manifest, &cfg, preferred_id).cloned()
+    }
+
+    fn selected_voice<'a>(manifest: &'a Value, cfg: &Value, preferred_id: Option<&str>) -> Option<&'a Value> {
+        let policy = &manifest["default_selection_policy"];
+        let default = policy["desktop_macos_arm64"].as_str().or(policy["fallback_engine_id"].as_str())?;
+        let chosen = preferred_id.or(cfg["voice_engine_id"].as_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default);
+        let engines = manifest["engines"].as_array()?;
+        engines.iter().find(|engine| engine["id"] == chosen)
+            .or_else(|| engines.iter().find(|engine| engine["transport_adapter_id"] == chosen))
+            .or_else(|| engines.iter().find(|engine| engine["id"] == default))
     }
 
     /// What xdive itself sends with what is picked now, and to whom, by the name a person knows: `{"words": "Anthropic"}`. Empty: it all
