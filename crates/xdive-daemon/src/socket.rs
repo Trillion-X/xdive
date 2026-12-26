@@ -1853,7 +1853,7 @@ mod tests {
             dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), Some("person"), None).unwrap();
             heard(&state, "bot-here").unwrap()
         };
-        let asked = "What is this?\n[On their screen they circled: a part of the screen. Picture: /Users/sam/.xdive/dropped-photos/8a.jpg]";
+        let asked = "What is this?\n[On their screen they circled: a part of the screen. Picture: /home-of-sam/.xdive/dropped-photos/8a.jpg]";
         let how = told(asked).strip_prefix(asked).map(str::to_string).unwrap();
         assert!(how.starts_with("\n\n[") && how.contains("xdive_observe") && how.contains("as picture"), "{how}");
         assert_eq!(told("What is this?"), "What is this?");
