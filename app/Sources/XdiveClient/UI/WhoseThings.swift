@@ -149,7 +149,7 @@ public final class WhoseThings: ObservableObject {
         if let friend = cursors.friend(maker) { return friend }
         if ActiveActors.isInternalTransportID(maker) { return "An AI" }
         let last = (maker.split(separator: ":").last.map(String.init) ?? maker).replacingOccurrences(of: "-", with: " ")
-        return last.lowercased() == "xdive" ? "xDive" : last.prefix(1).uppercased() + last.dropFirst()
+        return last.lowercased() == "xdive" ? "xdive" : last.prefix(1).uppercased() + last.dropFirst()
     }
 
     // MARK: Telling

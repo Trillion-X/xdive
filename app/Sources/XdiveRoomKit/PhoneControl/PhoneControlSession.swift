@@ -498,7 +498,7 @@ public final class PhoneControlSession: ObservableObject {
         appendLog("Requesting pairing with runner on \(runnerHost):\(runnerPort)…")
         do {
             let client = RunnerClient(host: runnerHost, port: runnerPort, credentials: nil)
-            let creds = try await client.pair(clientName: "xDive")
+            let creds = try await client.pair(clientName: "xdive")
             _ = secretStore.saveRunnerCredentials(creds)
             isRunnerPaired = true
             runnerReachable = true

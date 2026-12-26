@@ -477,17 +477,18 @@ struct EveryScreenPictures {
                 try write(NSBitmapImageRep(cgImage: picture), "first-minute--\(id)--\(dark ? "dark" : "light")")
             }
         }
-        // What xdive asks in a window of its own.
+        // The test runner has no app bundle. Use the icon installed by bundle.sh.
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let icon = try #require(NSImage(contentsOf: app.appendingPathComponent("Resources/AppIcon.icns")))
         func ask(_ name: String, _ words: BigQuestionWords, field: String? = nil, text: String = "") async throws {
             try await draw(name, .none) {
                 BigQuestion(words, field: field.map { BigQuestionField($0, text: .constant(text)) }, isStill: true) { _ in }
-                    thing: { if field == nil { BigQuestionThing.icon(NSApp.applicationIconImage) } else { BigQuestionThing.face("Ada") } } choice: { EmptyView() }
+                    thing: { if field == nil { BigQuestionThing.icon(icon) } else { BigQuestionThing.face("Ada") } } choice: { EmptyView() }
             }
         }
         try await ask("question--name", BigQuestionWords("What do you want to call Ada?", press: "Save", later: "Cancel"), field: "A name", text: "Ada")
         try await ask("question--role", BigQuestionWords("What does Ada do in this room?", press: "Save", later: "Cancel"), field: "Referee, reviewer, scribe")
-        try await ask("question--update", BigQuestionWords("There's a new xDive.", text: "Your browser downloads it. Quit xDive, open the file and drag xDive into Applications. Your settings stay.",
-                                                           press: "Download", later: "Later", more: "What's new"))
+        try await ask("question--update", UpdateController.newVersion)
         for (how, agreed, app) in [("", nil, ""), ("--somebody-new", ["OpenAI"], ""), ("--one-app", nil, "Safari")] as [(String, Set<String>?, String)] {
             let asks = try self.state()
             asks.consent = Disclosure.Consent(accepted: agreed)

@@ -1015,7 +1015,7 @@ final class LiveSurfaceShareController: ObservableObject {
         let wanted = !isTalking
         guard isInFriendsRoom else { return }
         if wanted, await !mayHearMe() {
-            joinError = "xDive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
+            joinError = "xdive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
             return
         }
         guestRoom.setTalking(wanted)
@@ -1348,7 +1348,7 @@ private enum LiveShareHelp {
     static let joinShared = SettingHelpContent(
         id: "sharing.join-shared",
         title: "Join a shared screen",
-        summary: "Paste a link somebody sent you. Their screen opens here, in xDive."
+        summary: "Paste a link somebody sent you. Their screen opens here, in xdive."
     )
 }
 

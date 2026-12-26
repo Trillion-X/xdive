@@ -880,7 +880,7 @@ final class AppState: ObservableObject {
     var pressedByAnAI: () -> Bool = { InjectedInput.pressed() }
     static let turnedOff = "You turned the microphone off, so nobody hears you."
     static let notYou = "That didn't sound like you, so nobody got it."
-    static let noService = "xDive's service isn't running, so nobody can hear you."
+    static let noService = "xdive's service isn't running, so nobody can hear you."
     /// Open-DATA peer catalog fetched from `GET /api/peer-catalog`.
     /// Persistent open/tab state for the inline Add Peer launcher so clicking away never resets it.
     @Published var addPeerLauncherOpen: Bool = false
@@ -2194,7 +2194,7 @@ final class AppState: ObservableObject {
             self.failPending(why)
             if self.live || self.voiceCaptureMode.isLive {
                 self.endLive(notify: false)
-                self.sayLiveStopped("The connection broke off, so xDive stopped listening.", sounds: !lost)
+                self.sayLiveStopped("The connection broke off, so xdive stopped listening.", sounds: !lost)
             }
             if lost { self.recover(after: why) }
         }
@@ -3763,7 +3763,7 @@ final class AppState: ObservableObject {
             if live {
                 endLive(notify: true)
                 overlay.model.showError(Self.liveMicStopped)
-                sayLiveStopped("No sound came from the microphone, so xDive stopped listening.")
+                sayLiveStopped("No sound came from the microphone, so xdive stopped listening.")
             } else {
                 stopListening()
                 overlay.model.showError(Self.talkMicStopped)
@@ -3861,10 +3861,10 @@ final class AppState: ObservableObject {
         let settings = "in System Settings, under Privacy & Security."
         switch problem.id {
         case "microphone" where currentPermissions().microphone == .restricted:
-            permissionLine = "xDive can't hear you, because the microphone is blocked on this Mac."
-        case "microphone": permissionLine = "xDive can't hear you until you turn on its microphone \(settings)"
-        case "screen-recording": permissionLine = "xDive can't listen until you turn on Screen Recording for it \(settings)"
-        default: permissionLine = "xDive can't listen until you turn on \(ControlPermission.name()) for it \(settings)"
+            permissionLine = "xdive can't hear you, because the microphone is blocked on this Mac."
+        case "microphone": permissionLine = "xdive can't hear you until you turn on its microphone \(settings)"
+        case "screen-recording": permissionLine = "xdive can't listen until you turn on Screen Recording for it \(settings)"
+        default: permissionLine = "xdive can't listen until you turn on \(ControlPermission.name()) for it \(settings)"
         }
         peerDispatchError = permissionLine
     }
