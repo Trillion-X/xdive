@@ -197,6 +197,9 @@ struct EveryScreenPictures {
         try await panel("menu-bar-popover--listening") { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .turnDictate, 0.5) }
         var listener = Self.ada
         listener.hasStreamSlot = true
+        var mixed = Self.mina
+        mixed.capabilities = ["continuous_listen", "concurrent_respond"]
+        try await panel("menu-bar-popover--mixed", people: [Self.ada, mixed])
         try await panel("menu-bar-popover--live", people: [listener]) { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .liveDuplex, 0.5) }
         try await panel("floating-command-panel", arrow: false)
         try await panel("connection-notice--failed", people: []) { ($0.status, $0.brainNote) = (.unreachable("xdive isn't running"), "xdive isn't running") }
@@ -244,7 +247,6 @@ struct EveryScreenPictures {
         listener.capabilities = ["continuous_listen", "concurrent_respond"]
         let mixed = try self.state([Self.ada, listener])
         try await draw("filter-popover", .bubble) { PopoverView(state: mixed).kindFilterList }
-        try await draw("menu-bar-popover--mixed") { PopoverView(state: mixed) }
         try await draw("drops-inbox-popover--empty", .bubble) { panel.dropsInboxPopoverView }
         state.dropsInbox = [("person:sam-lee", "Notes for the review on Monday, and the two photos from the court"), ("ai:theo", "The build log")].enumerated().map {
             LocketDropItem(id: "\($0.offset)", fromActorID: $0.element.0, toActorID: "actor:local", payloadKind: "text", text: $0.element.1, hasImage: false, strokeCount: 0, deliveredChannel: "inbox", acked: false, createdAt: nil)
