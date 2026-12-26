@@ -57,7 +57,7 @@ struct StepsHands: View {
         let shape = RoundedRectangle(cornerRadius: 26 * unit, style: .continuous), grey = Color.white.opacity(0.13), blue = Color(hex: "#0A84FF")
         return VStack(spacing: 0) {
             HStack(spacing: 11 * unit) {
-                ShowFace(image: nil, picture: look.picture, isSpeaking: false).frame(width: 42 * unit, height: 42 * unit)
+                ShowFace(picture: look.picture, isSpeaking: false).frame(width: 42 * unit, height: 42 * unit)
                 Text(look.friend).font(.system(size: 19 * unit, weight: .semibold)).foregroundStyle(.white)
                 Spacer()
             }
