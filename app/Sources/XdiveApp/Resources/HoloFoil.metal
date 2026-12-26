@@ -633,9 +633,7 @@ static inline half4 evaluateHoloSpotFoil(
           + Lsparkle * 0.45f
           + float3(0.09f, 0.10f, 0.12f) * (fresnelRim * 0.45f + bevelRim * 0.38f);
 
-        // 3D Sculpted Platinum-Silver Embossed Relief for `xdive` & Member Name (MATCHING THE EMBOSSED X!):
-        // Same brushed platinum-silver metal stamped upward out of the card surface with bright specular upper
-        // bevel catchlight, crisp sculpted cool-silver lower shadow wall, and iridescent holo edge sheen!
+        // Dark stamped letters on pearl foil. Keep the silver catchlight on the outer lip.
         float topEdgeHighlight = clamp(textSlopeDot * 1.95f, 0.0f, 1.0f);
         float bottomEdgeShadow = clamp(-textSlopeDot * 1.95f, 0.0f, 1.0f);
 
@@ -644,13 +642,9 @@ static inline half4 evaluateHoloSpotFoil(
         L *= (1.0f - outerAO * 0.38f);
         L *= (1.0f - bottomEdgeShadow * (1.0f - textMask) * 0.48f);
 
-        // Stamped silver-platinum face matching the embossed X (not flat painted charcoal ink!)
-        float3 stampedSilver = L * 0.74f + float3(0.02f, 0.025f, 0.04f) * textHeight * satinGrain;
-        stampedSilver += diffVibrant * (0.28f + 0.38f * textBevel);
-        stampedSilver += float3(0.95f, 0.97f, 1.00f) * (topEdgeHighlight * 0.75f + textSpec * 0.70f);
-        stampedSilver *= (1.0f - bottomEdgeShadow * 0.52f);
-
-        L = mix(L, stampedSilver, textMask);
+        float3 ink = float3(0.055f, 0.060f, 0.078f) * satinGrain;
+        ink += float3(0.035f) * saturate(topEdgeHighlight + textSpec);
+        L = mix(L, ink * (1.0f - bottomEdgeShadow * 0.45f), textMask);
     }
 
     // Luminance-preserving gamut map -> Khronos PBR Neutral tone curve -> sRGB OETF -> TPDF dither (holospot output.frag)
