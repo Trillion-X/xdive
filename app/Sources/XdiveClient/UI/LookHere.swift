@@ -167,7 +167,8 @@ public final class LookHere {
         if let who { cursors.go(who) }
         if isForFriends { cursors.yours = nil }
         (who, isForFriends) = (nil, false)
-        hand.done()
+        // What you drew meanwhile is still yours to ask about.
+        if !hand.holdsSomething(isOpen: false) { hand.done() }
     }
 
     private func far(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }

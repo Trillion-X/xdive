@@ -17,7 +17,7 @@ import XdiveCore
         let hand = HandMarks()
         let look: LookHere
         var told: [String] = []
-        var isHeard = true, isAsking = false
+        var isHeard = true, isAsking = false, isPenOut = false
 
         init(_ names: [String] = ["Ada", "Neon"]) throws {
             day = try .init(names)
@@ -36,7 +36,7 @@ import XdiveCore
                 day.now += 1.0 / 60
                 day.cursors.step(pointer: day.pointer, pressed: day.pressed, now: day.now)
                 hand.step(pointer: day.pointer, pressed: day.pressed, isOpen: isAsking, now: day.now)
-                look.step(pointer: day.pointer, pressed: day.pressed, isAsking: isAsking, now: day.now)
+                look.step(pointer: day.pointer, pressed: day.pressed, isAsking: isAsking, isPenOut: isPenOut, now: day.now)
             }
         }
         /// Your hand goes to and fro there, four times a second, and stops.
@@ -63,6 +63,25 @@ import XdiveCore
             }
         }
         subscript(_ name: String) -> LiveCursor { day[name]! }
+    }
+
+    @Test func aHandThatDrawsNeverWavesAndADrawingStaysWithItsWords() async throws {
+        let desk = try Desk()
+        desk.isPenOut = true
+        desk.wave(at: Self.middle)
+        #expect(desk.look.who == nil && desk.hand.rings.isEmpty, "the pen is out: that was hatching")
+
+        desk.isPenOut = false
+        desk.pass(1.5)
+        let drawing = Drawing(id: "drawing:ab12cd34", place: CGRect(x: 100, y: 100, width: 200, height: 100), isOnPaper: true, picture: Data([1]), words: [])
+        desk.hand.give(drawing)
+        desk.wave(at: Self.middle)
+        #expect(desk.look.who == nil && desk.hand.called == "your drawing", "a wave there doesn't take it away")
+
+        desk.hand.clear()
+        desk.pass(1.5)
+        desk.wave(at: Self.middle)
+        #expect(desk.look.who != nil && desk.hand.rings.count == 1, "with nothing in your hand it is a wave again")
     }
 
     @Test func youWaveAndTheNearestComesAndStays() async throws {
