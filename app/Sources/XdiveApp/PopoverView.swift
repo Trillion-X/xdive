@@ -1434,14 +1434,12 @@ struct PopoverView: View {
 
     /// In the place of the placeholder while you talk: your words so far, who got the last ones, or who hears you.
     private var talkLine: String? {
-        if state.listening || state.live, state.voiceCaptureMode != .liveDuplex, let soon = state.hearsSoon { return soon }
+        if let problem = hearingProblem { return problem }
+        if state.listening, let soon = state.hearsSoon { return soon }
         guard state.voiceCaptureMode == .turnTalk else { return state.whoGotIt }
         if !state.liveVoicePartialText.isEmpty { return state.liveVoicePartialText }
         if let got = state.whoGotIt { return got }
-        if state.isMicMuted { return "Nobody hears you while the microphone is muted…" }
-        if state.listeningOff { return "Nobody hears you while xDive is paused…" }
-        if state.getsReadyToHear { return "One moment, getting ready to hear you…" }
-        return aiList.nobodyHears ?? Self.whoHears(targetedActors.map(\.name))
+        return Self.whoHears(targetedActors.map(\.name))
     }
 
     static func whoHears(_ names: [String]) -> String {
@@ -1937,8 +1935,8 @@ struct PopoverView: View {
                 )
             }
 
-            if state.voiceCaptureMode == .liveDuplex, !hasStreamingVoicePeer, !visible.isEmpty {  // taking turns, everybody hears you
-                NoticeLine("None of these AIs can hear you live", symbol: "ear", press: showAddPeerLauncher ? nil : "Add one", act: toggleAddPeer)
+            if state.voiceCaptureMode == .liveDuplex, let problem = hearingProblem {
+                NoticeLine(problem, symbol: "ear", press: canAddListener ? "Add one" : nil, act: toggleAddPeer)
             }
         }
         .onChange(of: place, initial: true) { _, now in aiList.go(to: now) }
@@ -1969,8 +1967,26 @@ struct PopoverView: View {
         Dictionary(state.pendingDecisions.compactMap { decision in asker(of: decision).map { ($0.id, decision) } }, uniquingKeysWith: { first, _ in first })
     }
 
-    private var hasStreamingVoicePeer: Bool {
-        liveAgents.visible.contains { ActorCapabilities.supportsLiveStream($0) }
+    var canAddListener: Bool {
+        state.voiceCaptureMode == .liveDuplex && !showAddPeerLauncher && !state.isMicMuted && !state.listeningOff
+            && !state.getsReadyToHear && aiList.nobodyHears == nil && !liveAgents.visible.isEmpty
+            && !liveAgents.visible.contains { ActorCapabilities.supportsLiveStream($0) }
+    }
+
+    /// The service switches to turnTalk for AIs that take turns. Only duplex needs a streaming listener.
+    var hearingProblem: String? {
+        let mode = state.voiceCaptureMode
+        guard mode.isLive || state.live else { return nil }
+        if state.isMicMuted { return "Nobody hears you while the microphone is muted." }
+        if state.listeningOff { return "Nobody hears you while xdive is paused." }
+        if mode != .liveDuplex, let soon = state.hearsSoon { return soon }
+        if state.getsReadyToHear { return "One moment, getting ready to hear you…" }
+        if let absent = aiList.nobodyHears { return absent }
+        let recipients = targetedActorIDs.isEmpty ? liveAgents.visible : targetedActors
+        if mode == .liveDuplex, !recipients.contains(where: { ActorCapabilities.supportsLiveStream($0) }) {
+            return targetedActorIDs.isEmpty ? "Nobody here can hear you live." : "None of the AIs you chose can hear you live."
+        }
+        return nil
     }
 
     /// Peer-attributed inline approval card (`"<Peer> asks: <title>"`).
@@ -2323,6 +2339,7 @@ struct PopoverView: View {
             PopoverLiveWaveView(
                 meter: state.overlay.model.audioMeter,
                 active: waveActive,
+                silent: hearingProblem != nil,
                 shortcutWords: state.companion.talk.words,
                 reduceMotion: reduceMotion,
                 shotStatic: shotStatic,
@@ -2454,6 +2471,7 @@ struct PopoverView: View {
                             PopoverLiveWaveView(
                                 meter: state.overlay.model.audioMeter,
                                 active: true,
+                                silent: hearingProblem != nil,
                                 shortcutWords: state.companion.talk.words,
                                 reduceMotion: reduceMotion,
                                 shotStatic: shotStatic,
@@ -2509,6 +2527,7 @@ struct PopoverView: View {
         return PopoverLiveWaveView(
             meter: state.overlay.model.audioMeter,
             active: active,
+            silent: hearingProblem != nil,
             shortcutWords: shortcutWords,
             reduceMotion: reduceMotion,
             shotStatic: shotStatic
@@ -2823,6 +2842,7 @@ struct PopoverView: View {
 struct PopoverLiveWaveView: View {
     @ObservedObject var meter: AudioSignalMeter
     let active: Bool
+    var silent = false
     let shortcutWords: String
     let reduceMotion: Bool
     let shotStatic: Bool
@@ -2831,7 +2851,7 @@ struct PopoverLiveWaveView: View {
 
     var body: some View {
         Button(action: onTap) {
-            VoiceWaveView(level: meter.level, bands: meter.bands, active: active, compact: height <= 32, frozen: shotStatic)
+            VoiceWaveView(level: silent ? 0 : meter.level, bands: silent ? [] : meter.bands, active: active && !silent, compact: height <= 32, frozen: shotStatic && !silent)
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .contentShape(Rectangle())

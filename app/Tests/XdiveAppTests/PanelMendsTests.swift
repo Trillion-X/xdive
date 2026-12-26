@@ -52,3 +52,25 @@ extension PanelMendsTests {
         #expect(state.coordinatorMessages.count == 1)
     }
 }
+
+extension PanelMendsTests {
+    @Test func onlyDuplexNeedsAStreamingListener() {
+        let state = onboardingState()
+        state.status = .connected
+        var ai = EveryScreenPictures.theo
+        state.actors = [ai]
+        let panel = PopoverView(state: state)
+        state.voiceCaptureMode = .liveDuplex
+        #expect(panel.hearingProblem == "Nobody here can hear you live.")
+        #expect(panel.canAddListener)
+        state.voiceCaptureMode = .turnTalk
+        #expect(panel.hearingProblem == nil)
+        ai.hasStreamSlot = true
+        state.actors = [ai]
+        state.voiceCaptureMode = .liveDuplex
+        #expect(panel.hearingProblem == nil)
+        #expect(!panel.canAddListener)
+        state.isMicMuted = true
+        #expect(panel.hearingProblem != nil)
+    }
+}

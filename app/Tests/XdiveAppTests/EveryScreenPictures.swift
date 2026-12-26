@@ -191,10 +191,12 @@ struct EveryScreenPictures {
         try await panel("menu-bar-popover")
         try await panel("menu-bar-popover--nobody", people: []) { $0.peerCatalog = Self.catalog }
         try await panel("menu-bar-popover--nobody-installed", people: []) { $0.peerCatalog = PeerCatalogPayload() }
-        try await panel("menu-bar-popover--live-deaf") { ($0.listening, $0.voiceCaptureMode) = (true, .liveDuplex) }
+        try await panel("menu-bar-popover--live-deaf") { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .liveDuplex, 0.7) }
         try await panel("menu-bar-popover--eight", people: Self.eight)
         try await panel("menu-bar-popover--listening") { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .turnDictate, 0.5) }
-        try await panel("menu-bar-popover--live") { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .liveDuplex, 0.5) }
+        var listener = Self.ada
+        listener.hasStreamSlot = true
+        try await panel("menu-bar-popover--live", people: [listener]) { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .liveDuplex, 0.5) }
         try await panel("floating-command-panel", arrow: false)
         try await panel("connection-notice--failed", people: []) { ($0.status, $0.brainNote) = (.unreachable("xdive isn't running"), "xdive isn't running") }
         try await panel("connection-notice--port", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote(url: "ws://127.0.0.1:8765/v1/session")) }
