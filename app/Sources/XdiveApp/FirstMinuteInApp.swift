@@ -12,8 +12,10 @@ import XdiveCore
     private let look: CursorLook = MacLook.current.rows()
     /// The AI all this is about: whoever was at work first, as long as they are in the room.
     private var who: ActorSeen?, whoKey = ""
+    /// Whom they wrote to last, and what stood at its cursor then. Until something else stands there, its answer is on the way.
+    private var owes: (key: String, before: String?)?
     private let allowed: LivePermissions
-    private var isLive = false, hadHands: Bool
+    private var isLive = false, isDue = false, hadHands: Bool
     /// The switch as Accessibility says it, looked for beside the main thread.
     private var switchAt: CGRect?
     private var finding: Task<Void, Never>?
@@ -46,7 +48,9 @@ import XdiveCore
         state.overlay.actorActions.onSendMessage = { [weak self, weak guide, send, overlay = state.overlay] actor, text in
             let went = await send?(actor, text) ?? false
             if went {
-                guide?.said(to: ActiveActors.shortName(for: actor.name), id: self?.key(of: actor) ?? actor.id)
+                let key = self?.key(of: actor) ?? actor.id
+                self?.owes = (key, self?.somebody?.says)
+                guide?.said(to: ActiveActors.shortName(for: actor.name), id: key)
                 overlay.cursors.answered(actor.id)
                 // The stage says that it went, and the answer comes up where the box is.
                 if guide?.stage != nil { overlay.actorHoverGlance.dismissImmediately() }
@@ -68,6 +72,10 @@ import XdiveCore
         let mac = allowed.now, hands = mac.accessibility
         if hands, !hadHands { state.shortcutsChanged?() }  // its keys reach it in other apps from now on
         hadHands = hands
+        if let owes, let one = somebody, one.actorId == owes.key, let says = one.says, says != owes.before {
+            self.owes = nil
+            goLive()
+        }
         return .init(somebodyIsHere: whoIsHere != nil, agreed: state.disclosureAccepted, hands: hands, eyes: mac.screenRecording, hasVoices: voice.available && voice.toCome[SpeechModels.voice] == 0)
     }
 
@@ -302,11 +310,15 @@ import XdiveCore
     func remember(_ beat: FirstMinute.Beat?) {
         state.firstMinuteBeat = beat?.rawValue
         // Its eyes are open, or that waits for later: now it can be asked something.
-        if beat.map({ ![.hello, .call, .hi, .hands, .eyes].contains($0) }) ?? true { goLive() }
+        isDue = beat.map { ![.hello, .call, .hi, .hands, .eyes].contains($0) } ?? true
+        // The tour needs all of it, so nobody is waited for any longer.
+        if [nil, .round, .bye].contains(beat) { owes = nil }
+        goLive()
     }
 
+    /// With their yes the service starts anew, for the company they chose. An AI that is still writing to them would lose its answer.
     private func goLive() {
-        guard !isLive, state.disclosureAccepted else { return }
+        guard !isLive, isDue, owes == nil, state.disclosureAccepted else { return }
         isLive = true
         state.serveOnly(false)
         state.connect()

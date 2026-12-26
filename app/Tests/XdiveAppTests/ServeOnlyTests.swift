@@ -343,6 +343,36 @@ import Testing
         #expect(sent == ["second: Let's go."])
     }
 
+    /// The yes starts the service anew. An answer that is still on its way would be lost with that, so it's waited for, but never into the tour.
+    @Test(arguments: [true, false]) func theYesCutsOffNoAnswer(comes: Bool) async throws {
+        let (state, started) = newPerson()
+        state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
+        state.overlay.actorActions.onSendMessage = { _, _ in true }
+        let world = FirstMinuteInApp(state: state), cursors = state.overlay.cursors, guide = FirstMinuteGuide(world: world)
+        world.tell(guide)
+        func says(_ words: String) async throws {
+            state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": ["id": words, "mine": false, "speaker_id": "one", "speaker_name": "Juno", "text": words, "modality": "voice", "partial": false]])
+            for _ in 0..<400 where world.somebody?.says != words {
+                world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
+                cursors.step(pointer: CGPoint(x: 20, y: 900), now: BuddyModel.now)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            _ = world.facts
+        }
+        let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: []), now: BuddyModel.now)
+        state.actors = [ActorSeen(id: "one", name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "gemini", on_call: true, canonicalKey: "session:chat-1", lifecycle: "active", sessionId: "chat-1", connections: ["one"])]
+        try await says("Hi Sam!")
+        let juno = try #require(world.somebody?.actorId)
+        #expect(await world.write("Hi! What first?", to: juno))
+        world.agree()
+        world.remember(.voice)
+        _ = world.facts
+        #expect(started() == ["fake:demo"], "Juno is still writing")
+        if comes { try await says("Your photos?") } else { world.remember(.round) }
+        #expect(started() == ["fake:demo", "openai:gpt-6-luna"])
+    }
+
     /// The service starts nobody for a kind of trigger it doesn't know (the kinds stand in `flow_dispatch.rs`), and one more for each
     /// name of somebody who is here. The one who comes stays in the room.
     @Test func oneAIIsStartedAndNobodyElse() throws {
