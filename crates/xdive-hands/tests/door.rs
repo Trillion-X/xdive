@@ -77,7 +77,7 @@ fn a_fresh_ask_after_a_stop_waits_for_a_new_yes() {
 fn an_ask_runs_once() {
     let home = Home::new();
     let file = home.place.at("count");
-    let body = json!({"program": "/bin/sh", "args": ["-c", format!("echo ran >> '{file}'")]});
+    let body = home.append_line_body(&file);
     let ran = || std::fs::read_to_string(&file).unwrap_or_default().lines().count();
     let kept_back = home.signed("sam", 5_000, "run", body.clone());
     done(home.door.ask(kept_back.clone()));
@@ -106,7 +106,7 @@ fn an_ask_runs_once() {
 fn an_old_ask_is_worth_nothing_after_a_restart_a_stop_or_a_new_yes() {
     let home = Home::new();
     let file = home.place.at("count");
-    let old = home.signed("sam", 7, "run", json!({"program": "/bin/sh", "args": ["-c", format!("echo ran >> '{file}'")]}));
+    let old = home.signed("sam", 7, "run", home.append_line_body(&file));
     let ran = || std::fs::read_to_string(&file).unwrap_or_default().lines().count();
     done(home.door.ask(old.clone()));
     home.yes("sam");
@@ -128,7 +128,7 @@ fn an_old_ask_is_worth_nothing_after_a_restart_a_stop_or_a_new_yes() {
 fn a_closed_page_is_dead_and_what_it_waited_for_stops() {
     let home = Home::new();
     let first = home.page("sam");
-    let answer = home.shell("sleep 60");
+    let answer = home.sleep(60);
     until("it runs", || !home.door.left().is_empty());
     let second = home.door.name(home.yes("sam"), "sam").unwrap();
     assert_eq!(home.door.gone(&first), []);
@@ -453,12 +453,12 @@ fn a_yes_ends_at_its_time_and_takes_running_work_with_it() {
     let home = Home::empty(&[], KEPT, |_, _| Rule::Go);
     let since = Instant::now();
     home.give(yes("sam", May::Anything, Until::Time(SystemTime::now() + Duration::from_millis(400))));
-    assert_eq!(end(home.shell("sleep 30")), Out::Stopped);
+    assert_eq!(end(home.sleep(30)), Out::Stopped);
     let took = since.elapsed();
     assert!(took >= Duration::from_millis(400) && took < Duration::from_secs(3), "{took:?}");
-    assert_eq!(end(home.shell("true")), Out::NoName);
+    assert_eq!(end(home.noop()), Out::NoName);
     home.give(yes("sam", May::Anything, Until::Time(SystemTime::now() - Duration::from_secs(1))));
-    assert_eq!(end(home.shell("true")), Out::NoName);
+    assert_eq!(end(home.noop()), Out::NoName);
 }
 
 #[test]

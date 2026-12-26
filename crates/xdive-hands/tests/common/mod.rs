@@ -67,7 +67,19 @@ pub fn anything(guest: &str) -> Yes {
 }
 
 pub fn programs(env: &[(&str, &str)], start: PathBuf) -> Programs {
+    #[cfg(unix)]
     let mut all: BTreeMap<OsString, OsString> = BTreeMap::from([("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into())]);
+    #[cfg(windows)]
+    let mut all: BTreeMap<OsString, OsString> = {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let sys32 = format!(r"{root}\System32");
+        let mut map = BTreeMap::new();
+        map.insert("SystemRoot".into(), root.clone().into());
+        map.insert("WINDIR".into(), root.into());
+        map.insert("PATH".into(), format!(r"{sys32};{sys32}\WindowsPowerShell\v1.0").into());
+        map.insert("COMSPEC".into(), format!(r"{sys32}\cmd.exe").into());
+        map
+    };
     all.extend(env.iter().map(|(name, value)| (name.into(), value.into())));
     Programs::new(all, start)
 }
@@ -133,7 +145,37 @@ impl Home {
     }
 
     pub fn shell(&self, line: &str) -> Answer {
-        self.ask("run", serde_json::json!({"program": "/bin/sh", "args": ["-c", line]}))
+        #[cfg(unix)]
+        return self.ask("run", serde_json::json!({"program": "/bin/sh", "args": ["-c", line]}));
+        #[cfg(windows)]
+        return self.ask("run", serde_json::json!({"program": "cmd.exe", "args": ["/C", line]}));
+    }
+
+    pub fn sleep(&self, seconds: u32) -> Answer {
+        #[cfg(unix)]
+        return self.ask("run", serde_json::json!({"program": "/bin/sh", "args": ["-c", format!("sleep {seconds}")]}));
+        #[cfg(windows)]
+        return self.ask(
+            "run",
+            serde_json::json!({"program": "powershell.exe", "args": ["-NoProfile", "-Command", format!("Start-Sleep -Seconds {seconds}")]}),
+        );
+    }
+
+    pub fn append_line_body(&self, file: &str) -> Value {
+        #[cfg(unix)]
+        return serde_json::json!({"program": "/bin/sh", "args": ["-c", format!("echo ran >> '{file}'")]});
+        #[cfg(windows)]
+        {
+            let plain = file.strip_prefix(r"\\?\").unwrap_or(file);
+            return serde_json::json!({"program": "cmd.exe", "args": ["/C", format!("echo ran>>\"{plain}\"")]});
+        }
+    }
+
+    pub fn noop(&self) -> Answer {
+        #[cfg(unix)]
+        return self.ask("run", serde_json::json!({"program": "/bin/sh", "args": ["-c", "true"]}));
+        #[cfg(windows)]
+        return self.ask("run", serde_json::json!({"program": "cmd.exe", "args": ["/C", "exit 0"]}));
     }
 }
 

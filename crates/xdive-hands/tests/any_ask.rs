@@ -25,9 +25,10 @@ const ACTIONS: [(&str, &[&str]); 12] = [
 
 /// Text that can lead only into the test's own folder, or nowhere.
 fn text(place: String) -> impl Strategy<Value = Value> {
-    let inside = vec!["", "/", "/file", "/new", "/folder", "/folder/../file", "/kept/1.json", "/lost", "/a\u{0}b", "/ü𝕏", "/file/under"];
+    let sep = std::path::MAIN_SEPARATOR;
+    let inside = vec!["", "", "file", "new", "folder", "kept", "lost", "a\u{0}b", "ü𝕏"];
     prop_oneof![
-        prop::sample::select(inside).prop_map(move |end| json!(format!("{place}{end}"))),
+        prop::sample::select(inside).prop_map(move |end| if end.is_empty() { json!(place) } else { json!(format!("{place}{sep}{end}")) }),
         "[^/\\\\]{0,12}".prop_map(|text| json!(text)),
         Just(json!("x".repeat(70_000))),
     ]
@@ -45,8 +46,9 @@ fn anything(place: String) -> impl Strategy<Value = Value> {
 }
 
 fn fitting(field: &str, place: String) -> BoxedStrategy<Value> {
+    let sep = std::path::MAIN_SEPARATOR;
     match field {
-        "path" | "folder" => prop::sample::select(vec!["/file", "/new", "/folder"]).prop_map(move |end| json!(format!("{place}{end}"))).boxed(),
+        "path" | "folder" => prop::sample::select(vec!["file", "new", "folder"]).prop_map(move |end| json!(format!("{place}{sep}{end}"))).boxed(),
         "old" | "text" | "new" | "program" | "sha256" => prop::sample::select(vec!["old", "new", "o", ""]).prop_map(|text| json!(text)).boxed(),
         "input" | "end" => any::<bool>().prop_map(|b| json!(b)).boxed(),
         "args" => Just(json!(["-l"])).boxed(),

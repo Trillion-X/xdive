@@ -311,9 +311,9 @@ fn a_folder_is_listed_in_pieces() {
     let folder = home.place.at("many");
     fs::create_dir(&folder).unwrap();
     for n in 0..250 {
-        fs::write(format!("{folder}/{n}"), vec![0; n]).unwrap();
+        fs::write(std::path::Path::new(&folder).join(n.to_string()), vec![0; n]).unwrap();
     }
-    fs::create_dir(format!("{folder}/inner")).unwrap();
+    fs::create_dir(std::path::Path::new(&folder).join("inner")).unwrap();
     let (mut seen, mut pieces) = (Vec::new(), 0);
     for piece in home.ask("list", json!({"path": folder})) {
         match piece {
@@ -335,7 +335,8 @@ fn what_is_in_the_way_is_left_alone() {
     let write = |path: &str| why(home.ask("write", json!({"path": path, "text": "x"})));
     assert!(write(&folder).contains("is a folder"));
     assert!(why(home.ask("read", json!({"path": folder}))).contains("is a folder"));
-    assert!(write(&home.place.at("no/such/file")).contains("No such file"));
+    let missing = write(&home.place.at("no/such/file"));
+    assert!(missing.contains("No such file") || missing.contains("cannot find"), "{missing}");
     assert!(write("file").contains("not a full path"));
     assert!(write("").contains("not a full path"));
     assert_eq!(home.place.names(), ["folder"]);

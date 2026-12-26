@@ -8,7 +8,7 @@ use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_MORE_DATA, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32,
@@ -194,6 +194,10 @@ impl Family {
             let [all, listed] = unsafe { *list.as_ptr().cast::<[u32; 2]>() };
             if worked != 0 && listed >= all {
                 return Some(list[head..head + listed as usize].to_vec());
+            }
+            // Only grow on ERROR_MORE_DATA (or when worked != 0 with listed < all); any other error fails fast.
+            if worked == 0 && unsafe { GetLastError() } != ERROR_MORE_DATA {
+                return None;
             }
             if list.len() > 1 << 20 {
                 return None;

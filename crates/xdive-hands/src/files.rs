@@ -497,6 +497,14 @@ fn inside(path: &Path, closed: &Path) -> bool {
     if path.starts_with(closed) {
         return true;
     }
+    #[cfg(windows)]
+    {
+        let fold = |p: &Path| p.to_string_lossy().to_lowercase();
+        let (p, c) = (fold(path), fold(closed));
+        if Path::new(&p).starts_with(Path::new(&c)) {
+            return true;
+        }
+    }
     #[cfg(unix)]
     {
         let number = |path: &Path| fs::metadata(path).ok().map(|about| (about.dev(), about.ino()));

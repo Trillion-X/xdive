@@ -16,46 +16,90 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows-hands:
-    name: windows-hands
+  xdive-hands:
+    name: xdive-hands (C4 + C7)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.95
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          rustc --version
+          [System.Environment]::OSVersion.VersionString
+      - name: Build and test xdive-hands
+        shell: pwsh
+        run: cargo test --manifest-path crates/xdive-hands/Cargo.toml --no-fail-fast -- --nocapture
+
+  xdive-real-hand:
+    name: xdive-real-hand (C26)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.95
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+      - name: Build and test xdive-real-hand
+        shell: pwsh
+        run: |
+          cargo test --manifest-path crates/xdive-hands/real-hand/Cargo.toml -- --nocapture
+          cargo run --manifest-path crates/xdive-hands/real-hand/Cargo.toml --example ask
+
+  xdive-hands-screen:
+    name: xdive-hands-screen (C11 Cua)
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install Rust 1.95 toolchain
+      - name: Install Rust 1.95
         shell: pwsh
         run: |
           rustup toolchain install 1.95.0 --profile minimal
           rustup default 1.95.0
-          rustc --version
-          cargo --version
-          [System.Environment]::OSVersion.VersionString
-
-      - name: Build and test xdive-hands (door, files, programs, starts)
+      - name: Build and test xdive-hands-screen (--lib)
         shell: pwsh
-        run: |
-          cargo test --manifest-path crates/xdive-hands/Cargo.toml --no-fail-fast -- --nocapture
+        run: cargo test --manifest-path crates/xdive-hands/screen/Cargo.toml --lib -- --nocapture
 
-      - name: Build and test xdive-real-hand (Windows Hello wrapper)
-        shell: pwsh
-        run: |
-          cargo test --manifest-path crates/xdive-hands/real-hand/Cargo.toml -- --nocapture
-          cargo run --manifest-path crates/xdive-hands/real-hand/Cargo.toml --example ask
-
-      - name: Build and test xdive-hands-screen (Cua platform-windows, lib tests)
-        shell: pwsh
-        run: |
-          cargo test --manifest-path crates/xdive-hands/screen/Cargo.toml --lib -- --nocapture
-
+  windows-diagnostics:
+    name: windows-diagnostics (schtasks + Services + Win32)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Inspect real Windows schtasks XML and Services registry access
         shell: pwsh
         run: |
-          Write-Host "=== schtasks /query /xml ONE (first 40 lines) ==="
-          $bytes = & cmd /c "schtasks.exe /query /xml ONE"
-          $bytes | Select-Object -First 40
+          Write-Host "=== OS ==="
+          [System.Environment]::OSVersion.VersionString
+          Write-Host "=== schtasks /query /xml ONE (first 40 lines + BOM check) ==="
+          $raw = [System.Diagnostics.Process]::new()
+          $raw.StartInfo.FileName = "schtasks.exe"
+          $raw.StartInfo.Arguments = "/query /xml ONE"
+          $raw.StartInfo.RedirectStandardOutput = $true
+          $raw.StartInfo.RedirectStandardError = $true
+          $raw.StartInfo.UseShellExecute = $false
+          $raw.Start() | Out-Null
+          $ms = [System.IO.MemoryStream]::new()
+          $raw.StandardOutput.BaseStream.CopyTo($ms)
+          $err = $raw.StandardError.ReadToEnd()
+          $raw.WaitForExit()
+          $bytes = $ms.ToArray()
+          Write-Host "exit=$($raw.ExitCode) bytes=$($bytes.Length) first8=$(($bytes[0..([Math]::Min(7,$bytes.Length-1))] | ForEach-Object { '{0:X2}' -f $_ }) -join ' ') err=$err"
+          $text = if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2) } else { [System.Text.Encoding]::UTF8.GetString($bytes) }
+          ($text -split "`r?`n") | Select-Object -First 40
           Write-Host "=== Services registry non-readable subkeys check ==="
           $denied = 0
           $total = 0
