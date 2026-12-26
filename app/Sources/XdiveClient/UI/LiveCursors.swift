@@ -223,7 +223,7 @@ public final class LiveCursors: ObservableObject {
                 return
             }
             let actor = ActorSeen(id: yours, name: yours, voice: nil, working_on: nil, speaking: false)
-            you = LiveCursor(AIAtWork(id: "you", say: ""), actor: actor, friend: nil, colour: look.colour(for: yours, taken: Set(shown.map(\.colour))), at: pointer, onLeft: false, now: lastStep)
+            you = LiveCursor(AIAtWork(id: "you", say: ""), actor: actor, friend: nil, colour: colour(for: yours, besides: shown), at: pointer, onLeft: false, now: lastStep)
             nextLook = 0
         }
     }
@@ -463,7 +463,14 @@ public final class LiveCursors: ObservableObject {
     public func look(of by: String) -> (name: String, colour: Int) {
         if let cursor = shown.first(where: { goes($0, by: by) }) { return (cursor.name, cursor.colour) }
         let actor = actors.first { Self.goes($0, by: by) }
-        return (actor.map { ActiveActors.shortName(for: $0.name) } ?? "AI", look.colour(for: actor.map(Self.known) ?? by, taken: Set(shown.map(\.colour))))
+        return (actor.map { ActiveActors.shortName(for: $0.name) } ?? "AI", colour(for: actor.map(Self.known) ?? by, besides: shown))
+    }
+
+    /// The colour they had last, so you know them again after a restart, or, when somebody else here has it now, the next free one.
+    private func colour(for name: String, had: String? = nil, besides others: [LiveCursor]) -> Int {
+        let taken = Set(others.map(\.colour))
+        let before = (had ?? settings.colours[name]).flatMap { hexes.firstIndex(of: $0.uppercased()) }
+        return before.flatMap { taken.contains($0) ? nil : $0 } ?? look.colour(for: name, taken: taken)
     }
 
     /// That colour, as a web page or a friend's computer reads it.
@@ -686,10 +693,10 @@ public final class LiveCursors: ObservableObject {
         let answer = CursorPlaces.place(people, screens: desk.free(for: people.map(\.home)), windows: desk.windows, controls: desk.controls,
                                         pointer: pointer, line: line, before: spots, now: now, numbers)
         let byID = Dictionary(working.map { ($0.row.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var colours = Set(shown.map(\.colour))
+        var here = shown
         var next: [LiveCursor] = answer.order.compactMap { id in
             guard let one = byID[id], let spot = answer.spots[id] else { return nil }
-            let cursor = cursor(id) ?? arrive(one, at: spot, colours: &colours, now: now)
+            let cursor = cursor(id) ?? arrive(one, at: spot, among: &here, now: now)
             cursor.points = one.friend != nil || targets[id]?.point != nil
             send(cursor, to: spot, held: held.contains(id), now: now)
             let others = one.row.same.map { same in answer.order.compactMap { byID[$0] }.filter { $0.row.same == same && $0.row.id != id } } ?? []
@@ -713,14 +720,20 @@ public final class LiveCursors: ObservableObject {
 
     private func size(_ choice: CursorSettings.Choice) -> Double { min(max(choice.size ?? 1, look.sizes.least), look.sizes.most) }
 
-    private func arrive(_ one: Working, at spot: CursorPlaces.Spot, colours: inout Set<Int>, now: Double) -> LiveCursor {
+    private func arrive(_ one: Working, at spot: CursorPlaces.Spot, among here: inout [LiveCursor], now: Double) -> LiveCursor {
         // A helper comes out of the AI that asked for it.
         let from = one.row.parent.flatMap(cursor)?.place.tip ?? spot.tip
-        // A friend has the colour they have on their own screen, unless somebody here has it.
-        let theirs = one.friend.flatMap { hexes.firstIndex(of: $0.colour.uppercased()) }
-        let colour = theirs.flatMap { colours.contains($0) ? nil : $0 } ?? look.colour(for: Self.known(one.actor), taken: colours)
-        colours.insert(colour)
-        return LiveCursor(one.row, actor: one.actor, friend: one.friend, colour: colour, at: from, onLeft: spot.cardOnLeft, now: now)
+        // A friend has the colour they have on their own screen. Its own, from a moment ago under another id, is free for an AI.
+        let name = Self.known(one.actor), isOurs = one.friend == nil
+        let colour = colour(for: name, had: one.friend?.colour, besides: here.filter { !(isOurs && $0.whose == nil && Self.known($0.actor) == name) })
+        if isOurs, let hex = hexes.dropFirst(colour).first, settings.colours[name] != hex {
+            // Thousands of chats don't fill the settings.
+            let kept = settings.colours.count < 500 ? settings.colours : settings.colours.filter { name, _ in actors.contains { Self.known($0) == name } }
+            settings.colours = kept.merging([name: hex]) { $1 }
+        }
+        let cursor = LiveCursor(one.row, actor: one.actor, friend: one.friend, colour: colour, at: from, onLeft: spot.cardOnLeft, now: now)
+        here.append(cursor)
+        return cursor
     }
 
     private func tell(_ cursor: LiveCursor, about one: Working, others: [Working], now: Double) {

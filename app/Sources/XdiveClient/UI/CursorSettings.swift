@@ -69,11 +69,14 @@ public final class CursorSettings: ObservableObject {
     @Published public private(set) var choices: [String: Choice]
     /// On top of yours, the newest last. Never kept.
     @Published private var laid: [(by: String, choices: [String: Choice])] = []
+    /// The colour everybody's cursor had last, by their name. Kept.
+    var colours: [String: String] { didSet { defaults.set(colours, forKey: Self.worn) } }
     private let defaults: UserDefaults
-    private static let kept = "xdive.cursors.v1"
+    private static let kept = "xdive.cursors.v1", worn = "xdive.cursors.colours"
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        colours = defaults.dictionary(forKey: Self.worn) as? [String: String] ?? [:]
         choices = defaults.data(forKey: Self.kept).flatMap { try? JSONDecoder().decode([String: Choice].self, from: $0) } ?? Self.fromBefore(defaults)
     }
 

@@ -1198,6 +1198,28 @@ extension Trait where Self == HeldMotion {
         }
     }
 
+    /// From afar you know an AI by its colour. All three want the same two, and after a restart they come in another order.
+    @Test func everybodyHasTheirColourAgainAfterARestart() throws {
+        let names = ["AI0", "AI7", "AI1"]
+        func come(_ order: [String], to cursors: LiveCursors) -> [String: Int] {
+            cursors.know(names.map(Day.somebody), connected: [])
+            cursors.saw(Day.desk(Day.frame, []), now: 1)
+            for count in 1 ... 3 { cursors.hear(order.prefix(count).map { Day.row($0) }, now: Double(count)) }
+            return Dictionary(cursors.shown.map { ($0.name, $0.colour) }) { first, _ in first }
+        }
+        let day = try Day(names), before = come(names, to: day.cursors)
+        #expect(Set(before.values).count == 3)
+        #expect(come(names.reversed(), to: try Day(names).cursors) != before, "whoever comes first takes the one two of them want")
+        let tomorrow = LiveCursors(settings: CursorSettings(defaults: day.store), look: Self.look, see: nil)
+        #expect(come(names.reversed(), to: tomorrow) == before)
+        // The same one under another id, while its cursor of a moment ago still leaves.
+        var row = Day.row("AI0")
+        row.id = "again"
+        tomorrow.know([ActorSeen(id: "present:AI0", name: "AI0", voice: nil, working_on: nil, speaking: false, sessionId: "again")], connected: [])
+        tomorrow.hear([row], now: 4)
+        #expect(tomorrow.shown.first { $0.id == "again" }?.colour == before["AI0"])
+    }
+
     /// You are asked to click it, so it waits for you: done, silent, or without a trace of its work. After that it goes as always.
     @Test func whomYouAreAskedToClickWaitsForYou() throws {
         let day = try Day()
