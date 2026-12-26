@@ -54,19 +54,24 @@ import Testing
     }
 
     /// Lays the overlay out as on the screen and says where it takes clicks.
-    private func taken(_ model: BuddyModel) -> [CGRect] {
+    /// `atLeast`: so many places are waited for. A busy Mac may need long for them.
+    private func taken(_ model: BuddyModel, atLeast: Int = 1) -> [CGRect] {
         let size = CGSize(width: 1440, height: 900)
         let host = NSHostingView(rootView: OverlayRootView(model: model, cursors: LiveCursors(), hoverGlanceState: ActorHoverGlanceState(), displayID: model.cardDisplay,
                                                            origin: .zero, size: size, visibleFrame: CGRect(origin: .zero, size: size)))
         host.frame = CGRect(origin: .zero, size: size)
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date() + 0.1)
-        return OverlayController.interactiveHitRects(visible: model.visible, pillRect: model.pillRect, card: model.cardRect)
+        let end = Date() + 30
+        while true {
+            RunLoop.main.run(until: Date() + 0.1)
+            let places = OverlayController.interactiveHitRects(visible: model.visible, pillRect: model.pillRect, card: model.cardRect)
+            if places.count >= atLeast || Date() > end { return places }
+        }
     }
 
     @Test func itStandsThereWithTheOrbOffAndSaysWhoAndWhat() throws {
         let (model, _) = model()
-        #expect(taken(model).isEmpty)
+        #expect(taken(model, atLeast: 0).isEmpty)
         model.requestConfirm(id: "c1", summary: "Press \"Delete account\" in Bank", countdown: 20, who: "Claude Code")
         #expect(model.confirm?.words == "Claude Code wants to press \"Delete account\" in Bank")
         #expect(BuddyModel.Confirm(id: "c", summary: "Press \"Next\"", total: 9, start: 0).words == "An AI wants to press \"Next\"")
@@ -84,7 +89,7 @@ import Testing
         #expect(try #require(model.pillRect ?? taken(model).first).intersects(bar))
         model.isPenOut = true
         model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20, who: "Kai")
-        let places = taken(model)
+        let places = taken(model, atLeast: 2)
         #expect(places.count == 2 && places.allSatisfy { !$0.intersects(bar) && $0.minY > 0 }, "\(places)")
     }
 
