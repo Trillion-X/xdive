@@ -261,6 +261,9 @@ struct EveryScreenPictures {
             ScreenLookAudioMixerPanel(voiceMuted: .constant(false), voiceVolume: .constant(0.7), sfxMuted: .constant(true), sfxVolume: .constant(0.4), speaker: "Ada",
                                       peers: [Self.ada, Self.theo], mutedActorIDs: [Self.theo.id], onTogglePeerMute: { _ in })
         }
+        try await draw("sound-mixer-popover--voice-muted", .bubble) {
+            ScreenLookAudioMixerPanel(voiceMuted: .constant(true), voiceVolume: .constant(0.7), sfxMuted: .constant(false), sfxVolume: .constant(0.4))
+        }
         try await draw("actor-open-in-popover", .bubble) { AgentOpenInPopover(actorName: "Ada", harnesses: OpenInHoverTests.harnesses, staticRender: true, onSelect: { _ in }) }
         try await draw("actor-open-in-popover--none", .bubble) { AgentOpenInPopover(actorName: "Ada", harnesses: [], staticRender: true, onChatHere: {}, onSelect: { _ in }) }
         try await draw("setting-help", .bubble) { SettingHelpPopoverCard(content: SettingsHelpCatalog.inputMode) }

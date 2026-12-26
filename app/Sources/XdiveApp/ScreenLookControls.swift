@@ -106,7 +106,7 @@ struct ScreenLookAudioMixerPanel: View {
     private func channel(_ name: String, symbol: String, off: String, isMuted: Binding<Bool>, volume: Binding<Double>, usual: Double) -> some View {
         let isOff = isMuted.wrappedValue || volume.wrappedValue <= 0.001
         return GridRow {
-            ScreenLookTactileButton(symbol: isOff ? off : symbol, variant: .subtle, isActive: isOff, tint: isOff ? P.cutaway : nil,
+            ScreenLookTactileButton(symbol: isOff ? off : symbol, variant: .subtle,
                                     tooltip: isOff ? "Turn on" : "Mute", accessibilityLabelText: isOff ? "Turn \(name) on" : "Mute \(name)") {
                 isMuted.wrappedValue = !isOff
                 if isOff, volume.wrappedValue <= 0.01 { volume.wrappedValue = usual }
