@@ -14,6 +14,7 @@ const WAIT: Duration = Duration::from_secs(5);
 const OLD: &str = "2000-01-01T00:00:00.000Z";
 const NEW: &str = "2099-01-01T00:00:00.000Z";
 const LATER: &str = "2099-01-01T00:00:01.000Z";
+const A_MOMENT_BEFORE_NEW: &str = "2098-12-31T23:59:59.984Z";
 
 struct Server {
     listener: TcpListener,
@@ -238,6 +239,16 @@ fn the_first_finished_reply_arrives_inside_the_turn() {
 
 #[test]
 fn a_reply_started_before_delivery_does_not_count() {
+    a_busy_chat_replies(LATER);
+}
+
+/// A chat in the middle of its work answered in writing, and nobody heard it: by its program's clock the answer began 16 ms too early.
+#[test]
+fn a_reply_noted_a_moment_before_its_words_were_taken_in_is_the_answer() {
+    a_busy_chat_replies(A_MOMENT_BEFORE_NEW);
+}
+
+fn a_busy_chat_replies(at: &str) {
     let server = Server::new();
     let rx = server.send();
     let (mut s, id) = server.accepted();
@@ -255,7 +266,7 @@ fn a_reply_started_before_delivery_does_not_count() {
             message(10, "thinking", NEW),
             item(11, "completed"),
             message(12, "old", OLD),
-            message(13, "reply", LATER)
+            message(13, "reply", at)
         ]),
     );
     answers(&rx, &["reply", "done"]);

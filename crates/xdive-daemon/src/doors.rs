@@ -200,7 +200,8 @@ impl Turn {
                 Some("steer" | "promoted_queued_to_steer")
             ));
             if let Some(at) = millis(&p["completedAt"]) {
-                self.after = self.after.max(at);
+                // It can note the answer as begun a moment before it notes that the words were taken in.
+                self.after = self.after.max(at - 1000);
             }
         }
     }
