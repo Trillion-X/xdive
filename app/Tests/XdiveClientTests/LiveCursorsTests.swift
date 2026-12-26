@@ -1384,6 +1384,85 @@ extension Trait where Self == HeldMotion {
         #expect(AIAtWork.rows(in: [:]).isEmpty)
     }
 
+    /// You read a menu, and nothing lies over it. A cursor lies under it, as a window does, and your click there is the menu's. Only who
+    /// opened that menu, or works in it, stands over it. Set XDIVE_CURSOR_PICTURES to a folder to look at it.
+    @Test func cursorsLieUnderAnOpenMenu() async throws {
+        let day = try Day(), whole = Self.screen.bounds
+        day.hear(Day.row("Ada"), Day.row("Neon", "Running tests"))
+        day.pass(1)
+        let ada = try #require(day["Ada"]), neon = try #require(day["Neon"])
+        let card = ada.cardFrame(Self.look), menu = CGRect(x: card.minX - 30, y: card.minY - 30, width: 90, height: card.height + 28)
+        let words = ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 8).fill(Color(white: 0.3)).frame(width: menu.width, height: menu.height).offset(x: menu.minX, y: menu.minY)
+            Text("Quit").foregroundStyle(.white).offset(x: menu.minX + 14, y: menu.minY + 12)
+        }
+        func host(_ view: some View) -> NSHostingView<AnyView> {
+            let host = NSHostingView(rootView: AnyView(view.frame(width: whole.width, height: whole.height, alignment: .topLeading)))
+            host.frame = whole
+            return host
+        }
+        let live = LiveCursorsView(cursors: day.cursors, talk: ActorHoverGlanceState(), screen: whole), view = host(live)
+        let window = NSWindow(contentRect: whole, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        func picture(of part: CGRect, _ view: NSView) throws -> NSBitmapImageRep {
+            // AppKit counts up from the bottom, unless the view says otherwise.
+            let there = view.isFlipped ? part : CGRect(x: part.minX, y: whole.height - part.maxY, width: part.width, height: part.height)
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: there))
+            view.cacheDisplay(in: there, to: image)
+            return image
+        }
+        /// How many dots of the menu something of ours is drawn on, once that is as it should be, or after some seconds.
+        func drawn(over part: CGRect = menu.insetBy(dx: 2, dy: 2), until isRight: (Int) -> Bool) async throws -> Int {
+            var dots = -1
+            for _ in 0 ..< 200 where !isRight(dots) {
+                view.layoutSubtreeIfNeeded()
+                let image = try picture(of: part, view)
+                dots = (0 ..< image.pixelsHigh).reduce(0) { dots, y in dots + (0 ..< image.pixelsWide).count { (image.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.02 } }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return dots
+        }
+        func menus(_ menus: [CGRect]) {
+            var desk = Day.desk(Day.frame, [])
+            desk.menus = menus
+            day.cursors.saw(desk, now: day.now)
+        }
+
+        #expect(try await drawn { $0 > 200 } > 200, "without a menu it stands there")
+        day.rest(on: ada)
+        #expect(day.cursors.takesClicks?.contains(day.pointer) == true)
+        menus([menu])
+        day.pass(0.1)
+        #expect(day.cursors.takesClicks == nil, "your click is the menu's")
+        #expect(try await drawn { $0 == 0 } == 0)
+        #expect(!menu.contains(neon.place.tip) && neon.here, "who stands beside it stays")
+        // Neon chooses something in it.
+        day.act("Neon", menu.midX, menu.midY)
+        day.pass(1.5)
+        #expect(neon.place.isOver(menu) && !ada.place.isOver(menu))
+        #expect(try await drawn { $0 > 200 } > 200)
+        if let folder = ProcessInfo.processInfo.environment["XDIVE_CURSOR_PICTURES"] {
+            for (name, isOver) in [("over", true), ("under", false)] {
+                if !isOver {
+                    day.hear(Day.row("Ada"))
+                    day.pass(9)
+                }
+                let all = host(ZStack(alignment: .topLeading) { Color(white: 0.9); words; live }), window = NSWindow(contentRect: whole, styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = all
+                defer { window.close() }
+                try await Task.sleep(for: .seconds(1))
+                let png = try #require(picture(of: menu.insetBy(dx: -90, dy: -60), all).representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("cursor-\(name)-a-menu.png"))
+            }
+        }
+        menus([])
+        day.pass(0.1)
+        #expect(day.cursors.menus.isEmpty && !ada.place.isOver(menu))
+    }
+
     /// Set XDIVE_CURSOR_PICTURES to a folder to look at them with the real faces.
     @Test func itDrawsInBothLooks() async throws {
         let folder = ProcessInfo.processInfo.environment["XDIVE_CURSOR_PICTURES"]

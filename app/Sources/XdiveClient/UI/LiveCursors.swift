@@ -53,6 +53,10 @@ public final class LiveCursor: ObservableObject, Identifiable {
     public final class Place: ObservableObject {
         @Published public fileprivate(set) var tip: CGPoint
         @Published public fileprivate(set) var arm: StretchyArmGeometry?
+        /// It has just opened a menu, or does something in one.
+        fileprivate var worksInMenus = false
+        /// Then it stands over the one it points into. At the corner that came out of its click it does so, too.
+        func isOver(_ menu: CGRect) -> Bool { worksInMenus && menu.insetBy(dx: -8, dy: -8).contains(tip) }
         fileprivate var glide: CursorGlideState
         fileprivate var spring = StretchyArmSpringState()
 
@@ -294,6 +298,9 @@ public final class LiveCursors: ObservableObject {
     /// When each one's step began, on this app's own clock.
     private var began: [String: Double] = [:]
     private var desk = CursorDesk()
+    /// The menus that are open, and since when. Everything here lies under them, as a window does.
+    @Published private(set) var menus: [CGRect] = []
+    private var menusSince = 0.0, menuOpensAt = -Double.infinity
     private var programs: [Int32: Int32?] = [:]
     private var spots: [String: CursorPlaces.Spot] = [:]
     /// Where each AI last did something on the screen, and what its cursor still has to do there.
@@ -548,12 +555,15 @@ public final class LiveCursors: ObservableObject {
     /// What of ours your pointer is on.
     private enum Under { case note(CGRect), others(CGRect), cursor(LiveCursor) }
     private var under: Under? {
-        if away?.contains(pointer) == true { return nil }
+        if isElsewhere { return nil }
         if let note, case let frame = CGRect(origin: note.tip, size: note.size), frame.contains(pointer) { return .note(frame) }
         if isOnOthers, let more { return .others(CGRect(origin: more.spot.tip, size: moreSize)) }
         // There is no way yet to write to a friend from here, and their hand is often where you work.
         return (resting ?? reached).flatMap(cursor).flatMap { $0.whose == nil ? .cursor($0) : nil }
     }
+
+    /// Nothing of ours is under your pointer on the screen you stepped back from, and on an open menu.
+    private var isElsewhere: Bool { away?.contains(pointer) == true || menus.contains { $0.contains(pointer) } }
 
     /// The part of the screen that takes your click now, if any: the cursor you are on or carry, the number of the others, or
     /// the line that takes something back. Everything else lets it through.
@@ -698,6 +708,7 @@ public final class LiveCursors: ObservableObject {
             guard let one = byID[id], let spot = answer.spots[id] else { return nil }
             let cursor = cursor(id) ?? arrive(one, at: spot, among: &here, now: now)
             cursor.points = one.friend != nil || targets[id]?.point != nil
+            cursor.place.worksInMenus = one.friend != nil || targets[id].map { $0.at >= menusSince - Self.menuFollows } ?? false
             send(cursor, to: spot, held: held.contains(id), now: now)
             let others = one.row.same.map { same in answer.order.compactMap { byID[$0] }.filter { $0.row.same == same && $0.row.id != id } } ?? []
             tell(cursor, about: one, others: others, now: now)
@@ -934,7 +945,7 @@ public final class LiveCursors: ObservableObject {
     /// You rest on a cursor once you went to it and stayed. One that comes to you waits until you move, and one you clicked
     /// through or dragged something over leaves you alone until your pointer has been away, or has stopped on its face.
     private func rest(isStill: Bool, pressed: Bool, now: Double) {
-        let under = away?.contains(pointer) == true ? nil : shown.last { $0.here && $0.covers(pointer, look) }
+        let under = isElsewhere ? nil : shown.last { $0.here && $0.covers(pointer, look) }
         if under?.id != pointerOn?.id { pointerOn = under.map { ($0.id, now, isStill ? .untilYouMove : nil) } }
         if grabbed != nil { return }
         isOnOthers = (isOnOthers || isStill && !pressed) && more.map { CGRect(origin: $0.spot.tip, size: moreSize).contains(pointer) } ?? false
@@ -984,6 +995,9 @@ public final class LiveCursors: ObservableObject {
 
     // MARK: Looking around
 
+    /// Somebody opens a menu, in any program. Its window is there a moment later.
+    func menuOpens(now: Double = BuddyModel.now) { (menuOpensAt, nextLook) = (now, 0) }
+
     private func lookAround(now: Double) {
         guard let see, !isLooking else { return }
         let near = pointsNearYou()
@@ -1014,10 +1028,14 @@ public final class LiveCursors: ObservableObject {
         (isLooking, knownSince, knowsNear) = (false, lookedAt, !asked.isEmpty)
         let before = Dictionary(desk.windows.map { ($0.id, $0.frame) }, uniquingKeysWith: { first, _ in first })
         let moves = new.windows.contains { window in before[window.id].map { $0 != window.frame } ?? false }
-        nextLook = now + (moves ? Self.lookWhileMoving : Self.lookEvery)
+        nextLook = now + (moves || !new.menus.isEmpty || now - menuOpensAt < Self.menuTakes ? Self.lookWhileMoving : Self.lookEvery)
         guard new != desk else { return }
         if Set(new.windows.map(\.pid)) != Set(desk.windows.map(\.pid)) { programs = [:] }
         desk = new
+        if menus != new.menus {
+            if menus.isEmpty { menusSince = lookedAt }
+            menus = new.menus
+        }
         arrange(now: now)
     }
 
@@ -1042,6 +1060,10 @@ public final class LiveCursors: ObservableObject {
     private static let goodbyeSeconds = 0.4
     private static let lookEvery = 0.5
     private static let lookWhileMoving = 0.05
+    /// So long after macOS tells of a menu its window can still be on its way.
+    private static let menuTakes = 0.4
+    /// So long before a menu is seen an AI can have pressed what opened it.
+    private static let menuFollows = 2.0
     /// How soon it asks again while your pointer moves beside a cursor. Well under `seconds.rest`, so it knows in time.
     private static let askEvery = 0.08
     private static let controlsAsked = 12

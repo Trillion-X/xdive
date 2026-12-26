@@ -22,12 +22,15 @@ public struct CursorDesk: Equatable, Sendable {
     public var filled: [CGRect] = []
     /// What a click can press, under the points it was asked about.
     public var controls: [CGRect] = []
+    /// The menus that are open, of any program.
+    public var menus: [CGRect] = []
 
-    public init(screens: [Screen] = [], windows: [CursorPlaces.Window] = [], filled: [CGRect] = [], controls: [CGRect] = []) {
+    public init(screens: [Screen] = [], windows: [CursorPlaces.Window] = [], filled: [CGRect] = [], controls: [CGRect] = [], menus: [CGRect] = []) {
         self.screens = screens
         self.windows = windows
         self.filled = filled
         self.controls = controls
+        self.menus = menus
     }
 
     /// Where a cursor may stand: every screen, except one filled by a window of a program none of these AIs live in (a film, a talk).
@@ -54,7 +57,7 @@ public struct CursorDesk: Equatable, Sendable {
     public static func now(screens: [Screen], asking points: [CGPoint] = []) -> CursorDesk {
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         var windows: [CursorPlaces.Window] = []
-        var menuBars: [CGRect] = []
+        var menuBars: [CGRect] = [], menus: [CGRect] = []
         /// Everything on screen but xdive's own, and but what others lay over a whole screen and let clicks through.
         var inFront: [(pid: Int32, frame: CGRect)] = []
         for row in rows {
@@ -63,7 +66,9 @@ public struct CursorDesk: Equatable, Sendable {
             // Other windows sit on that level too, so only a low one counts.
             if layer == Int(CGWindowLevelForKey(.mainMenuWindow)), frame.height < 100 { menuBars.append(frame) }
             guard row[kCGWindowAlpha as String] as? Double != 0, let pid = row[kCGWindowOwnerPID as String] as? Int32 else { continue }
-            if pid != getpid(), layer == 0 || !screens.contains(where: { frame.contains($0.bounds) }) { inFront.append((pid, frame)) }
+            let isWholeScreen = screens.contains { frame.contains($0.bounds) }
+            if pid != getpid(), layer == 0 || !isWholeScreen { inFront.append((pid, frame)) }
+            if layer == Int(CGWindowLevelForKey(.popUpMenuWindow)), !isWholeScreen { menus.append(frame) }
             guard layer == 0, frame.width >= 200, frame.height >= 150, let id = row[kCGWindowNumber as String] as? Int else { continue }
             windows.append(.init(id: id, pid: pid, owner: row[kCGWindowOwnerName as String] as? String ?? "", frame: frame))
         }
@@ -71,7 +76,7 @@ public struct CursorDesk: Equatable, Sendable {
         for point in points where !controls.contains(where: { $0.contains(point) }) {
             controls += inFront.first { $0.frame.contains(point) }.flatMap { GazeClickableProbe.control(at: point, of: $0.pid) }.map { [$0] } ?? []
         }
-        return CursorDesk(screens: screens, windows: windows, filled: screens.map(\.bounds).filter { screen in !menuBars.contains { $0.intersects(screen) } }, controls: controls)
+        return CursorDesk(screens: screens, windows: windows, filled: screens.map(\.bounds).filter { screen in !menuBars.contains { $0.intersects(screen) } }, controls: controls, menus: menus)
     }
 
     /// The program with windows that a process belongs to: itself, or the nearest of the programs that started it.

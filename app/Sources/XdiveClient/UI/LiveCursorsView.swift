@@ -19,7 +19,7 @@ struct LiveCursorsView: View {
         ZStack(alignment: .topLeading) {
             Color.clear
             ForEach(cursors.all.filter { $0.screen == screen }) { cursor in
-                LiveCursorView(cursor: cursor, place: cursor.place, screen: screen, chosen: talk.isPresented && talk.actor?.id == cursor.actor.id)
+                LiveCursorView(cursor: cursor, place: cursor.place, screen: screen, menus: cursors.menus, chosen: talk.isPresented && talk.actor?.id == cursor.actor.id)
                     .accessibilityElement(children: .combine)
                     .accessibilityAction(named: "Write to \(cursor.name)") { cursors.onTouch?(cursor, .write) }
                     .accessibilityAction(named: "Everything about \(cursor.name)") { cursors.onTouch?(cursor, .everything) }
@@ -29,11 +29,13 @@ struct LiveCursorsView: View {
                 CursorMore(count: more.count)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { cursors.moreSize = $0 }
                     .offset(x: more.spot.tip.x - screen.minX, y: more.spot.tip.y - screen.minY)
+                    .clipShape(BesideMenus(menus: cursors.menus, screen: screen))
             }
             if let note = cursors.note, screen.contains(note.tip) {
                 CursorNote(note.words, action: "Undo")
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { cursors.measured(note, $0) }
                     .offset(x: note.tip.x - screen.minX, y: note.tip.y - screen.minY)
+                    .clipShape(BesideMenus(menus: cursors.menus, screen: screen))
                     .transition(.opacity)
                     .accessibilityAction { cursors.takeBack() }
             }
@@ -49,18 +51,36 @@ private struct LiveCursorView: View {
     let cursor: LiveCursor
     @ObservedObject var place: LiveCursor.Place
     let screen: CGRect
+    let menus: [CGRect]
     let chosen: Bool
 
     @Environment(\.macLook) private var look
 
     var body: some View {
-        if let arm = place.arm {
-            StretchyPointingArmView(geometry: arm.offset(dx: -screen.minX, dy: -screen.minY), accent: look.cursorColour(cursor.colour), actorLabel: cursor.name)
-                .frame(width: screen.width, height: screen.height)
+        Group {
+            if let arm = place.arm {
+                StretchyPointingArmView(geometry: arm.offset(dx: -screen.minX, dy: -screen.minY), accent: look.cursorColour(cursor.colour), actorLabel: cursor.name)
+                    .frame(width: screen.width, height: screen.height)
+            }
+            LiveCursorFigure(cursor: cursor, chosen: chosen)
+                .offset(x: place.tip.x - screen.minX, y: place.tip.y - screen.minY)
         }
-        LiveCursorFigure(cursor: cursor, chosen: chosen)
-            .offset(x: place.tip.x - screen.minX, y: place.tip.y - screen.minY)
+        .clipShape(BesideMenus(menus: menus.filter { !place.isOver($0) }, screen: screen))
     }
+}
+
+/// The screen without the menus that are open. What is cut to it lies under them.
+struct BesideMenus: Shape {
+    let menus: [CGRect], screen: CGRect
+
+    func path(in _: CGRect) -> Path {
+        menus.reduce(Path(CGRect(origin: .zero, size: screen.size))) { rest, menu in
+            rest.subtracting(Path(roundedRect: menu.offsetBy(dx: -screen.minX, dy: -screen.minY), cornerRadius: Self.round, style: .continuous))
+        }
+    }
+
+    /// As round as a menu is at least, so nothing stands over its corners.
+    private static let round: CGFloat = 6
 }
 
 /// What one cursor looks like. It draws around its own tip.

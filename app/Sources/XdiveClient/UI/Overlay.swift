@@ -1083,6 +1083,10 @@ public final class OverlayController {
                 self?.screenLayer.screensChanged()
                 self?.rebuild()
             }
+            // macOS tells every program when a menu opens somewhere.
+            _ = DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.HIToolbox.beginMenuTrackingNotification"), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.cursors.menuOpens() }
+            }
         }
     }
 
