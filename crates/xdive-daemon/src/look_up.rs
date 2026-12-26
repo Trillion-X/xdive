@@ -290,7 +290,7 @@ impl<'a> Thing<'a> {
     }
 }
 
-fn kind_of<'a>(el: &AxElementRecord, policy: &'a TargetResolverPolicy) -> Option<&'a Kind> {
+pub(crate) fn kind_of<'a>(el: &AxElementRecord, policy: &'a TargetResolverPolicy) -> Option<&'a Kind> {
     policy.kinds.iter().find(|kind| kind.role.eq_ignore_ascii_case(&el.role))
 }
 

@@ -23,6 +23,18 @@ import Testing
         #expect(!Apps.sameName(nil, "Dock"))
     }
 
+    @Test func aProgramWithoutAWindowIsReadAsAWhole() throws {
+        let view = ScreenView(mapping: Mapping(shotW: 1280, shotH: 831, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1512, heightPt: 982, scale: 2)))
+        let windowless = Process()
+        windowless.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        windowless.arguments = ["5"]
+        try windowless.run()
+        defer { windowless.terminate() }
+        let root = AXNode.application(pid: windowless.processIdentifier)
+        #expect(AXSearch.startingPlaces(of: root, view: view, bar: nil).isEmpty)
+        #expect(AXSearch.placesByName(of: root, view: view).first?.node.isSameElement(as: root) == true)
+    }
+
     @Test func boundTargetThatExitedReadsNoApp() throws {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sleep")

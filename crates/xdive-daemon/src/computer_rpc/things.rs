@@ -4,7 +4,7 @@
 use super::line::{on, On};
 use super::{make_rpc_envelope, text, who, yes, ComputerRpcHub, NEXT_QUERY_SEQ};
 use crate::element_store::{AxElementRecord, AxSnapshotTable};
-use crate::look_up::{is_a, line, look_up, said, same_thing, says, unclear, For, Found};
+use crate::look_up::{is_a, kind_of, line, look_up, said, same_thing, says, unclear, For, Found};
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::{load_target_resolver_policy, resolved_target_to_json, AttemptReceipt, ResolvedTarget, ResolverPipeline, TargetResolverPolicy};
 use serde_json::{json, Map, Value};
@@ -282,7 +282,13 @@ impl ComputerRpcHub {
             self.question(who, words, &found, list, policy)
         });
         close.unwrap_or_else(|| match role {
-            Some(role) => format!("There is no {role} on the screen now."),
+            Some(role) => {
+                let mut kinds: Vec<&str> = list.elements.iter().filter_map(|el| kind_of(el, policy)).map(|kind| kind.word.as_str()).collect();
+                kinds.sort_unstable();
+                kinds.dedup();
+                let others = if kinds.is_empty() { String::new() } else { format!(" What is there: {}.", kinds.join(", ")) };
+                format!("There is no {role} on the screen now.{others}")
+            }
             None => "Nothing on the screen has a name now.".to_string(),
         })
     }

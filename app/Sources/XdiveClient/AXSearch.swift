@@ -212,8 +212,17 @@ public enum AXSearch {
         guard let a, let m = mapping, a.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return ([], false, false) }
         let view = ScreenView(mapping: m)
         let root = AXNode.application(pid: a.processIdentifier)
-        return read(startingPlaces(of: root, view: view, bar: nil), of: a.processIdentifier, app: a.localizedName, view: view,
+        return read(placesByName(of: root, view: view), of: a.processIdentifier, app: a.localizedName, view: view,
                     limit: limit, maxNodes: maxNodes, until: end)
+    }
+
+    /// Where the walk starts in a program that was asked for by name. The Dock has no window, so it is read as a whole. And many
+    /// programs only live as a small symbol at the right of the menu bar.
+    static func placesByName(of root: AXNode, view: ScreenView) -> [ScreenRoot<AXNode>] {
+        var places = startingPlaces(of: root, view: view, bar: nil)
+        if places.isEmpty { places = [ScreenRoot(node: root, own: 0)] }
+        if let symbols = root.node("AXExtrasMenuBar") { places.append(ScreenRoot(node: symbols, own: 0)) }
+        return places
     }
 
     /// Reads one program. One that is made like a web page and shows no page is asked for its names, unless nothing of it is seen

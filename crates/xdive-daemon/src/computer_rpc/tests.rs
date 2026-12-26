@@ -333,7 +333,7 @@ fn a_list_says_which_app_it_is_and_what_to_do_when_nothing_fits() {
     let app = App::open(bank());
     app.is().name = Some("Bank");
     assert!(app.look(json!({})).starts_with("Bank:\n#1 button \"Delete account\"\n"));
-    assert_eq!(app.look(json!({ "role": "slider" })), "There is no slider on the screen now.");
+    assert_eq!(app.look(json!({ "role": "slider" })), "There is no slider on the screen now. What is there: Dock icon, button, field, link, row, text.");
     assert_eq!(app.look(json!({ "query": "Nxt" })), "Nothing on the screen is named \"Nxt\". The closest: #2 \"Next\" (button, top left).");
     app.is().things = Vec::new();
     assert_eq!(app.look(json!({})), "Nothing on the screen has a name now.");
