@@ -89,7 +89,11 @@ impl DaemonState {
             all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             all
         };
-        self.broadcast_ws(&with(json!({ "type": "room:message_delivered", "text": said.text, "modality": modality, "broadcast": said.for_all })));
+        // A reply from xdive has no peer recipients. A failed delivery receipt
+        // would tell the app to show "No AI is here yet" over the answer.
+        if !said.answered || !targets.is_empty() {
+            self.broadcast_ws(&with(json!({ "type": "room:message_delivered", "text": said.text, "modality": modality, "broadcast": said.for_all })));
+        }
         with(json!({ "ok": true, "dispatched": dispatched, "engine": "rust" }))
     }
 
