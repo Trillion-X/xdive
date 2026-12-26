@@ -435,8 +435,10 @@ public struct LivingActorAvatar: View {
         }
         let resting = pose(edge)
         let lift = edge == 0 && resting?.needsEdge(dark: dark) == true
-        let picture = lift ? pose(1.0 / 32) : resting
-        let colour = lift ? (dark ? Color.white : Color.black).opacity(0.40) : cutOut.colour
+        // Keep a point of light along dark hair even on the smallest faces.
+        let rim = 1 / min(32, max(20, cutOut.longest))
+        let picture = lift ? pose(rim) : resting
+        let colour = lift ? (dark ? Color.white.opacity(0.74) : Color.black.opacity(0.40)) : cutOut.colour
         let traits = LivingCharacterTraits.forActor(name)
         let side = cutOut.longest * 1.16 + cutOut.edge * 2
         return Group {

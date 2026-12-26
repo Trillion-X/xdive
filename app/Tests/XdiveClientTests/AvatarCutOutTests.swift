@@ -23,6 +23,22 @@ import Testing
         #expect(!red.needsEdge(dark: true) && !red.needsEdge(dark: false))
     }
 
+    @Test func aFineLightEdgeSeparatesDarkHairFromTheDesk() throws {
+        for size: CGFloat in [20, 28] {
+            let face = LivingActorAvatar(actorId: "character-1-pose", size: size, lookOverride: .zero, styleOverride: .illustratedCharacter)
+            let pixels = try Self.pixels(face.padding(3).background(Color(white: 0.1)), .dark)
+            let side = Int(size + 6) * 2
+            // Look in from the desk. A line of light comes before the dark ink.
+            var lit = 0
+            for x in side/4 ..< 3*side/4 {
+                let column = (0 ..< side/2).map { Int(pixels[4 * ($0 * side + x) + 1]) }
+                if let first = column.firstIndex(where: { $0 > 65 }), column[first] > 65,
+                   column[first...].prefix(4).max()! > 188 { lit += 1 }
+            }
+            #expect(lit > side / 4, "lit columns: \(lit) at \(size)")
+        }
+    }
+
     @Test func theEdgeRunsAlongTheOutline() throws {
         // 64 wide and 128 high, 96 from the left and 40 from the top.
         let cut = try #require(try CutOutPicture(picture(CGRect(x: 96, y: 88, width: 64, height: 128)), edge: 0.1))
