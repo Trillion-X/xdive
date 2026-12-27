@@ -259,7 +259,6 @@ public final class BuddyModel: ObservableObject {
 
     private let defaults: UserDefaults
     var flight: Flight?
-    var landing: [(Double, () -> Void)] = []
     var velocity = CGPoint.zero
     public private(set) var lastAdvance: Double = 0
     var lastStateChange: Double = 0
@@ -581,16 +580,19 @@ public final class BuddyModel: ObservableObject {
     /// The current flight (or where it parked) is a gate preview: nothing was
     /// clicked, so it lands with no click press bounce and `cancelPreview` takes it back.
     public private(set) var previewing = false
-    /// Whether the current flight ends with a crisp pointer press scale bounce.
-    var flightTriggersPress = true
-
-    /// The gate is deciding a line that acts at `target`: fly there now, as
-    /// feedback only. No press bounce on landing; the line itself, if it comes,
-    /// flies again with the normal `fly(to:)`.
     public func preview(to target: CGPoint) {
         fly(to: target)
-        flightTriggersPress = false
+        flight?.approach()
         previewing = true
+    }
+
+    func arrive(at target: CGPoint) {
+        previewing = false
+        flight = nil
+        pose.tip = target
+        pose.tilt = 0
+        pose.scale = 1
+        holdUntil = Self.now + Flight.clickPressDuration
     }
 
     /// The previewed line will not run (blocked, declined, timed out, stopped,
@@ -612,23 +614,18 @@ public final class BuddyModel: ObservableObject {
             flight = Flight.plan(from: p.tip, to: home, at: Self.now)
         }
         pose = p
-        flightTriggersPress = false
     }
 
-    /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
-    public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
-        let t = Self.now
+    /// Travel alone never means a click, including pointing, ink and Preview.
+    public func fly(to target: CGPoint) {
         holdUntil = nil
         previewing = false
-        flightTriggersPress = true
         if Theme.Motion.reduce {
             pose.tip = target
             flight = nil
-            if let then { landing.append((t + 0.15, then)) }
-            return
+        } else {
+            flight = Flight.plan(from: pose.tip, to: target, at: Self.now)
         }
-        flight = Flight.plan(from: pose.tip, to: target, at: t)
-        if let then, let f = flight { landing.append((f.startTime + f.duration + 0.05, then)) }
     }
 
     /// Ink: fly to the start of `points`, then move along them for `duration`
@@ -646,13 +643,6 @@ public final class BuddyModel: ObservableObject {
     }
 
     var tracePath: (points: [CGPoint], start: Double, duration: Double)?
-
-    /// Async variant for the executor: returns once the Drop has landed.
-    public func flyAndLand(to target: CGPoint) async {
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            DispatchQueue.main.async { self.fly(to: target) { c.resume() } }
-        }
-    }
 
     /// Triggers a subtle crisp cursor press scale bounce at `p` (zero legacy red water-droplet ring).
     public func triggerClickPress(at p: CGPoint, now t: Double = BuddyModel.now) {
@@ -739,7 +729,6 @@ public final class BuddyModel: ObservableObject {
                 flight = nil
                 p.tilt = 0
                 p.scale = 1
-                if flightTriggersPress { triggerClickPress(at: f.end, now: t) }
             }
         } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
             // Critically-damped-ish spring toward pointer + rest offset.
@@ -749,12 +738,6 @@ public final class BuddyModel: ObservableObject {
             let ay = k * (target.y - p.tip.y) - damp * velocity.y
             velocity = CGPoint(x: velocity.x + ax * dt, y: velocity.y + ay * dt)
             p.tip = CGPoint(x: p.tip.x + velocity.x * dt, y: p.tip.y + velocity.y * dt)
-        }
-        // landing callbacks
-        if !landing.isEmpty {
-            let due = landing.filter { $0.0 <= t }
-            landing.removeAll { $0.0 <= t }
-            due.forEach { $0.1() }
         }
         // idle breathing 2 s after the last state change
         if !Theme.Motion.reduce, flight == nil, t - lastStateChange > 2 {

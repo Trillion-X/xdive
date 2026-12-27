@@ -5,8 +5,7 @@ import Testing
 @testable import XdiveClient
 @testable import XdiveCore
 
-/// An approved pointer action runs as soon as its target checks out; the
-/// companion flies alongside instead of holding the action until it lands (#70).
+/// Preview cannot post input or create delivery feedback.
 /// Offline: dry-run records the click and posts nothing, and the overlay is never shown.
 @Suite(.serialized) struct FlightDispatchTests {
     static let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1512, heightPt: 982, scale: 1)
@@ -26,33 +25,6 @@ import Testing
         s.frames[1] = m
         s.latest = m
         return (s, overlay)
-    }
-
-    @MainActor @Test func clickRunsWhileTheCompanionIsStillFlying() async throws {
-        let (s, overlay) = session()
-        overlay.model.advance(pointer: .zero)
-        var done: [(line: String, out: ExecOutcome, flying: Bool, at: Double)] = []
-        s.events.commandDone = { c, out in done.append((c.line, out, overlay.model.flight != nil, BuddyModel.now)) }
-
-        let ready = BuddyModel.now
-        s.queue = [WireCommand(cmdID: "c1", line: "click 900 500", frameSeq: 1, mode: "dry-run")]
-        s.pump()
-        // With Reduce Motion on, the companion jumps there and a click used to wait 150 ms.
-        let lands = overlay.model.flight.map { $0.startTime + $0.duration } ?? ready + 0.15
-        // No frame step runs here, so a click held for the landing would never come.
-        await waitUntil { !done.isEmpty }
-        let first = try #require(done.first)
-        #expect(first.out.ok && first.out.via == "dry-run")
-        #expect(first.flying || Theme.Motion.reduce)
-        #expect(first.out.planned.filter { $0.kind == .mouseDown }.count == 1)
-        #expect(s.executor.postedCount == 0)
-        print("flight dispatch: ready 0 ms, done \(Int((first.at - ready) * 1000)) ms, lands \(Int((lands - ready) * 1000)) ms")
-
-        // The landing (and its ripple) runs nothing a second time.
-        overlay.model.advance(pointer: .zero, now: lands + 0.2)
-        try await Task.sleep(nanoseconds: 50_000_000)
-        #expect(overlay.model.flight == nil)
-        #expect(done.count == 1 && s.executor.postedCount == 0)
     }
 
     /// Settings > Action speed. The wait comes before the step is reported, because that starts the next one.
@@ -186,7 +158,7 @@ import Testing
         }
     }
 
-    @MainActor @Test func theLineItselfStillFliesAndRipples() async throws {
+    @MainActor @Test func aDryRunNeverLooksDelivered() async throws {
         let (s, overlay, want) = try previewing()
         let ripples = Ripples(overlay.model)
         var done = 0
@@ -196,11 +168,11 @@ import Testing
         #expect(!overlay.model.previewing)
         await waitUntil { done == 1 }
         land(overlay.model)
-        if !Theme.Motion.reduce { #expect(ripples.points == [want]) }
+        #expect(ripples.points.isEmpty && overlay.model.pose.tip == want)
         #expect(s.executor.postedCount == 0)  // dry-run
     }
 
-    @MainActor @Test func elementActionRunsWhileTheCompanionIsStillFlying() async throws {
+    @MainActor @Test func aStaleElementNeverBounces() async throws {
         let (s, overlay) = session()
         var info = AXElementInfo(role: "AXButton", title: "Send", x: 880, y: 490, w: 40, h: 20)
         info.n = 1
@@ -214,9 +186,8 @@ import Testing
         s.pump()
         await waitUntil { !done.isEmpty }
         let first = try #require(done.first)
-        // The executor's answer comes back while the Drop is still on its way.
         #expect(first.out.error == "stale_target")
-        #expect(first.flying || Theme.Motion.reduce)
+        #expect(!first.flying && overlay.model.clickPress == nil)
         #expect(s.executor.postedCount == 0)
     }
 

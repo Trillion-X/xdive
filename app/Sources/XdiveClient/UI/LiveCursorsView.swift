@@ -113,6 +113,7 @@ struct LiveCursorFigure: View {
             here: cursor.here,
             onCardSize: { cursor.cardSize = $0 }
         )
+        .id(cursor.gesture)
     }
 }
 

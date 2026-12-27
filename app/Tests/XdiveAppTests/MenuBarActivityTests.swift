@@ -105,3 +105,28 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
     #expect(StatusIcon.menuPlace(under: CGRect(x: 1400, y: 1080, width: 28, height: 24), visible: visible) == CGPoint(x: 1400, y: 1076))
     #expect(StatusIcon.menuPlace(under: CGRect(x: 1400, y: 1087, width: 28, height: 24), visible: CGRect(x: 0, y: 0, width: 1728, height: 1117)) == CGPoint(x: 1400, y: 1083))
 }
+
+/// The replica on a second display can receive a press nowhere near the original button.
+@MainActor @Test func oneTogglePerStatusPress() throws {
+    let icon = NSPanel(), replica = NSPanel()
+    var open = false, toggles = 0, dismissals = 0
+    func route(_ type: NSEvent.EventType, _ i: Int, _ time: Double, _ flags: NSEvent.ModifierFlags = []) throws {
+        let window = i.isMultiple(of: 2) ? replica : icon
+        let event = try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: 500, y: 500), modifierFlags: flags,
+                                                   timestamp: time, windowNumber: window.windowNumber, context: nil,
+                                                   eventNumber: i, clickCount: 1, pressure: 1))
+        let passed = StatusIcon.route(event, in: window, icon: icon, toggle: { _ in open.toggle(); toggles += 1 },
+                                      outside: { open = false; dismissals += 1 })
+        #expect((passed == nil) == (type == .leftMouseDown && !flags.contains(.command)))
+    }
+    var time = 1.0
+    for i in 1...100 {
+        try route(.leftMouseDown, i, time)
+        time += i.isMultiple(of: 4) ? 1.2 : 0.015
+        try route(.leftMouseUp, i, time)
+        #expect(open == !i.isMultiple(of: 2) && toggles == i)
+    }
+    try route(.leftMouseDown, 101, time, .command)
+    try route(.rightMouseDown, 102, time)
+    #expect(toggles == 100 && dismissals == 0)
+}

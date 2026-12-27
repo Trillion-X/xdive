@@ -1397,6 +1397,8 @@ public struct CommandsEvent: Codable, Equatable, Sendable {
 }
 
 public struct SafetyEvent: Codable, Equatable, Sendable {
+    public var by: String?
+    public var element: WireCommand.ElementRef?
     public var cmd_id: String
     public var risk: Double?
     public var outcome: String?

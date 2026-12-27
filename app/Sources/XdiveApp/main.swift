@@ -288,10 +288,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
         // On a screen that isn't in use macOS shows a copy of the icon, and brings the icon itself only while the first click there goes on.
         // The press comes here all the same, but it lies beside the button. So it is heard here. With ⌘ down it is macOS's: it moves icons.
-        iconPresses = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] press in
-            guard let self, let icon = self.statusItem?.button?.window, let pressed = press.window, type(of: pressed) == type(of: icon), !press.modifierFlags.contains(.command) else { return press }
-            self.iconPressed(press)
-            return nil
+        // Decide whether this is the icon BEFORE considering outside dismissal. The pointer can
+        // already be somewhere else, and on a second display the button frame can still be the old one.
+        iconPresses = NSEvent.addLocalMonitorForEvents(matching: StatusIcon.down) { [weak self] event in
+            guard let self else { return event }
+            return StatusIcon.route(event, in: event.window, icon: self.statusItem?.button?.window, toggle: self.iconPressed) {
+                self.dismissIfOutside(event)
+            }
         }
 
         state.overlay.model.visible = state.showFloatingVoiceOrb
@@ -1009,10 +1012,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Nobody is shown the icon any more, so it's meant where macOS says it is. An open popover stays where it hangs.
     private func isShown() { if firstMinute == nil, MainActor.assumeIsolated({ state.tours.running == nil }), !isPopoverShown { shownOn = nil } }
 
+    private func dismissIfOutside(_ event: NSEvent) {
+        guard let panel = popoverPanel, panel.isVisible, !popoverAnchor.isFloating else { return }
+        if event.window === panel {
+            if !PopoverPlacement.bubbleFrameInPanel(panelSize: panel.frame.size).contains(event.locationInWindow) { closePopover() }
+            return
+        }
+        if let w = event.window, panel.childWindows?.contains(w) == true
+            || w is ScreenLookHoverPopoverPanel || w is GuideWindow
+            || w.className.contains("ActorHoverGlancePanel") || w.className.contains("Menu") { return }
+        closePopover()
+    }
+
     private func installPopoverDismissMonitors(panel: PopoverPanel) {
         removePopoverDismissMonitors()
-        let mouseMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        if let globalMouse = NSEvent.addGlobalMonitorForEvents(matching: mouseMask, handler: { [weak self] _ in
+        if let globalMouse = NSEvent.addGlobalMonitorForEvents(matching: StatusIcon.down, handler: { [weak self] _ in
             guard let self else { return }
             if self.popoverAnchor.isFloating { return }
             let clickLoc = NSEvent.mouseLocation
@@ -1025,31 +1039,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.closePopover()
         }) {
             popoverMonitors.append(globalMouse)
-        }
-        if let localMouse = NSEvent.addLocalMonitorForEvents(matching: mouseMask, handler: { [weak self, weak panel] event in
-            guard let self, let panel, panel.isVisible else { return event }
-            if self.popoverAnchor.isFloating { return event }
-            if let btn = self.statusItemButtonScreenFrame(), btn.contains(NSEvent.mouseLocation) {
-                return event
-            }
-            if event.window === panel {
-                let bubbleRect = PopoverPlacement.bubbleFrameInPanel(panelSize: panel.frame.size)
-                if !bubbleRect.contains(event.locationInWindow) {
-                    self.closePopover()
-                }
-                return event
-            }
-            if let w = event.window,
-               panel.childWindows?.contains(w) == true
-                   || w is ScreenLookHoverPopoverPanel || w is GuideWindow
-                   || w.className.contains("ActorHoverGlancePanel")
-                   || w.className.contains("Menu") {
-                return event
-            }
-            self.closePopover()
-            return event
-        }) {
-            popoverMonitors.append(localMouse)
         }
         if let localKey = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak panel] event in
             guard let self, let panel, panel.isVisible, event.window === panel else { return event }
@@ -1715,6 +1704,21 @@ enum AppWindows {
 /// Always rendered as a pure macOS template image (`isTemplate = true`) with zero dot
 /// so macOS automatically matches light and dark menu bars on every Space/display.
 enum StatusIcon {
+    static let down: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+
+    /// A physical press belongs to one handler. Returning nil consumes it before AppKit's
+    /// button action. Keyboard and accessibility activation still use the button action.
+    static func route(_ event: NSEvent, in window: NSWindow?, icon: NSWindow?, toggle: (NSEvent) -> Void, outside: () -> Void) -> NSEvent? {
+        guard down.contains(NSEvent.EventTypeMask(rawValue: 1 << event.type.rawValue)) else { return event }
+        guard let icon, let pressed = window, type(of: pressed) == type(of: icon) else {
+            outside()
+            return event
+        }
+        guard event.type == .leftMouseDown, !event.modifierFlags.contains(.command) else { return event }
+        toggle(event)
+        return nil
+    }
+
     /// Where the menu of the icon begins, in the screen's own points. The bar beside a camera is higher than the icon in it, and a menu that
     /// begins inside the bar loses its first line.
     static func menuPlace(under icon: CGRect, visible: CGRect) -> CGPoint { CGPoint(x: icon.minX, y: min(icon.minY - 4, visible.maxY)) }

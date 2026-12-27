@@ -1,5 +1,12 @@
 import CoreGraphics
 import Foundation
+import ScreenLookMacChrome
+
+private struct TouchRows: LookRows {
+    static let key = "cursor"
+    struct Contact: Codable, Sendable { let approach, bounce, depth, down: Double }
+    let contact: Contact
+}
 
 /// The Drop's flight from S to T: a quadratic Bezier that always arcs over
 /// (up the screen) to the target of an action. Coordinates are
@@ -55,9 +62,11 @@ public struct Flight: Equatable, Sendable {
         return (point(e), tilt, 1 + 0.12 * w)
     }
 
-    /// Subtle, crisp cursor press scale bounce on click arrival (`1.0 -> 0.86 -> 1.0`).
-    /// Replaces the retired legacy red water-droplet ripple ring with tactile pointer feedback.
-    public static let clickPressDuration: Double = 0.22
+    private static let contact = MacLook.current.rows(TouchRows.self).contact
+    public static var clickPressDuration: Double { contact.bounce }
+
+    /// Use the chosen speed for the approach. Input can cut it short once approved.
+    mutating func approach() { duration = min(duration, Self.contact.approach / Theme.Buddy.speed.factor) }
 
     public static func clickPressScale(
         elapsed: Double,
@@ -73,15 +82,9 @@ public struct Flight: Equatable, Sendable {
             return 1.0
         }
         let u = elapsed / duration
-        // Fast crisp press down over the first 30%, smooth spring release over the remaining 70%.
-        let shaped: Double
-        if u < 0.30 {
-            shaped = u / 0.30
-        } else {
-            let release = (u - 0.30) / 0.70
-            shaped = 1.0 - easeInOutCubic(release)
-        }
-        return CGFloat(1.0 - 0.14 * shaped)
+        let down = contact.down
+        let shaped = u < down ? u / down : 1 - easeInOutCubic((u - down) / (1 - down))
+        return CGFloat(1 - contact.depth * shaped)
     }
 }
 
@@ -114,6 +117,8 @@ public struct CursorGlideState: Equatable, Sendable {
         if reduceMotion || isNear { current = destination }
         flight = current == destination ? nil : Flight.plan(from: current, to: destination, at: time)
     }
+
+    mutating func approach() { flight?.approach() }
 
     /// Goes along with something that moves, some seconds behind it. A flight on its way lands at the new place.
     public mutating func follow(to destination: CGPoint, behind seconds: Double, reduceMotion: Bool = Theme.Motion.reduce) {

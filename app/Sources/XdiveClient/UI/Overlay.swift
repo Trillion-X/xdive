@@ -964,9 +964,20 @@ public final class OverlayController {
     var timer: Timer?
     var observer: NSObjectProtocol?
 
-    @MainActor public init(model: BuddyModel = BuddyModel()) {
+    @MainActor public convenience init(model: BuddyModel = BuddyModel()) {
+        self.init(model: model, cursors: LiveCursors(settings: model.cursorSettings))
+    }
+
+    @MainActor lazy var cursorWindow: (CGPoint) -> NSWindow? = { [weak self] point in
+        self?.panels.first {
+            $0.isVisible && $0.isOnActiveSpace && $0.occlusionState.contains(.visible)
+                && CGDisplayBounds($0.displayID).contains(point) && CGDisplayIsAsleep($0.displayID) == 0
+        }
+    }
+
+    @MainActor init(model: BuddyModel, cursors: LiveCursors) {
         self.model = model
-        cursors = LiveCursors(settings: model.cursorSettings)
+        self.cursors = cursors
         marks = LiveMarks()
         hand = HandMarks()
         lookHere = LookHere(cursors: cursors, hand: hand)
