@@ -4,6 +4,7 @@
 #   - Sec-WebSocket-Key nonces in daemon tests and http.rs (4)
 #   - test fixtures in redaction, security-audit and gate tests, incl. the public jwt.io sample (5)
 #   - test-only token constant in mcp_token auth test, checked against local app data (1)
+#   - an invented room pass in a surfaces_party test: it decodes to "secret-pass" and "signature" (1)
 #   - a JavaScript property name, not a literal (1)
 #   - an sk- fixture in the adversarial gate test: body length does not match a real key (1)
 0696730b3e479cfa9b250f9cd056ca435e5c067c:crates/xdive-daemon/src/proactive.rs:generic-api-key:767
@@ -53,3 +54,4 @@ app/Tests/XdiveRoomKitTests/RoomPersonKeyTests.swift:generic-api-key:8
 tools/share-live-screens-and-surfaces/do-work/rust/tests/data/room-e2ee-rust.json:generic-api-key:61
 tools/share-live-screens-and-surfaces/do-work/rust/tests/make_browser_fixtures.mjs:generic-api-key:12
 tools/share-live-screens-and-surfaces/do-work/rust/tests/data/room-e2ee-browser.json:generic-api-key:3
+873eb8e990f9ffeb235e52b0d202dbd014d14d77:crates/xdive-daemon/src/surfaces_party.rs:generic-api-key:5697
