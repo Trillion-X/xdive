@@ -1307,7 +1307,9 @@ public struct ActorHoverGlanceCard: View {
         guard let now = hearing, now.id == id else { return }
         hearing = nil
         let said = now.stop()
-        if !said.isEmpty { drafts[now.id] = drafts[now.id].map { "\($0) \(said)" } ?? said }
+        guard !said.isEmpty else { return }
+        drafts[now.id] = drafts[now.id].map { "\($0) \(said)" } ?? said
+        kept.send(now.id)
     }
 
     /// What you said and nobody got. It comes back beside what you may have begun to write since, never over it.

@@ -913,6 +913,7 @@ final class AppState: ObservableObject {
     /// The panel was closed while they dictated.
     /// They ended the dictating to read it first, and its words are on their way.
     @Published private(set) var waitsForWords = false
+    private var dictations = 0
     private var leftDictating = false { didSet { boxHasIt = false } }
     /// A box out of sight has the words already.
     private var boxHasIt = false
@@ -1226,16 +1227,18 @@ final class AppState: ObservableObject {
     }
     /// Behind a locked screen nobody can see who hears them, so nobody does. What listens all the time goes on with the unlocking.
     func screenLocked(_ isLocked: Bool) {
-        screenIsLocked = isLocked
         guard isLocked else {
             if lockEndedLive { sayNobodyHears() }
             lockEndedLive = false
+            // macOS may tell of the unlocking a moment before it is done.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.startIfAlwaysListening() }
             return microphoneMayWorkAgain()
         }
         if isHeardInRoom { MainActor.assumeIsolated { surfaceShare.stopTalking() } }
         MainActor.assumeIsolated { ActorHoverGlanceCard.stopHearing() }
         if live {
-            setLive(false)
+            endLive(notify: true)
+            if handsFree { listeningOff = true }
             lockEndedLive = true
         } else if question.isRecorded {
             cancelListening()
@@ -1244,20 +1247,16 @@ final class AppState: ObservableObject {
         }
         stopListening(sounds: false)
     }
-    private var screenIsLocked = false, lockEndedLive = false
-    /// For whatever opens a microphone. What macOS says now counts: its news of the unlocking can get lost.
-    var isBehindTheLock: Bool {
-        if screenIsLocked, !macIsLocked() { screenIsLocked = false }
-        return screenIsLocked
-    }
+    private var lockEndedLive = false, macSleeps = false
+    /// For whatever opens a microphone. It asks macOS each time, because its news of a lock can come late or never.
+    var isBehindTheLock: Bool { macSleeps || macIsLocked() }
 
     var macIsLocked = { false }
-    static func nobodySeesTheScreen(_ session: [String: Any]?) -> Bool { session?["CGSSessionScreenIsLocked"] as? Bool == true }
+    static func nobodySeesTheScreen(_ session: [String: Any]?) -> Bool { session?["CGSSessionScreenIsLocked"] as? Bool == true || session?["kCGSSessionOnConsoleKey"] as? Bool == false }
 
     @MainActor func closesTheMicrophoneWhileLocked(workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
                                                    macIsLocked: @escaping () -> Bool = { AppState.nobodySeesTheScreen(CGSessionCopyCurrentDictionary() as? [String: Any]) }) {
         self.macIsLocked = macIsLocked
-        screenIsLocked = macIsLocked()
         let mac = DistributedNotificationCenter.default()
         for (center, name, isLocked) in [
             (mac, Notification.Name("com.apple.screenIsLocked"), true), (mac, Notification.Name("com.apple.screenIsUnlocked"), false),
@@ -1267,6 +1266,7 @@ final class AppState: ObservableObject {
         ] as [(NotificationCenter, Notification.Name, Bool?)] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self else { return }
+                self.macSleeps = name == NSWorkspace.willSleepNotification
                 self.screenLocked(isLocked ?? self.macIsLocked())
             }
         }
@@ -1274,13 +1274,13 @@ final class AppState: ObservableObject {
     func sendAgentVoices() { session?.setVoices(companion.agentVoices ?? [:]) }
 
     private func startIfAlwaysListening() {
-        if status == .connected, !listening, !listeningOff, !screenIsLocked { talk(.connected) }
+        if status == .connected, !listening, !listeningOff, !isBehindTheLock { talk(.connected) }
     }
 
     /// The Mac woke, its default microphone changed, or the open microphone stopped delivering sound: a talk mode
     /// that opens on `woke` opens the microphone again, so hands-free never stays closed without the person asking.
     func microphoneMayWorkAgain() {
-        if status == .connected, !live, !listeningOff, !screenIsLocked { talk(.woke) }
+        if status == .connected, !live, !listeningOff, !isBehindTheLock { talk(.woke) }
     }
     /// Set by the app delegate: re-register the global shortcuts.
     var shortcutsChanged: (() -> Void)?
@@ -2560,7 +2560,7 @@ final class AppState: ObservableObject {
 
     /// The panel closed, or the window that stands in for it. Nothing else shows that it writes down what they say. Their words wait for it to open again.
     func endDictatingWithThePanel() {
-        if waitsForWords { leftDictating = true }
+        if waitsForWords { (leftDictating, dictationFinalEvent) = (true, nil) }
         guard voiceCaptureMode == .turnDictate, !question.isRecorded else { return }
         (leftDictating, dictationFinalEvent) = (true, nil)
         finishTurnDictation(autoSend: false)
@@ -4274,7 +4274,7 @@ final class AppState: ObservableObject {
         listeningOff = off  // one dictated message does not switch always-listening back on
         session?.resumeInput()
         handsFreeEndpointTracker.reset()
-        (dictationAutoSendRequested, leftDictating, waitsForWords) = (false, false, false)
+        (dictationAutoSendRequested, leftDictating, waitsForWords, dictationFinalEvent) = (false, false, false, nil)
         dictationDraftText = ""
         liveVoicePartialText = ""
         voiceCaptureMode = .turnDictate
@@ -4310,9 +4310,10 @@ final class AppState: ObservableObject {
         audioTransitionGeneration &+= 1
         dictationAutoSendRequested = autoSend
         waitsForWords = !autoSend && voiceCaptureMode == .turnDictate && !question.isRecorded
-        let ended = audioTransitionGeneration
+        dictations += 1
+        let this = dictations
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in  // nothing was said, or nothing understood
-            if self?.audioTransitionGeneration == ended { self?.waitsForWords = false }
+            if self?.dictations == this { self?.waitsForWords = false }
         }
         mic.stopAsync()
         endAudioCapture()
