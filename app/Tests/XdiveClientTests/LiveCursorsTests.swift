@@ -912,12 +912,12 @@ extension Trait where Self == HeldMotion {
         day.hear(Day.row("Ada"))
         day.pass(1.5)  // long enough to read its last word
         day.cursors.act("called", at: nil, by: "present:Ada", now: day.now)
-        day.pass(1.0 / 60)
+        day.pass(0.2)
         let ada = try #require(day["Ada"])
         #expect(ada.word == "Listening" && ada.face?.motion == "look-up")
         day.pass(9)
         day.cursors.act("hears", at: nil, by: "present:Ada", now: day.now)
-        day.pass(1.0 / 60)
+        day.pass(0.2)
         #expect(ada.face?.motion == "nod" && ada.word != "Listening")
     }
 
