@@ -22,6 +22,8 @@ struct App {
 #[derive(Default)]
 struct Pretended {
     preview: Value,
+    window_element: Value,
+    target_session: Value,
     /// Whose the last action was.
     by: String,
     things: Vec<Value>,
@@ -226,6 +228,7 @@ impl Pretended {
                     hub.resolve_confirm_reply(data["confirm_id"].as_str().unwrap(), self.allows);
                 }
             }
+            "session.configure" => self.target_session = data["actor_session"].clone(),
             "computer.safety.started" => self.preview = data.clone(),
             "computer.commands" => {
                 let command = &data["cmds"][0];
@@ -233,6 +236,7 @@ impl Pretended {
                     assert_eq!(self.preview["by"], command["by"]);
                     assert_eq!(self.preview["element"], command["element"]);
                 }
+                self.window_element = command["window_element"].clone();
                 self.by = command["by"].as_str().unwrap().to_string();
                 self.judged = command["judged"].clone();
                 let list = command["element"]["table"].as_str().map(|list| format!(" of {list}")).unwrap_or_default();
@@ -299,6 +303,21 @@ fn a_thing_is_pressed_by_its_name_its_number_or_its_place() {
     app.is().allows = Some(true);
     assert_eq!(app.act("type \"one\ntwo\""), SENT);
     assert_eq!(app.seen(), ["Type \"one two\"?", "type \"one\\ntwo\""]);
+}
+
+#[test]
+fn a_named_scroll_and_click_keep_their_window_but_a_coordinate_names_nothing() {
+    let app = App::open(bank());
+    for (line, n) in [("scroll down in Notes", 3), ("double Next", 2), ("right_click Next", 2), ("click 130 215", 0), ("scroll down", 0)] {
+        assert!(app.act(line).starts_with("(ok"), "{line}");
+        let reference = app.is().window_element.clone();
+        if n == 0 {
+            assert!(reference.is_null(), "{line}");
+        } else {
+            assert_eq!(reference["n"], n, "{line}");
+            assert!(reference["table"].is_string());
+        }
+    }
 }
 
 #[test]
@@ -451,6 +470,9 @@ fn an_action_says_which_chat_it_comes_from() {
     app.state.register_present("claude-code", here.as_object().unwrap()).unwrap();
     app.act("click Next");
     assert_eq!(app.is().by, "chat-1");
+    crate::socket::dispatch_op(&app.state, "set_target", json!({ "app": "Mail" }).as_object().unwrap(), Some("claude-code"), None).unwrap();
+    app.seen();
+    assert_eq!(app.is().target_session, "chat-1");
 }
 
 #[test]
