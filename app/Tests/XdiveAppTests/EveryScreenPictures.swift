@@ -443,6 +443,29 @@ struct EveryScreenPictures {
                 PillContent(model: model, time: BuddyModel.now).frame(width: 560, height: 220).background(desk)
             }
         }
+        let quote = "Can you find the train times?"
+        for (name, sure, picked) in [
+            ("sure", true, true), ("probably", false, true), ("kept-out", nil, true),
+            ("kept-out-long", nil, true), ("kept-out-nobody", nil, false),
+        ] as [(String, Bool?, Bool)] {
+            let model = BuddyModel()
+            model.micLevel = 0.5
+            model.hears = picked ? .init(who: [Self.ada.id], words: "Ada hears you") : .init(words: "Say a name")
+            if let sure {
+                let event = Envelope(type: EventType.liveTranscript, ts: 1, data: [
+                    "role": "user", "text": .string(quote), "final": true,
+                    "speaker": ["name": "Mira West", "sure": .bool(sure), "checked": true],
+                ])
+                let turn = try event.payload(LiveTranscript.self)
+                model.spoken = .init(words: turn.text, speaker: turn.speaker, face: "human:mira")
+            } else {
+                let long = "Can you find the train times for tomorrow and see whether the last one home leaves before the concert ends or whether we can stay for the encore?"
+                model.spoken = .init(keptOut: name == "kept-out-long" ? long : quote, from: picked ? Self.ada.name : nil)
+            }
+            try await draw("screen-overlay--hears-\(name)", .none, size: CGSize(width: 560, height: 220)) {
+                PillContent(model: model, time: BuddyModel.now).frame(width: 560, height: 220).background(desk)
+            }
+        }
         for (name, happens) in [("asks", { $0.requestConfirm(id: "c1", summary: "Send \"See you at six\" to Rosa", countdown: 20, who: "Theo") }), ("error", { $0.showError("The speaker is gone") })] as [(String, (BuddyModel) -> Void)] {
             let model = BuddyModel()
             (model.hears, model.micLevel) = (BuddyModel.Hears(who: [Self.ada.id], words: "Ada hears you"), 0.5)
