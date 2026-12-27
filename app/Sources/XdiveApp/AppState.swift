@@ -960,6 +960,11 @@ final class AppState: ObservableObject {
     /// Shown when only the owner can speak and the voice was not theirs.
     @Published var voiceGateNotice: String?
     private var speechExpiry: Task<Void, Never>?
+    /// How long a spoken turn may wait for delivery before the screen says the AI is busy or not answering.
+    var hearsAnswerTimeout: Duration = .seconds(5)
+    private var deliveryWatchdog: Task<Void, Never>?
+    private var pendingVoiceTurn: (words: String, speaker: LiveTranscript.Speaker?, face: String?, listenerID: String?)?
+    private var hearsTrouble: (actorID: String?, reach: BuddyModel.Hears.Reach)?
 
     /// DND / quiet-hour diverted Locket Drops inbox (`drop_list` / `drop_ack`).
     @Published var dropsInbox: [LocketDropItem] = []
@@ -2343,6 +2348,7 @@ final class AppState: ObservableObject {
                     self.whoGotIt = nil
                     return
                 }
+                MainActor.assumeIsolated { self.expectDelivery(words: trimmed, speaker: t.speaker) }
                 self.finalizeActiveVoiceAssistantTurn()
                 if self.takesTurns, self.lastWords != .none { self.lastWords = .heard }
                 self.lastHeardUtterance = trimmed
@@ -2747,11 +2753,15 @@ final class AppState: ObservableObject {
             let targetCount = (payload["target_count"] as? Int)
                 ?? (payload["targets"] as? [String])?.count
                 ?? 0
-            let isSaid = (payload["modality"] as? String) == "voice" && (voiceCaptureMode == .turnTalk || lastWords != .none)
+            let isVoice = (payload["modality"] as? String) == "voice"
+            let isSaid = isVoice && (voiceCaptureMode == .turnTalk || lastWords != .none)
+            if isVoice { MainActor.assumeIsolated { cancelDeliveryWatchdog() } }
             if isSaid { whoGotIt = nil }
             if let problem = payload["error"] as? String {
                 peerDispatchError = problem
+                if isVoice { MainActor.assumeIsolated { recordMissedDelivery(problem: problem, fallbackWords: payload["text"] as? String) } }
             } else if delivered && targetCount > 0 {
+                if isVoice { MainActor.assumeIsolated { clearHearsTrouble() } }
                 setPeerDispatchReceipt("Sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
                 if isSaid {
                     let got = payload["targets"] as? [String] ?? []
@@ -2761,13 +2771,9 @@ final class AppState: ObservableObject {
                 }
             } else if !delivered {
                 setPeerDispatchReceipt(nil)
-                if visibleRoomActors.isEmpty {
-                    peerDispatchError = "No AI is here yet."
-                } else if isSaid {
-                    peerDispatchError = "Nobody got that. Say a name, or click somebody."
-                } else {
-                    peerDispatchError = nil
-                }
+                let msg = visibleRoomActors.isEmpty ? "No AI is here yet." : (isSaid ? "Nobody got that. Say a name, or click somebody." : nil)
+                peerDispatchError = msg
+                if isVoice, let msg { MainActor.assumeIsolated { recordMissedDelivery(problem: msg, fallbackWords: payload["text"] as? String) } }
             }
 
         case "room:listens":
@@ -2817,7 +2823,13 @@ final class AppState: ObservableObject {
         case "voice:problem":
             guard let words = payload["message"] as? String else { return }
             peerDispatchError = words
-            Task { @MainActor in NoticeFeed.shared.voiceProblem(words) }
+            MainActor.assumeIsolated {
+                if live || listening {
+                    hearsTrouble = (chosenHearers.count == 1 ? chosenHearers[0].id : nil, Self.isBusyMessage(words) ? .busy : .noAnswer)
+                    showWhoHears()
+                }
+                NoticeFeed.shared.voiceProblem(words)
+            }
 
         case "desk:event":
             let ev = (payload["event"] as? [String: Any]) ?? payload
@@ -3117,7 +3129,8 @@ final class AppState: ObservableObject {
                     parent: row["parent"] as? String,
                     connections: row["connections"] as? [String],
                     atWork: row["at_work"] as? Bool,
-                    rests: row["rests"] as? Bool
+                    rests: row["rests"] as? Bool,
+                    canHear: row["can_hear"] as? Bool
                 )
             )
         }
@@ -4027,7 +4040,7 @@ final class AppState: ObservableObject {
     }
 
     /// The microphone is open, and whoever they mean hears what they say.
-    var isHeard: Bool { (live || listening) && !isClosed && voiceCaptureMode != .turnDictate && !getsReadyToHear && hearsSoon == nil }
+    var isHeard: Bool { (live || listening) && !isClosed && voiceCaptureMode != .turnDictate && !getsReadyToHear && hearsSoon == nil && status == .connected && !audioWarningShowing }
     /// Muted, or listening is paused: nothing they say leaves the app.
     private var isClosed: Bool { isMicMuted || session?.micPaused == true }
 
@@ -4035,38 +4048,85 @@ final class AppState: ObservableObject {
     /// it says that nobody does, before they have said a whole sentence to somebody.
     @MainActor func showWhoHears() {
         let next = whoHearsNow
+        if let id = hearsTrouble?.actorID, next?.who != [id] { hearsTrouble = nil }
+        if next?.isOpen != true { cancelDeliveryWatchdog() }
         if overlay.model.hears != next {
             if next?.isOpen != true { clearSpeech() }
             overlay.model.hears = next
         }
-        // Whoever they talk with stays where they can see them. With several it is whoever says something.
-        overlay.cursors.hear = next.map { $0.who.count == 1 ? $0.who : [] } ?? []
+        // Whoever they talk with stays where they can see them. With several, in a friend's room, or while drawing it stays at the pill.
+        overlay.cursors.hear = !isHeardInRoom && !overlay.model.isPenOut ? next.flatMap { $0.who.count == 1 ? $0.who : nil } ?? [] : []
+        overlay.syncHearsPlace()
     }
 
     @MainActor private var whoHearsNow: BuddyModel.Hears? {
         guard isHeardInRoom else { return whoHearsHere }
         // They may talk with a friend and with their AIs at the same time.
         guard let here = whoHearsHere, here.isOpen else { return .init(words: "The room hears you") }
-        return .init(who: here.who, words: "The room hears you. \(here.words)")
+        return .init(who: here.who, words: "The room hears you. \(here.words)", reach: here.reach)
+    }
+
+    @MainActor private var chosenHearers: [ActorSeen] {
+        let here = hereByKey, keys = aiList.listening.isEmpty ? aiList.hearers(among: Set(here.map(\.key))) : aiList.listening
+        let awake = here.filter { $0.actor.rests != true }, chats = awake.filter { $0.actor.harnessKind != "stream" }, isLive = voiceCaptureMode == .liveDuplex
+        let anybody = aiList.whoHears != .everybody ? [] : isLive ? awake : chats.count == 1 ? chats : []
+        return (keys.isEmpty ? anybody : here.filter { keys.contains($0.key) }).map(\.actor)
     }
 
     @MainActor private var whoHearsHere: BuddyModel.Hears? {
-        // The panel shows that they dictate, and it ends with the panel. What they say about something circled has no panel.
         guard voiceCaptureMode != .turnDictate else { return listening && question.isRecorded && !isClosed ? .init(words: "xDive hears you") : nil }
+        let who = chosenHearers, single = who.count == 1 ? who[0] : nil
         guard live || listening, !isClosed else {
-            // Only where they may think that somebody hears them.
-            let mayThinkSo = overlay.model.isPenOut || closedByItself || live || listening && !handsFree
-            return mayThinkSo ? .init(words: "Nobody hears you", isOpen: false) : nil
+            guard overlay.model.isPenOut || closedByItself || live || listening && !handsFree else { return nil }
+            return .init(who: !overlay.model.isPenOut ? single.map { [$0.id] } ?? [] : [], words: "Nobody hears you", isOpen: false)
         }
+        let unreachable: Bool = if case .unreachable = status { true } else { audioWarningShowing }
+        if unreachable { return .init(who: single.map { [$0.id] } ?? [], words: single.map { "\(ActiveActors.shortName(for: $0.name)) isn't answering" } ?? "Not answering", reach: .noAnswer) }
         guard isHeard else { return .init(words: hearsSoon ?? "One moment…") }
-        // Whoever is here now, and not whom the menu showed last: it may never have been open.
-        let here = hereByKey, keys = aiList.listening.isEmpty ? aiList.hearers(among: Set(here.map(\.key))) : aiList.listening
-        // With nobody chosen the only AI there is has it, or whoever listens all the time. A choice with nobody in it is for nobody.
-        let awake = here.filter { $0.actor.rests != true }, chats = awake.filter { $0.actor.harnessKind != "stream" }, isLive = voiceCaptureMode == .liveDuplex
-        let anybody = aiList.whoHears != .everybody ? [] : isLive ? awake : chats.count == 1 ? chats : []
-        let who = (keys.isEmpty ? anybody : here.filter { keys.contains($0.key) }).map(\.actor)
+        if let one = single {
+            let short = ActiveActors.shortName(for: one.name)
+            let trouble: BuddyModel.Hears.Reach? = one.canHear == false && one.rests != true
+                ? (one.atWork == true || one.activity?.isWorking == true ? .busy : .noAnswer)
+                : hearsTrouble.flatMap { $0.actorID == nil || $0.actorID == one.id ? $0.reach : nil }
+            if let trouble { return .init(who: [one.id], words: trouble == .busy ? "\(short) is busy" : "\(short) isn't answering", reach: trouble) }
+        }
         if let words = ActiveActors.hearYou(who.map(\.name)) { return .init(who: who.map(\.id), words: words) }
-        return .init(words: isLive || here.isEmpty ? "xDive hears you" : "Say a name")
+        return .init(words: voiceCaptureMode == .liveDuplex || hereByKey.isEmpty ? "xDive hears you" : "Say a name")
+    }
+
+    private static func isBusyMessage(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower.contains("busy") || lower.contains("can't wake") || lower.contains("next time it listens")
+    }
+
+    @MainActor private func cancelDeliveryWatchdog() { deliveryWatchdog?.cancel(); deliveryWatchdog = nil; pendingVoiceTurn = nil }
+    @MainActor private func clearHearsTrouble() { guard hearsTrouble != nil else { return }; hearsTrouble = nil; showWhoHears() }
+
+    @MainActor private func expectDelivery(words: String, speaker: LiveTranscript.Speaker?) {
+        cancelDeliveryWatchdog()
+        guard let hears = whoHearsHere, hears.isOpen else { return }
+        pendingVoiceTurn = (words, speaker, speakerFace(speaker?.name), hears.who.count == 1 ? hears.who[0] : nil)
+        let timeout = hearsAnswerTimeout
+        deliveryWatchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, !Task.isCancelled, let turn = self.pendingVoiceTurn else { return }
+            (self.pendingVoiceTurn, self.deliveryWatchdog) = (nil, nil)
+            let target = turn.listenerID.flatMap { id in self.actors.first { $0.id == id } }
+            let busy = target?.atWork == true || target?.activity?.isWorking == true
+            self.hearsTrouble = (turn.listenerID, busy ? .busy : .noAnswer)
+            let missed = target.map { ActiveActors.shortName(for: $0.name) }.map { busy ? "\($0) is busy and didn't get it." : "\($0) didn't answer." } ?? "Nobody got it."
+            self.showSpeech(.init(words: turn.words, speaker: turn.speaker, face: turn.face, missed: missed))
+            self.showWhoHears()
+        }
+    }
+
+    @MainActor private func recordMissedDelivery(problem: String, fallbackWords: String?) {
+        let listenerID = chosenHearers.count == 1 ? chosenHearers[0].id : pendingVoiceTurn?.listenerID
+        if listenerID != nil { hearsTrouble = (listenerID, Self.isBusyMessage(problem) ? .busy : .noAnswer) }
+        let words = pendingVoiceTurn?.words ?? overlay.model.spoken?.words ?? fallbackWords ?? ""
+        let face = pendingVoiceTurn?.face ?? overlay.model.spoken?.face ?? speakerFace(activeSpeakerName)
+        showSpeech(.init(words: words, speaker: pendingVoiceTurn?.speaker, face: face, missed: problem))
+        showWhoHears()
     }
 
     /// The person took the pen out. Showing and saying is one thing: they can talk while they draw, and the screen says who hears them. Not when

@@ -115,10 +115,22 @@ public final class LiveCursor: ObservableObject, Identifiable {
     }
     /// The card as it was last drawn.
     @Published public var cardSize = CGSize.zero
-    /// How far it stands above its usual place: near the bottom of the screen, so that all of what somebody says can be read.
+    /// How far it stands above its usual place, and sideways so the card stays on screen at every edge.
     @Published public fileprivate(set) var up = 0.0
+    @Published public fileprivate(set) var over = 0.0
+    @Published public internal(set) var isHearing = false
     @Published fileprivate(set) var offersQuiet = false
     @Published fileprivate(set) var quiet = false
+    var hearsActionInCard: CGRect?
+
+    /// Stop or Talk button on this cursor when it carries the listening strip.
+    var hearsActionFrame: CGRect? {
+        guard isHearing else { return nil }
+        let card = cardFrame(MacLook.current.rows())
+        guard !card.isNull else { return nil }
+        if let local = hearsActionInCard { return local.offsetBy(dx: card.minX, dy: card.minY) }
+        return CGRect(x: card.maxX - 30, y: card.minY + 3, width: 24, height: 24)
+    }
 
     var pointerFrame: CGRect {
         guard parts.contains(.arrow) else { return .null }
@@ -154,6 +166,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
     fileprivate var nextMove = 0.0
     fileprivate var doneSince: Double?
     fileprivate var goodbye: Goodbye?
+    var isLeaving: Bool { goodbye != nil }
     fileprivate enum Goodbye { case onItsWay, since(Double) }
     /// The screen it is on. Only that screen draws it.
     public fileprivate(set) var screen: CGRect?
@@ -215,12 +228,26 @@ public final class LiveCursor: ObservableObject, Identifiable {
         guard open || parts.contains(.face) || parts.contains(.name) else { return .null }
         let look = look.sized(size), closed = CGSize(width: look.card.height, height: look.card.height)
         return look.card(of: cardSize == .zero ? closed : cardSize, onLeft: onLeft, hasArrow: parts.contains(.arrow))
-            .offsetBy(dx: place.tip.x, dy: place.tip.y - up)
+            .offsetBy(dx: place.tip.x + over, dy: place.tip.y - up)
     }
 
-    fileprivate func staysOnTheScreen(_ look: CursorLook) {
-        let low = Double(cardFrame(look).maxY) + up + look.place.outside, bottom = screen.map { Double($0.maxY) } ?? low
-        set(\.up, open && says != nil ? max(0, low - bottom) : 0)
+    func staysOnTheScreen(_ look: CursorLook) {
+        guard open && (says != nil || isHearing), let screen else {
+            set(\.up, 0)
+            set(\.over, 0)
+            return
+        }
+        let inset = look.place.outside
+        let sized = look.sized(size)
+        let measured = cardSize == .zero ? CGSize(width: isHearing ? HearingBar.cursorWidth : sized.card.height, height: sized.card.height) : cardSize
+        let base = sized.card(of: measured, onLeft: onLeft, hasArrow: parts.contains(.arrow)).offsetBy(dx: place.tip.x, dy: place.tip.y)
+        let lift = max(0, Double(base.maxY) + inset - Double(screen.maxY))
+        let clampedUp = min(lift, max(0, Double(base.minY) - (Double(screen.minY) + inset)))
+        var shift = 0.0
+        if Double(base.maxX) + inset > Double(screen.maxX) { shift = Double(screen.maxX) - inset - Double(base.maxX) }
+        if Double(base.minX) + shift < Double(screen.minX) + inset { shift = Double(screen.minX) + inset - Double(base.minX) }
+        set(\.up, clampedUp)
+        set(\.over, shift)
     }
 
     private func arrowFrame(_ look: CursorLook) -> CGRect {
@@ -250,7 +277,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
             work = row.say
         }
         let isNew = said != word || now - wordSince < seconds.word || says != nil
-        set(\.open, parts.contains(.words) || resting || parts.contains(.news) && (held || isNew || status == .speaking || status == .needsYou))
+        set(\.open, isHearing || parts.contains(.words) || resting || parts.contains(.news) && (held || isNew || status == .speaking || status == .needsYou))
         set(\.awake, isSeen && (resting || isNew || status == .speaking || status == .needsYou && now - wordSince < seconds.toYou))
         set(\.past, resting || parts.contains(.past) ? before.map { "\($0.word) · \(Self.ago(now - $0.until))" } : [])
         return isElse
@@ -391,6 +418,12 @@ public final class LiveCursors: ObservableObject {
     /// hidden by itself stays away.
     public var hear: [String] = [] { didSet { if hear != oldValue { nextArrange = 0 } } }
     private var hearing: Set<String> = []
+    /// The one visible cursor currently carrying the listening strip (synced from `OverlayController`).
+    public var hearingCursorID: String? { didSet { if hearingCursorID != oldValue { nextArrange = 0 } } }
+    /// Optional visibility predicate (e.g. another desktop / hidden screen in tests).
+    public var isScreenVisible: ((CGRect) -> Bool)?
+    /// Pressed Stop or Talk on the hearing cursor's strip.
+    public var onHearsAction: (() -> Void)?
     /// Who looks at something with you, and where it stands for that. Without a place it waits for one.
     private var withYou: (id: String, at: CGPoint?)?
     /// Who turns their head when, and which way.
@@ -748,6 +781,7 @@ public final class LiveCursors: ObservableObject {
         case .others: grabbed = more.map { (nil, pointer, $0.spot.tip, false) }
         case .cursor(let cursor):
             if cursor.quietFrame?.contains(pointer) == true { toggleVoice(cursor) }
+            else if cursor.hearsActionFrame?.contains(pointer) == true { onHearsAction?() }
             else { grabbed = (cursor.id, pointer, cursor.place.tip, false) }
         case .visitor(let cursor): onTouch?(cursor, .write)
         case nil: break
@@ -895,8 +929,8 @@ public final class LiveCursors: ObservableObject {
             return cursor
         }
         next += shown.filter { answer.spots[$0.id] == nil && isStillLeaving($0, now: now) }
-        // Who says something, and the one you rest on, stand in front of the others.
-        func isInFront(_ cursor: LiveCursor) -> Bool { cursor.says != nil || cursor.id == resting }
+        // Who says something, hears you, or is rested on stands in front of the others.
+        func isInFront(_ cursor: LiveCursor) -> Bool { cursor.says != nil || cursor.isHearing || cursor.id == resting }
         next = next.filter { !isInFront($0) } + next.filter(isInFront)
         spots = answer.spots
         if next.map(\.id) != shown.map(\.id) { shown = next }
@@ -938,13 +972,21 @@ public final class LiveCursors: ObservableObject {
         cursor.set(\.acting, targets[cursor.id] != nil)
         cursor.set(\.here, cursor.acting || cursor.screen != nil)
         cursor.set(\.actor, one.actor)
+        cursor.set(\.isHearing, cursor.id == hearingCursorID)
+        if cursor.isHearing, let screen = cursor.screen {
+            let sized = look.sized(cursor.size), width = max(cursor.cardSize.width, HearingBar.cursorWidth)
+            let right = sized.card(of: CGSize(width: width, height: sized.card.height), onLeft: false, hasArrow: cursor.parts.contains(.arrow)).offsetBy(dx: cursor.place.tip.x, dy: cursor.place.tip.y)
+            let left = sized.card(of: CGSize(width: width, height: sized.card.height), onLeft: true, hasArrow: cursor.parts.contains(.arrow)).offsetBy(dx: cursor.place.tip.x, dy: cursor.place.tip.y)
+            if right.maxX + look.place.outside > screen.maxX && left.minX - look.place.outside >= screen.minX {
+                cursor.set(\.onLeft, true)
+            }
+        }
         cursor.set(\.offersQuiet, cursor.id == resting)
         cursor.set(\.quiet, cursor.whose == nil && audio.levels(for: one.actor.id).isVoiceEffectivelyMuted)
         cursor.set(\.app, one.row.windows?.first)
         cursor.set(\.parts, one.choice.parts ?? Self.usualParts)
         cursor.set(\.size, size(one.choice))
         cursor.set(\.says, says[one.row.id]?.words)
-        cursor.staysOnTheScreen(look)
         cursor.saidAt = says[one.row.id]?.since
         cursor.set(\.status, one.friend?.state ?? (one.row.needsYou || one.actor.question != nil ? .needsYou : one.actor.speaking ? .speaking : one.row.isWorking ? .working : .idle))
         if resting != cursor.id {
@@ -954,6 +996,7 @@ public final class LiveCursors: ObservableObject {
         let held = !one.row.isWorking || !others.isEmpty || cursor.isPerson
         let isLooked = [resting, menuOf, visitor, grabbed.flatMap { $0.isCarried ? $0.id : nil }].contains(cursor.id)
         let changed = cursor.settle(one.row, held: held, resting: isLooked, isSeen: untouched() < Self.awayAfter, now: now, look.seconds)
+        cursor.staysOnTheScreen(look)
         if cursor.status == .needsYou, one.friend == nil {
             // A new cursor must be on the screen before the first keyframe.
             guard cursor.here, let ask = QuestionMotion.call(id: one.actor.questionID, work: one.row),
@@ -1268,7 +1311,7 @@ public final class LiveCursors: ObservableObject {
         }
         if let under, isForTheApp(under) { pointerOn?.since = now }
         reached = under.flatMap { ($0.id == reached || isStill) && stops(on: $0, now: now) ? $0.id : nil }
-        let rests = under.flatMap { $0.id == resting || $0.quietFrame?.contains(pointer) == true || opens($0, now: now) ? $0.id : nil }
+        let rests = under.flatMap { $0.id == resting || $0.quietFrame?.contains(pointer) == true || $0.hearsActionFrame?.contains(pointer) == true || opens($0, now: now) ? $0.id : nil }
         guard rests != resting else { return }
         resting = rests
         arrange(now: now)

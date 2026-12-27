@@ -15,6 +15,13 @@ public struct CursorCard<Face: View>: View {
     /// Zero: there is no face.
     public var faceWidth: Double
     public var onLeft: Bool
+    /// Fixed outer card width when set, so changing words never shift controls.
+    public var fixedWidth: CGFloat?
+    /// Extra text appended to the accessibility label.
+    public var extraAccessibility: String?
+    /// Optional trailing controls on the single header line, and detail below it.
+    public var trailing: AnyView?
+    public var detail: AnyView?
     /// What the face does now.
     public var plays: MotionCall?
     public var light: Color
@@ -26,32 +33,26 @@ public struct CursorCard<Face: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(name: String, word: String? = nil, says: String? = nil, lines: [String] = [], past: [String] = [], open: Bool = false,
-                showsName: Bool = false, faceWidth: Double, onLeft: Bool = false, plays: MotionCall? = nil, light: Color = .white,
+                showsName: Bool = false, faceWidth: Double, onLeft: Bool = false, fixedWidth: CGFloat? = nil, extraAccessibility: String? = nil,
+                trailing: AnyView? = nil, detail: AnyView? = nil, plays: MotionCall? = nil, light: Color = .white,
                 @ViewBuilder face: () -> Face) {
-        self.name = name
-        self.word = says == nil ? word : nil
-        self.says = says
-        self.lines = lines
-        self.past = past
-        self.open = open
-        self.showsName = showsName
-        self.faceWidth = faceWidth
-        self.onLeft = onLeft
-        self.plays = plays
-        self.light = light
-        self.face = face()
+        (self.name, self.word, self.says, self.lines, self.past) = (name, says == nil ? word : nil, says, lines, past)
+        (self.open, self.showsName, self.faceWidth, self.onLeft) = (open, showsName, faceWidth, onLeft)
+        (self.fixedWidth, self.extraAccessibility, self.trailing, self.detail) = (fixedWidth, extraAccessibility, trailing, detail)
+        (self.plays, self.light, self.face) = (plays, light, face())
     }
 
     public var body: some View {
         let rows = look.rows(CursorLook.self).sized(size)
         let card = rows.card, isThere = open || showsName, high = card.height - card.padding * 2
-        let now = [word, says].compactMap { $0 }
+        let now = [word, says, extraAccessibility].compactMap { $0 }
         HStack(alignment: .top, spacing: 0) {
             if isThere, onLeft { words(rows) }
             Color.clear.frame(width: faceWidth, height: high)
             if isThere, !onLeft { words(rows) }
         }
         .padding(card.padding)
+        .frame(width: isThere ? fixedWidth : nil, alignment: onLeft ? .trailing : .leading)
         .modifier(CursorCardSurface(rows: card, isThere: isThere))
         // Over the card, not in it: a face that hops is never cut off.
         .overlay(alignment: onLeft ? .topTrailing : .topLeading) {
@@ -63,6 +64,7 @@ public struct CursorCard<Face: View>: View {
                     .padding(card.padding)
             }
         }
+        .coordinateSpace(name: "cursorCard")
         .animation((open ? rows.motion.open : rows.motion.close).animation(reduceMotion: reduceMotion), value: isThere)
         .animation(rows.motion.word.animation(reduceMotion: reduceMotion), value: [open ? "open" : ""] + now + lines + past)
         .accessibilityElement(children: .ignore)
@@ -70,19 +72,22 @@ public struct CursorCard<Face: View>: View {
     }
 
     private func words(_ rows: CursorLook) -> some View {
-        let card = rows.card
-        let travel = reduceMotion ? 0 : rows.motion.wordTravel
+        let card = rows.card, travel = reduceMotion ? 0 : rows.motion.wordTravel
         return VStack(alignment: .leading, spacing: card.lineGap) {
             HStack(spacing: card.gap) {
-                text(name, card.name)
+                text(name, card.name).fixedSize(horizontal: true, vertical: false)
                 if open, let word {
                     text(word, card.word)
-                        .layoutPriority(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(trailing == nil ? 1 : 0)
                         .id(word)
                         .transition(.asymmetric(insertion: .offset(y: travel), removal: .offset(y: -travel)).combined(with: .opacity))
                 }
+                if let trailing { Spacer(minLength: 4); trailing.layoutPriority(1) }
             }
+            .frame(maxWidth: fixedWidth != nil ? .infinity : nil, alignment: .leading)
             .frame(height: card.height - card.padding * 2)
+            if open, let detail { detail.padding(.bottom, card.lineBottom - card.padding).transition(coming(rows.motion)) }
             if open, says != nil || !lines.isEmpty || !past.isEmpty {
                 VStack(alignment: .leading, spacing: card.lineGap) {
                     if let says { text(says, card.says, lines: card.saysLines).minimumScaleFactor(min(1, 1 / size)).fixedSize(horizontal: false, vertical: true) }
@@ -243,20 +248,22 @@ public struct CursorWithCard<Face: View>: View {
     public var size: Double
     /// False just before it comes and just after it goes: it grows out of its point and shrinks back into it.
     public var here: Bool
-    /// How far its card stands above its usual place.
+    /// How far its card stands above its usual place, and sideways to stay on screen.
     public var up: Double
+    public var over: Double
     /// Called with the card's size, so an app knows what can be touched (`CursorLook.card(of:onLeft:)`).
     public var onCardSize: ((CGSize) -> Void)?
 
     @Environment(\.macLook) private var look
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(pointer: CursorPointer?, card: CursorCard<Face>, size: Double = 1, here: Bool = true, up: Double = 0, onCardSize: ((CGSize) -> Void)? = nil) {
+    public init(pointer: CursorPointer?, card: CursorCard<Face>, size: Double = 1, here: Bool = true, up: Double = 0, over: Double = 0, onCardSize: ((CGSize) -> Void)? = nil) {
         self.pointer = pointer
         self.card = card
         self.size = size
         self.here = here
         self.up = up
+        self.over = over
         self.onCardSize = onCardSize
     }
 
@@ -268,9 +275,9 @@ public struct CursorWithCard<Face: View>: View {
             .overlay(alignment: card.onLeft ? .topTrailing : .topLeading) {
                 card
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { onCardSize?($0) }
-                    .frame(width: rows.card.maxWidth, alignment: card.onLeft ? .trailing : .leading)
+                    .frame(width: card.fixedWidth ?? rows.card.maxWidth, alignment: card.onLeft ? .trailing : .leading)
                     .fixedSize()
-                    .offset(x: near.x, y: near.y - up)
+                    .offset(x: near.x + over, y: near.y - up)
             }
             .overlay(alignment: .topLeading) {
                 pointer.offset(x: -rows.pointer.tip.x, y: -rows.pointer.tip.y)

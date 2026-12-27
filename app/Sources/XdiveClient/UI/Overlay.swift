@@ -518,71 +518,26 @@ struct OverlayRootView: View {
     }
 
     private func updatePillCursor(hovering: Bool, dragging: Bool) {
-        if dragging {
-            if !cursorPushed {
-                NSCursor.closedHand.push()
-                cursorPushed = true
-            } else {
-                NSCursor.closedHand.set()
-            }
-        } else if hovering {
-            if !cursorPushed {
-                NSCursor.openHand.push()
-                cursorPushed = true
-            } else {
-                NSCursor.openHand.set()
-            }
+        if let cursor: NSCursor = dragging ? .closedHand : hovering ? .openHand : nil {
+            if !cursorPushed { cursor.push(); cursorPushed = true } else { cursor.set() }
         } else if cursorPushed {
-            NSCursor.pop()
-            cursorPushed = false
+            NSCursor.pop(); cursorPushed = false
         }
     }
 
     private func releasePillInteraction() {
-        dragStartOffset = nil
-        liveDragDelta = .zero
-        hoveringListeningPill = false
+        (dragStartOffset, liveDragDelta, hoveringListeningPill) = (nil, .zero, false)
         if model.isDraggingPill { model.isDraggingPill = false }
-        if cursorPushed {
-            NSCursor.pop()
-            cursorPushed = false
-        }
+        if cursorPushed { NSCursor.pop(); cursorPushed = false }
     }
 
-    /// Computes a clamped live GPU drag delta relative to the pill's resting position
-    /// alongside the final committed offset/center — keeping `.onChanged` completely
-    /// free of `@Published` `BuddyModel` mutations and `UserDefaults` writes for 120fps drag.
-    static func clampedDragUpdate(
-        startOffset: CGSize,
-        translation: CGSize,
-        anchor: CGPoint,
-        pillSize: CGSize,
-        in visibleFrame: CGRect,
-        margin: CGFloat = BuddyModel.floatingPillEdgeMargin
-    ) -> (liveDelta: CGSize, committedOffset: CGSize, committedCenter: CGPoint) {
-        let base = BuddyModel.clampedFloatingPillPosition(
-            anchor: anchor,
-            offset: startOffset,
-            pillSize: pillSize,
-            in: visibleFrame,
-            margin: margin
-        )
-        let proposed = CGSize(
-            width: startOffset.width + translation.width,
-            height: startOffset.height + translation.height
-        )
-        let clamped = BuddyModel.clampedFloatingPillPosition(
-            anchor: anchor,
-            offset: proposed,
-            pillSize: pillSize,
-            in: visibleFrame,
-            margin: margin
-        )
-        let delta = CGSize(
-            width: clamped.center.x - base.center.x,
-            height: clamped.center.y - base.center.y
-        )
-        return (delta, clamped.offset, clamped.center)
+    static func clampedDragUpdate(startOffset: CGSize, translation: CGSize, anchor: CGPoint, pillSize: CGSize,
+                                  in visibleFrame: CGRect, margin: CGFloat = BuddyModel.floatingPillEdgeMargin)
+        -> (liveDelta: CGSize, committedOffset: CGSize, committedCenter: CGPoint) {
+        let base = BuddyModel.clampedFloatingPillPosition(anchor: anchor, offset: startOffset, pillSize: pillSize, in: visibleFrame, margin: margin)
+        let proposed = CGSize(width: startOffset.width + translation.width, height: startOffset.height + translation.height)
+        let clamped = BuddyModel.clampedFloatingPillPosition(anchor: anchor, offset: proposed, pillSize: pillSize, in: visibleFrame, margin: margin)
+        return (CGSize(width: clamped.center.x - base.center.x, height: clamped.center.y - base.center.y), clamped.offset, clamped.center)
     }
 
     private func cardCenterY(above pill: CGPoint?) -> CGFloat {
@@ -602,11 +557,11 @@ struct OverlayRootView: View {
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         let livingActive = model.state == .listening || model.state == .thinking || model.state == .working
         let showOrb = Self.showsBuddyOrb(model)
-        let isDraggablePill = model.hears != nil || Self.isPillDraggable(state: model.state, hasConfirm: model.confirm != nil)
+        let isDraggablePill = model.showsHearsPill || Self.isPillDraggable(state: model.state, hasConfirm: model.confirm != nil)
 
-        let hasPill = model.hears == nil ? onThisScreen : displayID == model.hearsDisplay
+        let hasPill = model.showsHearsPill ? displayID == model.hearsDisplay : onThisScreen
         let pillAnchor: CGPoint = !showOrb
-            ? (model.followPointer && model.hears == nil ? center : BuddyModel.defaultFloatingPillAnchor(in: visibleFrame))
+            ? (model.followPointer && !model.showsHearsPill ? center : BuddyModel.defaultFloatingPillAnchor(in: visibleFrame))
             : CGPoint(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
         let pillPos: CGPoint = isDraggablePill
             ? BuddyModel.clampedFloatingPillPosition(
@@ -690,7 +645,7 @@ struct OverlayRootView: View {
 
             LiveMarksView(marks: marks, screen: CGRect(origin: origin, size: size))
             HandMarksView(hand: hand, screen: CGRect(origin: origin, size: size))
-            LiveCursorsView(cursors: cursors, talk: hoverGlanceState, screen: CGRect(origin: origin, size: size))
+            LiveCursorsView(cursors: cursors, talk: hoverGlanceState, model: model, screen: CGRect(origin: origin, size: size))
 
             // Guided 5-point spotlight Eye Gaze Calibration overlay (top layer when active,
             // zero dim layer and zero hit-test interference when inactive).
@@ -732,7 +687,7 @@ struct OverlayRootView: View {
             model.setPillRect(nil, for: displayID)
             releasePillInteraction()
         }
-        .accessibilityHidden(model.confirm == nil && model.notice == nil && model.hears == nil && cursors.shown.isEmpty)
+        .accessibilityHidden(model.confirm == nil && model.notice == nil && !model.showsHearsPill && cursors.shown.isEmpty)
     }
 
     /// A question comes before a notice.
@@ -748,82 +703,32 @@ struct OverlayRootView: View {
     }
 
     @ViewBuilder
-    private func pillInteractiveView(
-        time: Double,
-        draggable: Bool,
-        anchor: CGPoint
-    ) -> some View {
-        let base = PillContent(
-            model: model,
-            time: time
-        )
+    private func pillInteractiveView(time: Double, draggable: Bool, anchor: CGPoint) -> some View {
+        let base = PillContent(model: model, time: time)
         if draggable {
             base
-                .onHover { inside in
-                    hoveringListeningPill = inside
-                    updatePillCursor(hovering: inside, dragging: model.isDraggingPill)
-                }
-                .onTapGesture(count: 2) {
-                    withAnimation(Theme.Motion.snappy) {
-                        liveDragDelta = .zero
-                        model.resetFloatingPillPosition()
+                .onHover { hoveringListeningPill = $0; updatePillCursor(hovering: $0, dragging: model.isDraggingPill) }
+                .onTapGesture(count: 2) { withAnimation(Theme.Motion.snappy) { liveDragDelta = .zero; model.resetFloatingPillPosition() } }
+                .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("overlay"))
+                    .onChanged { value in
+                        let start = dragStartOffset ?? {
+                            dragStartOffset = model.floatingPillOffset; model.isDraggingPill = true
+                            updatePillCursor(hovering: hoveringListeningPill, dragging: true); return model.floatingPillOffset
+                        }()
+                        let update = Self.clampedDragUpdate(startOffset: start, translation: value.translation, anchor: anchor, pillSize: measuredPillSize, in: visibleFrame)
+                        var tx = Transaction(animation: nil); tx.disablesAnimations = true
+                        withTransaction(tx) { liveDragDelta = update.liveDelta }
                     }
-                }
-                .gesture(
-                    DragGesture(minimumDistance: 3, coordinateSpace: .named("overlay"))
-                        .onChanged { value in
-                            let start: CGSize
-                            if let existing = dragStartOffset {
-                                start = existing
-                            } else {
-                                start = model.floatingPillOffset
-                                dragStartOffset = start
-                                model.isDraggingPill = true
-                                updatePillCursor(hovering: hoveringListeningPill, dragging: true)
-                            }
-                            let update = Self.clampedDragUpdate(
-                                startOffset: start,
-                                translation: value.translation,
-                                anchor: anchor,
-                                pillSize: measuredPillSize,
-                                in: visibleFrame
-                            )
-                            var tx = Transaction(animation: nil)
-                            tx.disablesAnimations = true
-                            withTransaction(tx) {
-                                liveDragDelta = update.liveDelta
-                            }
-                        }
-                        .onEnded { value in
-                            let start = dragStartOffset ?? model.floatingPillOffset
-                            let update = Self.clampedDragUpdate(
-                                startOffset: start,
-                                translation: value.translation,
-                                anchor: anchor,
-                                pillSize: measuredPillSize,
-                                in: visibleFrame
-                            )
-                            var tx = Transaction(animation: nil)
-                            tx.disablesAnimations = true
-                            withTransaction(tx) {
-                                liveDragDelta = .zero
-                                model.setFloatingPillOffset(update.committedOffset, persist: true)
-                            }
-                            let finalLocalRect = CGRect(
-                                x: update.committedCenter.x - measuredPillSize.width * 0.5,
-                                y: update.committedCenter.y - measuredPillSize.height * 0.5,
-                                width: measuredPillSize.width,
-                                height: measuredPillSize.height
-                            )
-                            model.setPillRect(finalLocalRect.offsetBy(dx: origin.x, dy: origin.y), for: displayID)
-                            dragStartOffset = nil
-                            model.isDraggingPill = false
-                            updatePillCursor(hovering: hoveringListeningPill, dragging: false)
-                        }
-                )
-        } else {
-            base
-        }
+                    .onEnded { value in
+                        let update = Self.clampedDragUpdate(startOffset: dragStartOffset ?? model.floatingPillOffset, translation: value.translation, anchor: anchor, pillSize: measuredPillSize, in: visibleFrame)
+                        var tx = Transaction(animation: nil); tx.disablesAnimations = true
+                        withTransaction(tx) { liveDragDelta = .zero; model.setFloatingPillOffset(update.committedOffset, persist: true) }
+                        let rect = CGRect(x: update.committedCenter.x - measuredPillSize.width * 0.5, y: update.committedCenter.y - measuredPillSize.height * 0.5, width: measuredPillSize.width, height: measuredPillSize.height)
+                        model.setPillRect(rect.offsetBy(dx: origin.x, dy: origin.y), for: displayID)
+                        (dragStartOffset, model.isDraggingPill) = (nil, false)
+                        updatePillCursor(hovering: hoveringListeningPill, dragging: false)
+                    })
+        } else { base }
     }
 }
 
@@ -916,24 +821,18 @@ struct PillContent: View {
 
     var body: some View {
         Group {
-            // Who hears you stays, whatever else there is to say: as long as the microphone is open, you see it and can close it.
-            if let hears = model.hears {
-                LabelPill(
-                    state: hears.isOpen ? .listening : .paused,
-                    text: hears.words,
-                    time: time,
-                    micLevel: model.micLevel,
-                    micBands: model.micBands,
-                    audioMeter: model.audioMeter,
-                    hears: hears,
-                    spoken: model.spoken,
-                    onStop: { model.onHangUp?() },
-                    onResume: { model.onTalk?() }
-                )
+            // One piece with two places: when the sole listener's cursor is visible, it stands there and there is no pill.
+            if model.showsHearsPill, let hears = model.hears {
+                HearingBar(hears: hears, meter: model.audioMeter, spoken: model.spoken,
+                           onStop: { model.onHangUp?() }, onTalk: { model.onTalk?() })
                 .overlay(alignment: .top) {
                     if model.state == .error, model.confirm == nil {
-                        LabelPill(state: .error, text: model.labelText, time: time, actor: model.labelActor, onStop: {}).offset(y: -36)  // 8 above it
+                        LabelPill(state: .error, text: model.labelText, time: time, actor: model.labelActor, onStop: {}).offset(y: -36)
                     }
+                }
+            } else if model.hears != nil {
+                if model.visible, model.state == .error, model.confirm == nil {
+                    LabelPill(state: .error, text: model.labelText, time: time, actor: model.labelActor, onStop: {})
                 }
             } else if model.state != .idle && model.confirm == nil {
                 LabelPill(
@@ -1020,6 +919,7 @@ public final class OverlayController {
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: AnyCancellable?
+    private var hearsPlaceWatch: AnyCancellable?
 
     @MainActor public convenience init(model: BuddyModel = BuddyModel()) {
         self.init(model: model, cursors: LiveCursors(settings: model.cursorSettings))
@@ -1058,6 +958,12 @@ public final class OverlayController {
             screenLayer.given(id, to: receiver(to, name: actor?.id == to ? actor?.name ?? to : to))
         }
         cursors.things = things
+        cursors.onHearsAction = { [weak model] in
+            guard let model, let hears = model.hears else { return }
+            if hears.isOpen { model.onHangUp?() } else { model.onTalk?() }
+        }
+        hearsPlaceWatch = Publishers.Merge4(model.$hears.map { _ in }, model.$isPenOut.map { _ in }, cursors.$shown.map { _ in }, cursors.$away.map { _ in })
+            .receive(on: DispatchQueue.main).sink { [weak self] in MainActor.assumeIsolated { self?.syncHearsPlace() } }
         marks.lead = { [cursors] in cursors.lead($0, to: $1) }
         marks.pen = { [cursors] in cursors.pen($0, at: $1) }
         marks.who = { [cursors] in cursors.look(of: $0) }
@@ -1360,6 +1266,25 @@ public final class OverlayController {
     /// You are in the middle of a word.
     private static var isTyping: Bool { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 1.5 }
 
+    /// Picks the one place for the listening piece: on the sole listener's visible cursor, or at the pill's place.
+    @MainActor public func syncHearsPlace() {
+        let next = visibleHearingCursor()?.id
+        if cursors.hearingCursorID != next { cursors.hearingCursorID = next }
+        if model.hearsCursorID != next { model.hearsCursorID = next }
+    }
+
+    @MainActor private func visibleHearingCursor() -> LiveCursor? {
+        guard let hears = model.hears, !model.isPenOut, cursors.hear.count == 1, hears.who == cursors.hear,
+              let cursor = cursors.shown.first(where: { cursors.goes($0, by: hears.who[0]) }),
+              cursor.here, !cursor.isLeaving, let screen = cursor.screen, screen.contains(cursor.place.tip),
+              cursors.away != screen, cursors.isScreenVisible?(screen) != false else { return nil }
+        if !panels.isEmpty {
+            guard let panel = cursorWindow(cursor.place.tip) as? OverlayPanel,
+                  !AIDesktops.shared.all.contains(where: { $0.displayID == panel.displayID }) else { return nil }
+        }
+        return cursor
+    }
+
     func step() {
         let pointer = Displays.pointer
         // While the pen is out your sheet lies over all of this, so all of this goes on top of it, and the card on top of that.
@@ -1372,6 +1297,7 @@ public final class OverlayController {
             let pressed = NSEvent.pressedMouseButtons != 0
             screenLayer.step(pointer: pointer, pressed: pressed)
             cursors.step(pointer: pointer, pressed: pressed)
+            syncHearsPlace()
             for check in waitingForCursor.values { check() }
             marks.pointer = pointer
             marks.step(now: BuddyModel.now)

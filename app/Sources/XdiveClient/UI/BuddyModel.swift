@@ -162,43 +162,43 @@ public final class BuddyModel: ObservableObject {
     @Published public private(set) var labelActor: ActorSeen?
     /// Who hears the person, in a few words.
     public struct Hears: Equatable, Sendable {
-        /// By their ids. Empty while it's nobody in particular.
+        public enum Reach: Equatable, Sendable { case open, busy, noAnswer, closed }
         public var who: [String]
         public var words: String
-        /// False while the microphone is closed: then a button opens it.
-        public var isOpen: Bool
+        public var onCursor: String
+        public var reach: Reach
+        public var isOpen: Bool { reach != .closed }
 
-        public init(who: [String] = [], words: String, isOpen: Bool = true) { (self.who, self.words, self.isOpen) = (who, words, isOpen) }
+        public init(who: [String] = [], words: String, isOpen: Bool = true, reach: Reach? = nil, onCursor: String? = nil) {
+            let resolved = reach ?? (isOpen ? .open : .closed)
+            (self.who, self.words, self.reach) = (who, words, resolved)
+            self.onCursor = onCursor ?? (resolved == .open ? "Hears you" : resolved == .busy ? "Busy" : resolved == .noAnswer ? "Not answering" : "Nobody hears you")
+        }
     }
-    /// A single turn in the listening bar. Only the sentence about delivery goes to the panel.
+    /// A single turn in the listening bar. Only voice-gate notices go to the panel's `whoGotIt`.
     public struct Speech: Equatable, Sendable {
         public let name: String
         public let face: String?
         public fileprivate(set) var words: String
-        /// Who didn't get it. The bar says above it who spoke.
         public let missed: String?
         fileprivate let privateWords: Bool
+        private let keptOut: Bool
 
-        public init(words: String, speaker: LiveTranscript.Speaker?, face: String?, partial: Bool = false) {
-            privateWords = partial
+        public init(words: String, speaker: LiveTranscript.Speaker?, face: String?, missed: String? = nil, partial: Bool = false) {
+            (privateWords, keptOut) = (partial, false)
             let first = speaker?.name?.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
-            let uncertain = speaker?.checked == true && speaker?.sure == false
-            name = uncertain ? "Probably " + (first ?? "you") : first ?? "You"
-            self.face = face
-            self.words = words
-            missed = nil
+            name = (speaker?.checked == true && speaker?.sure == false) ? "Probably " + (first ?? "you") : first ?? "You"
+            (self.face, self.words, self.missed) = (face, words, missed)
         }
 
         public init(keptOut words: String?, from listener: String?) {
-            privateWords = true
-            name = "Somebody else"
-            face = nil
+            (privateWords, keptOut, name, face) = (true, true, "Somebody else", nil)
             self.words = words?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             missed = listener?.split(whereSeparator: { $0.isWhitespace }).first.map { "\($0) didn't get it." } ?? "Nobody got it."
         }
 
-        public var notice: String? { missed.map { "Somebody else said that. " + $0 } }
-        public var label: String { missed.map { "Somebody else said something. " + $0 } ?? name }
+        public var notice: String? { keptOut ? missed.map { "Somebody else said that. " + $0 } : nil }
+        public var label: String { missed.map { keptOut ? "Somebody else said something. " + $0 : $0 } ?? name }
     }
 
     @Published private var speech: Speech?
@@ -218,10 +218,13 @@ public final class BuddyModel: ObservableObject {
     }
     /// The screen the person was on when it came.
     var hearsDisplay = CGMainDisplayID()
+    /// When the sole listener has a visible cursor on screen, the listening strip lives there and there is no pill.
+    @Published public internal(set) var hearsCursorID: String?
     /// Their own press on the pill opens the microphone, or closes it.
     public var onTalk: (() -> Void)?
     public var onHangUp: (() -> Void)?
-    var showsPill: Bool { visible || hears != nil }
+    var showsHearsPill: Bool { hears != nil && hearsCursorID == nil }
+    var showsPill: Bool { hears != nil ? (hearsCursorID == nil || visible && state == .error && confirm == nil) : visible }
     /// Active turn ID mirrored from daemon stream (if any) so floating pill Stop cancels it cleanly.
     @Published public var coordinatorActiveTurnID: String? = nil
     /// Active speaker identity mirrored across all 6 surfaces (Menu Bar, Popover, Floating Pill, Settings, Desk).
@@ -350,82 +353,39 @@ public final class BuddyModel: ObservableObject {
 
     public static func loadFloatingPillOffset(from defaults: UserDefaults) -> CGSize {
         guard let dict = defaults.dictionary(forKey: floatingPillOffsetKey),
-              let dx = (dict["dx"] as? NSNumber)?.doubleValue,
-              let dy = (dict["dy"] as? NSNumber)?.doubleValue,
-              dx.isFinite, dy.isFinite else {
-            return .zero
-        }
+              let dx = (dict["dx"] as? NSNumber)?.doubleValue, let dy = (dict["dy"] as? NSNumber)?.doubleValue,
+              dx.isFinite, dy.isFinite else { return .zero }
         return CGSize(width: dx, height: dy)
     }
 
     public static func saveFloatingPillOffset(_ offset: CGSize, to defaults: UserDefaults) {
-        if abs(offset.width) <= 0.5 && abs(offset.height) <= 0.5 {
-            defaults.removeObject(forKey: floatingPillOffsetKey)
-        } else {
-            defaults.set(["dx": Double(offset.width), "dy": Double(offset.height)], forKey: floatingPillOffsetKey)
-        }
+        if abs(offset.width) <= 0.5 && abs(offset.height) <= 0.5 { defaults.removeObject(forKey: floatingPillOffsetKey) }
+        else { defaults.set(["dx": Double(offset.width), "dy": Double(offset.height)], forKey: floatingPillOffsetKey) }
     }
 
-    /// Default screen-local anchor center for the floating listening pill inside `visibleFrame`.
     public static func defaultFloatingPillAnchor(in visibleFrame: CGRect) -> CGPoint {
-        CGPoint(
-            x: visibleFrame.midX,
-            y: visibleFrame.maxY - floatingPillDefaultBottomInset
-        )
+        CGPoint(x: visibleFrame.midX, y: visibleFrame.maxY - floatingPillDefaultBottomInset)
     }
 
-    /// Clamps a candidate pill center inside `visibleFrame` so the entire pill stays comfortably on screen.
-    public static func clampFloatingPillCenter(
-        _ proposed: CGPoint,
-        pillSize: CGSize,
-        in visibleFrame: CGRect,
-        margin: CGFloat = floatingPillEdgeMargin
-    ) -> CGPoint {
-        let halfW = max(0, pillSize.width * 0.5)
-        let halfH = max(0, pillSize.height * 0.5)
-        let minX = visibleFrame.minX + halfW + margin
-        let maxX = visibleFrame.maxX - halfW - margin
-        let minY = visibleFrame.minY + halfH + margin
-        let maxY = visibleFrame.maxY - halfH - margin
-
-        let clampedX = minX <= maxX ? min(maxX, max(minX, proposed.x)) : visibleFrame.midX
-        let clampedY = minY <= maxY ? min(maxY, max(minY, proposed.y)) : visibleFrame.midY
-        return CGPoint(x: clampedX, y: clampedY)
+    public static func clampFloatingPillCenter(_ proposed: CGPoint, pillSize: CGSize, in visibleFrame: CGRect, margin: CGFloat = floatingPillEdgeMargin) -> CGPoint {
+        let minX = visibleFrame.minX + max(0, pillSize.width * 0.5) + margin, maxX = visibleFrame.maxX - max(0, pillSize.width * 0.5) - margin
+        let minY = visibleFrame.minY + max(0, pillSize.height * 0.5) + margin, maxY = visibleFrame.maxY - max(0, pillSize.height * 0.5) - margin
+        return CGPoint(x: minX <= maxX ? min(maxX, max(minX, proposed.x)) : visibleFrame.midX,
+                       y: minY <= maxY ? min(maxY, max(minY, proposed.y)) : visibleFrame.midY)
     }
 
-    /// Computes both the clamped screen-local center and effective offset from `anchor`.
-    public static func clampedFloatingPillPosition(
-        anchor: CGPoint,
-        offset: CGSize,
-        pillSize: CGSize,
-        in visibleFrame: CGRect,
-        margin: CGFloat = floatingPillEdgeMargin
-    ) -> (center: CGPoint, offset: CGSize) {
-        let proposed = CGPoint(x: anchor.x + offset.width, y: anchor.y + offset.height)
-        let clamped = clampFloatingPillCenter(proposed, pillSize: pillSize, in: visibleFrame, margin: margin)
-        return (
-            center: clamped,
-            offset: CGSize(width: clamped.x - anchor.x, height: clamped.y - anchor.y)
-        )
+    public static func clampedFloatingPillPosition(anchor: CGPoint, offset: CGSize, pillSize: CGSize, in visibleFrame: CGRect, margin: CGFloat = floatingPillEdgeMargin) -> (center: CGPoint, offset: CGSize) {
+        let clamped = clampFloatingPillCenter(CGPoint(x: anchor.x + offset.width, y: anchor.y + offset.height), pillSize: pillSize, in: visibleFrame, margin: margin)
+        return (clamped, CGSize(width: clamped.x - anchor.x, height: clamped.y - anchor.y))
     }
 
     public func setFloatingPillOffset(_ offset: CGSize, persist: Bool = true) {
-        let clean = CGSize(
-            width: offset.width.isFinite ? offset.width : 0,
-            height: offset.height.isFinite ? offset.height : 0
-        )
-        if floatingPillOffset != clean {
-            floatingPillOffset = clean
-            onFloatingPillOffsetChanged?(clean)
-        }
-        if persist {
-            Self.saveFloatingPillOffset(clean, to: defaults)
-        }
+        let clean = CGSize(width: offset.width.isFinite ? offset.width : 0, height: offset.height.isFinite ? offset.height : 0)
+        if floatingPillOffset != clean { floatingPillOffset = clean; onFloatingPillOffsetChanged?(clean) }
+        if persist { Self.saveFloatingPillOffset(clean, to: defaults) }
     }
 
-    public func resetFloatingPillPosition() {
-        setFloatingPillOffset(.zero, persist: true)
-    }
+    public func resetFloatingPillPosition() { setFloatingPillOffset(.zero, persist: true) }
 
     /// Updates the hit-test rectangle reported by a single display without letting another display clobber it.
     public func setPillRect(_ rect: CGRect?, for displayID: CGDirectDisplayID) {
