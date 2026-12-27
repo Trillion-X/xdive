@@ -40,6 +40,50 @@ extension Executor {
         return (executor, poster, log)
     }
 
+    private let nameFirst = "Choose the app with xdive_set_target or name a control from xdive_elements before sending input."
+
+    @Test(arguments: [false, true]) func noInputUsesThePersonsWindow(evenIfItKeepsPasswords: Bool) {
+        let (executor, poster, _) = hands(front: 1, pause: 9)
+        executor.desktop = nil
+        executor.isClosed = { _ in evenIfItKeepsPasswords }
+        executor.hasWindow = { _ in true }
+        let commands: [Command] = [
+            .type(text: "hello"), .press(keys: ["a"]), .press(keys: ["cmd", "s"]),
+            .scroll(x: 600, y: 400, dx: 0, dy: 1), .click(x: 600, y: 400, button: .left, count: 1),
+            .click(x: 600, y: 400, button: .right, count: 1), .double(x: 600, y: 400),
+            .drag(x1: 600, y1: 400, x2: 650, y2: 410), .hold(key: "shift"), .holdMouse(button: .left)
+        ]
+        for command in commands {
+            let out = executor.inItsWindow(command, mapping: mapping) { executor.execute(command, mapping: mapping) }
+            #expect(!out.ok && out.error == nameFirst, "\(command)")
+            #expect(poster.log.isEmpty && executor.held.isEmpty)
+        }
+    }
+
+    @Test func onlyTakeOverSendsUnnamedKeysToTheFront() {
+        let poster = RecordingPoster(), executor = Executor(mode: .drive, poster: poster)
+        executor.frontmostPID = { 999_901 }
+        executor.whoHasTheKeys = { 999_901 }
+        executor.roomLies = { _ in false }
+        #expect(executor.execute(.type(text: "hello"), mapping: mapping).ok)
+        #expect(!poster.log.isEmpty && poster.log.allSatisfy { $0.1 == .system })
+        poster.clear()
+        executor.isClosed = { $0 == 999_901 }
+        #expect(executor.execute(.press(keys: ["a"]), mapping: mapping).error == Executor.keepsPasswords)
+        #expect(poster.log.isEmpty)
+    }
+
+    @Test func failedInputDoesNotChooseAWindow() {
+        let (executor, poster, _) = hands(front: 1, pause: 9)
+        executor.desktop = nil
+        executor.aimAtAMadeUpApp()
+        executor.hasWindow = { _ in false }
+        #expect(executor.execute(.type(text: "first"), mapping: mapping).error == Executor.noWindow)
+        executor.targetApp = nil
+        #expect(executor.execute(.press(keys: ["a"]), mapping: mapping).error == nameFirst)
+        #expect(poster.log.isEmpty)
+    }
+
     @Test func itTakesTheKeysForItsWindowAndGivesThemBackAfterItActed() {
         let (executor, poster, log) = hands(front: 1, pause: 0)
         #expect(executor.execute(.type(text: "hi"), mapping: mapping).ok)
