@@ -911,6 +911,8 @@ final class AppState: ObservableObject {
     /// They were heard already when they took the pen out, so putting it away closes nothing.
     private var talkedBeforeThePen = false
     /// The panel was closed while they dictated.
+    /// They ended the dictating to read it first, and its words are on their way.
+    @Published private(set) var waitsForWords = false
     private var leftDictating = false { didSet { boxHasIt = false } }
     /// A box out of sight has the words already.
     private var boxHasIt = false
@@ -1231,8 +1233,9 @@ final class AppState: ObservableObject {
             return microphoneMayWorkAgain()
         }
         if isHeardInRoom { MainActor.assumeIsolated { surfaceShare.stopTalking() } }
+        MainActor.assumeIsolated { ActorHoverGlanceCard.stopHearing() }
         if live {
-            endLive(notify: true)
+            setLive(false)
             lockEndedLive = true
         } else if question.isRecorded {
             cancelListening()
@@ -1242,6 +1245,11 @@ final class AppState: ObservableObject {
         stopListening(sounds: false)
     }
     private var screenIsLocked = false, lockEndedLive = false
+    /// For whatever opens a microphone. What macOS says now counts: its news of the unlocking can get lost.
+    var isBehindTheLock: Bool {
+        if screenIsLocked, !macIsLocked() { screenIsLocked = false }
+        return screenIsLocked
+    }
 
     var macIsLocked = { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true }
 
@@ -1251,8 +1259,13 @@ final class AppState: ObservableObject {
         for (center, name, isLocked) in [
             (mac, Notification.Name("com.apple.screenIsLocked"), true), (mac, Notification.Name("com.apple.screenIsUnlocked"), false),
             (workspace, NSWorkspace.sessionDidResignActiveNotification, true), (workspace, NSWorkspace.sessionDidBecomeActiveNotification, false),
-        ] as [(NotificationCenter, Notification.Name, Bool)] {
-            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.screenLocked(isLocked) }
+            // It may be locked by the time it wakes.
+            (workspace, NSWorkspace.willSleepNotification, true), (workspace, NSWorkspace.didWakeNotification, nil),
+        ] as [(NotificationCenter, Notification.Name, Bool?)] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.screenLocked(isLocked ?? self.macIsLocked())
+            }
         }
     }
     func sendAgentVoices() { session?.setVoices(companion.agentVoices ?? [:]) }
@@ -1577,7 +1590,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             if isHeardInRoom {
                 MainActor.assumeIsolated { self.surfaceShare.stopTalking() }
-                guard live || listening, !isClosed else { return }  // it said nothing about anybody else
+                guard MainActor.assumeIsolated({ self.whoHearsHere?.isOpen == true }) else { return }  // it said nothing about anybody else
             }
             if question.isRecorded { return cancelListening() }
             live ? setLive(false) : stopDeskVoice()
@@ -2208,6 +2221,7 @@ final class AppState: ObservableObject {
                 if voiceCaptureMode == .turnDictate, !listening {
                     voiceCaptureMode = .idle
                 }
+                waitsForWords = false
                 if !text.isEmpty {
                     dictationDraftText = text
                     dictationFinalEvent = DictationFinalEvent(id: UUID(), text: text, autoSend: shouldAutoSend)
@@ -2543,6 +2557,7 @@ final class AppState: ObservableObject {
 
     /// The panel closed, or the window that stands in for it. Nothing else shows that it writes down what they say. Their words wait for it to open again.
     func endDictatingWithThePanel() {
+        if waitsForWords { leftDictating = true }
         guard voiceCaptureMode == .turnDictate, !question.isRecorded else { return }
         (leftDictating, dictationFinalEvent) = (true, nil)
         finishTurnDictation(autoSend: false)
@@ -4167,6 +4182,7 @@ final class AppState: ObservableObject {
             voiceCaptureMode = .idle
             return
         }
+        guard !isBehindTheLock else { return }
         if voiceCaptureMode == .turnDictate {
             cancelTurnDictation()
         }
@@ -4237,6 +4253,7 @@ final class AppState: ObservableObject {
     /// Starts lossless single-turn dictation (`VoiceCaptureMode.turnDictate`) from the composer Mic button.
     /// Disables silence auto-endpointing so the user can pause freely and finishes only on explicit Done or Send.
     func startTurnDictation() {
+        guard !isBehindTheLock else { return }
         guard disclosureAccepted else { return askForDisclosure() }  // first, so nothing is heard without the yes
         session?.stopSpeaking()
         if live {
@@ -4254,7 +4271,7 @@ final class AppState: ObservableObject {
         listeningOff = off  // one dictated message does not switch always-listening back on
         session?.resumeInput()
         handsFreeEndpointTracker.reset()
-        (dictationAutoSendRequested, leftDictating) = (false, false)
+        (dictationAutoSendRequested, leftDictating, waitsForWords) = (false, false, false)
         dictationDraftText = ""
         liveVoicePartialText = ""
         voiceCaptureMode = .turnDictate
@@ -4289,6 +4306,11 @@ final class AppState: ObservableObject {
         guard voiceCaptureMode == .turnDictate || listening else { return }
         audioTransitionGeneration &+= 1
         dictationAutoSendRequested = autoSend
+        waitsForWords = !autoSend && voiceCaptureMode == .turnDictate && !question.isRecorded
+        let ended = audioTransitionGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in  // nothing was said, or nothing understood
+            if self?.audioTransitionGeneration == ended { self?.waitsForWords = false }
+        }
         mic.stopAsync()
         endAudioCapture()
         listening = false
@@ -4319,7 +4341,7 @@ final class AppState: ObservableObject {
     /// Aborts `.turnDictate` without dispatching any turn (`input.audio.cancel`).
     func cancelTurnDictation() {
         audioTransitionGeneration &+= 1
-        dictationAutoSendRequested = false
+        (dictationAutoSendRequested, waitsForWords) = (false, false)
         handsFreeEndpointTracker.reset()
         liveVoicePartialText = ""
         if listening {
@@ -4498,7 +4520,7 @@ final class AppState: ObservableObject {
     /// Push to talk: hold ⌃⌥ (or the user's chosen shortcut). In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences xdive at once
-        guard !listening, !live else { return }
+        guard !listening, !live, !isBehindTheLock else { return }
         guard disclosureAccepted else { return askForDisclosure() }
         // The first time they hold the keys, macOS asks whether xdive may hear them. To answer they let go, so nothing is said yet.
         if !handsFree, mic.isUnasked { return mic.ask() }

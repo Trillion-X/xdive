@@ -585,7 +585,7 @@ struct PopoverView: View {
 
     /// No AI is here and none can come. Before the yes to being seen there is no session, and AIs can come all the same.
     /// The box is what shows that they dictate, so it stays until that is over, and until what stands in it is sent.
-    var showsBox: Bool { state.current == nil || state.voiceCaptureMode == .turnDictate || !inlineChatDraft.isEmpty }
+    var showsBox: Bool { state.current == nil || state.voiceCaptureMode == .turnDictate || state.waitsForWords || !inlineChatDraft.isEmpty }
     var isCutOff: Bool { !state.letsAIsIn && (state.servesOnly || !hasConnectedLiveAgents) }
 
     var connectionAlone: Bool {

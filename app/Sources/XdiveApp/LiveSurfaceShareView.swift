@@ -1019,6 +1019,7 @@ final class LiveSurfaceShareController: ObservableObject {
             joinError = "xdive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
             return
         }
+        guard !wanted || appState?.isBehindTheLock != true else { return }  // macOS asked, and meanwhile they left
         guestRoom.setTalking(wanted)
         isTalking = guestRoom.isTalking
         joinError = wanted && !isTalking ? "Your link only lets you watch and listen. Ask for one that lets you join in." : nil

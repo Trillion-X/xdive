@@ -1300,6 +1300,9 @@ public struct ActorHoverGlanceCard: View {
     @MainActor static var hearing: (id: String, stop: () -> String)? { didSet { if hearing != nil { beginsToHear.send() } } }
     @MainActor static let beginsToHear = PassthroughSubject<Void, Never>()
 
+    /// Whoever it is.
+    @MainActor public static func stopHearing() { stopHearing(hearing?.id) }
+
     @MainActor static func stopHearing(_ id: String?) {
         guard let now = hearing, now.id == id else { return }
         hearing = nil
@@ -2137,7 +2140,9 @@ public struct ActorHoverGlanceCard: View {
                                 voiceDictation.onAutoCommit = { rescued in
                                     appendHoverDictatedText(rescued)
                                 }
-                                voiceDictation.start()
+                                let dictation = voiceDictation
+                                Self.hearing = (actor.id, { dictation.finishAndCommit() })  // from the press on, closing the box ends it
+                                dictation.start()
                             }
                         )
                         .disabled(sending)
@@ -2175,6 +2180,9 @@ public struct ActorHoverGlanceCard: View {
             } else if Self.hearing?.id == actor.id {
                 Self.hearing = nil
             }
+        }
+        .onChange(of: voiceDictation.errorText) { _, wrong in
+            if wrong != nil, Self.hearing?.id == actor.id { Self.hearing = nil }
         }
         .onDisappear { Self.stopHearing(actor.id) }
     }

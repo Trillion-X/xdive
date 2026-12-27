@@ -191,7 +191,12 @@ public class LosslessVoiceDictationController: ObservableObject {
     private var consecutiveErrorRotations: Int = 0
     private var rotateTimerTask: Task<Void, Never>? = nil
 
+    /// Counts every start and every end.
+    private var starts = 0
+
     public init() {}
+
+    deinit { closeLentInput?() }
 
     public func start() {
         guard !isListening else { return }
@@ -200,8 +205,10 @@ public class LosslessVoiceDictationController: ObservableObject {
         partialText = ""
         consecutiveErrorRotations = 0
 
+        starts += 1
+        let mine = starts
         Self.asksMac { [weak self] problem in
-            guard let self else { return }
+            guard let self, self.starts == mine else { return }  // it ended before it began
             if let problem { self.errorText = problem } else { self.beginCapture() }
         }
     }
@@ -345,6 +352,7 @@ public class LosslessVoiceDictationController: ObservableObject {
 
     private func stopInternal(clearPartial: Bool) {
         taskGeneration += 1
+        starts += 1
         rotateTimerTask?.cancel()
         rotateTimerTask = nil
         closeLentInput?()

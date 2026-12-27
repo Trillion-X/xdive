@@ -394,10 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         registerShortcuts()
         MainActor.assumeIsolated { state.profileTriggers.onChange = { [weak self] in self?.registerShortcuts() } }
-        // Hands-free opens the microphone again when the Mac wakes or its default microphone changes (AirPods in or out).
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
-            [weak self] _ in self?.state.microphoneMayWorkAgain()
-        }
+        // Hands-free opens the microphone again when the default microphone changes (AirPods in or out), and when the Mac wakes.
         DefaultMicrophoneWatch.start { [weak self] in self?.state.microphoneMayWorkAgain() }
         MainActor.assumeIsolated { state.closesTheMicrophoneWhileLocked() }
         MainActor.assumeIsolated { state.endsDictating(whenNobodySees: { [weak self] in [self?.popoverPanel, self?.commandPanel] }) }
