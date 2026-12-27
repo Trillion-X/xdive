@@ -1874,14 +1874,16 @@
     },
     {
       "id": "windsurf",
-      "name": "Windsurf",
+      "name": "Devin Desktop",
       "provider": "windsurf",
       "harness_kind": "turn",
       "category": "ide",
       "binaries": [
+        "devin-desktop",
         "windsurf"
       ],
       "app_bundles": [
+        "Devin.app",
         "Windsurf.app"
       ],
       "bundle_ids": [
@@ -1891,6 +1893,8 @@
         "windsurf"
       ],
       "window_match_hints": [
+        "devin desktop",
+        "devin",
         "windsurf"
       ],
       "modalities": [
@@ -1912,14 +1916,17 @@
         "--version"
       ],
       "accepts_workspace_arg": true,
-      "connect_hint": "Add your MCP server to Windsurf Cascade MCP config.",
+      "connect_hint": "Connect xDive in Devin Desktop’s MCP settings.",
       "default_socket_env": "WINDSURF_SOCKET",
       "session_env_keys": [
         "WINDSURF_SESSION_ID"
       ],
       "send_cmd": null,
+      "spawn_fallback_binaries": [
+        "windsurf"
+      ],
       "spawn_cmd": [
-        "windsurf",
+        "devin-desktop",
         "{project}"
       ],
       "steer_cmd": null,
@@ -1931,6 +1938,7 @@
         "env": "WINDSURF_SOCKET"
       },
       "context_slots": [
+        "{workspace}/.devin/rules/",
         "{workspace}/.windsurfrules",
         "{workspace}/AGENTS.md"
       ],
@@ -1943,20 +1951,28 @@
           {
             "kind": "mcp_attach",
             "mcp_harness_id": "windsurf",
-            "config_path": "~/.codeium/windsurf/mcp_config.json"
+            "config_path": "~/.config/devin/mcp_config.json"
           }
         ]
       },
       "mcp_config": {
-        "config_path": ".codeium/windsurf/mcp_config.json",
+        "config_path": ".config/devin/mcp_config.json",
         "detect_dirs": [
+          ".config/devin",
           ".codeium/windsurf"
         ],
         "format": "json",
         "servers_key": "mcpServers",
         "entry_style": "standard",
-        "auto_attach": false
-      }
+        "auto_attach": false,
+        "config_by_app": {
+          "Windsurf.app": ".codeium/windsurf/mcp_config.json"
+        }
+      },
+      "aliases": [
+        "devin-desktop",
+        "devin"
+      ]
     },
     {
       "id": "claude-desktop",

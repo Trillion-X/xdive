@@ -301,7 +301,7 @@ enum Shots {
                 ActorSeen(id: "live:neon:4", name: "Neon", voice: "am_michael", working_on: "Checking Liquid Glass contrast", speaking: false, provider: "gemini"),
                 ActorSeen(id: "live:t3:5", name: "T3 Code", voice: "af_bella", working_on: "Drafting release notes", speaking: false, provider: "t3-code"),
                 ActorSeen(id: "live:cursor:6", name: "Cursor · xdive", voice: "am_echo", working_on: "Updating docs", speaking: false, provider: "cursor"),
-                ActorSeen(id: "live:windsurf:7", name: "Windsurf · trillion-workshop", voice: "af_nova", working_on: "Syncing tools", speaking: false, provider: "windsurf"),
+                ActorSeen(id: "live:windsurf:7", name: "Devin Desktop · trillion-workshop", voice: "af_nova", working_on: "Syncing tools", speaking: false, provider: "windsurf"),
                 ActorSeen(id: "live:goose:8", name: "Goose · infra", voice: "am_fenrir", working_on: "Watching deploy", speaking: false, provider: "goose"),
             ]
             state.overlay.model.micLevel = 0.35

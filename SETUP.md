@@ -3,7 +3,7 @@
 > **by ethös** — Free, open-source tools from the **ethös** / Trillion X world.
 > Built to create more, work anywhere, anytime, for anyone — with **zero proprietary lock-in**, **zero required accounts**, and **zero hosting burden** on anyone else. You own your computer, your database, your files, and your keys.
 
-This document is written so **any Steward AI** (Claude Code, Codex, Cursor, Antigravity, OpenCode, Pi, Goose, Windsurf, or any MCP/CLI agent) can read it and take a person from a blank machine to a verified, working **Trillion + xdive** setup.
+This document is written so **any Steward AI** (Claude Code, Codex, Cursor, Antigravity, OpenCode, Pi, Goose, Devin Desktop (formerly Windsurf), or any MCP/CLI agent) can read it and take a person from a blank machine to a verified, working **Trillion + xdive** setup.
 
 ---
 

@@ -272,3 +272,27 @@ private func somewhere(_ app: String, in folder: URL) throws -> String {
         try expect("hermes", "mcp_servers:\n  xdive:\n    command: /old\n  a:\n    command: x\n", becomes: "mcp_servers:\n\(yaml)  a:\n    command: x\n")
     }
 }
+
+@Test func devinDesktopConnectsOnlyToTheInstalledEditorsSettings() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-devin-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let cmd = (try somewhere("xdive.app", in: home), ["mcp"])
+    let old = home.appendingPathComponent(".codeium/windsurf/mcp_config.json").path
+    let new = home.appendingPathComponent(".config/devin/mcp_config.json").path
+    func connect() -> HarnessMCPInstaller.InstallOutcome {
+        HarnessMCPInstaller.connect(harnessID: "windsurf", home: home.path, commandOverride: cmd)
+    }
+    _ = try somewhere("Applications/Windsurf.app", in: home)
+    #expect(connect().configPaths == [old])
+    #expect(!FileManager.default.fileExists(atPath: new))
+    let original = try String(contentsOfFile: old, encoding: .utf8)
+    _ = try somewhere("Applications/Devin.app", in: home)
+    #expect(!HarnessMCPInstaller.isConnected(harnessID: "windsurf", home: home.path))
+    #expect(HarnessMCPInstaller.configPath(for: "windsurf", home: home.path) == new)
+    let outcome = connect()
+    #expect(outcome.connected && outcome.configPaths == [new])
+    #expect(try String(contentsOfFile: old, encoding: .utf8) == original)
+    try FileManager.default.removeItem(at: home.appendingPathComponent("Applications/Windsurf.app"))
+    #expect(HarnessMCPInstaller.isConnected(harnessID: "windsurf", home: home.path))
+    #expect(HarnessMCPInstaller.configPath(for: "devin-desktop", home: home.path) == new)
+}

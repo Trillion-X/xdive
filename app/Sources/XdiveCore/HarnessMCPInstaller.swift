@@ -32,7 +32,8 @@ public enum HarnessMCPInstaller {
     }
 
     public struct MCPConfigSpec: Codable, Equatable, Sendable {
-        public let configPath: String
+        public fileprivate(set) var configPath: String
+        let configByApp: [String: String]?
         public let targets: [String]?
         public let format: String
         public let serversKey: String
@@ -41,6 +42,7 @@ public enum HarnessMCPInstaller {
 
         enum CodingKeys: String, CodingKey {
             case configPath = "config_path"
+            case configByApp = "config_by_app"
             case targets
             case format
             case serversKey = "servers_key"
@@ -66,12 +68,14 @@ public enum HarnessMCPInstaller {
         public let id: String
         public let aliases: [String]?
         public let name: String?
+        let appBundles: [String]?
         public let mcpConfig: MCPConfigSpec?
 
         enum CodingKeys: String, CodingKey {
             case id
             case aliases
             case name
+            case appBundles = "app_bundles"
             case mcpConfig = "mcp_config"
         }
     }
@@ -161,18 +165,23 @@ public enum HarnessMCPInstaller {
     public static func spec(
         for harnessID: String,
         catalogPath: String? = nil,
-        bundlePath: String = Bundle.main.bundlePath
+        bundlePath: String = Bundle.main.bundlePath,
+        home: String = NSHomeDirectory()
     ) -> MCPConfigSpec? {
         let needle = harnessID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return nil }
         for entry in loadCatalog(catalogPath: catalogPath, bundlePath: bundlePath) {
-            guard let cfg = entry.mcpConfig else { continue }
-            if entry.id.lowercased() == needle {
-                return cfg
+            guard var cfg = entry.mcpConfig,
+                  entry.id.lowercased() == needle || entry.aliases?.contains(where: { $0.lowercased() == needle }) == true else { continue }
+            // When both versions are installed the first bundle in the catalog wins.
+            if let paths = cfg.configByApp {
+                let folders = ["\(home)/Applications"] + (home == NSHomeDirectory() ? ["/Applications"] : [])
+                let installed = entry.appBundles?.first { app in
+                    folders.contains { HarnessCatalog.defaultAppBundleCheck("\($0)/\(app)") }
+                }
+                if let installed, let path = paths[installed] { cfg.configPath = path }
             }
-            if let aliases = entry.aliases, aliases.contains(where: { $0.lowercased() == needle }) {
-                return cfg
-            }
+            return cfg
         }
         return nil
     }
@@ -192,7 +201,7 @@ public enum HarnessMCPInstaller {
         home: String = NSHomeDirectory(),
         catalogPath: String? = nil
     ) -> [String] {
-        guard let cfg = spec(for: harnessID, catalogPath: catalogPath) else {
+        guard let cfg = spec(for: harnessID, catalogPath: catalogPath, home: home) else {
             return []
         }
         return cfg.allRelativePaths.map { (home as NSString).appendingPathComponent($0) }
@@ -204,7 +213,7 @@ public enum HarnessMCPInstaller {
         home: String = NSHomeDirectory(),
         catalogPath: String? = nil
     ) -> Bool {
-        guard let cfg = spec(for: harnessID, catalogPath: catalogPath) else {
+        guard let cfg = spec(for: harnessID, catalogPath: catalogPath, home: home) else {
             return false
         }
         let paths = cfg.allRelativePaths.map { (home as NSString).appendingPathComponent($0) }
@@ -256,7 +265,7 @@ public enum HarnessMCPInstaller {
         commandOverride: (command: String, args: [String])? = nil,
         catalogPath: String? = nil
     ) -> InstallOutcome {
-        guard let cfg = spec(for: harnessID, catalogPath: catalogPath) else {
+        guard let cfg = spec(for: harnessID, catalogPath: catalogPath, home: home) else {
             return InstallOutcome(harnessID: harnessID, connected: false, configPath: nil, note: "Uses live invite link")
         }
         let paths = cfg.allRelativePaths.map { (home as NSString).appendingPathComponent($0) }

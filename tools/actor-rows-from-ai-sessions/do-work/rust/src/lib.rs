@@ -91,7 +91,7 @@ fn provider_alias(token: &str) -> Option<&'static str> {
         "gemini" | "google" => Some("gemini"),
         "aider" => Some("aider"),
         "goose" => Some("goose"),
-        "windsurf" => Some("windsurf"),
+        "devin" | "devin-desktop" | "devin desktop" | "windsurf" => Some("windsurf"),
         "zed" => Some("zed"),
         "ollama" => Some("ollama"),
         "mlx" => Some("mlx"),

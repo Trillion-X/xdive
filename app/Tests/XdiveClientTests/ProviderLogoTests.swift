@@ -18,6 +18,13 @@ import Testing
         }
     }
 
+    @Test func devinDesktopKeepsTheSavedWindsurfBrand() {
+        for name in ["Devin Desktop", "devin-desktop", "Windsurf", "Codeium"] {
+            #expect(ProviderBrand.resolve(name) == .windsurf)
+        }
+        #expect(ProviderBrand.windsurf.displayName == "Devin Desktop")
+    }
+
     @Test func allOfficialProviderBrandsLoadRealBundledAssets() throws {
         let officialBrands = ProviderBrand.allCases.filter { $0 != .custom }
         #expect(officialBrands.count >= 19)

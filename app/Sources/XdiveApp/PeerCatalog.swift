@@ -1690,7 +1690,7 @@ struct InlineHarnessSetupDrawer: View {
                         .foregroundStyle(P.ink)
                         .lineLimit(1)
                     if let cfg = method.configPath, !cfg.isEmpty {
-                        Text(cfg)
+                        Text(HarnessMCPInstaller.spec(for: harnessID).map { "~/" + $0.configPath } ?? cfg)
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(P.ink3)
                             .lineLimit(1)

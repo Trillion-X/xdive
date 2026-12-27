@@ -228,7 +228,7 @@ public enum ActiveActors {
         "opencode", "open-code",
         "hermes",
         "cursor", "cursor-agent",
-        "windsurf", "codeium",
+        "devin desktop", "devin-desktop", "windsurf", "codeium",
         "pi", "pi-agent",
         "aider",
         "goose",

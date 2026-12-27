@@ -504,6 +504,7 @@ pub fn catalog_spawn_from_harness(row: &Value) -> Option<Value> {
         "what_this_is": format!("Spawn a parallel {display_name} worker from canonical agent-harnesses.json."),
         "project_default": ".",
         "run": spawn_cmd,
+        "fallback_binaries": row.get("spawn_fallback_binaries"),
     }))
 }
 
@@ -1196,7 +1197,8 @@ pub fn resolve_spawn_command(
         if run_spec.is_empty() {
             continue;
         }
-        let Some(program) = which_program(&run_spec[0], &sp, which_overrides) else {
+        let fallback = string_list(spec.get("fallback_binaries"), false);
+        let Some(program) = std::iter::once(&run_spec[0]).chain(&fallback).find_map(|bin| which_program(bin, &sp, which_overrides)) else {
             continue;
         };
         let proj = env_spawn_project

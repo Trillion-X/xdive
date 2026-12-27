@@ -893,6 +893,18 @@ fn attach_from_spec(
     args: &[String],
     dry_run: bool,
 ) -> Value {
+    let app_bundles: Vec<String> = item
+        .get("app_bundles")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let apps_dirs = default_apps_dirs(root);
+    let installed_app = app_bundles.iter().find(|name| apps_dirs.iter().any(|dir| dir.join(name).is_dir()));
+    let for_app = installed_app.and_then(|name| spec.get("config_by_app")?.get(name.as_str()));
     let mut rel_targets: Vec<String> = Vec::new();
     if let Some(arr) = spec.get("targets").and_then(|v| v.as_array()) {
         for t in arr {
@@ -903,8 +915,7 @@ fn attach_from_spec(
             }
         }
     }
-    if let Some(cp) = spec
-        .get("config_path")
+    if let Some(cp) = for_app.or_else(|| spec.get("config_path"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
     {
@@ -929,15 +940,6 @@ fn attach_from_spec(
                 .collect()
         })
         .unwrap_or_default();
-    let app_bundles: Vec<String> = item
-        .get("app_bundles")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
     let binaries: Vec<String> = item
         .get("binaries")
         .and_then(|v| v.as_array())
@@ -948,9 +950,8 @@ fn attach_from_spec(
         })
         .unwrap_or_default();
 
-    let apps_dirs = default_apps_dirs(root);
     let search_path = default_path_env(root, None);
-    let app_found = !app_bundles.is_empty() && find_app_bundle(&app_bundles, &apps_dirs).is_some();
+    let app_found = installed_app.is_some() || !app_bundles.is_empty() && find_app_bundle(&app_bundles, &apps_dirs).is_some();
     let bin_found = binaries.iter().any(|b| which_in_path(b, &search_path).is_some());
     let dir_found = detect_dirs.iter().any(|d| d.is_dir());
 
@@ -3032,6 +3033,31 @@ mod tests {
     }
 
     #[test]
+    fn devin_desktop_uses_its_own_config_unless_only_windsurf_is_installed() {
+        let catalog: Value = serde_json::from_str(include_str!("../../../tools/route-model-calls/read-data/agent-harnesses.json")).unwrap();
+        let item = catalog["harnesses"].as_array().unwrap().iter().find(|item| item["id"] == "windsurf").unwrap();
+        assert_eq!(item["name"], "Devin Desktop");
+        assert_eq!(item["binaries"], json!(["devin-desktop", "windsurf"]));
+        for (present, expected) in [(true, "devin-desktop"), (false, "windsurf")] {
+            let binaries = json!({ "devin-desktop": present.then_some("devin-desktop"), "windsurf": "windsurf" });
+            let cmd = crate::wake::resolve_spawn_command(&json!({}), std::slice::from_ref(item), Some("project"), None, Some("windsurf"), None, None, None, None, binaries.as_object());
+            assert_eq!(cmd.unwrap(), [expected, "project"]);
+        }
+        let new = ".config/devin/mcp_config.json";
+        let old = ".codeium/windsurf/mcp_config.json";
+        for (bundles, wanted) in [(vec!["Windsurf.app"], old), (vec!["Devin.app"], new), (vec!["Windsurf.app", "Devin.app"], new)] {
+            let home = make_temp_dir("devin");
+            for bundle in bundles { fs::create_dir_all(home.join("Applications").join(bundle)).unwrap(); }
+            let attach = || attach_from_spec(&home, item, item["mcp_config"].as_object().unwrap(), "xdive-daemon", &["mcp".into()], false);
+            assert_eq!(attach()["status"], "attached");
+            assert_eq!(attach()["status"], "already_attached");
+            assert!(home.join(wanted).is_file());
+            assert!(!home.join(if wanted == new { old } else { new }).exists());
+            let _ = fs::remove_dir_all(home);
+        }
+    }
+
+    #[test]
     fn invite_chat_line_and_payload_match_exact_copy() {
         let line = invite_chat_line(8765);
         assert_eq!(
@@ -3273,7 +3299,7 @@ mod tests {
                     { "id": "cursor", "name": "Cursor", "provider": "cursor", "category": "ide", "app_bundles": ["Cursor.app"], "accepts_workspace_arg": true },
                     { "id": "t3-code", "name": "T3 Code", "provider": "t3", "category": "ide", "app_bundles": ["T3 Code.app"] },
                     { "id": "codex", "name": "Codex", "provider": "openai", "category": "cli", "binaries": ["codex"], "cli_resume_flag": ["resume"] },
-                    { "id": "windsurf", "name": "Windsurf", "provider": "windsurf", "category": "ide", "app_bundles": ["Windsurf.app"] }
+                    { "id": "windsurf", "name": "Devin Desktop", "provider": "windsurf", "category": "ide", "app_bundles": ["Devin.app", "Windsurf.app"] }
                 ]
             }))
             .unwrap(),
