@@ -508,6 +508,10 @@ struct OverlayRootView: View {
         state == .idle && !hasConfirm
     }
 
+    static func showsBuddyOrb(_ model: BuddyModel) -> Bool {
+        model.hears == nil && showsBuddyOrb(state: model.state, hasConfirm: model.confirm != nil)
+    }
+
     /// The floating companion pill is smoothly draggable in every visible pill state (including Paused).
     static func isPillDraggable(state: BuddyState, hasConfirm: Bool) -> Bool {
         hasConfirm || state != .idle
@@ -587,7 +591,7 @@ struct OverlayRootView: View {
         let center = CGPoint(x: tip.x + Theme.Buddy.tipToCenter.width, y: tip.y + Theme.Buddy.tipToCenter.height)
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         let livingActive = model.state == .listening || model.state == .thinking || model.state == .working
-        let showOrb = model.hears == nil && Self.showsBuddyOrb(state: model.state, hasConfirm: model.confirm != nil)
+        let showOrb = Self.showsBuddyOrb(model)
         let isDraggablePill = model.hears != nil || Self.isPillDraggable(state: model.state, hasConfirm: model.confirm != nil)
 
         let hasPill = model.hears == nil ? onThisScreen : displayID == model.hearsDisplay
@@ -1011,7 +1015,7 @@ public final class OverlayController {
     }
 
     // Reconsider outstanding contacts on the existing display tick if a cursor is hidden,
-    // its screen goes away or the person takes it. No elapsed time can stand in for contact.
+    // its screen goes away or the person takes it.
     @MainActor var waitingForCursor: [ObjectIdentifier: () -> Void] = [:]
 
     @MainActor lazy var cursorWindow: (CGPoint) -> NSWindow? = { [weak self] point in

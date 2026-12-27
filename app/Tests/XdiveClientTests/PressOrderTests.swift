@@ -184,6 +184,78 @@ struct PressOrderTests {
         #expect(first.place.tip == point)
     }
 
+    enum MissingView: CaseIterable { case listening, noScreen, otherScreen, noFrame, covered, changed, stopped, taken }
+
+    @Test(arguments: MissingView.allCases)
+    func aMissingCursorNeverStrandsTheNextCommand(_ reason: MissingView) async throws {
+        let day = try LiveCursorsTests.Day(["AI"])
+        day.hear(LiveCursorsTests.Day.row("AI"))
+        if reason == .noScreen { day.cursors.away = LiveCursorsTests.screen.bounds }
+        else { day.pass(1) }
+        let cursor = try #require(day["AI"])
+        let overlay = OverlayController(model: BuddyModel(defaults: day.store), cursors: day.cursors)
+        let window = NSWindow(contentRect: LiveCursorsTests.screen.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        overlay.cursorWindow = { _ in window }
+        var config = SessionConfig()
+        config.mode = .drive
+        config.driveConsent = true
+        config.captureEnabled = false
+        let poster = RecordingPoster()
+        let session = ClientSession(config: config, overlay: overlay, poster: poster)
+        defer { session.halt(nack: nil) }
+        session.executor.desktop = { [] }
+        session.executor.pointerLocation = { (0, 0) }
+        session.executor.whoseWindow = { _ in nil }
+        session.executor.roomLies = { _ in false }
+        var display = FlightDispatchTests.display
+        if reason == .noScreen || reason == .otherScreen { display.x = 1600 }
+        session.latest = Mapping(shotW: 1512, shotH: 982, display: display)
+        var click = WireCommand(cmdID: "click", line: "click 300 100", mode: "drive")
+        if reason == .listening { overlay.model.hears = .init(words: "Listening") }
+        else { click.by = cursor.id }
+        var done = [String](), success = [Bool]()
+        session.events.commandDone = { cmd, out in done.append(cmd.cmd_id); success.append(out.ok) }
+        if reason == .changed {
+            click.frame_seq = 1
+            session.history.record(seq: 1, ts: session.clock.now() - 2, changedRect: nil)
+        }
+        session.queue = [click, WireCommand(cmdID: "next", line: "wait 10", mode: "drive")]
+        let start = BuddyModel.now
+        session.pump()
+        let hidden = reason == .listening || reason == .noScreen || reason == .otherScreen
+        if reason == .noScreen { #expect(cursor.here && cursor.screen == nil) }
+        if reason == .otherScreen {
+            #expect(cursor.here && cursor.place.tip.x > 1600 && cursor.screen?.contains(cursor.place.tip) == false)
+        }
+        #expect(overlay.waitingForCursor.isEmpty == hidden)
+        let contact = cursor.place.contact
+        if reason == .covered {
+            session.executor.targetApp = "Fixture"
+            session.executor.restrictClicksToTarget = true
+            session.executor.windowStack = { [StackedWindow(x: 0, y: 0, w: 1600, h: 1000, isTarget: false)] }
+        }
+        if reason == .changed { session.history.record(seq: 2, ts: session.clock.now(), changedRect: [290, 90, 20, 20]) }
+        if reason == .taken { cursor.place.contact = nil }
+        if reason == .stopped {
+            session.halt(nack: nil)
+            try await Task.sleep(for: .milliseconds(1100))
+            #expect(done.isEmpty)
+        } else {
+            await FlightDispatchTests().waitUntil(2) { done.count == 2 }
+            #expect(done == ["click", "next"])
+            #expect(success == [hidden || reason == .noFrame, true])
+            if !hidden { #expect(BuddyModel.now - start >= 0.95) }
+        }
+        contact?.seen = true
+        contact?.afterLayout?()
+        #expect(overlay.waitingForCursor.isEmpty)
+        session.work.sync {
+            #expect(poster.log.filter { $0.0.kind == .mouseDown }.count == (hidden || reason == .noFrame ? 1 : 0))
+        }
+    }
+
     /// A busy main thread can leave the view a frame behind the model. Deliberately
     /// withhold the view for longer than the entire timing budget, then mount it.
     @Test func delayedViewOwnsThePress() async throws {

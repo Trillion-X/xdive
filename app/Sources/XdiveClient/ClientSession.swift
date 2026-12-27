@@ -1817,9 +1817,8 @@ public final class ClientSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { whenKnown(tries: tries - 1, isComing: isComing, go) }
     }
 
-    /// Layout can return before SwiftUI has observed the new tip. Only the view that
-    /// drew this request may release input, unless the cursor is no longer visible.
-    @MainActor private func touch(_ cmd: WireCommand, at point: CGPoint?, then send: @escaping () -> Void) {
+    /// Give the view up to a second to draw this contact. A missing frame must not block the queue.
+    @MainActor private func touch(_ cmd: WireCommand, _ command: Command, at point: CGPoint?, then send: @escaping () -> Void) {
         guard let o = overlay else { return send() }
         let by = cmd.by
         let named = by.map { o.cursors.aim($0, at: point, touching: true) } == true
@@ -1829,8 +1828,8 @@ public final class ClientSession {
         if named, let by {
             guard let cursor = o.cursors.shown.first(where: { o.cursors.goes($0, by: by) }) else { return send() }
             visible = { [weak o, weak cursor] in
-                guard let o, let cursor else { return false }
-                return cursor.here && o.cursors.away != cursor.screen && o.cursors.shown.contains { $0 === cursor }
+                guard let o, let cursor, let screen = cursor.screen, screen.contains(point) else { return false }
+                return cursor.here && o.cursors.away != screen && o.cursors.shown.contains { $0 === cursor }
             }
             guard cursor.place.tip == point, visible() else { return send() }
             cursor.place.contact = request
@@ -1840,7 +1839,7 @@ public final class ClientSession {
             o.model.arrive(at: point)
             visible = { [weak model = o.model] in
                 guard let model else { return false }
-                return model.visible && !model.hideForCapture && OverlayRootView.showsBuddyOrb(state: model.state, hasConfirm: model.confirm != nil)
+                return model.visible && !model.hideForCapture && OverlayRootView.showsBuddyOrb(model)
             }
             guard visible() else { return send() }
             o.model.contact = request
@@ -1848,15 +1847,20 @@ public final class ClientSession {
         }
         guard let window = o.cursorWindow(point) else { return send() }
         let id = ObjectIdentifier(self)
+        let deadline = DispatchTime.now() + .seconds(1)
         o.waitingForCursor[id] = { [weak self, weak o] in
             guard let o else { return }
             let hidden = !visible() || o.cursorWindow(point) == nil
-            guard request.seen || hidden || !current() else { return }
+            guard request.seen || hidden || !current() || DispatchTime.now() >= deadline else { return }
             o.waitingForCursor[id] = nil
-            guard hidden || current() else {
-                // Another session took the same cursor before this frame could appear.
-                self?.finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
-                return
+            request.afterLayout = nil
+            guard let self, self.inFlight?.cmd_id == cmd.cmd_id else { return }
+            // Another session may have taken the cursor, or the picture may have changed while we waited.
+            if (!hidden && !current()) || command.point.map({ self.isStale(cmd.frame_seq, at: $0) }) == true {
+                return self.finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+            }
+            if let desktop = self.config.desktopID, !AIDesktops.shared.mayAct(on: desktop) {
+                return self.finish(cmd, ExecOutcome(ok: false, error: AIDesktops.personIsIn, via: "none"))
             }
             if request.seen { CATransaction.flush() }
             send()
@@ -1865,6 +1869,9 @@ public final class ClientSession {
         window.contentView?.displayIfNeeded()
         request.afterLayout = { [weak o] in o?.waitingForCursor[id]?() }
         o.waitingForCursor[id]?()
+        if request.afterLayout != nil {
+            DispatchQueue.main.asyncAfter(deadline: deadline) { [weak request] in request?.afterLayout?() }
+        }
     }
 
     private func refused(_ by: String?, _ words: String) {
@@ -1957,7 +1964,7 @@ public final class ClientSession {
         }
         let send = { [work] in work.async(execute: input) }
         if follows && !command.isShow && (point != nil || command.asAMove != nil) {
-            MainActor.assumeIsolated { touch(cmd, at: point, then: send) }
+            MainActor.assumeIsolated { touch(cmd, command, at: point, then: send) }
         } else { send() }
     }
 
