@@ -128,6 +128,38 @@ import Testing
         #expect(!lookup.isRunning)
     }
 
+
+    /// A service that hangs still runs and still holds its port, so a new line to it leads nowhere for good.
+    @Test func ourServiceThatHangsIsEndedAndStartedAgain() throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-hangs-\(UUID().uuidString).app", isDirectory: true)
+        let programs = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: app) }
+        // It takes every line and never says a word.
+        let service = programs.appendingPathComponent("xdive-daemon")
+        try Data("""
+        #!/bin/sh
+        while [ $# -gt 0 ]; do [ "$1" = --port ] && port=$2; shift; done
+        exec /usr/bin/nc -k -l 127.0.0.1 "$port"
+        """.utf8).write(to: service)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: service.path)
+        let b = BrainProcess()
+        b.install = BrainLaunch.Install(python: nil, root: nil)
+        b.bundlePath = app.path
+        b.logURL = scratchLog("hangs")
+        defer { b.stop() }
+        let port = freePort()
+        #expect(ensure(b, port: port, keys: { [:] }) == .started)
+        let first = try #require(b.process)
+        b.stillAnswers = { _, _ in true }
+        #expect(ensure(b, port: port, keys: { [:] }) == .started && b.process === first, "one that answers stays")
+        var asked: [Int] = []
+        b.stillAnswers = { asked.append($1); return false }
+        #expect(ensure(b, port: port, keys: { [:] }) == .started)
+        #expect(asked == [port] && b.process !== first && b.running && !first.isRunning)
+        #expect(b.listeningPort == port, "the next one gets the same port")
+    }
+
     @Test func userRunBrainGetsNoKeys() {
         let b = BrainProcess()
         b.isXdiveBrain = { _, _ in true }  // a xdive brain someone else started

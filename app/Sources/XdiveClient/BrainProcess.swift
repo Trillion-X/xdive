@@ -34,6 +34,11 @@ public final class BrainProcess {
     private var owner: (token: String, host: String, port: Int, requested: Int)?
     /// Is the program on host:port a xdive brain? Replaced in tests.
     public var isXdiveBrain: (String, Int) -> Bool = { BrainProcess.probe(host: $0, port: $1) }
+    /// Does the service we started still say something? While it hangs, it runs on and holds its port. It answers this at once, whatever
+    /// else it does, so three times five seconds of silence are not a busy moment. Replaced in tests.
+    public var stillAnswers: (String, Int) -> Bool = { host, port in
+        (0..<3).contains { _ in BrainProcess.probe(host: host, port: port, timeout: 5) }
+    }
     /// How many ports after the brain URL's port are tried when another
     /// program holds it (8766 to 8775 for the default 8765).
     public static let fallbackPorts = 10
