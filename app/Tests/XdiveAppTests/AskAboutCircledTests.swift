@@ -135,6 +135,17 @@ import Testing
         #expect(desk.told.map(\.actor) == ["present:Kai", "present:Kai"] && desk.told.last?.text.contains("“Send” (button) in Mail") == true)
     }
 
+    /// The bar says that xDive hears you. Its button takes the question back, and leaves everything else as it was.
+    @Test(arguments: [hold, always]) func closingTheMicrophoneTakesTheQuestionBack(_ mode: TalkMode) {
+        let desk = Desk(mode), wasListening = desk.state.listening
+        desk.state.talk(.keyDown)
+        desk.circle()
+        desk.state.overlay.model.onHangUp?()
+        #expect(!desk.state.overlay.hand.isHeld && desk.state.voiceCaptureMode != .turnDictate)
+        #expect(desk.state.listening == wasListening && desk.sent.contains { $0.type == "input.audio.cancel" })
+        #expect(desk.modes(EventType.inputAudioEnd).isEmpty, "nothing of it is written down")
+    }
+
     @Test func somebodyYouNeverWroteToIsOnlyProposed() async throws {
         let desk = Desk(Self.hold)
         desk.state.talk(.keyDown)

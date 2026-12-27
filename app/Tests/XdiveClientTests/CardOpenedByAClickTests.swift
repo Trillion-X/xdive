@@ -71,15 +71,31 @@ import XdiveCore
         glance.presentImmediately(actor: agent("Ada"), anchorRect: CGRect(x: 300, y: 300, width: 20, height: 20), expandMessage: true)
         defer { glance.dismissImmediately() }
         let card = try #require(glance.window)
+        var isSeen = true
+        glance.isSeen = { _ in isSeen }
         func goesUnseen(_ window: NSWindow) { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window) }
-        goesUnseen(card)
-        #expect(glance.isPresented, "it hears nobody")
         ActorHoverGlanceCard.hearing = ("agent:Ada", { stops += 1; return "call me" })
+        isSeen = false
         goesUnseen(NSWindow())
         #expect(glance.isPresented && stops == 0, "that was another window")
         goesUnseen(card)
         #expect(!glance.isPresented && stops == 1)
         #expect(ActorHoverGlanceCard.drafts["agent:Ada"] == "call me", "what they said is kept")
+    }
+
+    /// The microphone opens a moment after the press, or after macOS asked. By then the card may be hidden.
+    @Test func aMicrophoneThatOpensForAHiddenCardClosesAtOnce() {
+        var stops = 0
+        defer { ActorHoverGlanceCard.drafts = [:]; ActorHoverGlanceCard.hearing = nil }
+        let glance = ActorHoverGlanceController(dismissGraceMs: 200, captureSnapshot: { _, _ in nil })
+        glance.ordersPanelFront = false
+        glance.isSeen = { _ in false }
+        glance.presentImmediately(actor: agent("Ada"), anchorRect: CGRect(x: 300, y: 300, width: 20, height: 20), expandMessage: true)
+        defer { glance.dismissImmediately() }
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: glance.window)
+        #expect(glance.isPresented, "it hears nobody yet")
+        ActorHoverGlanceCard.hearing = ("agent:Ada", { stops += 1; return "" })
+        #expect(!glance.isPresented && stops == 1 && ActorHoverGlanceCard.hearing == nil)
     }
 
     @Test func escapeClosesItAndOtherKeysDoNot() {

@@ -571,6 +571,8 @@ import Testing
         #expect(state.current != nil && !view.showsBox)
         state.startTurnDictation()
         #expect(view.showsBox)
+        state.finishTurnDictation(autoSend: false)
+        #expect(PopoverView(state: state, initialInlineChatDraft: "Make it blue.").showsBox, "what they said waits there to be sent")
     }
 
     @Test func aFriendsRoomThatHearsThemIsShownUntilTheyCloseIt() {
@@ -583,6 +585,59 @@ import Testing
         state.overlay.model.onHangUp?()
         state.showWhoHears()
         #expect(!state.isHeardInRoom && state.overlay.model.hears == nil)
+        // An AI hears them at the same time: it says both, and closes both.
+        state.talk(with: ["ada"])
+        desk.tells("room:talks_with", ["ada"])
+        state.isHeardInRoom = true
+        state.showWhoHears()
+        #expect(state.overlay.model.hears == .init(who: ["ada"], words: "The room hears you. Ada hears you"))
+        state.setMicMuted(true)
+        state.showWhoHears()
+        #expect(state.overlay.model.hears == .init(words: "The room hears you"), "muted for the AIs only")
+        state.setMicMuted(false)
+        state.overlay.model.onHangUp?()
+        #expect(!state.isHeardInRoom && !desk.isListening)
+    }
+
+    /// Nobody can see behind a locked screen who hears them.
+    @Test func aLockedScreenClosesEveryMicrophone() {
+        let desk = desk(Self.always, clicked: []), state = desk.state
+        state.microphoneMayWorkAgain()
+        #expect(state.listening && desk.mic.isOpen)
+        state.isHeardInRoom = true
+        state.screenLocked(true)
+        #expect(!state.listening && !desk.mic.isOpen && !state.isHeardInRoom)
+        state.microphoneMayWorkAgain()
+        #expect(!desk.mic.isOpen, "the Mac woke, and is still locked")
+        state.screenLocked(false)
+        #expect(state.listening && desk.mic.isOpen, "it listens all the time again")
+
+        let live = self.desk()
+        #expect(live.state.live && live.mic.isOpen)
+        live.state.screenLocked(true)
+        #expect(!live.state.live && !live.mic.isOpen)
+        live.state.screenLocked(false)
+        live.state.showWhoHears()
+        #expect(!live.mic.isOpen && live.state.overlay.model.hears == .init(words: "Nobody hears you", isOpen: false), "they see it, and can go on")
+
+        let dictates = self.desk(clicked: [])
+        dictates.state.startTurnDictation()
+        dictates.state.screenLocked(true)
+        #expect(!dictates.mic.isOpen && dictates.types.last == EventType.inputAudioEnd, "what they had said is written down")
+    }
+
+    /// The panel they come back to has their words. Once they saw them there, no other panel gets them.
+    @Test func whatTheySawAgainDoesNotComeBackLater() {
+        let desk = desk(clicked: []), state = desk.state, panel = NSPanel()
+        nonisolated(unsafe) var isSeen = true
+        state.endsDictating(whenNobodySees: { [panel] }, isSeen: { _ in isSeen })
+        func turns(_ seen: Bool) { isSeen = seen; NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: panel) }
+        state.startTurnDictation()
+        turns(false)
+        state.handleRawSessionEnvelope(Envelope(type: "dictation.final", ts: 0, data: ["text": "Make it blue.", "auto_send": .bool(false)]))
+        state.boxShowsWhatWasSaid()
+        turns(true)
+        #expect(state.takeWhatWasLeft() == nil)
     }
 
     /// Hiding xdive hides its windows, and not what says that somebody hears them.

@@ -1220,6 +1220,7 @@ final class AppState: ObservableObject {
         setVoice(voice, of: actor.name)
         Task { @MainActor [weak self] in _ = await self?.postPeerIdentity(actor.canonicalKey ?? actor.id, ["voice": voice]) }
     }
+    func screenLocked(_ isLocked: Bool) {}
     func sendAgentVoices() { session?.setVoices(companion.agentVoices ?? [:]) }
 
     private func startIfAlwaysListening() {

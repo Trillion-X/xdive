@@ -2520,6 +2520,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     var ordersPanelFront = true
     var panelFrame: CGRect? { panel?.frame }
     var window: NSWindow? { panel }
+    var isSeen: (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }
 
     public func setVisibleToCapture(_ on: Bool) {
         _ = on
