@@ -718,6 +718,7 @@ dependencies = [
  "ort",
  "play-moments",
  "png",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
