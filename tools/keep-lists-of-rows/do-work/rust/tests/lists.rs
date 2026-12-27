@@ -672,17 +672,56 @@ fn two_hundred_random_changes_and_the_way_back() {
                 _ => ("also", json!({"row":ai,"into":group})),
             };
             if let Ok(done) = here.try_by("Ada", verb, args.clone()) {
-                if done.step.is_some() { past.push((before, verb, args)); }
+                if let Some(step) = done.step { past.push((step, before, here.shown(), verb, args)); }
             }
             here.check_places();
         }
-        while let Some((before, verb, args)) = past.pop() {
+        // All the way back, all the way forward again, and back once more.
+        for _ in 0..2 {
+            for (_, before, _, verb, args) in past.iter().rev() {
+                here.undo();
+                here.check_places();
+                assert_eq!(&here.shown(), before, "{verb} {args}");
+            }
+            for (step, _, after, verb, args) in &past {
+                assert_eq!(here.lists.redo(*step, "You").unwrap().step, Some(*step));
+                here.check_places();
+                assert_eq!(&here.shown(), after, "again: {verb} {args}");
+            }
+        }
+        while !here.lists.steps().is_empty() {
             here.undo();
-            here.check_places();
-            assert_eq!(here.shown(), before, "{verb} {args}");
         }
         assert!(here.lists.lists().is_empty());
     }
+}
+
+#[test]
+fn a_group_dropped_into_another_goes_back_and_in_again() {
+    let mut here = Here::new("redo", &["a", "b", "c", "d"]);
+    let desk = here.call("group", json!({ "rows": ["ai:a", "ai:b"], "name": "Desk" })).made.remove(0);
+    let room = here.call("group", json!({ "rows": ["ai:c"], "name": "Room" })).made.remove(0);
+    let before = here.reads();
+    let team = here.call("move", json!({ "row": desk, "into": room })).step.unwrap();
+    let one = here.call("move", json!({ "row": "ai:d", "into": room })).step.unwrap();
+    let after = here.reads();
+    assert_eq!(after, ["Room", "  c", "  Desk", "    a", "    b", "  d"]);
+    here.lists.undo(Some(one), None, "You").unwrap();
+    here.lists.undo(Some(team), None, "You").unwrap();
+    assert_eq!(here.reads(), before);
+    // Closed and opened in between.
+    here.reopen();
+    assert_eq!(here.lists.redo(team, "You").unwrap().says, "You moved “Desk” into “Room”");
+    here.lists.redo(one, "You").unwrap();
+    assert_eq!(here.reads(), after);
+    assert_eq!(here.lists.steps().len(), 4, "they are the steps they were");
+    assert_eq!(here.lists.redo(one, "You").unwrap_err(), "That step can't be done again.");
+    // What somebody changed since stays as they left it.
+    here.lists.undo(Some(one), None, "You").unwrap();
+    here.call("move", json!({ "row": "ai:d", "into": desk }));
+    let theirs = here.reads();
+    here.lists.redo(one, "You").unwrap();
+    assert_eq!(here.reads(), theirs);
 }
 
 #[test]

@@ -175,14 +175,12 @@ struct TeammatesView: View {
         if !visible.isEmpty {
             let ais = memory.keyed(visible)
             VStack(alignment: .leading, spacing: Theme.Space.s8) {
-                if let step = list.theirStep {
-                    TheirStepLine(says: step.says) { list.undoTheirStep() }.transition(.opacity)
-                }
                 if let fitting = list.fitting {
                     AIFitting(list: list, fitting: fitting, ais: ais, faces: memory.faces(for: ais.map(\.actor))).transition(.opacity)
                 } else {
                     AIRooms(list: list, ais: here(ais), width: width, hidesEmpty: isFiltered, memory: memory, hands: hands).transition(.opacity)
                 }
+                AIListLine(list)
             }
             .onAppear { list.takeFirst = { if let first = memory.order.first { press(first) } } }
             .onChange(of: visible, initial: true) { _, next in list.know(memory.keyed(next).map(\.actor)) }

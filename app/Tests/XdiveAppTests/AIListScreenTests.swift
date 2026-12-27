@@ -312,13 +312,17 @@ private final class PretendMic: MicrophoneStreaming {
         return from
     }
 
-    /// Along a straight line, as a hand would.
-    func drag(from: CGPoint, to: CGPoint, steps: Int = 24) async throws {
+    /// Along a straight line, as a hand would, and where that ends. The menu hangs from its top and grows a line longer on
+    /// the way, and a window counts from its bottom.
+    @discardableResult
+    func drag(from: CGPoint, to: CGPoint, steps: Int = 24) async throws -> CGPoint {
+        let height = window.frame.height
         for step in 1...steps {
             let share = CGFloat(step) / CGFloat(steps)
-            try mouse(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share))
+            try mouse(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share + window.frame.height - height))
             try await wait(8)
         }
+        return CGPoint(x: to.x, y: to.y + window.frame.height - height)
     }
 
     /// Takes one and goes with it to another. On the way the others move, so it looks again where that one is now.
@@ -326,17 +330,15 @@ private final class PretendMic: MicrophoneStreaming {
     func carry(_ id: String, to target: String, _ share: CGFloat = 0.5) async throws -> CGPoint {
         let from = try await take(id)
         let first = try point(target, share)
-        try await drag(from: from, to: first)
+        var at = try await drag(from: from, to: first)
         let held = [list.names, list.lines].compactMap { $0.now?.id }
         let areas = listening.map { $0.convert($0.visibleRect, to: nil) }
         try #require(held == [id], "Pressed at \(from) in \(areas)")
-        var at = first
         for _ in 0..<3 {
             try await wait(60)
             let now = try point(target, share)
             if abs(now.x - at.x) + abs(now.y - at.y) < 1 { break }
-            try await drag(from: at, to: now, steps: 8)
-            at = now
+            at = try await drag(from: at, to: now, steps: 8)
         }
         return at
     }
@@ -732,9 +734,9 @@ extension ActorListScrollTests {
         let stage = try await Stage(Made.ais(10)) { twoGroups($0) }
         defer { stage.close() }
         let from = try stage.face(4)
-        let to = try stage.point("g101")
+        var to = try stage.point("g101")
         try stage.mouse(.leftMouseDown, from)
-        try await stage.drag(from: from, to: to)
+        to = try await stage.drag(from: from, to: to)
         let held = try #require(stage.list.names.now)
         #expect(held.isGuest && held.id == key(4) && held.lit == "g101")
         try await stage.letGo(to)
@@ -747,8 +749,8 @@ extension ActorListScrollTests {
         let stage = try await Stage(Made.ais(8))
         defer { stage.close() }
         let from = try await stage.take(key(0))
-        let to = try stage.point(key(2), 0.9)
-        try await stage.drag(from: from, to: to)
+        var to = try stage.point(key(2), 0.9)
+        to = try await stage.drag(from: from, to: to)
         #expect(stage.list.names.isDragging)
         try await stage.letGo(to)
         #expect(stage.list.names.now == nil)
@@ -773,8 +775,8 @@ extension ActorListScrollTests {
         let stage = try await Stage(Made.ais(8))
         defer { stage.close() }
         let from = try await stage.take(key(0))
-        let to = try stage.point(key(1))
-        try await stage.drag(from: from, to: to)
+        var to = try stage.point(key(1))
+        to = try await stage.drag(from: from, to: to)
         // A busy Mac takes longer for the way than the pointer has to rest.
         if isAlone { #expect(stage.list.names.now?.lit == nil, "only passing lights nothing") }
         try await stage.wait(700)
@@ -969,6 +971,77 @@ extension ActorListScrollTests {
         await stage.list.settled()
         try await stage.wait(700)
         try stage.picture("undo-\(side)")
+    }
+
+    @Test(arguments: [false, true]) func aGroupDroppedIntoAnotherSaysSoAndGoesBack(_ dark: Bool) async throws {
+        let side = dark ? "dark" : "light"
+        let stage = try await Stage(Made.ais(14), dark: dark) { twoGroups($0) }
+        defer { stage.close() }
+        let before = order(stage)
+        let to = try await stage.carry("g100", to: "g101")
+        try await stage.wait(900)
+        let one = stage.list.name(of: try #require(stage.list.arrangement.row("g101")))
+        #expect(stage.list.landing == "Into “\(one)”, still a group of its own")
+        try stage.picture("list-into-a-group-\(side)")
+        try await stage.letGo(to)
+        #expect(stage.list.landing == nil && stage.list.arrangement.row("g100")?.parent == "g101")
+        let after = order(stage)
+        #expect(stage.list.lastStep != nil)
+        try await stage.wait(700)
+        try stage.picture("list-went-in-\(side)")
+        #expect(stage.list.takeBack())
+        await stage.list.settled()
+        #expect(order(stage) == before && stage.list.lastStep == nil)
+        #expect(stage.list.takeBack(again: true))
+        await stage.list.settled()
+        #expect(order(stage) == after)
+    }
+
+    @Test(arguments: [false, true]) func underALongListTheLineIsStillThere(_ dark: Bool) async throws {
+        let side = dark ? "dark" : "light"
+        let stage = try await Stage(Made.ais(40), dark: dark) { twoGroups($0) }
+        defer { stage.close() }
+        let height = stage.window.frame.height
+        let to = try await stage.carry("g100", to: "g101")
+        try await stage.wait(900)
+        try stage.picture("long-into-a-group-\(side)")
+        #expect(stage.list.landing != nil && stage.window.frame.height == height, "the list gives way, the menu stays as tall")
+        try await stage.letGo(to)
+        try await stage.wait(700)
+        try stage.picture("long-went-in-\(side)")
+        #expect(stage.list.lastStep != nil && stage.window.frame.height <= height)
+    }
+
+    @Test func commandZIsForWhatIsNewest() throws {
+        let panel = PopoverPanel(contentRect: CGRect(x: 0, y: 0, width: 200, height: 80), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        let text = NSTextView(frame: CGRect(x: 0, y: 0, width: 200, height: 80))
+        text.allowsUndo = true
+        panel.contentView = text
+        panel.makeFirstResponder(text)
+        var heard: [Bool] = []
+        panel.onTakeBack = { heard.append($0); return true }
+        func press(_ keys: NSEvent.ModifierFlags) throws -> Bool {
+            let letter = keys.contains(.shift) ? "Z" : "z"
+            return panel.performKeyEquivalent(with: try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: keys, timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: 6
+            )))
+        }
+        #expect(try press(.command) && press([.command, .shift]) && heard == [false, true])
+        // Typed since: that is the field's own.
+        text.insertText("hello", replacementRange: NSRange(location: 0, length: 0))
+        #expect(text.undoManager?.canUndo == true)
+        _ = try press(.command)
+        #expect(heard.count == 2)
+        // The list changed after that.
+        panel.forgetsWhatWasTyped()
+        #expect(try press([.command, .capsLock]) && heard == [false, true, false] && text.string == "hello")
+        text.insertText("!", replacementRange: NSRange(location: 5, length: 0))
+        _ = try press(.command)
+        #expect(heard.count == 3, "what is typed next is the newest again")
+        #expect(try !press([.command, .option]) && heard.count == 3)
     }
 
     @Test(arguments: [false, true]) func picturesOfNestedGroups(_ dark: Bool) async throws {

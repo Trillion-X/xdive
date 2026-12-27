@@ -113,7 +113,24 @@ final class PopoverPanel: ScreenLookTopPinnedPanel {
             onDismiss?()
             return true
         }
+        let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.charactersIgnoringModifiers?.lowercased() == "z", keys == .command || keys == [.command, .shift] {
+            let again = keys.contains(.shift)
+            let isText = again ? whatWasTyped?.canRedo : whatWasTyped?.canUndo
+            if isText != true, onTakeBack?(again) == true { return true }
+        }
         return super.performKeyEquivalent(with: event)
+    }
+
+    /// Takes back what was done last in the panel, or does it again. False when there is nothing.
+    var onTakeBack: ((_ again: Bool) -> Bool)?
+
+    private var whatWasTyped: UndoManager? { (firstResponder as? NSTextView)?.undoManager ?? undoManager }
+
+    /// Something else is the newest thing now: from here on only what is typed after it comes before it.
+    func forgetsWhatWasTyped() {
+        (firstResponder as? NSTextView)?.breakUndoCoalescing()
+        whatWasTyped?.removeAllActions()
     }
 }
 
@@ -618,6 +635,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.appearance = state.appearanceMode.nsAppearance
         panel.setAccessibilityLabel("xdive popover")
         panel.onDismiss = { [weak self] in self?.closePopover() }
+        panel.onTakeBack = { [weak self] again in MainActor.assumeIsolated { self?.state.aiList.takeBack(again: again) ?? false } }
+        MainActor.assumeIsolated { state.aiList.onChange = { [weak panel] in panel?.forgetsWhatWasTyped() } }
         panel.onUserDragMoved = { [weak self] in self?.handleFloatingPanelDragMoved() }
         panel.onUserDragEnded = { [weak self] in self?.handleFloatingPanelDragEnded() }
         panel.topPinnedFrameAdjuster = { [weak self, weak panel] proposed in
