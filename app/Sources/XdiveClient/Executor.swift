@@ -954,12 +954,12 @@ public final class Executor {
         // A point describes where inside a window, never whose window it is.
         var aimed = self.aimed
         if desktop == nil, aimed == nil {
-            if let last = recent[actingChat] {
-                guard identity(last.process.pid) == last.process, let window = windowByID(last.process.pid, last.number),
-                      targetApp == nil || targetApp.flatMap(programOf) == window.pid else { return fail(Self.nameFirst) }
+            if let last = recent[actingChat], identity(last.process.pid) == last.process, let window = windowByID(last.process.pid, last.number),
+               targetApp == nil || targetApp.flatMap(programOf) == window.pid {
                 aimed = window
-            } else if targetApp == nil || targetOwner != nil && targetOwner != actingChat {
-                return fail(Self.nameFirst)
+            } else {
+                recent[actingChat] = nil  // a window that is gone must not shut this chat out of the app chosen for it
+                if targetApp == nil || targetOwner != nil && targetOwner != actingChat { return fail(Self.nameFirst) }
             }
         }
         guard let pid = aimed?.pid ?? targetPID(at: cursor) else { return fail("no_target_app") }

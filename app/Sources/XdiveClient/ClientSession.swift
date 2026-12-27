@@ -751,9 +751,15 @@ public final class ClientSession {
     }
 
     /// Where clicks and keys may go, in a dry run too.
-    private func keepHandsInTheApp() {
-        (executor.targetApp, simulation.targetApp) = (config.onlyApp, config.onlyApp)
-        executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.onlyApp)
+    private func keepHandsInTheApp() { handsKept()() }
+
+    /// The same for the queue of the steps: what holds now is read here, and applied there.
+    private func handsKept() -> () -> Void {
+        let app = config.onlyApp, restricts = config.captureMode.restrictsClicks(targetApp: app)
+        return { [executor, simulation] in
+            (executor.targetApp, simulation.targetApp) = (app, app)
+            executor.restrictClicksToTarget = restricts
+        }
     }
 
     func applySessionConfigure(_ asked: SessionConfigure) {
@@ -805,13 +811,18 @@ public final class ClientSession {
             config.captureMode = parsed
             captureNeedsRestart = true
         }
-        work.sync {
-            if c.clear_target_app == true || c.target_app?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
-                executor.releaseAll()
-                executor.forgetWindows()
-                executor.targetOwner = c.clear_target_app == true ? nil : c.actor_session
+        let clears = c.clear_target_app == true, chooses = c.target_app?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        if clears || chooses || c.capture_mode != nil {
+            // In line behind a step that still runs, and before the next one: the screen never waits for it.
+            let keep = handsKept(), owner = clears ? nil : c.actor_session
+            work.async { [executor] in
+                if clears || chooses {
+                    executor.releaseAll()
+                    executor.forgetWindows()
+                    executor.targetOwner = owner
+                }
+                keep()
             }
-            keepHandsInTheApp()
         }
         if captureNeedsRestart, config.captureEnabled {
             lastCaptureFailure = nil

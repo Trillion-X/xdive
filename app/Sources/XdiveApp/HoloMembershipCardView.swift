@@ -671,8 +671,7 @@ struct MembershipCardSheet: View {
                             ScreenLookTactileButton(
                                 title: actionTitle,
                                 symbol: effectiveState == .notAMember ? "arrow.up.right" : (effectiveState == .waitingForBrowser ? nil : "globe"),
-                                variant: effectiveState == .waitingForBrowser || effectiveState == .notAMember ? .secondary : .primary,
-                                isBusy: effectiveState == .waitingForBrowser && !isStatic
+                                variant: effectiveState == .waitingForBrowser || effectiveState == .notAMember ? .secondary : .primary
                             ) {
                                 runEthosStateAction(liveAuth)
                             }

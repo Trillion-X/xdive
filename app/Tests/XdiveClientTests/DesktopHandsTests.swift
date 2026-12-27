@@ -95,6 +95,7 @@ extension Executor {
         executor.programOf = { _ in Executor.madeUpApp }
         let choose = #"{"target_app":"Mail","actor_session":"one"}"#
         try session.applySessionConfigure(JSONDecoder().decode(SessionConfigure.self, from: Data(choose.utf8)))
+        session.work.sync {}
         func press(_ chat: String) -> ExecOutcome {
             let command = Command.press(keys: ["a"])
             return executor.inItsWindow(command, mapping: mapping, by: chat) { executor.execute(command, mapping: mapping) }
@@ -103,7 +104,43 @@ extension Executor {
         #expect(press("one").ok && !poster.log.isEmpty)
         poster.clear()
         try session.applySessionConfigure(JSONDecoder().decode(SessionConfigure.self, from: Data(#"{"clear_target_app":true}"#.utf8)))
+        session.work.sync {}
         #expect(press("one").error == nameFirst && poster.log.isEmpty)
+    }
+
+    /// A window closes while its chat works in the one app chosen for it: the next step goes on in that app.
+    @Test func aClosedWindowDoesNotShutItsChatOutOfTheChosenApp() {
+        let (executor, poster, _) = hands(front: 1, pause: 9)
+        executor.desktop = nil
+        executor.aimAtAMadeUpApp()
+        executor.targetOwner = "one"
+        var open: Executor.BackgroundWindow? = .init(pid: Executor.madeUpApp, wid: 78, bounds: its.bounds)
+        executor.hasWindow = { _ in true }
+        executor.windowWithKeys = { _ in open }
+        executor.windowByID = { _, wid in open.flatMap { $0.wid == wid ? $0 : nil } }
+        executor.identity = { ProcessIdentity(pid: $0, startSec: 1, startUsec: 0) }
+        let key = Command.press(keys: ["a"])
+        func press(_ chat: String) -> ExecOutcome { executor.inItsWindow(key, mapping: mapping, by: chat) { executor.execute(key, mapping: mapping) } }
+        #expect(press("one").ok)
+        open = .init(pid: Executor.madeUpApp, wid: 79, bounds: its.bounds)
+        poster.clear()
+        #expect(press("one").ok && !poster.log.isEmpty)
+        poster.clear()
+        #expect(press("two").error == nameFirst && poster.log.isEmpty)
+    }
+
+    /// An AI chooses an app while the step of another one still runs: the app's own thread goes on.
+    @MainActor @Test func choosingAnAppNeverWaitsForAStepThatRuns() throws {
+        var config = SessionConfig()
+        config.captureEnabled = false
+        let session = ClientSession(config: config, overlay: nil, poster: RecordingPoster()), step = DispatchSemaphore(value: 0)
+        session.work.async { _ = step.wait(timeout: .now() + 3) }
+        let began = Date()
+        try session.applySessionConfigure(JSONDecoder().decode(SessionConfigure.self, from: Data(#"{"target_app":"Mail","actor_session":"one"}"#.utf8)))
+        #expect(Date().timeIntervalSince(began) < 1.5)
+        step.signal()
+        session.work.sync {}
+        #expect(session.executor.targetApp == "Mail" && session.executor.targetOwner == "one")
     }
 
     @Test func onlyTheSameChatCanContinueInTheNamedWindow() {

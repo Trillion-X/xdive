@@ -153,8 +153,7 @@ struct EthosMembershipRow: View {
                 ScreenLookTactileButton(
                     title: actionTitle,
                     symbol: symbol,
-                    variant: auth.state == .waitingForBrowser ? .subtle : .secondary,
-                    isBusy: auth.state == .waitingForBrowser && !staticSnapshot
+                    variant: auth.state == .waitingForBrowser ? .subtle : .secondary
                 ) { runEthosStateAction(auth, hostActor: hostActor) }
             }
         }
