@@ -47,6 +47,23 @@ import WebKit
         #expect(Executor(mode: .background).whoHasTheKeys() != getpid())
     }
 
+    /// Then nobody knows who gets what is typed, and it can be a password app.
+    @Test func whileMainCannotSayWhoHasTheKeysNothingIsTyped() async throws {
+        let window = window(with: NSTextField(string: ""))
+        defer { window.close() }
+        try #require(NSApp.keyWindow === window)
+        let typed = Task.detached { () -> (ok: Bool, sent: Int) in
+            let poster = RecordingPoster(), hands = Executor(mode: .drive, poster: poster)
+            hands.isClosed = { $0 == 7 }
+            hands.frontmostPID = { 8 }
+            let out = hands.execute(.type(text: "hi"), mapping: CoordinateMapping(imageWidth: 100, imageHeight: 100, displayWidth: 100, displayHeight: 100))
+            return (out.ok, poster.log.count)
+        }
+        Thread.sleep(forTimeInterval: 1)  // main is busy
+        let (ok, sent) = await typed.value
+        #expect(!ok && sent == 0, "\(sent) pieces went out")
+    }
+
     @Test func whenMainHasNoTimeNobodyWaitsLongAndNothingHappensLater() async throws {
         nonisolated(unsafe) var isDone = false
         let asks = Task.detached { () -> (String, Double) in

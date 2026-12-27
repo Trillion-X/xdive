@@ -1785,6 +1785,20 @@ mod voice_stack_tests {
         serve.join().unwrap();
     }
 
+    /// Whoever takes the name of a server that was removed must not get its key.
+    #[test]
+    fn the_key_of_a_removed_server_is_forgotten_at_once() {
+        std::env::set_var("BYO_API_KEY_REMOVED_T6", "for-the-first-one");
+        thinks_with::take_the_keys_of_servers();
+        let rt = test_runtime("removed-key");
+        let row = |v: Value| v.as_object().unwrap().clone();
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "removed-t6", "base_url": "https://good.example.com/v1", "has_key": true })), true).unwrap();
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "REMOVED_T6", "remove": true })), true).unwrap();
+        assert_eq!(thinks_with::saved_key("BYO_API_KEY_REMOVED_T6").as_deref(), Some("for-the-first-one"), "nobody of that name was there to remove");
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "removed-t6", "remove": true })), true).unwrap();
+        assert_eq!(thinks_with::saved_key("BYO_API_KEY_REMOVED_T6"), None);
+    }
+
     #[test]
     fn custom_hearing_uses_the_real_registry_even_after_a_restart() {
         let rt = test_runtime("hearing");

@@ -436,6 +436,12 @@ pub(super) fn key_name_of_server(id: &str) -> String {
 
 pub(crate) const KEY_OF_A_SERVER: &str = "BYO_API_KEY_";
 
+pub fn take_the_keys_of_servers() {}
+
+pub(super) fn saved_key(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
 /// The person's own server, ready to be saved. An AI can only add one that runs on this Mac, and that one never gets a key.
 pub fn own_server(row: &Map<String, Value>, by_person: bool) -> Result<Map<String, Value>, String> {
     let kept: Map<String, Value> =

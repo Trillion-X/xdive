@@ -1257,3 +1257,14 @@ fn an_ai_of_a_chat_that_runs_already_comes_by_a_command_and_stays() {
     handle.stop();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Whatever program the service starts gets what stands in the service's own environment.
+#[test]
+fn the_keys_of_a_persons_servers_leave_the_environment_when_the_service_starts() {
+    std::env::set_var("BYO_API_KEY_XDIVE_T5", "for-xdive-alone");
+    let dir = temp_dir("keys");
+    let mut handle = start_daemon(&dir);
+    assert!(std::env::var_os("BYO_API_KEY_XDIVE_T5").is_none(), "every program it starts would get it");
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
