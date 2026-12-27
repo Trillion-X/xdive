@@ -2368,7 +2368,6 @@ final class ActorHoverGlancePanel: NSPanel, TooltipBoundary {
         hasShadow = true
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        ignoresMouseEvents = false
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         sharingType = .readOnly
         setAccessibilityIdentifier("xdive.actorHoverGlancePanel")
