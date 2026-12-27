@@ -781,7 +781,7 @@ final class AppState: ObservableObject {
     /// Who hears, speaks and thinks, for every page that shows it.
     @MainActor lazy var voiceStack: VoiceStackStore = {
         let store = VoiceStackStore()
-        store.authToken = { [weak self] in self?.brain.ownerToken(for: ScreenLayerHostController.daemonURL()) }
+        store.ownerConnection = { [weak self] in self?.brain.ownerConnection(for: $0) }
         store.onGoesTo = { [weak self] in self?.hear(goesTo: $0) }
         store.onLiveChange = { [weak self] in self?.liveVoiceChanged(goesTo: $0) }
         return store

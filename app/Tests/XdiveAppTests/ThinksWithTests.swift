@@ -78,7 +78,7 @@ import Testing
             }
         }
         let store = VoiceStackStore(daemonBaseURL: service.url)
-        store.authToken = { "made-up-token" }
+        store.ownerConnection = { ($0, "made-up-token") }
         await store.refresh()
         #expect(store.snapshot?.active.thinks_with?.name == "Claude Haiku 5.5")  // known before anybody is asked for a list
         await store.refreshThinkers()

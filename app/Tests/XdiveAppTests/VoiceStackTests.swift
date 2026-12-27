@@ -69,6 +69,20 @@ import Testing
         }
     }
 
+    @Test func voiceSettingsFollowTheServiceWhenItMoves() async throws {
+        let old = try MadeUpService { _ in (200, Self.answer()) }
+        let moved = try MadeUpService { _ in (200, Self.answer(hears: "scribe")) }
+        let store = VoiceStackStore(daemonBaseURL: old.url)
+        await store.refresh()
+        store.ownerConnection = { _ in (moved.url, "test-token") }
+        await store.refresh()
+        #expect(store.snapshot?.picked(.hearing) == "scribe")
+        await store.update(["stt_engine_id": "scribe"])
+        #expect(old.questions.map(\.token) == [nil])
+        #expect(moved.questions.map(\.line) == ["GET /api/voice-stack", "POST /api/voice-stack"])
+        #expect(moved.questions.allSatisfy { $0.token == "Bearer test-token" })
+    }
+
     @Test func aPickReachesTheServiceAndWhoGetsWhatFollows() async throws {
         let service = try MadeUpService { question in
             question.line.hasPrefix("GET") ? (200, Self.answer()) : (200, Self.answer(hears: "scribe", goesTo: #"{"voice": "ElevenLabs"}"#))

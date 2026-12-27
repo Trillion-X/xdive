@@ -90,11 +90,7 @@ public final class BrainProcess {
     /// brain this object started and it still runs; never for a remote brain
     /// or one someone else started.
     public func ownerToken(for brainURL: URL) -> String? {
-        guard running, let ep = BrainLaunch.localEndpoint(brainURL.absoluteString) else { return nil }
-        tokenLock.lock()
-        defer { tokenLock.unlock() }
-        guard let o = owner, o.host == ep.host, o.port == ep.port || o.requested == ep.port else { return nil }
-        return o.token
+        ownerConnection(for: brainURL)?.token
     }
 
     /// The session URL and owner token for the brain this object started:
@@ -102,12 +98,15 @@ public final class BrainProcess {
     /// "localhost"), so the name cannot resolve to another listener such
     /// as one on [::1] that would relay the proof. nil for any other brain.
     public func ownerConnection(for brainURL: URL) -> (url: URL, token: String)? {
-        guard let token = ownerToken(for: brainURL), let ep = BrainLaunch.localEndpoint(brainURL.absoluteString),
+        // A restart must never pair the old token with a different port.
+        guard let ep = BrainLaunch.localEndpoint(brainURL.absoluteString),
+              let own = tokenLock.withLock({ running ? owner : nil }),
+              own.host == ep.host, own.port == ep.port || own.requested == ep.port,
               var c = URLComponents(url: brainURL, resolvingAgainstBaseURL: false) else { return nil }
-        c.percentEncodedHost = ep.host.contains(":") ? "[\(ep.host)]" : ep.host
-        c.port = listeningPort ?? ep.port
+        c.percentEncodedHost = own.host.contains(":") ? "[\(own.host)]" : own.host
+        c.port = own.port
         guard let url = c.url else { return nil }
-        return (url, token)
+        return (url, own.token)
     }
 
     /// Where the brain this object started listens, while it runs.

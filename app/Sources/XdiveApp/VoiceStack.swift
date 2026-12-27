@@ -139,18 +139,18 @@ final class VoiceStackStore: ObservableObject {
     @Published private(set) var errorMessage: String?
 
     /// Shows the service that it is the person's own app that asks.
-    var authToken: () -> String? = { nil }
+    var ownerConnection: (URL) -> (url: URL, token: String)? = { _ in nil }
     /// Told after every answer: whatever changes here can change who gets something.
     var onGoesTo: (Disclosure.GoesTo) -> Void = { _ in }
     var onLiveChange: ((Disclosure.GoesTo) -> Void)?
     private var lastChange: Task<String?, Never>?
     private var revision = 0
-    private let endpointURL: URL
+    private let daemonBaseURL: URL?
     private let session: URLSession
 
     /// `thinkers`: a made-up list, for tests and pictures.
     init(daemonBaseURL: URL? = nil, thinkers: ThinksWith? = nil) {
-        endpointURL = (daemonBaseURL ?? ScreenLayerHostController.daemonURL()).appendingPathComponent("api/voice-stack")
+        self.daemonBaseURL = daemonBaseURL
         self.thinkers = thinkers
         let cfg = URLSessionConfiguration.ephemeral
         cfg.connectionProxyDictionary = [:]
@@ -162,10 +162,13 @@ final class VoiceStackStore: ObservableObject {
 
     /// Asks the service. When it can't do something, its own words say why.
     private func ask<Answer: Decodable>(_ path: String = "", _ body: [String: Any?]? = nil) async -> Answer? {
+        let base = daemonBaseURL ?? ScreenLayerHostController.daemonURL()
+        let own = ownerConnection(base)
+        let endpointURL = (own?.url ?? base).appendingPathComponent("api/voice-stack")
         var request = URLRequest(url: path.isEmpty ? endpointURL : endpointURL.appendingPathComponent(path))
         // The service waits up to 5 seconds for a company, and up to 25 for a server it tries.
         request.timeoutInterval = path == "register" ? 40 : 8
-        if let token = authToken()?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+        if let token = own?.token.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         if let body {
