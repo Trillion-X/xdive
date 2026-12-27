@@ -41,7 +41,7 @@ struct HoverCardFullSizeTests {
         /// How tall the card is drawn.
         let height: CGFloat
         var screenTop: CGFloat { panel.maxY - inset }
-        /// All of the card is inside its panel, with the room for its shadow below.
+        /// All of the card is inside its panel, and the shadow lies outside it.
         var isWhole: Bool { abs(panel.height - height) <= 1.5 }
     }
 
@@ -61,6 +61,25 @@ struct HoverCardFullSizeTests {
         let solid = (0 ..< picture.pixelsHigh).filter { (picture.colorAt(x: column, y: $0)?.alphaComponent ?? 0) > 0.85 }
         let first = try #require(solid.first, "nothing of the card is drawn"), last = try #require(solid.last)
         return Drawn(panel: panel.frame, inset: CGFloat(first) / scale, height: CGFloat(last - first + 1) / scale)
+    }
+
+    /// Whether the card is drawn right into a lower corner of its window. Its own corners are round.
+    static func isCutOff(_ glance: ActorHoverGlanceController) throws -> Bool {
+        let panel = try cardPanel(of: glance)
+        let view = try #require(panel.contentView)
+        let picture = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: picture)
+        return (picture.colorAt(x: 1, y: picture.pixelsHigh - 2)?.alphaComponent ?? 0) > 0.5
+    }
+
+    /// The card once its window has followed it.
+    static func arrived(_ glance: ActorHoverGlanceController) async throws -> Drawn {
+        for _ in 0 ..< 60 {
+            let card = try drawn(glance)
+            if card.isWhole { return card }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return try drawn(glance)
     }
 
     static func settleCard(_ glance: ActorHoverGlanceController) async throws {
@@ -154,6 +173,51 @@ struct HoverCardFullSizeTests {
         }
     }
 
+    /// In a small room the button beside an AI lies next to its card. A clear border around the card once took the click
+    /// on it, and kept the card open while the pointer rested there.
+    @Test func whatLiesBesideTheCardIsNotTheCard() async throws {
+        _ = NSApplication.shared
+        let glance = try Self.controller(picturesAfter: .milliseconds(20))
+        defer { glance.dismissImmediately() }
+        let chip = try Self.anchor(1)
+        try await Self.rest(glance, on: Self.agents[0], anchor: chip)
+        try await Self.settleCard(glance)
+        let panel = try Self.cardPanel(of: glance)
+        #expect(panel.animationBehavior == .none, "the card comes at its actual size")
+        let card = try Self.drawn(glance), mainH = CGDisplayBounds(CGMainDisplayID()).height
+        #expect(card.isWhole)
+        #expect(card.panel.maxY <= mainH - chip.maxY, "its window ends below its AI: \(card.panel), \(chip)")
+        #expect(card.panel.width <= ActorHoverGlanceCard.maxWidth + 1,
+                "and is no wider than the card: \(card.panel.width)")
+    }
+
+    /// When its message box closes, the card gets smaller. Its corners are round all the way there.
+    @Test func aCardThatGetsSmallerIsNeverCutOff() async throws {
+        _ = NSApplication.shared
+        try await Theme.Motion.$reduceInTest.withValue(false) { try await watchACardGetSmaller() }
+    }
+
+    private func watchACardGetSmaller() async throws {
+        let glance = try Self.controller(picturesAfter: .milliseconds(20))
+        defer { glance.dismissImmediately() }
+        try await Self.rest(glance, on: Self.agents[0], anchor: try Self.anchor(1))
+        glance.state.messageExpanded = true
+        try await Self.settleCard(glance)
+        let tall = try await Self.arrived(glance)
+        glance.state.messageExpanded = false
+        var heights: [CGFloat] = [], cut = 0
+        for _ in 0 ..< 60 {
+            let step = try Self.drawn(glance)
+            if heights.last != step.height { heights.append(step.height) }
+            if try Self.isCutOff(glance) { cut += 1 }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let small = try await Self.arrived(glance)
+        print("MEASURED getting smaller: \(tall.height) -> \(small.height), on the way \(heights), cut off in \(cut) of 60 looks")
+        #expect(tall.isWhole && small.isWhole && tall.height > small.height + 40)
+        #expect(cut == 0)
+    }
+
     /// A window that turns out to show nothing gives its place back, and the next time the card knows.
     @Test func aWindowWithNothingToShowKeepsNoPlace() async throws {
         _ = NSApplication.shared
@@ -165,7 +229,7 @@ struct HoverCardFullSizeTests {
         let hoped = try Self.drawn(glance)
         for _ in 0 ..< 250 where glance.state.awaitsPicture { try await Task.sleep(for: .milliseconds(20)) }
         try await Self.settleCard(glance)
-        let without = try Self.drawn(glance)
+        let without = try await Self.arrived(glance)
         #expect(hoped.height > without.height + 100 && without.isWhole)
         glance.dismissImmediately()
         try await Self.rest(glance, on: mira, anchor: try Self.anchor(2))

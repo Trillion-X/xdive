@@ -50,6 +50,15 @@ import XdiveCore
         #expect(RoomMessageToastController.place(size, under: notification, on: screen) == CGRect(x: 1336, y: 852, width: 392, height: 128))
     }
 
+    /// The getter says false both by default and after opting the whole transparent window into clicks.
+    @Test func theClearPartOfACardLeavesClicksToWhatIsUnderIt() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources")
+        for file in ["XdiveApp/RoomMessageToast.swift", "XdiveClient/UI/ActorHoverGlanceCard.swift"] {
+            let code = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            #expect(!code.contains("ignoresMouseEvents = false"), "\(file) must leave transparent pixels to AppKit")
+        }
+    }
+
     @Test func theCardIsAsHighAsWhatItSays() {
         func height(_ words: String) -> CGFloat {
             let model = RoomMessageToastModel()

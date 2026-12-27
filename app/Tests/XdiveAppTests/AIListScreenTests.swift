@@ -275,11 +275,16 @@ private final class PretendMic: MicrophoneStreaming {
     }
 
     /// Presses an AI in the list the way a screen reader does, so no window has to be there for it.
-    func choose(_ i: Int) async throws {
+    func choose(_ i: Int, waitingFor line: String? = nil) async throws {
         try await withAScreenReader {
             try await wait(100)
             try XdiveAppTests.press(Made.ai(i).name, in: window.contentView)
-            try await wait(400)
+            guard let line else { return try await wait(400) }
+            // The press, the saved choice and the new accessibility label arrive on separate turns.
+            let until = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < until && (targets.last != [Made.ai(i).id] || !says(line)) {
+                try await wait(20)
+            }
         }
     }
 
@@ -297,6 +302,23 @@ private final class PretendMic: MicrophoneStreaming {
     /// What stands in the message box, or in the place of its words.
     var box: NSTextField? { found(NSTextField.self, in: window.contentView).first }
     func says(_ words: String) -> Bool { labels(in: window.contentView).contains(words) }
+
+    /// Unfinished words are drawn over the empty field and deliberately hidden from accessibility.
+    /// A short prompt leaves the right half blank. A long sentence fills it.
+    func endOfLine() throws -> [CGFloat] {
+        let field = try #require(box), view = try #require(window.contentView)
+        let frame = field.convert(field.bounds, to: view)
+        let end = CGRect(x: frame.midX, y: frame.minY, width: frame.width / 2, height: frame.height).integral
+        let image = try #require(view.bitmapImageRepForCachingDisplay(in: end))
+        view.cacheDisplay(in: end, to: image)
+        var pixels: [CGFloat] = []
+        for y in 0 ..< image.pixelsHigh {
+            for x in 0 ..< image.pixelsWide {
+                pixels.append(image.colorAt(x: x, y: y)?.usingColorSpace(.deviceWhite)?.whiteComponent ?? 0)
+            }
+        }
+        return pixels
+    }
 
     func type(_ words: String) async throws {
         let box = try #require(box)
@@ -571,14 +593,18 @@ extension ActorListScrollTests {
             #expect(stage.says("Ada hears you…") && stage.says("Stop listening") && !stage.says("Dictate message"))
             #expect(stage.window.frame.height == quiet, "nothing jumps")
 
+            let before = try stage.endOfLine()
             let long = "Can you look at the login page and then at everything else that is slow on a Tuesday, and tell me what you would do about it first"
             try await stage.hears(long)
-            #expect(stage.says(long) && stage.box?.stringValue == "", "the words so far are never in the draft")
+            #expect(stage.state.liveVoicePartialText == long)
+            let during = try stage.endOfLine()
+            #expect(zip(before, during).filter { abs($0 - $1) > 0.1 }.count > 50, "the words reach the end of the field")
+            #expect(!stage.says(long) && stage.box?.stringValue == "", "unfinished speech is private and never in the draft")
             #expect(stage.window.frame.height == quiet, "however long it is")
             try stage.picture("talk-while-speaking")
             stage.state.session?.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Listening"]))
             try await stage.wait(100)
-            #expect(stage.says("Ada hears you…"), "an um came to nothing, and its words are gone")
+            #expect(stage.state.liveVoicePartialText.isEmpty && stage.says("Ada hears you…"), "an um came to nothing, and its words are gone")
             stage.state.handleCoordinatorActivityEvent(type: "room:message_delivered", payload: [
                 "text": "Can you help?", "modality": "voice", "targets": [Made.ai(0).id], "target_count": 1, "delivered": true,
             ])
@@ -586,7 +612,11 @@ extension ActorListScrollTests {
             #expect(stage.says("Ada got it: Can you help?"))
             try stage.picture("talk-got-it")
 
-            try await stage.choose(1)
+            try await stage.choose(1, waitingFor: "Boris hears you…")
+            #expect(stage.list.picked == [key(1)])
+            #expect(stage.targets.last == [Made.ai(1).id])
+            #expect(stage.state.whoGotIt == nil)
+            #expect(stage.state.liveVoicePartialText.isEmpty)
             #expect(stage.mic.isOpen && stage.says("Boris hears you…"), "and what somebody else got is no news here")
             stage.state.setMicMuted(true)
             try await stage.wait(100)
@@ -729,6 +759,68 @@ extension ActorListScrollTests {
             #expect(stage.mic.isOpen == isOpen)
         }
         #expect(stage.targets == [[Made.ai(0).id], []])
+    }
+
+    /// A window grows at once and gets smaller when what is in it has arrived. Pulled at its edge, it comes along at once.
+    @Test func aWindowFollowsWhatIsInIt() async throws {
+        try await Theme.Motion.$reduceInTest.withValue(false) {
+            let window = UnseenWindow(contentRect: CGRect(x: -30000, y: -30000, width: 300, height: 100), styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let follow = WindowFit(window), small = window.frame, tall = CGRect(x: small.minX, y: small.maxY - 400, width: 300, height: 400)
+            follow.fit(tall)
+            #expect(window.frame == tall)
+            follow.fit(small)
+            #expect(window.frame == tall, "still drawn large")
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(window.frame == small)
+            follow.fit(tall)
+            follow.fit(small, atOnce: true)
+            #expect(window.frame == small)
+            follow.fit(tall)
+            follow.fit(small)
+            follow.fit(tall)
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(window.frame == tall, "it grew again on the way")
+            follow.fit(small)
+            let moved = tall.offsetBy(dx: 45, dy: 0)
+            window.setFrame(moved, display: true)
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(window.frame == moved, "a drag takes precedence")
+        }
+        await Theme.Motion.$reduceInTest.withValue(true) {
+            let window = UnseenWindow(contentRect: CGRect(x: -30000, y: -30000, width: 300, height: 400), styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let small = CGRect(x: -30000, y: -29700, width: 300, height: 100)
+            WindowFit(window).fit(small)
+            #expect(window.frame == small, "with Reduce Motion nothing is on its way")
+        }
+    }
+
+    /// During a size change the menu and its window may disagree for one frame. The first row stays put.
+    @Test func theMenuStaysAtTheTopEvenWhileItsWindowIsTooSmall() async throws {
+        let stage = try await Stage(Made.ais(12))
+        defer { stage.close() }
+        let menu = PopoverView(state: stage.state, maximumHeight: 937)
+        let probe = DrawProbe()
+        let host = NSHostingController(rootView: PopoverPanelHostView(
+            anchor: PopoverAnchorState(), buildContent: { _, _, _, _, _ in menu }, onSizeChange: { _ in }
+        ).environment(\.drawProbe, probe).environment(\.livingAvatarStatic, true))
+        host.sizingOptions = []
+        let window = UnseenWindow(contentViewController: host)
+        defer { window.contentViewController = nil }
+        window.styleMask = [.borderless]
+        func firstRow(_ height: CGFloat) async throws -> CGFloat {
+            window.setFrame(CGRect(x: -30000, y: -30000 - height, width: PopoverView.fixedWidth, height: height), display: true)
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(300))
+            window.layoutIfNeeded()
+            CATransaction.flush()
+            return try #require(probe.places[Made.ai(0).id]?()).minY
+        }
+        let tall = try await firstRow(700)
+        let short = try await firstRow(400)
+        let back = try await firstRow(700)
+        #expect(abs(tall - short) <= 1 && abs(tall - back) <= 1)
     }
 
     /// The list scrolls and nothing around it does, so the search above it and a notice below it can always be seen.

@@ -71,7 +71,9 @@ package final class CutOutPicture {
         let reach = min(edge * CGFloat(max(across, down)), CGFloat(room - 2)), arm = Int(reach.rounded(.up)), brushSide = arm * 2 + 1
         // A round brush with a soft rim: 0 paints all of the character's shape there, 255 nothing.
         let brush = (0 ..< brushSide * brushSide).map { at -> UInt8 in
-            UInt8(min(max(hypot(CGFloat(at % brushSide - arm), CGFloat(at / brushSide - arm)) - reach + 0.5, 0), 1) * 255)
+            let x = CGFloat(at % brushSide - arm), y = CGFloat(at / brushSide - arm)
+            let beyond = hypot(x, y) - reach + 0.5
+            return UInt8(min(max(beyond, 0), 1) * 255)
         }
         let wide = across + arm * 2, high = down + arm * 2
         var grown = [UInt8](repeating: 0, count: wide * high), white = Data(count: wide * high * 4)

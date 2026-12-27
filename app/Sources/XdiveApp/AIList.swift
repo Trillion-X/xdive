@@ -314,6 +314,8 @@ enum WhoHears: Equatable {
     private var waiting: [Change] = []
     /// What each AI is called, also those that have gone.
     private var called: [String: String] = [:]
+    /// Until the person gives them places, a returning AI keeps its original place.
+    private var firstSeen: [String] = []
     @Published private var present: [String] = []
     /// Those of them whose program is closed.
     @Published private var resting: Set<String> = []
@@ -381,9 +383,12 @@ enum WhoHears: Equatable {
     /// The screen says who it shows, in its order.
     func know(_ actors: [ActorSeen]) {
         let ais = Self.keyed(actors)
-        for one in ais { called[one.key] = ActiveActors.shortName(for: one.actor.name) }
-        let next = ais.map(\.key)
-        let here = Set(next)
+        for one in ais {
+            if called[one.key] == nil { firstSeen.append(one.key) }
+            called[one.key] = ActiveActors.shortName(for: one.actor.name)
+        }
+        let here = Set(ais.map(\.key))
+        let next = firstSeen.filter(here.contains)
         let started = Dictionary(ais.compactMap { one in
             one.actor.parent.map { (one.key, "ai:" + $0) }
         }.filter { $0.0 != $0.1 && here.contains($0.1) }, uniquingKeysWith: { first, _ in first })
@@ -395,7 +400,7 @@ enum WhoHears: Equatable {
             if isOtherwise { draw() }
             return
         }
-        let isNew = !Set(next).isSubset(of: present)
+        let isNew = !here.isSubset(of: present)
         present = next
         if isOtherwise { draw() }
         if isNew { ask() }

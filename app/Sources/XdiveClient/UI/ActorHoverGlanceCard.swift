@@ -2350,6 +2350,7 @@ final class ActorHoverGlancePanel: NSPanel, TooltipBoundary {
         return card.union(cursorFrame).union(control)
     }
 
+    private(set) lazy var follow = WindowFit(self)
     var allowKeyWindow: Bool = false
 
     init(
@@ -2368,7 +2369,7 @@ final class ActorHoverGlancePanel: NSPanel, TooltipBoundary {
         hasShadow = true
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
-        ignoresMouseEvents = false
+        animationBehavior = .none
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         sharingType = .readOnly
         setAccessibilityIdentifier("xdive.actorHoverGlancePanel")
@@ -2470,7 +2471,7 @@ private struct ActorHoverGlanceHostView: View {
             }
         }
         // While the card grows or shrinks, the edge next to its AI stays still.
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: state.flippedAbove ? .bottom : .top)
+        .hangsInItsWindow(state.flippedAbove ? .bottom : .top)
         .onPreferenceChange(HoverGlanceCardSizeKey.self) { size in
             guard size.width > 10, size.height > 10 else { return }
             onCardSizeChange(size)
@@ -3046,7 +3047,7 @@ public final class ActorHoverGlanceController: ObservableObject {
             let placement = place()
             if state.flippedAbove != placement.flippedAbove { state.flippedAbove = placement.flippedAbove }
             existing.cursorFrame = anchorRect
-            if existing.frame != placement.panelFrameAppKit { existing.setFrame(placement.panelFrameAppKit, display: true) }
+            existing.follow.fit(placement.panelFrameAppKit)
             return
         }
 
@@ -3119,6 +3120,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         hosting.autoresizingMask = [.width, .height]
         p.contentView = hosting
         if ordersPanelFront { p.orderFront(nil) }
+        p.follow.redrawShadow()
         self.hostingViewRef = hosting
         self.panel = p
     }

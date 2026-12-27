@@ -216,7 +216,7 @@ final class RoomMessageToastController {
             p.backgroundColor = .clear
             p.hasShadow = false
             p.level = .floating
-            p.ignoresMouseEvents = false
+            // Setting ignoresMouseEvents even to false makes the transparent margin take clicks.
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
             p.hidesOnDeactivate = false
             p.contentViewController = NSHostingController(rootView: card)
