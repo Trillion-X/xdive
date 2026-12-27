@@ -916,6 +916,7 @@ struct PillContent: View {
                     micBands: model.micBands,
                     audioMeter: model.audioMeter,
                     hears: hears,
+                    spoken: model.spoken,
                     onStop: { model.onHangUp?() },
                     onResume: { model.onTalk?() }
                 )

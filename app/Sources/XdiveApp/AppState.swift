@@ -872,7 +872,6 @@ final class AppState: ObservableObject {
     /// An AI's press is never the person's choice to be heard. Replaced in tests.
     var pressedByAnAI: () -> Bool = { InjectedInput.pressed() }
     static let turnedOff = "You turned the microphone off, so nobody hears you."
-    static let notYou = "That didn't sound like you, so nobody got it."
     static let noService = "xdive isn't answering."
     /// Open-DATA peer catalog fetched from `GET /api/peer-catalog`.
     /// Persistent open/tab state for the inline Add Peer launcher so clicking away never resets it.
@@ -966,7 +965,7 @@ final class AppState: ObservableObject {
 
     /// Shown when only the owner can speak and the voice was not theirs.
     @Published var voiceGateNotice: String?
-    private var voiceGateNoticeTask: Task<Void, Never>?
+    private var speechExpiry: Task<Void, Never>?
 
     /// DND / quiet-hour diverted Locket Drops inbox (`drop_list` / `drop_ack`).
     @Published var dropsInbox: [LocketDropItem] = []
@@ -2336,6 +2335,9 @@ final class AppState: ObservableObject {
                 }
                 return
             }
+            if isUser, !trimmed.isEmpty {
+                self.showSpeech(.init(words: trimmed, speaker: t.speaker, face: self.speakerFace(t.speaker?.name)))
+            }
             if isUser, !partial { self.whatTheySaidArrived() }
             if isUser, trimmed.isEmpty, !partial { return self.forgetWhatWasForNobody() }
             if isUser {
@@ -2485,10 +2487,14 @@ final class AppState: ObservableObject {
             if n.full != n.short { self.showProblem(n.full) }
         }
         s.events.clock = { [weak self] c in self?.clock(c) }
-        s.events.voiceGateRejected = { [weak self] event in
-            DispatchQueue.main.async {
-                self?.handleVoiceGateRejected(event)
-            }
+        s.events.liveActivity = { [weak self, weak s] activity in
+            guard let self, let s, self.session === s, activity.who == "user", activity.active else { return }
+            self.clearSpeech()
+        }
+        s.events.voiceGateRejected = { [weak self, weak s] event in
+            guard let self, let s, self.session === s else { return }
+            // Session events already arrive on main. Keep their order even when a new voice follows at once.
+            MainActor.assumeIsolated { self.handleVoiceGateRejected(event) }
         }
         s.events.triggerOperation = { [weak self] event in
             Task { @MainActor in self?.runTrigger(event.resolvedOperation, args: event.args ?? [:]) }
@@ -4047,7 +4053,10 @@ final class AppState: ObservableObject {
     /// it says that nobody does, before they have said a whole sentence to somebody.
     @MainActor func showWhoHears() {
         let next = whoHearsNow
-        if overlay.model.hears != next { overlay.model.hears = next }
+        if overlay.model.hears != next {
+            if next?.isOpen != true { clearSpeech() }
+            overlay.model.hears = next
+        }
         // Whoever they talk with stays where they can see them. With several it is whoever says something.
         overlay.cursors.hear = next.map { $0.who.count == 1 ? $0.who : [] } ?? []
     }
@@ -4094,6 +4103,8 @@ final class AppState: ObservableObject {
 
     /// They talked to each other. The panel showed it while they did, and nothing of it stays.
     private func forgetWhatWasForNobody() {
+        // An empty final follows a rejected turn. Its private notice still gets its five seconds.
+        if overlay.model.spoken?.notice == nil { clearSpeech() }
         if takesTurns, lastWords != .none { lastWords = .heard }
         (activeVoiceUserEventID, lastHeardUtterance, liveVoicePartialText) = (nil, nil, "")
         coordinatorMessages.removeAll { $0.isUser && $0.partial && $0.modality == "voice" }
@@ -5435,20 +5446,44 @@ final class AppState: ObservableObject {
         return true
     }
 
-    /// Displays a brief, borderless 2 s caption whenever `Only my voice` filters a background utterance.
+    private func speakerFace(_ name: String?) -> String? {
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        if activeSpeakerName?.caseInsensitiveCompare(name) == .orderedSame, let id = activeSpeakerId, !id.isEmpty { return id }
+        if activeProfileName.caseInsensitiveCompare(name) == .orderedSame { return activeProfileName }
+        return actors.first { $0.id.hasPrefix("human:") && $0.name.caseInsensitiveCompare(name) == .orderedSame }?.id
+    }
+
+    private func clearSpeech() {
+        speechExpiry?.cancel()
+        speechExpiry = nil
+        guard let line = overlay.model.spoken else { return }
+        if let notice = line.notice, whoGotIt == notice { whoGotIt = nil }
+        overlay.model.spoken = nil
+    }
+
+    private func showSpeech(_ line: BuddyModel.Speech, clearAfter: Duration = .seconds(5)) {
+        clearSpeech()
+        overlay.model.spoken = line
+        if let notice = line.notice {
+            overlay.model.transcript("")
+            whoGotIt = notice
+        }
+        speechExpiry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: clearAfter)
+            if !Task.isCancelled { self?.clearSpeech() }
+        }
+    }
+
     @MainActor
     func handleVoiceGateRejected(
         _ event: VoiceGateRejectedEvent = VoiceGateRejectedEvent(),
-        clearAfter: Duration = .milliseconds(2000)
+        clearAfter: Duration = .seconds(5)
     ) {
-        // Silently filter background voice without cluttering the popover waveform.
-        voiceGateNoticeTask?.cancel()
-        voiceGateNotice = nil
-        guard takesTurns else { return }
-        // No sound: a TV in the room would set it off all the time.
+        guard takesTurns || (voiceCaptureMode == .idle && isHeard) else { return }
         forgetWhatWasForNobody()
-        whoGotIt = Self.notYou
-        clearWhoGotIt(after: 8) { true }
+        let ids = whoHearsHere?.who ?? []
+        let listener = ids.count == 1 ? actors.first { $0.id == ids[0] }.map { ActiveActors.shortName(for: $0.name) } : nil
+        showSpeech(.init(keptOut: event.words, from: listener), clearAfter: clearAfter)
     }
 
     /// Presents a clean macOS prompt to rename any teammate chip directly from the popover.

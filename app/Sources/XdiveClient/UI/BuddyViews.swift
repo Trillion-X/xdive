@@ -283,6 +283,7 @@ public struct LabelPill: View {
     public var speakerName: String? = nil
     public var speakerVerified: Bool = false
     public var hears: BuddyModel.Hears? = nil
+    var spoken: BuddyModel.Speech?
     public var onStop: () -> Void
     public var onResume: (() -> Void)?
 
@@ -297,6 +298,7 @@ public struct LabelPill: View {
         speakerName: String? = nil,
         speakerVerified: Bool = false,
         hears: BuddyModel.Hears? = nil,
+        spoken: BuddyModel.Speech? = nil,
         onStop: @escaping () -> Void,
         onResume: (() -> Void)? = nil
     ) {
@@ -310,6 +312,7 @@ public struct LabelPill: View {
         self.speakerName = speakerName
         self.speakerVerified = speakerVerified
         self.hears = hears
+        self.spoken = spoken
         self.onStop = onStop
         self.onResume = onResume
     }
@@ -324,7 +327,48 @@ public struct LabelPill: View {
         return "\(name): \(words)"
     }
 
+    private func speaker(_ line: BuddyModel.Speech) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            if let id = line.face {
+                LivingActorAvatar(actorId: id, size: 24)
+            } else {
+                Image(systemName: "person.fill").font(Theme.Typography.title)
+                    .foregroundStyle(Theme.Palette.ink2).frame(width: 24, height: 24)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: line.name).font(Theme.Typography.headline).lineLimit(1)
+                if !line.words.isEmpty {
+                    Text(verbatim: line.words).font(Theme.Typography.body)
+                        .foregroundStyle(line.notice == nil ? Theme.Palette.ink : Theme.Palette.ink2)
+                        .lineLimit(2).truncationMode(.tail).accessibilityHidden(true)
+                }
+                if let notice = line.notice {
+                    Text(verbatim: notice).font(Theme.Typography.callout).lineLimit(2)
+                }
+            }
+            .foregroundStyle(Theme.Palette.ink)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10).padding(.top, 10)
+        .accessibilityHidden(true)
+    }
+
     public var body: some View {
+        let radius: CGFloat = hears != nil ? 18 : state == .listening ? 15 : 14
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        VStack(spacing: 0) {
+            if let spoken { speaker(spoken).transition(.opacity.animation(Theme.Motion.snappy)) }
+            controls
+        }
+        .frame(width: hears?.isOpen == true ? 352 : nil)
+        .modifier(LiquidOverlaySurface(shape: shape, material: .ultraThinMaterial, radius: radius))
+        .contentShape(shape)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(spoken?.label ?? (actor == nil && hears == nil ? "xdive, \(resolvedText)" : resolvedText))
+    }
+
+    @ViewBuilder private var controls: some View {
         let reduce = Theme.Motion.reduce
         let level = LivingSignalMath.clamp01(micLevel)
         let bands: [Double] = {
@@ -339,13 +383,8 @@ public struct LabelPill: View {
         }()
 
         HStack(spacing: 8) {
-            if let hears {
-                HearersFaces(hears: hears)
-                Text(verbatim: hears.words).font(Theme.Typography.headline).foregroundStyle(Theme.Palette.ink).lineLimit(1).contentTransition(.interpolate)
-            } else { PillFace(id: actor?.id) }
-            if hears?.isOpen == false {
-                Button("Talk") { (onResume ?? onStop)() }.buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
-            } else if state == .listening {
+            if hears == nil { PillFace(id: actor?.id) }
+            if state == .listening {
                 if speakerVerified {
                     Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.Palette.landed)
                         .accessibilityLabel(speakerName.map { "Verified voice: \($0)" } ?? "Verified voice")
@@ -363,32 +402,34 @@ public struct LabelPill: View {
                     )
                     .frame(width: 84, height: 22)
                 }
-            } else {
+            } else if hears == nil {
                 labelText
             }
+            if let hears {
+                if hears.isOpen { Spacer(minLength: 0) }
+                Text(verbatim: hears.words).font(Theme.Typography.headline).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+                    .contentTransition(reduce ? .opacity : .interpolate)
+                HearersFaces(hears: hears)
+            }
             if hears?.isOpen == false {
+                Button("Talk") { (onResume ?? onStop)() }.buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
             } else if state == .paused {
                 Button(action: { (onResume ?? onStop)() }) {
-                    ZStack {
-                        Circle().fill(Theme.Palette.canopySoft)
-                        Image(systemName: Self.pausedResumeSymbol)
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Theme.Palette.canopy)
-                    }
-                    .frame(width: 20, height: 20)
+                    Image(systemName: Self.pausedResumeSymbol)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.Palette.canopy)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Resume talking")
             } else if state != .done && state != .error {  // these have nothing left to stop, and go by themselves
                 Button(action: onStop) {
-                    ZStack {
-                        Circle().fill(Theme.Palette.ink.opacity(0.08))
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(Theme.Palette.ink.opacity(0.85))
-                            .frame(width: 6.5, height: 6.5)
-                    }
-                    .frame(width: hears == nil ? 18 : 24, height: hears == nil ? 18 : 24)
-                    .contentShape(Circle())
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(Theme.Palette.ink.opacity(0.85))
+                        .frame(width: 6.5, height: 6.5)
+                        .frame(width: hears == nil ? 18 : 24, height: hears == nil ? 18 : 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(hears == nil ? "Stop task" : "Stop listening")
@@ -397,11 +438,6 @@ public struct LabelPill: View {
         .padding(.leading, hears == nil ? 10 : 6)
         .padding(.trailing, hears != nil ? 6 : state == .done || state == .error ? 10 : 5)
         .frame(height: hears != nil ? 36 : state == .listening ? 30 : 28)
-        .modifier(LiquidOverlaySurface(shape: Capsule(), material: .ultraThinMaterial, radius: hears != nil ? 18 : state == .listening ? 15 : 14))
-        .contentShape(Capsule())
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(actor == nil && hears == nil ? "xdive, \(resolvedText)" : resolvedText)
     }
 
     @ViewBuilder var labelText: some View {

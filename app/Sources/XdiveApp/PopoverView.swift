@@ -2358,6 +2358,8 @@ struct PopoverView: View {
         waveActive: Bool,
         canSend: Bool
     ) -> some View {
+        let speech = state.overlay.model.spoken
+        let rejected = speech?.notice == placeholder ? speech?.label : nil
         let trayRadius = PopoverRoomMetrics.composerTrayRadius
         let railInset = PopoverRoomMetrics.composerRailInset
 
@@ -2383,7 +2385,7 @@ struct PopoverView: View {
                         Text(inlineChatDraft.isEmpty ? placeholder : inlineChatDraft)
                             .font(.system(size: 13.5, weight: .regular))
                             .foregroundStyle(inlineChatDraft.isEmpty ? P.ink3 : P.ink)
-                            .lineLimit(talkLine == nil ? 2 : 1)
+                            .lineLimit(talkLine == nil || rejected != nil ? 2 : 1)
                             .truncationMode(talkLineCut)
                             .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
                     } else {
@@ -2438,14 +2440,14 @@ struct PopoverView: View {
                                 sendInlineChatMessage()
                                 return .handled
                             }
-                            .accessibilityLabel(placeholder)
-                            // One line, however much you say, so nothing jumps.
+                            .accessibilityLabel(rejected ?? placeholder)
+                            .frame(minHeight: rejected == nil ? nil : 36)
                             .overlay(alignment: .leading) {
                                 if let talkLine, inlineChatDraft.isEmpty {
                                     Text(talkLine)
                                         .font(.system(size: 13.5, weight: .regular))
                                         .foregroundStyle(P.ink3)
-                                        .lineLimit(1)
+                                        .lineLimit(rejected == nil ? 1 : 2)
                                         .truncationMode(talkLineCut)
                                         .allowsHitTesting(false)
                                         .accessibilityHidden(true)

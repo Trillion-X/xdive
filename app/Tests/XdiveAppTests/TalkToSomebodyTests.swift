@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Foundation
 import Testing
 @testable import XdiveApp
@@ -1022,10 +1023,110 @@ import Testing
         #expect(desk.state.whoGotIt == "Ada got it: Can you help?", "what they got stays")
     }
 
+    @Test func theSpeakerStandsBesideTheWordsWithoutWideningTheBar() {
+        let desk = desk(), state = desk.state, bar = state.overlay.model
+        state.aiList.hears(["ai:ada"])
+        state.showWhoHears()
+        func size() -> CGSize {
+            NSHostingController(rootView: PillContent(model: bar, time: 0)).sizeThatFits(in: CGSize(width: 800, height: 240))
+        }
+        let before = size()
+        state.activeSpeakerName = "Mira West"
+        state.activeSpeakerId = "human:mira"
+        state.session?.handle(Envelope(type: EventType.liveTranscript, ts: 1, data: [
+            "role": "user", "text": "Where is the book?", "final": true, "speaker": ["name": "Mira West", "sure": true, "checked": true],
+        ]))
+        let after = size()
+        #expect(bar.spoken?.name == "Mira" && bar.spoken?.face == "human:mira")
+        #expect(bar.spoken?.words == "Where is the book?")
+        #expect(after.width == before.width && after.height > before.height)
+        #expect(bar.bubble == nil, "the same words should not appear twice")
+    }
+
+    @Test func uncertaintyOnlyShowsWhenTheVoiceWasChecked() {
+        let desk = desk(), state = desk.state
+        state.activeSpeakerName = "Mira West"
+        state.activeSpeakerId = "human:mira"
+        for (name, sure, checked, shown) in [
+            ("Lio Moss", false, true, "Probably Lio"), ("Lio Moss", false, false, "Lio"),
+            (nil, true, true, "You"), (nil, false, true, "Probably you"), ("  ", false, false, "You"),
+        ] as [(String?, Bool, Bool, String)] {
+            state.session?.handle(Envelope(type: EventType.liveTranscript, ts: 1, data: [
+                "role": "user", "text": "Find a book", "final": true,
+                "speaker": ["name": name.map(JSONValue.string) ?? .null, "sure": .bool(sure), "checked": .bool(checked)],
+            ]))
+            #expect(state.overlay.model.spoken?.name == shown)
+            #expect(state.overlay.model.spoken?.face == nil, "never reuse the previous person's face")
+        }
+    }
+
+    @Test func rejectedSpeechIsPrivateAndGivesWayToThePerson() {
+        let desk = desk(), state = desk.state, bar = state.overlay.model
+        state.actors[0].name = "Ada North"
+        state.aiList.hears(["ai:ada"])
+        state.showWhoHears()
+        var logged: [String] = []
+        state.session?.events.log = { logged.append($0) }
+        let words = "A secret from the television"
+        state.session?.handle(Envelope(type: EventType.voiceGateRejected, ts: 1, data: [
+            "turn_id": 4, "who": ["name": .null, "known": false], "words": .string(words),
+        ]))
+        #expect(state.whoGotIt == "Somebody else said that. Ada didn't get it.")
+        #expect(bar.showsPill && bar.bubble == nil && desk.cues.isEmpty)
+        #expect(bar.spoken?.name == "Somebody else" && bar.spoken?.face == nil)
+        #expect(bar.spoken?.words == words && bar.spoken?.notice == state.whoGotIt)
+        #expect(bar.spoken?.label == "Somebody else said something. Ada didn't get it.")
+        desk.hears("", isAll: true)
+        #expect(bar.spoken?.words == words, "the service closes the rejected turn with an empty final")
+        func height() -> CGFloat {
+            NSHostingController(rootView: PillContent(model: bar, time: 0)).sizeThatFits(in: CGSize(width: 800, height: 240)).height
+        }
+        let withWords = height()
+        state.overlay.setVisibleToCapture(true)
+        #expect(bar.spoken?.words == "" && bar.spoken?.notice == state.whoGotIt)
+        #expect(height() < withWords, "the quote itself is absent from the view")
+        state.overlay.setVisibleToCapture(false)
+        #expect(bar.spoken?.words == words)
+        #expect(state.coordinatorMessages.isEmpty && state.lastHeardUtterance == nil && state.liveVoicePartialText.isEmpty)
+        #expect(!logged.joined().contains(words))
+        desk.hears("Please")
+        #expect(state.whoGotIt == nil && bar.spoken?.words == "Please")
+    }
+
+    @Test func onlyTheLastRejectionStaysUntilThePersonSpeaksOrTimeRunsOut() async throws {
+        let desk = desk(), state = desk.state, bar = state.overlay.model
+        state.aiList.hears(["ai:ada", "ai:kai"])
+        state.showWhoHears()
+        let event = try Envelope(type: EventType.voiceGateRejected, ts: 1, data: ["words": "First"]).payload(VoiceGateRejectedEvent.self)
+        state.handleVoiceGateRejected(event, clearAfter: .milliseconds(10))
+        state.session?.handle(Envelope(type: EventType.voiceGateRejected, ts: 2, data: ["words": "Second"]))
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(bar.spoken?.words == "Second" && state.whoGotIt == "Somebody else said that. Nobody got it.")
+        state.session?.handle(Envelope(type: EventType.liveActivity, ts: 3, data: ["who": "user", "active": true]))
+        #expect(bar.spoken == nil && state.whoGotIt == nil)
+        state.handleVoiceGateRejected(clearAfter: .milliseconds(20))
+        #expect(bar.spoken?.words == "" && bar.spoken?.label == "Somebody else said something. Nobody got it.")
+        for _ in 0 ..< 100 where bar.spoken != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(bar.spoken == nil && state.whoGotIt == nil && bar.showsPill)
+        #expect(desk.cues.isEmpty && state.coordinatorMessages.isEmpty)
+    }
+
+    @Test func aRejectionWhileAlwaysListeningIsVisibleWithThePanelClosed() {
+        let desk = desk(Self.always, clicked: []), state = desk.state, bar = state.overlay.model
+        state.activeProfileName = "Mira West"
+        state.showWhoHears()
+        state.session?.handle(Envelope(type: EventType.voiceGateRejected, ts: 1, data: ["words": "Another voice"]))
+        #expect(bar.showsPill && bar.spoken?.words == "Another voice" && desk.cues.isEmpty)
+        state.session?.handle(Envelope(type: EventType.liveTranscript, ts: 2, data: [
+            "role": "user", "text": "A new thought", "final": true, "speaker": ["name": "Mira West", "sure": false, "checked": false],
+        ]))
+        #expect(bar.spoken?.name == "Mira" && bar.spoken?.face == state.activeProfileName && state.whoGotIt == nil)
+    }
+
     @Test func aVoiceThatIsNotYoursIsNamedWithoutASound() {
         let desk = desk()
         desk.state.handleVoiceGateRejected()
-        #expect(desk.state.whoGotIt == "That didn't sound like you, so nobody got it." && desk.cues.isEmpty)
+        #expect(desk.state.whoGotIt == "Somebody else said that. Nobody got it." && desk.cues.isEmpty)
         desk.hears("Can")
         #expect(desk.state.whoGotIt == nil)
         desk.takes("live_duplex")
