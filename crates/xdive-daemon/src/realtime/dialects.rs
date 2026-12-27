@@ -1304,6 +1304,17 @@ impl RealtimeTransport for WsRealtimeTransport {
         Ok(ev_rx)
     }
 
+    fn wait_for_audio_space(&self, timeout: Duration) -> bool {
+        let ring = {
+            let state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(st) = state.as_ref() else { return false };
+            let sender = st.sender.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(writer) = sender.as_ref() else { return false };
+            Arc::clone(&writer.audio_ring)
+        };
+        ring.wait_for_space(timeout)
+    }
+
     fn try_send_audio(&self, chunk: AudioChunk) -> Result<(), TransportError> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let st = g.as_ref().ok_or_else(|| {
@@ -1465,6 +1476,10 @@ impl RealtimeTransport for LocalCascadeTransport {
         }
         self.connected.store(true, Ordering::Release);
         Ok(rx)
+    }
+
+    fn wait_for_audio_space(&self, timeout: Duration) -> bool {
+        self.audio_ring.wait_for_space(timeout)
     }
 
     fn try_send_audio(&self, chunk: AudioChunk) -> Result<(), TransportError> {

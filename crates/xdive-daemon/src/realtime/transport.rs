@@ -1014,6 +1014,7 @@ pub struct AudioRing {
     replay_max_ms: u64,
     dropped_chunks: AtomicU64,
     inner: Mutex<AudioRingInner>,
+    space: Condvar,
     wakeup: Arc<TxWakeup>,
 }
 
@@ -1029,6 +1030,7 @@ impl AudioRing {
             cap: cap.max(1),
             replay_max_ms,
             dropped_chunks: AtomicU64::new(0),
+            space: Condvar::new(),
             inner: Mutex::new(AudioRingInner {
                 queue: VecDeque::with_capacity(cap.max(1)),
                 replay: VecDeque::new(),
@@ -1066,15 +1068,23 @@ impl AudioRing {
         dropped
     }
 
+    /// A whole checked turn can arrive faster than the writer can drain it.
+    pub(super) fn wait_for_space(&self, timeout: Duration) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (g, _) = self.space.wait_timeout_while(g, timeout, |g| g.queue.len() >= self.cap)
+            .unwrap_or_else(|e| e.into_inner());
+        g.queue.len() < self.cap
+    }
+
     pub fn pop_front(&self) -> Option<AudioChunk> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.queue.pop_front()
+        self.pop_fresh(0)
     }
 
     /// Pop next chunk whose generation is `>= min_gen`, discarding stale pre-barge-in audio.
     pub fn pop_fresh(&self, min_gen: u64) -> Option<AudioChunk> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         while let Some(chunk) = g.queue.pop_front() {
+            self.space.notify_one();
             if chunk.generation >= min_gen {
                 return Some(chunk);
             }
@@ -1089,6 +1099,7 @@ impl AudioRing {
         let before = g.queue.len();
         g.queue.retain(|c| c.generation >= min_gen);
         let removed = before.saturating_sub(g.queue.len());
+        if removed > 0 { self.space.notify_all(); }
         self.dropped_chunks
             .fetch_add(removed as u64, Ordering::Relaxed);
         removed
@@ -1116,6 +1127,7 @@ impl AudioRing {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let n = g.queue.len() as u64;
         g.queue.clear();
+        self.space.notify_all();
         self.dropped_chunks.fetch_add(n, Ordering::Relaxed);
     }
 }
@@ -1312,6 +1324,8 @@ pub trait RealtimeTransport: Send + Sync {
         cancel: TurnCancelToken,
     ) -> Result<RealtimeEventReceiver, TransportError>;
 
+    /// Only a worker replaying a checked turn waits. Live microphone input never does.
+    fn wait_for_audio_space(&self, timeout: Duration) -> bool;
     /// Non-blocking ingress — NEVER blocks the caller thread (Pattern 20).
     fn try_send_audio(&self, chunk: AudioChunk) -> Result<(), TransportError>;
     /// Single-slot newest-wins coalescing mailbox; returns `true` if accepted.

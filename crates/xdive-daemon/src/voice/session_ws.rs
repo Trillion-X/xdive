@@ -3794,18 +3794,22 @@ fn spawn_audio_turn_worker(
                 return;
             }
 
-            // A live service cannot take words back. Give it only the clip that passed both checks.
-            for transport in waiting {
-                let rate = transport.descriptor().audio_rate.max(1);
-                let audio = state.resample_pcm16(&pcm_16k, 16_000, rate);
-                let bytes = audio.into_iter().flat_map(i16::to_le_bytes).collect();
-                let _ = transport.try_send_audio(AudioChunk::new(bytes, rate, turn_id));
-            }
-
             if raw_transcript.trim().is_empty() {
                 nothing_came_of_it("empty_transcript");
                 ticket.skip();
                 return;
+            }
+            // The server hears the pause too, so it knows when to answer.
+            for transport in waiting {
+                let rate = transport.descriptor().audio_rate.max(1);
+                let audio = state.resample_pcm16(&pcm_16k, 16_000, rate);
+                let tenth = (rate as usize / 10).max(1);
+                let quiet = vec![0i16; tenth];
+                for piece in audio.chunks(tenth).chain(std::iter::repeat_n(quiet.as_slice(), 5)) {
+                    if !transport.wait_for_audio_space(Duration::from_secs(1)) { break; }
+                    let bytes = piece.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+                    if transport.try_send_audio(AudioChunk::new(bytes, rate, turn_id)).is_err() { break; }
+                }
             }
             eprintln!(
                 "[voice] turn={turn_id} vad_end_ms={vad_end_ms} speaker_gate_decision={gate_decision_lbl} score={gate_score_opt:?} is_me={gate_is_me} lexical_echo=false captured_during_tts={during_tts} words={}",
@@ -4653,6 +4657,26 @@ mod tests {
         assert!(chunks.iter().all(|c| c.sample_rate_hz == 24_000));
         assert!(chunks[..3].iter().all(|c| c.pcm16_le.chunks_exact(2).all(|s| s == 123i16.to_le_bytes())));
         assert!(chunks[3..].iter().all(|c| c.pcm16_le.iter().all(|&b| b == 0)));
+    }
+
+    #[test]
+    fn a_slow_live_peer_still_hears_the_first_words_of_a_long_turn() {
+        let talk = Talk::new("");
+        let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
+        desc.backpressure.audio_ring_cap = 2;
+        let live = Arc::new(crate::realtime::LocalCascadeTransport::new(desc));
+        let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
+        let pcm = (1i16..=70).flat_map(|n| std::iter::repeat_n(n, 1600)).collect();
+        spawn_audio_turn_worker(Arc::clone(&talk.state), "test".into(), "live_duplex".into(), true, true,
+            vec![live.clone()], pcm, Instant::now(), 1, false, 0.0, Some("Check this".into()), false, false, 1,
+            Arc::clone(&talk.sess.spec_ledger), talk.queue.reserve(), talk.tx.clone(), Instant::now());
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut heard = Vec::new();
+        while heard.len() < 75 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(2));
+            if let Some(chunk) = live.take_audio() { heard.push(chunk.pcm16_le[0]); }
+        }
+        assert_eq!(heard, (1u8..=70).chain([0; 5]).collect::<Vec<_>>());
     }
 
     #[test]
