@@ -2505,8 +2505,17 @@ final class AppState: ObservableObject {
         finishTurnDictation(autoSend: false)
     }
 
+    /// A panel that nobody can see is as good as closed: hidden together with xdive, left behind on another desktop, or behind a locked screen.
     @MainActor func endsDictating(whenNobodySees panels: @escaping @MainActor @Sendable () -> [NSWindow?],
-                                  isSeen: @escaping @MainActor @Sendable (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }) {}
+                                  isSeen: @escaping @MainActor @Sendable (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }) {
+        NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                let panels = panels().compactMap { $0 }
+                guard panels.contains(where: { $0 === note.object as? NSWindow }), !panels.contains(where: { isSeen($0) }) else { return }
+                self?.endDictatingWithThePanel()
+            }
+        }
+    }
 
     /// What they had said when they closed the panel while dictating. Once.
     func takeWhatWasLeft() -> String? {

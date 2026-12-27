@@ -399,6 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             [weak self] _ in self?.state.microphoneMayWorkAgain()
         }
         DefaultMicrophoneWatch.start { [weak self] in self?.state.microphoneMayWorkAgain() }
+        MainActor.assumeIsolated { state.endsDictating(whenNobodySees: { [weak self] in [self?.popoverPanel, self?.commandPanel] }) }
         state.recordStatus()  // what `xdive-client doctor` reports for this app, not for a terminal
         switch state.start {
         case .firstMinute(let beat): MainActor.assumeIsolated { beginFirstMinute(from: beat) }
