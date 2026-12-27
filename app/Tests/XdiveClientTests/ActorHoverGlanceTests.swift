@@ -497,8 +497,8 @@ import XdiveCore
         defer { defaults.removePersistentDomain(forName: suite) }
 
         // Tooltips clearly cover voice & sound effects — never voice-only "Mute Neon's voice".
-        #expect(ActorAudioCopy.speakerTooltip(shortName: "Neon", isMuted: false) == "Neon's voice & sound effects")
-        #expect(ActorAudioCopy.speakerTooltip(shortName: "Neon", isMuted: true) == "Unmute Neon's audio")
+        #expect(ActorAudioCopy.speakerTooltip(shortName: "Neon", isMuted: false) == "Neon's voice and sounds")
+        #expect(ActorAudioCopy.speakerTooltip(shortName: "Neon", isMuted: true) == "Hear Neon again")
 
         let neon = ActorSeen(
             id: "present:mcp_neon",
