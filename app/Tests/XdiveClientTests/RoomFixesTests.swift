@@ -75,7 +75,7 @@ private let main = CGRect(x: 0, y: 0, width: 1440, height: 900)
     lane.record(actor: "maya", payload: "m1", now: 0)
     lane.record(actor: "owen", payload: "o1", now: 0)
     lane.remove(actor: "owen")
-    #expect(lane.slots.keys.sorted() == ["maya"])
+    #expect(lane.slots.keys.map(\.actor).sorted() == ["maya"])
     #expect(lane.due(now: 0) == ["m1"])
 }
 
