@@ -77,7 +77,7 @@
       "always": {
         "marks_by": "xdive_mark"
       },
-      "description": "Uses the screen as a person would. Give one line for each step, in order, and name what you see: click \"Send\". type \"hello\" into \"Search\". press cmd+s. scroll down in \"Messages\". drag \"notes.txt\" to \"Trash\". double \"notes.txt\". right_click \"notes.txt\". open \"Safari\". wait 500. A number from xdive_elements works as a name: click #7. Use x y from the picture only for what has no name: click 640 400. Each line tells you what it did. The first one that does not work ends the call and says why.",
+      "description": "In the background, choose an app with xdive_set_target or name a control from xdive_elements. Further input stays in that window for this chat while it is open. Coordinates alone do not choose a window. On your own desktop you can use its windows directly. Only Take over sends unnamed input to the person’s front window. Give one line for each step, in order, and name what you see: click \"Send\". type \"hello\" into \"Search\". press cmd+s. scroll down in \"Messages\". drag \"notes.txt\" to \"Trash\". double \"notes.txt\". right_click \"notes.txt\". open \"Safari\". wait 500. A number from xdive_elements works as a name: click #7. Within your chosen window, use x y for what has no name: click 640 400. Each line tells you what it did. The first one that does not work ends the call and says why.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -991,7 +991,7 @@
       "id": "xdive_set_target",
       "daemon_op": "set_target",
       "mcp_exposed": true,
-      "description": "Chooses the app you work in, so you can use its window while the person does something else. With app null you see the whole screen again.",
+      "description": "Choose the app for background clicks and typing in this chat. With app null you see the whole screen again and must choose a new target before sending input.",
       "inputSchema": {
         "type": "object",
         "properties": {

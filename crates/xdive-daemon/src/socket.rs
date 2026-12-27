@@ -923,7 +923,12 @@ pub fn dispatch_op(
             asked.insert("client".to_string(), json!(client));
             state.computer_rpc().op_cancel(&asked)
         }
-        "set_target" => state.computer_rpc().op_set_target(req),
+        "set_target" => {
+            let mut asked = req.clone();
+            let session = client.map(|id| state.session_of(id).unwrap_or_else(|| id.to_string()));
+            asked.insert("actor_session".to_string(), json!(session));
+            state.computer_rpc().op_set_target(&asked)
+        }
         "surface_share"
         | "surface_list"
         | "surface_stop"

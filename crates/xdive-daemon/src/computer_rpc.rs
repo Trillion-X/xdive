@@ -802,6 +802,7 @@ impl ComputerRpcHub {
             });
             if let Some(ref a) = app_name {
                 cfg_data["target_app"] = Value::String(a.clone());
+                cfg_data["actor_session"] = json!(text(req, "actor_session").unwrap_or("default"));
             }
             let env = make_rpc_envelope("session.configure", Some(&slot.session_id), cfg_data);
             let _ = slot.outbound_tx.send(env);
