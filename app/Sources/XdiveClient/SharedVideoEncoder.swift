@@ -153,7 +153,7 @@ extension SharedVideoEncoder {
         /// WebRTC counts time in its own way, for each person from another start.
         private var clock: (stamp: UInt32, at: Int64)?
         private var screen: String?
-        private var asked = 0.0
+        fileprivate var asked = 0.0
 
         init(_ all: SharedVideoEncoder, _ codec: Codec, pace: Int) { (self.all, self.codec, self.pace) = (all, codec, pace) }
 
@@ -257,7 +257,7 @@ extension SharedVideoEncoder {
 
         /// On the queue: a picture for this person, if they have what it builds on and their line is open.
         fileprivate func take(_ made: Table.Made) {
-            guard let clock, kbit > 0, ProcessInfo.processInfo.systemUptime - asked < 1 else { return needsKey = true }
+            guard let clock, kbit > 0, made.brought - asked < 1 else { return needsKey = true }
             guard made.isKey || !needsKey else { return }
             needsKey = false
             if made.isKey { keyIsThere = made.at + 300_000_000 + Int64(made.data.count) * 8_000_000 / Int64(kbit) }
@@ -295,7 +295,7 @@ extension SharedVideoEncoder {
 private final class Table: @unchecked Sendable {
     struct Made {
         var data: Data, isKey: Bool, at: Int64
-        var width: Int32, height: Int32, began: Int64, ended: Int64
+        var width: Int32, height: Int32, began: Int64, ended: Int64, brought: Double
     }
 
     let kind: SharedVideoEncoder.Kind
@@ -309,7 +309,7 @@ private final class Table: @unchecked Sendable {
     private var newest: Int64 = 0, lastKey: Int64?
     /// The newest one that was brought: when, where it lies in memory, and whether it was made. Brought once more, it is the same one,
     /// for the screen stands still. Two different ones after each other never lie in the same place: the last one is still kept then.
-    private var brought: (at: Int64, place: IOSurfaceID?, isMade: Bool) = (0, nil, false)
+    private var brought: (at: Int64, place: IOSurfaceID?, isMade: Bool, uptime: Double) = (0, nil, false, 0)
     private var wantsKey = true, inWork = 0
     private var rate = 0
     /// The chip makes a picture as large as the line carries until the next one comes. So this is the time it is told, which goes on
@@ -317,7 +317,7 @@ private final class Table: @unchecked Sendable {
     /// left out would make the next one larger, and even more would be left out.
     private var told: Int64 = 0, came: Int64 = 0, gap: Int64 = 0
     /// What was made and is still in the line, in kbit, and when that was so.
-    private var owed = 0.0, owedAt: Int64 = 0
+    private var owed = 0.0, owedAt: Int64 = 0, owedUptime = 0.0
     /// How large the last ones were, but for key pictures.
     private var usual = 0.0
     /// While the screen stands still the chip is told that the line carries this much, in kbit. It makes the picture sharper then,
@@ -327,6 +327,7 @@ private final class Table: @unchecked Sendable {
 
     /// When the chip is full only the newest unencoded picture waits, shared by all seats.
     private var waiting: CVPixelBuffer?
+    private var retryAt: Int64 = 0
     private static let mostInWork = 2
     /// The line is never more than so many seconds behind. When the pictures are larger than it carries, there are fewer of them.
     private static let mostOwed = 0.05
@@ -349,6 +350,7 @@ private final class Table: @unchecked Sendable {
         seats.removeAll { $0 === seat }
         guard seats.isEmpty else { return setRate() }
         waiting = nil
+        retryAt = 0
         chip.async { [self] in
             if let session { VTCompressionSessionInvalidate(session) }
             session = nil
@@ -361,58 +363,85 @@ private final class Table: @unchecked Sendable {
         if isKey, lastKey.map({ at - $0 >= Self.keyEvery }) ?? true { wantsKey = true }
         if at > brought.at {
             waiting = nil
+            retryAt = 0
             let place = CVPixelBufferGetIOSurface(picture).map { IOSurfaceGetID($0.takeUnretainedValue()) }
-            brought = (at, place, !changed && brought.isMade && place != nil && place == brought.place)
+            brought = (at, place, !changed && brought.isMade && place != nil && place == brought.place, ProcessInfo.processInfo.systemUptime)
         }
         guard at > newest, at == brought.at, at - newest >= pause || wantsKey else { return }
         if at > came { (gap, came) = (min(at - came, Self.longestGap), at) }
         guard inWork < Self.mostInWork else { return waiting = picture }
-        waiting = nil
-        guard wantsKey || stillOwed(at) + Double(inWork) * usual <= Double(rate) * Self.mostOwed else { return }
+        if !wantsKey, stillOwed(at) + Double(inWork) * usual > Double(rate) * Self.mostOwed {
+            waiting = picture
+            if inWork == 0 { scheduleRetry(at) }
+            return
+        }
         // Who comes in now sees something at once. It gets sharp after that.
         rest(brought.isMade && !wantsKey)
         // One a second is enough then. Without any, the others' programs ask for a key picture.
-        if isSharp, at - newest < 1_000_000_000 { return }
+        if isSharp, at - newest < 1_000_000_000 { waiting = nil; return }
+        waiting = nil
+        retryAt = 0
         (newest, told, brought.isMade) = (at, told + max(gap, 1_000_000), true)
-        let isKey = wantsKey, began = Self.now(), rate = resting ?? rate, told = told
+        let isKey = wantsKey, began = Self.now(), broughtUptime = brought.uptime, rate = resting ?? rate, told = told
         if isKey { (wantsKey, lastKey) = (false, at) }
         inWork += 1
         nonisolated(unsafe) let picture = picture
         chip.async { [self] in
-            guard let session = session ?? make(rate) else { return queue.async { self.done(nil, at, began) } }
+            guard let session = session ?? make(rate) else { return queue.async { self.done(nil, at, began, broughtUptime) } }
             let error = VTCompressionSessionEncodeFrame(
                 session, imageBuffer: picture, presentationTimeStamp: CMTime(value: told, timescale: 1_000_000_000), duration: .invalid,
                 frameProperties: isKey ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, infoFlagsOut: nil
             ) { [weak self] error, _, sample in
                 guard let self else { return }
                 let made = error == noErr ? sample.flatMap { Self.packed($0, self.kind.codec) } : nil
-                queue.async { self.done(made, at, began) }
+                queue.async { self.done(made, at, began, broughtUptime) }
             }
-            if error != noErr { queue.async { self.done(nil, at, began) } }
+            if error != noErr { queue.async { self.done(nil, at, began, broughtUptime) } }
         }
     }
 
-    private func done(_ made: (data: Data, isKey: Bool)?, _ at: Int64, _ began: Int64) {
+    private func done(_ made: (data: Data, isKey: Bool)?, _ at: Int64, _ began: Int64, _ broughtUptime: Double) {
         inWork -= 1
         // Give any newer input already queued during a slow callback first choice of the slot.
         defer {
             if waiting != nil {
                 queue.async { [self] in
-                    if let waiting { take(waiting, at: brought.at, isKey: false) }
+                    if let waiting { take(waiting, at: brought.at, isKey: activeSeatNeedsKey) }
                 }
             }
         }
         // It made nothing of that one, so what comes next has nothing to build on.
         guard let made else { return wantsKey = true }
         let size = Double(made.data.count) * 8 / 1000
-        (owed, owedAt) = (stillOwed(at) + size, at)
+        let now = ProcessInfo.processInfo.systemUptime
+        (owed, owedAt, owedUptime) = (stillOwed(at, now: now) + size, at, now)
         last = size
         if !made.isKey, resting == nil { usual += (size - usual) / 8 }
-        let all = Made(data: made.data, isKey: made.isKey, at: at, width: kind.width, height: kind.height, began: began, ended: Self.now())
+        let all = Made(data: made.data, isKey: made.isKey, at: at, width: kind.width, height: kind.height, began: began, ended: Self.now(), brought: broughtUptime)
         for seat in seats { seat.take(all) }
     }
 
-    private func stillOwed(_ at: Int64) -> Double { owedAt < at ? max(0, owed - Double(at - owedAt) / 1e9 * Double(rate)) : owed }
+    private var activeSeatNeedsKey: Bool { seats.contains { $0.needsKey && brought.uptime - $0.asked < 1 } }
+
+    private func scheduleRetry(_ at: Int64) {
+        guard retryAt != at else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let total = (owed - Double(rate) * Self.mostOwed) / Double(max(rate, 1))
+        let delay = max(0.001, total - max(0, now - owedUptime) + 0.001)
+        retryAt = at
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.retryAt == at else { return }
+            self.retryAt = 0
+            if let waiting = self.waiting, self.brought.at == at {
+                self.take(waiting, at: at, isKey: self.activeSeatNeedsKey)
+            }
+        }
+    }
+
+    private func stillOwed(_ at: Int64, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Double {
+        let elapsed = max(owedAt < at ? Double(at - owedAt) / 1e9 : 0, max(0, now - owedUptime))
+        return max(0, owed - elapsed * Double(rate))
+    }
 
     /// As much as the slowest line at this table carries.
     func setRate() {

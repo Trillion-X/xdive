@@ -6,12 +6,18 @@ private extension SharedVideoEncoder {
 
 private extension Table {
     var currentRate: Int { rate }
+    var hasWaiting: Bool { waiting != nil }
+    func stall(until resume: DispatchSemaphore) { chip.async { resume.wait() } }
+    func waitForChip() { chip.sync {} }
 }
 
 private extension SharedVideoEncoder.Seat {
     func waitForQueue() { all.queue.sync {} }
+    func stallChip(until resume: DispatchSemaphore) { all.queue.sync { table!.stall(until: resume) } }
+    func waitForChip() { let t = all.queue.sync { table }; t?.waitForChip() }
     var currentTableRate: Int? { all.queue.sync { table?.currentRate } }
     var currentTableSeatCount: Int { all.queue.sync { table?.seats.count ?? 0 } }
+    var tableHasWaiting: Bool { all.queue.sync { table?.hasWaiting ?? false } }
     var isSeated: Bool { all.queue.sync { table != nil } }
     var stateSnapshot: (screen: String?, hasClock: Bool, asked: Double, keyIsThere: Int64, shrink: Int, needsKey: Bool) {
         all.queue.sync { (screen, clock != nil, asked, keyIsThere, shrink, needsKey) }
@@ -151,6 +157,128 @@ private func testFault2() -> Bool {
         && !joinedWhileCbNil && needsKeyAfterNilDrop && delivered && restartedKey && restartedWidth == 1280
 }
 
+private func makeNoisyPixelBuffer(width: Int, height: Int, seed: UInt64, screen: String = "s1") -> CVPixelBuffer {
+    var pixels: CVPixelBuffer?
+    precondition(CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &pixels) == kCVReturnSuccess)
+    let buf = pixels!
+    CVPixelBufferLockBaseAddress(buf, [])
+    if let base = CVPixelBufferGetBaseAddress(buf) {
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buf)
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+        var state = seed ^ 0x9E37_79B9_7F4A_7C15
+        for y in 0..<height {
+            let row = ptr + y * bytesPerRow
+            for x in 0..<width {
+                state ^= state << 13
+                state ^= state >> 7
+                state ^= state << 17
+                row[x * 4 + 0] = UInt8(truncatingIfNeeded: state)
+                row[x * 4 + 1] = UInt8(truncatingIfNeeded: state >> 8)
+                row[x * 4 + 2] = UInt8(truncatingIfNeeded: state >> 16)
+                row[x * 4 + 3] = 255
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(buf, [])
+    SharedVideoEncoder.mark(buf, screen: screen)
+    return buf
+}
+
+private func testFault3() -> Bool {
+    let shared = SharedVideoEncoder()
+    let seat = SharedVideoEncoder.Seat(shared, .h264, pace: 60)
+    let lock = NSLock()
+    var received: [Int64] = []
+    let gotFirst = DispatchSemaphore(value: 0), gotFinal = DispatchSemaphore(value: 0)
+    seat.setCallback { image, _ in
+        lock.withLock { received.append(image.captureTimeMs) }
+        if image.captureTimeMs == 1000 { gotFirst.signal() }
+        if image.captureTimeMs == 2040 { gotFinal.signal() }
+        return true
+    }
+    _ = seat.startEncode(with: makeSettings(width: 256, height: 256, kbit: 500), numberOfCores: 1)
+    let b0 = makeNoisyPixelBuffer(width: 256, height: 256, seed: 1)
+    let b1 = makeNoisyPixelBuffer(width: 256, height: 256, seed: 2)
+    let b2 = makeNoisyPixelBuffer(width: 256, height: 256, seed: 3)
+    let b3 = makeNoisyPixelBuffer(width: 256, height: 256, seed: 4)
+    precondition(seat.encode(makeFrame(b0, ms: 1000), codecSpecificInfo: nil, frameTypes: []) == 0)
+    guard gotFirst.wait(timeout: .now() + 10) == .success else { print("fault3: no initial frame"); return false }
+
+    let resume = DispatchSemaphore(value: 0)
+    seat.stallChip(until: resume)
+    precondition(seat.encode(makeFrame(b1, ms: 2000), codecSpecificInfo: nil, frameTypes: []) == 0)
+    seat.waitForQueue()
+    precondition(seat.encode(makeFrame(b2, ms: 2020), codecSpecificInfo: nil, frameTypes: []) == 0)
+    seat.waitForQueue()
+    precondition(seat.encode(makeFrame(b3, ms: 2040), codecSpecificInfo: nil, frameTypes: []) == 0)
+    seat.waitForQueue()
+    let queuedInWaiting = seat.tableHasWaiting
+    resume.signal()
+
+    let delivered = gotFinal.wait(timeout: .now() + 3) == .success
+    seat.waitForChip()
+    seat.waitForQueue()
+    let waitingAfter = seat.tableHasWaiting
+    let times = lock.withLock { received }
+    _ = seat.release()
+    seat.waitForQueue()
+
+    print("fault3: queuedInWaiting=\(queuedInWaiting) receivedMs=\(times) final2040Delivered=\(delivered) waitingAfter=\(waitingAfter)")
+    return queuedInWaiting && delivered && !waitingAfter
+}
+
+private func runStallCase(finalIsKey: Bool) -> (delivered: Bool, isKey: Bool, times: [Int64]) {
+    let shared = SharedVideoEncoder()
+    let seat = SharedVideoEncoder.Seat(shared, .h264, pace: 60)
+    let lock = NSLock()
+    var received: [Int64] = [], finalKey = false
+    let gotFirst = DispatchSemaphore(value: 0), gotFinal = DispatchSemaphore(value: 0)
+    seat.setCallback { image, _ in
+        lock.withLock { received.append(image.captureTimeMs) }
+        if image.captureTimeMs == 1000 { gotFirst.signal() }
+        if image.captureTimeMs == 2040 {
+            finalKey = image.frameType == .videoFrameKey
+            gotFinal.signal()
+        }
+        return true
+    }
+    _ = seat.startEncode(with: makeSettings(width: 64, height: 64, kbit: 5000), numberOfCores: 1)
+    let b0 = makePixelBuffer(width: 64, height: 64, seed: 10)
+    let b1 = makePixelBuffer(width: 64, height: 64, seed: 11)
+    let b2 = makePixelBuffer(width: 64, height: 64, seed: 12)
+    let b3 = makePixelBuffer(width: 64, height: 64, seed: 13)
+    precondition(seat.encode(makeFrame(b0, ms: 1000), codecSpecificInfo: nil, frameTypes: []) == 0)
+    guard gotFirst.wait(timeout: .now() + 10) == .success else { return (false, false, []) }
+
+    let resume = DispatchSemaphore(value: 0)
+    seat.stallChip(until: resume)
+    precondition(seat.encode(makeFrame(b1, ms: 2000), codecSpecificInfo: nil, frameTypes: []) == 0)
+    seat.waitForQueue()
+    precondition(seat.encode(makeFrame(b2, ms: 2020), codecSpecificInfo: nil, frameTypes: []) == 0)
+    seat.waitForQueue()
+    let types: [NSNumber] = finalIsKey ? [NSNumber(value: RTCFrameType.videoFrameKey.rawValue)] : []
+    precondition(seat.encode(makeFrame(b3, ms: 2040), codecSpecificInfo: nil, frameTypes: types) == 0)
+    seat.waitForQueue()
+
+    Thread.sleep(forTimeInterval: 1.05)
+    resume.signal()
+
+    let delivered = gotFinal.wait(timeout: .now() + 3) == .success
+    seat.waitForChip()
+    seat.waitForQueue()
+    let times = lock.withLock { received }
+    _ = seat.release()
+    seat.waitForQueue()
+    return (delivered, finalKey, times)
+}
+
+private func testFault4() -> Bool {
+    let keyCase = runStallCase(finalIsKey: true)
+    let deltaCase = runStallCase(finalIsKey: false)
+    print("fault4: keyCase=(delivered=\(keyCase.delivered),key=\(keyCase.isKey),receivedMs=\(keyCase.times)) deltaCase=(delivered=\(deltaCase.delivered),receivedMs=\(deltaCase.times))")
+    return keyCase.delivered && keyCase.isKey && deltaCase.delivered
+}
+
 @main
 struct EncoderFaults {
     static func main() {
@@ -158,6 +286,8 @@ struct EncoderFaults {
         var ok = true
         if which == "all" || which == "fault1" { ok = testFault1() && ok }
         if which == "all" || which == "fault2" { ok = testFault2() && ok }
+        if which == "all" || which == "fault3" { ok = testFault3() && ok }
+        if which == "all" || which == "fault4" { ok = testFault4() && ok }
         exit(ok ? 0 : 1)
     }
 }
