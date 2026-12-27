@@ -1288,7 +1288,7 @@ final class AppState: ObservableObject {
             }
         }
         // Whoever talks doesn't touch the Mac. The display stays on as in a video call, so they go on seeing who hears them.
-        whoHearsWatch.append($live.combineLatest($isHeardInRoom).map { $0 || $1 }.removeDuplicates().sink { [weak self] in self?.staysLit($0) })
+        whoHearsWatch.append($live.combineLatest($isMicMuted, $listeningOff, $isHeardInRoom).map { $0 && !$1 && !$2 || $3 }.removeDuplicates().sink { [weak self] in self?.staysLit($0) })
     }
     func sendAgentVoices() { session?.setVoices(companion.agentVoices ?? [:]) }
 
