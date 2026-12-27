@@ -160,6 +160,50 @@ import Testing
         #expect(b.listeningPort == port, "the next one gets the same port")
     }
 
+    @Test(arguments: [false, true]) func replaceOnlyAServiceThatStoppedListening(stillStarting: Bool) throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-listener-\(UUID()).app")
+        let programs = app.appendingPathComponent("Contents/MacOS")
+        try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: app) }
+        let service = programs.appendingPathComponent("xdive-daemon")
+        // One starts slowly. The other closes its port after the startup check but keeps running.
+        try Data("""
+        #!/bin/sh
+        while [ $# -gt 0 ]; do [ "$1" = --port ] && port=$2; shift; done
+        echo $$ >> "$0.starts"
+        if [ "\(stillStarting)" = true ]; then
+            sleep 0.5
+            exec /usr/bin/nc -k -l 127.0.0.1 "$port"
+        fi
+        /usr/bin/nc -l 127.0.0.1 "$port"
+        exec /bin/sleep 30
+        """.utf8).write(to: service)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: service.path)
+        let b = BrainProcess(), port = freePort()
+        b.install = BrainLaunch.Install(python: nil, root: nil)
+        b.bundlePath = app.path
+        b.logURL = scratchLog("lost-listener")
+        defer { b.stop() }
+        if stillStarting {
+            b.stillAnswers = { _, _ in true }
+            b.ensure(brainURL: "ws://127.0.0.1:\(port)/v1/session", keys: { [:] }) { result in
+                #expect(result == .started)
+            }
+            #expect(ensure(b, port: port, keys: { [:] }) == .started)
+            let starts = try String(contentsOfFile: service.path + ".starts", encoding: .utf8)
+            #expect(starts.split(separator: "\n").count == 1 && b.running)
+            return
+        }
+        try #require(ensure(b, port: port, keys: { [:] }) == .started)
+        let first = try #require(b.process)
+        defer { if first.isRunning { first.terminate() } }
+        let until = Date().addingTimeInterval(2)
+        while BrainProcess.listening(host: "127.0.0.1", port: port), Date() < until { Thread.sleep(forTimeInterval: 0.02) }
+        try #require(first.isRunning && !BrainProcess.listening(host: "127.0.0.1", port: port))
+        #expect(ensure(b, port: port, keys: { [:] }) == .started)
+        #expect(!first.isRunning && b.process !== first && b.running)
+    }
+
     @Test func userRunBrainGetsNoKeys() {
         let b = BrainProcess()
         b.isXdiveBrain = { _, _ in true }  // a xdive brain someone else started

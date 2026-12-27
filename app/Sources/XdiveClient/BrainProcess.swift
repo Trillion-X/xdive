@@ -208,14 +208,12 @@ public final class BrainProcess {
             // on the port it moved to: it is not the brain for this URL, and a
             // session there would get no owner token. Stop it; one starts below.
             if running, let u = URL(string: brainURL), ownerToken(for: u) == nil { stopNow() }
-            // Our brain for this URL, on its port or the one it moved to.
-            if running, let port = listeningPort, Self.listening(host: ep.host, port: port) {
-                if stillAnswers(ep.host, port) {
-                    DispatchQueue.main.async { done(.started) }
-                    return
-                }
-                stopNow()  // it hangs: a new line to it would lead nowhere
+            // start() waits for the first listener on this same serial queue.
+            if running, let port = listeningPort, Self.listening(host: ep.host, port: port), stillAnswers(ep.host, port) {
+                DispatchQueue.main.async { done(.started) }
+                return
             }
+            if running { stopNow() }  // hung or no longer listening
             var port = ep.port
             if Self.listening(host: ep.host, port: ep.port) {
                 if isXdiveBrain(ep.host, ep.port) {
