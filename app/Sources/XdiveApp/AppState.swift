@@ -2253,6 +2253,7 @@ final class AppState: ObservableObject {
             // Queued requests wait for the answer.
             guard self.disclosureAccepted else { return self.holdForTheYes() }
             self.status = .connected
+            MainActor.assumeIsolated { self.saysWhoHearsThem() }  // before any word or sound
             self.syncVoiceVolume()
             self.syncVoiceSettings(speakReplies: self.defaults.object(forKey: "voiceOn") as? Bool)
             self.watchLinks.removeAll()  // task ids restart with each brain session
@@ -2880,14 +2881,21 @@ final class AppState: ObservableObject {
     /// Lasting keys, as the list of AIs has them.
     private static func inList(_ picked: Any?) -> [String] { (picked as? [String] ?? []).map { "ai:" + $0 } }
 
+    @MainActor private var hasNobodyPressedYet: Bool { aiList.whoHears == .everybody && !aiList.wasPressed(within: .infinity) }
+
+    /// The service may have been away when they pressed, and keeps whoever was picked before. This goes first on the line their words come on, so
+    /// nothing they say goes to somebody they no longer mean.
+    @MainActor private func saysWhoHearsThem() {
+        guard !hasNobodyPressedYet, let told = try? JSONDecoder().decode(JSONValue.self, from: JSONSerialization.data(withJSONObject: aiList.told)) else { return }
+        sendSessionEnvelope("audience.set", data: told)
+    }
+
     /// Whoever was picked when xdive closed is still picked: the service keeps them. What they have pressed since counts more.
     @MainActor private func bringBackWhomTheyPicked() async {
-        func isUntouched() -> Bool { aiList.whoHears == .everybody && !aiList.wasPressed(within: .infinity) }
         func tellsOurs() async { _ = try? await controlSocketSend(controlSocketPath, aiList.told, 4.0) }
-        // It may have been away when they pressed.
-        guard isUntouched() else { return await tellsOurs() }
+        guard hasNobodyPressedYet else { return }
         guard let kept = try? await controlSocketSend(controlSocketPath, ["op": "get_targeted_actors"], 4.0) else { return }
-        guard isUntouched() else { return await tellsOurs() }
+        guard hasNobodyPressedYet else { return await tellsOurs() }
         let keys = Self.inList(kept["picked"]), isGroup = keys.isEmpty && (kept["targeted_actor_ids"] as? [String])?.isEmpty == false
         guard keys == ["ai:nobody"] || isGroup else { return keys.isEmpty ? () : aiList.hears(keys) }
         // Whoever they had picked is gone for good, or it was a group. The list begins with everybody, so that is who hears them.

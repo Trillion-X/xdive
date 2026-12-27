@@ -2579,6 +2579,13 @@ fn handle_text_frame(
             }
         }
 
+        // Whom the person picked while the service was away. Only their own app says that.
+        "audience.set" => {
+            if let Some(whom) = data.as_object().filter(|_| turn_queue.is_the_persons.load(Ordering::Acquire)) {
+                let _ = state.set_targeted_actors(whom);
+            }
+        }
+
         "audio.mode.set" => {
             let mode = data
                 .get("mode")

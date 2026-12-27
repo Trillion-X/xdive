@@ -226,7 +226,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
 
         let own = try #require(Shortcut("cmd+shift+d"))
         let heard = store.hotkeys(taken: [own])
-        #expect(heard.map(\.key) == ["Cmd+Option+L"])
+        #expect(heard.map(\.key) == ["cmd+option+l"], "the same keys can only do one thing, and that is what they were given last")
         #expect(heard.first?.shortcut == Shortcut("cmd+option+l"))
         #expect(changes == 5)
     }

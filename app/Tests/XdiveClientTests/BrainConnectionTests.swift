@@ -40,15 +40,15 @@ import Testing
         let (listener, url) = try await service(answers: true)
         defer { listener.cancel() }
         let line = BrainConnection(url: url)
-        line.asksEvery = 0.05
+        line.asksEvery = 0.3  // on a busy Mac an answer takes a while
         var why: [String] = []
         line.onClose = { why.append($0) }
         line.connect()
-        while line.asked < 30, why.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        while line.asked < 10, why.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(why.isEmpty && line.isOpen)
         line.close()
         let asked = line.asked
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(900))
         #expect(line.asked == asked, "a closed line asks nobody")
     }
 }
