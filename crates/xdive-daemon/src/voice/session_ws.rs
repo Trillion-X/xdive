@@ -4643,7 +4643,7 @@ mod tests {
         let talk = Talk::new("");
         let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
         desc.audio_rate = 24_000;
-        let live = Arc::new(crate::realtime::LocalCascadeTransport::new(desc));
+        let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
         let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
         for words in ["   ", "Check this"] {
             spawn_audio_turn_worker(Arc::clone(&talk.state), "test".into(), "live_duplex".into(), true, true,
@@ -4664,7 +4664,7 @@ mod tests {
         let talk = Talk::new("");
         let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
         desc.backpressure.audio_ring_cap = 2;
-        let live = Arc::new(crate::realtime::LocalCascadeTransport::new(desc));
+        let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
         let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
         let pcm = (1i16..=70).flat_map(|n| std::iter::repeat_n(n, 1600)).collect();
         spawn_audio_turn_worker(Arc::clone(&talk.state), "test".into(), "live_duplex".into(), true, true,
