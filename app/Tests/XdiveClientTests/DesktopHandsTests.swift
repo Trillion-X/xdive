@@ -84,6 +84,107 @@ extension Executor {
         #expect(poster.log.isEmpty)
     }
 
+    @MainActor @Test func choosingAnAppOnlyLetsThatChatSendInput() throws {
+        var config = SessionConfig()
+        config.captureEnabled = false
+        let poster = RecordingPoster(), session = ClientSession(config: config, overlay: nil, poster: poster)
+        let executor = session.executor
+        executor.preferAX = false
+        executor.isClosed = { _ in false }
+        executor.appKeys = AppKeys()
+        executor.programOf = { _ in Executor.madeUpApp }
+        let choose = #"{"target_app":"Mail","actor_session":"one"}"#
+        try session.applySessionConfigure(JSONDecoder().decode(SessionConfigure.self, from: Data(choose.utf8)))
+        func press(_ chat: String) -> ExecOutcome {
+            let command = Command.press(keys: ["a"])
+            return executor.inItsWindow(command, mapping: mapping, by: chat) { executor.execute(command, mapping: mapping) }
+        }
+        #expect(press("two").error == nameFirst && poster.log.isEmpty)
+        #expect(press("one").ok && !poster.log.isEmpty)
+        poster.clear()
+        try session.applySessionConfigure(JSONDecoder().decode(SessionConfigure.self, from: Data(#"{"clear_target_app":true}"#.utf8)))
+        #expect(press("one").error == nameFirst && poster.log.isEmpty)
+    }
+
+    @Test func onlyTheSameChatCanContinueInTheNamedWindow() {
+        let (executor, poster, _) = hands(front: 1, pause: 9)
+        executor.desktop = nil
+        let field = ElementSnapshot(role: "AXButton", name: "Next", frame: [-700, 1500, 40, 20], enabled: true, pid: its.pid)
+        let node = AXNode.application(pid: its.pid)
+        var current: Executor.BackgroundWindow? = its
+        executor.lookAt = { _ in field }
+        executor.windowOf = { [its] _ in (its, false) }
+        executor.press = { _ in .success }
+        executor.windowWithKeys = { _ in current }
+        executor.windowByID = { [its] _, _ in its }
+        executor.identity = { ProcessIdentity(pid: $0, startSec: 1, startUsec: 0) }
+        executor.hasWindow = { _ in true }
+        func act(_ cmd: Command, by: String = "one") -> ExecOutcome {
+            executor.inItsWindow(cmd, at: cmd.element == nil ? nil : node, mapping: mapping, by: by) {
+                if cmd.element != nil { return executor.executeElement(cmd, node: node, expected: field, mapping: mapping) }
+                return executor.execute(cmd, mapping: mapping)
+            }
+        }
+        #expect(act(.pressElement(n: 1)).ok)
+        executor.frontmostPID = { 999_901 }
+        executor.isClosed = { $0 == 999_901 }
+        #expect(act(.type(text: "hello")).ok)
+        #expect(act(.press(keys: ["cmd", "s"])).ok)
+        #expect(act(.scroll(x: 600, y: 400, dx: 0, dy: 1)).ok)
+        #expect(act(.click(x: 600, y: 400, button: .left, count: 1)).ok)
+        #expect(!poster.log.isEmpty && poster.log.allSatisfy { $0.1 == .window(its.wid, of: its.pid, at: its.bounds) })
+        poster.clear()
+        #expect(act(.press(keys: ["a"]), by: "two").error == nameFirst)
+        current = .init(pid: its.pid, wid: 79, bounds: its.bounds)
+        #expect(!act(.press(keys: ["cmd", "n"])).ok)
+        #expect(!act(.type(text: "elsewhere")).ok)
+        current = its
+        executor.windowByID = { _, _ in nil }
+        #expect(!act(.click(x: 600, y: 400, button: .left, count: 1)).ok)
+        #expect(!act(.type(text: "closed")).ok && poster.log.isEmpty)
+    }
+
+    @MainActor @Test func twoLinesInOneCallStayWithTheControlEvenWhenTheFrontChanges() async throws {
+        var config = SessionConfig()
+        (config.mode, config.captureEnabled, config.flyToTargets) = (.background, false, false)
+        let poster = RecordingPoster(), session = ClientSession(config: config, overlay: nil, poster: poster)
+        session.latest = mapping
+        let executor = session.executor
+        executor.preferAX = false
+        executor.appKeys = AppKeys()
+        executor.isClosed = { $0 == 999_901 }
+        executor.frontmostPID = { 999_902 }
+        executor.hasWindow = { _ in true }
+        executor.windowWithKeys = { [its] _ in its }
+        executor.windowByID = { [its] _, _ in its }
+        executor.identity = { ProcessIdentity(pid: $0, startSec: 1, startUsec: 0) }
+        executor.windowOf = { [its] _ in (its, false) }
+        let field = ElementSnapshot(role: "AXTextField", name: "Search", frame: [-700, 1500, 40, 20], enabled: true, pid: its.pid)
+        executor.lookAt = { _ in field }
+        var info = AXElementInfo(role: field.role, title: field.name, x: 580, y: 383, w: 40, h: 20)
+        info.n = 1
+        let table = session.tables.add([ElementEntry(info: info, actionable: true, snapshot: field, ref: AXNode.application(pid: its.pid))])
+        var scroll = WireCommand(cmdID: "s", line: "scroll 600 393 0 500", mode: "background")
+        scroll.window_element = .init(table: table, n: 1)
+        scroll.by = "one"
+        var type = WireCommand(cmdID: "t", line: #"type "hello""#, mode: "background")
+        type.by = "one"
+        var other = type
+        (other.cmd_id, other.by) = ("o", "two")
+        var results: [ExecOutcome] = []
+        session.events.commandDone = { _, out in
+            results.append(out)
+            executor.frontmostPID = { 999_901 }
+        }
+        session.queue = [scroll, type, other]
+        session.pump()
+        let end = Date().addingTimeInterval(20)
+        while results.count < 3 && Date() < end { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(results.map(\.ok) == [true, true, false] && results.last?.error == nameFirst)
+        #expect(poster.log.contains { $0.0.kind == .scroll } && poster.log.contains { $0.0.kind == .unicode })
+        #expect(poster.log.allSatisfy { $0.1 == .window(its.wid, of: its.pid, at: its.bounds) })
+    }
+
     @Test func itTakesTheKeysForItsWindowAndGivesThemBackAfterItActed() {
         let (executor, poster, log) = hands(front: 1, pause: 0)
         #expect(executor.execute(.type(text: "hi"), mapping: mapping).ok)

@@ -34,6 +34,10 @@ import Testing
         ex.resolveOpen = { _ in .app(path: "/tmp/FixtureApp.app") }
         ex.performOpen = { _, _ in nil }
         ex.runningPID = { _ in 42 }
+        let window = Executor.BackgroundWindow(pid: 42, wid: 81, bounds: .zero)
+        ex.windowWithKeys = { _ in window }
+        ex.windowByID = { pid, id in pid == window.pid && id == window.wid ? window : nil }
+        ex.identity = { ProcessIdentity(pid: $0, startSec: 1, startUsec: 0) }
         _ = ex.execute(.open(target: "FixtureApp"), mapping: nil)  // route plain type to the stub pid
         ex.axTypeSettleTimeout = 0
         return ex

@@ -59,11 +59,23 @@ public struct ExecOutcome: Sendable {
 /// Every posted event carries `Xdive.eventTag`.
 public final class Executor {
     public var mode: InputMode {
-        willSet { if newValue != mode { releaseAll() } }  // what is held went out the old way
+        willSet { if newValue != mode { releaseAll(); forgetWindows() } }  // what is held went out the old way
         didSet { if mode != oldValue, !isPosterGiven { poster = Self.poster(for: mode) } }
     }
-    /// App name or bundle id to aim background input at; nil = the app under the point.
-    public var targetApp: String?
+    /// A target set by an AI belongs to its chat. A target picked by the person has no owner.
+    public var targetApp: String? {
+        didSet { if oldValue != targetApp { forgetWindows() } }
+    }
+    var targetOwner: String?
+    private var actingChat: String?
+    private var recent: [String?: (process: ProcessIdentity, number: CGWindowID)] = [:]
+
+    func forgetWindows() {
+        recent.removeAll()
+        worksIn = nil
+        lastFocused = nil
+        selectedAll = nil
+    }
     public private(set) var poster: EventPoster
     private let isPosterGiven: Bool
     public let clock: SessionClock
@@ -93,6 +105,7 @@ public final class Executor {
     var personClick: () -> Double = { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown) }
     static let personIsThere = "the person is using this app right now. Try again in a moment, or work in another app"
     static let windowLeft = "your window just moved or closed. Look at the screen before you try again"
+    static let nameFirst = "Choose the app with xdive_set_target or name a control from xdive_elements before sending input."
     static let noWindow = "nothing was typed: this app has no window open. Open one first, for example with press cmd+n, then type again"
     static let anotherIsThere = "another AI is doing something in this app right now. Try again in a moment"
     /// Who acts in which app, and how long to wait for them. Replaceable in tests.
@@ -278,10 +291,30 @@ public final class Executor {
     }
     /// The window a thing is in, on whichever desktop, and whether that one is in view. Nil: nobody can tell. Replaceable in tests.
     var windowOf: (AXNode) -> (window: BackgroundWindow, isInView: Bool)? = { node in
-        guard let window = node.node(kAXWindowAttribute), let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return nil }
+        guard let window = node.node(kAXWindowAttribute), window.pid == node.pid else { return nil }
+        return Executor.identify(window)
+    }
+    private static func identify(_ window: AXNode) -> (window: BackgroundWindow, isInView: Bool)? {
+        guard let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return nil }
         var number: CGWindowID = 0
-        let isKnown = Executor.windowNumber?(window.element, &number) == .success
-        return Executor.window(of: node.pid, number: isKnown ? number : nil, frame: window.frame, in: info)
+        let known = windowNumber?(window.element, &number) == .success
+        return self.window(of: window.pid, number: known ? number : nil, frame: known ? nil : window.frame, in: info)
+    }
+
+    var identity: (pid_t) -> ProcessIdentity? = ProcessIdentity.of
+    var windowByID: (pid_t, CGWindowID) -> BackgroundWindow? = { pid, number in
+        guard let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, number) as? [[String: Any]] else { return nil }
+        return Executor.window(of: pid, number: number, frame: nil, in: info)?.window
+    }
+    var windowWithKeys: (pid_t) -> BackgroundWindow? = { pid in
+        let app = AXNode.application(pid: pid)
+        guard let window = app.focused?.node(kAXWindowAttribute) ?? app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute),
+              window.pid == pid else { return nil }
+        return Executor.identify(window)?.window
+    }
+
+    private func remember(_ window: BackgroundWindow?) {
+        recent[actingChat] = window.flatMap { w in identity(w.pid).map { ($0, w.wid) } }
     }
     /// The window a click on a named thing goes to, while that click runs. Nil: the one at its place.
     private var aimed: BackgroundWindow?
@@ -529,27 +562,32 @@ public final class Executor {
         if let name = targetApp {
             return programOf(name)
         }
-        if let p = point {
-            if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-               let win = Self.backgroundWindow(at: p, in: info, excluding: [ownPID], ownPID: ownPID, ownClickThrough: OwnWindows.snapshot().clickThrough) {
-                return win.pid
-            }
-            if let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
+        // Used for client.state only. A pid alone can never authorize input.
+        return lastPID
+    }
+
+    private func inspectionPID(at p: CGPoint) -> pid_t? {
+        if desktop != nil || targetApp != nil { return targetPID(at: p) }
+        if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+           let win = Self.backgroundWindow(at: p, in: info, excluding: [ownPID], ownPID: ownPID, ownClickThrough: OwnWindows.snapshot().clickThrough) {
+            return win.pid
         }
-        if let last = lastPID { return last }
-        if let f = Apps.frontmost?.processIdentifier, f != ownPID { return f }
-        return nil
+        return Apps.pidAt(p, excluding: [ownPID])
     }
 
     // MARK: - Execute
 
     /// Does it, and remembers the window the AI works in.
-    func inItsWindow(_ cmd: Command, at node: AXNode? = nil, mapping: Mapping?, judged: KeyOnButton? = nil, _ act: () -> ExecOutcome) -> ExecOutcome {
+    func inItsWindow(_ cmd: Command, at node: AXNode? = nil, mapping: Mapping?, judged: KeyOnButton? = nil, by: String? = nil, _ act: () -> ExecOutcome) -> ExecOutcome {
+        if actingChat != by {
+            releaseAll()
+            (actingChat, worksIn, lastFocused) = (by, nil, nil)
+        }
         self.judged = judged
         defer { self.judged = nil }
         let spot = (cmd.end ?? cmd.point).flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) }.map { CGPoint(x: $0.x, y: $0.y) }
         guard desktop == nil, mode == .drive || mode == .background, ["click", "double", "drag", "type", "press", "focus"].contains(cmd.verb),
-              let pid = node?.pid ?? (mode == .background ? targetPID(at: spot) : spot.flatMap { Apps.pidAt($0, excluding: [ownPID]) } ?? frontmostPID())
+              let pid = node?.pid ?? (mode == .background ? targetApp.flatMap(programOf) : spot.flatMap { Apps.pidAt($0, excluding: [ownPID]) } ?? frontmostPID())
         else { return act() }
         let start = Date(), was = cursorsWindow(pid)
         if let was, worksIn?.pid != pid { works(in: was, of: pid) }  // also when its first words are broken off
@@ -905,7 +943,7 @@ public final class Executor {
             usleep(useconds_t(max(0, ms)) * 1000)
             return ExecOutcome(ok: true, via: "noop", postedAt: clock.now(), planned: planned)
         case .inspect:
-            guard let p = cursor, let pid = targetPID(at: p) else { return fail("no_target_app") }
+            guard let p = cursor, let pid = inspectionPID(at: p) else { return fail("no_target_app") }
             if isClosed(pid) { return fail(Self.keepsPasswords) }
             let node = AXNode.application(pid: pid).element(at: p)
             return ExecOutcome(ok: true, via: "ax-read", postedAt: clock.now(), observed: node?.summary ?? [:], planned: planned, cursor: cursor)
@@ -913,8 +951,23 @@ public final class Executor {
             break
         }
 
+        // A point describes where inside a window, never whose window it is.
+        var aimed = self.aimed
+        if desktop == nil, aimed == nil {
+            if let last = recent[actingChat] {
+                guard identity(last.process.pid) == last.process, let window = windowByID(last.process.pid, last.number),
+                      targetApp == nil || targetApp.flatMap(programOf) == window.pid else { return fail(Self.nameFirst) }
+                aimed = window
+            } else if targetApp == nil || targetOwner != nil && targetOwner != actingChat {
+                return fail(Self.nameFirst)
+            }
+        }
         guard let pid = aimed?.pid ?? targetPID(at: cursor) else { return fail("no_target_app") }
         if isClosed(pid) { return fail(Self.keepsPasswords) }
+        if aimed == nil, desktop == nil, targetOwner != nil {
+            aimed = cursor.flatMap { Self.liveBackgroundWindow(for: pid, at: $0) } ?? windowWithKeys(pid)
+        }
+        if let aimed, let cursor, !aimed.bounds.contains(cursor) { return fail("off_target_window") }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
@@ -927,13 +980,20 @@ public final class Executor {
         }
         defer { giveBack() }
         // Only now: while it waited, the cursor may have gone elsewhere.
-        if cmd.point == nil, let why = isElsewhere(pid, for: cmd) { return fail(why) }
+        if aimed == nil, cmd.point == nil, let why = isElsewhere(pid, for: cmd) { return fail(why) }
         if desktop == nil, cmd.point == nil { typedIn = cursorsWindow(pid) }
+        let stays: () -> Bool
+        if let aimed, planned.contains(where: Self.isKey) {
+            // Some apps ignore a key event's window number and use their own keyboard focus.
+            stays = { [unowned self] in self.windowWithKeys(pid)?.wid == aimed.wid }
+            guard stays() else { return fail(Self.nameFirst) }
+        } else {
+            stays = staysInItsWindow(cmd, typedIn?.id, pid)
+        }
         if let look = needsALook(cmd, pid) {
             selectedAll = selection  // nothing happened to it
             return look
         }
-        let stays = staysInItsWindow(cmd, typedIn?.id, pid)
         if aimed == nil { (poster as? CGEventPoster)?.aimKeys(pid: pid, at: cursor) }
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned, stays: stays)
@@ -977,6 +1037,7 @@ public final class Executor {
         } catch {
             return fail("\(error)")
         }
+        if self.aimed == nil, let aimed, recent[actingChat] == nil { remember(aimed) }
         var observed: [String: String] = ["pid": String(pid)]
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
@@ -1339,15 +1400,15 @@ public final class Executor {
         }
         let t = clock.now()
         if let err = performOpen(target, mode == .drive) { return fail(err) }
-        // Background opens without bringing the app forward, so nothing says
-        // where the next keys go: a `press cmd+l` straight after `open
-        // "Safari"` came back as no_target_app, or went to the app used before.
-        // The app just opened is now the one that receives pointless commands
-        // (keys, typing) until a click names another.
+        // Only an app opened by name identifies a window for the next line.
         if mode == .background, held.isEmpty {
+            remember(nil)
             switch target {
             case .app(let path):
-                if let pid = runningPID(path) { lastPID = pid }
+                if let pid = runningPID(path) {
+                    lastPID = pid
+                    if desktop == nil, !isClosed(pid) { remember(windowWithKeys(pid)) }
+                }
             case .link(let url, let browser):
                 // A following key must not go to the app used before the link.
                 lastPID = (browser ?? defaultHandler(url)).flatMap { runningPID($0.path) }
@@ -1458,6 +1519,24 @@ public final class Executor {
         // Asked before the press: that can close the window.
         let aims = mode == .background && desktop == nil, its = aims ? windowOf(node) : nil
         if aims && its?.isInView != true { delivered = nil }
+        if aims {
+            remember(nil)
+            aimed = its?.window
+        }
+        defer { aimed = nil }
+        let result = performElement(cmd, node: node, mapping: mapping, axOnly: axOnly, selection: selection, center: center, its: its)
+        if aims, result.ok { remember(its?.window) }
+        return result
+    }
+
+    private func performElement(_ cmd: Command, node: AXNode, mapping: Mapping?, axOnly: Bool, selection: SelectedAll?,
+                                center: CGPoint?, its: (window: BackgroundWindow, isInView: Bool)?) -> ExecOutcome {
+        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
+        let pid = node.pid, aims = mode == .background && desktop == nil
+        if cmd.point != nil {
+            guard aims, its != nil else { return fail("window_unknown") }
+            return execute(cmd, mapping: mapping)
+        }
         var away: [String: String] = [:]
         if case .pressElement = cmd, its?.isInView == false {
             away = ["away": "true", "app": appName(pid), "window": node.node(kAXWindowAttribute)?.title].compactMapValues { $0 }
@@ -1510,8 +1589,6 @@ public final class Executor {
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
             }
-            aimed = its?.window
-            defer { aimed = nil }
             switch c {
             case .click: return execute(.click(x: shot.x, y: shot.y, button: .left, count: 1), mapping: m)
             default: return execute(c, mapping: m)
