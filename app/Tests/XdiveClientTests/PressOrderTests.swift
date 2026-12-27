@@ -184,7 +184,7 @@ struct PressOrderTests {
         #expect(first.place.tip == point)
     }
 
-    enum MissingView: CaseIterable { case listening, noScreen, otherScreen, noFrame, covered, changed, stopped, taken }
+    enum MissingView: CaseIterable { case listening, noScreen, otherScreen, noFrame, covered, changed, stopped, taken, lostScreen, takenAndHidden }
 
     @Test(arguments: MissingView.allCases)
     func aMissingCursorNeverStrandsTheNextCommand(_ reason: MissingView) async throws {
@@ -216,7 +216,11 @@ struct PressOrderTests {
         if reason == .listening { overlay.model.hears = .init(words: "Listening") }
         else { click.by = cursor.id }
         var done = [String](), success = [Bool]()
-        session.events.commandDone = { cmd, out in done.append(cmd.cmd_id); success.append(out.ok) }
+        session.events.commandDone = { cmd, out in
+            if cmd.cmd_id == "click", reason == .taken || reason == .takenAndHidden { #expect(out.error == "stale_target") }
+            done.append(cmd.cmd_id)
+            success.append(out.ok)
+        }
         if reason == .changed {
             click.frame_seq = 1
             session.history.record(seq: 1, ts: session.clock.now() - 2, changedRect: nil)
@@ -237,7 +241,9 @@ struct PressOrderTests {
             session.executor.windowStack = { [StackedWindow(x: 0, y: 0, w: 1600, h: 1000, isTarget: false)] }
         }
         if reason == .changed { session.history.record(seq: 2, ts: session.clock.now(), changedRect: [290, 90, 20, 20]) }
-        if reason == .taken { cursor.place.contact = nil }
+        if reason == .lostScreen || reason == .takenAndHidden { overlay.cursorWindow = { _ in nil } }
+        if reason == .taken || reason == .takenAndHidden { cursor.place.contact = nil }
+        let shouldClick = hidden || reason == .noFrame || reason == .lostScreen
         if reason == .stopped {
             session.halt(nack: nil)
             try await Task.sleep(for: .milliseconds(1100))
@@ -245,14 +251,14 @@ struct PressOrderTests {
         } else {
             await FlightDispatchTests().waitUntil(2) { done.count == 2 }
             #expect(done == ["click", "next"])
-            #expect(success == [hidden || reason == .noFrame, true])
+            #expect(success == [shouldClick, true])
             if !hidden { #expect(BuddyModel.now - start >= 0.95) }
         }
         contact?.seen = true
         contact?.afterLayout?()
         #expect(overlay.waitingForCursor.isEmpty)
         session.work.sync {
-            #expect(poster.log.filter { $0.0.kind == .mouseDown }.count == (hidden || reason == .noFrame ? 1 : 0))
+            #expect(poster.log.filter { $0.0.kind == .mouseDown }.count == (shouldClick ? 1 : 0))
         }
     }
 

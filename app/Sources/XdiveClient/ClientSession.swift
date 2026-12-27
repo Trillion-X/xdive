@@ -1858,7 +1858,7 @@ public final class ClientSession {
             request.afterLayout = nil
             guard let self, self.inFlight?.cmd_id == cmd.cmd_id else { return }
             // Another session may have taken the cursor, or the picture may have changed while we waited.
-            if (!hidden && !current()) || command.point.map({ self.isStale(cmd.frame_seq, at: $0) }) == true {
+            if !current() || command.point.map({ self.isStale(cmd.frame_seq, at: $0) }) == true {
                 return self.finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             }
             if let desktop = self.config.desktopID, !AIDesktops.shared.mayAct(on: desktop) {
