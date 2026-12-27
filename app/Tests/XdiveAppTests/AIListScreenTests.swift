@@ -312,13 +312,17 @@ private final class PretendMic: MicrophoneStreaming {
         return from
     }
 
-    /// Along a straight line, as a hand would.
-    func drag(from: CGPoint, to: CGPoint, steps: Int = 24) async throws {
+    /// Along a straight line, as a hand would, and where that ends. The menu hangs from its top and grows a line longer on
+    /// the way, and a window counts from its bottom.
+    @discardableResult
+    func drag(from: CGPoint, to: CGPoint, steps: Int = 24) async throws -> CGPoint {
+        let height = window.frame.height
         for step in 1...steps {
             let share = CGFloat(step) / CGFloat(steps)
-            try mouse(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share))
+            try mouse(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share + window.frame.height - height))
             try await wait(8)
         }
+        return CGPoint(x: to.x, y: to.y + window.frame.height - height)
     }
 
     /// Takes one and goes with it to another. On the way the others move, so it looks again where that one is now.
@@ -326,17 +330,15 @@ private final class PretendMic: MicrophoneStreaming {
     func carry(_ id: String, to target: String, _ share: CGFloat = 0.5) async throws -> CGPoint {
         let from = try await take(id)
         let first = try point(target, share)
-        try await drag(from: from, to: first)
+        var at = try await drag(from: from, to: first)
         let held = [list.names, list.lines].compactMap { $0.now?.id }
         let areas = listening.map { $0.convert($0.visibleRect, to: nil) }
         try #require(held == [id], "Pressed at \(from) in \(areas)")
-        var at = first
         for _ in 0..<3 {
             try await wait(60)
             let now = try point(target, share)
             if abs(now.x - at.x) + abs(now.y - at.y) < 1 { break }
-            try await drag(from: at, to: now, steps: 8)
-            at = now
+            at = try await drag(from: at, to: now, steps: 8)
         }
         return at
     }
@@ -731,9 +733,9 @@ extension ActorListScrollTests {
         let stage = try await Stage(Made.ais(10)) { twoGroups($0) }
         defer { stage.close() }
         let from = try stage.face(4)
-        let to = try stage.point("g101")
+        var to = try stage.point("g101")
         try stage.mouse(.leftMouseDown, from)
-        try await stage.drag(from: from, to: to)
+        to = try await stage.drag(from: from, to: to)
         let held = try #require(stage.list.names.now)
         #expect(held.isGuest && held.id == key(4) && held.lit == "g101")
         try await stage.letGo(to)
@@ -746,8 +748,8 @@ extension ActorListScrollTests {
         let stage = try await Stage(Made.ais(8))
         defer { stage.close() }
         let from = try await stage.take(key(0))
-        let to = try stage.point(key(2), 0.9)
-        try await stage.drag(from: from, to: to)
+        var to = try stage.point(key(2), 0.9)
+        to = try await stage.drag(from: from, to: to)
         #expect(stage.list.names.isDragging)
         try await stage.letGo(to)
         #expect(stage.list.names.now == nil)
@@ -772,8 +774,8 @@ extension ActorListScrollTests {
         let stage = try await Stage(Made.ais(8))
         defer { stage.close() }
         let from = try await stage.take(key(0))
-        let to = try stage.point(key(1))
-        try await stage.drag(from: from, to: to)
+        var to = try stage.point(key(1))
+        to = try await stage.drag(from: from, to: to)
         // A busy Mac takes longer for the way than the pointer has to rest.
         if isAlone { #expect(stage.list.names.now?.lit == nil, "only passing lights nothing") }
         try await stage.wait(700)

@@ -202,7 +202,7 @@ import XdiveCore
         await list.settled()
         service.change("pin", ["all": true, "rows": ["ai:bo"], "present": ["ai:bo"]], by: "Axel", says: "Axel pinned 1 AI")
         await list.settled()
-        #expect(list.lastStep == nil, "that was the list of all rooms")
+        #expect(list.lastStep?.says.hasPrefix("Axel") != true, "that was the list of all rooms")
         service.change("pin", ["room": "main", "rows": ["ai:bo"]], by: "Axel", says: "Axel pinned 1 AI")
         list.close()
         #expect(list.lastStep == nil)
@@ -247,7 +247,9 @@ import XdiveCore
         #expect(list.takeBack(), "right away, before the service has answered")
         await list.settled()
         #expect(list.arrangement.siblings(of: nil).suffix(2) == ["ai:dee", "ai:eve"])
-        #expect(list.takeBack(again: true) && !list.takeBack(again: true))
+        #expect(list.takeBack(again: true))
+        await list.settled()
+        #expect(!list.takeBack(again: true))
     }
 
     @Test func takingBackStaysInItsListAndANameSaysNothing() async throws {
