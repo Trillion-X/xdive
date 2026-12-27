@@ -3358,7 +3358,7 @@ fn spawn_early_pause_worker(
             let Some(adapter) = reg.authoritative_adapter_for_transcribe() else {
                 return;
             };
-            let hyp = match adapter.feed_chunk(&pcm_16k, tick.utterance_start, true, false) {
+            let mut hyp = match adapter.feed_chunk(&pcm_16k, tick.utterance_start, true, false) {
                 Ok(Some(h)) => h,
                 _ => return,
             };
@@ -3382,6 +3382,9 @@ fn spawn_early_pause_worker(
                 return;
             }
 
+            if tick.words_before.is_empty() && !echo_detected {
+                hyp.text = state.or_a_name(&hyp.text, &pcm_16k);
+            }
             let words = format!("{} {}", tick.words_before, hyp.text.trim()).trim().to_string();
 
             // Stream verified, non-echo partial user words directly into chat as they speak.
@@ -3809,7 +3812,7 @@ fn spawn_audio_turn_worker(
             );
 
             let profile = voice_rt.turn_profile();
-            let transcript = raw_transcript.trim().to_string();
+            let transcript = state.or_a_name(&raw_transcript, &pcm_16k);
             if !told {
                 tell_they_are_heard(&state, &tx, &session_id, started, &capture_mode, said, &transcript);
             }

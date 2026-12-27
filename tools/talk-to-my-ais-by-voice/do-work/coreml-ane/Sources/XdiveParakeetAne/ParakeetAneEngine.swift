@@ -433,6 +433,15 @@ public final class ParakeetAneEngine: @unchecked Sendable {
         lastTokenIn: Int?,
         initialDecoderProj: MLMultiArray
     ) throws -> (tokens: [Int], timestamps: [Int], timeJump: Int?, lastToken: Int?, lastDecoderProj: MLMultiArray) {
+        let (encTensor, frames) = try encode(samples: samples, count: count)
+        return try decode(
+            encTensor, frames, isLastChunk: isLastChunk, globalFrameOffset: globalFrameOffset,
+            initialTimeIndex: initialTimeIndex, lastTokenIn: lastTokenIn, initialDecoderProj: initialDecoderProj
+        )
+    }
+
+    /// The sound of one window as the encoder sees it, and how many frames of 80 ms of it are sound.
+    private func encode(samples: UnsafePointer<Float>, count: Int) throws -> (tensor: MLMultiArray, frames: Int) {
         // Align length up to encoder frame boundary (1280 samples = 80ms), capped at maxModelSamples
         let copyCount = min(count, maxModelSamples)
         let alignedCandidate =
@@ -471,17 +480,27 @@ public final class ParakeetAneEngine: @unchecked Sendable {
         let encSeqLen = Int(encLenTensor.dataPointer.assumingMemoryBound(to: Int32.self)[0])
         let actualAudioFrames = Int(ceil(Double(alignedLength) / Double(Self.samplesPerEncoderFrame)))
         let encAvailableFrames = encTensor.shape[2].intValue
-        let effectiveSeqLen = min(encSeqLen, min(actualAudioFrames, encAvailableFrames))
-        guard effectiveSeqLen > 1 else {
-            return ([], [], nil, lastTokenIn, initialDecoderProj)
-        }
-
         // Validate encoder tensor layout once per window
         let encShape = encTensor.shape.map(\.intValue)
         guard encShape.count == 3, encShape[0] == 1, encShape[1] == encoderHiddenSize,
               encTensor.dataType == .float32
         else {
             throw ParakeetAneError.unexpectedTensorShape("Encoder output \(encShape) dtype=\(encTensor.dataType.rawValue)")
+        }
+        return (encTensor, min(encSeqLen, min(actualAudioFrames, encAvailableFrames)))
+    }
+
+    private func decode(
+        _ encTensor: MLMultiArray,
+        _ effectiveSeqLen: Int,
+        isLastChunk: Bool,
+        globalFrameOffset: Int,
+        initialTimeIndex: Int,
+        lastTokenIn: Int?,
+        initialDecoderProj: MLMultiArray
+    ) throws -> (tokens: [Int], timestamps: [Int], timeJump: Int?, lastToken: Int?, lastDecoderProj: MLMultiArray) {
+        guard effectiveSeqLen > 1 else {
+            return ([], [], nil, lastTokenIn, initialDecoderProj)
         }
         let encHiddenStride = encTensor.strides[1].intValue
         let encTimeStride = encTensor.strides[2].intValue
@@ -824,5 +843,136 @@ public final class ParakeetAneEngine: @unchecked Sendable {
             }
         }
         return removed
+    }
+}
+
+// MARK: - Which name that is here
+
+extension ParakeetAneEngine {
+    /// A name written as far as `letters`, with what the decoder remembers at that point.
+    private struct Way {
+        var letters = ""
+        var score: Float = 0
+        var at = -1
+        var next = 0
+        var h: [Float]
+        var c: [Float]
+        var step: [Float]
+    }
+
+    /// So many ways are followed at each place.
+    private static let ways = 10
+
+    /// Something short was said, and what was written names nobody. Which of these names is the likeliest at the same place in the sound, if it is at most
+    /// `within` behind what was written (natural logarithm of the likelihood)? At each step the recognizer has 64 guesses, and `transcribe` takes the first.
+    public func likeliestName(samples: UnsafeBufferPointer<Float>, names: [String], within: Float) throws -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let start = samples.baseAddress, samples.count > 0, samples.count <= maxModelSamples, !names.isEmpty else { return nil }
+        let (sound, frames) = try encode(samples: start, count: samples.count)
+        guard frames > 1 else { return nil }
+
+        // What was written, and how sure the recognizer was of its letters.
+        resetDecoderState()
+        let (tokens, places, _, _, _) = try decode(
+            sound, frames, isLastChunk: true, globalFrameOffset: 0, initialTimeIndex: 0, lastTokenIn: nil, initialDecoderProj: try primeDecoder())
+        resetDecoderState()
+        try normalizeDecoderProjection(try primeDecoder(), into: decoderStepBuf)
+        let nothingYet = Way(h: Self.floats(decoderH[stateSlot]), c: Self.floats(decoderC[stateSlot]), step: Self.floats(decoderStepBuf))
+        var written: Float = 0, first = frames, last = 0
+        for (token, place) in zip(tokens, places) {
+            if vocab[token]?.contains(where: \.isLetter) == true {
+                written += try look(sound, place).guesses.first { $0.id == token }?.likely ?? 0
+                (first, last) = (min(first, place), max(last, place))
+            }
+            try normalizeDecoderProjection(try runDecoder(token: token), into: decoderStepBuf)
+        }
+        guard first <= last else { return nil }
+
+        // All names at once, piece by piece, one frame of leeway on both sides. Only a piece that leads on to a name is followed, and nothing that has
+        // fallen too far behind: it never catches up.
+        let wanted = names.map { " " + $0.lowercased() }, until = min(frames - 1, last + 1)
+        var all = ["": nothingYet], whole: [String: Way] = [:]
+        for place in max(0, first - 1)...until {
+            var front = Array(all.values)
+            for _ in 0..<Self.maxSymbolsPerStep where !front.isEmpty {
+                var found: [(from: Way, token: Int, letters: String, score: Float, next: Int)] = []
+                for way in front {
+                    Self.put(way.step, into: decoderStepBuf)
+                    let here = try look(sound, place)
+                    for guess in here.guesses where way.score + guess.likely >= written - within && guess.id != blankId {
+                        guard let piece = vocab[guess.id]?.lowercased(), !piece.isEmpty else { continue }
+                        let letters = way.letters + piece
+                        guard wanted.contains(where: { $0.hasPrefix(letters) }) else { continue }
+                        found.append((way, guess.id, letters, way.score + guess.likely, place + here.duration))
+                    }
+                }
+                var further: [String: Way] = [:]
+                for one in found.sorted(by: { $0.score > $1.score }).prefix(Self.ways)
+                where one.score > (further[one.letters] ?? all[one.letters])?.score ?? -.infinity {
+                    stateSlot = 0
+                    Self.put(one.from.h, into: decoderH[0])
+                    Self.put(one.from.c, into: decoderC[0])
+                    try normalizeDecoderProjection(try runDecoder(token: one.token), into: decoderStepBuf)
+                    further[one.letters] = Way(letters: one.letters, score: one.score, at: place, next: one.next, h: Self.floats(decoderH[stateSlot]),
+                                               c: Self.floats(decoderC[stateSlot]), step: Self.floats(decoderStepBuf))
+                }
+                all.merge(further) { $1 }
+                whole.merge(further.filter { wanted.contains($0.key) }) { $1 }
+                front = Array(further.values)
+            }
+            let best = all.values.filter { !$0.letters.isEmpty }.sorted { $0.score > $1.score }.prefix(2 * Self.ways)
+            all = Dictionary(uniqueKeysWithValues: best.map { ($0.letters, $0) } + [("", nothingYet)])
+        }
+
+        // "Iris" is not all of "Irish": behind the name the recognizer has to want a pause or a sign.
+        var likeliest: (letters: String, score: Float)?
+        for way in whole.values {
+            Self.put(way.step, into: decoderStepBuf)
+            var score = way.score, place = max(way.at + 1, way.next)
+            while place <= until {
+                let ends = try look(sound, place).guesses.reduce(into: Float(0)) { sum, guess in
+                    if guess.id == blankId || vocab[guess.id]?.contains(where: { $0.isLetter || $0.isNumber }) == false { sum += exp(guess.likely) }
+                }
+                score += log(max(ends, 1e-6))
+                place += 1
+            }
+            if score > likeliest?.score ?? -.infinity { likeliest = (way.letters, score) }
+        }
+        return likeliest.flatMap { best in best.score >= written - within ? wanted.firstIndex(of: best.letters).map { names[$0] } : nil }
+    }
+
+    /// The 64 best guesses at one place after what stands in `decoderStepBuf`, each with the logarithm of its likelihood.
+    private func look(_ sound: MLMultiArray, _ place: Int) throws -> (guesses: [(id: Int, likely: Float)], duration: Int) {
+        let first = try runJoint(
+            encBasePtr: sound.dataPointer.assumingMemoryBound(to: Float.self), encHiddenStride: sound.strides[1].intValue,
+            encTimeStride: sound.strides[2].intValue, encStepPtr: encoderStepBuf.dataPointer.assumingMemoryBound(to: Float.self),
+            encStepStride: encoderStepBuf.strides[1].intValue, timeIndex: place,
+            tokenIdPtr: tokenIdBacking.dataPointer.assumingMemoryBound(to: Int32.self),
+            durationPtr: durationBacking.dataPointer.assumingMemoryBound(to: Int32.self))
+        guard let ids = topKBackings["top_k_ids"], let weights = topKBackings["top_k_logits"] else { throw ParakeetAneError.missingFeature("top_k_logits") }
+        var guesses = (0..<ids.count).map { (id: ids[$0].intValue, likely: weights[$0].floatValue) }
+        // The recognizer gives the likelihood of its first guess only. From that the others follow.
+        let all = (guesses.map(\.likely).max() ?? 0) - log(max(tokenProbBacking[0].floatValue, 1e-6))
+        for i in guesses.indices { guesses[i].likely -= all }
+        return (guesses, try mapDuration(first.durationBin))
+    }
+
+    private static func floats(_ array: MLMultiArray) -> [Float] {
+        var all: [Float] = []
+        all.reserveCapacity(array.count)
+        eachPlace(array) { all.append($0.pointee) }
+        return all
+    }
+
+    private static func put(_ all: [Float], into array: MLMultiArray) {
+        var i = 0
+        eachPlace(array) { $0.pointee = all[i]; i += 1 }
+    }
+
+    /// Rows for the Neural Engine have gaps between them.
+    private static func eachPlace(_ array: MLMultiArray, _ body: (UnsafeMutablePointer<Float>) -> Void) {
+        let start = array.dataPointer.assumingMemoryBound(to: Float.self), shape = array.shape.map(\.intValue), strides = array.strides.map(\.intValue)
+        for x in 0..<shape[0] { for y in 0..<shape[1] { for z in 0..<shape[2] { body(start + x * strides[0] + y * strides[1] + z * strides[2]) } } }
     }
 }

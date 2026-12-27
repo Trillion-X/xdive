@@ -1567,6 +1567,10 @@ impl VoiceRuntime {
         self.stt_registry().authoritative_adapter_for_transcribe().map(|ears| format!("{}:{}", ears.engine_id(), ears.variant_id())).unwrap_or_default()
     }
 
+    pub(crate) fn likeliest_name(&self, pcm_16k: &[i16], names: &[&str], within: f32) -> Option<String> {
+        self.stt_registry().authoritative_adapter_for_transcribe()?.likeliest_name(pcm_16k, names, within)
+    }
+
     pub fn transcribe_16k(&self, pcm_16k: &[i16]) -> Result<SttResult, String> {
         let reg = self.stt_registry();
         reg.is_needed();

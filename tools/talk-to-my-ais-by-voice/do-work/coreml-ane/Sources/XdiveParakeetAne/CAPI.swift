@@ -47,7 +47,37 @@ public func xdive_parakeet_ane_transcribe_f32(
         return -2
     }
 
-    let utf8 = Array(transcript.utf8)
+    return write(transcript, outBuf, outCap)
+}
+
+/// Which of the names, one in each line, was said where nobody was named, if one is at most `within` behind what was written.
+@_cdecl("xdive_parakeet_ane_likeliest_name")
+public func xdive_parakeet_ane_likeliest_name(
+    _ handle: UnsafeMutableRawPointer?,
+    _ samples: UnsafePointer<Float>?,
+    _ len: Int,
+    _ names: UnsafePointer<CChar>?,
+    _ within: Float,
+    _ outBuf: UnsafeMutablePointer<CChar>?,
+    _ outCap: Int
+) -> Int32 {
+    guard let handle, let samples, let names, let outBuf, outCap > 0, len > 0 else {
+        return -1
+    }
+    let engine = Unmanaged<ParakeetAneEngine>.fromOpaque(handle).takeUnretainedValue()
+    do {
+        let here = String(cString: names).split(separator: "\n").map(String.init)
+        let samples = UnsafeBufferPointer(start: samples, count: len)
+        return write(try engine.likeliestName(samples: samples, names: here, within: within) ?? "", outBuf, outCap)
+    } catch {
+        fputs("xdive_parakeet_ane_likeliest_name failed: \(error.localizedDescription)\n", stderr)
+        outBuf[0] = 0
+        return -2
+    }
+}
+
+private func write(_ text: String, _ outBuf: UnsafeMutablePointer<CChar>, _ outCap: Int) -> Int32 {
+    let utf8 = Array(text.utf8)
     let maxPayload = outCap - 1
     var copyLen = min(utf8.count, maxPayload)
     // Ensure we never split a multi-byte UTF-8 sequence

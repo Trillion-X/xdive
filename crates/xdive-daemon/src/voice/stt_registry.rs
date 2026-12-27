@@ -83,6 +83,10 @@ pub trait SttAdapter: Send + Sync {
         is_pause_tick: bool,
         is_final: bool,
     ) -> Result<Option<SttHypothesis>, String>;
+    /// Which of these names is the likeliest in this sound, if it is at most `within` behind what was written (natural logarithm of the likelihood).
+    fn likeliest_name(&self, _pcm_16k: &[i16], _names: &[&str], _within: f32) -> Option<String> {
+        None
+    }
     fn reset_utterance(&self);
     fn is_installed(&self) -> bool {
         false
@@ -439,6 +443,7 @@ mod ane_bridge {
     type AneInitFn = unsafe extern "C" fn(*const c_char) -> *mut c_void;
     type AneTranscribeF32Fn =
         unsafe extern "C" fn(*mut c_void, *const f32, usize, *mut c_char, usize) -> c_int;
+    type AneNameFn = unsafe extern "C" fn(*mut c_void, *const f32, usize, *const c_char, f32, *mut c_char, usize) -> c_int;
     type AneFreeFn = unsafe extern "C" fn(*mut c_void);
 
     unsafe fn last_dlerror() -> String {
@@ -501,6 +506,7 @@ mod ane_bridge {
         _lib_handle: *mut c_void,
         model_handle: *mut c_void,
         transcribe_f32: AneTranscribeF32Fn,
+        likeliest_name: AneNameFn,
         free_fn: AneFreeFn,
         #[allow(dead_code)]
         pub dylib_path: PathBuf,
@@ -556,8 +562,9 @@ mod ane_bridge {
             let s_init = unsafe { dlsym(lib_handle, c"xdive_parakeet_ane_init".as_ptr()) };
             let s_transcribe =
                 unsafe { dlsym(lib_handle, c"xdive_parakeet_ane_transcribe_f32".as_ptr()) };
+            let s_name = unsafe { dlsym(lib_handle, c"xdive_parakeet_ane_likeliest_name".as_ptr()) };
             let s_free = unsafe { dlsym(lib_handle, c"xdive_parakeet_ane_free".as_ptr()) };
-            if s_init.is_null() || s_transcribe.is_null() || s_free.is_null() {
+            if s_init.is_null() || s_transcribe.is_null() || s_name.is_null() || s_free.is_null() {
                 let err = unsafe { last_dlerror() };
                 return Err(format!(
                     "missing required xdive_parakeet_ane_* symbols in {}: {err}",
@@ -567,6 +574,7 @@ mod ane_bridge {
 
             let init_fn: AneInitFn = unsafe { std::mem::transmute(s_init) };
             let transcribe_f32: AneTranscribeF32Fn = unsafe { std::mem::transmute(s_transcribe) };
+            let likeliest_name: AneNameFn = unsafe { std::mem::transmute(s_name) };
             let free_fn: AneFreeFn = unsafe { std::mem::transmute(s_free) };
 
             let model_handle = unsafe { init_fn(c_model_dir.as_ptr()) };
@@ -581,6 +589,7 @@ mod ane_bridge {
                 _lib_handle: lib_handle,
                 model_handle,
                 transcribe_f32,
+                likeliest_name,
                 free_fn,
                 dylib_path: dylib_path.to_path_buf(),
                 model_dir: model_dir.to_path_buf(),
@@ -609,6 +618,17 @@ mod ane_bridge {
             }
             let written = (rc as usize).min(buf.len().saturating_sub(1));
             Ok(String::from_utf8_lossy(&buf[..written]).trim().to_string())
+        }
+
+        pub(super) fn likeliest_name(&self, pcm16: &[i16], names: &[&str], within: f32) -> Option<String> {
+            let samples: Vec<f32> = pcm16.iter().map(|&s| s as f32 / 32768.0).collect();
+            let names = CString::new(names.join("\n")).ok()?;
+            let mut buf = vec![0_u8; TRANSCRIBE_BUF_CAP];
+            let written = unsafe {
+                (self.likeliest_name)(self.model_handle, samples.as_ptr(), samples.len(), names.as_ptr(), within, buf.as_mut_ptr() as *mut c_char, buf.len())
+            };
+            let name = buf.get(..usize::try_from(written).ok()?)?;
+            (!name.is_empty()).then(|| String::from_utf8_lossy(name).into_owned())
         }
     }
 }
@@ -864,6 +884,13 @@ impl SttAdapter for FluidAudioCoreMlAdapter {
             "{} and no fallback ONNX adapter attached",
             self.ane_unavailable_reason()
         ))
+    }
+    #[cfg(target_os = "macos")]
+    fn likeliest_name(&self, pcm_16k: &[i16], names: &[&str], within: f32) -> Option<String> {
+        match &*self.ane_state.lock().ok()? {
+            AneBridgeSlot::Ready(ears) => ears.likeliest_name(pcm_16k, names, within),
+            _ => None,
+        }
     }
     fn reset_utterance(&self) {
         if let Some(ref fb) = self.fallback {
@@ -1504,6 +1531,9 @@ impl SttAdapter for LexiconDecoratedAdapter {
             hyp.text = self.lexicon.apply(&hyp.text);
         }
         Ok(Some(hyp))
+    }
+    fn likeliest_name(&self, pcm_16k: &[i16], names: &[&str], within: f32) -> Option<String> {
+        self.inner.likeliest_name(pcm_16k, names, within)
     }
     fn reset_utterance(&self) {
         self.inner.reset_utterance();

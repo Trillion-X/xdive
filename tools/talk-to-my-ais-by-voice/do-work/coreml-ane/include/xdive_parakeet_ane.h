@@ -40,6 +40,22 @@ int xdive_parakeet_ane_transcribe_f32(
 );
 
 /**
+ * Something short was said that names nobody. Finds which of `names` (UTF-8, one in each line) is the likeliest at the same place in the sound
+ * and writes it into `out_buf`, if it is at most `within` behind what was transcribed (natural logarithm of the likelihood).
+ *
+ * Returns the number of bytes written, 0 if none of the names is likely enough, or an error code as above.
+ */
+int xdive_parakeet_ane_likeliest_name(
+    void *handle,
+    const float *samples,
+    size_t len,
+    const char *names,
+    float within,
+    char *out_buf,
+    size_t out_cap
+);
+
+/**
  * Releases resources associated with `handle`. Safe to call with NULL.
  */
 void xdive_parakeet_ane_free(void *handle);

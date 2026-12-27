@@ -16,6 +16,10 @@ use crate::state::DaemonState;
 const SAYS: [(&str, &str); 2] = [("", ", how far are you?"), ("What do you think, ", "?")];
 const VOICES: [&str; 3] = ["record:voice:kokoro-af_heart", "record:voice:kokoro-am_michael", "record:voice:kokoro-bf_emma"];
 
+/// How far a name may be behind what the ears wrote, as a natural logarithm. Measured on December 27, 2026 with 30 names and twelve voices: said alone,
+/// 322 of 360 reach the right one instead of 276. Of 360 ordinary words 57 call somebody instead of 55. "True" said for itself is 7 behind and more.
+const AS_LIKELY: f32 = 6.0;
+
 /// By the ears that wrote it, and by name.
 type Heard = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 
@@ -73,6 +77,19 @@ impl Names {
 }
 
 impl DaemonState {
+    /// A name said alone, or after "Hey", gets no help from the words around it, and the ears write "True?" for "Drew?". So where one or two words call
+    /// nobody, they are asked how likely the names are that are here. If one is about as likely as what they wrote, it was that.
+    pub(super) fn or_a_name(&self, heard: &str, pcm_16k: &[i16]) -> String {
+        let heard = heard.trim();
+        if !(1..=2).contains(&heard.split_whitespace().count()) { return heard.into(); }
+        let listed = self.list_actors(None);
+        let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
+        if self.spoken_route(rows, heard, None).is_none_or(|route| route["kind"] == "addressed" || route["kind"] == "broadcast") { return heard.into(); }
+        let names: Vec<&str> = rows.iter().filter_map(|row| row["name"].as_str()).collect();
+        let sign = heard.chars().last().filter(char::is_ascii_punctuation).map(String::from).unwrap_or_default();
+        self.voice_runtime().likeliest_name(pcm_16k, &names, AS_LIKELY).map_or_else(|| heard.into(), |name| name + &sign)
+    }
+
     /// Every name that is new to these ears gets said to them once, while nobody talks.
     pub fn learns_names(self: &Arc<Self>) {
         if cfg!(test) || self.names.listens.swap(true, Ordering::AcqRel) { return; }
@@ -109,6 +126,7 @@ impl DaemonState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voice::stt_registry::{StreamingCapability, SttAdapter, SttHypothesis, SttMode};
 
     #[test]
     fn what_stands_where_the_name_was_said_is_how_the_ears_write_it() {
@@ -137,5 +155,46 @@ mod tests {
         names.keep("v3", "Kero", vec!["hiro".into()]);
         assert_eq!(names.as_heard("Kero"), ["cairo", "hiro"]);
         assert!(names.as_heard("Emma").is_empty());
+    }
+
+    /// Ears that would find "Drew" in every sound, and remember how often they were asked.
+    struct FindsDrew(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl SttAdapter for FindsDrew {
+        fn engine_id(&self) -> &str { "finds-drew" }
+        fn variant_id(&self) -> &str { "test" }
+        fn backend(&self) -> &str { "test" }
+        fn compute_unit(&self) -> &str { "cpu" }
+        fn authoritative_for_commit(&self) -> bool { true }
+        fn mode(&self) -> SttMode { StreamingCapability::default().to_stt_mode() }
+        fn feed_chunk(&self, _: &[i16], _: u64, _: bool, _: bool) -> Result<Option<SttHypothesis>, String> { Ok(None) }
+        fn likeliest_name(&self, _: &[i16], names: &[&str], within: f32) -> Option<String> {
+            assert_eq!(within, AS_LIKELY);
+            self.0.fetch_add(1, Ordering::Relaxed);
+            names.iter().find(|name| **name == "Drew").map(|name| name.to_string())
+        }
+        fn reset_utterance(&self) {}
+    }
+
+    #[test]
+    fn one_or_two_words_that_call_nobody_are_asked_for_a_name() {
+        let dir = std::env::temp_dir().join(format!("xdive-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = DaemonState::new(crate::state::DaemonConfig {
+            enable_native_engines: false, turn_router_dylib: Some(crate::state::tests_router()), http_port: 0, auto_approve_rules_path: dir.join("rules.json"), ..Default::default()
+        });
+        let asked = Arc::<std::sync::atomic::AtomicUsize>::default();
+        state.voice_runtime().stt_registry().use_adapter(Arc::new(FindsDrew(Arc::clone(&asked))));
+        let hears = |words: &str| state.or_a_name(words, &[0; 1600]);
+        state.register_present("bot-emma", json!({ "name": "Emma" }).as_object().unwrap()).unwrap();
+        assert_eq!(hears(" True? "), "True?", "nobody here is called Drew");
+        state.register_present("bot-drew", json!({ "name": "Drew" }).as_object().unwrap()).unwrap();
+        assert_eq!(["True?", "True.", "True", "Hey, true!"].map(hears), ["Drew?", "Drew.", "Drew", "Drew!"]);
+        let before = asked.load(Ordering::Relaxed);
+        for words in ["Emma?", "Hey Emma.", "Drew!", "Everybody!", "That is true.", ""] {
+            assert_eq!(hears(words), words, "it calls somebody already, or it is a whole sentence");
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), before, "and then the ears aren't asked a second time");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
