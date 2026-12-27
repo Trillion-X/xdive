@@ -26,6 +26,8 @@ public struct ExecOutcome: Sendable {
     public var area: CGRect?
     /// The button a held-back key would press. Local only: `observed` says it.
     var heldBack: KeyOnButton?
+    /// What macOS said when a press by name failed. For the log only.
+    var axError: AXError?
 
     public init(ok: Bool, error: String? = nil, via: String, postedAt: Double? = nil, observed: [String: String] = [:],
                 planned: [OSEvent] = [], cursor: CGPoint? = nil)
@@ -265,6 +267,24 @@ public final class Executor {
     var windowsOf: (pid_t) -> [(title: String, frame: CGRect, id: CFHashCode)] = { pid in
         AXNode.application(pid: pid).allWindows.map { ($0.title, AXWindowMover.frame($0) ?? .zero, CFHash($0.element)) }
     }
+    /// How a thing is right now. Replaceable in tests.
+    var lookAt: (AXNode) -> ElementSnapshot? = { ElementReader.snapshot($0) }
+    /// What the app says to a press by name. Nil: the thing can't be pressed that way. A look gives up after 0.1 s, but a browser in the
+    /// back can take longer to press, and a yes that comes too late reads as a no. Replaceable in tests.
+    var press: (AXNode) -> AXError? = { node in
+        guard !node.isText, node.actions.contains(kAXPressAction) else { return nil }
+        AXUIElementSetMessagingTimeout(node.element, 2)
+        return node.answer(to: kAXPressAction)
+    }
+    /// The window a thing is in, on whichever desktop, and whether that one is in view. Nil: nobody can tell. Replaceable in tests.
+    var windowOf: (AXNode) -> (window: BackgroundWindow, isInView: Bool)? = { node in
+        guard let window = node.node(kAXWindowAttribute), let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return nil }
+        var number: CGWindowID = 0
+        let isKnown = Executor.windowNumber?(window.element, &number) == .success
+        return Executor.window(of: node.pid, number: isKnown ? number : nil, frame: window.frame, in: info)
+    }
+    /// The window a click on a named thing goes to, while that click runs. Nil: the one at its place.
+    private var aimed: BackgroundWindow?
     /// Without a desktop of its own: the window this AI works in, the ones that stood beside it, and until when its last step may
     /// still open one.
     private var worksIn: (pid: pid_t, id: CFHashCode, title: String, besides: Set<CFHashCode>, opensUntil: Date)?
@@ -411,6 +431,23 @@ public final class Executor {
             }
         }
         return panelPointMatch ?? fallback ?? panelFallback
+    }
+
+    /// One window of an app among all there are, by its number. Without that by its frame, when no other one of that app has the same.
+    static func window(of pid: pid_t, number: CGWindowID?, frame: CGRect?, in info: [[String: Any]]) -> (window: BackgroundWindow, isInView: Bool)? {
+        let its = info.compactMap { w -> (window: BackgroundWindow, isInView: Bool)? in
+            guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid, let wid = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat], let bounds = CGRect(dictionaryRepresentation: b as CFDictionary) else { return nil }
+            return (BackgroundWindow(pid: pid, wid: wid, bounds: bounds), (w[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true)
+        }
+        if let one = its.first(where: { $0.window.wid == number }) { return one }
+        let same = its.filter { $0.window.bounds == frame }
+        return same.count == 1 ? same[0] : nil
+    }
+
+    /// Swift doesn't know this one by its name.
+    private static let windowNumber: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError)? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map {
+        unsafeBitCast($0, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self)
     }
 
     static func liveBackgroundWindow(for pid: pid_t, at point: CGPoint?) -> BackgroundWindow? {
@@ -876,7 +913,7 @@ public final class Executor {
             break
         }
 
-        guard let pid = targetPID(at: cursor) else { return fail("no_target_app") }
+        guard let pid = aimed?.pid ?? targetPID(at: cursor) else { return fail("no_target_app") }
         if isClosed(pid) { return fail(Self.keepsPasswords) }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
@@ -897,14 +934,14 @@ public final class Executor {
             return look
         }
         let stays = staysInItsWindow(cmd, typedIn?.id, pid)
-        (poster as? CGEventPoster)?.aimKeys(pid: pid, at: cursor)
+        if aimed == nil { (poster as? CGEventPoster)?.aimKeys(pid: pid, at: cursor) }
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned, stays: stays)
         }
         let app = AXNode.application(pid: pid)
 
-        // AX first.
-        switch preferAX ? cmd : .wait(ms: 0) {
+        // AX first. A named thing was just tried that way, and at its place could lie another one.
+        switch preferAX && aimed == nil ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
             if let p = cursor, let hit = app.elementOrDeepest(at: p) {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
@@ -932,7 +969,7 @@ public final class Executor {
         // Fallback: events to the process; the real pointer stays put.
         let t = clock.now()
         do {
-            try postAll(withReturn(planned, cmd, pid), to: .process(pid), beforeKey: stays)
+            try postAll(withReturn(planned, cmd, pid), to: aimed.map { .window($0.wid, of: pid, at: $0.bounds) } ?? .process(pid), beforeKey: stays)
         } catch is TargetLeftFront {
             return ExecOutcome(ok: false, error: Self.targetChanged, via: "pid-events", postedAt: t, planned: planned, cursor: cursor)
         } catch let refused as RefusedKeys {
@@ -1397,7 +1434,7 @@ public final class Executor {
         }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         if isClosed(pid) { return fail(Self.keepsPasswords) }
-        let now = ElementReader.snapshot(node)
+        let now = lookAt(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
         let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }
@@ -1418,9 +1455,24 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
+        // Asked before the press: that can close the window.
+        let aims = mode == .background && desktop == nil, its = aims ? windowOf(node) : nil
+        var away: [String: String] = [:]
+        if case .pressElement = cmd, its?.isInView == false {
+            away = ["away": "true", "app": appName(pid), "window": node.node(kAXWindowAttribute)?.title].compactMapValues { $0 }
+        }
         // A press by name doesn't touch what the app listens to, so it never waits for the person.
-        if case .pressElement = cmd, !node.isText, node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
-            return ExecOutcome(ok: true, via: "ax-press", postedAt: clock.now(), observed: node.summary, cursor: center)
+        var axError: AXError?
+        if case .pressElement = cmd {
+            axError = press(node)
+            if axError == .success {
+                return ExecOutcome(ok: true, via: "ax-press", postedAt: clock.now(), observed: node.summary.merging(away) { $1 }, cursor: center)
+            }
+            if axError == .cannotComplete {  // it may have pressed: a click could press twice
+                var out = fail("press_unsure")
+                out.axError = axError
+                return out
+            }
         }
         let giveBack: () -> Void
         switch takeKeys(pid, at: center, toType: { if case .pressElement = cmd { false } else { true } }()) {
@@ -1449,11 +1501,16 @@ public final class Executor {
         // The pixel path at the element's centre, for elements without the AX action.
         func atCenter(_ c: Command) -> ExecOutcome {
             if axOnly { return Self.axFocusFailed }
-            // Nothing may lie in front of it there: the click would go to that window.
-            if targetApp == nil, let p = center, Apps.pidAt(p, excluding: [ownPID]) != pid { return fail("covered") }
+            if aims {  // the click goes to its window, whatever lies over it
+                guard let its, center.map(its.window.bounds.contains) ?? true else { return fail("window_unknown") }
+            } else if targetApp == nil, let p = center, Apps.pidAt(p, excluding: [ownPID]) != pid {
+                return fail("covered")  // the click would go to the window in front of it
+            }
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
             }
+            aimed = its?.window
+            defer { aimed = nil }
             switch c {
             case .click: return execute(.click(x: shot.x, y: shot.y, button: .left, count: 1), mapping: m)
             default: return execute(c, mapping: m)
@@ -1462,8 +1519,11 @@ public final class Executor {
 
         switch cmd {
         case .pressElement:
-            if let via = Self.clickField(node, focus: focus) { return ExecOutcome(ok: true, via: via, postedAt: t, observed: node.summary, cursor: center) }
-            return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            if let via = Self.clickField(node, focus: focus) { return ExecOutcome(ok: true, via: via, postedAt: t, observed: node.summary.merging(away) { $1 }, cursor: center) }
+            var out = atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            if out.ok { out.observed.merge(away) { $1 } }
+            out.axError = axError
+            return out
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             guard node.isText else { return fail("takes_no_keys") }  // a click would press it, and nobody was asked about that

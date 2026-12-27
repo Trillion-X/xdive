@@ -642,6 +642,24 @@ fn a_press_by_its_place_is_told_by_what_was_pressed() {
     assert_eq!(told(Some(one), "click 110 115", saw("pid-events")), "(ok, \"Reload\", a button)", "one window: the list knows it");
 }
 
+/// The person swiped to another desktop. The press reached its window there, and nobody saw what it did.
+#[test]
+fn a_press_on_another_desktop_says_so() {
+    let app = App::open(vec![thing("AXButton", "Send", 100, 100, 40, 30)]);
+    app.is().allows = Some(true);
+    let act = |answer: Value| {
+        app.is().answers = [answer].into();
+        app.act("click \"Send\"")
+    };
+    let away = json!({ "via": "ax-press", "away": "true", "app": "Dia", "window": "ChatGPT" });
+    assert_eq!(act(json!({ "ok": true, "observed": away })), "(ok, \"Send\", a button, in the window \"ChatGPT\" of Dia. It isn't on the desktop in view, so look with xdive_elements whether it worked)");
+    assert_eq!(act(json!({ "ok": true, "observed": { "via": "ax-press" } })), "(ok, \"Send\", a button)", "in view it is as it was");
+    assert!(act(json!({ "ok": false, "error": "press_unsure" })).ends_with("Look before you press it again)"));
+    assert!(act(json!({ "ok": false, "error": "window_unknown" })).ends_with("Look with xdive_elements and try again)"));
+    app.state.computer_rpc().lock().mode = "dry-run".to_string();
+    assert!(!act(json!({ "ok": true, "observed": away })).contains("desktop in view"), "nothing was pressed");
+}
+
 /// Words can go to another app than the AI thinks. It hears where they went.
 #[test]
 fn an_ai_hears_where_its_keys_went() {

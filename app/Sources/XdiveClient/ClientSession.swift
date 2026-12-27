@@ -2028,6 +2028,7 @@ public final class ClientSession {
         } else {
             send(EventType.commandResults, CommandResults(results: [res]))
         }
+        if let said = out.axError { events.log("cmd \(cmd.cmd_id): the press by name failed with AXError \(said.rawValue)") }
         // The local note may name another app: log and show it, never send it.
         // While the model may see xdive the pill can land in a frame, so
         // it then shows the error without the name.
