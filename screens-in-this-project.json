@@ -1348,7 +1348,7 @@
     },
     {
       "address": "screen:xdive/pane-models",
-      "title": "Models",
+      "title": "Who answers",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
@@ -1357,7 +1357,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Sidebar row Models"
+      "opened_by": "Sidebar row Who answers"
     },
     {
       "address": "screen:xdive/pane-safety",
