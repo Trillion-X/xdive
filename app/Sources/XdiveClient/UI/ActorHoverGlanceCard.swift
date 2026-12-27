@@ -1066,7 +1066,7 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
         let trimmedApp = windowAppName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         let statusLabel = ActiveActors.activityLine(for: actor, needsAttention: needsAttention)
-            ?? (onCall ? "On the call" : "Standing by")
+            ?? "Standing by"
 
         let selectedProvider = registry.selectProvider(
             hasVirtualDisplay: hasVirtualDisplay,

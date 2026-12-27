@@ -84,6 +84,8 @@ struct TeammatesView: View {
     var onDropNote: ((ActorSeen) -> Void)? = nil
     var mutedActorIDs: Set<String> = []
     var isLiveDuplex: Bool = false
+    /// The microphone is open for whoever is lit.
+    var isHeard: Bool = false
     var onToggleMute: ((ActorSeen) -> Void)? = nil
     /// The faces stand in rows, and a card lies over the rows below. So it waits until you rest on a face, and never opens on your way to another.
     @StateObject private var hoverGlance = ActorHoverGlanceController(hoverDelayMs: 500)
@@ -110,6 +112,7 @@ struct TeammatesView: View {
         inviteCopied: Bool = false,
         mutedActorIDs: Set<String> = [],
         isLiveDuplex: Bool = false,
+        isHeard: Bool = false,
         onLoadHarnesses: ((ActorSeen) -> Void)? = nil,
         onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)? = nil,
         onSendMessage: ((ActorSeen, String) async -> Bool)? = nil,
@@ -147,6 +150,7 @@ struct TeammatesView: View {
         self.inviteCopied = inviteCopied
         self.mutedActorIDs = mutedActorIDs
         self.isLiveDuplex = isLiveDuplex
+        self.isHeard = isHeard
         self.onLoadHarnesses = onLoadHarnesses
         self.onOpenIn = onOpenIn
         self.onSendMessage = onSendMessage
@@ -208,6 +212,7 @@ struct TeammatesView: View {
             ai.question = questions[actor.id]
             ai.needs = ai.question != nil || needing.contains(actor.id) || attentionActorID == actor.id
             ai.isPicked = list.isLit(key)
+            ai.hears = isHeard && ai.isPicked
             ai.isDeaf = isLiveDuplex && !ActorCapabilities.supportsLiveStream(actor)
             ai.isOnCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
             // In steps of a twentieth: nobody sees less, and every step is drawn.

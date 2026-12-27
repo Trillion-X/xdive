@@ -1474,10 +1474,7 @@ struct PopoverView: View {
     }
 
     static func whoHears(_ names: [String]) -> String {
-        guard let name = names.first else { return "Say a name, or click somebody…" }
-        if names.count > 1 { return "\(names.count) AIs hear you…" }
-        let short = ActiveActors.shortName(for: name)
-        return "\(short.isEmpty ? name : short) hears you…"
+        ActiveActors.hearYou(names).map { $0 + "…" } ?? "Say a name, or click somebody…"
     }
 
     /// Whoever writes already meant to write, and the click only says to whom.
@@ -1803,7 +1800,7 @@ struct PopoverView: View {
 
                 if !visible.isEmpty {
                     ScreenLookTactileButton(title: "All", variant: .subtle, isActive: showsAllAsChosen) { clearTargets() }
-                        .accessibilityLabel("Everybody hears you")
+                        .accessibilityLabel(state.isHeard && state.voiceCaptureMode == .liveDuplex ? "Everybody hears you" : "Write to everybody")
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -1910,6 +1907,7 @@ struct PopoverView: View {
                     inviteCopied: inviteCopied,
                     mutedActorIDs: state.mutedActorIDs,
                     isLiveDuplex: state.voiceCaptureMode == .liveDuplex,
+                    isHeard: state.isHeard,
                     onLoadHarnesses: { actor in loadInstalledHarnesses(for: actor) },
                     onOpenIn: { actor, harness in openActor(actor, in: harness) },
                     onSendMessage: { actor, text in await sendMessage(to: actor, text: text) },

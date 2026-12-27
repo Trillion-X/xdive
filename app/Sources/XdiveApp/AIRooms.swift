@@ -23,6 +23,8 @@ struct AIInList: Identifiable, Equatable {
     var needs = false
     var question: CoordinatorDecisionItem?
     var isPicked = false
+    /// What the person says right now is for this one.
+    var hears = false
     /// Live is on, and it can't hear that.
     var isDeaf = false
     var isOnCall = false
@@ -45,7 +47,7 @@ struct AIInList: Identifiable, Equatable {
         return rows.label ?? rows.title ?? ActiveActors.shortName(for: actor.name)
     }
 
-    var activityLine: String? { ActiveActors.activityLine(for: actor, needsAttention: needs) }
+    var activityLine: String? { hears && !needs ? "Hears you" : ActiveActors.activityLine(for: actor, needsAttention: needs) }
 
     /// The question has its own answers directly below the name in an open group.
     var title: String? {

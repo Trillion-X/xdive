@@ -253,7 +253,22 @@ private struct PillFace: View {
     }
 }
 
-/// Shows a compact living wave when listening (zero redundant "Listening" text),
+/// The faces of those who hear you, three at most.
+private struct HearersFaces: View {
+    let hears: BuddyModel.Hears
+
+    var body: some View {
+        if !hears.isOpen {
+            Image(systemName: "mic.slash.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.Palette.ink).accessibilityHidden(true)
+        } else if hears.who.isEmpty {
+            PillFace(id: nil)
+        } else {
+            HStack(spacing: -7) { ForEach(hears.who.prefix(3), id: \.self) { LivingActorAvatar(actorId: $0, size: 24) } }
+        }
+    }
+}
+
+/// While the microphone is open: who hears you, and a living wave. Otherwise shows a compact living wave when listening (zero redundant "Listening" text),
 /// a clean resume-talking waveform action when paused, or calm state text + quiet stop control while working/thinking.
 public struct LabelPill: View {
     public static let pausedResumeSymbol = "waveform"
@@ -267,6 +282,7 @@ public struct LabelPill: View {
     public var actor: ActorSeen?
     public var speakerName: String? = nil
     public var speakerVerified: Bool = false
+    public var hears: BuddyModel.Hears? = nil
     public var onStop: () -> Void
     public var onResume: (() -> Void)?
 
@@ -280,6 +296,7 @@ public struct LabelPill: View {
         actor: ActorSeen? = nil,
         speakerName: String? = nil,
         speakerVerified: Bool = false,
+        hears: BuddyModel.Hears? = nil,
         onStop: @escaping () -> Void,
         onResume: (() -> Void)? = nil
     ) {
@@ -292,11 +309,13 @@ public struct LabelPill: View {
         self.actor = actor
         self.speakerName = speakerName
         self.speakerVerified = speakerVerified
+        self.hears = hears
         self.onStop = onStop
         self.onResume = onResume
     }
 
     var resolvedText: String {
+        if let hears { return hears.words }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let line = trimmed.isEmpty ? state.word : trimmed
         guard let actor else { return line }
@@ -320,8 +339,18 @@ public struct LabelPill: View {
         }()
 
         HStack(spacing: 8) {
-            PillFace(id: actor?.id)
-            if state == .listening {
+            if let hears {
+                HearersFaces(hears: hears)
+                Text(verbatim: hears.words).font(Theme.Typography.headline).foregroundStyle(Theme.Palette.ink).lineLimit(1).contentTransition(.interpolate)
+            } else { PillFace(id: actor?.id) }
+            if hears?.isOpen == false {
+                Button(action: { (onResume ?? onStop)() }) {
+                    Text("Talk").font(Theme.Typography.label).foregroundStyle(Theme.Palette.canopy)
+                        .padding(.horizontal, 10).frame(height: 22).background(Capsule().fill(Theme.Palette.canopySoft)).contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Talk")
+            } else if state == .listening {
                 if speakerVerified {
                     Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.Palette.landed)
                         .accessibilityLabel(speakerName.map { "Verified voice: \($0)" } ?? "Verified voice")
@@ -342,7 +371,8 @@ public struct LabelPill: View {
             } else {
                 labelText
             }
-            if state == .paused {
+            if hears?.isOpen == false {
+            } else if state == .paused {
                 Button(action: { (onResume ?? onStop)() }) {
                     ZStack {
                         Circle().fill(Theme.Palette.canopySoft)
@@ -365,17 +395,17 @@ public struct LabelPill: View {
                     .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Stop task")
+                .accessibilityLabel(hears == nil ? "Stop task" : "Stop listening")
             }
         }
         .padding(.leading, 10)
         .padding(.trailing, state == .done || state == .error ? 10 : 5)
-        .frame(height: state == .listening ? 30 : 28)
-        .modifier(LiquidOverlaySurface(shape: Capsule(), material: .ultraThinMaterial, radius: state == .listening ? 15 : 14))
+        .frame(height: hears != nil ? 36 : state == .listening ? 30 : 28)
+        .modifier(LiquidOverlaySurface(shape: Capsule(), material: .ultraThinMaterial, radius: hears != nil ? 18 : state == .listening ? 15 : 14))
         .contentShape(Capsule())
         .fixedSize()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(actor == nil ? "xdive, \(resolvedText)" : resolvedText)
+        .accessibilityLabel(actor == nil && hears == nil ? "xdive, \(resolvedText)" : resolvedText)
     }
 
     @ViewBuilder var labelText: some View {

@@ -75,6 +75,16 @@ public final class CoreAudioInputs: AudioInputListing {
     }
 }
 
+/// Whether some program hears through this microphone at this moment.
+public enum MicrophoneUse {
+    public static func isOpen(_ device: AudioDeviceID) -> Bool {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere, mScope: kAudioObjectPropertyScopeInput,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var isRunning: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &isRunning) == noErr && isRunning != 0
+    }
+}
+
 /// Calls back on the main queue whenever macOS changes its default input device.
 public enum DefaultMicrophoneWatch {
     public static func start(_ changed: @escaping @Sendable () -> Void) {

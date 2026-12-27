@@ -902,8 +902,18 @@ final class AppState: ObservableObject {
         }
         list.onRefused = { [weak self] in self?.showOpenInToast($0) }
         list.onWhoHears = { [weak self] next in if self?.whoHears != next { self?.whoHears = next } }
+        whoHearsWatch.append(list.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in MainActor.assumeIsolated { self?.showWhoHears() } })
         return list
     }()
+    private var whoHearsWatch: [AnyCancellable] = []
+    /// The microphone was opened with the pen, and closes with it.
+    private var talksWithThePen = false
+    private var staysClosedAtThePen: Bool {
+        get { defaults.bool(forKey: "staysClosedAtThePen") }
+        set { defaults.set(newValue, forKey: "staysClosedAtThePen") }
+    }
+    /// Another program hears them. Only asked while xdive doesn't. A test says it itself.
+    lazy var microphoneIsTaken: () -> Bool = { [weak self] in self?.microphones.inputDevices().contains { MicrophoneUse.isOpen($0.id) } ?? true }
     @Published var activeRoomID: String = "main"
     private var silentAckResetTask: Task<Void, Never>?
     private var turnEmittedAssistantOutput: Bool = false
@@ -1513,6 +1523,20 @@ final class AppState: ObservableObject {
         overlay.model.onResume = { [weak self] in
             self?.resumeTalkingFromPill()
         }
+        overlay.model.onTalk = { [weak self] in
+            guard let self, !pressedByAnAI() else { return }
+            turnMicrophoneOn()
+            if overlay.model.isPenOut { (staysClosedAtThePen, talksWithThePen) = (false, live) }
+        }
+        overlay.model.onHangUp = { [weak self] in
+            guard let self else { return }
+            if overlay.model.isPenOut { staysClosedAtThePen = true }
+            setLive(false)
+        }
+        whoHearsWatch.append(overlay.model.$isPenOut.removeDuplicates().sink { [weak self] in if !$0 { self?.putThePenAway() } })
+        whoHearsWatch.append(Publishers.Merge(objectWillChange.map { _ in }, overlay.model.$isPenOut.removeDuplicates().map { _ in })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in MainActor.assumeIsolated { self?.showWhoHears() } })
         MainActor.assumeIsolated {
             overlay.cursors.ask = { [weak self] id in await self?.exactWork(of: id) ?? [] }
             speech.$soon.assign(to: &$hearsSoon)
@@ -3882,6 +3906,44 @@ final class AppState: ObservableObject {
         let before = listening && handsFree
         setLive(true)
         if live { listenedBeforeTheClick = before }
+    }
+
+    /// The microphone is open, and whoever they mean hears what they say.
+    var isHeard: Bool { (live || listening) && !isMicMuted && voiceCaptureMode != .turnDictate && !getsReadyToHear && hearsSoon == nil }
+
+    /// Who hears them stands on the screen for as long as the microphone is open, whatever else they have hidden. While they draw with it closed,
+    /// it says that nobody does, before they have said a whole sentence to somebody.
+    @MainActor func showWhoHears() {
+        let next = whoHearsNow
+        if overlay.model.hears != next { overlay.model.hears = next }
+    }
+
+    @MainActor private var whoHearsNow: BuddyModel.Hears? {
+        guard voiceCaptureMode != .turnDictate else { return nil }
+        let isOpen = live || listening
+        guard isOpen, !isMicMuted else { return isOpen || overlay.model.isPenOut ? .init(words: "Nobody hears you", isOpen: false) : nil }
+        guard isHeard else { return .init(words: hearsSoon ?? "One moment…") }
+        let keys = aiList.listening.isEmpty ? aiList.hearers : aiList.listening
+        let who = AIList.keyed(actors).filter { keys.contains($0.key) }.map(\.actor)
+        if let words = ActiveActors.hearYou(who.map(\.name)) { return .init(who: who.map(\.id), words: words) }
+        // Whoever has it listen all day doesn't want it on the screen all day.
+        guard live || !handsFree else { return nil }
+        return .init(words: voiceCaptureMode == .liveDuplex ? "Everybody hears you" : "Say a name")
+    }
+
+    /// The person took the pen out. Showing and saying is one thing: they can talk while they draw, and the screen says who hears them. Not when
+    /// they closed it the last time they drew, not when they turned it off, and not while another program has a microphone: that may be a call.
+    func tookThePenOut() {
+        guard !live, !listening, voiceCaptureMode == .idle, !isMicMuted, !listeningOff, !staysClosedAtThePen, !pressedByAnAI(), disclosureAccepted,
+              currentPermissions().microphone == .allowed, !microphoneIsTaken() else { return }
+        setLive(true)
+        talksWithThePen = live
+    }
+
+    private func putThePenAway() {
+        guard talksWithThePen else { return }
+        talksWithThePen = false
+        if live { stopTalking(keepsLastWords: true) }
     }
 
     /// "Turn it on", beside the line that says it is off: whoever is chosen hears them now.

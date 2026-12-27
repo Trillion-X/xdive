@@ -287,7 +287,7 @@ public enum ActiveActors {
         if let work = actor.activity, work.isWorking { return work.say.isEmpty ? "Working" : work.say }
         if status == .working {
             let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return work.isEmpty ? (actor.atWork == true ? "Working" : "On the call") : work
+            return work.isEmpty ? (actor.atWork == true ? "Working" : nil) : work
         }
         return nil
     }
@@ -307,9 +307,15 @@ public enum ActiveActors {
         return .idle
     }
 
-    /// Unmistakable call status copy for the selected agent detail strip.
-    public static func callStatusLabel(for actor: ActorSeen, connectedNames: Set<String> = []) -> String {
-        isOnCall(actor, connectedNames: connectedNames) ? "On the call" : "Not on call yet"
+    /// Who hears the person, by their names. Nil when it's nobody.
+    public static func hearYou(_ names: [String]) -> String? {
+        let short = names.map { name in shortName(for: name).isEmpty ? name : shortName(for: name) }
+        switch short.count {
+        case 0: return nil
+        case 1: return "\(short[0]) hears you"
+        case 2: return "\(short[0]) and \(short[1]) hear you"
+        default: return "\(short.count) AIs hear you"
+        }
     }
 
     /// Resolves the provider/harness slug for an actor (explicit `actor.provider`,

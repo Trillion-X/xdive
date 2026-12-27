@@ -138,7 +138,7 @@ import XdiveCore
         #expect(waitingProj.status == .needsYou)
         #expect(waitingProj.statusLabel == "Waiting for you")
 
-        // 3. Actor on call with no working_on text -> "On the call" + graceful non-empty summary.
+        // 3. Somebody who is only connected isn't on the phone with anybody.
         let onCallQuiet = ActorSeen(
             id: "present:mcp_ada",
             name: "Ada",
@@ -154,7 +154,7 @@ import XdiveCore
             hasLiveThumbnail: false,
             registry: registry
         )
-        #expect(onCallProj.statusLabel == "On the call")
+        #expect(onCallProj.statusLabel == "Standing by")
 
         // 4. Actor with live window thumbnail -> desktop_independent_window + caption.
         let thumbProj = ActorHoverGlanceProjection.make(

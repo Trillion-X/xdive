@@ -160,6 +160,22 @@ public final class BuddyModel: ObservableObject {
     @Published public var labelText: String = ""
     /// Who owns this event. The name of the voice recognized by the microphone belongs to the person.
     @Published public private(set) var labelActor: ActorSeen?
+    /// Who hears the person, in a few words.
+    public struct Hears: Equatable, Sendable {
+        /// By their ids. Empty while it's nobody in particular.
+        public var who: [String]
+        public var words: String
+        /// False while the microphone is closed: then a button opens it.
+        public var isOpen: Bool
+
+        public init(who: [String] = [], words: String, isOpen: Bool = true) { (self.who, self.words, self.isOpen) = (who, words, isOpen) }
+    }
+    /// Stands on the screen for as long as the microphone is open, whatever else of xDive's is hidden, and while they draw with it closed.
+    @Published public var hears: Hears? { didSet { if hears != oldValue, let hears { Announcer.shared.announce(hears.words) } } }
+    /// Their own press on the pill opens the microphone, or closes it.
+    public var onTalk: (() -> Void)?
+    public var onHangUp: (() -> Void)?
+    var showsPill: Bool { visible || hears != nil }
     /// Active turn ID mirrored from daemon stream (if any) so floating pill Stop cancels it cleanly.
     @Published public var coordinatorActiveTurnID: String? = nil
     /// Active speaker identity mirrored across all 6 surfaces (Menu Bar, Popover, Floating Pill, Settings, Desk).
@@ -239,7 +255,7 @@ public final class BuddyModel: ObservableObject {
     @Published public var floatingPillOffset: CGSize = .zero
     /// True while the user is actively dragging the floating pill so the overlay panel stays mouse-capturing.
     @Published public var isDraggingPill = false
-    @Published var isPenOut = false
+    @Published public internal(set) var isPenOut = false
     public var onFloatingPillOffsetChanged: ((CGSize) -> Void)?
 
     public var hasCustomFloatingPillOffset: Bool {

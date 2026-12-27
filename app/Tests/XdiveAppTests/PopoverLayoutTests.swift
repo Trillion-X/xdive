@@ -641,8 +641,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     #expect(ActiveActors.isOnCall(onCallSpeaking) == true)
     #expect(ActiveActors.isOnCall(onCallQuiet) == true)
     #expect(ActiveActors.isOnCall(diskClaude) == false)
-    #expect(ActiveActors.callStatusLabel(for: onCallQuiet) == "On the call")
-    #expect(ActiveActors.callStatusLabel(for: diskClaude) == "Not on call yet")
+    #expect(ActiveActors.activityLine(for: onCallQuiet) == nil, "being connected isn't being on the phone with somebody")
 
     // Clean 1-step MCP call invite (no raw op "present" background script trap)
     #expect(GroupCallInvite.line().contains("xdive_say"))

@@ -622,7 +622,8 @@ extension ActorListScrollTests {
     @Test func itSaysHowManyHearYou() {
         #expect(PopoverView.whoHears([]) == "Say a name, or click somebody…")
         #expect(PopoverView.whoHears(["Ada"]) == "Ada hears you…")
-        #expect(PopoverView.whoHears(["Ada", "Boris"]) == "2 AIs hear you…")
+        #expect(PopoverView.whoHears(["Ada", "Boris"]) == "Ada and Boris hear you…")
+        #expect(PopoverView.whoHears(["Ada", "Boris", "Cleo"]) == "3 AIs hear you…")
     }
 
     @Test func theFirstLetterClosesTheMicrophoneUnlessYouSpoke() async throws {

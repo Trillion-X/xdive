@@ -566,8 +566,8 @@ struct OverlayRootView: View {
         let center = CGPoint(x: tip.x + Theme.Buddy.tipToCenter.width, y: tip.y + Theme.Buddy.tipToCenter.height)
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         let livingActive = model.state == .listening || model.state == .thinking || model.state == .working
-        let showOrb = Self.showsBuddyOrb(state: model.state, hasConfirm: model.confirm != nil)
-        let isDraggablePill = Self.isPillDraggable(state: model.state, hasConfirm: model.confirm != nil)
+        let showOrb = model.hears == nil && Self.showsBuddyOrb(state: model.state, hasConfirm: model.confirm != nil)
+        let isDraggablePill = model.hears != nil || Self.isPillDraggable(state: model.state, hasConfirm: model.confirm != nil)
 
         let pillAnchor: CGPoint = !showOrb
             ? (model.followPointer ? center : BuddyModel.defaultFloatingPillAnchor(in: visibleFrame))
@@ -590,7 +590,7 @@ struct OverlayRootView: View {
             Color.clear
             CursorTouch(cursors: cursors)
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
-            if model.visible && onThisScreen {
+            if model.showsPill && onThisScreen {
                 ZStack(alignment: .topLeading) {
                     Color.clear
                     if showOrb {
@@ -606,7 +606,7 @@ struct OverlayRootView: View {
                             .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
                             .allowsHitTesting(false)
                     }
-                    if let b = model.bubble {
+                    if model.visible, let b = model.bubble {
                         let bubbleWidth = SpeechBubble.maxBubbleWidth
                         let flip = bubbleAnchor.x + 24 + bubbleWidth > size.width
                         let w: CGFloat = bubbleWidth + 8, h: CGFloat = 160
@@ -624,7 +624,7 @@ struct OverlayRootView: View {
                         draggable: isDraggablePill,
                         anchor: pillAnchor
                     )
-                    .livingMaterialize(visible: model.visible, active: false)
+                    .livingMaterialize(visible: model.showsPill, active: false)
                     .background(GeometryReader { g in
                         Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
@@ -666,7 +666,7 @@ struct OverlayRootView: View {
         .onPreferenceChange(PillFrameKey.self) { r in
             // Skip hit-rect & size churn while actively dragging — `isDraggingPill` already holds mouse capture.
             guard !model.isDraggingPill else { return }
-            if !r.isNull && !r.isEmpty && model.visible && onThisScreen {
+            if !r.isNull && !r.isEmpty && model.showsPill && onThisScreen {
                 if abs(measuredPillSize.width - r.size.width) > 0.5 || abs(measuredPillSize.height - r.size.height) > 0.5 {
                     measuredPillSize = r.size
                 }
@@ -679,7 +679,7 @@ struct OverlayRootView: View {
             guard displayID == model.cardDisplay else { return }
             model.cardRect = frame.isNull ? nil : frame.offsetBy(dx: origin.x, dy: origin.y)
         }
-        .onChange(of: model.visible) { _, visible in
+        .onChange(of: model.showsPill) { _, visible in
             if !visible {
                 model.setPillRect(nil, for: displayID)
                 releasePillInteraction()
@@ -878,7 +878,19 @@ struct PillContent: View {
 
     var body: some View {
         Group {
-            if model.state != .idle && model.confirm == nil {
+            if let hears = model.hears, model.confirm == nil, model.state != .error {
+                LabelPill(
+                    state: hears.isOpen ? .listening : .paused,
+                    text: hears.words,
+                    time: time,
+                    micLevel: model.micLevel,
+                    micBands: model.micBands,
+                    audioMeter: model.audioMeter,
+                    hears: hears,
+                    onStop: { model.onHangUp?() },
+                    onResume: { model.onTalk?() }
+                )
+            } else if model.state != .idle && model.confirm == nil {
                 LabelPill(
                     state: model.state,
                     text: model.labelText.isEmpty && model.state == .paused ? "Paused" : model.labelText,
@@ -1316,9 +1328,9 @@ public final class OverlayController {
         }
         // These take clicks once the pointer reaches them, so drive mode treats them as
         // windows on top even while the panel lets clicks through everywhere else.
-        OwnWindows.setTakingClicks(Self.interactiveHitRects(visible: model.visible, pillRect: model.pillRect, cursor: cursor, card: model.cardRect))
+        OwnWindows.setTakingClicks(Self.interactiveHitRects(visible: model.showsPill, pillRect: model.pillRect, cursor: cursor, card: model.cardRect))
         let captureMouse = Self.shouldCaptureMouseEvents(
-            pointer: pointer, visible: model.visible, pillRect: model.pillRect, cursor: cursor, card: model.cardRect, isDraggingPill: model.isDraggingPill
+            pointer: pointer, visible: model.showsPill, pillRect: model.pillRect, cursor: cursor, card: model.cardRect, isDraggingPill: model.isDraggingPill
         )
         for p in panels where p.ignoresMouseEvents == captureMouse {
             p.ignoresMouseEvents = !captureMouse

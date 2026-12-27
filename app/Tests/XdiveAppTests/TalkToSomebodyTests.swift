@@ -380,6 +380,92 @@ import Testing
         #expect(list.listening.isEmpty && desk.isListening == false)
     }
 
+    @Test func whoHearsYouStandsOnTheScreenForAsLongAsTheMicrophoneIsOpen() async throws {
+        let desk = desk()
+        let state = desk.state, list = state.aiList, pill = state.overlay.model
+        list.know(state.actors)
+        list.hears(["ai:ada"])
+        #expect(!state.showFloatingVoiceOrb, "everything else of xDive's is hidden")
+        func says(_ hears: BuddyModel.Hears?, _ why: Comment? = nil, at: SourceLocation = #_sourceLocation) async throws {
+            for _ in 0 ..< 100 where pill.hears != hears { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(pill.hears == hears && pill.showsPill == (hears != nil), why, sourceLocation: at)
+        }
+        try await says(.init(who: ["ada"], words: "Ada hears you"))
+        desk.tells("room:listens", ["kai", "juno"])
+        try await says(.init(who: ["kai", "juno"], words: "Kai and Juno hear you"), "they called two others, and are still talking")
+        desk.tells("room:listens", [])
+        list.letGo()
+        try await says(.init(words: "Say a name"))
+        pill.isPenOut = true
+        try await says(.init(words: "Say a name"), "drawing changes nothing while somebody hears them")
+        state.setLive(false)
+        try await says(.init(words: "Nobody hears you", isOpen: false), "they draw, and the microphone is closed")
+        state.pressedByAnAI = { true }
+        pill.onTalk?()
+        #expect(!desk.isListening, "an AI never opens it")
+        state.pressedByAnAI = { false }
+        list.hears(["ai:ada"])
+        pill.onTalk?()
+        try await says(.init(who: ["ada"], words: "Ada hears you"))
+        pill.isPenOut = false
+        pill.onHangUp?()
+        #expect(!desk.isListening)
+        try await says(nil, "nothing stands on the screen while they don't talk")
+    }
+
+    @Test func whoeverDrawsCanTalkUnlessTheyAreOnACall() {
+        let desk = desk(clicked: [])
+        let state = desk.state, pill = state.overlay.model
+        func takesThePen() { pill.isPenOut = true; state.tookThePenOut() }
+        state.microphoneIsTaken = { true }
+        takesThePen()
+        #expect(!desk.isListening, "they may be on a call")
+        pill.isPenOut = false
+        state.microphoneIsTaken = { false }
+        state.pressedByAnAI = { true }
+        takesThePen()
+        #expect(!desk.isListening, "an AI never opens it")
+        pill.isPenOut = false
+        state.pressedByAnAI = { false }
+        takesThePen()
+        #expect(desk.isListening)
+        pill.isPenOut = false
+        #expect(!desk.isListening, "it goes with the pen")
+        takesThePen()
+        pill.onHangUp?()
+        #expect(!desk.isListening)
+        pill.isPenOut = false
+        takesThePen()
+        #expect(!desk.isListening, "whoever closed it while drawing has it closed the next time, too")
+        pill.onTalk?()
+        #expect(desk.isListening)
+        pill.isPenOut = false
+        takesThePen()
+        #expect(desk.isListening)
+        pill.isPenOut = false
+        state.setMicMuted(true)
+        takesThePen()
+        #expect(!desk.isListening, "off stays off")
+    }
+
+    @Test func whoeverTalkedAlreadyGoesOnWhenThePenIsPutAway() {
+        let desk = desk()
+        desk.state.overlay.model.isPenOut = true
+        desk.state.tookThePenOut()
+        desk.state.overlay.model.isPenOut = false
+        #expect(desk.isListening)
+    }
+
+    @Test func whoeverHasItListenAllDayDoesNotHaveItOnTheScreenAllDay() async throws {
+        let desk = desk(Self.always, clicked: [])
+        for _ in 0 ..< 20 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(desk.state.listening && desk.state.overlay.model.hears == nil)
+        desk.state.aiList.know(desk.state.actors)
+        desk.tells("room:listens", ["kai"])
+        for _ in 0 ..< 100 where desk.state.overlay.model.hears == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(desk.state.overlay.model.hears == .init(who: ["kai"], words: "Kai hears you"))
+    }
+
     @Test func aPressCountsMoreThanANameTheySaidBeforeIt() {
         let desk = desk()
         let list = desk.state.aiList

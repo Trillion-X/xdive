@@ -1464,6 +1464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.overlay.show()
         }
         state.overlay.screenLayer.toggleInteractive()
+        if state.overlay.screenLayer.isInteractive { state.tookThePenOut() }
     }
 
     @MainActor @objc func startTourOfMenu(_ item: NSMenuItem) { (item.representedObject as? Tour).map(startTour) }

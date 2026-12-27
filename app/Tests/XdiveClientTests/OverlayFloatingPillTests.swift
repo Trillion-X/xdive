@@ -246,6 +246,23 @@ import XdiveCore
     }
 
     @MainActor
+    @Test func thePillSaysWhoHearsYouInOneLine() throws {
+        _ = NSApplication.shared
+        let model = BuddyModel()
+        model.set(state: .listening)
+        #expect(!model.showsPill || model.visible)
+        model.visible = false
+        #expect(!model.showsPill)
+        for hears in [BuddyModel.Hears(who: ["ada"], words: "Ada hears you"), .init(who: ["ada", "kai", "juno"], words: "3 AIs hear you"),
+                      .init(words: "Say a name"), .init(words: "Nobody hears you", isOpen: false)] {
+            model.hears = hears
+            #expect(model.showsPill, "also while everything else is hidden")
+            let size = NSHostingController(rootView: PillContent(model: model, time: 0)).sizeThatFits(in: CGSize(width: 800, height: 80))
+            #expect(size.height == 36 && size.width > 150 && size.width < 360, "\(hears.words) takes \(size)")
+        }
+    }
+
+    @MainActor
     @Test func pausedFloatingPillHidesRedundantOrbStaysDraggableAndUsesTalkWaveformIcon() throws {
         _ = NSApplication.shared
 
