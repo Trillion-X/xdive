@@ -42,12 +42,6 @@ struct ScreenMemory {
     cursors: BTreeMap<String, OutMessage>,
 }
 
-/// The owner's item after the translator has decided it.
-pub struct LocalItem {
-    pub translated: TranslatedOverlayEvent,
-    pub outbound: Option<OutMessage>,
-}
-
 struct Shared {
     translator: Mutex<OverlayEventTranslator>,
     sealer: Mutex<EnvelopeSealer>,
@@ -148,19 +142,6 @@ impl RoomBridge {
             payload,
         };
         Ok((translated, Some(out)))
-    }
-
-    /// The owner's own point or drawing: shown on the owner's screen now, and returned for the app to send.
-    pub fn local_item(
-        &self,
-        state: &DaemonState,
-        event: &Value,
-        acl_mode: &str,
-        is_owner: bool,
-    ) -> Result<LocalItem, SurfaceBridgeError> {
-        let (translated, outbound) = self.prepare_local(event, acl_mode, is_owner)?;
-        show_on_owner_screen(state, &self.shared.owner_items, &translated.socket_payloads);
-        Ok(LocalItem { translated, outbound })
     }
 
     /// A point or drawing the owner's overlay reported as shown on the shared screen (`room.item.local`).
@@ -568,7 +549,7 @@ mod tests {
             let t = std::time::Instant::now();
             match job {
                 Job::In { from, wire } => { let _ = b.receive(state, from, wire); }
-                Job::Out { event, is_owner } => { let _ = b.local_item(state, event, "draw", *is_owner); }
+                Job::Out { event, is_owner } => { let _ = b.prepare_local(event, "draw", *is_owner); }
             }
             times_us.push(t.elapsed().as_secs_f64() * 1e6);
         }
@@ -630,7 +611,7 @@ mod tests {
         inbound("inbound 20 people x 60/s (1200 a second)", 20, 60.0);
         inbound("inbound 1 person x 300/s (burst, above one per 60 Hz refresh)", 1, 300.0);
 
-        // Outbound: the owner and three AIs at 60/s each, through local_item (translate, seal, owner screen).
+        // Outbound: the owner and three AIs at 60/s each, through prepare_local (translate and seal).
         {
             let state = mk_state();
             let (b, _) = mk_bridge(&state, 0);

@@ -38,6 +38,7 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "layers": {"type": "boolean", "description": "Include the visible drawing and editable references on this display when the person shares drawings. Returns a whole picture."},
           "changed": {
             "type": "boolean",
             "description": "true shows only what is different since you last looked, and waits for it. With at or box, only what changes there."
@@ -102,6 +103,19 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "color": {"type": "string", "description": "Ink as #RRGGBB. Defaults to your cursor colour."},
+          "width": {"type": "number", "minimum": 0.5, "maximum": 128, "description": "Stroke width in points."},
+          "layer": {"type": "string", "description": "An existing editable layer path. Leave out for your own layer."},
+          "edit": {"type": "object", "description": "Use visible refs from observe with layers. Move by dx, dy in points, change color, width or content, group, ungroup, erase, undo or redo your own change. Place a note with content, a sticker with sticker_id or a picture or face with a PNG or JPEG data URI in src, at x,y. Use xdive_show for a page.", "properties": {"action": {"type": "string", "enum": ["read", "move", "change", "group", "ungroup", "erase", "undo", "redo", "note", "sticker", "picture", "face"]}, "refs": {"type": "array", "items": {"type": "string"}}, "color": {"type": "string"}, "content": {"type": "string"}, "sticker_id": {"type": "string"}, "src": {"type": "string"}, "width": {"type": "number"}, "dx": {"type": "number"}, "dy": {"type": "number"}, "x": {"type": "number"}, "y": {"type": "number"}}, "required": ["action"]},
+          "surface_id": {"type": "string", "description": "To draw in a room, give the shared surface ID and kind circle, box, arrow, line, label or erase. Use u,v and u2,v2 in fractions of that surface. Give item_id to name or erase one."},
+          "u": {"type": "number"},
+          "v": {"type": "number"},
+          "u2": {"type": "number"},
+          "v2": {"type": "number"},
+          "radius": {"type": "number"},
+          "box_width": {"type": "number", "description": "Width of a box on the shared surface, in pixels."},
+          "height": {"type": "number"},
+          "item_id": {"type": "string"},
           "at": {
             "anyOf": [
               {
@@ -128,7 +142,9 @@
               "line",
               "label",
               "step",
-              "cover"
+              "cover",
+              "draw",
+              "erase"
             ],
             "description": "What to draw. circle without it. cross crosses it out, step numbers the things in at, label only writes text, cover hides something."
           },
@@ -618,41 +634,6 @@
               "control"
             ],
             "description": "What they may do: view, draw or control. draw without it."
-          }
-        }
-      }
-    },
-    {
-      "id": "xdive_surface_draw",
-      "daemon_op": "surface_draw",
-      "mcp_exposed": true,
-      "description": "Draws on a screen or window that is shared in the room, for everybody there. To draw on your own person's screen, use xdive_mark.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "surface_id": {
-            "type": "string",
-            "description": "The shared screen or window to draw on, from xdive_surface_list. Leave it out for the first one."
-          },
-          "actor_id": {
-            "type": "string",
-            "description": "Who draws. Leave it out for yourself."
-          },
-          "acl_mode": {
-            "type": "string",
-            "description": "What you may do there: view, draw or control. draw without it."
-          },
-          "draw_kind": {
-            "type": "string",
-            "description": "circle, box, arrow, line or label. circle without it."
-          },
-          "u": {
-            "type": "number",
-            "description": "How far across, from 0 at the left to 1 at the right."
-          },
-          "v": {
-            "type": "number",
-            "description": "How far down, from 0 at the top to 1 at the bottom."
           }
         }
       }

@@ -732,39 +732,12 @@ fn wave_b2_shared_surfaces_and_grants_control_ops() {
     assert_eq!(join_res["value"]["acl_mode"], "draw");
     assert!(join_res["value"]["join_url"].as_str().unwrap().contains(&room_id));
 
-    // 5. surface_draw: fail-closed for `view`, pixel-locked for `draw`
-    let denied = send_socket(
-        &sock,
-        &json!({
-            "op": "surface_draw",
-            "surface_id": "main-display",
-            "actor_id": "actor:viewer",
-            "acl_mode": "view",
-            "draw_kind": "circle",
-            "u": 0.5,
-            "v": 0.5
-        }),
-    );
-    assert!(denied.get("error").is_some(), "view ACL must refuse draw: {denied}");
-
-    let drawn = send_socket(
-        &sock,
-        &json!({
-            "op": "surface_draw",
-            "surface_id": "main-display",
-            "actor_id": "actor:alice",
-            "acl_mode": "draw",
-            "draw_kind": "circle",
-            "u": 0.5,
-            "v": 0.25,
-            "radius": 28
-        }),
-    );
-    assert_eq!(drawn["value"]["ok"], true, "surface_draw failed: {drawn}");
-    assert_eq!(drawn["value"]["pixel_coords"]["x"], 960.0);
-    assert_eq!(drawn["value"]["pixel_coords"]["y"], 270.0);
-    // The item id and colour are on the line so the owner's own drawing can be erased or undone later.
-    assert_eq!(drawn["value"]["draw_lines"], json!(["circle 960 270 28 color=#00E5FF @actor-alice-circle"]));
+    // A room mark needs a connected app to accept it. A caller cannot grant itself drawing rights.
+    let denied = send_socket(&sock, &json!({
+        "op": "mark", "surface_id": "main-display", "kind": "circle",
+        "u": 0.5, "v": 0.25, "radius": 28, "acl_mode": "draw", "is_owner": true
+    }));
+    assert!(denied.get("error").is_some(), "no pen is connected: {denied}");
 
     // 6. share_grant, share_access, share_list, share_revoke
     let granted = send_socket(

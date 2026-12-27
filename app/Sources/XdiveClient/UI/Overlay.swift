@@ -439,7 +439,6 @@ struct OverlayRootView: View {
     @ObservedObject var model: BuddyModel
     /// Only passed on to the views that draw them: following them here drew the whole overlay again with every change.
     let cursors: LiveCursors
-    let marks: LiveMarks
     let hand: HandMarks
     let hoverGlanceState: ActorHoverGlanceState
     let displayID: CGDirectDisplayID
@@ -460,7 +459,6 @@ struct OverlayRootView: View {
     init(
         model: BuddyModel,
         cursors: LiveCursors? = nil,
-        marks: LiveMarks? = nil,
         hand: HandMarks? = nil,
         hoverGlanceState: ActorHoverGlanceState = ActorHoverGlanceState(),
         displayID: CGDirectDisplayID = CGMainDisplayID(),
@@ -470,7 +468,6 @@ struct OverlayRootView: View {
     ) {
         self.model = model
         self.cursors = cursors ?? LiveCursors(settings: model.cursorSettings)
-        self.marks = marks ?? LiveMarks()
         self.hand = hand ?? HandMarks()
         self.hoverGlanceState = hoverGlanceState
         self.displayID = displayID
@@ -651,7 +648,6 @@ struct OverlayRootView: View {
                     .frame(width: size.width, height: size.height)
             }
 
-            LiveMarksView(marks: marks, screen: CGRect(origin: origin, size: size))
             HandMarksView(hand: hand, screen: CGRect(origin: origin, size: size))
             LiveCursorsView(cursors: cursors, talk: hoverGlanceState, screen: CGRect(origin: origin, size: size))
 
@@ -924,7 +920,7 @@ public final class OverlayController {
     }
     /// The screen you stepped back from, in the points all screens share.
     @MainActor public var away: CGRect? {
-        didSet { (cursors.away, marks.away) = (away, away) }
+        didSet { cursors.away = away }
     }
     private var _actorHoverGlance: ActorHoverGlanceController?
     /// The card a click on a cursor opens: the same one as in the menu bar.
@@ -985,6 +981,7 @@ public final class OverlayController {
             screenLayer.given(id, to: receiver(to, name: actor?.id == to ? actor?.name ?? to : to))
         }
         cursors.things = things
+        marks.layer = { [weak screenLayer] in screenLayer?.inkFrame($0) }
         marks.lead = { [cursors] in cursors.lead($0, to: $1) }
         marks.pen = { [cursors] in cursors.pen($0, at: $1) }
         marks.who = { [cursors] in cursors.look(of: $0) }
@@ -1263,7 +1260,6 @@ public final class OverlayController {
             let root = OverlayRootView(
                 model: model,
                 cursors: cursors,
-                marks: marks,
                 hand: hand,
                 hoverGlanceState: hoverState,
                 displayID: id,

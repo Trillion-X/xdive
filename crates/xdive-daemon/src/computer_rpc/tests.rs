@@ -241,6 +241,10 @@ impl Pretended {
                 }
             }
             "confirm.withdrawn" => self.taken_back += 1,
+            "mark.show" if data["edit"]["action"] == "read" => {
+                let seen = json!({"drawing": [{"ref": "ring", "by": "actor:human"}]});
+                hub.resolve_command_results(&json!({ "results": [{ "cmd_id": data["cmd_id"], "ok": true, "observed": seen }] }));
+            }
             "mark.show" => {
                 let marks: Vec<Value> = data["marks"].as_array().unwrap().iter().map(|mark| {
                     self.seen.push(drawn(mark));
@@ -1009,6 +1013,9 @@ fn several_things_are_marked_in_one_call() {
     assert!(told.ends_with("stay until you clear them. The others go away in 6 seconds."), "{told}");
     assert_eq!(drawn, ["underline 100 300 200 30 #3 keep", "underline 110 205 40 20 #6", "underline 900 700 40 40 #9 keep"]);
 
+    let (_, kept) = app.mark(json!({ "keep": true, "marks": vec![json!({ "at": "Next" }); 20] }));
+    assert_eq!(kept.len(), 20);
+
     let (told, drawn) = app.mark(json!({ "marks": vec![json!({ "at": "Next" }); 20] }));
     assert!(told.starts_with("Circled \"Next\", a button, 12 times.\nOnly the first 12 were asked for") && drawn.len() == 12, "{told}");
 }
@@ -1025,6 +1032,19 @@ fn a_line_draws_only_where_marks_have_no_tool() {
     assert_eq!(ask(json!({})), json!(["circle 400 300 40 (ok)"]));
     assert_eq!(ask(json!({ "marks_by": "xdive_mark" })), json!(["circle 400 300 40 (error: to mark something, call xdive_mark with the words you see on it, like at: \"Send\")"]));
     assert_eq!(app.seen(), ["circle 400 300 40"]);
+}
+
+#[test]
+fn a_layer_picture_has_the_same_visible_references_as_the_editor() {
+    let app = App::open(bank());
+    let hub = app.state.computer_rpc();
+    hub.record_jpeg_frame(1, vec![1; 64]);
+    let see = || hub.op_observe(&app.state, json!({"layers":true}).as_object().unwrap());
+    let picture = see().unwrap();
+    assert!(picture["jpeg"].is_string());
+    assert_eq!(picture["layers"][0]["ref"], "ring");
+    hub.lock().only_app = Some("one".into());
+    assert!(see().is_err());
 }
 
 #[test]
@@ -1862,4 +1882,59 @@ fn an_ai_sees_the_picture_it_was_given_and_no_other_file() {
         assert!(seen["parts"][0]["type"] == "image/jpeg" && data.starts_with("/9j/") && data.len() < 5_000_000, "{}", data.len());
     }
     std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_room_mark_reaches_the_same_pen_and_is_shared_only_if_accepted() {
+    let app = App::open(Vec::new());
+    let store = app.state.surfaces_party();
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (mut relay, origin) = crate::surfaces_party::spawn_ephemeral_signal_server(&[root]).unwrap();
+    let (tx, rx) = mpsc::channel();
+    store.attach_app_link("pretended", tx);
+    let share = store.dispatch_surface_op(&app.state, "surface_share", json!({
+        "signal_url":origin, "peer_actor":"link", "ttl_seconds":3600,
+        "surfaces":[{"surface_id":"sheet","kind":"display","width":1440,"height":900,"acl_mode":"draw"},
+                    {"surface_id":"still","kind":"display","width":1440,"height":900,"acl_mode":"view"}]
+    }).as_object().unwrap(), None);
+    let _ = relay.kill();
+    let _ = relay.wait();
+    share.unwrap();
+    let frames = || rx.try_iter().filter(|f| f.contains("room.message.out")).count();
+    let denied = app.state.computer_rpc().op_mark(&app.state, json!({
+        "client":"pen", "surface_id":"still", "kind":"circle", "is_owner":true, "acl_mode":"draw"
+    }).as_object().unwrap());
+    assert!(matches!(denied, Err(DaemonError::Forbidden(_))), "{denied:?}");
+    assert!(app.seen().is_empty());
+    assert_eq!(frames(), 0);
+    let draw = |kind: &str| app.state.computer_rpc().op_mark(&app.state, json!({
+        "client":"pen", "surface_id":"sheet", "kind":kind, "u":0.5, "v":0.25, "radius":25, "item_id":"ring"
+    }).as_object().unwrap());
+    app.is.lock().unwrap().draws_not.push_back(json!({"ok":false,"why":"covered"}));
+    assert!(draw("circle").is_err());
+    assert_eq!(frames(), 0);
+    app.seen();
+    let result = draw("circle").unwrap();
+    assert_eq!(result["pixel_coords"]["x"], 720.0);
+    assert_eq!(result["pixel_coords"]["y"], 225.0);
+    assert_eq!(app.seen(), ["circle 695.0 200.0 50.0 50.0 keep"]);
+    assert_eq!(frames(), 1);
+    draw("erase").unwrap();
+    assert!(app.seen()[0].starts_with("clear ["));
+    assert_eq!(frames(), 1);
+    for kind in ["box", "arrow", "line", "label"] {
+        draw(kind).unwrap();
+        assert!(app.seen()[0].starts_with(kind));
+        assert_eq!(frames(), 1);
+    }
+}
+
+#[test]
+fn a_rule_that_asks_before_a_layer_change_is_respected() {
+    let app = App::with_rules(Vec::new(), r#"{"rules":[{"tool_id":"*","label":"Check first","decision":"ask"}]}"#);
+    let answer = app.state.computer_rpc().op_mark(&app.state, json!({
+        "client":"pen","edit":{"action":"erase","refs":["line:set:0"]}
+    }).as_object().unwrap());
+    assert!(matches!(answer, Err(DaemonError::Forbidden(_))));
+    assert!(app.seen().iter().any(|line| line.ends_with('?')));
 }

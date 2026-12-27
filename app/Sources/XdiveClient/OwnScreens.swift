@@ -132,13 +132,12 @@ public final class OwnScreens: ObservableObject {
 public struct OwnScreenPicture: View {
     @ObservedObject private var screen: OwnScreen
     private let cursors: LiveCursors
-    private let marks: LiveMarks
     /// How big a cursor is, against its size on the screen.
     private let figure: CGFloat
     @Environment(\.livingAvatarStatic) private var isStill
 
-    public init(_ screen: OwnScreen, cursors: LiveCursors, marks: LiveMarks, figure: CGFloat) {
-        (self.screen, self.cursors, self.marks, self.figure) = (screen, cursors, marks, figure)
+    public init(_ screen: OwnScreen, cursors: LiveCursors, figure: CGFloat) {
+        (self.screen, self.cursors, self.figure) = (screen, cursors, figure)
     }
 
     public var body: some View {
@@ -146,10 +145,6 @@ public struct OwnScreenPicture: View {
             let scale = place.size.width / max(1, screen.frame.width)
             ZStack(alignment: .topLeading) {
                 if isStill, let still = screen.still() { Image(decorative: still, scale: 1).resizable() } else { Showing(layer: screen.layer) }
-                LiveMarksView(marks: marks, screen: screen.frame, isPicture: true)
-                    .frame(width: screen.frame.width, height: screen.frame.height)
-                    .scaleEffect(scale, anchor: .topLeading)
-                    .frame(width: place.size.width, height: place.size.height, alignment: .topLeading)
                 CursorsOnPicture(cursors: cursors, screen: screen.frame, figure: figure)
             }
         }

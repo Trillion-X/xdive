@@ -239,6 +239,14 @@ impl ComputerRpcHub {
 
     /// `observe`: `{changed?, settled?, at?, box?, timeout_s?}`. With `in_words`, also said as an AI reads it.
     pub fn op_observe(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        if yes(req, "layers") {
+            let lines = self.layer_edit(state, req, &json!({"action": "read"}))?;
+            let mut picture = self.seen(req, Seen::All(self.picture(FIRST).ok_or_else(|| self.no_picture())?));
+            let words = picture["words"].as_str().unwrap_or_default();
+            picture["words"] = json!(format!("{words} Visible layer objects in display points: {lines}"));
+            picture["layers"] = lines;
+            return Ok(picture);
+        }
         let none = || self.no_picture();
         let seconds = req.get("timeout_ms").and_then(Value::as_f64).map(|ms| ms / 1000.0).or_else(|| req.get("timeout_s").and_then(Value::as_f64));
         let waits = |or: Duration| seconds.filter(|s| s.is_finite()).map_or(or, |s| Duration::from_secs_f64(s.clamp(0.0, LONGEST.as_secs_f64())));

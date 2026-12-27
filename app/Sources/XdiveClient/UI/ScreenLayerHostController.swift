@@ -720,6 +720,57 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     // MARK: - What others put there
 
     /// Places are in the points all screens share; each page shows what is on its own screen.
+    @MainActor func editInk(_ by: String, edit: JSONValue, display: UInt32) async -> JSONValue? {
+        guard !hidden, !isPaused, visibleToModel, let host = hosts.first(where: { $0.ready && $0.panel.display.id == display }),
+              let result = try? await host.webView.callAsyncJavaScript("return window.xdiveLayerBridge.editInk(by, edit)",
+                arguments: ["by": by, "edit": edit.anyValue], contentWorld: .page),
+              let data = try? JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
+        else { return nil }
+        return try? JSONDecoder().decode(JSONValue.self, from: data)
+    }
+
+    @MainActor func clearInk(_ by: String, ids: [String], area: [Double]?) async -> Int {
+        var count = 0
+        if area == nil {
+            let pending = waitingOrder.filter { id in
+                guard let row = waitingInk[id], row["save"] as? Bool == true else { return false }
+                return (by.isEmpty || row["by"] as? String == by) && (ids.isEmpty || ids.contains(id))
+            }
+            for id in pending { waitingInk[id] = nil }
+            waitingOrder.removeAll { waitingInk[$0] == nil }
+            count = pending.count
+        }
+        for host in hosts where host.ready {
+            let raw = try? await host.webView.callAsyncJavaScript("return window.xdiveLayerBridge.clearInk(by, ids, area.length === 4 ? area : undefined)",
+                arguments: ["by": by, "ids": ids, "area": area ?? []], contentWorld: .page)
+            count = max(count, raw as? Int ?? 0)
+        }
+        return count
+    }
+
+    // A page may still be loading. Coalesce motion by mark instead of putting
+    // sixty scripts per second in the bounded queue used by other controls.
+    private var waitingInk: [String: [String: Any]] = [:]
+    private var waitingOrder: [String] = []
+
+    func inkFrame(_ rows: [[String: Any]]) {
+        guard let json = Self.encodeJSON(rows) else { return }
+        for host in hosts where host.ready {
+            host.webView.evaluateJavaScript("window.xdiveLayerBridge?.inkFrame(\(json));", completionHandler: nil)
+        }
+        guard hosts.isEmpty || hosts.contains(where: { !$0.ready }) else { return }
+        for row in rows {
+            guard let id = row["id"] as? String else { continue }
+            if row["gone"] as? Bool == true {
+                waitingInk[id] = nil
+                waitingOrder.removeAll { $0 == id }
+            } else {
+                if waitingInk[id] == nil { waitingOrder.append(id) }
+                waitingInk[id, default: [:]].merge(row) { _, next in next }
+            }
+        }
+    }
+
     public func pushMarkOperation(_ operation: [String: Any]) {
         guard !isPaused, let script = Self.scriptForPushOperation(operation) else { return }
         evaluateInAll(script)
@@ -919,12 +970,17 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         if !currentPlacedItems.isEmpty, let script = Self.scriptForPlacedItems(currentPlacedItems) {
             webView.evaluateJavaScript(script, completionHandler: nil)
         }
+        if !waitingOrder.isEmpty, let json = Self.encodeJSON(waitingOrder.compactMap({ waitingInk[$0] })) {
+            webView.evaluateJavaScript("window.xdiveLayerBridge?.inkFrame(\(json));", completionHandler: nil)
+        }
         for script in pendingScripts {
             webView.evaluateJavaScript(script, completionHandler: nil)
         }
         if let receiverScript { webView.evaluateJavaScript(receiverScript, completionHandler: nil) }
         restoreUnsaved()
         if hosts.allSatisfy(\.ready) {
+            waitingInk.removeAll()
+            waitingOrder.removeAll()
             pendingScripts.removeAll()
         }
     }

@@ -129,7 +129,7 @@ pub fn handle_post_marks(state: &DaemonState, body: &[u8]) -> (u16, Value) {
         .map(String::from)
         .unwrap_or_else(|| state.active_layer_path());
 
-    state.ensure_layer_exists(&layer_path, &made_by, None);
+    state.ensure_layer_exists(&layer_path, &made_by, obj.get("maker_name").and_then(Value::as_str));
 
     // Delegate normalization to native libmarks_engine.dylib when available
     let mut op_payload = if let Some(raw_line) = obj.get("raw_line").or_else(|| obj.get("line")).and_then(|v| v.as_str()) {
@@ -145,7 +145,7 @@ pub fn handle_post_marks(state: &DaemonState, body: &[u8]) -> (u16, Value) {
             .ok()
             .and_then(|v| v.get("payload").cloned())
             .unwrap_or_else(|| Value::Object(obj.clone()))
-    } else if state.marks_engine_loaded() {
+    } else if !obj.get("body").is_some_and(Value::is_object) && state.marks_engine_loaded() {
         let verb = obj
             .get("verb")
             .or_else(|| obj.get("shape"))

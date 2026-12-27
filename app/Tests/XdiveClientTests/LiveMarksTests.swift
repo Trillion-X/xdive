@@ -66,6 +66,26 @@ final class MarkCount: @unchecked Sendable {
 
 @MainActor
 @Suite(.motion(reduced: false)) struct LiveMarksTests {
+    @Test func theLayerReceivesInkAndThenTheHandRests() throws {
+        let day = MarkDay()
+        var rows = [[String: Any]]()
+        day.marks.layer = { rows += $0 }
+        day.marks.show([MarkDay.circle("ring", by: "pen", at: MarkDay.spot(100, 100))], now: day.now)
+        day.pass(3)
+        #expect(rows.first?["lines"] != nil)
+        #expect(rows.last?["save"] as? Bool == true)
+        #expect(rows.last?["part"] as? Double == 1)
+        #expect(day.marks.shown.isEmpty)
+        let count = rows.count
+        day.pass(4)
+        #expect(rows.count == count)
+        #expect(JSONSerialization.isValidJSONObject(rows))
+        day.marks.show([MarkDay.circle("pointer", at: MarkDay.spot(200, 100), seconds: 6)], now: day.now)
+        day.pass(9)
+        #expect(rows.last?["gone"] as? Bool == true)
+        #expect(rows.filter { $0["save"] as? Bool == true }.count == 1)
+    }
+
     @Test func marksOfOneAIAreDrawnOneAfterAnother() {
         let day = MarkDay()
         day.marks.lead = nil
@@ -185,13 +205,13 @@ final class MarkCount: @unchecked Sendable {
         #expect(day.marks.shown.map { $0.id } == ["b"])
     }
 
-    @Test func theThirteenthMarkOfAnAIPushesOutTheFirst() {
+    @Test func aDrawingKeepsItsFirstMark() {
         let day = MarkDay()
         day.marks.lead = nil
         day.marks.show((1...13).map { MarkDay.circle("m\($0)", at: MarkDay.spot(100, 100)) }, now: day.now)
         day.pass(0.5)
-        #expect(day.marks.shown.count == 12)
-        #expect(day.marks.shown.first?.id == "m2")
+        #expect(day.marks.shown.count == 13)
+        #expect(day.marks.shown.first?.id == "m1")
     }
 
     @Test func clearTakesOnlyThisAIsMarks() {

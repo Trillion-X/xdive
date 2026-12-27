@@ -945,7 +945,6 @@ pub fn dispatch_op(
         | "surface_publish"
         | "surface_join"
         | "surface_acl"
-        | "surface_draw"
         | "share_grant"
         | "share_revoke"
         | "share_access"
@@ -959,15 +958,6 @@ pub fn dispatch_op(
                     .or_else(|| kind.map(String::from))
                 {
                     prepared.insert("kind".to_string(), Value::String(sk));
-                }
-            } else if op == "surface_draw" && !prepared.contains_key("kind") {
-                if let Some(dk) = prepared
-                    .get("draw_kind")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .or_else(|| kind.map(String::from))
-                {
-                    prepared.insert("kind".to_string(), Value::String(dk));
                 }
             }
             state

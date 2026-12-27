@@ -988,7 +988,10 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         let managers = isForOthers ? PasswordManagers.among(content.applications.map(\.processID), but: keptOut.shownManagers) : []
         if keptOut.isEmpty {
             let out = managers.union([ownProcessID]), apps = content.applications.filter { out.contains($0.processID) }
-            return ShareFilter(filter: SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: []), key: plainKey(managers)) { out.contains($0.pid) }
+            // The local room mirror sees the same editor as its owner. A share still uses its own grants.
+            let ids = isForOthers ? [] : OwnWindows.drawLayer().ids
+            let layers = content.windows.filter { ids.contains($0.windowID) && $0.owningApplication?.processID == ownProcessID }
+            return ShareFilter(filter: SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: layers), key: plainKey(managers)) { out.contains($0.pid) }
         }
         var keptOut = keptOut
         keptOut.bundleIDs.formUnion(content.applications.filter { managers.contains($0.processID) }.map(\.bundleIdentifier))

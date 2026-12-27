@@ -426,10 +426,9 @@ body {
 .sl-page:not(.has-sheet) [data-testid=cover-again] {
   display: none;
 }
-.sl-mark-selected path,
-.sl-mark-selected text {
-  outline: none;
-  stroke-dasharray: 6 3;
+.sl-mark-selected rect {
+  stroke: var(--border-focus, #478bff);
+  vector-effect: non-scaling-stroke;
 }
 .sl-items-layer {
   position: absolute;
@@ -3710,6 +3709,18 @@ div.sl-panel-row > .sl-panel-name {
     opacity: 0;
     scale: 0.96;
   }
+}
+.sl-ink-actions {
+  position: fixed;
+  z-index: 50;
+  pointer-events: auto;
+  width: max-content;
+}
+.sl-layer-face {
+  width: var(--space-6);
+  height: var(--space-6);
+  vertical-align: middle;
+  margin-right: var(--space-2);
 }
 .sheet {
   position: absolute;

@@ -93,6 +93,9 @@ struct Asked {
     /// How wide and high the field is that the path was drawn in. 100 by 100 without it.
     view: Option<[f64; 2]>,
     keep: bool,
+    color: Option<String>,
+    width: Option<f64>,
+    layer: Option<String>,
     /// There is no such kind.
     unknown: Option<String>,
 }
@@ -138,7 +141,16 @@ impl Asked {
         if part.is_some() && end.is_empty() {
             end.push(Where::Screen);
         }
+        let color = text(req, "color").map(String::from);
+        if color.as_ref().is_some_and(|s| s.len() != 7 || !s.starts_with('#') || !s[1..].bytes().all(|c| c.is_ascii_hexdigit())) {
+            return Err("Give color as six hex digits after #.".into());
+        }
+        let width = req.get("width").and_then(Value::as_f64);
+        if width.is_some_and(|n| !(0.5..=128.0).contains(&n)) {
+            return Err("Give a width from 0.5 to 128 points.".into());
+        }
         let asked = Self {
+            color, width, layer: text(req, "layer").map(String::from),
             kind,
             at,
             to,
@@ -258,6 +270,12 @@ impl ComputerRpcHub {
     /// why nothing was.
     pub fn op_mark(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let no = DaemonError::BadRequest;
+        if req.contains_key("surface_id") {
+            self.check_layer_access(state, req)?;
+            let connection = client(req);
+            if connection.is_empty() { return Err(no("A shared mark needs a connected pen.".into())); }
+            return state.surfaces_party().mark_on_surface(self, req, &shown_as(state, connection), connection);
+        }
         if let Some(ids) = cleared(req.get("clear")) {
             let gone = self.clear_marks(state, req, &ids, None)?;
             if ["at", "to", "box", "text", "draw", "marks"].iter().all(|field| req.get(*field).is_none_or(Value::is_null)) {
@@ -267,6 +285,9 @@ impl ComputerRpcHub {
             self.is_open()?;
         }
         let who = who(req);
+        if let Some(edit) = req.get("edit").filter(|v| !v.is_null()) {
+            return self.layer_edit(state, req, edit);
+        }
         let asked = Asked::all(req).map_err(no)?;
         let policy = load_target_resolver_policy();
         // One look for everything it names. A note that goes beside nothing needs none.
@@ -285,8 +306,10 @@ impl ComputerRpcHub {
         let list = if asked.iter().any(on) { self.things_with(Some("*"), &policy, is_there) } else { None };
         let mut drawing = Drawing { hub: self, by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), list, step: 0 };
         let each: Vec<(&Asked, _)> = asked.iter().flat_map(|mark| mark.each().into_iter().map(move |on| (mark, on))).collect();
-        let too_many = each.len() > rows().at_once;
-        let ready: Vec<Result<Mark, String>> = each.into_iter().take(rows().at_once).map(|(mark, (at, to))| drawing.ready(mark, at, to)).collect();
+        // The pointing budget must never cut through a drawing.
+        let limit = if each.iter().any(|(mark, _)| mark.keep || mark.path.is_some()) { each.len() } else { rows().at_once };
+        let too_many = each.len() > limit;
+        let ready: Vec<Result<Mark, String>> = each.into_iter().take(limit).map(|(mark, (at, to))| drawing.ready(mark, at, to)).collect();
 
         let marks: Vec<&Value> = ready.iter().flatten().map(|mark| &mark.wire).collect();
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
@@ -324,6 +347,86 @@ impl ComputerRpcHub {
             told.push(format!("There is no \"{word}\", so it is another kind. kind takes {}.", kinds.join(", ")));
         }
         Ok(Value::String(told.join("\n")))
+    }
+
+    /// The app owns the current picture and the editor's undo stack. Never read the store
+    /// directly: it includes other displays, invisible layers and erased words.
+    pub(super) fn layer_edit(&self, state: &DaemonState, req: &Map<String, Value>, edit: &Value) -> Result<Value, DaemonError> {
+        self.check_layer_access(state, req)?;
+        let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
+        let data = json!({"cmd_id": id, "by": shown_as(state, &who(req)), "marks": [], "edit": edit});
+        let answer = self.ask_app(client(req), "mark.show", &id, data, MAY_TAKE);
+        if answer["ok"] != true || answer["observed"]["drawing"].is_null() {
+            return Err(DaemonError::BadRequest("That drawing is unavailable or hidden. Check the visible layer and its permissions.".into()));
+        }
+        Ok(answer["observed"]["drawing"].clone())
+    }
+
+    fn check_layer_access(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<(), DaemonError> {
+        self.may_look(None)?;
+        self.lock().may_look_at(None)?;
+        if let Some((decision, rule)) = crate::owner_rules::check(state, &signs(state, req), &self.apps_in_use(), "mark", "") {
+            if decision == "off" { return Err(DaemonError::Forbidden(rule)); }
+            if decision == "ask" {
+                let question = match req.get("edit").and_then(|e| e["action"].as_str()) {
+                    Some("read") | None if !req.contains_key("surface_id") => "Read the visible drawings",
+                    None => "Draw on the shared screen",
+                    _ => "Change the visible drawings",
+                };
+                let me = state.whoami(client(req));
+                let who = (client(req), me["name"].as_str().or(me["kind"].as_str()));
+                if self.ask_the_person(who, "", question, "standard", Duration::from_secs(60), None) != Some(true) {
+                    return Err(DaemonError::Forbidden(rule));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The room has already mapped its points onto the owner's displays. The app still checks
+    /// every destination before returning the acknowledgement that allows delivery.
+    pub(crate) fn show_room_mark(&self, client: &str, by: &str, key: &str, kind: &str, mapped: &Value) -> Result<(), DaemonError> {
+        let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
+        if kind == "erase" {
+            let data = json!({"cmd_id":id, "by":by, "ids":[key]});
+            let result = self.ask_app(client, "mark.clear", &id, data, MAY_TAKE);
+            return if result["ok"] == true && result["observed"]["cleared"].as_u64().unwrap_or(0) > 0 {
+                Ok(())
+            } else {
+                Err(DaemonError::BadRequest("No such drawing on your layer.".into()))
+            };
+        }
+        let n = |field: &str| mapped[field].as_f64().ok_or_else(|| DaemonError::BadRequest(format!("Missing {field} on the shared surface.")));
+        let spot = |x:f64, y:f64, w:f64, h:f64| json!({"global":true,"x":x,"y":y,"w":w,"h":h});
+        let mut mark = json!({"id":key, "kind":kind, "says":kind});
+        for field in ["color", "width"] {
+            if let Some(value) = mapped.get(field) { mark[field] = value.clone(); }
+        }
+        let at = if matches!(kind, "arrow" | "line") {
+            mark["to"] = spot(n("screen_x2")?, n("screen_y2")?, 1.0, 1.0);
+            spot(n("screen_x1")?, n("screen_y1")?, 1.0, 1.0)
+        } else {
+            let (x,y) = (n("screen_x")?, n("screen_y")?);
+            match kind {
+                "circle" => {
+                    let r = n("radius_pt")?;
+                    spot(x-r, y-r, 2.0*r, 2.0*r)
+                }
+                "box" => spot(x,y,n("width_pt")?,n("height_pt")?),
+                _ => {
+                    mark["text"] = mapped["text"].clone();
+                    spot(x,y,1.0,1.0)
+                }
+            }
+        };
+        mark["at"] = json!([at]);
+        let data = json!({"cmd_id":id,"by":by,"marks":[mark]});
+        let result = self.ask_app(client, "mark.show", &id, data, MAY_TAKE);
+        let shown = &result["observed"]["marks"][0];
+        if result["ok"] != true || shown["ok"] != true || shown["id"] != key {
+            return Err(DaemonError::BadRequest(shown["why"].as_str().unwrap_or("The shared mark was refused.").into()));
+        }
+        Ok(())
     }
 
     /// Takes away marks of this AI, all of them when no id is given. With a `place`, only those whose middle lies in it: a page that
@@ -387,7 +490,10 @@ impl Drawing<'_> {
             "n" => step.to_string(),
             _ => format!("\"{}\"", text.map_or("", String::as_str)),
         });
-        let id = format!("m{}", NEXT_MARK_SEQ.fetch_add(1, Ordering::Relaxed));
+        // Saved strokes outlive a service restart.
+        static FIRST: OnceLock<u64> = OnceLock::new();
+        let first = FIRST.get_or_init(|| crate::state::now_epoch_ms() as u64 * 1_000_000);
+        let id = format!("m{}", first + NEXT_MARK_SEQ.fetch_add(1, Ordering::Relaxed));
         let mut wire = json!({ "id": id, "kind": kind.id, "at": spots[..from].iter().map(|spot| &spot.wire).collect::<Vec<_>>(), "says": did });
         for (key, value) in [
             ("to", spots[from..].first().map(|spot| spot.wire.clone())),
@@ -395,6 +501,9 @@ impl Drawing<'_> {
             ("number", kind.counts.then(|| json!(step))),
             ("draw", mark.path.as_ref().map(|path| json!(path))),
             ("view", mark.view.map(|view| json!(view))),
+            ("color", mark.color.as_ref().map(|v| json!(v))),
+            ("width", mark.width.map(|v| json!(v))),
+            ("layer", mark.layer.as_ref().map(|v| json!(v))),
             ("seconds", (!mark.keep).then(|| json!(rows().seconds))),
         ] {
             if let Some(value) = value {

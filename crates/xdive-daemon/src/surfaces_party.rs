@@ -3,7 +3,7 @@
 //!
 //! Replaces legacy Python shared-surface hooks in `xdive-daemon` with zero Python `:8767` dependency:
 //! - Shared-surface ops: `surface_share`, `surface_list`, `surface_routes`, `surface_stop`,
-//!   `surface_revoke`, `surface_publish`, `surface_join`, `surface_draw`, `share_grant`,
+//!   `surface_revoke`, `surface_publish`, `surface_join`, `share_grant`,
 //!   `share_revoke`, `share_access`, `share_list`
 //! - Party/Roster/Drop ops: `party_status`, `party_set_mode`, `party_knock`, `party_respond`,
 //!   `roster_list`, `roster_upsert`, `roster_presence`, `drop_send`, `drop_list`, `drop_ack`
@@ -583,7 +583,7 @@ fn locate_signal_server_script(roots: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
-fn spawn_ephemeral_signal_server(roots: &[PathBuf]) -> Result<(Child, String), String> {
+pub(crate) fn spawn_ephemeral_signal_server(roots: &[PathBuf]) -> Result<(Child, String), String> {
     let script = locate_signal_server_script(roots)
         .ok_or_else(|| "tools/share-live-screens-and-surfaces/do-work/signal_server.mjs not found".to_string())?;
     let mut cmd = Command::new("node");
@@ -1111,7 +1111,7 @@ impl SurfacesPartyStore {
         state: &DaemonState,
         op: &str,
         req: &Map<String, Value>,
-        client: Option<&str>,
+        _client: Option<&str>,
     ) -> Result<Value, DaemonError> {
         match op {
             "surface_share" => self.op_surface_share(state, req),
@@ -1121,7 +1121,6 @@ impl SurfacesPartyStore {
             "surface_publish" => self.op_surface_publish(state, req),
             "surface_join" => self.op_surface_join(req),
             "surface_acl" => self.op_surface_acl(req),
-            "surface_draw" => self.op_surface_draw(state, req, client),
             "surface_cursor_handoff" => {
                 let (dedup, event) = self.record_cursor_handoff(req)?;
                 Ok(json!({ "ok": true, "deduplicated": dedup, "event": event }))
@@ -2494,28 +2493,12 @@ impl SurfacesPartyStore {
         }))
     }
 
-    fn op_surface_draw(&self, state: &DaemonState, req: &Map<String, Value>, client: Option<&str>) -> Result<Value, DaemonError> {
-        let actor_id = req
-            .get("actor_id")
-            .and_then(|v| v.as_str())
-            .or(client)
-            .unwrap_or("peer")
-            .to_string();
-        let acl_mode = req
-            .get("acl_mode")
-            .and_then(|v| v.as_str())
-            .unwrap_or("draw")
-            .to_ascii_lowercase();
-        let is_owner = req.get("is_owner").and_then(|v| v.as_bool()).unwrap_or(false);
-        let draw_kind = req
-            .get("draw_kind")
-            .or_else(|| req.get("kind"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("circle")
-            .to_ascii_lowercase();
-
+    /// Resolve room coordinates and permissions before asking the same pen as a local drawing.
+    pub(crate) fn mark_on_surface(&self, hub: &crate::computer_rpc::ComputerRpcHub, req: &Map<String, Value>, actor_id: &str, client: &str) -> Result<Value, DaemonError> {
+        let draw_kind = req.get("kind").and_then(Value::as_str).unwrap_or("circle");
+        if !matches!(draw_kind, "circle" | "box" | "line" | "arrow" | "label" | "erase") {
+            return Err(DaemonError::BadRequest("Choose circle, box, line, arrow, label or erase on a shared surface.".into()));
+        }
         let (surface, room_id, bridge) = {
             let g = self
                 .inner
@@ -2527,18 +2510,13 @@ impl SurfacesPartyStore {
                     "no active shared surface room; call surface_share first".to_string(),
                 ));
             };
-            let sid = req
-                .get("surface_id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let surf = match sid {
-                Some(id) => room.surfaces.get(id).cloned(),
-                None => room.surfaces.values().next().cloned(),
-            };
+            if room.revoked || room.ends_at_ms <= now_epoch_ms() {
+                return Err(DaemonError::Forbidden("This share has ended.".into()));
+            }
+            let surf = req.get("surface_id").and_then(Value::as_str).and_then(|id| room.surfaces.get(id)).cloned();
             let Some(surf) = surf else {
                 return Err(DaemonError::BadRequest(
-                    "surface_draw requires a published surface_id".to_string(),
+                    "Give a published surface_id.".to_string(),
                 ));
             };
             (surf, room.room_id.clone(), room.bridge.clone())
@@ -2549,6 +2527,9 @@ impl SurfacesPartyStore {
             ));
         };
 
+        if bridge.is_friend(actor_id) {
+            return Err(DaemonError::Forbidden("A guest cannot draw as the owner.".into()));
+        }
         // Normalized (u, v) on the shared screen. Not clamped for the room: a point off the screen is never sent.
         let raw_u = req.get("u").or_else(|| req.get("x_norm")).and_then(|v| v.as_f64()).unwrap_or(0.5);
         let raw_v = req.get("v").or_else(|| req.get("y_norm")).and_then(|v| v.as_f64()).unwrap_or(0.5);
@@ -2562,18 +2543,19 @@ impl SurfacesPartyStore {
             "kind": draw_kind,
             "surface_id": surface.surface_id,
             "actor_id": actor_id,
-            "actor_kind": if is_owner { "person" } else { "ai" },
+            "actor_kind": "ai",
             "display_name": actor_id,
+            "width": num("width", 4.0).clamp(0.5, 128.0),
             "u": raw_u,
             "v": raw_v,
         });
         if let Some(obj) = event.as_object_mut() {
-            match draw_kind.as_str() {
-                "circle" | "mark" => {
+            match draw_kind {
+                "circle" => {
                     obj.insert("radius_norm".into(), json!(num("radius", 28.0) / surface.width.min(surface.height).max(1.0)));
                 }
-                "box" | "rect" => {
-                    obj.insert("w_norm".into(), json!(num("width", 120.0) / surface.width.max(1.0)));
+                "box" => {
+                    obj.insert("w_norm".into(), json!(num("box_width", 120.0) / surface.width.max(1.0)));
                     obj.insert("h_norm".into(), json!(num("height", 80.0) / surface.height.max(1.0)));
                 }
                 "arrow" | "line" => {
@@ -2582,7 +2564,7 @@ impl SurfacesPartyStore {
                     obj.insert("u2".into(), json!(num("u2", (raw_u + 0.1).min(1.0))));
                     obj.insert("v2".into(), json!(num("v2", (raw_v + 0.1).min(1.0))));
                 }
-                "label" | "text" => {
+                "label" => {
                     let text = req.get("text").or_else(|| req.get("label")).and_then(|v| v.as_str()).unwrap_or("note");
                     obj.insert("text".into(), json!(text));
                 }
@@ -2590,31 +2572,31 @@ impl SurfacesPartyStore {
             }
         }
 
-        // A caller may name its drawing, so that erase can take that one drawing away later.
-        if let (Some(id), Some(obj)) = (req.get("item_id").and_then(|v| v.as_str()), event.as_object_mut()) {
-            obj.insert("item_id".into(), json!(id));
+        let named = req.get("item_id").and_then(Value::as_str).filter(|s| !s.is_empty());
+        if draw_kind == "erase" && named.is_none() {
+            return Err(DaemonError::BadRequest("Give the item_id of your drawing.".into()));
         }
-        let item = bridge.local_item(state, &event, &acl_mode, is_owner).map_err(|e| {
-            if e.acl_code.starts_with("ACL_") {
-                DaemonError::Forbidden(e.message)
-            } else {
-                DaemonError::BadRequest(e.message)
+        let id = named.map(str::to_owned).unwrap_or_else(|| random_hex(10));
+        event["item_id"] = json!(id);
+        if let Some(color) = req.get("color").and_then(Value::as_str) {
+            if color.len() != 7 || !color.starts_with('#') || !color[1..].bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err(DaemonError::BadRequest("Give color as six hex digits after #.".into()));
             }
+            event["color"] = json!(color);
+        }
+        let (item, outbound) = bridge.prepare_local(&event, &surface.acl_mode, false).map_err(|e| {
+            if e.acl_code.starts_with("ACL_") { DaemonError::Forbidden(e.message) } else { DaemonError::BadRequest(e.message) }
         })?;
-        // Nothing is sent from here: the owner's overlay reports what it shows, and `room.item.local` sends it.
-        let _ = item.outbound;
-        let dispatched_act = !item.translated.draw_lines.is_empty() && state.computer_rpc().has_active_session();
+        if outbound.is_none() || item.item_id != id {
+            return Err(DaemonError::BadRequest("Check the item ID, layer visibility and surface bounds.".into()));
+        }
+        let key = format!("room-{}-{}-{}-{}", hex_encode(room_id.as_bytes()), hex_encode(surface.surface_id.as_bytes()), hex_encode(actor_id.as_bytes()), id);
+        hub.show_room_mark(client, actor_id, &key, &item.kind, item.mapped.as_ref().unwrap_or(&event))?;
+        let report = self.room_item_local(&json!({"room_id":room_id, "origin":"owner", "event":event}))?;
         Ok(json!({
-            "ok": true,
-            "room_id": room_id,
-            "surface_id": surface.surface_id,
-            "actor_id": actor_id,
-            "acl_mode": acl_mode,
-            "kind": item.translated.kind,
-            "layer_path": format!("/surfaces/{}/{}", surface.surface_id, actor_id),
+            "ok": true, "room_id": room_id, "surface_id": surface.surface_id, "item_id": id,
+            "sent": report["sent"], "kind": item.kind,
             "pixel_coords": { "x": px, "y": py, "u": u, "v": v },
-            "draw_lines": item.translated.draw_lines,
-            "dispatched_act": dispatched_act,
         }))
     }
 
@@ -5270,11 +5252,6 @@ mod tests {
             "kind": "circle", "surface_id": "s1", "actor_id": "actor:ai-1", "u": 0.3, "v": 0.3, "radius_norm": 0.02, "item_id": "G" } }));
         assert!(matches!(not_owner, Err(DaemonError::Forbidden(_))));
         assert!(frames().is_empty(), "a friend's item produced a frame");
-
-        // op_surface_draw no longer sends by itself: the overlay's report is the only send.
-        ask("surface_draw", json!({ "surface_id": "s1", "actor_id": "actor:ai-1", "acl_mode": "draw",
-            "draw_kind": "circle", "u": 0.5, "v": 0.5, "radius": 10, "item_id": "P" })).unwrap();
-        assert!(frames().is_empty(), "op_surface_draw sent a frame by itself");
 
         let _ = relay.kill();
         let _ = relay.wait();

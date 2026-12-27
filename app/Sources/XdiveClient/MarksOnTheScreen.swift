@@ -4,7 +4,7 @@ import ScreenLookMacChrome
 import XdiveCore
 
 /// What an AI draws on the screen (`mark.show`, `mark.clear`): each spot is checked, the AI is told what will be seen, then
-/// `LiveMarks` draws it.
+/// the hand sends its strokes to the drawing layer.
 extension ClientSession {
     /// The answer to what an AI asked for on the screen, sent before anything is drawn.
     func answer(_ cmdID: String, ok: Bool = true, _ observed: some Encodable) {
@@ -17,9 +17,22 @@ extension ClientSession {
             events.log("cmd \(m.cmd_id): delivered again, not run")
             return
         }
-        // A program without a screen: every mark is ok, and nothing is drawn.
+        if let edit = m.edit {
+            Task { @MainActor in
+                guard let o = self.overlay, self.config.captureMode == .screen, self.config.drawingsVisible,
+                      o.things.shows(m.by), let result = await o.screenLayer.editInk(m.by, edit: edit, display: self.latest?.display.id ?? self.ownDisplay.id),
+                      result != .bool(false) else {
+                    self.answer(m.cmd_id, ok: false, JSONValue.null)
+                    return
+                }
+                self.answer(m.cmd_id, ["drawing": result])
+            }
+            return
+        }
+        // A headless client can acknowledge a preview, but cannot confirm a room drawing for delivery.
+        let sharing = m.marks.contains { $0.at?.first?.global == true }
         guard let o = overlay else {
-            answer(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: true) }, cleared: nil))
+            answer(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: !sharing) }, cleared: nil))
             return
         }
         if o.screenLayer.isPaused {
@@ -34,12 +47,28 @@ extension ClientSession {
         axWork.async { [weak self] in
             guard let self else { return }
             let checked = requests.map { self.checkMark($0, sight: sight) }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { () -> Void in
-                    let isSeen = o.things.shows(m.by)
-                    self.answer(m.cmd_id, MarkResult(marks: checked.map { isSeen ? $0.0 : MarkOutcome(id: $0.0.id, ok: false, why: "hidden") }, cleared: nil))
-                    if isSeen { o.marks.show(checked.compactMap { $0.1 }, around: around, now: BuddyModel.now) }
+            Task { @MainActor in
+                var refused = Set<String>()
+                for path in Set(m.marks.compactMap(\.layer)) {
+                    let check = JSONValue.object(["action": "canDraw", "layer": .string(path)])
+                    if await o.screenLayer.editInk(m.by, edit: check, display: mapping.display.id) != .bool(true) {
+                        refused.insert(path)
+                    }
                 }
+                var visible = o.things.shows(m.by) && !o.screenLayer.isPaused
+                if sharing {
+                    let check = JSONValue.object(["action": "canDraw"])
+                    let allowed = await o.screenLayer.editInk(m.by, edit: check, display: mapping.display.id)
+                    visible = visible && allowed == .bool(true)
+                }
+                let accepted = checked.map { result, mark -> (MarkOutcome, NewMark?) in
+                    guard visible, mark?.layer.map(refused.contains) != true else {
+                        return (MarkOutcome(id: result.id, ok: false, why: "hidden"), nil)
+                    }
+                    return (result, mark)
+                }
+                self.answer(m.cmd_id, MarkResult(marks: accepted.map { $0.0 }, cleared: nil))
+                o.marks.show(accepted.compactMap { $0.1 }, around: around, now: BuddyModel.now)
             }
         }
     }
@@ -50,17 +79,20 @@ extension ClientSession {
             events.log("cmd \(c.cmd_id): delivered again, not run")
             return
         }
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated { () -> Void in
-                let place = c.in.map { $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : .null }
-                let cleared = self.overlay?.marks.clear(by: c.by, ids: c.ids ?? [], in: place) ?? 0
-                self.answer(c.cmd_id, MarkResult(marks: nil, cleared: cleared))
-            }
+        guard !c.by.isEmpty else { answer(c.cmd_id, ok: false, JSONValue.null); return }
+        Task { @MainActor in
+            let place = c.in.map { $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : .null }
+            let moving = self.overlay?.marks.clear(by: c.by, ids: c.ids ?? [], in: place) ?? 0
+            let saved = await self.overlay?.screenLayer.clearInk(c.by, ids: c.ids ?? [], area: c.in) ?? 0
+            self.answer(c.cmd_id, MarkResult(marks: nil, cleared: moving + saved))
         }
     }
 
     /// A spot as this app reads it now: its rectangle (picture pixels to points), and the thing it is on, from the table.
     func markSource(_ spot: MarkSpotWire, _ newest: Mapping) -> MarkSpotSource {
+        if spot.global == true {
+            return MarkSpotSource(rect: CGRect(x: spot.x, y: spot.y, width: spot.w, height: spot.h), thing: .none, words: spot.words)
+        }
         var mapping = newest
         if let of = spot.of, of.count == 2, of.allSatisfy({ (1...100_000).contains($0) }) { (mapping.shotW, mapping.shotH) = (Int(of[0]), Int(of[1])) }
         let a = mapping.toGlobal(spot.x, spot.y), b = mapping.toGlobal(spot.x + spot.w, spot.y + spot.h)
@@ -96,7 +128,7 @@ extension ClientSession {
         let mark = NewMark(id: id, by: request.by, kind: request.mark.kind, at: spots, to: to, text: request.mark.text,
                            number: request.mark.number, path: request.mark.draw,
                            view: request.mark.view.flatMap { $0.count == 2 ? CGSize(width: $0[0], height: $0[1]) : nil },
-                           seconds: request.mark.seconds, says: request.mark.says)
+                           seconds: request.mark.seconds, says: request.mark.says, color: request.mark.color, width: request.mark.width, layer: request.mark.layer)
         return (MarkOutcome(id: id, ok: true), mark)
     }
 

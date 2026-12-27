@@ -275,7 +275,7 @@ private struct YourPicture: View {
                 P.surfaceSunken
                 if screen.isSeen {
                     // At home a cursor is as big as on the screen itself.
-                    OwnScreenPicture(screen, cursors: step.overlay.cursors, marks: step.overlay.marks, figure: isHome ? size.width / max(1, screen.frame.width) : step.look.cursor)
+                    OwnScreenPicture(screen, cursors: step.overlay.cursors, figure: isHome ? size.width / max(1, screen.frame.width) : step.look.cursor)
                 } else if !isAllowed {
                     Text("Allow Screen Recording to see your screen here").font(T.headline).foregroundStyle(P.ink2).multilineTextAlignment(.center).padding(Theme.Space.s24)
                 }

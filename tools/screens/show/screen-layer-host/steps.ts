@@ -15,9 +15,13 @@ export class Steps {
     return this.done.length > 0;
   }
 
-  take(step: Step): void {
+  remember(step: Step): void {
     this.done.push(step);
     this.undone = [];
+  }
+
+  take(step: Step): void {
+    this.remember(step);
     step.again();
   }
 
