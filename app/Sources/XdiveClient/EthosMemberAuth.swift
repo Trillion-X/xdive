@@ -38,7 +38,7 @@ public enum EthosMemberState: Equatable, Sendable {
 
     public var inviteLine: String {
         switch self {
-        case .signedOut: return "Friends join from anywhere — ethös runs the room, nothing to set up."
+        case .signedOut: return "Friends join from anywhere. ethös runs the room, so there is nothing to set up."
         case .waitingForBrowser: return "Finish in your browser"
         case .member: return "Ready for any friend"
         case .notAMember: return "ethös rooms are for members, and xDive stays free on this Mac."

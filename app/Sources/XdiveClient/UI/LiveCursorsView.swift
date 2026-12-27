@@ -127,7 +127,7 @@ struct LiveCursorFigure: View {
                                       provider: cursor.isPerson ? nil : ActiveActors.provider(for: cursor.actor), showsLogos: open,
                                       cutOut: FaceCutOut(card.figure, status: cursor.status, look: look))
         // The face reaches out of its room, so words right beside it stand that much farther away.
-        let isBesideWords = (open || cursor.parts.contains(.name)) && (cursor.onLeft || face.badgeCount == 0)
+        let isBesideWords = (open || cursor.parts.contains(.name)) && face.badgeCount == 0
         let extra = [hears?.onCursor, spoken?.label].compactMap { $0 }.joined(separator: ", ")
         CursorWithCard(
             pointer: cursor.parts.contains(.arrow) ? CursorPointer(colour: colour, plays: cursor.arrow, clicks: cursor.clicks, ringID: cursor.gesture) : nil,
@@ -138,7 +138,7 @@ struct LiveCursorFigure: View {
                              extraAccessibility: extra.isEmpty ? nil : extra,
                              trailing: hears.flatMap { h in model.map { m in AnyView(HearingBar(hears: h, meter: m.audioMeter, onCursor: true, onStop: { m.onHangUp?() }, onTalk: { m.onTalk?() }, onActionFrame: { cursor.hearsActionInCard = $0 })) } },
                              detail: spoken.map { AnyView(HearingBar.speech($0)) }) {
-                face.withFace { $0.plays(cursor.face, light: colour) }.environment(\.livingAvatarStatic, !cursor.awake)
+                face.withFace(onLeft: cursor.onLeft) { $0.plays(cursor.face, light: colour) }.environment(\.livingAvatarStatic, !cursor.awake)
             },
             size: cursor.size,
             here: cursor.here,

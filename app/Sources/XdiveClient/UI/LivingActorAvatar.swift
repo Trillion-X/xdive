@@ -1077,9 +1077,12 @@ public struct ActorIdentityStack: View {
 
     public var body: some View { withFace { $0 } }
 
-    func withFace<Face: View>(_ draw: (LivingActorAvatar) -> Face) -> some View {
+    /// `onLeft`: it opens to the left, so the face stands at the right end and the logos before it.
+    func withFace<Face: View>(onLeft: Bool = false, _ draw: (LivingActorAvatar) -> Face) -> some View {
         let badges = resolvedBadges
+        let logos = ForEach(badges, id: \.name) { ProviderLogoView(provider: $0.name, size: size * Self.bareLogo) }
         return HStack(alignment: .center, spacing: size * Self.bareGap) {
+            if onLeft { logos }
             draw(LivingActorAvatar(
                 actorId: actorId,
                 size: size,
@@ -1091,9 +1094,8 @@ public struct ActorIdentityStack: View {
                 mouthOverride: mouthOverride,
                 cutOut: cutOut
             ))
-            .padding(.trailing, badges.isEmpty ? 0 : beforeLogo)
-
-            ForEach(badges, id: \.name) { ProviderLogoView(provider: $0.name, size: size * Self.bareLogo) }
+            .padding(onLeft ? .leading : .trailing, badges.isEmpty ? 0 : beforeLogo)
+            if !onLeft { logos }
         }
         .frame(height: size)
         .accessibilityHidden(true)
