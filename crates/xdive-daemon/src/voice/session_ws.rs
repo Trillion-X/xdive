@@ -3377,14 +3377,15 @@ fn spawn_early_pause_worker(
                 && !after_speaking
                 && !state.tts_echo().is_owner_speaking(gate_enabled && owner_verified, owner_score);
 
+            if tick.words_before.is_empty() && !echo_detected {
+                hyp.text = state.or_a_name(&hyp.text, &pcm_16k);
+            }
+
             // Drop stale hypothesis if FinalCommit / Start already happened while STT ran.
             if active_utterance_epoch.load(Ordering::Acquire) != utterance_epoch {
                 return;
             }
 
-            if tick.words_before.is_empty() && !echo_detected {
-                hyp.text = state.or_a_name(&hyp.text, &pcm_16k);
-            }
             let words = format!("{} {}", tick.words_before, hyp.text.trim()).trim().to_string();
 
             // Stream verified, non-echo partial user words directly into chat as they speak.
@@ -3701,6 +3702,7 @@ fn spawn_audio_turn_worker(
                     .gate_speaker_16k_ex(&state_gate, &pcm_gate, during_tts, theirs_at)
             });
 
+            let is_known = words.is_some();
             let known = words.map(|text| crate::voice::parakeet_stt::SttResult {
                 token_count: text.split_whitespace().count(),
                 text,
@@ -3812,7 +3814,8 @@ fn spawn_audio_turn_worker(
             );
 
             let profile = voice_rt.turn_profile();
-            let transcript = state.or_a_name(&raw_transcript, &pcm_16k);
+            // Words that are known from the pause were asked for a name there.
+            let transcript = if is_known { raw_transcript.trim().to_string() } else { state.or_a_name(&raw_transcript, &pcm_16k) };
             if !told {
                 tell_they_are_heard(&state, &tx, &session_id, started, &capture_mode, said, &transcript);
             }

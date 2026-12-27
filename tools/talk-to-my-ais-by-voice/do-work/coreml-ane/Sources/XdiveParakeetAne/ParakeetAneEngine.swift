@@ -131,6 +131,8 @@ public final class ParakeetAneEngine: @unchecked Sendable {
     private let decoderInput: DecoderInputProvider
     private let decoderPredOptions = MLPredictionOptions()
     private var stateSlot = 0
+    /// What `audioSignalBuf` holds, as the encoder sees it.
+    private var lastSound: (tensor: MLMultiArray, frames: Int, count: Int)?
 
     private let encoderStepBuf: MLMultiArray
     private let decoderStepBuf: MLMultiArray
@@ -440,7 +442,8 @@ public final class ParakeetAneEngine: @unchecked Sendable {
         )
     }
 
-    /// The sound of one window as the encoder sees it, and how many frames of 80 ms of it are sound.
+    /// The sound of one window as the encoder sees it, and how many frames of 80 ms of it are sound. What was said is asked about twice in a row, once for
+    /// its words and once for a name, so the same sound isn't encoded again.
     private func encode(samples: UnsafePointer<Float>, count: Int) throws -> (tensor: MLMultiArray, frames: Int) {
         // Align length up to encoder frame boundary (1280 samples = 80ms), capped at maxModelSamples
         let copyCount = min(count, maxModelSamples)
@@ -452,6 +455,10 @@ public final class ParakeetAneEngine: @unchecked Sendable {
         // Copy audio into ANE-aligned input buffer and zero-pad remainder
         let dst = audioSignalBuf.dataPointer.assumingMemoryBound(to: Float.self)
         let audioStride = audioSignalBuf.strides[1].intValue
+        if let lastSound, lastSound.count == copyCount, audioStride == 1, memcmp(dst, samples, copyCount * MemoryLayout<Float>.stride) == 0 {
+            return (lastSound.tensor, lastSound.frames)
+        }
+        lastSound = nil
         if audioStride == 1 {
             dst.update(from: samples, count: copyCount)
             if copyCount < maxModelSamples {
@@ -487,7 +494,9 @@ public final class ParakeetAneEngine: @unchecked Sendable {
         else {
             throw ParakeetAneError.unexpectedTensorShape("Encoder output \(encShape) dtype=\(encTensor.dataType.rawValue)")
         }
-        return (encTensor, min(encSeqLen, min(actualAudioFrames, encAvailableFrames)))
+        let frames = min(encSeqLen, min(actualAudioFrames, encAvailableFrames))
+        lastSound = (encTensor, frames, copyCount)
+        return (encTensor, frames)
     }
 
     private func decode(
@@ -892,9 +901,10 @@ extension ParakeetAneEngine {
         // All names at once, piece by piece, one frame of leeway on both sides. Only a piece that leads on to a name is followed, and nothing that has
         // fallen too far behind: it never catches up.
         let wanted = names.map { " " + $0.lowercased() }, until = min(frames - 1, last + 1)
+        func leadsOn(_ way: Way) -> Bool { wanted.contains { $0.hasPrefix(way.letters) && $0 != way.letters } }
         var all = ["": nothingYet], whole: [String: Way] = [:]
         for place in max(0, first - 1)...until {
-            var front = Array(all.values)
+            var front = all.values.filter(leadsOn)
             for _ in 0..<Self.maxSymbolsPerStep where !front.isEmpty {
                 var found: [(from: Way, token: Int, letters: String, score: Float, next: Int)] = []
                 for way in front {
@@ -919,7 +929,7 @@ extension ParakeetAneEngine {
                 }
                 all.merge(further) { $1 }
                 whole.merge(further.filter { wanted.contains($0.key) }) { $1 }
-                front = Array(further.values)
+                front = further.values.filter(leadsOn)
             }
             let best = all.values.filter { !$0.letters.isEmpty }.sorted { $0.score > $1.score }.prefix(2 * Self.ways)
             all = Dictionary(uniqueKeysWithValues: best.map { ($0.letters, $0) } + [("", nothingYet)])
