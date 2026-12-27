@@ -465,7 +465,7 @@ final class SoundFeedbackEngine: ObservableObject {
                                             isSilent: false, isBuiltIn: true, pitchShift: 1.0, directoryURL: userSoundsDir))
         let silent = catalogPacks.first { $0.id == Self.silentPackID }
         packs.append(SoundCuePackDescriptor(id: Self.silentPackID, label: silent?.label ?? "Silent",
-                                            description: silent?.description ?? "All sound effects muted",
+                                            description: silent?.description ?? "No sounds",
                                             isSilent: true, isBuiltIn: true, pitchShift: 1.0, directoryURL: nil))
         let dirs = (try? FileManager.default.contentsOfDirectory(at: userPacksDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
         for dir in dirs.filter({ (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true })

@@ -66,7 +66,7 @@ enum SettingsHelpCatalog {
     static let modelSeesDrawings = SettingHelpContent(
         id: "settings.model-sees-drawings",
         title: "Let AIs see their own drawings",
-        summary: "The pictures AIs get of your screen also show what they drew, so they can check that it's in the right place. Always off in Private mode."
+        summary: "The pictures AIs get of your screen also show what they drew, so they can check that it's in the right place. Always off when they may see only one app."
     )
 
     static let pointerSpeed = SettingHelpContent(
@@ -2068,7 +2068,7 @@ private struct ScreenLookOptionCard: View {
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
         .help(preset.subtitle)
-        .accessibilityLabel("Screen Look: \(preset.name), \(preset.subtitle)")
+        .accessibilityLabel("Colors: \(preset.name), \(preset.subtitle)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

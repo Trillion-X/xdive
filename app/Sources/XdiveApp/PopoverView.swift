@@ -1387,7 +1387,7 @@ struct PopoverView: View {
                         )
                     }
                 }
-                .accessibilityLabel("Adjust AI voice, sound effects, and peer mutes")
+                .accessibilityLabel("Voices and sounds of your AIs")
 
                 // Mic Mute appears ONLY while Live is on
                 if isLiveOn {
@@ -2871,7 +2871,7 @@ struct PopoverView: View {
     /// Clean plain human tooltip copy for the AI speaker / voice + sound effects mixer button.
     static func speakerMixerTooltip(voiceMuted: Bool, sfxMuted: Bool) -> String {
         if voiceMuted && sfxMuted {
-            return "AI voice & sound effects muted — click to adjust"
+            return "Voices and sounds are off. Click to change it."
         }
         return "Adjust AI voice & sound effects"
     }

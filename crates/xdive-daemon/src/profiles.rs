@@ -84,7 +84,7 @@ const RETURNABLE_SETUP_DEFS: &[ReturnableSetupDef] = &[
     ReturnableSetupDef {
         id: "setup:silent-speech",
         kind: "silent_speech",
-        label: "Silent speech (AirPods head motion)",
+        label: "Speak without sound (AirPods, by moving your head)",
         description: "Train and link your silently mouthed words model via headphone motion.",
         linked_tool: "tool:read-silently-mouthed-words-from-headphone-motion",
     },
@@ -106,7 +106,7 @@ const RETURNABLE_SETUP_DEFS: &[ReturnableSetupDef] = &[
         id: "setup:talk-shortcut",
         kind: "talk_shortcut",
         label: "Talk shortcut",
-        description: "Set your push-to-talk or toggle key.",
+        description: "Choose the keys you hold or press to talk.",
         linked_tool: "tool:person-profile",
     },
 ];
@@ -1154,7 +1154,7 @@ fn default_profile_schema_json() -> Value {
             {
                 "id": "setup:silent-speech",
                 "kind": "silent_speech",
-                "label": "Silent speech (AirPods head motion)",
+                "label": "Speak without sound (AirPods, by moving your head)",
                 "description": "Train and link your silently mouthed words model via canonical read-silently-mouthed-words-from-headphone-motion.",
                 "linked_tool": "tool:read-silently-mouthed-words-from-headphone-motion",
                 "re_calibratable": true
@@ -1179,7 +1179,7 @@ fn default_profile_schema_json() -> Value {
                 "id": "setup:talk-shortcut",
                 "kind": "talk_shortcut",
                 "label": "Talk shortcut",
-                "description": "Set your push-to-talk or toggle key (e.g. ⌥X, Fn, ⌥Space).",
+                "description": "Choose the keys you hold or press to talk (e.g. ⌥X, Fn, ⌥Space).",
                 "linked_tool": "tool:person-profile",
                 "re_calibratable": true
             }

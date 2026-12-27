@@ -149,7 +149,7 @@ import XdiveClient
         #expect(!gazeSrc.contains(".toggleStyle(.switch)"))
         #expect(!gazeSrc.contains("cameraPickerPopover"))
         #expect(gazeSrc.contains("SettingsSection(title: \"Eyes and hands\")"))
-        #expect(gazeSrc.contains("SettingsSection(title: \"What a blink does\")"))
+        #expect(gazeSrc.contains("SettingsSection(title: \"What blinks and faces do\")"))
         #expect(gazeSrc.contains("SettingsToggleRow("))
         #expect(gazeSrc.contains("ScreenLookSegmentedControl("))
         #expect(gazeSrc.contains("ScreenLookDropdown("))

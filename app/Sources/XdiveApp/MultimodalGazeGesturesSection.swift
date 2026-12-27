@@ -570,7 +570,7 @@ struct MultimodalGazeGesturesSection: View {
         }
         .refreshesWhenSeen(store.refresh)
 
-        SettingsSection(title: "What a blink does") {
+        SettingsSection(title: "What blinks and faces do") {
             ForEach(store.detectors) { det in
                 SettingsToggleRow(
                     title: det.label,

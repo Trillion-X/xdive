@@ -357,7 +357,7 @@ public enum SystemShortcuts {
 
     /// Shown in the popover if a saved shortcut was moved off a macOS input-source clash.
     public static func movedNote(from old: Shortcut = Shortcut.legacyDefaultTalk, to new: Shortcut = Shortcut.defaultTalk) -> String {
-        "Your talk shortcut is now \(new.display). macOS uses \(old.display) to switch the keyboard input source on this Mac. Change it in Settings > Shortcuts."
+        "Your talk shortcut is now \(new.display). macOS uses \(old.display) to change your keyboard's language on this Mac. Change it in Settings > Shortcuts."
     }
 
     /// Shown in Settings > Shortcuts and the popover when the chosen shortcut is one macOS holds.

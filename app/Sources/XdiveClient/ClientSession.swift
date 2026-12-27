@@ -938,7 +938,7 @@ public final class ClientSession {
     /// frontmost app, so there the shared app must be frontmost. Nil = allowed.
     static func insertRefusal(mode: InputMode, targetApp: String?, targetFrontmost: Bool) -> String? {
         guard let app = targetApp, !app.isEmpty, mode == .drive, !targetFrontmost else { return nil }
-        return "off_target_app: Private mode inserts only into \(app); switch to it and try again"
+        return "off_target_app: AIs may type only in \(app). Switch to it and try again"
     }
 
     /// Start the always-on live session (voice + screen). Audio then goes to

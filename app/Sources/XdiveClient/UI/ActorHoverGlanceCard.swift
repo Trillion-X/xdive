@@ -1140,7 +1140,7 @@ public struct ActorAudioLevels: Codable, Equatable, Sendable {
 /// Plain human copy helpers for per-agent audio controls.
 public enum ActorAudioCopy {
     public static func speakerTooltip(shortName: String, isMuted: Bool) -> String {
-        isMuted ? "Unmute \(shortName)'s audio" : "\(shortName)'s voice & sound effects"
+        isMuted ? "Hear \(shortName) again" : "\(shortName)'s voice and sounds"
     }
 }
 

@@ -410,7 +410,7 @@ pub fn doctor_fixes(
                 fixes.push(format!(
                     "xdive.app uses {an}, which needs {app_account}, but none is saved in the app, so \
                      every request in the app fails. Paste the key in xdive > Settings > Who answers, or pick \
-                     Local there to use Ollama on this Mac with no key."
+                     an AI on this Mac there. It needs no key."
                 ));
             }
         }

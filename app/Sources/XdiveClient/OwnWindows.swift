@@ -52,7 +52,7 @@ public enum OwnWindows {
     }
 
     /// The drawing layer's windows and whether frames may show them
-    /// (Settings > Drawings: "Let the model see its drawings"). Read by the
+    /// (Settings > Drawings: "Let AIs see their own drawings"). Read by the
     /// capture filter.
     private static var drawWindows: [UInt32] = []
     private static var drawVisible = true

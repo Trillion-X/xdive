@@ -34,7 +34,7 @@ struct OnYourScreenPane: View {
                     ScreenLookTactileButton(title: "Draw", symbol: "scribble.variable", shortcut: "⌘⇧D") { state.openDrawingAndLayersToolbar() }
                 }
                 SettingsToggleRow(title: "Let xdive draw on my screen", help: SettingsHelpCatalog.drawingOn, isOn: $state.drawingOn)
-                SettingsToggleRow(title: "Let the model see its drawings", help: SettingsHelpCatalog.modelSeesDrawings, isOn: $state.drawingsVisible)
+                SettingsToggleRow(title: "Let AIs see their own drawings", help: SettingsHelpCatalog.modelSeesDrawings, isOn: $state.drawingsVisible)
             }
 
             SettingsSection(title: "Stickers and pictures") {

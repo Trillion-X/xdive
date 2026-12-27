@@ -1573,7 +1573,7 @@ struct LiveSurfaceShareView: View {
                         ("phone", "Phone"),
                         ("watch", "Watch"),
                     ],
-                    accessibilityLabel: "Preferred device for spoken replies"
+                    accessibilityLabel: "Where you hear them"
                 )
                 .frame(width: 224)
             }
