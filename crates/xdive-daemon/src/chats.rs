@@ -1703,6 +1703,20 @@ mod tests {
     }
 
     #[test]
+    fn of_two_quick_clicks_the_last_one_counts() {
+        t3_is_installed();
+        let state = state_in(&folder("quick"));
+        let [drew, emma] = ["mcp_rust_1a_900891", "mcp_rust_1b_900892"];
+        connect(&state, drew, t3("thread-1", "s1"));
+        connect(&state, emma, t3("thread-2", "s2"));
+        let first = std::time::Instant::now();
+        let clicks = |who: &str, at| state.clicked(json!({ "targeted_actor_ids": [who] }).as_object().unwrap(), at).unwrap();
+        clicks(emma, first + std::time::Duration::from_millis(100));
+        assert_eq!(clicks(drew, first)["targeted_actor_ids"], json!([emma]), "it took longer to look up Drew");
+        assert_eq!(state.targeted_actor_ids_snapshot(), [emma]);
+    }
+
+    #[test]
     fn a_picked_chat_that_was_kicked_is_gone_for_good() {
         t3_is_installed();
         let dir = std::env::temp_dir().join(format!("xdive-chats-kicked-{}-{}", std::process::id(), now_epoch_ms()));

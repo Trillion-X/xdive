@@ -2234,6 +2234,7 @@ struct InnerState {
     pinned: Vec<CountedOn>,
     /// Whom the person had chosen before, each until when.
     chosen_before: Vec<(Instant, Vec<CountedOn>)>,
+    clicked_at: Option<Instant>,
     actor_filter: Option<Value>,
     profiles: Map<String, Value>,
     active_profile_id: Option<String>,
@@ -2422,6 +2423,7 @@ impl DaemonState {
                 picked: counted_on("picked"),
                 pinned: counted_on("pinned"),
                 chosen_before: Vec::new(),
+                clicked_at: None,
                 actor_filter: None,
                 profiles: init_profiles,
                 active_profile_id: init_active_profile,
@@ -3540,6 +3542,7 @@ impl DaemonState {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             (guard.picked.iter().filter(|one| !one.in_a_group).chain(&guard.pinned).cloned().collect::<Vec<_>>(), guard.kicked_actors.clone())
         };
+        let mut how = None;
         for one in counted_on {
             if actors.iter().any(|row| row["canonical_key"] == one.key.as_str()) {
                 continue;
@@ -3547,8 +3550,9 @@ impl DaemonState {
             let Some(mut row) = one.row_without_one(self.identities.get_identity(&one.key), || self.identities.names_of(&one.key)) else { continue };
             // Its app says that it works again a moment before its program is here.
             let is_woken = self.title_resolver().at_work(&one.key) == Some(true);
+            let (rules, catalog) = how.get_or_insert_with(|| crate::wake::load_runtime_rules_and_catalog(None));
             (row["at_work"], row["rests"]) = (json!(is_woken), json!(!is_woken));
-            if !crate::hub_ops::is_kicked_by_keys(&kicked, &Self::row_kick_keys(&row)) && self.can_be_woken(&row) {
+            if !crate::hub_ops::is_kicked_by_keys(&kicked, &Self::row_kick_keys(&row)) && self.can_be_woken(&row, rules, catalog) {
                 actors.push(row);
             }
         }
@@ -6073,9 +6077,8 @@ impl DaemonState {
         where_map
     }
 
-    fn can_be_woken(&self, row: &Value) -> bool {
-        let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
-        crate::wake::resolve_command(&self.where_of(row, &rules, &catalog), &rules, &catalog, true, None, None).is_some()
+    fn can_be_woken(&self, row: &Value, rules: &Value, catalog: &[Value]) -> bool {
+        crate::wake::resolve_command(&self.where_of(row, rules, catalog), rules, catalog, true, None, None).is_some()
     }
 
     /// Resolve a target actor ID (or name) to `(actor_id, display_name, where_map, the folder it works in)` across
@@ -8902,6 +8905,11 @@ impl DaemonState {
     }
 
     pub fn set_targeted_actors(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        self.clicked(req, Instant::now())
+    }
+
+    /// Whom they clicked last counts, also when it takes longer to look up the one before.
+    pub(crate) fn clicked(&self, req: &Map<String, Value>, at: Instant) -> Result<Value, DaemonError> {
         let raw = req.get("targeted_actor_ids").or_else(|| req.get("actor_ids"));
         let cleaned = crate::hub_ops::normalize_targeted_actor_ids(raw)
             .map_err(DaemonError::BadRequest)?;
@@ -8912,6 +8920,8 @@ impl DaemonState {
         }
         let picked = self.picked(&allowed, req.get("group") == Some(&Value::Bool(true)));
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if guard.clicked_at.is_some_and(|last| last > at) { return Ok(self.whom_they_picked(&guard)); }
+        guard.clicked_at = Some(at);
         let whom = |chosen: &[CountedOn]| chosen.iter().map(|one| (one.key.clone(), one.in_a_group)).collect::<Vec<_>>();
         if whom(&guard.picked) != whom(&picked) {
             self.save_picked(&picked);
