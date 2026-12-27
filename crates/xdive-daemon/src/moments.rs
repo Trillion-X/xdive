@@ -88,6 +88,9 @@ impl Moments {
         self.inner.get_or_init(|| {
             let (mut keeper, troubles) = Keeper::open(known().clone(), Store::open(&self.folder), now());
             troubles.iter().for_each(|words| eprintln!("xdive-daemon: moments: {words}"));
+            if keeper.explicitly_on(clip::SWITCH) {
+                keeper.available(clip::SWITCH, clip::available(&self.folder));
+            }
             let mut initial = self.initial.lock().unwrap_or_else(|e| e.into_inner());
             for op in ["moment:state", "moment:people", "moment:ready"] {
                 if let Some(ask) = initial.remove(op) {
@@ -313,6 +316,9 @@ pub fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client: Optio
             }
             if let Some(file) = answer.as_object_mut().and_then(|fields| fields.remove("discard_recording")) {
                 clip::discard(&moments.folder, &file).map_err(Wrong::Broken)?;
+                if let Some(id) = answer["id"].as_str() {
+                    keeper.store.forget_history(id).map_err(Wrong::Broken)?;
+                }
             }
             files::hand_over(&moments.folder, keeper, answer.get_mut("play").and_then(Value::as_array_mut).into_iter().flatten());
             Ok(answer)

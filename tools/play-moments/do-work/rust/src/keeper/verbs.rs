@@ -687,7 +687,13 @@ impl<S: Store> Keeper<S> {
     fn erase_recording(&mut self, word: &str, answer: &mut Value) -> Result<(), Wrong> {
         let Some(id) = word.strip_prefix("video:") else { return Ok(()) };
         let Some(video) = self.data.row("videos", id).filter(|row| row["recording"] == true) else { return Ok(()) };
-        if self.mine.values().any(|mine| !mine.forgotten && mine.row.as_ref().is_some_and(|row| row.to_string().contains(&format!("\"{word}\"")))) {
+        if self.mine.values().filter(|mine| !mine.forgotten).any(|mine| {
+            let mut used = Vec::new();
+            for value in mine.row.iter().chain(mine.blanks.values()) {
+                super::friends::strings(value, &mut used);
+            }
+            used.contains(&word)
+        }) {
             return Ok(());
         }
         let file = video["file"].clone();

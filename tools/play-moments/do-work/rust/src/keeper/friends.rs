@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 pub(super) const KEPT: &str = "friends";
 
 /// Every word somewhere in it.
-fn strings<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
+pub(super) fn strings<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
     match value {
         Value::String(text) => found.push(text),
         Value::Array(list) => list.iter().for_each(|one| strings(one, found)),

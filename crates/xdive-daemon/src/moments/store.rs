@@ -82,6 +82,10 @@ impl Store {
     }
 
     /// One statement with words in it.
+    pub fn forget_history(&self, id: &str) -> Kept<()> {
+        self.put("DELETE FROM before WHERE id = ?1", &[id])
+    }
+
     fn put(&self, sql: &str, words: &[&str]) -> Kept<()> {
         let stmt = self.conn.prepare(sql)?;
         for (n, word) in words.iter().enumerate() {
