@@ -2075,6 +2075,11 @@ mod context_http_tests {
             assert_eq!(body["error"], "TOKEN_QUERY_FORBIDDEN");
         }
 
+        for path in ["/v1/surfaces/share", "/v1/surfaces/revoke"] {
+            let req = make_req("POST", path, br#"{"custom_origin":"http://127.0.0.1:9","client":"person"}"#.to_vec());
+            assert_eq!(route_http(&state, &req).0, 403, "{path}");
+        }
+
         // 2. Cursor handoff POST -> dedupe -> GET with after_seq
         let h1 = serde_json::to_vec(&json!({
             "handoff_id": "ho-1",

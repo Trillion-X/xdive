@@ -4777,6 +4777,59 @@ mod tests {
     }
 
     #[test]
+    fn this_mac_only_never_contacts_a_server() {
+        let dir = temp_test_dir("local");
+        let state = test_state(&dir);
+        let store = SurfacesPartyStore::with_test_transports_and_probe(
+            &dir, &[], json!({"routes": [{"id":"relay", "origin":"https://relay.test", "user_editable_origin":true}]}),
+            Arc::new(|_, _, _| panic!("This Mac only must not probe a server")),
+        );
+        let req = json!({"preferred_route_id":"loopback_this_mac_only", "custom_origin":"https://relay.test",
+                         "signal_url":"http://127.0.0.1:9", "force_probe":true});
+        for op in ["surface_routes", "surface_share", "surface_list"] {
+            let answer = store.dispatch_surface_op(&state, op, req.as_object().unwrap(), None).unwrap();
+            assert_eq!(answer["reach_scope"], "loopback");
+            assert_eq!(answer["allow_default_copy_link"], false);
+            assert!(answer["signal_url"].as_str().unwrap_or_default().is_empty());
+            assert!(answer["public_url"].is_null());
+        }
+    }
+
+    #[test]
+    fn only_the_app_controls_a_room_and_each_ai_publishes_its_own_work() {
+        let dir = temp_test_dir("room-owner");
+        let state = test_state(&dir);
+        let store = SurfacesPartyStore::with_test_transports_and_probe(
+            &dir, &[], json!({"routes":[]}), Arc::new(|_, _, _| panic!("no relay here")),
+        );
+        let ask = |op, body: Value, who| store.dispatch_surface_op(&state, op, body.as_object().unwrap(), who);
+        let ai = Some("mcp_writer");
+        let request = json!({"room_id":"new", "signal_url":"http://127.0.0.1:9", "host_actor":"person"});
+        let refused = ask("surface_share", request.clone(), ai);
+        assert!(refused.is_err() || refused.unwrap()["ok"] == false);
+        assert_eq!(ask("surface_list", json!({}), None).unwrap()["active"], false);
+        let room = ask("surface_share", json!({"room_id":"here","surfaces":[{"surface_id":"display"}]}), None).unwrap();
+        for op in ["surface_stop", "surface_revoke", "surface_join", "surface_acl"] {
+            assert!(ask(op, json!({"actor_id":"guest","acl_mode":"control"}), ai).is_err(), "{op}");
+        }
+        let refused = ask("surface_share", request, ai);
+        assert!(refused.is_err() || refused.unwrap()["ok"] == false);
+        let list = ask("surface_list", json!({}), ai).unwrap();
+        assert_eq!(list["room_id"], "here");
+        for key in ["host_token","host_url","public_url","e2ee_key","invites"] {
+            assert!(list[key].is_null(), "{key}");
+        }
+        assert!(ask("surface_publish", json!({"surface_id":"display","owner_actor":"person"}), ai).is_err());
+        let own = json!({"surface_id":"draft", "surface_kind":"window"});
+        assert_eq!(ask("surface_publish", own.clone(), ai).unwrap()["owner_actor"], "mcp_writer");
+        assert!(ask("surface_publish", own, Some("mcp_reader")).is_err());
+        let still = ask("surface_list", json!({}), None).unwrap();
+        assert_eq!(still["room_id"], room["room_id"]);
+        assert_eq!(still["e2ee_key"], room["e2ee_key"]);
+        assert_eq!(still["surfaces"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
     fn h1_loopback_hard_refusal_blocks_default_copy_and_forbids_8765_sham() {
         let dir = temp_test_dir("h1");
         let state = test_state(&dir);
