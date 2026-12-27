@@ -283,7 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.image = StatusIcon.image(running: false)
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
-        item.button?.sendAction(on: [.leftMouseDown, .rightMouseUp])
+        item.button?.sendAction(on: .rightMouseUp)  // The local monitor owns left presses, including replica icons.
         item.button?.setAccessibilityLabel("xdive")
         statusItem = item
         // On a screen that isn't in use macOS shows a copy of the icon, and brings the icon itself only while the first click there goes on.
