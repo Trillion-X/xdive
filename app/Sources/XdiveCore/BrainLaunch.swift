@@ -41,7 +41,7 @@ public enum BrainLaunch {
         requested == .drive && !driveConsent ? .background : requested
     }
 
-    /// Every account of a maker's key (Settings > Models > API keys). The saved ones are handed to the brain the app starts.
+    /// Every account of a maker's key (Settings > Who answers > API keys). The saved ones are handed to the brain the app starts.
     public static var keyAccounts: [String] { makers.map(\.account) }
 
     /// The account of a key for a server of the person's own. The service makes the same name from the server's id and takes no other
@@ -122,7 +122,7 @@ public enum BrainLaunch {
     }
 
     /// The switch and the place in Settings that the sentences below send a person to.
-    public static let startsByItself = "\"Start it when it isn't running\"", advanced = "Settings > Models > If xdive can't connect"
+    public static let startsByItself = "\"Start it when it isn't running\"", advanced = "Settings > Who answers > If xdive can't connect"
 
     /// What the app says when another program holds the port of the brain it
     /// would start. That program gets no session.

@@ -113,7 +113,7 @@ enum EarlierSetup {
     }
 }
 
-/// Settings > Models: who answers when the person talks to xdive itself, and the servers they added.
+/// Settings > Who answers: who answers when the person talks to xdive itself, and the servers they added.
 struct ThinksWithSection: View {
     @ObservedWhileSeen var state: AppState
     @ObservedWhileSeen var store: VoiceStackStore
@@ -187,7 +187,7 @@ struct ThinksWithSection: View {
     }
 }
 
-/// Settings > Models: the keys of the companies whose models can be picked. They stay in the Keychain.
+/// Settings > Who answers: the keys of the companies whose models can be picked. They stay in the Keychain.
 struct APIKeysSection: View {
     @ObservedWhileSeen var state: AppState
     @ViewState private var account = BrainLaunch.keyAccounts.first ?? ""

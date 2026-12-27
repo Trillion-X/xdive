@@ -162,7 +162,7 @@ enum BrainControlSocketError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .socketUnavailable: return AppState.noService
-        case .invalidResponse: return "xdive's service gave an answer that can't be read. Try again."
+        case .invalidResponse: return "That didn't work. Try again."
         case .serverError(let msg): return msg
         }
     }

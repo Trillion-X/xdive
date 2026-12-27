@@ -283,7 +283,7 @@ struct SettingsView: View {
         case profiles = "Profiles"
         case voice = "Voice"
         case harnesses = "Your AI apps"
-        case models = "Models"
+        case models = "Who answers"
         case safety = "Safety"
         case shortcuts = "Shortcuts"
         case privacy = "Privacy"
@@ -291,7 +291,7 @@ struct SettingsView: View {
 
         var id: String { rawValue }
 
-        var address: String { self == .harnesses ? "screen:xdive/pane-harnesses" : "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
+        var address: String { self == .harnesses ? "screen:xdive/pane-harnesses" : self == .models ? "screen:xdive/pane-models" : "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
 
         var iconSymbol: String {
             switch self {

@@ -19,9 +19,9 @@ enum CollectibleBadge: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var title: String {
         switch self {
-        case .firstVoice: return "First Voice"
-        case .zeroMouseFlow: return "Zero-Mouse Flow"
-        case .multiAgentConductor: return "Multi-Agent Conductor"
+        case .firstVoice: return "First words"
+        case .zeroMouseFlow: return "No mouse needed"
+        case .multiAgentConductor: return "Three AIs at once"
         case .voiceSignature: return "Your voice"
         case .liveSurfaceHost: return "Shared a screen"
         }
@@ -30,9 +30,9 @@ enum CollectibleBadge: String, CaseIterable, Identifiable, Codable, Sendable {
     /// Short punchy trophy caption displayed neatly underneath each 3D sculpted medallion.
     var shortTitle: String {
         switch self {
-        case .firstVoice: return "First Voice"
+        case .firstVoice: return "First words"
         case .zeroMouseFlow: return "No mouse"
-        case .multiAgentConductor: return "Conductor"
+        case .multiAgentConductor: return "Three at once"
         case .voiceSignature: return "Your voice"
         case .liveSurfaceHost: return "Shared"
         }

@@ -1353,7 +1353,7 @@ extension AppState {
         }
         let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard (200..<300).contains((resp as? HTTPURLResponse)?.statusCode ?? 0), reply?["ok"] as? Bool != false else {
-            return (reply?["error"] as? String) ?? "xdive's service refused this."
+            return (reply?["error"] as? String) ?? "That didn't work. Try again."
         }
         await refreshPeerCatalog()
         return nil
@@ -1749,7 +1749,7 @@ struct InlineHarnessSetupDrawer: View {
                 height: 26,
                 onSubmit: { saveEndpoint() }
             )
-            .accessibilityLabel("\(item.displayName) endpoint URL")
+            .accessibilityLabel("Address of \(item.displayName)")
 
             HStack(spacing: 6) {
                 ScreenLookTactileButton(

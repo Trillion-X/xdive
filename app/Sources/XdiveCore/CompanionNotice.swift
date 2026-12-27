@@ -74,7 +74,7 @@ public struct CompanionNotice: Equatable, Sendable {
 
     /// The next step for each model failure, in the words the brain uses
     /// (providers/base.py `next_step`).
-    static let keyStep = "Paste the key again in Settings > Models."
+    static let keyStep = "Paste the key again in Settings > Who answers."
     static let quotaStep = "Wait a minute or pick another model."
     static let slowStep = "Try again, or pick a faster model."
     static let networkStep = "Check your connection or proxy, then try again."

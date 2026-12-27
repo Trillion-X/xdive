@@ -660,7 +660,7 @@ mod tests {
         let (two, asked) = server(|_, _| says("I am two."));
         let config = settings("gone", &[("one", &one), ("two", &two)]);
         pick(&config, "one:a");
-        assert_eq!(ask(&config), Err("a is no longer available, but you can choose one of ONE’s 2 other models in Settings.".to_string()));
+        assert_eq!(ask(&config), Err("a is no longer available, but you can choose one of ONE’s 2 other AIs in Settings.".to_string()));
         let (shut, _) = server(|path, _| if path.ends_with("/models") { (401, json!("The API key is invalid")) } else { (404, json!("Model not found")) });
         let config = settings("shut", &[("one", &shut)]);
         pick(&config, "one:a");
@@ -669,9 +669,9 @@ mod tests {
         pick(&config, "one:a");
         assert_eq!(ask(&config), Err("I can’t reach ONE on this Mac, so please open it and ask me again.".to_string()));
         pick(&config, "three:a");
-        assert_eq!(ask(&config), Err("I can’t find the server you chose, so please pick another in Settings under Models.".to_string()));
+        assert_eq!(ask(&config), Err("I can’t find the server you chose, so please pick another in Settings under Who answers.".to_string()));
         std::fs::write(&config, "{}").unwrap();
-        assert_eq!(ask(&config), Err("I heard you, but I need a model to answer, so please choose one in Settings under Models.".to_string()));
+        assert_eq!(ask(&config), Err("I heard you, but nobody is there to answer you yet, so please choose somebody in Settings under Who answers.".to_string()));
         assert!(asked.lock().unwrap().is_empty());
     }
 
@@ -941,7 +941,7 @@ mod tests {
         assert_eq!((said, makers.as_array().unwrap().len()), (Ok(("I am mine.".to_string(), "a".to_string())), 3));
 
         // Nobody else is picked: who was not in use, who gave no model, and who isn't on this Mac, because nothing was ever sent there.
-        let nobody = "I heard you, but I need a model to answer, so please choose one in Settings under Models.";
+        let nobody = "I heard you, but nobody is there to answer you yet, so please choose somebody in Settings under Who answers.";
         for (called, engine, voice) in [
             ("not-in-use", engine(&mine, "a"), json!({})),
             ("without-a-model", engine(&mine, ""), in_use.clone()),
