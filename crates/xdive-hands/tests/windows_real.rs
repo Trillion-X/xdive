@@ -290,3 +290,35 @@ fn windows_starts_real_registry_roundtrip_and_here_smoke() {
     // Check that Path::new on kept works cleanly too.
     assert!(Path::new(&place.0.join("real-kept")).exists());
 }
+
+#[test]
+fn windows_terminal_rejects_nul_clamps_dimensions_and_resolves_relative_program() {
+    let home = Home::new();
+
+    // 1. Embedded NUL in args must be rejected rather than silently truncating the Win32 command line.
+    let err = why(home.ask("terminal", json!({"program": "cmd.exe", "args": ["/c", "echo\0hidden"], "rows": 24, "columns": 80})));
+    assert!(err.contains("did not start"), "expected NUL rejection, got: {err}");
+
+    // 2. Maximum schema dimensions (65535) must clamp safely into positive i16 COORD instead of wrapping to -1.
+    let answer = home.ask("terminal", json!({"program": "cmd.exe", "rows": 65535, "columns": 65535}));
+    let number = answer.number;
+    until("clamped terminal live", || !home.door.left().is_empty());
+    done(home.ask("resize", json!({"ask": number, "rows": 65535, "columns": 65535})));
+    assert_eq!(home.door.stop("sam"), []);
+    assert_eq!(end(answer), Out::Stopped);
+    until("clamped terminal gone", || home.door.left().is_empty());
+
+    // 3. Relative executable path (.\tool.exe) must resolve against the requested child `folder`, not the parent cwd.
+    let sub = home.place.0.join("rel-bin");
+    fs::create_dir(&sub).unwrap();
+    let whoami = Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
+        .join(r"System32\whoami.exe");
+    fs::copy(&whoami, sub.join("reltool.exe")).unwrap();
+    let folder = sub.to_str().unwrap().strip_prefix(r"\\?\").unwrap_or(sub.to_str().unwrap());
+    let (out, end_out) = all(
+        home.ask("terminal", json!({"program": r".\reltool.exe", "folder": folder, "rows": 24, "columns": 80})),
+        "output",
+    );
+    assert_eq!(end_out, Out::Done(json!({"exit": 0})));
+    assert!(!text(out).trim().is_empty(), "relative tool produced no output");
+}

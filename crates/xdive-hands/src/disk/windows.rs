@@ -55,19 +55,26 @@ fn check(worked: i32) -> io::Result<()> {
 }
 
 /// Who owns it and who may use it. `ReplaceFileW` keeps the second and not the first.
+/// Per `README.md`, if the original owner cannot be preserved, nothing is changed and the error is returned.
 pub(crate) fn like(old: &Path, new: &Path, _: &File, _: bool) -> io::Result<()> {
     let what = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
     let (old, new) = (wide(old), wide(new));
     let mut size = 0;
     // Safe, all three: the names end in a zero, and it writes at most the size given. The first call only asks for that.
     unsafe { GetFileSecurityW(old.as_ptr(), what, std::ptr::null_mut(), 0, &mut size) };
+    if size == 0 {
+        return Err(io::Error::last_os_error());
+    }
     // Eight bytes each, because what is written holds pointers.
     let mut about = vec![0u64; (size as usize).div_ceil(8)];
     check(unsafe { GetFileSecurityW(old.as_ptr(), what, about.as_mut_ptr().cast(), size, &mut size) })?;
     check(unsafe { SetFileSecurityW(new.as_ptr(), what, about.as_mut_ptr().cast()) })
+        .map_err(|e| io::Error::new(e.kind(), format!("a new file could not get the same owner and permissions: {e}")))
 }
 
 /// The old one goes aside under a name of its own, so that no failure can lose it, and then takes the new one's name.
+/// Once `ReplaceFileW` succeeds, `path` is already replaced: never return `Err` afterward (which would mislead the caller
+/// and discard the undo record). Return `Ok(false)` if moving `aside` back to `new` fails after a retry.
 pub(crate) fn swap(new: &Path, path: &Path) -> io::Result<bool> {
     let mut aside = new.as_os_str().to_owned();
     aside.push("-old");
@@ -82,7 +89,16 @@ pub(crate) fn swap(new: &Path, path: &Path) -> io::Result<bool> {
         }
         return Err(e);
     }
-    fs::rename(&aside, new).map(|()| true)
+    if fs::rename(&aside, new).is_ok() {
+        return Ok(true);
+    }
+    // Brief retry in case antivirus or the search indexer momentarily opened the backup file.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    if fs::rename(&aside, new).is_ok() {
+        return Ok(true);
+    }
+    let _ = fs::remove_file(&aside);
+    Ok(false)
 }
 
 /// Fails with `AlreadyExists` when something is there.

@@ -480,7 +480,7 @@ impl Reader {
         if said.quoted {
             facts.entry("text".into()).and_modify(|text| *text = unquoted(text));
         }
-        let every: Vec<_> = lines.iter().filter_map(|line| said.every.iter().find_map(|form| fits(form, line.trim()))).filter_map(|mut found| found.remove("_")).collect();
+        let every = if said.every.is_empty() { Vec::new() } else { extract_every(lines, &said.every) };
         let runs = match facts.get("text").filter(|_| said.runs.is_empty()) {
             _ if unreadable.is_some() => String::new(),
             _ if !said.every.is_empty() => some_lines(every.iter().map(String::as_str)),
@@ -507,26 +507,62 @@ impl Reader {
     }
 
     fn registry(&mut self, row: &Row, keys: &[String], only: &[String], off: Option<&(String, u32)>) -> Result<(), String> {
-        let here = &self.at.here;
         let mut found = Vec::new();
+        let mut denied = Vec::new();
         for key in keys {
-            for name in if off.is_some() { registry::inside(here, key)? } else { Vec::new() } {
+            let subkeys = if off.is_some() {
+                match registry::inside_any(&self.at.here, key)? {
+                    registry::Subkeys::Names(names) => names,
+                    registry::Subkeys::Denied(why) => {
+                        denied.push((key.clone(), why));
+                        Vec::new()
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            for name in subkeys {
                 let key = format!("{key}\\{name}");
                 let mut values = registry::Values::new();
+                let mut key_denied = false;
                 for name in only {
                     let (folder, value) = registry::spot(&key, name);
-                    values.extend(registry::read(here, &folder)?.remove(value).map(|is| (name.clone(), is)));
+                    match registry::read_any(&self.at.here, &folder)? {
+                        registry::KeyRead::Values(mut got) => {
+                            values.extend(got.remove(value).map(|is| (name.clone(), is)));
+                        }
+                        registry::KeyRead::Denied(why) => {
+                            denied.push((folder.clone(), why));
+                            if folder == key {
+                                key_denied = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if key_denied {
+                    continue;
                 }
                 let switch = off.and_then(|(switch, off)| Some((switch, values.get(switch).filter(|(_, is)| is != &off.to_le_bytes())?)));
                 let Some((switch, _)) = switch else { continue };
                 let runs: Vec<_> = values.iter().filter(|(name, _)| *name != switch).map(|(_, is)| registry::words(is)).collect();
                 found.push((name, runs.join(" "), key, String::new(), values));
             }
-            for (name, is) in if off.is_none() { registry::read(here, key)? } else { registry::Values::new() } {
-                if only.is_empty() || only.iter().any(|one| one.eq_ignore_ascii_case(&name)) {
-                    found.push((name.clone(), registry::words(&is), key.clone(), name.clone(), [(name, is)].into()));
+            if off.is_none() {
+                match registry::read_any(&self.at.here, key)? {
+                    registry::KeyRead::Values(values) => {
+                        for (name, is) in values {
+                            if only.is_empty() || only.iter().any(|one| one.eq_ignore_ascii_case(&name)) {
+                                found.push((name.clone(), registry::words(&is), key.clone(), name.clone(), [(name, is)].into()));
+                            }
+                        }
+                    }
+                    registry::KeyRead::Denied(why) => denied.push((key.clone(), why)),
                 }
             }
+        }
+        for (folder, why) in denied {
+            self.unseen(&clean(&folder, RUNS), &why);
         }
         for (name, runs, at, key, values) in found {
             self.add(row, Entry {
@@ -576,5 +612,101 @@ fn unquoted(text: &str) -> String {
         });
     }
     plain
+}
+
+/// Extracts every `{_}` span matched by `forms` across the entry in document order,
+/// supporting multiline XML elements and decoding XML entities for `<Tag>{_}</Tag>` forms.
+fn extract_every(lines: &[&str], forms: &[String]) -> Vec<String> {
+    let pairs: Vec<(&str, &str, bool)> = forms
+        .iter()
+        .filter_map(|form| form.split_once("{_}"))
+        .map(|(open, close)| (open, close, open.starts_with('<') && close.starts_with("</")))
+        .collect();
+    if pairs.is_empty() {
+        return lines
+            .iter()
+            .filter_map(|line| forms.iter().find_map(|form| fits(form, line.trim())))
+            .filter_map(|mut found| found.remove("_"))
+            .collect();
+    }
+    let whole = lines.join("\n");
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at < whole.len() {
+        let next = pairs
+            .iter()
+            .filter_map(|&(open, close, is_xml)| {
+                let start = whole[at..].find(open)? + at;
+                let inner_start = start + open.len();
+                let inner_end = whole[inner_start..].find(close)? + inner_start;
+                Some((start, inner_start, inner_end, inner_end + close.len(), is_xml))
+            })
+            .min_by_key(|&(start, ..)| start);
+        let Some((_, inner_start, inner_end, after, is_xml)) = next else { break };
+        let raw = &whole[inner_start..inner_end];
+        let decoded = if is_xml { xml_unescape(raw) } else { raw.to_owned() };
+        let trimmed = decoded.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_owned());
+        }
+        at = after;
+    }
+    out
+}
+
+/// Single-pass XML entity decoder (never double-unescapes `&amp;lt;`).
+fn xml_unescape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let decoded = after.find(';').and_then(|semi| {
+            let entity = &after[..semi];
+            let ch = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
+                _ => None,
+            }?;
+            Some((ch, semi + 1))
+        });
+        if let Some((ch, consumed)) = decoded {
+            out.push(ch);
+            rest = &after[consumed..];
+        } else {
+            out.push('&');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_every_decodes_xml_entities_and_multiline_elements() {
+        let lines = [
+            "    <Exec>",
+            "      <Command>C:\\Windows\\System32\\cmd.exe</Command>",
+            "      <Arguments>/c echo &quot;a &amp; b&quot; &amp;lt;x&gt;",
+            "      --flag=&#x31;</Arguments>",
+            "    </Exec>",
+        ];
+        let forms = vec!["<Command>{_}</Command>".into(), "<Arguments>{_}</Arguments>".into()];
+        let got = extract_every(&lines, &forms);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], r"C:\Windows\System32\cmd.exe");
+        assert_eq!(got[1], "/c echo \"a & b\" &lt;x>\n      --flag=1");
+    }
 }
 

@@ -26,12 +26,27 @@ pub(super) fn words((kind, is): &Value) -> String {
     }
 }
 
-pub(super) use system::{inside, read, write};
+/// Outcome of opening/reading a registry key during enumeration, where a restricted subkey
+/// (such as a protected service key for a standard user) is reported as denied instead of
+/// discarding the entire row.
+pub(super) enum KeyRead {
+    Values(Values),
+    Denied(String),
+}
+
+pub(super) enum Subkeys {
+    Names(Vec<String>),
+    Denied(String),
+}
+
+pub(super) use system::{inside_any, read, read_any, write};
 
 #[cfg(windows)]
 mod system {
     use super::*;
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+    };
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
         HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY,
@@ -51,6 +66,12 @@ mod system {
         }
     }
 
+    enum Opened {
+        Key(Key),
+        Missing,
+        Denied(String),
+    }
+
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain([0]).collect()
     }
@@ -62,21 +83,20 @@ mod system {
         }
     }
 
-    /// None: there is no such key.
-    fn open(key: &str, may: u32) -> Result<Option<Key>, String> {
+    fn open_any(key: &str, may: u32) -> Result<Opened, String> {
         let (from, path) = key.split_once('\\').ok_or("a key needs a place")?;
         let from = if from == "HKLM" { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
         let mut opened = std::ptr::null_mut();
         // Safe: the name ends in a zero and outlives the call.
         match unsafe { RegOpenKeyExW(from, wide(path).as_ptr(), 0, may | KEY_WOW64_64KEY, &mut opened) } {
-            ERROR_FILE_NOT_FOUND => Ok(None),
-            done => check(done, key).map(|()| Some(Key(opened))),
+            ERROR_FILE_NOT_FOUND => Ok(Opened::Missing),
+            ERROR_ACCESS_DENIED => Ok(Opened::Denied("can't be opened (access denied)".into())),
+            done => check(done, key).map(|()| Opened::Key(Key(opened))),
         }
     }
 
-    pub fn read(_: &Here, key: &str) -> Result<Values, String> {
+    fn read_open(open: &Key, key: &str) -> Result<Values, String> {
         let mut all = Values::new();
-        let Some(open) = open(key, KEY_READ)? else { return Ok(all) };
         let (mut name, mut is) = (vec![0u16; NAME], vec![0u8; 4_096]);
         let mut n = 0;
         loop {
@@ -88,7 +108,10 @@ mod system {
             match done {
                 ERROR_NO_MORE_ITEMS => return Ok(all),
                 // It says how much it needs, so that a long one hides no other.
-                ERROR_MORE_DATA if is.len() < MOST => is.resize((bytes as usize).clamp(is.len() * 2, MOST), 0),
+                ERROR_MORE_DATA if is.len() < MOST => {
+                    let next = (bytes as usize).max(is.len().saturating_mul(2)).min(MOST);
+                    is.resize(next, 0);
+                }
                 done => {
                     check(done, key)?;
                     all.insert(String::from_utf16_lossy(&name[..letters as usize]), (kind, is[..bytes as usize].to_vec()));
@@ -98,10 +121,29 @@ mod system {
         }
     }
 
+    pub fn read(here: &Here, key: &str) -> Result<Values, String> {
+        match read_any(here, key)? {
+            KeyRead::Values(values) => Ok(values),
+            KeyRead::Denied(why) => Err(format!("{key}: {why}")),
+        }
+    }
+
+    pub fn read_any(_: &Here, key: &str) -> Result<KeyRead, String> {
+        match open_any(key, KEY_READ)? {
+            Opened::Missing => Ok(KeyRead::Values(Values::new())),
+            Opened::Denied(why) => Ok(KeyRead::Denied(why)),
+            Opened::Key(open) => read_open(&open, key).map(KeyRead::Values),
+        }
+    }
+
     /// The names of the keys inside.
-    pub fn inside(_: &Here, key: &str) -> Result<Vec<String>, String> {
+    pub fn inside_any(_: &Here, key: &str) -> Result<Subkeys, String> {
+        let open = match open_any(key, KEY_READ)? {
+            Opened::Missing => return Ok(Subkeys::Names(Vec::new())),
+            Opened::Denied(why) => return Ok(Subkeys::Denied(why)),
+            Opened::Key(open) => open,
+        };
         let mut all = Vec::new();
-        let Some(open) = open(key, KEY_READ)? else { return Ok(all) };
         let mut name = vec![0u16; NAME];
         loop {
             let mut letters = name.len() as u32;
@@ -110,7 +152,7 @@ mod system {
                 RegEnumKeyExW(open.0, all.len() as u32, name.as_mut_ptr(), &mut letters, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
             };
             if done == ERROR_NO_MORE_ITEMS {
-                return Ok(all);
+                return Ok(Subkeys::Names(all));
             }
             check(done, key)?;
             all.push(String::from_utf16_lossy(&name[..letters as usize]));
@@ -119,8 +161,10 @@ mod system {
 
     /// None takes a value away.
     pub fn write(_: &Here, key: &str, name: &str, is: Option<&Value>) -> Result<(), String> {
-        let Some(open) = open(key, KEY_SET_VALUE)? else {
-            return if is.is_none() { Ok(()) } else { Err(format!("{key} is gone")) };
+        let open = match open_any(key, KEY_SET_VALUE)? {
+            Opened::Missing => return if is.is_none() { Ok(()) } else { Err(format!("{key} is gone")) },
+            Opened::Denied(why) => return Err(format!("{key}: {why}")),
+            Opened::Key(open) => open,
         };
         let name = wide(name);
         // Safe, both: the name ends in a zero, and the bytes are as many as it says.
@@ -148,9 +192,13 @@ mod system {
         Ok(all(here).remove(key).unwrap_or_default())
     }
 
-    pub fn inside(here: &Here, key: &str) -> Result<Vec<String>, String> {
+    pub fn read_any(here: &Here, key: &str) -> Result<KeyRead, String> {
+        read(here, key).map(KeyRead::Values)
+    }
+
+    pub fn inside_any(here: &Here, key: &str) -> Result<Subkeys, String> {
         let names = all(here).into_keys().filter_map(|one| one.strip_prefix(key)?.strip_prefix('\\').map(Into::into));
-        Ok(names.filter(|name: &String| !name.contains('\\')).collect())
+        Ok(Subkeys::Names(names.filter(|name: &String| !name.contains('\\')).collect()))
     }
 
     pub fn write(here: &Here, key: &str, name: &str, is: Option<&Value>) -> Result<(), String> {

@@ -457,7 +457,7 @@ mod win {
                     "hook_installed": true,
                     "injected_escapes_seen": injected,
                     "physical_stops_triggered_by_injected": stops,
-                    "passed": stops == 0,
+                    "passed": injected >= 2 && stops == 0,
                 })
             }
             Err(e) => json!({ "hook_installed": false, "error": e }),

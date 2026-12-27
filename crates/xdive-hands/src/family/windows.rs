@@ -55,9 +55,17 @@ pub(crate) struct WinPty {
     hpcon: HPCON,
 }
 
+/// Clamps requested terminal dimensions into the positive `i16` range Win32 `COORD` accepts.
+fn coord(rows: u16, columns: u16) -> COORD {
+    COORD {
+        X: columns.clamp(1, i16::MAX as u16) as i16,
+        Y: rows.clamp(1, i16::MAX as u16) as i16,
+    }
+}
+
 impl WinPty {
     pub fn resize(&self, rows: u16, columns: u16) -> io::Result<()> {
-        let coord = COORD { X: columns.max(1) as i16, Y: rows.max(1) as i16 };
+        let coord = coord(rows, columns);
         // Safe: `hpcon` is live for the lifetime of `self`.
         let hr = unsafe { ResizePseudoConsole(self.hpcon, coord) };
         if hr < 0 { Err(io::Error::from_raw_os_error(hr)) } else { Ok(()) }
@@ -86,8 +94,16 @@ fn check(worked: i32) -> io::Result<()> {
     Ok(())
 }
 
-fn wide(s: &OsStr) -> Vec<u16> {
-    s.encode_wide().chain([0]).collect()
+fn wide(s: &OsStr) -> io::Result<Vec<u16>> {
+    let mut out = Vec::new();
+    for unit in s.encode_wide() {
+        if unit == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "text contains an embedded NUL character"));
+        }
+        out.push(unit);
+    }
+    out.push(0);
+    Ok(out)
 }
 
 /// Windows command-line quoting (CommandLineToArgvW rules).
@@ -124,18 +140,26 @@ fn push_arg(out: &mut String, arg: &str) {
     out.push('"');
 }
 
-/// Resolves a bare program name against the guest's `PATH` only, so host paths do not leak.
-fn resolve_program(program: &OsStr, path_env: Option<&OsStr>) -> io::Result<Vec<u16>> {
+/// Resolves a bare program name against the guest's `PATH` only, or a relative path against the child's
+/// requested working directory so `CreateProcessW` never resolves against the parent's current directory.
+fn resolve_program(program: &OsStr, cwd: Option<&Path>, path_env: Option<&OsStr>) -> io::Result<Vec<u16>> {
     let p = Path::new(program);
-    if p.components().count() > 1 || p.is_absolute() {
-        return Ok(wide(program));
+    if p.is_absolute() {
+        return wide(program);
+    }
+    if p.components().count() > 1 {
+        let resolved = match cwd {
+            Some(dir) => dir.join(p),
+            None => p.to_path_buf(),
+        };
+        return wide(resolved.as_os_str());
     }
     let Some(path_env) = path_env else {
         return Err(io::Error::new(io::ErrorKind::NotFound, "program not found in PATH"));
     };
-    let search = wide(path_env);
-    let name = wide(program);
-    let ext = wide(OsStr::new(".exe"));
+    let search = wide(path_env)?;
+    let name = wide(program)?;
+    let ext = wide(OsStr::new(".exe"))?;
     let mut buf = vec![0u16; 32_768];
     // Safe: all pointers are NUL-terminated UTF-16 and `buf` has its stated length.
     let len = unsafe { SearchPathW(search.as_ptr(), name.as_ptr(), ext.as_ptr(), buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) };
@@ -148,7 +172,7 @@ fn resolve_program(program: &OsStr, path_env: Option<&OsStr>) -> io::Result<Vec<
 }
 
 /// Builds a UTF-16 double-NUL-terminated environment block sorted case-insensitively as Windows expects.
-fn env_block(command: &Command, mark: &str) -> Vec<u16> {
+fn env_block(command: &Command, mark: &str) -> io::Result<Vec<u16>> {
     let mut pairs: Vec<(String, String)> = command
         .get_envs()
         .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
@@ -157,6 +181,9 @@ fn env_block(command: &Command, mark: &str) -> Vec<u16> {
     pairs.sort_by(|a, b| a.0.to_uppercase().cmp(&b.0.to_uppercase()));
     let mut block = Vec::new();
     for (k, v) in pairs {
+        if k.contains('\0') || k.contains('=') || v.contains('\0') {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "environment entry contains NUL or invalid key"));
+        }
         block.extend(k.encode_utf16());
         block.push(b'=' as u16);
         block.extend(v.encode_utf16());
@@ -166,7 +193,7 @@ fn env_block(command: &Command, mark: &str) -> Vec<u16> {
         block.push(0);
     }
     block.push(0);
-    block
+    Ok(block)
 }
 
 fn pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
@@ -247,7 +274,7 @@ impl Holder {
     pub fn terminal_win(&self, command: Command, mark: &str, rows: u16, columns: u16) -> io::Result<WinTerminal> {
         let (in_read, in_write) = pipe()?;
         let (out_read, out_write) = pipe()?;
-        let coord = COORD { X: columns.max(1) as i16, Y: rows.max(1) as i16 };
+        let coord = coord(rows, columns);
         let mut hpcon: HPCON = 0;
         // Safe: pipe handles are valid; hpcon is wrapped in WinPty immediately.
         let hr = unsafe { CreatePseudoConsole(coord, in_read.as_raw_handle() as HANDLE, out_write.as_raw_handle() as HANDLE, 0, &mut hpcon) };
@@ -260,22 +287,28 @@ impl Holder {
         drop(out_write);
 
         let path_env = command.get_envs().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).and_then(|(_, v)| v);
-        let app_w = resolve_program(command.get_program(), path_env)?;
+        let app_w = resolve_program(command.get_program(), command.get_current_dir(), path_env)?;
         let mut cmdline = String::new();
         push_arg(&mut cmdline, &command.get_program().to_string_lossy());
         for arg in command.get_args() {
             cmdline.push(' ');
             push_arg(&mut cmdline, &arg.to_string_lossy());
         }
-        let mut cmd_w: Vec<u16> = cmdline.encode_utf16().chain([0]).collect();
-        let env_w = env_block(&command, mark);
-        let cwd_w = command.get_current_dir().map(|d| wide(d.as_os_str()));
+        let mut cmd_w = wide(OsStr::new(&cmdline))?;
+        let env_w = env_block(&command, mark)?;
+        let cwd_w = command.get_current_dir().map(|d| wide(d.as_os_str())).transpose()?;
 
         let mut attrs = AttrList::with_conpty(screen.hpcon)?;
+        // ConPTY pattern (same as portable-pty): set STARTF_USESTDHANDLES with INVALID_HANDLE_VALUE and
+        // bInheritHandles = FALSE so the child attaches its stdio to the pseudo-console rather than
+        // inheriting redirected parent pipes (e.g. when running as a background service or test harness).
         let mut si = STARTUPINFOEXW {
             StartupInfo: STARTUPINFOW {
                 cb: size_of::<STARTUPINFOEXW>() as u32,
                 dwFlags: STARTF_USESTDHANDLES,
+                hStdInput: INVALID_HANDLE_VALUE,
+                hStdOutput: INVALID_HANDLE_VALUE,
+                hStdError: INVALID_HANDLE_VALUE,
                 ..unsafe { std::mem::zeroed() }
             },
             lpAttributeList: attrs.as_ptr(),
