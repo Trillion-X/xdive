@@ -112,6 +112,22 @@ import Testing
         }
     }
 
+    @Test(arguments: [true, false], [true, false])
+    func cardsClearTheSpeakersWords(question: Bool, atTop: Bool) throws {
+        let (model, _) = model()
+        model.setFloatingPillOffset(CGSize(width: 0, height: atTop ? -900 : 0), persist: false)
+        model.hears = .init(words: "Say a name")
+        model.spoken = .init(keptOut: "Could you find the last train that leaves after the concert?", from: nil)
+        if question { model.requestConfirm(id: "send", summary: "Press Send", countdown: 20) }
+        else { model.tell("Input is blocked.", button: "Allow") {} }
+        model.cardDisplay = model.hearsDisplay
+        _ = taken(model, atLeast: 2)
+        let bar = try #require(model.pillRect), card = try #require(model.cardRect)
+        #expect(bar.height > 36)
+        let gap = atTop ? card.minY - bar.maxY : bar.minY - card.maxY
+        #expect(abs(gap - 8) <= 1, "bar \(bar), card \(card)")
+    }
+
     @Test func twoAtOnceAreBothAnswered() {
         let (model, heard) = model()
         model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20)

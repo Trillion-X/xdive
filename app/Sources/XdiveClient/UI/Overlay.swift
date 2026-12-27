@@ -585,6 +585,16 @@ struct OverlayRootView: View {
         return (delta, clamped.offset, clamped.center)
     }
 
+    private func cardCenterY(above pill: CGPoint?) -> CGFloat {
+        guard let pill else { return visibleFrame.maxY - BuddyModel.floatingPillDefaultBottomInset - cardHeight / 2 }
+        let center = pill.y + liveDragDelta.height
+        let distance = (measuredPillSize.height + cardHeight) / 2 + 8
+        // A bar dragged to the top leaves room only below it.
+        let above = center - distance
+        if above - cardHeight / 2 >= visibleFrame.minY { return above }
+        return min(center + distance, visibleFrame.maxY - cardHeight / 2)
+    }
+
     var body: some View {
         let pose = model.pose
         let tip = local(pose.tip)
@@ -669,7 +679,7 @@ struct OverlayRootView: View {
             if displayID == model.cardDisplay, model.confirm != nil && !model.isAskedOnStage || model.notice != nil {
                 card(time: pose.time)
                     .background(GeometryReader { Color.clear.preference(key: CardFrameKey.self, value: $0.frame(in: .named("overlay"))) })
-                    .position(x: visibleFrame.midX, y: visibleFrame.maxY - BuddyModel.floatingPillDefaultBottomInset - 26 - cardHeight / 2)  // 8 above the pill, however high it is
+                    .position(x: visibleFrame.midX, y: cardCenterY(above: hasPill && model.showsPill && !showOrb ? pillPos : nil))
             }
 
             // The companion's own pointing arm. Everybody else's comes with their cursor.

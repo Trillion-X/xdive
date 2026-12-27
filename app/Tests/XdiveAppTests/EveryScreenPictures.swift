@@ -475,6 +475,13 @@ struct EveryScreenPictures {
             try await draw("screen-overlay--hears-and-\(name)", .none, size: size) {
                 OverlayRootView(model: model, displayID: model.hearsDisplay, origin: .zero, size: size).background(desk)
             }
+            if name == "asks" {
+                model.spoken = .init(keptOut: quote, from: Self.ada.name)
+                model.cardDisplay = model.hearsDisplay
+                try await draw("screen-overlay--hears-and-asks-kept-out", .none, size: size) {
+                    OverlayRootView(model: model, displayID: model.hearsDisplay, origin: .zero, size: size).background(desk)
+                }
+            }
         }
         // The two cards that wait for the person's press, above the pill.
         let asks = BuddyModel(), tells = BuddyModel()
