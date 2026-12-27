@@ -105,7 +105,7 @@ public struct MomentMakerPanel: View {
             let isMade = { if case .made = tile { return true } else { return false } }()
             PictureTile(
                 title: item.name, spoken: item.words, isHere: isHere, keepsActions: isMade, actions: actions(tile, item, rows.words, isHere: isHere),
-                toggle: item.comes.map { comes in PictureTileSwitch(name: comes, isOn: model.isOn(item), shortcut: isHere ? KeyboardShortcut("o") : nil) { model.turn(tile, $0) } },
+                toggle: item.id == "clip-the-last" ? nil : item.comes.map { comes in PictureTileSwitch(name: comes, isOn: model.isOn(item), shortcut: isHere ? KeyboardShortcut("o") : nil) { model.turn(tile, $0) } },
                 action: { model.click(tile) }
             ) { alive in
                 model.host.view(MomentPicture(kind: "moment", value: item.value, alive: alive || (isMade && model.here == nil)))

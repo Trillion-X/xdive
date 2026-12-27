@@ -29,6 +29,16 @@ fn read(text: &str) -> Option<Mine> {
 }
 
 impl Store {
+    /// Opening the menu once may have left an empty store. Only active rows need the clock at launch.
+    pub fn has_work(folder: &Path) -> bool {
+        let path = folder.join(FILE);
+        if !path.exists() { return false; }
+        let Ok(conn) = SqliteConn::open(Some(&path)) else { return true };
+        conn.query_i64("SELECT EXISTS(SELECT 1 FROM staying) OR EXISTS(SELECT 1 FROM mine WHERE
+            NOT json_extract(held, '$.forgotten') AND COALESCE(json_extract(held, '$.on'),
+                json_extract(held, '$.row') IS NOT NULL AND json_extract(held, '$.maker') = ''))").unwrap_or(1) != 0
+    }
+
     /// A file from a newer xDive is left alone, and a broken one is put aside under another name. Neither is written over.
     pub fn open(folder: &Path) -> Store {
         let path = folder.join(FILE);
@@ -72,6 +82,10 @@ impl Store {
     }
 
     /// One statement with words in it.
+    pub fn forget_history(&self, id: &str) -> Kept<()> {
+        self.put("DELETE FROM before WHERE id = ?1", &[id])
+    }
+
     fn put(&self, sql: &str, words: &[&str]) -> Kept<()> {
         let stmt = self.conn.prepare(sql)?;
         for (n, word) in words.iter().enumerate() {

@@ -115,8 +115,18 @@ fn still_beside(video: &Path) -> bool {
         return true;
     }
     let made = folder.join(format!("{}.png", name.to_string_lossy()));
-    let asked = Command::new("/usr/bin/qlmanage").args(["-t", "-s", "320", "-o"]).arg(folder).arg(video)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    // Quick Look may have no session on a headless Mac.
+    let mut command = if let Some(tool) = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].into_iter().find(|tool| Path::new(tool).is_file()) {
+        let mut command = Command::new(tool);
+        command.args(["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-threads", "1", "-i"]).arg(video)
+            .args(["-frames:v", "1", "-vf", "scale=320:-2", "-threads", "1"]).arg(&made);
+        command
+    } else {
+        let mut command = Command::new("/usr/bin/qlmanage");
+        command.args(["-t", "-s", "320", "-o"]).arg(folder).arg(video);
+        command
+    };
+    let asked = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     let Ok(mut child) = asked else { return false };
     // It can wait for ever on a file it doesn't know.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);

@@ -87,6 +87,9 @@ impl<S: Store> Keeper<S> {
         if op.starts_with("moment:") && ai.is_some() {
             return Err(Wrong::Forbidden("Only the app says what happens on the screen. Use moments_play.".into()));
         }
+        if ai.is_some() && op != "moments_send" && (self.private(ask) || ask["id"].as_str().is_some_and(|id| self.private_id(id))) {
+            return Err(Wrong::Forbidden("Only the person can use their recordings.".into()));
+        }
         match op {
             // ---- from the app
             "moment:ready" => Ok(json!({ "ok": true, "play": self.app_came(out) })),
@@ -120,7 +123,7 @@ impl<S: Store> Keeper<S> {
             "moment:piece" => self.take_piece(ask),
             // ---- for everybody
             "moments_find" => match ask["choices"].as_str() {
-                Some(kind) => self.choices(kind, ask["words"].as_str().unwrap_or_default(), ask["at"].as_str().unwrap_or_default()).map_or_else(|| wrong(format!("There are no choices for “{kind}”.")), Ok),
+                Some(kind) => self.choices(kind, ask["words"].as_str().unwrap_or_default(), ask["at"].as_str().unwrap_or_default(), ai.is_some()).map_or_else(|| wrong(format!("There are no choices for “{kind}”.")), Ok),
                 None => Ok(self.find(ask, ai.is_some())),
             },
             "moments_read" => Ok(self.read(&self.meant(ask)?, ask["lang"].as_str().unwrap_or("en"))),
@@ -145,9 +148,12 @@ impl<S: Store> Keeper<S> {
             return wrong("Give the row, or say what should happen in up to 1,000 letters.");
         }
         let from = if op == "moments_change" { Some(self.meant(ask)?) } else { None };
+        if self.private(ask) || from.as_ref().is_some_and(|row| self.private(row)) {
+            return Err(Wrong::Forbidden("Only the person can use their recordings.".into()));
+        }
         let closest = self.closest(words, 3);
         // Two rows that work say more about the format than any rule.
-        let like: Vec<Value> = closest.iter().filter_map(|id| self.row(id)).chain(self.ready_made.values()).take(2).cloned().collect();
+        let like: Vec<Value> = closest.iter().filter_map(|id| self.row(id)).chain(self.ready_made.values().filter(|row| !self.private(row))).take(2).cloned().collect();
         // An app shows them beside the new one. An AI says so when one of them is all the person wants.
         let there: Vec<String> = closest.iter().filter(|_| ai.is_some() && from.is_none()).filter_map(|id| Some(format!("{id}: {}\n", self.reads(self.row(id)?)))).collect();
         Ok((make::letter(format, words, &self.known_words(), &like, from.as_ref(), ai.map(|_| op), &there.concat()), closest))
@@ -272,6 +278,7 @@ impl<S: Store> Keeper<S> {
                 row[name] = ask[name].clone();
             }
         }
+        if ask["recording"] == true { row["recording"] = json!(true); }
         // One they forgot is there again.
         row["inside"] = json!(false);
         self.put_piece(&table, &id, &row)?;
@@ -676,10 +683,35 @@ impl<S: Store> Keeper<S> {
         run_keys.len()
     }
 
-    /// Takes one out of sight. A changed ready-made one becomes as it came. Nothing is deleted: `undo` brings it back.
+    /// A clip is erased for good. Keep a shared file until its last moment goes.
+    fn erase_recording(&mut self, word: &str, answer: &mut Value) -> Result<(), Wrong> {
+        let Some(id) = word.strip_prefix("video:") else { return Ok(()) };
+        let Some(video) = self.data.row("videos", id).filter(|row| row["recording"] == true) else { return Ok(()) };
+        if self.mine.values().filter(|mine| !mine.forgotten).any(|mine| {
+            let mut used = Vec::new();
+            for value in mine.row.iter().chain(mine.blanks.values()) {
+                super::friends::strings(value, &mut used);
+            }
+            used.contains(&word)
+        }) {
+            return Ok(());
+        }
+        let file = video["file"].clone();
+        let mut held = self.pieces();
+        if let Some(videos) = held["videos"].as_object_mut() { videos.remove(id); }
+        self.store.keep(PIECES, &held).map_err(Wrong::Broken)?;
+        self.data.remove("videos", id);
+        answer["discard_recording"] = file;
+        answer["undo"] = json!(false);
+        Ok(())
+    }
+
+    /// Takes one out of sight. A changed ready-made one becomes as it came.
     fn forget(&mut self, ask: &Value, ai: Option<&Asker>, out: &mut Out) -> Answer {
         if let Some((kind, id)) = ask["id"].as_str().and_then(|id| id.split_once(':')) {
-            return self.forget_piece(kind, id, ask["undo"] == true, ai);
+            let mut answer = self.forget_piece(kind, id, ask["undo"] == true, ai)?;
+            if ask["undo"] != true { self.erase_recording(ask["id"].as_str().unwrap_or_default(), &mut answer)?; }
+            return Ok(answer);
         }
         if ask["undo"] == true {
             return self.undo(ask, ai, out);
@@ -699,7 +731,11 @@ impl<S: Store> Keeper<S> {
             mine.forgotten = true;
         }
         self.put_mine(&id, mine, out)?;
-        Ok(json!({ "ok": true, "id": id, "name": row["name"], "undo": true }))
+        let mut answer = json!({ "ok": true, "id": id, "name": row["name"], "undo": true });
+        if let Some(word) = row["do"][0]["play"].as_str() {
+            self.erase_recording(word, &mut answer)?;
+        }
+        Ok(answer)
     }
 
     /// The app says that a box changed. Only a kept one is written, and never by a test.

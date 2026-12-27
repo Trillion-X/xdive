@@ -15,7 +15,7 @@ struct MomentSong: Identifiable, Equatable {
 
 /// Plays any of the 45 songs on demand (play, next, stop, loudness). When idle it holds no timer, process, or audio node.
 @MainActor final class MomentSongPlayer: ObservableObject {
-    /// Dedicated sound id in `HeldSounds`, distinct from hover previews (-1) and positive stage pieces.
+    /// Dedicated sound id in `HeldSounds`, distinct from previews (-1) and positive stage pieces.
     static let pieceID = -2
 
     @Published private(set) var current: MomentSong?
@@ -32,6 +32,7 @@ struct MomentSong: Identifiable, Equatable {
     private let loadSongs: () -> [MomentSong]
     private let sounds: any MomentSounds
     private let levelSounds: () -> Void
+    private let mayPlay: () -> Bool
     private let onChanged: () -> Void
     private var cachedSongs: [MomentSong]?
 
@@ -46,11 +47,13 @@ struct MomentSong: Identifiable, Equatable {
     init(
         sounds: any MomentSounds,
         levelSounds: @escaping () -> Void = {},
+        mayPlay: @escaping () -> Bool = { true },
         onChanged: @escaping () -> Void = {},
         loadSongs: @escaping () -> [MomentSong]
     ) {
         self.sounds = sounds
         self.levelSounds = levelSounds
+        self.mayPlay = mayPlay
         self.onChanged = onChanged
         self.loadSongs = loadSongs
     }
@@ -80,6 +83,7 @@ struct MomentSong: Identifiable, Equatable {
     /// Plays a specific song in a gapless loop.
     @discardableResult
     func play(_ song: MomentSong) -> Bool {
+        guard mayPlay() else { return false }
         levelSounds()
         guard sounds.hold(Self.pieceID, file: song.file, from: song.startsMs, to: nil, back: 0, loud: loudness, speed: 1, loops: true, round: song.ms) else {
             return false

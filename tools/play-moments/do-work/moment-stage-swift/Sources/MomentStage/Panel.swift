@@ -32,7 +32,10 @@ final class MomentPanel: NSPanel {
 
     /// The keys of a game are taken here, so the page gets each one once and the Mac does not beep.
     override func sendEvent(_ event: NSEvent) {
-        if mayBeKey, event.type == .keyDown || event.type == .keyUp {
+        // Release focus on the modifier, before macOS routes the first shortcut.
+        if mayBeKey, event.type == .flagsChanged, !event.modifierFlags.isDisjoint(with: [.command, .control]) {
+            onKey?(event)
+        } else if mayBeKey, event.type == .keyDown || event.type == .keyUp {
             onKey?(event)
         } else {
             super.sendEvent(event)

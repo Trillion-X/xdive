@@ -69,9 +69,13 @@ public struct MomentPiece {
     func forget() { handed = [:] }
 
     /// The programs that ask something that matters, as the player's rows name them, before any page has said so.
+    var shipped: [String: Any] {
+        guard inside("built-stored-bytes/data.json") != nil else { return [:] }
+        return MomentTables.shipped(in: root)
+    }
+
     func askers() -> Set<String> {
-        guard let file = inside("built-stored-bytes/data.json"), let data = try? Data(contentsOf: file),
-              let rows = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        let rows = shipped
         return Set((rows["askers"] as? [String: Any])?.keys.map { $0 } ?? [])
     }
 
@@ -129,7 +133,7 @@ public struct MomentPiece {
         var status = 404
         var headers: [String: String] = [:]
         var body = Data()
-        if let file = resolve(address), let data = try? Data(contentsOf: file, options: .mappedIfSafe) {
+        if let file = resolve(address), let data = path(address) == "built-stored-bytes/data.json" ? MomentTables.bytes(file) : (try? Data(contentsOf: file, options: .mappedIfSafe)) {
             status = 200
             body = data
             let kind = file.pathExtension.lowercased()

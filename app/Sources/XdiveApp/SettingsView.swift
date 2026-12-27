@@ -9,6 +9,11 @@ import UniformTypeIdentifiers
 /// Centralized Grade-5 plain-English help popovers shared across all Settings panes.
 /// Explanations live here in `?` popovers rather than verbose multi-line paragraphs under rows.
 enum SettingsHelpCatalog {
+    static let surprises = SettingHelpContent(
+        id: "settings.surprises", title: "Surprises",
+        summary: "When a moment starts on its own, you can play it now, save it for later, see just the text or skip it."
+    )
+
     static let screenLook = SettingHelpContent(
         id: "settings.screen-look",
         title: "Colors",

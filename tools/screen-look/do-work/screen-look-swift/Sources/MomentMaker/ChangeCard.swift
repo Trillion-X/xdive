@@ -42,6 +42,10 @@ struct ChangeCard: View {
             } else {
                 if !card.head.isEmpty {
                     MomentHead(card: card).layoutPriority(2)
+                    if card.row["id"].words == "clip-the-last", card.stands?.comes != nil {
+                        Hint("When you say or type “clip that”, xDive saves the last 30 seconds in ~/.xdive/moments-files on this Mac, including any passwords visible in the recording.")
+                            .layoutPriority(2)
+                    }
                     if card.opensHead { picker }
                 }
                 // A clip says it all itself: it plays, and its part is under it.

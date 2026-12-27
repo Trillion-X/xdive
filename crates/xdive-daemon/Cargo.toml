@@ -29,6 +29,7 @@ png = "0.18"
 ort = { version = "2.0.0-rc.10", default-features = false, features = ["load-dynamic", "ndarray", "coreml"] }
 ndarray = "0.16"
 memmap2 = "0.9"
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = "1"

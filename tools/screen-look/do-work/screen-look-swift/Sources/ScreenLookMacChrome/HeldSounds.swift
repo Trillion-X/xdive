@@ -34,7 +34,8 @@ public final class HeldSounds {
         /// Where it is done or goes round, and where a round starts again.
         let end, back: AVAudioFramePosition
         let nth: Int
-        let began = ProcessInfo.processInfo.systemUptime
+        var began = ProcessInfo.processInfo.systemUptime
+        var pausedAt: TimeInterval?
 
         init(file: AVAudioFile, from: AVAudioFramePosition, loud: Double, speed: Double, loops: Bool, end: AVAudioFramePosition, back: AVAudioFramePosition, nth: Int) {
             (self.file, self.from, self.loud, self.loops, self.end, self.back, self.nth) = (file, from, loud, loops, end, back, nth)
@@ -43,7 +44,7 @@ public final class HeldSounds {
 
         /// Where in the file it is by now.
         var at: AVAudioFramePosition {
-            let gone = (ProcessInfo.processInfo.systemUptime - began) * Double(speed.rate) * file.processingFormat.sampleRate
+            let gone = ((pausedAt ?? ProcessInfo.processInfo.systemUptime) - began) * Double(speed.rate) * file.processingFormat.sampleRate
             let place = from + AVAudioFramePosition(gone)
             return loops && place >= end ? back + (place - end) % (end - back) : place
         }
@@ -104,6 +105,20 @@ public final class HeldSounds {
         sound.node.volume = volume(sound)
     }
 
+    /// A call must not advance a held song, even if the output device changes.
+    public func pause(_ id: Int, _ paused: Bool) {
+        guard let sound = playing[id], paused != (sound.pausedAt != nil) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let at = sound.pausedAt {
+            sound.began += now - at
+            sound.pausedAt = nil
+            sound.node.play()
+        } else {
+            sound.node.pause()
+            sound.pausedAt = now
+        }
+    }
+
     /// Lets one go: silent within 30 ms.
     public func letGo(_ id: Int) {
         if let sound = playing.removeValue(forKey: id) { fadeOut(sound) }
@@ -124,7 +139,9 @@ public final class HeldSounds {
             old.node.stop()
             forget(old)
             guard old.at < old.end, let file = try? AVAudioFile(forReading: old.file.url), ready() else { continue }
-            start(Sound(file: file, from: old.at, loud: old.loud, speed: Double(old.speed.rate), loops: old.loops, end: old.end, back: old.back, nth: old.nth), as: id)
+            let next = Sound(file: file, from: old.at, loud: old.loud, speed: Double(old.speed.rate), loops: old.loops, end: old.end, back: old.back, nth: old.nth)
+            if old.pausedAt != nil { next.pausedAt = next.began }
+            start(next, as: id)
         }
     }
 
@@ -143,7 +160,7 @@ public final class HeldSounds {
         schedule(sound, from: sound.from, as: id)
         // One round is always waiting behind the one that plays, so there is no gap.
         if sound.loops { schedule(sound, from: sound.back, as: id) }
-        sound.node.play()
+        if sound.pausedAt == nil { sound.node.play() }
     }
 
     private func schedule(_ sound: Sound, from: AVAudioFramePosition, as id: Int) {

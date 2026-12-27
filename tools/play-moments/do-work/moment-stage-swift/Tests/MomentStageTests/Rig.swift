@@ -70,7 +70,7 @@ import WebKit
         let host = MomentStage.Host(
             sound: { [unowned self] in sounds.append($0) },
             hush: { [unowned self] in hushes.append(($0, ProcessInfo.processInfo.systemUptime)) },
-            say: { _, _, _ in },
+            say: { _, _, _, _ in },
             app: { [unowned self] in apps.append($0) },
             told: { [unowned self] in told.append(($0, $1)) },
             send: { [unowned self] in sent.append(($0, $1, $2)) })

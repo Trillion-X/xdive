@@ -33,6 +33,10 @@ impl Data {
         tables.into_iter().for_each(|(name, rows)| self.table_mut(&name).extend(rows));
     }
 
+    pub(crate) fn remove(&mut self, table: &str, id: &str) {
+        self.table_mut(table).shift_remove(id);
+    }
+
     fn table_mut(&mut self, name: &str) -> &mut Table {
         self.tables.entry(name.to_string()).or_default()
     }

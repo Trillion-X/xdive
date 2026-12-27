@@ -114,7 +114,7 @@ public struct MomentMakerLook: LookRows {
             public var emoji: Bool?
             /// The symbols of `symbol-colour` stand before it, as `symbol:star.fill`.
             public var symbols: Bool?
-            /// It is played softly while the pointer rests on it.
+            /// A press plays a quiet preview.
             public var softly: Bool?
             public var symbol: String?
             /// The words at the ends of a slider.

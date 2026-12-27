@@ -1,5 +1,5 @@
 {
-  "_what": "The panel where moments are found, made, changed and sent, and the wheel (MomentMaker target). Every number, every word on it, and which picker a kind of word opens. A new kind of word is a row in picker.kinds; one with no row opens `other`. as: tiles (pictures), rows (words), slider, screen (a small screen to point at), colours, words (a field). across: how many side by side. emoji: every emoji too. symbols: the symbols of symbol-colour first. softly: the pointer plays them softly. own: the kinds of files a person may bring.",
+  "_what": "The panel where moments are found, made, changed and sent, and the wheel (MomentMaker target). Every number, every word on it, and which picker a kind of word opens. A new kind of word is a row in picker.kinds; one with no row opens `other`. as: tiles (pictures), rows (words), slider, screen (a small screen to point at), colours, words (a field). across: how many side by side. emoji: every emoji too. symbols: the symbols of symbol-colour first. softly: a press plays them softly. own: the kinds of files a person may bring.",
   "panel": { "width": 548, "height": 700, "tight": 600, "padding": 16, "gap": 12, "groupGap": 18, "headerGap": 8, "cornerRadius": 14 },
   "field": {
     "height": 40, "cornerRadius": 14, "leading": 14, "inset": 6, "gap": 6,
@@ -70,8 +70,8 @@
     "veil": "#000000@0.52", "ink": "#FFFFFF", "stopSize": 7.5,
     "kinds": [
       { "id": "video.wide", "name": "Video", "width": 1920, "height": 1080, "ground": "colour" },
-      { "id": "video.tall", "name": "For stories", "width": 1080, "height": 1920, "ground": "colour" },
-      { "id": "video.clear", "name": "See‑through", "width": 1920, "height": 1080, "ground": "clear" }
+      { "id": "video.tall", "name": "Upright film", "width": 1080, "height": 1920, "ground": "colour" },
+      { "id": "video.clear", "name": "Film with a see-through background", "width": 1920, "height": 1080, "ground": "clear" }
     ],
     "own": { "id": "video.own", "name": "Video", "width": 0, "height": 0, "ground": "colour" }
   },

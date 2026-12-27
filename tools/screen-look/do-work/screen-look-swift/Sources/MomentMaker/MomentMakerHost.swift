@@ -1,3 +1,4 @@
+import ScreenLookMacChrome
 import SwiftUI
 
 /// One thing to pick: a moment, a picture, a sound, a material, a place. `value` is what is put in: the whole row for a
@@ -136,7 +137,9 @@ public enum MomentPlay: Equatable, Sendable {
     case now
     /// From the wheel: where the pointer is, on the screen.
     case at(CGPoint)
-    /// A sound the pointer rests on.
+    /// A moment that finishes being made after the person pressed.
+    case automatic
+    /// A sound chosen in the picker.
     case softly
 }
 
@@ -266,7 +269,7 @@ public struct MomentMakerHost {
     /// How a row stands. Nil: the card always offers Keep, and has no switch and nothing to throw away.
     public var stands: ((MomentValue) async -> MomentStanding?)?
     /// Throws away what is theirs of a moment. With true it brings back what was thrown away.
-    public var forget: ((MomentValue, Bool) async throws -> Void)?
+    public var forget: ((MomentValue, Bool) async throws -> Bool)?
     /// Films a moment into a file of the person's, best in their Movies, and says how far it is, from 0 to 1. It ends when its
     /// task is cancelled. Nil: no video is offered.
     public var film: ((MomentValue, MomentVideo, @escaping (Double) -> Void) async throws -> URL)?
@@ -275,6 +278,8 @@ public struct MomentMakerHost {
     /// The file behind `video:name` or `sound:name`, for the strip that picks a part of it. Nil: no strip.
     public var part: ((String) async -> MomentPart?)?
 
+    /// Allows the app to adjust sound as a clip plays.
+    public var preview: ((ClipStripModel) -> Void)?
     /// Whether the press that is handled now is the person's own, and not one an AI made. Only theirs sends, saves or shares.
     public var isTheirs: () -> Bool = { true }
 
@@ -296,7 +301,7 @@ public struct MomentMakerHost {
         listen: (() async -> String?)? = nil,
         head: ((MomentValue) async -> [MomentWord])? = nil,
         stands: ((MomentValue) async -> MomentStanding?)? = nil,
-        forget: ((MomentValue, Bool) async throws -> Void)? = nil,
+        forget: ((MomentValue, Bool) async throws -> Bool)? = nil,
         film: ((MomentValue, MomentVideo, @escaping (Double) -> Void) async throws -> URL)? = nil,
         note: ((String) -> Void)? = nil,
         part: ((String) async -> MomentPart?)? = nil

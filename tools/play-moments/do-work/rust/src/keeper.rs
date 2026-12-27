@@ -57,6 +57,7 @@ pub struct Keeper<S: Store> {
     shelf: Shelf,
     /// The ready-made ones, by id.
     ready_made: Table,
+    unavailable: HashSet<String>,
     /// Those of this app's own packs (`home`). They are on until the person says otherwise.
     home: BTreeSet<String>,
     mine: BTreeMap<String, Mine>,
@@ -131,7 +132,7 @@ impl<S: Store> Keeper<S> {
         let staying = store.staying();
         let friends = Friends::open(&store.kept(friends::KEPT));
         let friends_kept = friends.keep();
-        let mut keeper = Keeper { friends, friends_kept, store, data, shelf, ready_made, home, mine, running: BTreeMap::new(), state: Value::Null, app_is_here: false, clock, now, next: None, save_at: None, stale: true, count: 0, made: Vec::new(), in_a_room: false };
+        let mut keeper = Keeper { friends, friends_kept, store, data, shelf, ready_made, unavailable: HashSet::new(), home, mine, running: BTreeMap::new(), state: Value::Null, app_is_here: false, clock, now, next: None, save_at: None, stale: true, count: 0, made: Vec::new(), in_a_room: false };
         for (run_key, held) in staying {
             let blanks = held["blanks"].as_object().cloned().unwrap_or_default();
             keeper.running.insert(run_key, Running { row: held["row"].clone(), event: held["event"].clone(), blanks, kept: held["kept"].clone(), most_ms: held["most_ms"].clone(), stays: true, line: false, test: false });
@@ -150,10 +151,20 @@ impl<S: Store> Keeper<S> {
         self.store.kept(PIECES)
     }
 
+    /// Hide a row while its device or program is absent, without losing the person's choice.
+    pub fn available(&mut self, id: &str, available: bool) {
+        let changed = if available { self.unavailable.remove(id) } else { self.unavailable.insert(id.into()) };
+        if changed { self.shelve(id); }
+    }
+
+    pub fn explicitly_on(&self, id: &str) -> bool {
+        self.mine.get(id).is_some_and(|mine| !mine.forgotten && mine.on == Some(true))
+    }
+
     /// A row by its id: the person's own first. None when it was forgotten.
     pub fn row(&self, id: &str) -> Option<&Value> {
         let mine = self.mine.get(id);
-        if mine.is_some_and(|mine| mine.forgotten) {
+        if self.unavailable.contains(id) || mine.is_some_and(|mine| mine.forgotten) {
             return None;
         }
         mine.and_then(|mine| mine.row.as_ref()).or_else(|| self.ready_made.get(id))
