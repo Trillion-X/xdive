@@ -273,12 +273,16 @@ pub struct TtsEchoTracker {
     inner: Mutex<TtsEchoInner>,
     /// When a person was last heard in the middle of a thought.
     a_person_talked: Mutex<Option<Instant>>,
+    /// When sound last came from the microphone.
+    microphone_heard: Mutex<Option<Instant>>,
     /// Whoever has it speaks.
     mouth: Mutex<()>,
 }
 
 impl TtsEchoTracker {
+    /// With every piece of sound from the microphone: whether a person is in the middle of a thought.
     pub fn a_person_talks(&self, talks: bool) {
+        *self.microphone_heard.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         *self.a_person_talked.lock().unwrap_or_else(|e| e.into_inner()) = talks.then(Instant::now);
     }
 
@@ -296,6 +300,11 @@ impl TtsEchoTracker {
         while self.somebody_talks() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// While it is, macOS turns down whatever other programs play, and our voices come from another program.
+    pub fn microphone_is_open(&self) -> bool {
+        self.microphone_heard.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < Duration::from_secs(1))
     }
 
     /// Whether a person is in the middle of a thought.
@@ -319,6 +328,7 @@ impl TtsEchoTracker {
         Self {
             policy,
             a_person_talked: Mutex::default(),
+            microphone_heard: Mutex::default(),
             mouth: Mutex::default(),
             inner: Mutex::new(TtsEchoInner {
                 tts_started_ms: 0,
@@ -1078,6 +1088,14 @@ mod tests {
     }
 
     /// The voice can start late: its first line on a new computer waits for the voice to load.
+    #[test]
+    fn the_microphone_is_open_while_sound_comes_from_it() {
+        let t = TtsEchoTracker::from_roots(&[]);
+        assert!(!t.microphone_is_open());
+        t.a_person_talks(false);
+        assert!(t.microphone_is_open() && !t.somebody_talks());
+    }
+
     #[test]
     fn a_line_that_starts_late_is_still_its_own_echo() {
         let t = TtsEchoTracker::from_roots(&[]);

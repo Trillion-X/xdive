@@ -435,6 +435,7 @@ impl FastReplyClient {
                 "input": trimmed,
                 "voice": voice_id,
                 "volume": volume,
+                "while_listening": self.tts_echo.as_ref().is_some_and(|echo| echo.microphone_is_open()),
             });
             if !self.config.tts_tone.trim().is_empty() {
                 payload["tone"] = json!(self.config.tts_tone.trim());
