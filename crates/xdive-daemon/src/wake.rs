@@ -2409,7 +2409,22 @@ pub fn app_key_names() -> Vec<String> {
         .split(',').map(str::trim).filter(|name| !name.is_empty()).map(String::from).collect()
 }
 
-pub(crate) fn harness_command(argv: &[String], allowed: Option<&str>) -> Command {
+/// The key an AI app that comes with xdive asks for on its page in Settings.
+fn key_of(program: &str) -> Option<&'static str> {
+    static KEYS: std::sync::LazyLock<Vec<(String, String)>> = std::sync::LazyLock::new(|| {
+        let list: Value = serde_json::from_str(include_str!("../../../tools/route-model-calls/read-data/agent-harnesses.json")).unwrap_or_default();
+        list["harnesses"].as_array().into_iter().flatten().flat_map(|app| {
+            let key = app["setup"]["methods"].as_array().into_iter().flatten().find_map(|way| way["env_var"].as_str()).unwrap_or_default();
+            app["binaries"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |name| (name.to_string(), key.to_string()))
+        }).filter(|(_, key)| !key.is_empty()).collect()
+    });
+    let name = Path::new(program).file_name()?.to_str()?;
+    KEYS.iter().find(|(binary, _)| binary == name).map(|(_, key)| key.as_str())
+}
+
+/// `chosen`: the key the person chose for a command of their own, empty for none.
+pub(crate) fn harness_command(argv: &[String], chosen: Option<&str>) -> Command {
+    let allowed = chosen.or_else(|| key_of(&argv[0]));
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     for name in app_key_names() {
@@ -2434,7 +2449,7 @@ pub(crate) fn run_for(
             spawn_error: Some("empty argv".to_string()),
         };
     }
-    let mut cmd = harness_command(argv, own.and_then(|adapter| adapter["api_key_env"].as_str()));
+    let mut cmd = harness_command(argv, own.map(|adapter| adapter["api_key_env"].as_str().unwrap_or_default()));
     if own.is_some() && !argv.iter().any(|word| word == "-") {
         cmd.arg(stdin_text.take().unwrap_or_default());
     }
@@ -2575,6 +2590,11 @@ pub fn next_spawn_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ai_app_gets_the_key_it_asks_for_and_no_other() {
+        assert_eq!(["/opt/homebrew/bin/codex", "claude", "/bin/sh"].map(key_of), [Some("OPENAI_API_KEY"), Some("ANTHROPIC_API_KEY"), None]);
+    }
 
     #[test]
     fn no_program_xdive_starts_gets_the_key_of_a_persons_server() {
