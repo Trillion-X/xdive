@@ -12,7 +12,10 @@ enum AsksItself {
     static var mayHaveFocus: Bool { Focus.shared.isOurs }
 
     /// Whether one of them has the keys at this moment. What main saw last can be a moment old, and a key typed then lands in somebody else's window.
-    static var hasFocus: Bool { mayHaveFocus && onMain(within: longest, otherwise: true) { MainActor.assumeIsolated { NSApp?.keyWindow != nil } } }
+    /// nil: main had no time to say.
+    static var hasFocus: Bool? { mayHaveFocus ? onMain(within: longest, otherwise: nil) { MainActor.assumeIsolated { NSApp?.keyWindow != nil } } : false }
+
+    struct NoTime: Error {}
 
     /// Whether xdive itself answers what this element is asked.
     static func answer(for element: AXUIElement) -> Bool {

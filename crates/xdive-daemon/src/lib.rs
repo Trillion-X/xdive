@@ -84,6 +84,7 @@ pub struct DaemonHandle {
 
 impl DaemonHandle {
     pub fn start(config: DaemonConfig) -> io::Result<Self> {
+        crate::voice::thinks_with::take_the_keys_of_servers();
         let socket_path = config.socket_path.clone();
         let http_host = config.http_host.clone();
         let http_port = config.http_port;

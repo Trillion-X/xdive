@@ -2416,15 +2416,14 @@ pub(crate) fn run_for(
     }
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    for (name, _) in env::vars_os() {
-        // The key of a server of the person's own is for xdive alone, and a command of their own gets only the key they chose for it.
-        let shown = name.to_string_lossy();
-        let is_a_key = shown.starts_with(crate::voice::thinks_with::KEY_OF_A_SERVER) || own.is_some() && shown.ends_with("_API_KEY");
-        if is_a_key && own.and_then(|own| own["api_key_env"].as_str()) != Some(shown.as_ref()) {
-            cmd.env_remove(name);
+    if let Some(own) = own {
+        // A command of the person's own gets only the key they chose for it.
+        for (name, _) in env::vars_os() {
+            let shown = name.to_string_lossy();
+            if shown.ends_with("_API_KEY") && Some(shown.as_ref()) != own["api_key_env"].as_str() {
+                cmd.env_remove(name);
+            }
         }
-    }
-    if own.is_some() {
         if !argv.iter().any(|word| word == "-") {
             cmd.arg(stdin_text.take().unwrap_or_default());
         }
@@ -2571,6 +2570,7 @@ mod tests {
     #[test]
     fn no_program_xdive_starts_gets_the_key_of_a_persons_server() {
         std::env::set_var("BYO_API_KEY_XDIVE_T4", "for-xdive-alone");
+        crate::voice::thinks_with::take_the_keys_of_servers();
         let ran = run_subprocess_once(&["/usr/bin/env".to_string()], None, Duration::from_secs(10), None, None);
         assert!(ran.stdout.contains("PATH=") && !ran.stdout.contains("BYO_API_KEY_XDIVE_T4"), "it stands in what the program was given");
     }

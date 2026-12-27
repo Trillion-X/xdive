@@ -99,7 +99,11 @@ public final class Executor {
     /// Whose window a real click at a point lands in, floating panels too. Replaceable in tests.
     var whoseWindow: (CGPoint) -> pid_t? = { HandSight.program(under: CGRect(origin: $0, size: .zero)) }
     /// The app that has the keyboard. Its panel can, while another app stays in front. Replaceable in tests.
-    var whoHasTheKeys: () -> pid_t? = { AsksItself.hasFocus ? getpid() : AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid }
+    /// Throws when nobody can say right now.
+    var whoHasTheKeys: () throws -> pid_t? = {
+        guard let isOurs = AsksItself.hasFocus else { throw AsksItself.NoTime() }
+        return isOurs ? getpid() : AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid
+    }
     static let keepsPasswords = "password_manager"
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
@@ -787,7 +791,7 @@ public final class Executor {
     }
 
     private func keysLandInAClosedApp() -> Bool {
-        let gets = keysStayInApp ? [keyTarget()?.pid] : [frontmostPID(), whoHasTheKeys()]
+        guard let gets = try? keysStayInApp ? [keyTarget()?.pid] : [frontmostPID(), whoHasTheKeys()] else { return true }
         return gets.contains { $0.map(isClosed) == true }
     }
 

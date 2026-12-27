@@ -10134,6 +10134,7 @@ mod unit_tests {
         std::env::set_var("XDIVE_T1_API_KEY", "mine");
         std::env::set_var("XDIVE_T2_API_KEY", "someone-elses");
         std::env::set_var("BYO_API_KEY_XDIVE_T3", "for-a-server-of-the-persons-own");
+        crate::voice::thinks_with::take_the_keys_of_servers();
         let command = format!("'{}' --say \"two words\"", script.display());
         state
             .add_custom_adapter(&json!({ "id": "custom-mine", "name": "Mine", "harness_kind": "turn", "command": command, "api_key_env": "XDIVE_T1_API_KEY" }))

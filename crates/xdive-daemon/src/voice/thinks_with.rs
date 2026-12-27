@@ -17,9 +17,9 @@ use crate::voice::{
     custom_voice_engines_path_for, read_custom_voice_engines_overlay, save_overlay,
 };
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const MAKERS: &str = include_str!("../../../../tools/route-model-calls/read-data/vendors.json");
@@ -205,7 +205,7 @@ impl Maker {
     }
 
     fn key(&self) -> Option<String> {
-        let saved = self.key_names.iter().filter_map(|name| std::env::var(name).ok());
+        let saved = self.key_names.iter().filter_map(|name| saved_key(name));
         saved.map(|key| key.trim().to_string()).find(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()))
     }
 
@@ -434,12 +434,30 @@ pub(super) fn key_name_of_server(id: &str) -> String {
     format!("{KEY_OF_A_SERVER}{}", id.to_ascii_uppercase().replace('-', "_"))
 }
 
-pub(crate) const KEY_OF_A_SERVER: &str = "BYO_API_KEY_";
+const KEY_OF_A_SERVER: &str = "BYO_API_KEY_";
 
-pub fn take_the_keys_of_servers() {}
+static KEYS_OF_SERVERS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+fn keys_of_servers() -> MutexGuard<'static, BTreeMap<String, String>> {
+    KEYS_OF_SERVERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The app hands the keys over in the environment. From the start on only xdive itself has them: a program it starts would get everything there.
+pub fn take_the_keys_of_servers() {
+    for (name, key) in std::env::vars_os() {
+        if let (Some(name), Some(key)) = (name.to_str().filter(|name| name.starts_with(KEY_OF_A_SERVER)), key.to_str()) {
+            keys_of_servers().insert(name.to_string(), key.to_string());
+            std::env::remove_var(name);
+        }
+    }
+}
+
+pub(super) fn forget_the_key_of_server(id: &str) {
+    keys_of_servers().remove(&key_name_of_server(id));
+}
 
 pub(super) fn saved_key(name: &str) -> Option<String> {
-    std::env::var(name).ok()
+    if name.starts_with(KEY_OF_A_SERVER) { keys_of_servers().get(name).cloned() } else { std::env::var(name).ok() }
 }
 
 /// The person's own server, ready to be saved. An AI can only add one that runs on this Mac, and that one never gets a key.
@@ -808,6 +826,7 @@ mod tests {
 
         // A server of the person's own gets one only when they gave it one, whatever its id looks like.
         std::env::set_var("BYO_API_KEY_OWN_51BB", "made-up-51bb");
+        take_the_keys_of_servers();
         let own = |id: &str, url: &str, has_key: bool| {
             Maker::of(id, &json!({ "label": "Mine", "base_url": url, "has_key": has_key }), &[], Some("/chat/completions")).unwrap()
         };

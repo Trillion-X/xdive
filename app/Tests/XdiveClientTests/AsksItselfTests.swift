@@ -32,7 +32,7 @@ import WebKit
                 _ = SecureFieldMask.probeFocused(.app(getpid()))
                 _ = SecureFieldMask.probeFocused(.screen(front: getpid()))
                 _ = AXSearch.focus(of: .current)
-                _ = Executor(mode: .background).whoHasTheKeys()
+                _ = try? Executor(mode: .background).whoHasTheKeys()
                 _ = AXNode.application(pid: getpid()).first { _ in false }
             }.value
         }
@@ -42,9 +42,9 @@ import WebKit
     @Test func aWindowThatHasJustClosedHasTheKeysNoMore() throws {
         let window = window(with: NSTextField(string: ""))
         try #require(NSApp.keyWindow === window)
-        #expect(Executor(mode: .background).whoHasTheKeys() == getpid())
+        #expect(try Executor(mode: .background).whoHasTheKeys() == getpid())
         window.close()
-        #expect(Executor(mode: .background).whoHasTheKeys() != getpid())
+        #expect(try Executor(mode: .background).whoHasTheKeys() != getpid())
     }
 
     /// Then nobody knows who gets what is typed, and it can be a password app.

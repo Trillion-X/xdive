@@ -1095,10 +1095,16 @@ impl VoiceRuntime {
         let id = payload.get("id").and_then(Value::as_str).unwrap_or_default();
         let guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let mut own = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path));
+        let mut is_gone = false;
         if let Some(rows) = own.get_mut(list).and_then(Value::as_array_mut) {
+            let before = rows.len();
             rows.retain(|row| row["id"] != id);
+            is_gone = rows.len() < before;
         }
         self.save_own(&own)?;
+        if is_gone && list == "makers" {
+            thinks_with::forget_the_key_of_server(id);
+        }
         drop(guard);
         let saved = read_coordinator_config_at(&self.config_path);
         if list == "stt_engines" && saved["stt_engine_id"] == id {
