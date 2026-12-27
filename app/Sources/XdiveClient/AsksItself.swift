@@ -8,14 +8,13 @@ import ApplicationServices
 enum AsksItself {
     static let longest = 0.3
 
-    /// Whether one of them may have the focus. True too until main has looked for the first time.
+    /// Whether one of them has the keys, and so the focus. True too until main has looked for the first time.
     static var mayHaveFocus: Bool { Focus.shared.isOurs }
 
-    /// Whether xdive itself answers what this element is asked: one of its own, or the whole Mac's while the focus may be here.
+    /// Whether xdive itself answers what this element is asked.
     static func answer(for element: AXUIElement) -> Bool {
         var pid: pid_t = 0
-        guard AXUIElementGetPid(element, &pid) == .success, pid != 0 else { return mayHaveFocus }
-        return pid == getpid()
+        return AXUIElementGetPid(element, &pid) == .success && pid == getpid()
     }
 
     /// Asks this element something, on main when xdive itself answers. `otherwise`: main had no time.
@@ -73,7 +72,7 @@ enum AsksItself {
         }
 
         @MainActor private func look() {
-            let now = NSApp.map { $0.isActive || $0.keyWindow != nil } ?? false
+            let now = NSApp?.keyWindow != nil  // being the active app with no window open is no focus, and another app may have it then
             lock.withLock { ours = now }
         }
     }

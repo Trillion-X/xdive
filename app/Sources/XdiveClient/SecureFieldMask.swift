@@ -1042,7 +1042,8 @@ public final class SecureFieldMask: @unchecked Sendable {
     static let liveAX = AXOps<AXUIElement>(
         focusedApp: {
             // Whose window has the keys has the focus, also when another app is in front. For its own ones xdive needs nobody to say so.
-            if Thread.isMainThread, MainActor.assumeIsolated({ NSApp?.keyWindow != nil }) { return .value(AXUIElementCreateApplication(getpid())) }
+            // And on main it never asks the whole Mac: that may come back to main, which would wait for itself.
+            if Thread.isMainThread { return MainActor.assumeIsolated { NSApp?.keyWindow != nil } ? .value(AXUIElementCreateApplication(getpid())) : .failed(.failure) }
             return element(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute)
         },
         frontOnTop: { front in

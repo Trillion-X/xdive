@@ -32,7 +32,7 @@ import WebKit
                 _ = SecureFieldMask.probeFocused(.app(getpid()))
                 _ = SecureFieldMask.probeFocused(.screen(front: getpid()))
                 _ = AXSearch.focus(of: .current)
-                _ = AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid
+                _ = Executor(mode: .background).whoHasTheKeys()
                 _ = AXNode.application(pid: getpid()).first { _ in false }
             }.value
         }
