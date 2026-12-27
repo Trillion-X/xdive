@@ -109,6 +109,10 @@ impl<S: Store> Keeper<S> {
             "moment:count" => self.counted(ask),
             "moment:ended" => {
                 let Some(run_key) = ask["run_key"].as_str() else { return wrong("Say which run is over, with its run_key.") };
+                // A game with friends is no run of the service's own: it is known by its id.
+                if self.friends.playing_together() == Some(run_key) {
+                    self.friend_is_over(run_key, ask["stopped"] == true, out);
+                }
                 self.ended(run_key, out);
                 Ok(json!({ "ok": true }))
             }

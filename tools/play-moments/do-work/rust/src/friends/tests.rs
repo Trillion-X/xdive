@@ -2,6 +2,8 @@
 
 use serde_json::{json, Value};
 
+mod games;
+
 use super::Friends;
 use crate::data::{tests::{built, ROWS}, Data};
 use crate::shelf::Shelf;
@@ -595,7 +597,16 @@ fn every_moment_that_ships_can_be_sent_or_says_why_not() {
                 let out = juno.hear("maya", the(&out, "tell")["message"].clone());
                 let card = the(&out, "card").clone();
                 assert!(!card["words"].as_str().unwrap().contains(['{', '}']), "{card}");
-                assert_eq!(all(&juno.say("maya", &card, "once"), "play").len(), 1, "{}", row["id"]);
+                let yes = juno.say("maya", &card, "once");
+                // What two do together is a game: it begins on both, when the starter hears the yes.
+                if row["who"] == "together" {
+                    let out = maya.hear("juno", the(&yes, "tell")["message"].clone());
+                    let go = the(&out, "tell")["message"].clone();
+                    assert_eq!((all(&out, "game").len(), all(&juno.hear("maya", go), "game").len()), (1, 1), "{}", row["id"]);
+                    maya.do_it("friends_stop", json!({}));
+                } else {
+                    assert_eq!(all(&yes, "play").len(), 1, "{}", row["id"]);
+                }
                 sent += 1;
             }
             Err(words) => {
@@ -607,7 +618,7 @@ fn every_moment_that_ships_can_be_sent_or_says_why_not() {
         }
     }
     eprintln!("of the moments that ship {sent} can be sent, {} can't", own.len() + long.len() + kept.len() + changes.len());
-    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert_eq!(kept, ["say-it-to-play-it"]);
     own.sort();
     long.sort();
     changes.sort();

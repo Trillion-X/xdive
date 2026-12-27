@@ -258,7 +258,7 @@
  "from":{"by":"xDive","licence":"ours"}},
 
 "blanket-fort": {"name":"Blanket fort","icon":"picture:pillow-fort","colour":"#B5653A",
- "words":"Focus together. A fort goes up around the menu bar, and whatever comes waits outside until the timer rings.",
+ "words":"Focus together. A fort goes up round the menu bar, and whatever comes waits outside until the timer rings.",
  "when":[{"on":"said","if":{"words":"focus together"}}],
  "who":"together",
  "people":[1,8],

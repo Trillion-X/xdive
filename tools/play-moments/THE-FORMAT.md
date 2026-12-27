@@ -73,6 +73,7 @@ A row never says what permission it needs, how safe it is, or whether it is swit
 | `for` | how long, in milliseconds, or `stay` (until the moment ends). On `change`: how long it takes to get there. On a thing that crosses the screen: how long the crossing takes | a sound's or video's own length, `stay` for `set`, a motion's own time for `change`, 4,000 for the rest | 50 to 2,592,000,000 (30 days) |
 | `every` | do it again after so many milliseconds. `for` then says how long to go on (left out: until the moment ends), and each one has its own length | once | 250 to 86,400,000 |
 | `as` | a name for the thing | none | 1 to 40 characters |
+| `seat` | on a step that is made for each person: only for the one at this place. 1 started it | everybody | 1 or more |
 | `where` | a place, as above | the row's | |
 | `move` | how it comes. On `change`: what it does now | `appear` | a row of `motions.json` |
 | `leave` | how it goes | its material's own ending | a row of `motions.json` |

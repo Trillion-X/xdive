@@ -31,11 +31,14 @@ public struct MomentSound: Equatable, Sendable {
         public var app: ([String: Any]) -> Void
         /// tell, count, words, ended, set, unset.
         public var told: (String, [String: Any]) -> Void
+        /// A game speaks to the others: the message, its lane (`cursor` or `control`), and to whom. Nil: to all of them.
+        public var send: ([String: Any], String, String?) -> Void
 
         public init(sound: @escaping (MomentSound) -> Void, hush: @escaping (Int?) -> Void,
                     say: @escaping (String, String?, Double) -> Void, app: @escaping ([String: Any]) -> Void,
-                    told: @escaping (String, [String: Any]) -> Void) {
-            (self.sound, self.hush, self.say, self.app, self.told) = (sound, hush, say, app, told)
+                    told: @escaping (String, [String: Any]) -> Void,
+                    send: @escaping ([String: Any], String, String?) -> Void = { _, _, _ in }) {
+            (self.sound, self.hush, self.say, self.app, self.told, self.send) = (sound, hush, say, app, told, send)
         }
     }
 
@@ -131,6 +134,55 @@ public struct MomentSound: Equatable, Sendable {
         if let handed { options["pieces"] = files.hand(handed, on: screen.id) }
         send(Order(row: row, options: options, asked: asked, cold: !page.ready), to: page)
         return true
+    }
+
+    // MARK: - A game with friends
+
+    /// The same call on every computer, with `id`, `me`, `from` (who started it) and `people` in `with`. It stands on the
+    /// display the person is on. False when it can't: nothing to show on, or a question of the Mac is waiting there.
+    @discardableResult
+    public func game(_ row: [String: Any], with: [String: Any]) -> Bool {
+        let asked = mac.now()
+        var options = with
+        let wanted = (options.removeValue(forKey: "display") as? NSNumber)?.uint32Value
+        let handed = options.removeValue(forKey: "pieces") as? [String: Any]
+        guard let id = options["id"] as? String, !id.isEmpty, JSONSerialization.isValidJSONObject(row),
+              JSONSerialization.isValidJSONObject(options), let screen = display(for: wanted), !isAsking(on: screen) else { return false }
+        // Invited twice is invited once.
+        if live.contains(where: { $0.games.contains(id) }) { return true }
+        // A game is stopped and told of by its id.
+        options["key"] = id
+        let page = showing(on: screen)
+        page.games.insert(id)
+        if let handed { options["pieces"] = files.hand(handed, on: screen.id) }
+        send(Order(row: row, options: options, asked: asked, cold: !page.ready, game: true), to: page)
+        return true
+    }
+
+    /// What came over the road for a game. `from`: the name that belongs to the connection it came on.
+    public func heard(_ message: [String: Any], from: String) {
+        guard let id = message["id"] as? String, JSONSerialization.isValidJSONObject(message) else { return }
+        for page in live where page.games.contains(id) {
+            page.call("window.moments.heard(message, from); return 1", ["message": message, "from": from])
+        }
+    }
+
+    /// Somebody's connection to this game was closed.
+    public func left(id: String, name: String) {
+        for page in live where page.games.contains(id) {
+            page.call("window.moments.left(id, name); return 1", ["id": id, "name": name])
+        }
+    }
+
+    /// Is a program that asks for a password, a permission or a payment on this display? Programs a page named, or else
+    /// the ones the player's own rows name.
+    private func isAsking(on screen: Screen) -> Bool {
+        if askers.isEmpty { askers = files.askers() }
+        guard !askers.isEmpty else { return false }
+        let windows = mac.windows()
+        let asking = Set(Set(windows.map(Ledges.owner)).filter { mac.program($0).map(askers.contains) ?? false })
+        let display = CGRect(x: screen.frame.minX, y: mac.mainHeight() - screen.frame.maxY, width: screen.frame.width, height: screen.frame.height)
+        return !Ledges.asking(windows, on: display, by: asking).isEmpty
     }
 
     public func hear(_ event: [String: Any]) {
@@ -298,8 +350,8 @@ public struct MomentSound: Equatable, Sendable {
         // The first line runs inside the page, so a `rest` that arrives before it is from before this moment.
         page.call("""
             window.webkit.messageHandlers.moments.postMessage({c: '_heard', nth});
-            return await window.moments.play(row, options);
-            """, ["nth": page.sent, "row": order.row, "options": order.options]) { [weak self, weak page] result in
+            return await window.moments[verb](row, options);
+            """, ["nth": page.sent, "verb": order.game ? "game" : "play", "row": order.row, "options": order.options]) { [weak self, weak page] result in
             guard let self, let page, !page.dead else { return }
             switch result {
             case .success(let value):
@@ -317,6 +369,7 @@ public struct MomentSound: Equatable, Sendable {
             case .failure(let error):
                 let words = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
                 var body: [String: Any] = ["why": "failed", "words": words]
+                if order.game, let id = order.options["id"] as? String { page.games.remove(id) }
                 if let key {
                     let left = page.runKeys.filter { $0.value == key && !page.ended.contains($0.key) }.count
                     body["key"] = key
@@ -404,7 +457,8 @@ public struct MomentSound: Equatable, Sendable {
         spares.removeAll { $0 === page }
         stopping.removeAll { $0 === page }
         for piece in page.sounds.keys { host.hush(page.global(piece)) }
-        let again = page.sinceStop
+        // A game is not begun a second time: the others are in the middle of theirs.
+        let again = page.sinceStop.filter { !$0.game }
         func keyed(_ body: [String: Any], _ key: String?) -> [String: Any] {
             body.merging(key.map { ["key": $0] } ?? [:]) { old, _ in old }
         }
@@ -512,6 +566,12 @@ public struct MomentSound: Equatable, Sendable {
                 if c == "set" { page.settings.updateValue(key, forKey: name) } else { page.settings[name] = nil }
             }
             host.told(c, body)
+        case "send":
+            // Also from a page that was just stopped: that is how the others hear of it.
+            guard var letter = message["message"] as? [String: Any], letter["say"] as? String == "game",
+                  let id = letter["id"] as? String, page.games.contains(id) else { return }
+            letter["type"] = "moment"
+            host.send(letter, message["lane"] as? String == "cursor" ? "cursor" : "control", message["to"] as? String)
         case "words", "count", "ended", "tell":
             if c != "tell", let run {
                 body["run"] = page.global(run)
@@ -639,6 +699,10 @@ public struct MomentSound: Equatable, Sendable {
         }
     }
 
+    /// All the stage watches of other programs: the mouse. Never a key, so nothing typed elsewhere can leave with a game.
+    static let watched: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                                                 .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]
+
     private func watchMouse(_ on: Bool) {
         if !on {
             for monitor in monitors { NSEvent.removeMonitor(monitor) }
@@ -646,11 +710,13 @@ public struct MomentSound: Equatable, Sendable {
             return
         }
         guard monitors.isEmpty else { return }
-        let events: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-                                             .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]
+        let events = Self.watched
         // Others' events come to the global monitor, ours to the local one. Neither needs a permission for the mouse.
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.mouseChanged() }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { [weak self] event in
+            MainActor.assumeIsolated {
+                if event.type == .leftMouseDown || event.type == .rightMouseDown { self?.pressedElsewhere() }
+                self?.mouseChanged()
+            }
         }) {
             monitors.append(global)
         }
@@ -742,6 +808,20 @@ public struct MomentSound: Equatable, Sendable {
         if page.wantsKeys { takeKeys(page) }
     }
 
+    func lostKeys(_ window: NSWindow?) {
+        guard let page = live.first(where: { $0.panel === window && $0.panel?.mayBeKey == true }) else { return }
+        page.clicked = -1000
+        giveKeysBack(page)
+    }
+
+    /// A press in another program: the keys are theirs again.
+    func pressedElsewhere() {
+        for page in live {
+            page.clicked = -1000
+            giveKeysBack(page)
+        }
+    }
+
     private func takeKeys(_ page: Page) {
         guard let panel = page.panel, !panel.mayBeKey else { return }
         panel.mayBeKey = true
@@ -760,7 +840,10 @@ public struct MomentSound: Equatable, Sendable {
         let down = event.type == .keyDown
         // Escape gives the keys back, and so does a shortcut: it was meant for the app underneath.
         if down, event.keyCode == 53 || !event.modifierFlags.isDisjoint(with: [.command, .control]) {
-            return giveKeysBack(page)
+            giveKeysBack(page)
+            // And it takes this person out of a game, at once. A game has the pointer.
+            if event.keyCode == 53, !page.games.isEmpty { leaveGames(page) }
+            return
         }
         guard event.keyCode != 53, let name = Keys.name(event) else { return }
         if down {
@@ -770,6 +853,11 @@ public struct MomentSound: Equatable, Sendable {
         } else if let held = page.held.removeValue(forKey: event.keyCode) {
             send(key: held, down: false, to: page)
         }
+    }
+
+    /// Every game on this page, at once: what sounds is hushed, then the page takes it away and tells the others.
+    private func leaveGames(_ page: Page) {
+        for id in page.games { stop(key: id) }
     }
 
     private func send(key: String, down: Bool, to page: Page) {
@@ -797,6 +885,10 @@ public struct MomentSound: Equatable, Sendable {
         watch(.default, Notification.Name.NSProcessInfoPowerStateDidChange) { $0.careAll() }
         watch(.default, ProcessInfo.thermalStateDidChangeNotification) { $0.careAll() }
         watch(.default, NSApplication.didChangeScreenParametersNotification) { $0.screensChanged() }
+        observers.append((.default, NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] note in
+            let gone = note.object as? NSWindow
+            MainActor.assumeIsolated { self?.lostKeys(gone) }
+        }))
     }
 
     private func careAll() {
@@ -868,6 +960,7 @@ struct Order {
     var options: [String: Any]
     var asked: Double
     var cold: Bool
+    var game = false
 }
 
 struct Waits {

@@ -133,7 +133,8 @@ impl FromFriends {
     pub fn lay<S: Store>(&mut self, keeper: &Keeper<S>, plays: Vec<&mut Value>) {
         self.files.retain(|(run_key, file)| keeper.plays(run_key) || std::fs::remove_file(file).is_err() && file.exists());
         for play in plays {
-            let run_key = play["run_key"].as_str().unwrap_or_default().to_string();
+            // A game is known by its id, which the core let in only as letters, numbers and dashes.
+            let run_key = play["run_key"].as_str().or_else(|| play["id"].as_str()).unwrap_or_default().to_string();
             let (mut pieces, mut pictures) = (json!({}), json!({}));
             for (n, (word, bytes)) in play["pieces"].as_object().into_iter().flatten().enumerate() {
                 let Some(bytes) = bytes.as_str().and_then(|bytes| base64_decode(bytes).ok()) else { continue };

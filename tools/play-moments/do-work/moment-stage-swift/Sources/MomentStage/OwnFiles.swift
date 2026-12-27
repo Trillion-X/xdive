@@ -68,6 +68,13 @@ public struct MomentPiece {
 
     func forget() { handed = [:] }
 
+    /// The programs that ask something that matters, as the player's rows name them, before any page has said so.
+    func askers() -> Set<String> {
+        guard let file = inside("built-stored-bytes/data.json"), let data = try? Data(contentsOf: file),
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return Set((rows["askers"] as? [String: Any])?.keys.map { $0 } ?? [])
+    }
+
     private func path(_ address: URL) -> String? {
         address.scheme == Self.scheme && address.host == "player" ? String(address.path.drop(while: { $0 == "/" })) : nil
     }

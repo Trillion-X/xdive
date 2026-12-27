@@ -25,7 +25,7 @@
   "from":{"by":"xDive","licence":"ours"}
  },
  "bottle-post":{
-  "name":"Message in a bottle",
+  "name":"Bottle post",
   "icon":"picture:letter-bottle",
   "colour":"#1389C4",
   "words":"A bottle from {name} is bobbing along the bottom. Pull the cork to hear it.",

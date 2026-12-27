@@ -134,6 +134,11 @@ impl Stage {
             }
             return;
         }
+        // A step may be for one place in the game alone. 1 is whoever started it, and everybody counts the same way.
+        let seat = step.get("seat").and_then(Value::as_u64);
+        if seat.zip(about.who.as_ref()).is_some_and(|(seat, who)| run.people.iter().position(|one| one == who).map(|at| at as u64 + 1) != Some(seat)) {
+            return;
+        }
         // A friend's row turns none of your switches and sets off none of your moments. The gate takes these out too.
         if run.outside && (step.contains_key("set") || step.contains_key("tell")) {
             return;

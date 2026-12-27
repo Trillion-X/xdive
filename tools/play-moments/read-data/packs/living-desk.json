@@ -49,8 +49,8 @@
 
 "the-lift":{
   "id":"the-lift",
-  "name":"The elevator",
-  "words":"{name} is taking a while, so here is an elevator. It dings when the result arrives.",
+  "name":"The lift",
+  "words":"{name} is taking a while, so here is a lift. It dings when the result arrives.",
   "colour":"#8A6E4B",
   "when":[{"on":"work.long"}],
   "where":"corner",
@@ -425,7 +425,7 @@
 "clip-that":{
   "id":"clip-that",
   "name":"Clip that",
-  "words":"The last {seconds} seconds are a card now. Keep it or toss it.",
+  "words":"The last {seconds} seconds are a card now. Keep it or bin it.",
   "colour":"#E5484D",
   "when":[{"on":"key","if":{"key":"clip"}}],
   "where":"screen",

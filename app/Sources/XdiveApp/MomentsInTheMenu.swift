@@ -81,13 +81,13 @@ extension Moments {
             guard let state else { return }
             moments.app.busy.start()
             let share = state.surfaceShare
-            moments.app.busy.set("sharing", share.isLive)
+            moments.app.busy.set("own-room", share.isLive)
             moments.friends.meet(share.engines)
             moments.follows = [
                 // Both tell before they change, so the look comes one turn later.
                 engine.objectWillChange.receive(on: DispatchQueue.main).sink { [weak moments] _ in moments?.levelSounds() },
                 share.objectWillChange.receive(on: DispatchQueue.main).sink { [weak moments, weak share] _ in
-                    if let share { moments?.app.busy.set("sharing", share.isLive) }
+                    if let share { moments?.app.busy.set("own-room", share.isLive) }
                 },
                 reads(NoticeFeed.shared.center).receive(on: DispatchQueue.main).sink { [weak moments] in moments?.happened("notice.read") },
                 state.$lastHeardUtterance.dropFirst().compactMap { $0 }.receive(on: DispatchQueue.main)

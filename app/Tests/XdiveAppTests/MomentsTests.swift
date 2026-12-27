@@ -42,6 +42,17 @@ private let nothing: [Any] = []
         if !hangs { playing = false }
     }
     func keep() async -> [[String: Any]] { kept }
+    var games: [(row: [String: Any], with: [String: Any])] = []
+    var heard: [(message: [String: Any], from: String)] = []
+    var left: [String] = []
+    func game(_ row: [String: Any], with: [String: Any]) -> Bool {
+        asked.append("game \(with["id"] as? String ?? "-")")
+        games.append((row, with))
+        if takes { playing = true }
+        return takes
+    }
+    func heard(_ message: [String: Any], from: String) { heard.append((message, from)) }
+    func left(id: String, name: String) { left.append(name) }
 }
 
 @MainActor final class MadeUpSounds: MomentSounds {

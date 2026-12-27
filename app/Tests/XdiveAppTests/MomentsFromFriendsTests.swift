@@ -106,6 +106,20 @@ import MomentMaker
         #expect(app.heard("moment:people").count == told, "The same people are told once.")
     }
 
+    /// A game waits while somebody who doesn't play watches the person's own room. Whoever is only in the room they visit sees nothing of it.
+    @Test func whoSeesWhatThePersonSharesIsTold() async {
+        let app = app()
+        defer { app.forget() }
+        let own = RoomVideoSender(), visited = RoomVideoSender(), friends = app.moments.friends
+        friends.isIn = { _ in true }
+        friends.here = { $0 === own ? [.init(id: "juno", name: "Juno", key: "k", may: true)] : [.init(id: "pax", name: "Pax", key: "p", may: false)] }
+        friends.meet([own, visited])
+        friends.tellWhoIsHere()
+        #expect(await app.until { !app.heard("moment:people").isEmpty })
+        let people = app.heard("moment:people").last?["people"] as? [[String: Any]] ?? []
+        #expect(people.map { $0["name"] as? String } == ["Juno", "Pax"] && people.map { $0["watches"] as? Bool } == [true, false])
+    }
+
     @Test func theSenderHearsItWhereTheyPressedSend() async throws {
         let app = app()
         defer { app.forget() }
@@ -194,6 +208,14 @@ import MomentMaker
         let joined = RoomMessageToastController.place(CGSize(width: 368, height: 128), icon: icon, on: RoomMessageToastController.room(on: screen, below: card))
         #expect(joined.maxY == card.minY)
         #expect(RoomMessageToastController.room(on: screen, below: nil) == screen)
+        // The score of a game hangs in the middle of the top: what stops the game leaves it to be read, also on a small screen.
+        for wide in [1280.0, 1440, 1728, 2560] {
+            let screen = CGRect(x: 0, y: 0, width: wide, height: 860), bar = CGSize(width: 398, height: 84)
+            for icon in [nil, CGRect(x: wide / 2, y: 870, width: 24, height: 24), CGRect(x: wide - 60, y: 870, width: 24, height: 24)] {
+                let place = FriendPanel.place(0, bar, screen, icon: icon, game: true)
+                #expect(place.minX + FriendPanel.shade >= wide * 2 / 3 && place.maxX <= wide && place.maxY == screen.maxY, "\(wide): \(place)")
+            }
+        }
     }
 
     // MARK: Looking at it

@@ -12,7 +12,7 @@ use crate::times;
 
 /// What a step does, exactly one of these.
 pub const ACTS: [&str; 8] = ["play", "text", "change", "stop", "count", "set", "pick", "tell"];
-const HOW_A_STEP_DOES_IT: [&str; 9] = ["at", "for", "every", "as", "where", "move", "leave", "into", "with"];
+const HOW_A_STEP_DOES_IT: [&str; 10] = ["at", "for", "every", "as", "seat", "where", "move", "leave", "into", "with"];
 const FIELDS: [&str; 19] = ["id", "name", "words", "icon", "colour", "group", "when", "who", "people", "where", "do", "while", "count", "ends", "goodbye", "blanks", "how", "still", "from"];
 /// So many words can be named in one sentence.
 const FEW: usize = 12;
@@ -321,6 +321,13 @@ impl<'a> Checker<'a> {
                     self.curly(&here, &name);
                     json!(name)
                 }),
+                "seat" => match value.as_u64() {
+                    Some(1..) => Some(value.clone()),
+                    _ => {
+                        self.wrong(&here, "a place in the game, such as 1", value);
+                        self.skip()
+                    }
+                },
                 "where" => self.fit(&here, self.data.limit("where"), value, false),
                 "move" | "leave" => self.fit(&here, &json!({"kind": "motion"}), value, false),
                 "with" => self.with(&here, value, step),

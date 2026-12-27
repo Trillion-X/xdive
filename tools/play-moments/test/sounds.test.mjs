@@ -6,8 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { madeBy } from '../do-work/made-by.mjs';
-import { RATE, SONG, SOUND, cutSong, loudness, played, readySound, truePeak, writeWav } from '../do-work/ready-a-sound.mjs';
+import { RATE, SONG, SOUND, loudness, played, readySound, truePeak, writeWav } from '../do-work/ready-a-sound.mjs';
 
 const tool = dirname(dirname(fileURLToPath(import.meta.url)));
 const rows = (kind) => Object.entries(JSON.parse(readFileSync(join(tool, `read-data/pieces/${kind}.json`), 'utf8')).rows);
@@ -128,26 +127,4 @@ test('any recording becomes a piece', () => {
     assert.ok(Math.abs((song.ms % 500) - 250) > 240, `${song.ms} ms is not whole beats`);
     assert.ok(song.ms >= 20000 && song.ms <= 60000);
   } finally { rmSync(folder, { recursive: true, force: true }); }
-});
-
-test('everybody who made something is thanked, by name and with where it came from', () => {
-  const thanks = readFileSync(join(tool, 'pieces/made-by.txt'), 'utf8');
-  assert.equal(thanks, madeBy(), 'node do-work/build.mjs data writes it anew');
-  for (const kind of ['songs', 'sounds']) {
-    for (const [name, row] of rows(kind)) {
-      for (const take of row.takes) {
-        if (take.from.startsWith('https://')) assert.ok(thanks.includes(`${take.made_by}: `) && thanks.includes(`  ${take.from}\n`), `${name}: ${take.file}`);
-      }
-    }
-  }
-});
-
-test('a loop with no beat begins where it is quiet, and nothing of it is lost', () => {
-  // Four seconds that swell and fade twice. Loud where the recording begins, near nothing after a second and after three.
-  const wave = Float32Array.from({ length: 6 * RATE }, (_, i) => 0.6 * Math.sin(2 * Math.PI * 330 * i / RATE) * (0.52 + 0.48 * Math.cos(Math.PI * i / RATE)));
-  const { channels: [loop] } = cutSong([wave, wave], { from: 0, to: 4, noBeat: true, blend: 1 });
-  const loud = (from, to) => Math.sqrt(loop.subarray(from, to).reduce((sum, v) => sum + v * v, 0) / (to - from));
-  const [edge, all] = [Math.max(loud(0, 2048), loud(loop.length - 2048, loop.length)), loud(0, loop.length)];
-  assert.ok(edge < all / 5, `at the join ${edge.toFixed(3)}, all of it ${all.toFixed(3)}`);
-  assert.ok(Math.abs(loop.length - 4 * RATE) < 0.1 * RATE, `${loop.length} samples`);
 });

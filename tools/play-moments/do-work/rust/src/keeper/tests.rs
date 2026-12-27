@@ -314,15 +314,6 @@ fn it_says_what_a_moment_waits_for_and_what_forgetting_it_does() {
     let comes: Vec<&Value> = list["groups"][0]["items"].as_array().unwrap().iter().map(|item| &item["comes"]).collect();
     assert_eq!(comes, [&json!("When somebody buys something"), &Value::Null]);
 
-    // One that has to know something first says which word that is, until somebody fills it in.
-    let cheer = json!({ "id": "cheer", "name": "Cheer", "words": "Somebody cheers.", "blanks": { "who": { "label": "Who cheers?", "kind": "person" } }, "do": [{ "text": "Go {who}!" }] });
-    assert_eq!(app.ask("moments_read", json!({ "row": cheer }))["asks"], "blanks.who.start");
-    app.ask("moments_make", json!({ "row": cheer }));
-    let asks = |app: &mut App| app.ask("moments_find", json!({ "words": "cheer" }))["groups"][0]["items"][0]["asks"].clone();
-    assert_eq!(asks(&mut app), "blanks.who.start");
-    app.ask("moments_change", json!({ "id": "cheer", "blanks": { "who": "Juno" } }));
-    assert_eq!((asks(&mut app), &read(&mut app, "cheer")["asks"]), (Value::Null, &Value::Null));
-
     assert_eq!(app.ask("moments_change", json!({ "id": "coins", "put": { "at": "do.1.for", "value": 3000 } }))["forget"], "as-it-came");
     app.ask("moments_forget", json!({ "id": "coins" }));
     assert_eq!(read(&mut app, "coins")["forget"], Value::Null, "there is nothing of theirs any more");

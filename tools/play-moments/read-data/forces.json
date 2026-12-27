@@ -21,5 +21,5 @@
   "walk": {"words": "Walks along the ground and over the windows", "say": "send {it} walking", "how": "walk", "pace": 75, "run": 1, "gravity": 2000, "terminal": 1400, "climb": 110, "climbs": 0.6, "hops_off": 0.45, "bob": 0.07, "lean": 4, "pause": 1.2},
   "tip": {"words": "Slides off and pours out", "say": "tip out {it}", "how": "body", "start": "heap", "gravity": 1900, "terminal": 1700, "flutter": 200, "spin": 3, "floor": 1, "pieces": 1, "corners": 8, "friction": 0.12, "springy": 0.3, "roll_drag": 0.4, "tilt": 0.8, "spread": 0.5},
   "settle": {"words": "Drifts down and lies where it lands", "say": "let {it} settle", "how": "body", "start": "rain", "gravity": 900, "terminal": 600, "flutter": 420, "spin": 1.5, "floor": 1, "pieces": 1, "loose": 1, "corners": 6, "friction": 1.0, "springy": 0, "roll_drag": 5, "spread": 0.98},
-  "round-the-edge": {"words": "Goes around the four edges of the screen", "say": "send {it} around the edges", "how": "path", "round": 1, "pace": 260}
+  "round-the-edge": {"words": "Goes round the four edges of the screen", "say": "send {it} round the edges", "how": "path", "round": 1, "pace": 260}
  }}

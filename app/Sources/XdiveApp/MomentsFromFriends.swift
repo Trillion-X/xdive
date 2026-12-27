@@ -12,6 +12,8 @@ import XdiveClient
     struct Card: Equatable {
         struct Choice: Equatable, Identifiable { var id, words: String; var isMain, isNo: Bool }
         var from, by, words: String
+        /// The game it asks to, when it asks to one. A friend's moment and their game are two cards.
+        var game: String?
         /// What the card said when it was pressed: a yes is only for that.
         var shown: Int
         /// What a yes lets in, in words.
@@ -26,8 +28,13 @@ import XdiveClient
     @Published private(set) var back: Back? { didSet { if back != oldValue { panel.show(self) } } }
     let panel = FriendPanel()
     /// It owns this. Whatever runs later holds on to `moments`, never only to this.
-    private unowned let moments: Moments
+    /// Also read by what a game says (`MomentGames.swift`).
+    unowned let moments: Moments
     private var rooms: [RoomVideoSender] = []
+    /// The game with friends that is on (MomentGames.swift).
+    var game: Game?
+    /// What a game says to one connection (`room/id`). A test writes it down.
+    lazy var tellRoom: (String, [String: Any], String) -> Void = { [unowned self] in tell($0, $1, lane: $2) }
     private var looking: Task<Void, Never>?
     private var leaving: Task<Void, Never>?
     private var told: NSObject?
@@ -47,6 +54,11 @@ import XdiveClient
         self.rooms = rooms
         for room in rooms {
             room.onMoment = { [weak moments] in
+                // A game talks many times a second, and only its players are heard.
+                if $2["say"] as? String == "game" {
+                    moments?.friends.heard(game: $2, on: "\($0)/\($1)")
+                    return
+                }
                 // Whoever sent it may have been checked just now. Somebody the service doesn't know is nobody to it.
                 moments?.friends.tellWhoIsHere(again: false)
                 moments?.tell("moment:heard", ["from": "\($0)/\($1)", "message": $2])
@@ -72,7 +84,8 @@ import XdiveClient
     func tellWhoIsHere(again: Bool = true) {
         let open = rooms.filter { isIn($0) || !here($0).isEmpty }
         let list = open.flatMap { room in
-            here(room).map { ["id": "\(room.openRoomID ?? "")/\($0.id)", "name": $0.name, "key": $0.key ?? NSNull(), "may": $0.may] as [String: Any] }
+            // Only who is in this person's own room, the first of the two, sees what is shared there.
+            here(room).map { ["id": "\(room.openRoomID ?? "")/\($0.id)", "name": $0.name, "key": $0.key ?? NSNull(), "may": $0.may, "watches": room === rooms.first] as [String: Any] }
         }
         let people: NSObject = open.isEmpty ? NSNull() : list as NSArray
         guard !rooms.isEmpty, again || told != people else { return }
@@ -88,16 +101,19 @@ import XdiveClient
         let word = { (name: String) in message[name] as? String ?? "" }
         switch type {
         case "moment:tell":
-            guard let to = message["to"] as? String, let cut = to.lastIndex(of: "/"), let letter = message["message"] as? [String: Any] else { return }
-            rooms.first { $0.openRoomID == String(to[..<cut]) }?.tell(letter, to: String(to[to.index(after: cut)...]))
+            guard let to = message["to"] as? String, let letter = message["message"] as? [String: Any] else { return }
+            tell(to, letter, lane: "control")
+        case "moment:game": moments.begin(game: message)
+        case "moment:game-left": moments.stage?.left(id: word("id"), name: word("name"))
+        case "moment:game-stop": moments.take(away: [word("id")])
         case "moment:card":
             let covers = (message["covers"] as? [[String: Any]] ?? []).compactMap { $0["words"] as? String }
             let choices = (message["choices"] as? [[String: Any]] ?? []).map {
                 Card.Choice(id: $0["id"] as? String ?? "", words: $0["words"] as? String ?? "", isMain: $0["main"] as? Bool == true, isNo: $0["no"] as? Bool == true)
             }
-            let card = Card(from: word("from"), by: word("by"), words: word("words"), shown: message["shown"] as? Int ?? 0, covers: covers, choices: choices)
-            if let at = cards.firstIndex(where: { $0.from == card.from }) { cards[at] = card } else { cards.append(card) }
-        case "moment:card-gone": cards.removeAll { $0.from == word("from") }
+            let card = Card(from: word("from"), by: word("by"), words: word("words"), game: message["game"] as? String, shown: message["shown"] as? Int ?? 0, covers: covers, choices: choices)
+            if let at = cards.firstIndex(where: { $0.from == card.from && $0.game == card.game }) { cards[at] = card } else { cards.append(card) }
+        case "moment:card-gone": cards.removeAll { $0.from == word("from") && $0.game == message["game"] as? String }
         case "moment:answer": answered(message)
         case "moment:back":
             let rows = message["rows"] as? [Any] ?? []
@@ -124,10 +140,15 @@ import XdiveClient
         }
     }
 
+    private func tell(_ connection: String, _ letter: [String: Any], lane: String) {
+        guard let cut = connection.lastIndex(of: "/") else { return }
+        rooms.first { $0.openRoomID == String(connection[..<cut]) }?.tell(letter, to: String(connection[connection.index(after: cut)...]), lane: lane)
+    }
+
     // MARK: - Asked, playing, stopped
 
     func answer(_ card: Card, _ choice: Card.Choice) {
-        cards.removeAll { $0.from == card.from }
+        cards.removeAll { $0.from == card.from && $0.game == card.game }
         moments.tell("moment:answer", ["from": card.from, "shown": card.shown, "choice": choice.id])
     }
 
@@ -170,7 +191,8 @@ import XdiveClient
 
     func send(_ value: MomentValue, to friend: MomentFriend) async -> Bool {
         let moments = moments
-        var question: [String: Any] = ["op": "moments_send", "row": value.any]
+        // A game calls everybody by a name, the person who starts it too.
+        var question: [String: Any] = ["op": "moments_send", "row": value.any, "me": moments.app.facts()["my_name"] ?? ""]
         if friend.id != Self.everybody { question["to"] = [friend.id] }
         do {
             let answer = try await moments.app.ask(question, 8)
@@ -234,6 +256,8 @@ import XdiveClient
     private var spot = 0
 
     static let edge: CGFloat = 12
+    /// The room for the shadow around the cards.
+    static let shade: CGFloat = 20
 
     /// The first spot with nothing under it that is being written: under the icon, above on the left, then the two below. A page
     /// as big as the screen has words in all of them, so it counts for none.
@@ -242,8 +266,12 @@ import XdiveClient
         return (0..<4).first { !place($0, size, screen, icon: icon).intersects(typing) } ?? 0
     }
 
-    static func place(_ spot: Int, _ size: CGSize, _ screen: CGRect, icon: CGRect?) -> CGRect {
-        if spot == 0 { return RoomMessageToastController.place(size, icon: icon, on: screen) }
+    /// A game's score hangs in the middle third of the top, so while one is on the way to stop it stands to the right of that.
+    static func place(_ spot: Int, _ size: CGSize, _ screen: CGRect, icon: CGRect?, game: Bool = false) -> CGRect {
+        if spot == 0 {
+            let under = RoomMessageToastController.place(size, icon: icon, on: screen)
+            return game ? CGRect(origin: CGPoint(x: min(max(under.minX, screen.minX + screen.width * 2 / 3 - shade), screen.maxX - size.width), y: under.minY), size: size) : under
+        }
         return CGRect(x: spot == 2 ? screen.maxX - size.width - edge : screen.minX + edge,
                       y: spot == 1 ? screen.maxY - size.height - edge : screen.minY + edge, width: size.width, height: size.height)
     }
@@ -271,7 +299,7 @@ import XdiveClient
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.contentView = host
-        panel.setFrame(Self.place(spot, size, screen, icon: icon), display: true)
+        panel.setFrame(Self.place(spot, size, screen, icon: icon, game: friends.game != nil && !friends.playing.isEmpty), display: true)
         self.panel = panel
         RoomMessageToastController.shared.above = spot == 0 ? panel.frame : nil
         show(panel)
@@ -291,8 +319,7 @@ struct FriendCards: View {
                 FriendBar(id: back.from, name: back.name) { ScreenLookTactileButton(title: back.words, action: friends.sendOneBack) }
             }
         }
-        // Room for the shadow.
-        .padding(20)
+        .padding(FriendPanel.shade)
     }
 }
 

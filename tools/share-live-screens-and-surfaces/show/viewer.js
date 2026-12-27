@@ -1707,12 +1707,20 @@ function initViewer() {
   }
   async function openMoments() {
     const { openFriends } = await import('/assets/moments/show/friends.mjs');
+    // Sealed one after the other, so what must arrive in order leaves in order.
+    let last = Promise.resolve();
     return openFriends({
       root: document.body,
       say: toast,
-      tell: async (to, message) => {
-        const dc = peerConnections.get(to)?.controlDc;
-        if (dc) sendOn(dc, await sealChannelMessage(message));
+      // `cursor`: what may get lost, such as where a game's ball is. Everything else goes over the sure channel.
+      tell: (to, message, lane) => {
+        const sealed = sealChannelMessage(message);
+        last = last.then(async () => {
+          const wire = await sealed;
+          const conn = peerConnections.get(to);
+          const dc = lane === 'cursor' && conn?.cursorDc?.readyState === 'open' ? conn.cursorDc : conn?.controlDc;
+          if (dc) sendOn(dc, wire);
+        }).catch(() => {});
       },
     });
   }
@@ -1723,7 +1731,8 @@ function initViewer() {
       throw err;
     });
     if (ended) return;
-    tellMomentsWhoIsHere(friends);
+    // A running game talks many times a second. Who is here was told when it was asked for.
+    if (message.say !== 'game') tellMomentsWhoIsHere(friends);
     friends.hear(from, message);
   }
 

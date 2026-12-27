@@ -6,6 +6,8 @@
   "not-now": {"words": "Not now", "last": true},
   "stopped": {"words": "Stopped", "last": true},
   "over": {"words": "", "last": true, "hidden": true, "by_clock": true},
-  "too-much": {"words": "This one does more than a friend can say yes to", "last": true}
+  "too-much": {"words": "This one does more than a friend can say yes to", "last": true},
+  "yes": {"words": "{name} is in"},
+  "in-a-game": {"words": "{name} is in another game", "last": true}
  }
 }

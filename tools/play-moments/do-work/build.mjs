@@ -7,7 +7,6 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { madeBy } from './made-by.mjs';
 import { joinPacks } from './moments.mjs';
 
 const tool = fileURLToPath(new URL('..', import.meta.url));
@@ -34,7 +33,6 @@ export function joinData() {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   console.log(put('data.json', JSON.stringify(joinData())));
-  writeFileSync(join(tool, 'pieces/made-by.txt'), madeBy());
   if (only !== 'data') {
     const rust = join(tool, 'do-work/rust');
     // Messages of the libraries inside name the file they come from. Nobody needs to know whose computer that was.

@@ -293,7 +293,7 @@ impl<S: Store> Keeper<S> {
             let over: Vec<String> = self.running.iter().filter(|(_, run)| !run.stays).map(|(run_key, _)| run_key.clone()).collect();
             over.iter().for_each(|run_key| self.ended(run_key, out));
             // It held the connections, so nobody is in the room any more.
-            self.friends.people(&self.data, &mut self.shelf, &Value::Null, false);
+            self.friends.people(&self.data, &mut self.shelf, &Value::Null, false, now.ms, &self.state);
             self.in_a_room = false;
         }
     }

@@ -119,7 +119,9 @@ impl Moments {
                 keeper.app_left(now, &mut out);
             }
             let answer = work(keeper, now, &mut out);
-            let (theirs, own): (Vec<&mut Value>, Vec<&mut Value>) = out.iter_mut().filter(|message| message["type"] == "moment:play").partition(|play| play["from"].is_object());
+            // A game with friends brings pictures of the starter's as bytes too, on both computers.
+            let plays = out.iter_mut().filter(|message| message["type"] == "moment:play" || message["type"] == "moment:game");
+            let (theirs, own): (Vec<&mut Value>, Vec<&mut Value>) = plays.partition(|play| play["type"] == "moment:game" || play["from"].is_object());
             files::hand_over(&self.folder, keeper, own.into_iter());
             inner.laid.lay(keeper, theirs);
             (answer, keeper.settle())

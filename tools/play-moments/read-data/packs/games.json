@@ -205,13 +205,13 @@
    "how": {"again": "ignore", "quiet": "skip", "rest": 1000},
    "still": "picture:snake-head",
    "from": {"by": "xDive", "licence": "ours", "based_on": ["window-snake"]}},
-  "marble-post": {"name": "Marble mail",
+  "marble-post": {"name": "Marble post",
    "words": "{name} posted you a marble. Move your windows to roll it into the glass.",
    "colour": "#5AC8FA",
    "who": "picked",
    "where": "windows",
    "do": [
-    {"text": "Mail for you. Move your windows. Get it in the glass.",
+    {"text": "Post for you. Move your windows. Get it in the glass.",
      "move": "slide-in",
      "for": 4200,
      "with": {"look": "ticket", "place": "top", "size": 0.32}, "as": "post"},
@@ -734,8 +734,8 @@
    "how": {"again": "ignore", "quiet": "skip", "rest": 1000},
    "still": "picture:🥔",
    "from": {"by": "xDive", "licence": "ours"}},
-  "torch-hunt": {"name": "Flashlight hunt",
-   "words": "{name} hid something in your dark. Your pointer is the flashlight. Find it in a minute.",
+  "torch-hunt": {"name": "Torch hunt",
+   "words": "{name} hid something in your dark. Your pointer is the torch. Find it in a minute.",
    "colour": "#2B2F5B",
    "who": "picked",
    "do": [
@@ -2756,7 +2756,7 @@
    "people": [2, 8],
    "where": "our-screens",
    "do": [
-    {"text": "Somebody is drawing. Type what you see!",
+    {"text": "Somebody is drawing. Click the judge, then type what you see!",
      "move": "unfold",
      "for": 4000,
      "with": {"look": "chalkboard", "place": "top", "size": 0.3}},
@@ -2843,7 +2843,9 @@
       {"count": {"over": "+1"}, "at": 5000}
      ]},
     {"when": [{"on": "tap", "if": {"thing": "sponge", "over": 0}}],
-     "do": [{"play": "sound:swish"}, {"change": "sponge", "move": "swirl"}, {"stop": "ink", "leave": "evaporate"}]}
+     "do": [{"play": "sound:swish"}, {"change": "sponge", "move": "swirl"}, {"stop": "ink", "leave": "evaporate"}]},
+    {"when": [{"on": "tap", "if": {"thing": "judge"}}],
+     "do": [{"change": "judge", "move": "tilt"}]}
    ],
    "count": {"over": {"start": 0, "most": 2}},
    "ends": [{"on": "count", "if": {"over": 2}}],
@@ -3272,6 +3274,13 @@
     {"play": "sound:splash", "at": 2600, "with": {"loud": 0.5}},
     {"play": "picture:🦀",
      "as": "{name}-paddle",
+     "seat": 1,
+     "move": "slide-in",
+     "for": "stay",
+     "with": {"size": 0.095, "place": "my-edge", "force": "follow"}},
+    {"play": "picture:🐙",
+     "as": "{name}-paddle",
+     "seat": 2,
      "move": "slide-in",
      "for": "stay",
      "with": {"size": 0.095, "place": "my-edge", "force": "follow"}},
@@ -3280,7 +3289,7 @@
      "at": 200,
      "for": "stay",
      "with": {"look": "scoreboard", "place": "top", "colour": "#1F5FBF", "size": 0.24}},
-    {"text": "You’re the crab. Don’t let the glass ball past.", "move": "slide-in", "for": 2400, "with": {"look": "ticket", "place": "middle", "size": 0.32}}
+    {"text": "Crab against octopus. Don’t let the ball past your side.", "move": "slide-in", "for": 2400, "with": {"look": "ticket", "place": "middle", "size": 0.32}}
    ],
    "while": [
     {"when": [{"on": "touch", "if": {"thing": "ball", "over": 0, "with": "{name}-paddle"}}],

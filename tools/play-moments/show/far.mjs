@@ -16,7 +16,8 @@ const ROOM = 22;
 const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]️?⃣/u;
 /** What a hand can do that a place alone doesn't say. The player notices these, so nobody has to work them out twice. */
 const DID = ['tap', 'hold', 'let-go', 'flick', 'close', 'shake', 'key'];
-const KEYS = ['left', 'right', 'up', 'down', 'space', 'enter', 'a', 'd', 'w', 's'];
+// Letters are words the person may be typing: only a row that listens for them gets them.
+const KEYS = ['left', 'right', 'up', 'down', 'space', 'enter'];
 const LETTER = /^([\p{L}\p{N}]|space|enter|backspace)$/u;
 
 const within = (value, least, most) => Math.min(most, Math.max(least, value));

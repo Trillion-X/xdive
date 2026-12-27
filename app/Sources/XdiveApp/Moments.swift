@@ -17,6 +17,9 @@ import XdiveCore
     func stop(key: String)
     func stopNow()
     func keep() async -> [[String: Any]]
+    func game(_ row: [String: Any], with: [String: Any]) -> Bool
+    func heard(_ message: [String: Any], from: String)
+    func left(id: String, name: String)
 }
 
 extension MomentStage: MomentPlayer {
@@ -256,6 +259,24 @@ enum Surprises: String, CaseIterable {
         settle()
     }
 
+    /// The service says that a game begins: it is on the stage until it ends or somebody stops it.
+    func begin(game message: [String: Any]) {
+        guard let id = message["id"] as? String else { return }
+        friends.begins(id, players: message["players"] as? [String: String] ?? [:])
+        // Not over a prompt for a password or a payment. Such a prompt on a screen is the stage's to see.
+        guard !deaf, app.busy.hands()?.wait != .infinity, let row = message["row"] as? [String: Any], let stage = makeStage() else { return over(id) }
+        var with: [String: Any] = [:]
+        for name in ["id", "me", "from", "people", "blanks", "pieces"] {
+            if let value = message[name], !(value is NSNull) { with[name] = value }
+        }
+        // Pictures that came along are for the stage only, never among the person's own.
+        if let rows = message["data"] as? [String: [String: Any]], !rows.isEmpty { stage.learn(rows) }
+        guard stage.game(row, with: with) else { return over(id) }
+        if !running.contains(where: { $0.key == id }) { running.append(Running(key: id, row: MomentValue(any: row), stays: false)) }
+        friends.began(id, message["with"] as? [String: Any])
+        settle()
+    }
+
     private func lookAgain() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self else { return }
@@ -304,7 +325,7 @@ enum Surprises: String, CaseIterable {
 
     // MARK: - From the stage
 
-    private func makeStage() -> (any MomentPlayer)? {
+    func makeStage() -> (any MomentPlayer)? {
         if let stage { return stage }
         stage = app.stage(MomentStage.Host(
             sound: { [weak self] in self?.sound($0) },
@@ -315,7 +336,8 @@ enum Surprises: String, CaseIterable {
                 if who == Self.you { isAboutYou($0) }
                 app.cursorPlays(motion, who)
             },
-            told: { [weak self] in self?.told($0, $1) }))
+            told: { [weak self] in self?.told($0, $1) },
+            send: { [weak self] in self?.friends.say($0, lane: $1, to: $2) }))
         // xDive's own clicks pass through the stage's windows, except where a thing takes them.
         (stage as? MomentStage)?.onWindows = { [weak self] through, takingClicks in
             for (number, ignores) in through { OwnWindows.set(number, ignoresMouseEvents: ignores) }
@@ -356,7 +378,7 @@ enum Surprises: String, CaseIterable {
         case "ended":
             guard let key = body["key"] as? String, (body["left"] as? NSNumber)?.intValue ?? 0 == 0,
                   running.contains(where: { $0.key == key }) else { return }
-            over(key)
+            over(key, done: body["why"] as? String == "done")
             if body["why"] as? String == "failed", let words = body["words"] as? String { app.note(words) }
         case "count": tell("moment:count", body.filter { ["row", "boxes", "who", "keep", "test"].contains($0.key) })
         case "tell":
@@ -397,10 +419,11 @@ enum Surprises: String, CaseIterable {
         if !isOnAir { senses.show(false) }
     }
 
-    private func over(_ key: String) {
+    func over(_ key: String, done: Bool = false) {
         running.removeAll { $0.key == key }
         waiting.removeAll { $0.message["run_key"] as? String == key }
-        tell("moment:ended", ["run_key": key])
+        // The others in a game hear of it when it was stopped. One that ran to its end ends by itself on every computer.
+        tell("moment:ended", key == friends.game?.id ? ["run_key": key, "stopped": !done] : ["run_key": key])
         settle()
     }
 
@@ -485,7 +508,7 @@ enum Surprises: String, CaseIterable {
         guard locked else { return connected() }
         let gone = running.filter { !$0.stays }.map(\.key) + waiting.compactMap { $0.message["run_key"] as? String }
         halt()
-        gone.forEach(over)
+        gone.forEach { over($0) }
     }
 
     // MARK: - Only while something is on

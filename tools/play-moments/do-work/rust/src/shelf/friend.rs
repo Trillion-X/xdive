@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::hear::{answer, Mode};
 use super::row::{self, every_moment_deep, every_step_deep, played_by, Quiet, Row};
-use super::{why, After, Held, Moment, Shelf};
+use super::{why, After, Busy, Held, Moment, Shelf};
 use crate::check::every_step;
 use crate::data::Data;
 use crate::fill;
@@ -41,15 +41,28 @@ fn told(mut answer: Value) -> Value {
     answer
 }
 
+impl Busy {
+    fn asks(&self) -> Asks {
+        match self.surprises.as_deref() {
+            Some("skip") => Asks::Never,
+            None | Some("words") if !self.quiet && !self.wait => Asks::Now,
+            _ => Asks::Later,
+        }
+    }
+}
+
 impl Shelf {
     /// May a question of a friend be seen now? It is as quiet as a moment nobody asked for.
     pub fn may_ask(&mut self, now: f64, state: &Value) -> Asks {
         self.tick(now, state);
-        match self.busy.surprises.as_deref() {
-            Some("skip") => Asks::Never,
-            None | Some("words") if !self.busy.quiet && !self.busy.wait => Asks::Now,
-            _ => Asks::Later,
-        }
+        self.busy.asks()
+    }
+
+    /// May a game with friends start while things are as in `state`? `pressed`: the person pressed for it just now, so only
+    /// what holds back everything counts.
+    pub fn may_play(&self, state: &Value, pressed: bool) -> Asks {
+        let busy = self.read_state(state);
+        if pressed && !busy.wait { Asks::Now } else { busy.asks() }
     }
 
     /// Something with these yeses is over. If it had the whole screen, that is free now, also before its time.

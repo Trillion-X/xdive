@@ -5,6 +5,8 @@
 //! person it came from. A name or a sender inside a message changes nothing. What is to be done comes back as a list, `c`
 //! says what: `tell` (send `message` to `to`), `card` and `card-gone`, `play`, `stop`, `words`, `answer`, `back`.
 //!
+//! A game with friends is asked for here too, in `friends/games.rs`.
+//!
 //! On the way a moment is one small message: `{"type":"moment","say":"ask","id":…,"row":…,"by":…,"pieces":…}`, then
 //! `{"say":"answer","id":…,"answer":…}`, and `{"say":"stop","id":…}` when the sender takes it back.
 
@@ -20,6 +22,9 @@ use crate::needs;
 use crate::people::Reader;
 use crate::shelf::{Asks, Press, Shelf};
 
+mod games;
+use games::{Game, Invite};
+
 /// Somebody in the room, as the host's own list has them.
 #[derive(Clone, Debug)]
 struct Person {
@@ -28,6 +33,8 @@ struct Person {
     whose: String,
     lasting: bool,
     may_send: bool,
+    /// They are in this person's own room, and see what is shared there.
+    watches: bool,
 }
 
 /// One moment that came, however often it was sent.
@@ -72,6 +79,14 @@ struct Sent {
 
 type Out = Vec<Value>;
 
+impl Sent {
+    /// The line its sender reads about this answer of `name`.
+    fn answer(&self, data: &Data, name: &str, answer: &str) -> Option<Value> {
+        let words = words_of(data, "answers", answer, &[("name", json!(name))]);
+        Some(json!({ "c": "answer", "id": self.id, "to": self.to, "name": name, "answer": answer, "words": words, "last": data.row("answers", answer).is_some_and(|row| row["last"] == true) }))
+    }
+}
+
 #[derive(Default)]
 pub struct Friends {
     here: BTreeMap<String, Person>,
@@ -85,6 +100,9 @@ pub struct Friends {
     seen: VecDeque<(String, String)>,
     presses: BTreeMap<String, VecDeque<i64>>,
     count: u64,
+    /// Invitations to a game that aren't answered, and the one game this person is in.
+    invites: Vec<Invite>,
+    game: Option<Game>,
 }
 
 fn words_of(data: &Data, table: &str, id: &str, known: &[(&str, Value)]) -> String {
@@ -179,9 +197,9 @@ impl Friends {
         json!({ "yeses": lasting.collect::<BTreeMap<_, _>>() })
     }
 
-    /// Who is in the room now, without the person themselves: `[{id, name, key, may}]`. `may_send`: the person may do more
+    /// Who is in the room now, without the person themselves: `[{id, name, key, may, watches}]`. `may_send`: the person may do more
     /// than watch there.
-    pub fn people(&mut self, data: &Data, shelf: &mut Shelf, people: &Value, may_send: bool) -> Out {
+    pub fn people(&mut self, data: &Data, shelf: &mut Shelf, people: &Value, may_send: bool, now: i64, state: &Value) -> Out {
         let read = |one: &Value| {
             let id = one["id"].as_str().filter(|id| !id.is_empty())?;
             let name = fill::clean(one["name"].as_str().unwrap_or_default(), data.most("name") as usize, &[]);
@@ -189,7 +207,7 @@ impl Friends {
             let whose = key.map_or_else(|| format!("friend:here:{id}"), |key| format!("friend:key:{key}"));
             // Only the person at this computer is `me`.
             let name = if name.is_empty() { sentence(data, "guest", "") } else if name == ME { fill::capital(ME) } else { name };
-            Some((id.to_string(), Person { name, whose, lasting: key.is_some(), may_send: one["may"] == true }))
+            Some((id.to_string(), Person { name, whose, lasting: key.is_some(), may_send: one["may"] == true, watches: one["watches"] != false }))
         };
         let before = std::mem::replace(&mut self.here, people.as_array().into_iter().flatten().filter_map(read).collect());
         self.may_send = may_send;
@@ -206,8 +224,16 @@ impl Friends {
                 self.yeses.remove(&person.whose);
             }
             for sent in self.take_sent(|sent| sent.to == id) {
-                out.extend(self.heard(data, &sent, &person.name, "not-now"));
+                out.extend(sent.answer(data, &person.name, "not-now"));
             }
+            self.left_the_game(data, shelf, &id, now, state, &mut out);
+        }
+        let watching: Vec<String> = self.here.iter().filter(|(_, person)| !person.may_send).map(|(id, _)| id.clone()).collect();
+        for id in watching {
+            self.left_the_game(data, shelf, &id, now, state, &mut out);
+        }
+        if !may_send {
+            self.stop_games(None, &mut out);
         }
         out
     }
@@ -226,7 +252,7 @@ impl Friends {
 
     /// Sends a row to these, or to everybody. `id` is new and random, the host makes it. `by`: the person's AI that does it.
     /// `pieces` are pictures of their own in it: `{"picture:my-dog": bytes in base64}`.
-    pub fn send(&mut self, data: &Data, shelf: &Shelf, ask: &Value, now: i64) -> Result<Out, String> {
+    pub fn send(&mut self, data: &Data, shelf: &mut Shelf, ask: &Value, now: i64, state: &Value) -> Result<Out, String> {
         if !self.may_send && !self.here.is_empty() {
             return Err(sentence(data, "only-watching", ""));
         }
@@ -236,6 +262,9 @@ impl Friends {
         };
         if to.is_empty() {
             return Err(sentence(data, if self.here.is_empty() { "nobody" } else { "gone" }, ""));
+        }
+        if ask["row"]["who"] == "together" {
+            return self.invite(data, shelf, ask, to, now, state);
         }
         let mut row = ask["row"].clone();
         let mut refused = words_of(data, "answers", "too-much", &[]);
@@ -276,6 +305,12 @@ impl Friends {
 
     /// The person takes back what they sent.
     pub fn unsend(&mut self, id: &str) -> Out {
+        if self.playing_together() == Some(id) {
+            let mut out = Out::new();
+            self.end_game(true, &mut out);
+            out.push(json!({ "c": "game-stop", "id": id }));
+            return out;
+        }
         let taken = self.take_sent(|sent| sent.id == id);
         taken.iter().map(|sent| json!({ "c": "tell", "to": sent.to, "message": { "type": "moment", "say": "stop", "id": id } })).collect()
     }
@@ -286,11 +321,6 @@ impl Friends {
         taken
     }
 
-    fn heard(&self, data: &Data, sent: &Sent, name: &str, answer: &str) -> Option<Value> {
-        let words = words_of(data, "answers", answer, &[("name", json!(name))]);
-        Some(json!({ "c": "answer", "id": sent.id, "to": sent.to, "name": name, "answer": answer, "words": words, "last": data.row("answers", answer).is_some_and(|row| row["last"] == true) }))
-    }
-
     // ---- what arrives
 
     /// A message from the person `from`, whose connection the host has checked.
@@ -298,6 +328,9 @@ impl Friends {
         let mut out = Out::new();
         let Some(person) = self.here.get(from).cloned() else { return out };
         let Some(id) = message["id"].as_str().filter(|id| (1..=64).contains(&id.len())) else { return out };
+        if self.hear_game(data, shelf, from, &person, id, message, now, state, &mut out) {
+            return out;
+        }
         match message["say"].as_str() {
             Some("answer") => {
                 let answer = message["answer"].as_str().unwrap_or_default();
@@ -310,7 +343,7 @@ impl Friends {
                 if answer == "playing" {
                     self.sent[at].until = self.sent[at].lasts.map(|lasts| now + lasts);
                 }
-                out.extend(self.heard(data, &self.sent[at], &person.name, answer));
+                out.extend(self.sent[at].answer(data, &person.name, answer));
                 if row["last"] == true {
                     self.sent.remove(at);
                 }
@@ -352,7 +385,10 @@ impl Friends {
             }
             return tell(out, from, &[id.to_string()], "not-now");
         }
-        let got = match self.read(data, shelf, from, person, id, message) {
+        if message["game"] == 1 {
+            return self.invited(data, shelf, from, person, id, message, now, state, out);
+        }
+        let got = match self.read(data, shelf, from, person, id, message, false) {
             Ok(got) => got,
             Err(answer) => return tell(out, from, &[id.to_string()], answer),
         };
@@ -364,7 +400,8 @@ impl Friends {
 
     /// What a friend sent, made safe: cleaned, with nothing that reaches into this computer, and a name of its own. Or the
     /// word they hear.
-    fn read(&self, data: &Data, shelf: &Shelf, from: &str, person: &Person, id: &str, message: &Value) -> Result<Got, &'static str> {
+    #[allow(clippy::too_many_arguments)]
+    fn read(&self, data: &Data, shelf: &Shelf, from: &str, person: &Person, id: &str, message: &Value, game: bool) -> Result<Got, &'static str> {
         const BROKEN: &str = "not-now";
         let size = message.to_string().len() as i64;
         let pieces = &message["pieces"];
@@ -373,8 +410,9 @@ impl Friends {
         if size > number(data, "friend-files-bytes") || !message["row"].is_object() || !(pieces.is_null() || pieces.as_object().is_some_and(|all| all.iter().all(is_picture))) {
             return Err(BROKEN);
         }
-        // Their dog and the person's own dog may have the same name.
-        let theirs = |name: &str| name.replacen("picture:", &format!("picture:from-{:x}-", mark(&person.whose)), 1);
+        // Their dog and the person's own dog may have the same name. In a game the starter's computer names what is shown,
+        // so there the names stay, and the pictures are that game's alone.
+        let theirs = |name: &str| if game { name.to_string() } else { name.replacen("picture:", &format!("picture:from-{:x}-", mark(&person.whose)), 1) };
         let row = renamed(&message["row"], &|text| pieces.get(text).map(|_| theirs(text)));
         let pieces: Value = pieces.as_object().map_or(Value::Null, |all| all.iter().map(|(name, piece)| (theirs(name), piece.clone())).collect::<Map<_, _>>().into());
         let known = with_pieces(data, &pieces);
@@ -501,6 +539,9 @@ impl Friends {
     #[allow(clippy::too_many_arguments)]
     pub fn answer(&mut self, data: &Data, shelf: &mut Shelf, from: &str, shown: u64, choice: &str, now: i64, midnight: i64, state: &Value) -> Out {
         let mut out = Out::new();
+        if self.answer_invite(data, shelf, from, shown, choice, now, state, &mut out) {
+            return out;
+        }
         let Some(at) = self.cards.iter().position(|card| card.from == from && card.at.is_some()) else { return out };
         let lasting = self.here.get(from).is_some_and(|person| person.lasting);
         let (was_shown, is_new): (Vec<_>, Vec<_>) = std::mem::take(&mut self.cards[at].got).into_iter().partition(|(number, _)| *number <= shown);
@@ -617,6 +658,11 @@ impl Friends {
     /// for one that isn't a friend's.
     pub fn over(&mut self, data: &Data, shelf: &mut Shelf, run_key: &str, stopped: bool) -> Out {
         let mut out = Out::new();
+        // A game is known by its id.
+        if self.playing_together() == Some(run_key) {
+            self.end_game(stopped, &mut out);
+            return out;
+        }
         let Some(got) = self.playing.remove(run_key) else { return out };
         shelf.screen_is_free_of(&got.needs);
         if stopped {
@@ -635,12 +681,14 @@ impl Friends {
         runs.iter().for_each(|run_key| out.extend(self.over(data, shelf, run_key, true)));
         let waiting: Vec<(String, String)> = self.waiting.iter().map(|got| (got.from.clone(), got.whose.clone())).chain(self.cards.iter().map(|card| (card.from.clone(), card.got[0].1.whose.clone()))).collect();
         waiting.iter().for_each(|(from, whose)| self.forget_what_waits(shelf, from, whose, &mut out));
+        self.stop_games(None, &mut out);
         out
     }
 
     /// “Stop everything from Juno”: what plays, what waits, and every yes they had.
     pub fn stop_from(&mut self, data: &Data, shelf: &mut Shelf, from: &str) -> Out {
         let mut out = Out::new();
+        self.stop_games(Some(from), &mut out);
         let theirs = self.playing.iter().filter(|(_, got)| got.from == from);
         let (runs, whose): (Vec<String>, Vec<String>) = theirs.map(|(run_key, got)| (run_key.clone(), got.whose.clone())).unzip();
         for run_key in runs {
@@ -710,17 +758,18 @@ impl Friends {
         }
         let silent = number(data, "friend-answer-ms");
         for sent in self.take_sent(|sent| sent.heard.is_empty() && now - sent.at >= silent) {
-            out.extend(self.heard(data, &sent, &self.name_of(&sent.to), "not-now"));
+            out.extend(sent.answer(data, &self.name_of(&sent.to), "not-now"));
         }
         for sent in self.take_sent(|sent| sent.until.is_some_and(|until| now >= until)) {
-            out.extend(self.heard(data, &sent, &self.name_of(&sent.to), "over"));
+            out.extend(sent.answer(data, &self.name_of(&sent.to), "over"));
         }
+        self.games_due(data, shelf, now, state, &mut out);
         out
     }
 
     pub fn next(&self, data: &Data) -> Option<i64> {
         let cards = self.cards.iter().filter_map(|card| Some(card.at? + number(data, "friend-card-ms")));
-        cards.chain(self.sent.iter().filter_map(|sent| sent.until)).chain(self.sent.iter().filter(|sent| sent.heard.is_empty()).map(|sent| sent.at + number(data, "friend-answer-ms"))).min()
+        cards.chain(self.sent.iter().filter_map(|sent| sent.until)).chain(self.sent.iter().filter(|sent| sent.heard.is_empty()).map(|sent| sent.at + number(data, "friend-answer-ms"))).chain(self.games_next(data)).min()
     }
 
     /// Text in, list out, for every `friends_…` call of a page.
@@ -729,8 +778,8 @@ impl Friends {
         let state = &ask["state"];
         let text = |name: &str| ask[name].as_str().unwrap_or_default();
         let mut out = match what {
-            "friends_people" => self.people(data, shelf, &ask["people"], ask["may_send"] == true),
-            "friends_send" => self.send(data, shelf, ask, now)?,
+            "friends_people" => self.people(data, shelf, &ask["people"], ask["may_send"] == true, now, state),
+            "friends_send" => self.send(data, shelf, ask, now, state)?,
             "friends_unsend" => self.unsend(text("id")),
             "friends_hear" => self.hear(data, shelf, text("from"), &ask["message"], now, state),
             "friends_answer" => self.answer(data, shelf, text("from"), ask["shown"].as_u64().unwrap_or(0), text("choice"), now, ask["midnight"].as_f64().unwrap_or(0.0) as i64, state),

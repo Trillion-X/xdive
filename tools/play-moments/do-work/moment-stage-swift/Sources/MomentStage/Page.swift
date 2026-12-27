@@ -51,6 +51,8 @@ struct Pointed {
     var runKeys: [Int: String] = [:]
     /// Stopped keys: what they still ask to sound stays quiet.
     var muted: Set<String> = []
+    /// The games with friends this page plays, by their id.
+    var games: Set<String> = []
     var soundsAllowed = true
     /// What was changed of the app's, and under which key, so it can be given back.
     var appThings: [String: String?] = [:]
@@ -163,6 +165,7 @@ struct Pointed {
         keys = []
         runKeys = [:]
         muted = []
+        games = []
         runs = [:]
         ended = []
     }
@@ -172,8 +175,9 @@ struct Pointed {
         webView.navigationDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "moments")
         webView.stopLoading()
-        // Letting go of a web view does not stop a script that loops, so the process is ended.
-        let kill = NSSelectorFromString("_killWebContentProcess")
+        // Letting go of a web view does not stop a script that loops, so the process is ended. WebKit clears up after it here and
+        // now: later the web view may be gone, and on macOS 26 that ends the whole app.
+        let kill = NSSelectorFromString("_killWebContentProcessAndResetState")
         if webView.responds(to: kill) { webView.perform(kill) }
     }
 

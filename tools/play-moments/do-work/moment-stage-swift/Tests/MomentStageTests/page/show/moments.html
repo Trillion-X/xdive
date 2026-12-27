@@ -18,6 +18,8 @@
     if (!it) return;
     live.delete(run);
     it.shown?.remove();
+    // A game says goodbye to the others, on every way out.
+    if (it.game) post({ c: 'send', message: { say: 'game', id: it.game, k: 'bye' }, lane: 'control' });
     post({ c: 'ended', run, row: it.row.id, why, ...keyed(it.key), ...(it.key && { left: runsOf(it.key).length }) });
     if (!live.size) post({ c: 'rest' });
   }
@@ -85,6 +87,25 @@
       }
       return run;
     },
+    game(row, options) {
+      const run = (runs += 1);
+      window.asked = { id: row.id, options, wide: innerWidth };
+      const it = { row, shown: null, key: options.key, game: options.id };
+      live.set(run, it);
+      if (row.shows) {
+        it.shown = document.body.appendChild(document.createElement('div'));
+        it.shown.style.cssText = 'position:absolute;left:100px;top:100px;width:50px;height:40px;background:gold';
+      }
+      post({ c: 'words', run, row: row.id, words: row.words, ...keyed(it.key) });
+      for (const command of row.send ?? []) post(command);
+      return run;
+    },
+    heard(message, from) {
+      tell('arrived', { message, from });
+      // What the test asks it to say back.
+      for (const command of message.answer ?? []) post(command);
+    },
+    left: (id, name) => tell('left', { id, name }),
     data: (rows) => tell('learned', { rows, played: runs }),
     hear: (event) => tell('heard', event),
     fill: (run, blanks) => tell('filled', { run, blanks }),

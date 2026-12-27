@@ -1,11 +1,13 @@
 // Moments from and to friends, for a page in a browser: the card that asks, the moment over the picture, who sent it, stop,
-// and sending one back. Every rule is in the core (`do-work/rust/src/friends.rs`); this only shows and passes on.
+// sending one back, and a game with friends. Every rule is in the core (`do-work/rust/src/friends.rs`); this only shows and
+// passes on.
 //
 //   const friends = await openFriends({ root, tell, say, keep });
 //   friends.people([{ id, name, key, may }], maySend);   whoever is in the room, from connections the page checked
 //   friends.hear(id, message);                           a message of the type `moment`, and whose connection brought it
 //
-// `tell(id, message)` sends one, `say(words)` shows one line, `keep` is where the yeses stay: `{ read(), write(kept) }`.
+// `tell(id, message, lane)` sends one, over the lane `control` or, for what may get lost, `cursor`, `say(words)` shows one line, `keep` is where the yeses stay: `{ read(), write(kept) }`.
+import { openFar, openShared } from './far.mjs';
 import { openStage, pagePieces } from './stage.mjs';
 import { openSound } from './sound-in-a-page.mjs';
 import { openCore } from '../do-work/moments.mjs';
@@ -72,12 +74,13 @@ export async function openFriends({ root, tell, say = () => {}, keep = { read: (
   box.append(make('style', '', LOOK), ground, panels);
   root.append(box);
 
-  const cards = new Map();   // from -> the card that asks
+  const cards = new Map();   // from, and the game it asks to -> the card that asks
   const playing = new Map(); // run_key -> who
   let back = null;           // whom one can be sent back to, for a few seconds
   let picking = null;        // whom one is being picked for
   let wake = null;
   let stage = null;
+  let game = null;           // the game with friends that is on: {id, players, end, layer, stage, takes, wants, typing}
 
   // ---- the core
 
@@ -91,10 +94,19 @@ export async function openFriends({ root, tell, say = () => {}, keep = { read: (
     show();
   }
   const act = {
-    tell: ({ to, message }) => tell(to, message),
+    tell: ({ to, message }) => tell(to, message, 'control'),
     // The stage opens while the card is read, so a yes is answered at once. Nothing of the moment is on it yet.
-    card: (card) => { cards.set(card.from, card); stage ??= openIt(); },
-    'card-gone': ({ from }) => cards.delete(from),
+    card: (card) => { cards.set(`${card.from} ${card.game ?? ''}`, card); stage ??= openIt(); },
+    'card-gone': ({ from, game: id }) => cards.delete(`${from} ${id ?? ''}`),
+    game: (what) => { back = null; begin(what).catch(() => ended(what.id, true)); },
+    'game-left': ({ id, name }) => { if (game?.id === id) game.end.left?.(name); },
+    'game-stop': ({ id }) => {
+      if (game?.id !== id) return;
+      if (game.stage) return game.stage.stop();
+      // Still being made: it never begins.
+      playing.delete(id);
+      game = null;
+    },
     play: (what) => { back = null; playing.set(what.run_key, what.from); play(what).catch(() => over(what.run_key)); },
     stop: ({ run_key: key }) => { playing.delete(key); stage?.then((at) => at.stop(key)); },
     words: ({ words: sentence }) => say(sentence),
@@ -145,12 +157,65 @@ export async function openFriends({ root, tell, say = () => {}, keep = { read: (
     if (playing.delete(key)) ask('over', { run_key: key, stopped });
   }
 
+  // ---- a game with friends, on a stage of its own
+
+  async function begin({ id, row, people, me, from, blanks, pieces, players, with: who }) {
+    const layer = make('div', 'mf-stage');
+    box.insertBefore(layer, panels);
+    const theirs = new Map(Object.entries(pieces ?? {}).map(([name, bytes]) => [name, new Blob([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))])]));
+    // What the game says goes to the players by the names the core gave their connections.
+    const send = (message, lane, to) => {
+      for (const [connection, name] of Object.entries(players)) if (!to || to === name) tell(connection, { ...message, type: 'moment' }, lane);
+    };
+    const common = { core, people, me, id, say: send };
+    const end = from === me ? openShared(common) : openFar({ ...common, from, pieces: [...theirs.keys()], clock: () => view.performance.now() });
+    const mine = (game = { id, players, end, layer, stage: null, takes: [], wants: {}, typing: false });
+    playing.set(id, { id: who.id, name: who.by, by: who.by, stop: who.stop, stop_all: who.stop_all });
+    const beside = await pagePieces(data);
+    const speaker = () => (sound ??= openSound({ address: (command) => beside.address(command) }));
+    const opened = await openStage({
+      root: layer, core: end, data, clock: 'screen', me, calm: calm(),
+      pieces: (kind, name, points) => theirs.get(`${kind}:${name}`) ?? beside.pieces(kind, name, points),
+      host: {
+        sound: (command) => { if (mayBeHeard()) speaker().sound(command); },
+        say: (command) => { if (mayBeHeard()) speaker().say(command); },
+        hush: (command) => sound?.hush(command),
+        taps: (boxes) => { mine.takes = boxes; },
+        wants: (needs) => { mine.wants = needs; },
+        ended: ({ why, left }) => { if (!left) ended(id, why !== 'done'); },
+      },
+    });
+    // Stopped, or over, while it was still opening.
+    if (game !== mine || !playing.has(id)) return void (opened.close(), layer.remove());
+    mine.stage = opened;
+    opened.start(row, { key: id, own: true, ...(blanks && { blanks }) });
+    show();
+  }
+  function ended(id, stopped) {
+    if (game?.id !== id) return;
+    const gone = game;
+    game = null;
+    // What it still has to say, such as goodbye, has been said. Its picture stays for as long as it takes to go.
+    view.setTimeout(() => { gone.stage?.close(); gone.layer.remove(); }, 600);
+    over(id, stopped);
+  }
+  /** What a player's computer says while the game runs. Only a player of this game is heard, under their connection's name. */
+  function heard(from, message) {
+    if (game?.id === message.id && Object.hasOwn(game.players, from)) game.end.hear(message, game.players[from]);
+  }
+
   /** Everything, at once. True when there was something. */
   function stop() {
     if (!playing.size && !cards.size) return false;
     // What is seen and heard goes first, and the ground stays hidden until something plays again. The core hears afterwards.
     ground.style.visibility = 'hidden';
     stage?.then((at) => at.stop());
+    // The game says goodbye to the others as it goes.
+    const its = game;
+    game = null;
+    its?.stage?.stop();
+    its?.stage?.close();
+    its?.layer.remove();
     sound?.hush({});
     playing.clear();
     ask('stop');
@@ -168,30 +233,47 @@ export async function openFriends({ root, tell, say = () => {}, keep = { read: (
   view.addEventListener('pointerdown', (event) => {
     if (event.target.closest?.('.mf-panel')) return;
     const { x, y } = place(event);
-    if (!takes.some(({ box: [left, top, wide, tall] }) => x >= left && x <= left + wide && y >= top && y <= top + tall)) return;
-    pressed = true;
+    const inside = ({ box: [left, top, wide, tall] }) => x >= left && x <= left + wide && y >= top && y <= top + tall;
+    // A press on a thing of the game is what lets letters into it. A press anywhere else takes them back.
+    if (game) game.typing = game.takes.some(inside);
+    const at = game?.typing ? game : takes.some(inside) ? null : undefined;
+    if (at === undefined) return;
+    pressed = at ?? true;
     event.preventDefault();
     event.stopPropagation();
-    stage?.then((at) => at.pointer({ x, y, down: true }));
+    if (at) at.stage?.pointer({ x, y, down: true });
+    else stage?.then((own) => own.pointer({ x, y, down: true }));
   }, true);
-  view.addEventListener('pointermove', (event) => { if (pressed || wants.pointer) stage?.then((at) => at.pointer({ ...place(event), down: pressed })); }, true);
+  view.addEventListener('pointermove', (event) => {
+    if (game && (pressed === game || game.wants.pointer)) game.stage?.pointer({ ...place(event), down: pressed === game });
+    if (pressed === true || wants.pointer) stage?.then((at) => at.pointer({ ...place(event), down: pressed === true }));
+  }, true);
   for (const end of ['pointerup', 'pointercancel']) {
     view.addEventListener(end, (event) => {
       if (!pressed) return;
+      const was = pressed;
       pressed = false;
-      stage?.then((at) => at.pointer({ ...place(event), down: false }));
+      if (was === true) stage?.then((at) => at.pointer({ ...place(event), down: false }));
+      else was.stage?.pointer({ ...place(event), down: false });
     }, true);
   }
+  // What is typed into a field of the page, such as its chat, is for that field and never for a game.
+  const inAField = (event) => !!event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable=false])');
   view.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') {
-      if (wants.keys && !event.repeat) stage?.then((at) => at.key(event.key, true));
+      if (inAField(event) || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (game?.typing && game.wants.keys) game.stage?.key(event.key, true);
+      else if (!game?.typing && wants.keys) stage?.then((at) => at.key(event.key, true));
       return;
     }
     if (picking) { picking = null; show(); } else if (!stop()) return;
     event.preventDefault();
     event.stopPropagation();
   }, true);
-  view.addEventListener('keyup', (event) => stage?.then((at) => at.key(event.key, false)), true);
+  view.addEventListener('keyup', (event) => {
+    stage?.then((at) => at.key(event.key, false));
+    game?.stage?.key(event.key, false);
+  }, true);
 
   // ---- what is shown: what plays and how to stop it, and under it the one thing that is asked
 
@@ -284,7 +366,8 @@ export async function openFriends({ root, tell, say = () => {}, keep = { read: (
 
   return {
     people: (people, maySend) => ask('people', { people, may_send: maySend }),
-    hear: (from, message) => ask('hear', { from, message }),
+    // A game talks many times a second, and that goes to it directly.
+    hear: (from, message) => (message?.say === 'game' ? heard(from, message) : ask('hear', { from, message })),
     send, stop,
     close: () => { clearTimeout(wake); stop(); box.remove(); },
   };

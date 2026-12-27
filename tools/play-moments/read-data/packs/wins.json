@@ -399,7 +399,7 @@
   "first-framed": {
    "name": "First one, framed",
    "colour": "#1F7A8C",
-   "words": "The very first one, framed. Pin it or toss it.",
+   "words": "The very first one, framed. Pin it or bin it.",
    "when": [{"on": "sale"}, {"on": "tip"}, {"on": "subscribe"}, {"on": "follow"}],
    "do": [
     {"play": "sound:camera-shutter"},

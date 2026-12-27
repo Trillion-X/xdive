@@ -35,13 +35,13 @@ import XdiveCore
     }
 
     /// The made-up app with the real stage. Sound is only written down, and the pointer, screens and windows are made up.
-    static func real(_ app: MadeUpApp, own: URL? = nil, around given: Moments.App? = nil) throws -> (moments: Moments, stage: MomentStage) {
+    static func real(_ app: MadeUpApp, own: URL? = nil, around given: Moments.App? = nil, on place: CGRect? = nil, mouse: (() -> CGPoint)? = nil) throws -> (moments: Moments, stage: MomentStage) {
         NSApplication.shared.setActivationPolicy(.accessory)
         let folder = try #require(Moments.player)
-        let screen = Screen(id: 1, frame: Self.nowhere())
+        let screen = Screen(id: 1, frame: place ?? Self.nowhere())
         var mac = Mac.real
         mac.screens = { [screen] }
-        mac.mouse = { CGPoint(x: screen.frame.midX, y: screen.frame.midY) }
+        mac.mouse = mouse ?? { CGPoint(x: screen.frame.midX, y: screen.frame.midY) }
         mac.buttons = { 0 }
         mac.windows = { [] }
         mac.reduceMotion = { false }
@@ -49,8 +49,13 @@ import XdiveCore
         mac.hot = { false }
         mac.visible = { $0.window != nil }
         mac.tap = { _ in }
-        mac.takeKeys = { _ in }
-        mac.dropKeys = { _ in }
+        // Only what stands on a real display can be clicked and typed into.
+        if place != nil {
+            mac.buttons = Mac.real.buttons
+        } else {
+            mac.takeKeys = { _ in }
+            mac.dropKeys = { _ in }
+        }
         var made: MomentStage?
         var around = given ?? app.moments.app
         around.stage = { host in

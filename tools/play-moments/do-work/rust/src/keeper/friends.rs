@@ -51,7 +51,7 @@ impl<S: Store> Keeper<S> {
     /// comes or goes from the second list on is something that happens.
     fn people_are(&mut self, ask: &Value, out: &mut Out) -> Answer {
         let before = self.friends.faces();
-        let todo = self.friends.people(&self.data, &mut self.shelf, &ask["people"], ask["may_send"] == true);
+        let todo = self.friends.people(&self.data, &mut self.shelf, &ask["people"], ask["may_send"] == true, self.now.ms, &self.state);
         self.carry(todo, out);
         let was_here = std::mem::replace(&mut self.in_a_room, ask["people"].is_array());
         if was_here && self.in_a_room {
@@ -116,8 +116,8 @@ impl<S: Store> Keeper<S> {
         }
         self.count += 1;
         let id = format!("{:x}-{:x}", self.now.ms, self.count);
-        let letter = json!({ "id": id, "row": row, "blanks": blanks, "to": to, "by": ai.map(|ai| ai.name.clone()), "pieces": ask["pieces"] });
-        let todo = self.friends.send(&self.data, &self.shelf, &letter, self.now.ms).map_err(Wrong::Asked)?;
+        let letter = json!({ "id": id, "row": row, "blanks": blanks, "to": to, "by": ai.map(|ai| ai.name.clone()), "pieces": ask["pieces"], "me": ask["me"] });
+        let todo = self.friends.send(&self.data, &mut self.shelf, &letter, self.now.ms, &self.state).map_err(Wrong::Asked)?;
         let to: Vec<Value> = todo.iter().map(|one| one["to"].clone()).collect();
         let names: Vec<String> = here.iter().filter(|person| to.contains(&person["id"])).filter_map(|person| Some(person["name"].as_str()?.to_string())).collect();
         self.carry(todo, out);
@@ -140,6 +140,11 @@ impl<S: Store> Keeper<S> {
                     let run = Running { row: check::check(&self.data, &one["row"]).row, event: one["event"].clone(), blanks: Map::new(), kept: Value::Null, most_ms: one["most_ms"].clone(), stays: false, line: false, test: false };
                     self.running.insert(run_key, run);
                     self.stale = true;
+                }
+                "game" if !self.app_is_here => {
+                    let over = self.friends.over(&self.data, &mut self.shelf, one["id"].as_str().unwrap_or_default(), true);
+                    self.carry(over, out);
+                    continue;
                 }
                 "back" => one["rows"] = self.to_send_back(),
                 "stop" => {
@@ -183,8 +188,8 @@ impl<S: Store> Keeper<S> {
         self.carry(todo, out);
     }
 
-    /// Does this run still play?
+    /// Does this run, or this game with friends, still play?
     pub fn plays(&self, run_key: &str) -> bool {
-        self.running.contains_key(run_key)
+        self.running.contains_key(run_key) || self.friends.playing_together() == Some(run_key)
     }
 }

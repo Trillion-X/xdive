@@ -287,8 +287,9 @@ import XdiveCore
         let samples = (0..<Int(seconds * 22_050)).map { Int16(8_000 * sin(Double($0) * 2 * .pi * 440 / 22_050)) }
         func bytes<Number: FixedWidthInteger>(_ number: Number) -> Data { withUnsafeBytes(of: number.littleEndian) { Data($0) } }
         let sound = samples.reduce(into: Data()) { $0.append(bytes($1)) }
-        return Data("RIFF".utf8) + bytes(UInt32(36 + sound.count)) + Data("WAVEfmt ".utf8) + bytes(UInt32(16)) + bytes(UInt16(1)) + bytes(UInt16(1))
-            + bytes(UInt32(22_050)) + bytes(UInt32(44_100)) + bytes(UInt16(2)) + bytes(UInt16(16)) + Data("data".utf8) + bytes(UInt32(sound.count)) + sound
+        let parts: [Data] = [Data("RIFF".utf8), bytes(UInt32(36 + sound.count)), Data("WAVEfmt ".utf8), bytes(UInt32(16)), bytes(UInt16(1)), bytes(UInt16(1)),
+                             bytes(UInt32(22_050)), bytes(UInt32(44_100)), bytes(UInt16(2)), bytes(UInt16(16)), Data("data".utf8), bytes(UInt32(sound.count)), sound]
+        return Data(parts.joined())
     }
 }
 

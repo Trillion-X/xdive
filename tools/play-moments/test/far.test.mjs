@@ -322,6 +322,17 @@ test('a break of five seconds: both wait and say for whom, and it goes on by its
   assert.equal(seen.back, 0);
 });
 
+test('what I press while the line is gone gives way to nothing: nobody over there hears it', async () => {
+  const game = await openGame({ data, row: moments['penalty-dock'], hands: quiet, line: { ...LINES.usual, breaks: [[3000, 9000]] } });
+  game.run(6000);
+  const { Maya } = game.seats;
+  const ball = Maya.find('ball');
+  const before = Maya.said.length;
+  Maya.press(ball.spot);
+  game.run(500);
+  assert.deepEqual(Maya.said.slice(before).filter((c) => c.c === 'move' || c.c === 'sound'), []);
+});
+
 test('twenty seconds of silence end it on both sides, with a word about who left', async () => {
   const game = await pong({ line: { ...LINES.usual, breaks: [[6000, 200_000]] } });
   assert.ok(game.run(40_000, () => game.over));
@@ -526,4 +537,27 @@ test('a friend gives a place, what their hand did and a few keys, and nothing el
   game.run(500);
   assert.ok(!answers.some((one) => /Mallory/.test(one)), 'a stranger hears nothing');
   assert.ok(!game.seats.Juno.ended && !game.seats.Juno.said.slice(before).some((c) => c.c === 'clear'));
+});
+
+test('a hand of another game counts for nothing, and none reaches beyond the screen', async () => {
+  const game = await pong({ hands: quiet });
+  game.run(3000);
+  const core = game.cores.Juno;
+  const call = core.call.bind(core);
+  const places = [];
+  core.call = (asked) => { if (asked.do === 'pointer' && asked.who === 'Maya') places.push(asked.at); return call(asked); };
+  const hand = (id, n, x, y) => game.ends.Juno.hear({ type: 'moment', say: 'game', id, k: 'hand', n, x, y }, 'Maya');
+  hand('game-2', 1e6, 0.2, 0.9);
+  assert.deepEqual(places, []);
+  hand('game-1', 1e6, 7, -3);
+  assert.deepEqual(places, [[1440, 0]]);
+});
+
+test('sea pong: whoever started is the crab and the friend the octopus, on both screens', async () => {
+  const game = await openGame({ data, row: moments['sea-pong'], hands: quiet, line: LINES.usual });
+  game.run(4000);
+  for (const [name, seat] of Object.entries(game.seats)) {
+    const paddles = [...seat.things.views(seat.now).list].map((one) => one.thing).filter((one) => /paddle$/.test(one.thing)).map((one) => `${one.thing} ${one.name}`).sort();
+    assert.deepEqual(paddles, ['Juno-paddle 🦀', 'Maya-paddle 🐙'], `${name}'s screen`);
+  }
 });

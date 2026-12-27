@@ -23,6 +23,7 @@ import WebKit
     var hushes: [(piece: Int?, at: Double)] = []
     var told: [(word: String, body: [String: Any])] = []
     var apps: [[String: Any]] = []
+    var sent: [(message: [String: Any], lane: String, to: String?)] = []
     var drawn: [(ms: Double, cold: Bool)] = []
 
     /// A place for windows that no display reaches.
@@ -71,7 +72,8 @@ import WebKit
             hush: { [unowned self] in hushes.append(($0, ProcessInfo.processInfo.systemUptime)) },
             say: { _, _, _ in },
             app: { [unowned self] in apps.append($0) },
-            told: { [unowned self] in told.append(($0, $1)) })
+            told: { [unowned self] in told.append(($0, $1)) },
+            send: { [unowned self] in sent.append(($0, $1, $2)) })
         stage = MomentStage(files: root, own: root.deletingLastPathComponent().appendingPathComponent("my-own"), host: host, mac: mac)
         stage.waits = waits
         stage.ownOnly = ownOnly
