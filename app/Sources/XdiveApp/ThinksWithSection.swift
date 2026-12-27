@@ -42,7 +42,8 @@ struct ThinksWith: Decodable, Equatable {
         func keyToDelete(remaining: [Own]) -> String? {
             guard has_key == true else { return nil }
             let account = BrainLaunch.keyAccount(ofServer: id)
-            return remaining.contains { BrainLaunch.keyAccount(ofServer: $0.id) == account } ? nil : account
+            // The list can still be the one from before the removal, when asking for a new one failed.
+            return remaining.contains { $0.id != id && BrainLaunch.keyAccount(ofServer: $0.id) == account } ? nil : account
         }
     }
 

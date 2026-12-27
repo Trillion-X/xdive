@@ -131,6 +131,7 @@ import Testing
         #expect(server.keyToDelete(remaining: [other]) == nil)
         other.id = "own-other"
         #expect(server.keyToDelete(remaining: [other]) == "BYO_API_KEY_OWN_STUDIO_MAC")
+        #expect(server.keyToDelete(remaining: [server, other]) == "BYO_API_KEY_OWN_STUDIO_MAC", "a list from before the removal")
     }
 
     @Test func addingAnEngineNeverReplacesOneWithASimilarName() async throws {
