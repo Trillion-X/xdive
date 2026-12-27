@@ -86,16 +86,7 @@ public struct BuddyView: View {
                 return 0.0
             }
         }()
-        let bands: [Double] = {
-            if state == .listening && !micBands.isEmpty {
-                return micBands.map(LivingSignalMath.clamp01)
-            }
-            guard level > 0 else { return Array(repeating: 0.0, count: 12) }
-            return (0..<12).map { i in
-                let spread = 1.0 - abs(Double(i) - 5.5) / 6.5
-                return LivingSignalMath.clamp01(level * (0.65 + 0.35 * spread))
-            }
-        }()
+        let bands = state == .listening && !micBands.isEmpty ? micBands.map(LivingSignalMath.clamp01) : BuddyModel.fallbackBands(for: level)
         ZStack {
             if let b = burst, b < 0.6 {
                 Circle()
@@ -229,14 +220,16 @@ public struct VoiceWaveView: View {
 /// re-evaluate the outer overlay or its drag gesture.
 public struct FloatingListeningWaveView: View {
     @ObservedObject public var meter: AudioSignalMeter
+    public var width: CGFloat
 
-    public init(meter: AudioSignalMeter) {
+    public init(meter: AudioSignalMeter, width: CGFloat = 84) {
         self.meter = meter
+        self.width = width
     }
 
     public var body: some View {
         VoiceWaveView(level: meter.level, bands: meter.bands)
-            .frame(width: 84, height: 22)
+            .frame(width: width, height: 22)
     }
 }
 
@@ -253,191 +246,134 @@ private struct PillFace: View {
     }
 }
 
-/// The faces of those who hear you, three at most.
-private struct HearersFaces: View {
+/// The one piece that says who hears the person, in its two places: on the sole listener's cursor card,
+/// or at the pill's place when no such cursor can be seen.
+struct HearingBar: View {
+    static let width: CGFloat = 352
+    static let cursorWidth: CGFloat = 376
     let hears: BuddyModel.Hears
+    let meter: AudioSignalMeter
+    var spoken: BuddyModel.Speech? = nil, onCursor = false
+    let onStop: () -> Void, onTalk: () -> Void
+    var onActionFrame: ((CGRect) -> Void)? = nil
+
+    static func color(for reach: BuddyModel.Hears.Reach) -> Color {
+        reach == .open ? Theme.Palette.ink : reach == .busy ? Theme.Palette.hold : reach == .noAnswer ? Theme.Palette.cutaway : Theme.Palette.ink2
+    }
 
     var body: some View {
-        if !hears.isOpen {
-            Image(systemName: "mic.slash.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.Palette.ink).frame(width: 24, height: 24).accessibilityHidden(true)
-        } else if hears.who.isEmpty {
-            PillFace(id: nil).frame(width: 24, height: 24)
-        } else {
-            HStack(spacing: -7) { ForEach(hears.who.prefix(3), id: \.self) { LivingActorAvatar(actorId: $0, size: 24) } }
+        let status = Text(verbatim: onCursor ? hears.onCursor : hears.words)
+            .font(onCursor ? .system(size: 12, weight: .semibold) : Theme.Typography.headline)
+            .foregroundStyle(Self.color(for: hears.reach)).lineLimit(1)
+            .fixedSize(horizontal: onCursor, vertical: false)
+            .contentTransition(Theme.Motion.reduce ? .opacity : .interpolate)
+        let row = HStack(spacing: onCursor ? 6 : 8) {
+            if !onCursor, hears.isOpen { FloatingListeningWaveView(meter: meter); Spacer(minLength: 0) }
+            status
+            if onCursor, hears.isOpen { FloatingListeningWaveView(meter: meter, width: 48) }
+            if !onCursor { faces }
+            action
         }
+        if onCursor {
+            row
+        } else {
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            VStack(spacing: 0) {
+                if let spoken { Self.speech(spoken, inset: 10).transition(.opacity.animation(Theme.Motion.snappy)) }
+                row.padding(.horizontal, 6).frame(height: 36)
+            }
+            .frame(width: hears.isOpen ? Self.width : nil)
+            .modifier(LiquidOverlaySurface(shape: shape, material: .ultraThinMaterial, radius: 18))
+            .contentShape(shape).fixedSize()
+            .accessibilityElement(children: .combine).accessibilityLabel(spoken?.label ?? hears.words)
+        }
+    }
+
+    @ViewBuilder private var faces: some View {
+        if !hears.isOpen { Image(systemName: "mic.slash.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.Palette.ink).frame(width: 24, height: 24).accessibilityHidden(true) }
+        else if hears.who.isEmpty { PillFace(id: nil).frame(width: 24, height: 24) }
+        else { HStack(spacing: -7) { ForEach(hears.who.prefix(3), id: \.self) { LivingActorAvatar(actorId: $0, size: 24) } } }
+    }
+
+    @ViewBuilder private var action: some View {
+        Group {
+            if hears.isOpen {
+                Button(action: onStop) { Self.stopGlyph(side: 24) }.buttonStyle(.plain).accessibilityLabel("Stop listening")
+            } else {
+                Button("Talk", action: onTalk).buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { g in onCursor ? g.frame(in: .named("cursorCard")) : .zero } action: { if !$0.isEmpty { onActionFrame?($0) } }
+    }
+
+    static func stopGlyph(side: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(Theme.Palette.ink.opacity(0.85))
+            .frame(width: 6.5, height: 6.5).frame(width: side, height: side).contentShape(Rectangle())
+    }
+
+    @ViewBuilder static func speech(_ line: BuddyModel.Speech, inset: CGFloat = 0) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            if let id = line.face { LivingActorAvatar(actorId: id, size: 24) }
+            else { Image(systemName: "person.fill").font(Theme.Typography.title).foregroundStyle(Theme.Palette.ink2).frame(width: 24, height: 24) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: line.name).font(Theme.Typography.headline).lineLimit(1)
+                if !line.words.isEmpty { Text(verbatim: line.words).font(Theme.Typography.body).foregroundStyle(line.notice == nil ? Theme.Palette.ink : Theme.Palette.ink2).lineLimit(2).truncationMode(.tail).accessibilityHidden(true) }
+                if let missed = line.missed { Text(verbatim: missed).font(Theme.Typography.callout).foregroundStyle(Theme.Palette.cutaway).lineLimit(2) }
+            }
+            .foregroundStyle(Theme.Palette.ink).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, inset).padding(.top, inset > 0 ? 10 : 4).accessibilityHidden(true)
     }
 }
 
-/// While the microphone is open: who hears you, and a living wave. Otherwise shows a compact living wave when listening (zero redundant "Listening" text),
-/// a clean resume-talking waveform action when paused, or calm state text + quiet stop control while working/thinking.
+/// Compact companion status capsule when the companion itself is listening, paused, thinking, working, done or errored.
 public struct LabelPill: View {
     public static let pausedResumeSymbol = "waveform"
+    public let state: BuddyState, text: String
+    public var time: Double = 0, micLevel: Double = 0, micBands: [Double] = [], audioMeter: AudioSignalMeter? = nil
+    public var actor: ActorSeen?, speakerName: String? = nil, speakerVerified: Bool = false
+    public var onStop: () -> Void, onResume: (() -> Void)?
 
-    public let state: BuddyState
-    public let text: String
-    public var time: Double = 0
-    public var micLevel: Double = 0
-    public var micBands: [Double] = []
-    public var audioMeter: AudioSignalMeter? = nil
-    public var actor: ActorSeen?
-    public var speakerName: String? = nil
-    public var speakerVerified: Bool = false
-    public var hears: BuddyModel.Hears? = nil
-    var spoken: BuddyModel.Speech?
-    public var onStop: () -> Void
-    public var onResume: (() -> Void)?
-
-    public init(
-        state: BuddyState,
-        text: String,
-        time: Double = 0,
-        micLevel: Double = 0,
-        micBands: [Double] = [],
-        audioMeter: AudioSignalMeter? = nil,
-        actor: ActorSeen? = nil,
-        speakerName: String? = nil,
-        speakerVerified: Bool = false,
-        hears: BuddyModel.Hears? = nil,
-        spoken: BuddyModel.Speech? = nil,
-        onStop: @escaping () -> Void,
-        onResume: (() -> Void)? = nil
-    ) {
-        self.state = state
-        self.text = text
-        self.time = time
-        self.micLevel = micLevel
-        self.micBands = micBands
-        self.audioMeter = audioMeter
-        self.actor = actor
-        self.speakerName = speakerName
-        self.speakerVerified = speakerVerified
-        self.hears = hears
-        self.spoken = spoken
-        self.onStop = onStop
-        self.onResume = onResume
+    public init(state: BuddyState, text: String, time: Double = 0, micLevel: Double = 0, micBands: [Double] = [],
+                audioMeter: AudioSignalMeter? = nil, actor: ActorSeen? = nil, speakerName: String? = nil,
+                speakerVerified: Bool = false, onStop: @escaping () -> Void, onResume: (() -> Void)? = nil) {
+        (self.state, self.text, self.time, self.micLevel, self.micBands) = (state, text, time, micLevel, micBands)
+        (self.audioMeter, self.actor, self.speakerName, self.speakerVerified, self.onStop, self.onResume) = (audioMeter, actor, speakerName, speakerVerified, onStop, onResume)
     }
 
     var resolvedText: String {
-        if let hears { return hears.words }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let line = trimmed.isEmpty ? state.word : trimmed
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines), line = trimmed.isEmpty ? state.word : trimmed
         guard let actor else { return line }
-        let name = ActiveActors.shortName(for: actor.name)
         let words = line.dropFirst().first?.isLowercase == true ? line.prefix(1).lowercased() + line.dropFirst() : line
-        return "\(name): \(words)"
-    }
-
-    private func speaker(_ line: BuddyModel.Speech) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            if let id = line.face {
-                LivingActorAvatar(actorId: id, size: 24)
-            } else {
-                Image(systemName: "person.fill").font(Theme.Typography.title)
-                    .foregroundStyle(Theme.Palette.ink2).frame(width: 24, height: 24)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: line.name).font(Theme.Typography.headline).lineLimit(1)
-                if !line.words.isEmpty {
-                    Text(verbatim: line.words).font(Theme.Typography.body)
-                        .foregroundStyle(line.notice == nil ? Theme.Palette.ink : Theme.Palette.ink2)
-                        .lineLimit(2).truncationMode(.tail).accessibilityHidden(true)
-                }
-                if let missed = line.missed {
-                    Text(verbatim: missed).font(Theme.Typography.callout).lineLimit(2)
-                }
-            }
-            .foregroundStyle(Theme.Palette.ink)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 10).padding(.top, 10)
-        .accessibilityHidden(true)
+        return "\(ActiveActors.shortName(for: actor.name)): \(words)"
     }
 
     public var body: some View {
-        let radius: CGFloat = hears != nil ? 18 : state == .listening ? 15 : 14
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        VStack(spacing: 0) {
-            if let spoken { speaker(spoken).transition(.opacity.animation(Theme.Motion.snappy)) }
-            controls
-        }
-        .frame(width: hears?.isOpen == true ? 352 : nil)
-        .modifier(LiquidOverlaySurface(shape: shape, material: .ultraThinMaterial, radius: radius))
-        .contentShape(shape)
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(spoken?.label ?? (actor == nil && hears == nil ? "xdive, \(resolvedText)" : resolvedText))
-    }
-
-    @ViewBuilder private var controls: some View {
-        let reduce = Theme.Motion.reduce
-        let level = LivingSignalMath.clamp01(micLevel)
-        let bands: [Double] = {
-            if !micBands.isEmpty {
-                return micBands.map(LivingSignalMath.clamp01)
-            }
-            guard level > 0 else { return Array(repeating: 0.0, count: 12) }
-            return (0..<12).map { i in
-                let spread = 1.0 - abs(Double(i) - 5.5) / 6.5
-                return LivingSignalMath.clamp01(level * (0.65 + 0.35 * spread))
-            }
-        }()
-
+        let radius: CGFloat = state == .listening ? 15 : 14, shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let bands = micBands.isEmpty ? BuddyModel.fallbackBands(for: LivingSignalMath.clamp01(micLevel)) : micBands.map(LivingSignalMath.clamp01)
         HStack(spacing: 8) {
-            if hears == nil { PillFace(id: actor?.id) }
+            PillFace(id: actor?.id)
             if state == .listening {
                 if speakerVerified {
                     Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.Palette.landed)
                         .accessibilityLabel(speakerName.map { "Verified voice: \($0)" } ?? "Verified voice")
                 }
-                if let audioMeter {
-                    FloatingListeningWaveView(meter: audioMeter)
-                } else {
-                    CenterWaveView(
-                        signal: bands,
-                        accent: Theme.Palette.canopy,
-                        active: true,
-                        compact: true,
-                        time: time,
-                        reduceMotion: reduce
-                    )
-                    .frame(width: 84, height: 22)
-                }
-            } else if hears == nil {
-                labelText
-            }
-            if let hears {
-                if hears.isOpen { Spacer(minLength: 0) }
-                Text(verbatim: hears.words).font(Theme.Typography.headline).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-                    .contentTransition(reduce ? .opacity : .interpolate)
-                HearersFaces(hears: hears)
-            }
-            if hears?.isOpen == false {
-                Button("Talk") { (onResume ?? onStop)() }.buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
-            } else if state == .paused {
+                if let audioMeter { FloatingListeningWaveView(meter: audioMeter) }
+                else { CenterWaveView(signal: bands, accent: Theme.Palette.canopy, active: true, compact: true, time: time, reduceMotion: Theme.Motion.reduce).frame(width: 84, height: 22) }
+            } else { labelText }
+            if state == .paused {
                 Button(action: { (onResume ?? onStop)() }) {
-                    Image(systemName: Self.pausedResumeSymbol)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.Palette.canopy)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Resume talking")
-            } else if state != .done && state != .error {  // these have nothing left to stop, and go by themselves
-                Button(action: onStop) {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(Theme.Palette.ink.opacity(0.85))
-                        .frame(width: 6.5, height: 6.5)
-                        .frame(width: hears == nil ? 18 : 24, height: hears == nil ? 18 : 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(hears == nil ? "Stop task" : "Stop listening")
+                    Image(systemName: Self.pausedResumeSymbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.Palette.canopy).frame(width: 20, height: 20).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Resume talking")
+            } else if state != .done && state != .error {
+                Button(action: onStop) { HearingBar.stopGlyph(side: 18) }.buttonStyle(.plain).accessibilityLabel("Stop task")
             }
         }
-        .padding(.leading, hears == nil ? 10 : 6)
-        .padding(.trailing, hears != nil ? 6 : state == .done || state == .error ? 10 : 5)
-        .frame(height: hears != nil ? 36 : state == .listening ? 30 : 28)
+        .padding(.leading, 10).padding(.trailing, state == .done || state == .error ? 10 : 5)
+        .frame(height: state == .listening ? 30 : 28)
+        .modifier(LiquidOverlaySurface(shape: shape, material: .ultraThinMaterial, radius: radius))
+        .contentShape(shape).fixedSize()
+        .accessibilityElement(children: .combine).accessibilityLabel(actor == nil ? "xdive, \(resolvedText)" : resolvedText)
     }
 
     @ViewBuilder var labelText: some View {

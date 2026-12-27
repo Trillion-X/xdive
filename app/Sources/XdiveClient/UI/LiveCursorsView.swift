@@ -8,8 +8,17 @@ struct LiveCursorsView: View {
     @ObservedObject var cursors: LiveCursors
     /// The card you have open to talk to one of them.
     @ObservedObject var talk: ActorHoverGlanceState
+    /// Shared listening state: rendered on the sole visible hearing cursor when present.
+    @ObservedObject var model: BuddyModel
     /// This screen, in the points all screens share.
     let screen: CGRect
+
+    init(cursors: LiveCursors, talk: ActorHoverGlanceState, model: BuddyModel = BuddyModel(), screen: CGRect) {
+        self.cursors = cursors
+        self.talk = talk
+        self.model = model
+        self.screen = screen
+    }
 
     var body: some View {
         if cursors.away != screen { cursorsHere }
@@ -19,11 +28,15 @@ struct LiveCursorsView: View {
         ZStack(alignment: .topLeading) {
             Color.clear
             ForEach(cursors.all.filter { $0.screen == screen }) { cursor in
-                LiveCursorView(cursor: cursor, place: cursor.place, screen: screen, menus: cursors.menus, chosen: talk.isPresented && talk.actor?.id == cursor.actor.id)
+                let hearing = cursor.id == model.hearsCursorID ? model.hears : nil
+                LiveCursorView(cursor: cursor, place: cursor.place, model: model, screen: screen, menus: cursors.menus, chosen: talk.isPresented && talk.actor?.id == cursor.actor.id)
                     .accessibilityElement(children: .combine)
                     .accessibilityAction(named: "Write to \(cursor.name)") { cursors.onTouch?(cursor, .write) }
                     .accessibilityAction(named: "Everything about \(cursor.name)") { cursors.onTouch?(cursor, .everything) }
                     .accessibilityAction(named: cursor.quiet ? "Unmute voice" : "Mute voice") { cursors.toggleVoice(cursor) }
+                    .accessibilityAction(named: hearing?.isOpen == false ? "Talk" : "Stop listening") {
+                        if hearing != nil { cursors.onHearsAction?() }
+                    }
                     .accessibilityHidden(cursor === cursors.you)
             }
             if let more = cursors.more, screen.contains(more.spot.tip) {
@@ -51,6 +64,7 @@ struct LiveCursorsView: View {
 private struct LiveCursorView: View {
     @ObservedObject var cursor: LiveCursor
     @ObservedObject var place: LiveCursor.Place
+    @ObservedObject var model: BuddyModel
     let screen: CGRect
     let menus: [CGRect]
     let chosen: Bool
@@ -63,7 +77,7 @@ private struct LiveCursorView: View {
                 StretchyPointingArmView(geometry: arm.offset(dx: -screen.minX, dy: -screen.minY), accent: look.cursorColour(cursor.colour), actorLabel: cursor.name)
                     .frame(width: screen.width, height: screen.height)
             }
-            LiveCursorFigure(cursor: cursor, chosen: chosen)
+            LiveCursorFigure(cursor: cursor, model: model, chosen: chosen)
                 .transformEffect(PointerShape.pulled(to: place.pull, size: cursor.size))
                 .offset(x: place.tip.x - screen.minX, y: place.tip.y - screen.minY)
                 .acknowledge(place.contact, at: place.tip, on: screen)
@@ -97,6 +111,7 @@ struct BesideMenus: Shape {
 /// What one cursor looks like. It draws around its own tip.
 struct LiveCursorFigure: View {
     @ObservedObject var cursor: LiveCursor
+    var model: BuddyModel? = nil
     var chosen = false
 
     @Environment(\.macLook) private var look
@@ -104,25 +119,37 @@ struct LiveCursorFigure: View {
     var body: some View {
         let card = look.rows(CursorLook.self).sized(cursor.size).card
         let colour = look.cursorColour(cursor.colour)
-        let open = cursor.open || chosen
+        let hears = (model?.hearsCursorID == cursor.id || cursor.isHearing) ? model?.hears : nil
+        let spoken = hears != nil ? model?.spoken : nil
+        let open = cursor.open || chosen || hears != nil
         // Which program it lives in is said with its name. Closed there is only its face, on its own.
         let face = ActorIdentityStack(actorId: cursor.name, size: card.face, status: cursor.status,
                                       provider: cursor.isPerson ? nil : ActiveActors.provider(for: cursor.actor), showsLogos: open,
                                       cutOut: FaceCutOut(card.figure, status: cursor.status, look: look))
         // The face reaches out of its room, so words right beside it stand that much farther away.
         let isBesideWords = (open || cursor.parts.contains(.name)) && (cursor.onLeft || face.badgeCount == 0)
+        let extra = [hears?.onCursor, spoken?.label].compactMap { $0 }.joined(separator: ", ")
         CursorWithCard(
             pointer: cursor.parts.contains(.arrow) ? CursorPointer(colour: colour, plays: cursor.arrow, clicks: cursor.clicks, ringID: cursor.gesture) : nil,
             card: CursorCard(name: cursor.name, word: cursor.displayedWord, says: cursor.says, lines: cursor.displayedLines, past: cursor.displayedPast,
                              open: open, showsName: cursor.parts.contains(.name),
                              faceWidth: cursor.parts.contains(.face) ? face.totalWidth + (isBesideWords ? face.overhang : 0) : 0,
-                             onLeft: cursor.onLeft) {
+                             onLeft: cursor.onLeft, fixedWidth: hears != nil ? HearingBar.cursorWidth : nil,
+                             extraAccessibility: extra.isEmpty ? nil : extra,
+                             trailing: hears.flatMap { h in model.map { m in AnyView(HearingBar(hears: h, meter: m.audioMeter, onCursor: true, onStop: { m.onHangUp?() }, onTalk: { m.onTalk?() }, onActionFrame: { cursor.hearsActionInCard = $0 })) } },
+                             detail: spoken.map { AnyView(HearingBar.speech($0)) }) {
                 face.withFace { $0.plays(cursor.face, light: colour) }.environment(\.livingAvatarStatic, !cursor.awake)
             },
             size: cursor.size,
             here: cursor.here,
             up: cursor.up,
-            onCardSize: { if cursor.cardSize != $0 { cursor.cardSize = $0 } }
+            over: cursor.over,
+            onCardSize: {
+                if cursor.cardSize != $0 {
+                    cursor.cardSize = $0
+                    cursor.staysOnTheScreen(look.rows())
+                }
+            }
         )
         // A new input must be visible even when it interrupts the arrival fade.
         .id(cursor.acting)
