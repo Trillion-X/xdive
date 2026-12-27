@@ -363,6 +363,18 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     }
 }
 
+@Test func closingAConnectionDropsItsOfferEntryAndIgnoresLateAnswers() throws {
+    var ledger = RoomOfferLedger()
+    #expect(try ledger.admit("conn", "sig-1") == .process)
+    ledger.close("conn")
+    ledger.finish("conn", "sig-1", answer: ["sdp_sig": "late"])
+    #expect(ledger.openEntryCount == 0)
+    #expect(ledger.answer("conn", "sig-1") == nil)
+    #expect(throws: RoomOfferLedger.Failure.connectionEnded) {
+        _ = try ledger.admit("conn", "sig-2")
+    }
+}
+
 // MARK: - Sender
 
 @MainActor

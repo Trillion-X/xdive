@@ -188,15 +188,18 @@ struct RoomOfferLedger {
         var answer: [String: Any]?
         var inFlight = false
         var earlier: Set<String> = []
-        var closed = false
     }
 
     private var entries: [String: Entry] = [:]
+    /// Closed connection ids stay for replay rejection (signed offers carry no expiry).
+    private var closed: Set<String> = []
+
+    var openEntryCount: Int { entries.count }
 
     mutating func admit(_ connID: String, _ sig: String) throws -> Verdict {
+        if closed.contains(connID) { throw Failure.connectionEnded }
         var entry = entries[connID] ?? Entry()
         defer { entries[connID] = entry }
-        if entry.closed { throw Failure.connectionEnded }
         if sig == entry.current {
             if entry.answer != nil { return .resend }
             if entry.inFlight { return .busy }
@@ -230,11 +233,8 @@ struct RoomOfferLedger {
     }
 
     mutating func close(_ connID: String) {
-        var entry = entries[connID] ?? Entry()
-        entry.closed = true
-        entry.earlier = []
-        entry.answer = nil
-        entries[connID] = entry
+        entries.removeValue(forKey: connID)
+        closed.insert(connID)
     }
 }
 
@@ -1030,7 +1030,7 @@ public final class RoomVideoSender {
         guard run == self.run else { return }
         if event.name.hasPrefix("webrtc.") {
             // Each person's offers, answers and candidates run in their own ordered queue: a slow person delays nobody else.
-            if let from = event.data["from_actor"] as? String, from != selfID {
+            if let from = event.data["from_actor"] as? String, from != selfID, !refused.contains(from) {
                 personQueues.submit(RoomPersonWork(run: run, event: event), key: from)
             }
             return
@@ -1451,9 +1451,10 @@ public final class RoomVideoSender {
         names[id] = nil
         others.people[id] = nil
         earlyAddresses.forget(id)
+        personQueues.cancel(id)
+        for other in links.values { other.cursor.remove(actor: id) }
         guard let link = links[id] else { return }
         offers.close(link.connectionID)
-        personQueues.cancel(id)
         links.remove(id)
         tellScreens()
         if isGuest { others.gone(id, removed: removed) }
@@ -1773,10 +1774,13 @@ public final class RoomVideoSender {
     /// Someone closed the room. If the two of us are still connected, only their line to the server is gone: the
     /// picture goes on until our own connection ends too. Without this, the Mac goes on calling people who left.
     private func personLeft(_ id: String, session: String?) {
-        guard id != selfID, let link = links[id] else {
+        guard id != selfID else { return }
+        guard let link = links[id] else {
             names[id] = nil
             others.people[id] = nil
             earlyAddresses.forget(id)
+            personQueues.cancel(id)
+            for other in links.values { other.cursor.remove(actor: id) }
             return
         }
         guard link.session == session else { return }

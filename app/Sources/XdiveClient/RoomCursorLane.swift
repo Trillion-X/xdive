@@ -24,6 +24,11 @@ struct RoomCursorLane {
         slots[Whose(actor: actor, type: type)] = Slot(payload: payload, changedAt: now, needsSend: true, repeatDue: true)
     }
 
+    /// Clears everything of a person when they leave.
+    mutating func remove(actor: String) {
+        slots = slots.filter { $0.key.actor != actor }
+    }
+
     /// The payloads to send now: a changed position at once, and the last one again once the person has been quiet.
     mutating func due(now: TimeInterval) -> [String] {
         var out: [String] = []
@@ -31,11 +36,11 @@ struct RoomCursorLane {
             if slot.needsSend {
                 out.append(slot.payload)
                 slot.needsSend = false
+                slots[whose] = slot
             } else if slot.repeatDue, now - slot.changedAt >= Self.quiet {
                 out.append(slot.payload)
-                slot.repeatDue = false
+                slots.removeValue(forKey: whose)
             }
-            slots[whose] = slot
         }
         return out
     }

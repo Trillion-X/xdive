@@ -63,3 +63,12 @@ private final class Work {
     try await Task.sleep(for: .milliseconds(100))
     #expect(work.started == ["first"], "work queued before the cancel still ran")
 }
+
+@MainActor
+@Test func finishedQueuesAreRemoved() async {
+    let work = Work()
+    let queues = RoomKeyedQueues<String> { await work.run($0) }
+    for i in 0..<50 { queues.submit("msg-\(i)", key: "guest-\(i)") }
+    #expect(await roomSettles { work.finished.count == 50 && queues.activeCount == 0 })
+    #expect(queues.activeCount == 0)
+}
