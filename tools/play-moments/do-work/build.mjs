@@ -7,6 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameS
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { madeBy } from './made-by.mjs';
 import { joinPacks } from './moments.mjs';
 
 const tool = fileURLToPath(new URL('..', import.meta.url));
@@ -16,10 +17,10 @@ const only = process.argv[2];
 mkdirSync(built, { recursive: true });
 
 /** Written beside and then moved, so nobody ever reads half a file. */
-function put(name, bytes) {
-  writeFileSync(join(built, `${name}.new`), bytes);
-  renameSync(join(built, `${name}.new`), join(built, name));
-  return `${name}: ${statSync(join(built, name)).size} bytes`;
+function put(name, bytes, folder = built) {
+  writeFileSync(join(folder, `${name}.new`), bytes);
+  renameSync(join(folder, `${name}.new`), join(folder, name));
+  return `${name}: ${statSync(join(folder, name)).size} bytes`;
 }
 
 /** Every table by the name of its file, only its rows. The rows of all packs together are the table `moments`. */
@@ -33,6 +34,7 @@ export function joinData() {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   console.log(put('data.json', JSON.stringify(joinData())));
+  console.log(put('made-by.txt', madeBy(), join(tool, 'pieces')));
   if (only !== 'data') {
     const rust = join(tool, 'do-work/rust');
     // Messages of the libraries inside name the file they come from. Nobody needs to know whose computer that was.
