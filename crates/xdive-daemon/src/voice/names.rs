@@ -29,6 +29,13 @@ fn file() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".xdive").join("names-as-heard.json")
 }
 
+/// A name the ears never made out is in here with nothing beside it until xDive starts again, so it isn't tried after every sentence.
+fn read(file: &[u8]) -> Heard {
+    let mut heard: Heard = serde_json::from_slice(file).unwrap_or_default();
+    heard.values_mut().for_each(|names| names.retain(|_, ways| !ways.is_empty()));
+    heard
+}
+
 fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|word| !word.is_empty()).map(str::to_lowercase).collect()
 }
@@ -44,8 +51,8 @@ impl Names {
     fn heard(&self) -> MutexGuard<'_, Option<Heard>> {
         let mut heard = self.heard.lock().unwrap_or_else(|held| held.into_inner());
         if heard.is_none() {
-            let read = if cfg!(test) { None } else { std::fs::read(file()).ok() };
-            *heard = Some(read.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default());
+            let file = if cfg!(test) { None } else { std::fs::read(file()).ok() };
+            *heard = Some(read(&file.unwrap_or_default()));
         }
         heard
     }
@@ -88,10 +95,8 @@ impl DaemonState {
                     };
                     ways.extend(between(&line.text, before, after).filter(|way| !ways.contains(way)));
                 }
-                if !ways.is_empty() {
-                    eprintln!("[voice] name={name} as_heard={ways:?}");
-                    state.names.keep(&ears, name, ways);
-                }
+                eprintln!("[voice] name={name} as_heard={ways:?}");
+                state.names.keep(&ears, name, ways);
             }
             state.names.listens.store(false, Ordering::Release);
         };
@@ -112,6 +117,17 @@ mod tests {
         assert_eq!(between("What do you think, Bind it?", last.0, last.1).as_deref(), Some("bind it"));
         assert_eq!(between("How far are you?", first.0, first.1), None);
         assert_eq!(between("Something else entirely.", last.0, last.1), None);
+    }
+
+    #[test]
+    fn a_name_nobody_made_out_is_tried_again_after_the_next_start_only() {
+        let names = Names::default();
+        names.keep("ultra", "Xyrr", Vec::new());
+        assert!(names.heard().as_ref().is_some_and(|all| all["ultra"].contains_key("Xyrr")));
+        assert!(names.as_heard("Xyrr").is_empty());
+        let next = read(br#"{"ultra":{"Kero":["cairo"],"Xyrr":[]}}"#);
+        assert_eq!(next["ultra"].keys().collect::<Vec<_>>(), ["Kero"]);
+        assert!(read(b"").is_empty() && read(b"broken").is_empty());
     }
 
     #[test]
