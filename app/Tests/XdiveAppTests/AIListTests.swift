@@ -539,6 +539,21 @@ import XdiveCore
         #expect(!list.stepBack(), "then the menu may close")
     }
 
+    @Test func oneWhoseProgramIsClosedSleepsUntilItHearsThem() {
+        var ann = people("ann")[0]
+        func sleeps(picked: Bool = false, hears: Bool = false) -> Bool {
+            var ai = AIInList(key: "ai:ann", actor: ann, face: ann.id)
+            (ai.isPicked, ai.hears) = (picked, hears)
+            return ai.rests
+        }
+        ann.atWork = false
+        #expect(sleeps() && !sleeps(picked: true), "it is here, so whoever picks it has its ear")
+        ann.rests = true
+        #expect(sleeps() && sleeps(picked: true) && !sleeps(picked: true, hears: true))
+        (ann.rests, ann.atWork) = (false, true)
+        #expect(!sleeps() && !sleeps(picked: true), "woken, it is at work before its program is here")
+    }
+
     /// Nova, six helpers it started, and two others.
     private var withHelpers: [ActorSeen] {
         var ais = people("ann", "Nova", "bo", "h1", "h2", "h3", "h4", "h5", "h6")

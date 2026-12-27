@@ -17,7 +17,7 @@ pub mod order;
 mod sqlite;
 
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -643,6 +643,11 @@ impl Lists {
         let inside = list.map(|list| format!("\n{list}\n")).unwrap_or_default();
         let found = self.db.run("SELECT n FROM steps WHERE whose = ?1 AND (?2 = '' OR instr(lists, ?2) > 0) ORDER BY n DESC LIMIT 1", &[whose, &inside]).ok()?;
         found.first()?.first()?.parse().ok()
+    }
+
+    /// The keys that are pinned in any list, each once.
+    pub fn pinned(&self) -> BTreeSet<&str> {
+        self.lists.values().flat_map(|list| list.rows.values()).filter(|row| row.pinned).filter_map(|row| row.key.as_deref()).collect()
     }
 
     /// Follows keys that changed, in one list or in all. A row stays where it is, and two rows of what turned out to be

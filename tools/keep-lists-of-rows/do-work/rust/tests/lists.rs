@@ -249,8 +249,10 @@ fn pins_come_first_and_go_back() {
     assert_eq!(here.reads(), ["b*", "c*", "a"]);
     here.call("move", json!({ "row": "ai:b", "after": "ai:a" }));
     assert_eq!(here.reads(), ["c*", "a", "b"]);
+    assert_eq!(here.lists.pinned().into_iter().collect::<Vec<_>>(), ["ai:c"]);
     here.call("pin", json!({ "row": "ai:c", "pinned": false }));
     assert_eq!(here.reads(), ["a", "b", "c"]);
+    assert!(here.lists.pinned().is_empty());
 }
 
 #[test]

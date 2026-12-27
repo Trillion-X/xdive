@@ -381,6 +381,59 @@ import Testing
         #expect(list.listening.isEmpty && desk.isListening == false)
     }
 
+    /// Once picked, always there: the service keeps whom they picked, and the app asks for it when it starts.
+    @Test func whoeverWasPickedIsStillPickedWhenXdiveStartsAgain() async throws {
+        func starts(keeping picked: [String], pressing key: String? = nil) async throws -> (list: AIList, told: [[String]]) {
+            let desk = desk(), list = desk.state.aiList
+            var told: [[String]] = [], isAsked = false
+            desk.state.controlSocketSend = { _, request, _ in
+                if let ids = request["targeted_actor_ids"] as? [String] { told.append(ids) }
+                guard request["op"] as? String == "get_targeted_actors" else { return ["ok": true] }
+                isAsked = true
+                return ["ok": true, "picked": picked]
+            }
+            if let key { list.press(ai: key) }
+            desk.connects()
+            for _ in 0 ..< 100 where !isAsked && key == nil { try await Task.sleep(for: .milliseconds(10)) }
+            try await Task.sleep(for: .milliseconds(50))
+            return (list, told)
+        }
+        #expect(try await starts(keeping: ["t3:ada"]).list.picked == ["ai:t3:ada"], "she may still be asleep, or not here yet")
+        #expect(try await starts(keeping: []).list.whoHears == .everybody)
+        #expect(try await starts(keeping: ["t3:ada"], pressing: "ai:kai").list.picked == ["ai:kai"], "what they press counts more")
+        let gone = try await starts(keeping: ["nobody"])
+        #expect(gone.list.whoHears == .everybody && gone.told == [[]], "the list says everybody, and so does the service")
+    }
+
+    @Test func aChoiceTheServiceMovedIsMovedInTheListToo() {
+        let desk = desk(), list = desk.state.aiList
+        list.know(desk.state.actors)
+        list.hears(["ai:ada"])
+        func moves(to keys: [String]) { desk.state.handleCoordinatorActivityEvent(type: "picked:changed", payload: ["picked": keys]) }
+        moves(to: ["t3:new"])
+        #expect(list.picked == ["ai:t3:new"], "the chat that goes on where Ada left off, also before its row is here")
+        moves(to: [])
+        #expect(list.picked == ["ai:t3:new"], "nobody would be everybody")
+        list.press(ai: "ai:kai")
+        moves(to: ["t3:new"])
+        #expect(list.picked == ["ai:kai"], "they have just pressed somebody else")
+    }
+
+    @Test func oneThatRestsIsNotAmongEverybody() async throws {
+        let desk = desk(), state = desk.state
+        let rows: [[String: Any]] = [["id": "t3:ada", "name": "Ada", "canonical_key": "t3:ada", "rests": true, "at_work": false], ["id": "kai", "name": "Kai", "on_call": true]]
+        state.actors = AppState.parseActors(from: rows)
+        #expect(state.actors.map(\.rests) == [true, nil])
+        func says(_ hears: BuddyModel.Hears?, at: SourceLocation = #_sourceLocation) async throws {
+            for _ in 0 ..< 100 where state.overlay.model.hears != hears { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(state.overlay.model.hears == hears, sourceLocation: at)
+        }
+        state.aiList.hears(["ai:t3:ada"])
+        try await says(.init(who: ["t3:ada"], words: "Ada hears you"))
+        state.aiList.letGo()
+        try await says(.init(who: ["kai"], words: "Kai hears you"))
+    }
+
     @Test func whoHearsYouStandsOnTheScreenForAsLongAsTheMicrophoneIsOpen() async throws {
         let desk = desk()
         let state = desk.state, list = state.aiList, pill = state.overlay.model

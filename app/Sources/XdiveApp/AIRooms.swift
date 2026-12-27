@@ -57,8 +57,9 @@ struct AIInList: Identifiable, Equatable {
         return rows.label == nil ? nil : rows.title
     }
 
-    /// Nothing goes on there, as far as anybody can tell.
-    var rests: Bool { actor.atWork == false && !actor.speaking && !needs && !isPicked }
+    /// Nothing goes on there, as far as anybody can tell. One whose program is closed sleeps when it is picked, too, and opens its eyes as soon
+    /// as it hears them.
+    var rests: Bool { !actor.speaking && !needs && (actor.rests == true ? !hears : actor.atWork == false && !isPicked) }
 
 }
 

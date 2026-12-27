@@ -2318,6 +2318,7 @@ final class AppState: ObservableObject {
             Task { @MainActor [weak self] in
                 await self?.refreshPendingDecisions()
                 await self?.refreshActors()
+                await self?.bringBackWhomTheyPicked()
                 await self?.partyPresence.refresh()
                 self?.holdStickers()
                 _ = await self?.refreshDropsInbox()
@@ -2829,6 +2830,13 @@ final class AppState: ObservableObject {
                 if !called.isEmpty, !aiList.wasPressed(within: began) { aiList.hears(called.map(\.key)) }
             }
 
+        case "picked:changed":
+            // Another chat goes on where the one they had picked left off, and nobody pressed anything for it.
+            MainActor.assumeIsolated {
+                let keys = Self.inList(payload["picked"])
+                if !keys.isEmpty, !aiList.wasPressed(within: 2) { aiList.hears(keys) }
+            }
+
         case "chime:event":
             triggerSoundCue(SoundCueEvent((payload["event"] as? String) ?? ""), forActorID: payload["actor_id"] as? String)
 
@@ -2901,6 +2909,19 @@ final class AppState: ObservableObject {
         default:
             break
         }
+    }
+
+    /// Lasting keys, as the list of AIs has them.
+    private static func inList(_ picked: Any?) -> [String] { (picked as? [String] ?? []).map { "ai:" + $0 } }
+
+    /// Whoever was picked when xdive closed is still picked: the service keeps them. What they have pressed since counts more.
+    @MainActor private func bringBackWhomTheyPicked() async {
+        func isUntouched() -> Bool { aiList.whoHears == .everybody && !aiList.wasPressed(within: .infinity) }
+        guard isUntouched(), let kept = try? await controlSocketSend(controlSocketPath, ["op": "get_targeted_actors"], 4.0), isUntouched() else { return }
+        let keys = Self.inList(kept["picked"])
+        guard keys == ["ai:nobody"] else { return keys.isEmpty ? () : aiList.hears(keys) }
+        // Whoever they had picked is gone for good. The list begins with everybody, so that is who hears them.
+        _ = try? await controlSocketSend(controlSocketPath, PopoverView.syncTargetedActorsPayload([]), 4.0)
     }
 
     /// Those whom the service names, the way the list of AIs knows them.
@@ -3121,7 +3142,8 @@ final class AppState: ObservableObject {
                     character: character,
                     parent: row["parent"] as? String,
                     connections: row["connections"] as? [String],
-                    atWork: row["at_work"] as? Bool
+                    atWork: row["at_work"] as? Bool,
+                    rests: row["rests"] as? Bool
                 )
             )
         }
@@ -4074,8 +4096,8 @@ final class AppState: ObservableObject {
         // Whoever is here now, and not whom the menu showed last: it may never have been open.
         let here = hereByKey, keys = aiList.listening.isEmpty ? aiList.hearers(among: Set(here.map(\.key))) : aiList.listening
         // With nobody chosen the only AI there is has it, or whoever listens all the time. A choice with nobody in it is for nobody.
-        let chats = here.filter { $0.actor.harnessKind != "stream" }, isLive = voiceCaptureMode == .liveDuplex
-        let anybody = aiList.whoHears != .everybody ? [] : isLive ? here : chats.count == 1 ? chats : []
+        let awake = here.filter { $0.actor.rests != true }, chats = awake.filter { $0.actor.harnessKind != "stream" }, isLive = voiceCaptureMode == .liveDuplex
+        let anybody = aiList.whoHears != .everybody ? [] : isLive ? awake : chats.count == 1 ? chats : []
         let who = (keys.isEmpty ? anybody : here.filter { keys.contains($0.key) }).map(\.actor)
         if let words = ActiveActors.hearYou(who.map(\.name)) { return .init(who: who.map(\.id), words: words) }
         return .init(words: isLive || here.isEmpty ? "xDive hears you" : "Say a name")

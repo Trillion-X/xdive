@@ -753,6 +753,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var connections: [String]?
     /// Whether it is working right now, or resting. Nil when nobody can tell.
     public var atWork: Bool?
+    /// Its program is closed, and it stands there because they picked or pinned it. It wakes up when they speak.
+    public var rests: Bool?
     /// Joined locally from the activity and decision feeds. These never travel in an actor record.
     public var activity: AIAtWork? = nil
     public var question: String? = nil
@@ -788,6 +790,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         case parent
         case connections
         case atWork = "at_work"
+        case rests
     }
 
     /// Resolved call status: explicit `on_call` when provided by the brain, else inferred from live socket id or speech.
@@ -825,7 +828,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         character: String? = nil,
         parent: String? = nil,
         connections: [String]? = nil,
-        atWork: Bool? = nil
+        atWork: Bool? = nil,
+        rests: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -856,6 +860,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.parent = parent
         self.connections = connections?.sorted()
         self.atWork = atWork
+        self.rests = rests
     }
 
     public init(from decoder: Decoder) throws {
@@ -889,6 +894,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.parent = try c.decodeIfPresent(String.self, forKey: .parent)
         self.connections = try c.decodeIfPresent([String].self, forKey: .connections)?.sorted()
         self.atWork = try c.decodeIfPresent(Bool.self, forKey: .atWork)
+        self.rests = try c.decodeIfPresent(Bool.self, forKey: .rests)
     }
 }
 

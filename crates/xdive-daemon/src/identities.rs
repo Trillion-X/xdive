@@ -595,9 +595,11 @@ CREATE TABLE IF NOT EXISTS spawned_peers_store (
     updated_at_ms      INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS picked_store (
-    place              INTEGER PRIMARY KEY,
-    payload_json       TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS counted_on (
+    how                TEXT NOT NULL,
+    place              INTEGER NOT NULL,
+    payload_json       TEXT NOT NULL,
+    PRIMARY KEY (how, place)
 );
 
 CREATE INDEX IF NOT EXISTS idx_peer_identities_active_name
@@ -1619,30 +1621,35 @@ impl IdentityStore {
         self.conn.lock().unwrap().exec_batch(&format!("UPDATE peer_identities SET created_at_ms = {at_ms} WHERE canonical_key = '{key}'")).unwrap();
     }
 
-    /// Whom the person talks with, in the order they were picked.
-    pub fn save_picked(&self, picked: &[impl serde::Serialize]) {
+    /// Whom the person counts on, in their order. `how`: "picked" or "pinned".
+    pub fn save_counted_on(&self, how: &str, who: &[impl serde::Serialize]) {
         let Ok(conn) = self.conn.lock() else { return };
         let saved = Self::together(&conn, || {
-            conn.exec_batch("DELETE FROM picked_store;")?;
-            for (place, one) in picked.iter().enumerate() {
-                let stmt = conn.prepare("INSERT INTO picked_store (place, payload_json) VALUES (?1, ?2)")?;
-                stmt.bind_i64(1, place as i64)?;
-                stmt.bind_text(2, &serde_json::to_string(one).map_err(|e| e.to_string())?)?;
+            let gone = conn.prepare("DELETE FROM counted_on WHERE how = ?1")?;
+            gone.bind_text(1, how)?;
+            gone.step()?;
+            for (place, one) in who.iter().enumerate() {
+                let stmt = conn.prepare("INSERT INTO counted_on (how, place, payload_json) VALUES (?1, ?2, ?3)")?;
+                stmt.bind_text(1, how)?;
+                stmt.bind_i64(2, place as i64)?;
+                stmt.bind_text(3, &serde_json::to_string(one).map_err(|e| e.to_string())?)?;
                 stmt.step()?;
             }
             Ok(())
         });
         if let Err(problem) = saved {
-            eprintln!("xdive-daemon: whom the person picked isn't saved: {problem}");
+            eprintln!("xdive-daemon: whom the person {how} isn't saved: {problem}");
         }
     }
 
-    pub fn load_picked(&self) -> Vec<Value> {
+    pub fn load_counted_on(&self, how: &str) -> Vec<Value> {
         let Ok(conn) = self.conn.lock() else { return Vec::new() };
-        let Ok(stmt) = conn.prepare("SELECT payload_json FROM picked_store ORDER BY place") else { return Vec::new() };
+        let Ok(stmt) = conn.prepare("SELECT payload_json FROM counted_on WHERE how = ?1 ORDER BY place") else { return Vec::new() };
         let mut out = Vec::new();
-        while let Ok(true) = stmt.step() {
-            out.extend(serde_json::from_str::<Value>(&stmt.col_text(0)).ok());
+        if stmt.bind_text(1, how).is_ok() {
+            while let Ok(true) = stmt.step() {
+                out.extend(serde_json::from_str::<Value>(&stmt.col_text(0)).ok());
+            }
         }
         out
     }

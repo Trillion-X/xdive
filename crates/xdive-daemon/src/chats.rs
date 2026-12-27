@@ -1425,6 +1425,10 @@ mod tests {
         state.set_targeted_actors(json!({ "actor_ids": who }).as_object().unwrap()).unwrap()["targeted_actor_ids"].take()
     }
 
+    fn organize(state: &DaemonState, op: &str, args: Value) -> Value {
+        crate::socket::dispatch_op(state, op, args.as_object().unwrap(), None, None).unwrap_or_else(|e| panic!("{op}: {}", e.message()))
+    }
+
     /// The program that wakes the chats of T3, also on a computer without it. Nothing here runs it.
     fn t3_is_installed() {
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -1509,8 +1513,45 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_chat_that_rests_stays_in_the_list_while_they_talk_with_somebody_else() {
+        t3_is_installed();
+        let dir = std::env::temp_dir().join(format!("xdive-chats-pinned-{}-{}", std::process::id(), now_epoch_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = state_in(&dir);
+        let [pinned, other] = ["mcp_rust_1a_900841", "mcp_rust_1b_900842"];
+        connect(&state, pinned, t3("thread-1", "s1"));
+        connect(&state, other, t3("thread-2", "s2"));
+        pick(&state, &[other]);
+        let row = |state: &DaemonState| list(state).into_iter().find(|row| row["canonical_key"] == "t3:thread-1");
+        let name = row(&state).unwrap()["name"].clone();
+        state.leave_the_list(pinned);
+        assert_eq!(row(&state), None, "nobody counts on it");
+        connect(&state, pinned, t3("thread-1", "s1"));
+        organize(&state, "lists_pin", json!({ "row": "ai:t3:thread-1" }));
+        list(&state);
+        state.leave_the_list(pinned);
+        let is = |state: &DaemonState, rests: bool| {
+            let row = row(state).unwrap();
+            assert_eq!((&row["name"], &row["rests"], &row["at_work"]), (&name, &json!(rests), &json!(!rests)), "{row}");
+        };
+        is(&state, true);
+        assert_eq!(state.targeted_actor_ids_snapshot(), [other], "they still talk with the other one");
+        assert_eq!(state.listening_actors(None).len(), 1, "what is said to everybody isn't for one that rests");
+        // Its app says that it works before its program is here.
+        state.title_resolver().says_at_work("thread-1", true);
+        is(&state, false);
+        state.title_resolver().says_at_work("thread-1", false);
+        let state = state_in(&dir);
+        state.title_resolver().says_at_work("thread-1", false);
+        is(&state, true);
+        organize(&state, "lists_pin", json!({ "row": "ai:t3:thread-1", "pinned": false }));
+        assert_eq!(row(&state), None);
+    }
+
+    #[test]
     fn a_chat_that_took_the_name_of_a_picked_one_that_rests_is_picked() {
         let state = state("took-the-name");
+        let (_, events) = state.subscribe_ws();
         let [handed, picked, older, helper, claims] = ["mcp_rust_1a_900821", "mcp_rust_1b_900822", "mcp_rust_1c_900823", "mcp_rust_1d_900824", "mcp_rust_1e_900825"];
         connect(&state, handed, t3("thread-1", "s1"));
         let name = list(&state)[0]["name"].clone();
@@ -1526,7 +1567,9 @@ mod tests {
         for (key, at_ms) in [("t3:thread-3", 1_000), ("t3:thread-2", 2_000), ("t3:thread-1", 3_000)] {
             state.identities().began(key, at_ms);
         }
-        pick(&state, &[picked]);
+        assert_eq!(state.set_targeted_actors(json!({ "actor_ids": [picked] }).as_object().unwrap()).unwrap()["picked"], json!(["t3:thread-2"]));
+        organize(&state, "lists_pin", json!({ "row": "ai:t3:thread-2" }));
+        let moved = || events.try_iter().filter_map(|text| serde_json::from_str::<Value>(&text).ok()).filter(|event| event["type"] == "picked:changed").map(|event| event["picked"].clone()).collect::<Vec<_>>();
         leaves(picked);
         let is_here = |id: &str| list(&state).into_iter().find(|row| row["id"] == id && row["name"] == name).unwrap();
         is_here(handed);
@@ -1536,9 +1579,15 @@ mod tests {
         connect(&state, helper, called("thread-2", "s4"));
         assert_eq!(is_here(helper)["parent"], "t3:thread-2");
         assert_eq!(state.targeted_actor_ids_snapshot(), ["t3:thread-2"], "a helper is somebody else");
+        assert!(moved().is_empty(), "the app knows what the person pressed there");
         connect(&state, claims, called("thread-5", "s5"));
         is_here(claims);
         assert_eq!(state.targeted_actor_ids_snapshot(), [claims]);
+        assert_eq!((moved(), &state.get_targeted_actors()["picked"]), (vec![json!(["t3:thread-5"])], &json!(["t3:thread-5"])));
+        let shown = organize(&state, "lists_show", json!({}))["rows"].take();
+        let first = |key: &str| shown.as_array().unwrap().iter().filter(|row| row["key"] == key).map(|row| row["pinned"] == true).collect::<Vec<_>>();
+        assert_eq!((&shown[0]["key"], first("ai:t3:thread-5")), (&json!("ai:t3:thread-5"), vec![true]), "it stands where the other one was pinned: {shown}");
+        assert!(!first("ai:t3:thread-2").contains(&true));
         connect(&state, picked, called("thread-2", "s2"));
         is_here(picked);
         assert_eq!(state.targeted_actor_ids_snapshot(), [claims], "it stays with that one");

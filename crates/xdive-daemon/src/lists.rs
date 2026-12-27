@@ -18,6 +18,7 @@ use crate::state::{DaemonError, DaemonState};
 use keep_lists_of_rows::{Ask, Changed, Lists};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::TryLockError;
 
 pub const CHANGED: &str = "lists:changed";
 const FILE: &str = "lists.sqlite";
@@ -122,9 +123,26 @@ fn tell(state: &DaemonState, changed: &Changed) {
 }
 
 impl DaemonState {
-    /// A chat that had only a seat told its name: its places go along. No alias says so, so the seat does.
-    pub(crate) fn lists_follow(&self, seat: &str, key: &str) {
-        let (was, now) = (format!("ai:{seat}"), format!("ai:{key}"));
+    /// The lasting keys of the AIs they pinned. None while somebody changes a list: they ask who is here themselves, so nobody waits for them.
+    pub(crate) fn pinned_in_lists(&self) -> Option<Vec<String>> {
+        let mut held = match self.lists.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        // Who asks for pins is no reason to make the file.
+        if held.is_none() && !self.data_dir_resolved().join(FILE).exists() {
+            return Some(Vec::new());
+        }
+        let open = opened(self, &mut held).ok()?;
+        let keys = open.lists.pinned().into_iter().filter_map(|key| key.strip_prefix("ai:"));
+        Some(keys.map(|key| self.identities().resolve_alias(key).unwrap_or_else(|| key.to_string())).collect())
+    }
+
+    /// A chat that had only a seat told its name, or somebody took the place of one that rests: their places go along. No alias says so, so
+    /// the key they had does.
+    pub(crate) fn lists_follow(&self, before: &str, key: &str) {
+        let (was, now) = (format!("ai:{before}"), format!("ai:{key}"));
         let mut held = self.lists.lock().unwrap_or_else(|e| e.into_inner());
         // A chat that names itself is no reason to make the file.
         if held.is_none() && !self.data_dir_resolved().join(FILE).exists() {
@@ -133,7 +151,7 @@ impl DaemonState {
         let follow = |lists: &mut Lists| lists.rekey(None, &|other| (other == was).then(|| now.clone())).map_err(DaemonError::Internal);
         match opened(self, &mut held).and_then(|open| follow(&mut open.lists)) {
             Ok(changed) => tell(self, &changed),
-            Err(problem) => eprintln!("xdive-daemon: the lists didn't follow {seat}: {}", problem.message()),
+            Err(problem) => eprintln!("xdive-daemon: the lists didn't follow {before}: {}", problem.message()),
         }
     }
 }
