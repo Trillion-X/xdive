@@ -294,7 +294,7 @@ struct HoloMembershipCardModel: Equatable, Sendable {
         let unlocked = CollectibleBadgeEngine.sync(signals: signals, in: store)
         let ethosState = state.ethosAuth.state
         return HoloMembershipCardModel(
-            memberName: ethosState.isConfirmedMember ? "ethös member" : "",
+            memberName: ethosState.isConfirmedMember ? (state.ethosAuth.memberName ?? "ethös member") : "",
             memberNumber: nil,
             profile: profile,
             unlockedBadges: unlocked,
@@ -572,9 +572,10 @@ struct MembershipCardSheet: View {
     private var effectiveModel: HoloMembershipCardModel {
         var copy = model
         copy.ethosState = effectiveState
-        if effectiveState.isConfirmedMember && copy.memberName.isEmpty {
-            copy.memberName = "ethös member"
-        } else if !effectiveState.isConfirmedMember {
+        if effectiveState.isConfirmedMember {
+            if readsLiveAuth, let name = liveAuth.memberName { copy.memberName = name }
+            else if copy.memberName.isEmpty { copy.memberName = "ethös member" }
+        } else {
             copy.memberName = ""
             copy.memberNumber = nil
         }
@@ -654,17 +655,14 @@ struct MembershipCardSheet: View {
                             .foregroundStyle(P.ink2)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                        if effectiveState == .waitingForBrowser {
-                            ScreenLookTactileButton(title: "Cancel", variant: .secondary, isBusy: !isStatic) {
-                                liveAuth.cancelSignIn()
-                            }
-                        } else if effectiveState != .notAMember && effectiveState != .tooMany {
+                        if let actionTitle = effectiveState.actionTitle {
                             ScreenLookTactileButton(
-                                title: effectiveState.actionTitle ?? "Sign in",
-                                symbol: "globe",
-                                variant: .primary
+                                title: actionTitle,
+                                symbol: effectiveState == .notAMember ? "arrow.up.right" : (effectiveState == .waitingForBrowser ? nil : "globe"),
+                                variant: effectiveState == .waitingForBrowser || effectiveState == .notAMember ? .secondary : .primary,
+                                isBusy: effectiveState == .waitingForBrowser && !isStatic
                             ) {
-                                Task { await liveAuth.signIn() }
+                                runEthosStateAction(liveAuth)
                             }
                         }
                     }
