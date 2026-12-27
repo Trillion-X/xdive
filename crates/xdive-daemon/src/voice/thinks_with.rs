@@ -10,8 +10,12 @@
 use crate::endpoint_cfg::{is_loopback_host, parse_http_or_https_url, simple_json_request, your_server_elsewhere, NoAnswer};
 use crate::litert_coreai::LiteRtHandle;
 use crate::state::DaemonState;
-use crate::voice::{custom_voice_engines_path_for, read_custom_voice_engines_overlay, write_custom_voice_engines_overlay};
-use crate::voice::fast_reply::{merge_coordinator_config_at, read_coordinator_config_at, sanitize_spoken_reply};
+use crate::voice::fast_reply::{
+    read_coordinator_config_at, sanitize_spoken_reply, save_coordinator_config, CONFIG_WRITE_LOCK,
+};
+use crate::voice::{
+    custom_voice_engines_path_for, read_custom_voice_engines_overlay, save_overlay,
+};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::path::Path;
@@ -446,11 +450,28 @@ fn free_id(servers: &[Value]) -> String {
     (1..).map(|n| format!("own-earlier-{n}")).find(|id| servers.iter().all(|other| other["id"] != *id)).unwrap_or_default()
 }
 
+fn keep_originals(paths: &[&Path]) -> Result<(), String> {
+    let mut copies = Vec::new();
+    let result = paths.iter().try_for_each(|path| {
+        if let Some(bytes) = super::voice_file_bytes(path)? {
+            copies.push(super::keep_copy(path, &bytes, ".before")?);
+        }
+        Ok(())
+    });
+    if result.is_err() {
+        for copy in copies {
+            let _ = std::fs::remove_file(copy);
+        }
+    }
+    result
+}
+
 /// Servers the person had in an earlier version come over, once: those of the Models page (`byo-models.json`), those of the Voice
 /// page, which stood among its engines, and the one that could be set in voice-config.json. Whoever answered until now still does.
 /// One that can't be used comes too, so that Settings says why.
 pub fn bring_earlier_servers(config: &Path) {
     let _guard = super::CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let _config = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let own = custom_voice_engines_path_for(config);
     let file = own.with_file_name("byo-models.json");
     let listed = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
@@ -509,19 +530,31 @@ pub fn bring_earlier_servers(config: &Path) {
         news.insert("voice_engine_id".to_string(), Value::Null);
     }
 
+    let mut originals = vec![own.as_path(), config];
+    if listed.is_some() {
+        originals.push(&file);
+    }
+    if keep_originals(&originals).is_err() {
+        return;
+    }
     settings["makers"] = Value::Array(servers);
     // Keep the source rows until the new servers and the choice pointing to them are both on disk.
-    if write_custom_voice_engines_overlay(&own, &settings).is_err() || merge_coordinator_config_at(config, &news).is_err() {
+    let Value::Object(current) = voice else {
+        return;
+    };
+    if save_overlay(&own, &settings).is_err()
+        || save_coordinator_config(config, current, &news).is_err()
+    {
         return;
     }
     if settings["voice_engines"].as_array().is_some_and(|rows| rows.len() != talking.len()) {
         settings["voice_engines"] = Value::Array(talking);
-        if write_custom_voice_engines_overlay(&own, &settings).is_err() {
+        if save_overlay(&own, &settings).is_err() {
             return;
         }
     }
     if listed.is_some() {
-        let _ = std::fs::rename(&file, file.with_extension("json.before"));
+        let _ = std::fs::remove_file(&file);
     }
 }
 

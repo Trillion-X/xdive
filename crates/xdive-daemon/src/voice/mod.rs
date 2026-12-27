@@ -248,11 +248,70 @@ fn read_custom_voice_engines_overlay(path: &Path) -> Value {
         .unwrap_or_else(|| json!({ "stt_engines": [], "tts_engines": [], "voice_engines": [] }))
 }
 
+fn voice_file_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => Ok(None),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
+}
+
+fn keep_copy(path: &Path, bytes: &[u8], suffix: &str) -> Result<PathBuf, String> {
+    use std::io::{ErrorKind, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut number = 1;
+    loop {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        if number > 1 || suffix == ".unreadable" {
+            name.push(format!("-{number}"));
+        }
+        let copy = PathBuf::from(name);
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&copy)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                number += 1;
+                continue;
+            }
+            Err(e) => return Err(format!("create {}: {e}", copy.display())),
+        };
+        if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            let _ = fs::remove_file(&copy);
+            return Err(format!("save {}: {e}", copy.display()));
+        }
+        return Ok(copy);
+    }
+}
+
+/// Only a missing file or one kept safely beside it can start over empty.
+fn settings_for_write(path: &Path) -> Result<Map<String, Value>, String> {
+    let Some(bytes) = voice_file_bytes(path)? else {
+        return Ok(Map::new());
+    };
+    if let Ok(Value::Object(settings)) = serde_json::from_slice(&bytes) {
+        return Ok(settings);
+    }
+    keep_copy(path, &bytes, ".unreadable")?;
+    Ok(Map::new())
+}
+
 // The overlay belongs to all runtimes, including the startup migration.
 static CUSTOM_ENGINES_WRITE: Mutex<()> = Mutex::new(());
 
 fn write_custom_voice_engines_overlay(path: &Path, doc: &Value) -> Result<(), String> {
-    let encoded = serde_json::to_string_pretty(doc).map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
+    settings_for_write(path)?;
+    save_overlay(path, doc)
+}
+
+fn save_overlay(path: &Path, doc: &Value) -> Result<(), String> {
+    let encoded = serde_json::to_string_pretty(doc)
+        .map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
     crate::harness_attach::atomic_write_text(path, &format!("{encoded}\n"), 0o600)
 }
 

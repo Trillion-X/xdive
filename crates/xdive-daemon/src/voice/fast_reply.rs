@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 static ACTIVE_VOICE_GEN: AtomicU64 = AtomicU64::new(1);
-static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+pub(super) static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const EMBEDDED_TTS_ENGINES_JSON: &str =
@@ -77,13 +77,15 @@ pub fn merge_coordinator_config_at(
     path: &std::path::Path,
     patch: &Map<String, Value>,
 ) -> Result<Value, String> {
-    let _guard = CONFIG_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut current = read_coordinator_config_at(path)
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+    let _guard = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    save_coordinator_config(path, super::settings_for_write(path)?, patch)
+}
+
+pub(super) fn save_coordinator_config(
+    path: &std::path::Path,
+    mut current: Map<String, Value>,
+    patch: &Map<String, Value>,
+) -> Result<Value, String> {
     for (k, v) in patch {
         if v.is_null() {
             current.remove(k);

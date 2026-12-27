@@ -40,7 +40,9 @@ struct ThinksWith: Decodable, Equatable {
         var is_off: Bool?
 
         func keyToDelete(remaining: [Own]) -> String? {
-            BrainLaunch.keyAccount(ofServer: id)
+            guard has_key == true else { return nil }
+            let account = BrainLaunch.keyAccount(ofServer: id)
+            return remaining.contains { BrainLaunch.keyAccount(ofServer: $0.id) == account } ? nil : account
         }
     }
 
@@ -77,16 +79,17 @@ struct ThinksWith: Decodable, Equatable {
 
 /// What the person had set up on the page before this one. It decides nothing any more.
 enum EarlierSetup {
-    private static let keys = ["provider", "model", "providerPickedForMe", "providerBeforeChatGPT", "modelBeforeChatGPT"]
+    private static let seen = "earlierSetupNoticeSeen"
 
     /// The provider they had picked, by the name it has now. One that xdive had picked for them was never theirs to lose.
     static func provider(in defaults: UserDefaults) -> String? {
-        guard !defaults.bool(forKey: "providerPickedForMe"), let name = defaults.string(forKey: "provider"), name != "Demo" else { return nil }
+        guard !defaults.bool(forKey: seen), !defaults.bool(forKey: "providerPickedForMe"),
+              let name = defaults.string(forKey: "provider"), name != "Demo" else { return nil }
         let rows = XdiveDataRegistry.loadVendorsDocument()["vendors"] as? [String: [String: Any]] ?? [:]
         return rows.values.first { ($0["app_names"] as? [String])?.contains(name.lowercased()) == true }?["label"] as? String ?? name
     }
 
-    static func forget(in defaults: UserDefaults) { keys.forEach(defaults.removeObject) }
+    static func forget(in defaults: UserDefaults) { defaults.set(true, forKey: seen) }
 
     /// This one is picked now, and what was picked before is history. When that doesn't work, nothing changes.
     @MainActor
@@ -164,7 +167,7 @@ struct ThinksWithSection: View {
                                 let words = BigQuestionWords("Remove \(server.label)?", text: server.has_key == true ? "Its key goes from your Keychain, too." : nil, press: "Remove", later: "Keep it", takesAway: true)
                                 guard await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("server.rack") }).answer == .press,
                                       await $0.removeServer(server.id) else { return }
-                                if let account = server.keyToDelete(remaining: $0.thinkers?.own ?? []) {
+                                if let remaining = $0.thinkers?.own, let account = server.keyToDelete(remaining: remaining) {
                                     KeychainStore.delete(account: account)
                                 }
                             }
