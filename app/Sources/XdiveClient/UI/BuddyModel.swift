@@ -175,7 +175,8 @@ public final class BuddyModel: ObservableObject {
         public let name: String
         public let face: String?
         public fileprivate(set) var words: String
-        private let missed: String?
+        /// Who didn't get it. The bar says above it who spoke.
+        public let missed: String?
 
         public init(words: String, speaker: LiveTranscript.Speaker?, face: String?) {
             let first = speaker?.name?.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
@@ -194,7 +195,7 @@ public final class BuddyModel: ObservableObject {
         }
 
         public var notice: String? { missed.map { "Somebody else said that. " + $0 } }
-        public var label: String { missed.map { "Somebody else said something. " + $0 } ?? "\(name): \(words)" }
+        public var label: String { missed.map { "Somebody else said something. " + $0 } ?? name }
     }
 
     @Published private var speech: Speech?

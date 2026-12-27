@@ -342,8 +342,8 @@ public struct LabelPill: View {
                         .foregroundStyle(line.notice == nil ? Theme.Palette.ink : Theme.Palette.ink2)
                         .lineLimit(2).truncationMode(.tail).accessibilityHidden(true)
                 }
-                if let notice = line.notice {
-                    Text(verbatim: notice).font(Theme.Typography.callout).lineLimit(2)
+                if let missed = line.missed {
+                    Text(verbatim: missed).font(Theme.Typography.callout).lineLimit(2)
                 }
             }
             .foregroundStyle(Theme.Palette.ink)
