@@ -218,7 +218,9 @@ impl Pretended {
             "confirm.request" => {
                 self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
                 self.asked_by = data["who"].clone();
-                self.hangs_up = None;
+                if let Some(ai) = self.hangs_up.take() {
+                    hangs_up(ai);
+                }
                 if !self.is_busy {
                     hub.resolve_confirm_reply(data["confirm_id"].as_str().unwrap(), self.allows);
                 }
@@ -542,6 +544,11 @@ fn a_question_says_which_ai_asks() {
     assert_eq!(app.is().asked_by, "Rosa");
 }
 
+/// A program another test starts at this moment holds the line, too, for as long as its start takes. Then only this ends it.
+fn hangs_up(ai: UnixStream) {
+    ai.shutdown(std::net::Shutdown::Both).unwrap();
+}
+
 /// Allow comes after the AI hung up: nothing is pressed, and the question goes away. When it was gone before, nobody is asked.
 #[test]
 fn a_yes_presses_nothing_once_its_ai_is_gone() {
@@ -549,7 +556,10 @@ fn a_yes_presses_nothing_once_its_ai_is_gone() {
         let app = App::open(bank());
         app.is().allows = Some(true);
         let (ai, here) = UnixStream::pair().unwrap();
-        let mut ai = Some(ai).filter(|_| leaves != "before");
+        let mut ai = Some(ai);
+        if leaves == "before" {
+            ai.take().map(hangs_up);
+        }
         if leaves == "when they are asked" {
             app.is().hangs_up = ai.take();
         }
