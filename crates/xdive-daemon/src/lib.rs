@@ -6,6 +6,8 @@ pub mod app_notes;
 pub mod app_status;
 pub mod at_work;
 pub mod by_hand;
+pub mod call;
+mod call_words;
 pub mod change_ai;
 pub mod chats;
 pub mod check_verifier;

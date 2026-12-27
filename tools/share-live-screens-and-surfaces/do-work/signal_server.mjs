@@ -343,6 +343,14 @@ export function createSignalServer({
     return delivered;
   }
 
+  function publishVoice(room) {
+    keepRoom(room);
+    const ids = new Set(Array.from(sseClients.get(room.room_id) ?? [], c => c.actor_id));
+    for (const id of ids) {
+      emitRoomEvent(room.room_id, 'voice.updated', room.voiceFor(id), { targetActorId: id });
+    }
+  }
+
   function revokeRoomById(roomId, { revokedBy = 'host', nowMs = Date.now(), reason = 'host_stopped' } = {}) {
     const room = rooms.get(roomId);
     if (!room) return null;
@@ -758,6 +766,12 @@ export function createSignalServer({
         req.on('close', () => {
           clearInterval(client.keepalive);
           set.delete(client);
+          // Screen presence has a grace period. Voice stops on the last stream closing.
+          if (rooms.get(roomId) === room && (room.voiceMembers.has(claims.actor_id) || room.voiceRinging.has(claims.actor_id))
+              && ![...set].some(c => c.actor_id === claims.actor_id)) {
+            room.leaveVoice(claims.actor_id);
+            publishVoice(room);
+          }
           setTimeout(() => markLeft(roomId, claims.actor_id), LEFT_AFTER_MS).unref();
         });
         logFinish(200);
@@ -1077,11 +1091,23 @@ export function createSignalServer({
         return;
       }
 
+      if (req.method === 'POST' && subPath === 'voice') {
+        const body = await readJson(req);
+        const { actor_id } = room.verifyToken(extractToken(req, body));
+        const before = room.voiceRevision;
+        const online = new Set([...(sseClients.get(roomId) ?? [])].map(c => c.actor_id));
+        room.changeVoice(actor_id, body, online.has(actor_id), online);
+        if (before !== room.voiceRevision) publishVoice(room);
+        sendJson(res, 200, { ok: true, voice: room.voiceFor(actor_id) });
+        logFinish(200);
+        return;
+      }
+
       if (req.method === 'POST' && subPath === 'acl') {
         const body = await readJson(req);
         const token = extractToken(req, body);
+        const before = room.voiceRevision;
         const updated = room.updatePeerAcl(token, body);
-        keepRoom(room);
         if (updated.revoked) {
           const ended = { room_id: roomId, revoked: true, reason: 'removed_by_host' };
           emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: updated.actor_id });
@@ -1097,6 +1123,8 @@ export function createSignalServer({
             emitRoomEvent(roomId, 'surface.removed', { surface_id: surfaceId });
           }
         }
+        if (before !== room.voiceRevision) publishVoice(room);
+        else keepRoom(room);
         emitRoomEvent(roomId, 'acl.updated', updated, { excludeActorId: updated.revoked ? updated.actor_id : null });
         sendJson(res, 200, { ok: true, ...updated });
         logFinish(200);

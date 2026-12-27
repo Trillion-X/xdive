@@ -480,10 +480,13 @@ pub(crate) fn dispatch_tool_call(ctx: &McpSessionContext, tool_name: &str, args:
 
 /// Says it, and with `wait_s` hears what the person answers.
 fn say(ctx: &McpSessionContext, mut ask: Map<String, Value>) -> Result<Value, String> {
-    let wait = ask.remove("wait_s").filter(|wait| !wait.is_null());
+    let wait = ask.get("wait_s").filter(|wait| wait.as_f64().is_some_and(|v| v>0.0)).cloned();
+    if wait.is_some() { ask.insert("expects_answer".into(),json!(true)); }
     let mut said = ctx.call_control("say", &ask)?;
-    let Some(wait) = wait.filter(|_| said["kicked"] != true) else { return Ok(said) };
-    let heard = ctx.call_control("listen", &Map::from_iter([("timeout_s".to_string(), wait)]))?;
+    let Some(wait) = wait.filter(|_| said["spoken"] == true) else { return Ok(said) };
+    let mut listen = Map::from_iter([("timeout_s".to_string(),wait)]);
+    if said["question_id"].is_u64() {listen.insert("question_id".into(),said["question_id"].clone());}
+    let heard = ctx.call_control("listen", &listen)?;
     let answer = heard["text"].as_str().map_or_else(|| "Nobody has answered yet. What they say later reaches you as a message.".to_string(), |text| format!("They say: {text}\nAnswer them the same way, so that they hear it here."));
     said["words"] = json!([said["words"].as_str().unwrap_or(""), answer.as_str()].join("\n").trim());
     Ok(said)

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:xdive:call:v1",
+  "title": "Outgoing call on the owner's activity socket",
+  "type": "object",
+  "$defs": {
+    "ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "labels": {"type": "object", "additionalProperties": {"type": "string"}}
+  },
+  "required": ["type", "sequence", "revision", "room", "here", "members", "recipients", "held"],
+  "properties": {
+    "type": {"const": "call:updated"},
+    "ok": {"type": "boolean"},
+    "sequence": {"type": "integer", "minimum": 0},
+    "revision": {"type": "integer", "minimum": 0},
+    "room": {"type": "string"},
+    "here": {"$ref": "#/$defs/ids"},
+    "members": {"$ref": "#/$defs/ids"},
+    "recipients": {"$ref": "#/$defs/ids"},
+    "speakers": {"$ref": "#/$defs/ids"},
+    "named": {"$ref": "#/$defs/ids"},
+    "ringing": {"$ref": "#/$defs/ids"},
+    "left": {"$ref": "#/$defs/ids"},
+    "last_delivery": {"$ref": "#/$defs/ids"},
+    "activity": {"$ref": "#/$defs/labels"},
+    "away_until": {"$ref": "#/$defs/labels"},
+    "asking": {"type": ["string", "null"]},
+    "message_for": {"type": ["string", "null"]},
+    "pickup": {"enum": ["ringing", "answered", "quiet", null]},
+    "automatic": {"type": "boolean"},
+    "auto_pickup": {"type": "boolean"},
+    "can_undo": {"type": "boolean"},
+    "held": {"type": "boolean"}
+  },
+  "if": {"properties": {"held": {"const": true}}},
+  "then": {"properties": {"recipients": {"maxItems": 0}}},
+  "additionalProperties": false
+}

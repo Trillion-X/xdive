@@ -701,7 +701,8 @@ impl FastReplyClient {
         }
         match resp {
             Ok((status, resp_bytes)) if (200..300).contains(&status) => {
-                (true, t0.elapsed().as_secs_f64() * 1000.0, resp_bytes.len())
+                let stopped = serde_json::from_slice::<Value>(&resp_bytes).is_ok_and(|v|v["stopped"]==true);
+                (!stopped, t0.elapsed().as_secs_f64() * 1000.0, resp_bytes.len())
             }
             Ok((status, resp_bytes)) => {
                 let err_snip = String::from_utf8_lossy(&resp_bytes);
@@ -787,10 +788,10 @@ impl FastReplyClient {
         let itself = if for_somebody || !actors_woken.is_empty() || trimmed_user_text.is_empty() { None } else { own_voice(None) };
         let mut dispatched = Value::Null;
         if !trimmed_user_text.is_empty() {
-            let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
+            if !state.call_epoch().1 { let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))])); }
             let said = crate::said::Said { text: &decision.text, modality: "voice", from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
             let mut told = state.hand_over(&said, &actors_woken);
-            if row["first_words"] == true {
+            if row["first_words"] == true && !state.call_epoch().1 {
                 state.says_first_words(&told, trimmed_user_text);
             }
             dispatched = told["dispatched"].take();

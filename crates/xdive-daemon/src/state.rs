@@ -22,6 +22,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "call_state.rs"]
+mod call_state;
+
 pub const DAEMON_NAME: &str = "xdive-daemon";
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_LISTENER_TTL_S: f64 = 600.0;
@@ -2163,6 +2166,7 @@ struct InnerState {
     clutter_budget: Value,
     speech_focus: Value,
     lead_mode: Value,
+    call: crate::call::Line,
     targeted_actor_ids: Vec<String>,
     /// Whom the person had chosen before, each until when.
     chosen_before: Vec<(Instant, Vec<String>)>,
@@ -2353,6 +2357,7 @@ impl DaemonState {
                     "leader_actor_id": Value::Null,
                     "active_focus_target": Value::Null,
                 }),
+                call: Default::default(),
                 targeted_actor_ids: Vec::new(),
                 chosen_before: Vec::new(),
                 actor_filter: None,
@@ -3158,9 +3163,6 @@ impl DaemonState {
             }
         }
         drop(guard);
-        if came {
-            self.look_soon();
-        }
         self.chats.came(client);
         self.seat_chat(client, req.get("kind").and_then(Value::as_str), Some(&conn_where), chosen_name.as_deref());
         // One that called before xdive started again, or just now, doesn't have to call once more to be in the list.
@@ -3168,6 +3170,7 @@ impl DaemonState {
             let said = self.inner.read().unwrap_or_else(|e| e.into_inner()).listeners.get(client).map(|l| l.where_map.clone());
             self.seat_chat(client, None, said.as_ref(), None);
         }
+        if came { self.look_soon(); self.call_presence_changed(); }
         Ok(())
     }
 
@@ -3184,9 +3187,11 @@ impl DaemonState {
             conn.present
         });
         if still_here == 0 {
+            guard.lose_endpoint(client);
             self.chats.left(client);
             // Reading titles can take a moment, and nobody else should wait for that.
             drop(guard);
+            self.call_presence_changed();
             self.look_soon();
         }
     }
@@ -3434,6 +3439,14 @@ impl DaemonState {
                 && room_filter.as_ref().is_none_or(|wanted| row["room_id"] == wanted.as_str())
         });
         self.identities.give_characters(&mut actors);
+        {
+            let g=self.inner.read().unwrap_or_else(|e|e.into_inner());
+            for row in &mut actors {
+                row["reachable"]=row["on_call"].take();
+                row["on_call"]=json!(g.call.visit.members.iter().any(|id|row["id"]==*id));
+                row["speaking"]=json!(g.call.speakers.iter().any(|id|row["id"]==*id));
+            }
+        }
         json!({
             "ok": true,
             "count": actors.len(),
@@ -3468,8 +3481,9 @@ impl DaemonState {
         }
 
         let ids = |rows: &[Value]| rows.iter().filter_map(|row| Some(row["id"].as_str()?.to_string())).collect::<Vec<_>>();
-        let on_call: Vec<Value> = rows.iter().filter(|row| row["on_call"] == true).cloned().collect();
-        ids(if on_call.is_empty() { &rows } else { &on_call })
+        if let Some(to)=self.call_targets(&[]) {return to}
+        let ready: Vec<Value> = rows.iter().filter(|r| r["reachable"] == true).cloned().collect();
+        ids(if ready.is_empty() { &rows } else { &ready })
     }
 
     // ------------------------------------------------------------------ Open-DATA Equal Peers & Multi-Room
@@ -4803,6 +4817,8 @@ impl DaemonState {
         let chat = self.chats.key_of(trimmed_id).or_else(|| stays.as_ref().map(|peer| peer.id.clone()));
         let (spawned_removed, listener_removed) = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            guard.lose_endpoint(trimmed_id);
+            if let Some(key)=&chat {guard.lose_endpoint(key);}
             guard.actor_roles.remove(trimmed_id);
             if let Some(peer) = &stays {
                 guard.fallback_mailbox.workers.remove(&peer.id);
@@ -4826,6 +4842,7 @@ impl DaemonState {
             t.close(1000, "peer_stop");
         }
         let removed = spawned_removed || stream_removed || listener_removed;
+        if removed {self.call_presence_changed();}
         let actors_now = self.list_actors(None)["actors"].clone();
         self.broadcast_ws(&json!({
             "type": "actors:updated",
@@ -4887,6 +4904,7 @@ impl DaemonState {
         let (active_room_id, room) =
             self.surfaces_party()
                 .create_or_activate_room(requested_id.as_deref(), &name, activate)?;
+        self.tick_call();
         Ok(json!({
             "ok": true,
             "active_room_id": active_room_id,
@@ -5076,6 +5094,13 @@ impl DaemonState {
                 removed = true;
             }
 
+            let members = guard.call.visit.members.clone();
+            for member in members {
+                if crate::hub_ops::normalize_kick_key(&member).iter().any(|k| all_keys.contains(k)) {
+                    guard.lose_endpoint(&member);
+                }
+            }
+            guard.call.undo = None;
             let before_targets = guard.targeted_actor_ids.len();
             guard.targeted_actor_ids.retain(|id| {
                 !crate::hub_ops::normalize_kick_key(id)
@@ -5151,6 +5176,7 @@ impl DaemonState {
             );
         }
         self.invalidate_discovered_actors_cache();
+        self.call_presence_changed();
         self.broadcast_ws(&json!({
             "type": "actor:kicked",
             "actor_id": primary_id,
@@ -7599,6 +7625,7 @@ impl DaemonState {
 
         {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            if guard.call.consent.as_ref().is_some_and(|c|c.decision==dec_id) && guard.decisions.contains_key(&dec_id) { return Err(number_taken()); }
             if let Some(open) = guard.decisions.get(&dec_id).filter(|open| !by_the_app && open.chosen_id.is_none()) {
                 let same = (&open.title, &open.summary, &open.choices, &open.metadata) == (&decision.title, &decision.summary, &decision.choices, &decision.metadata);
                 return if same { Ok(json!({ "ok": true, "decision": open })) } else { Err(number_taken()) };
@@ -7854,7 +7881,9 @@ impl DaemonState {
             Some(kept?)
         };
 
-        let execution = if again {
+        let execution = if let Some(result)=self.apply_call_choice(&resolved_id,&choice.id) {
+            result
+        } else if again {
             json!({ "executed": false, "ok": true, "kind": "recorded", "summary": "Answered already" })
         } else {
             crate::decision_exec::execute_decision_action(self, &decision_snapshot, &choice, &choice_kind)
@@ -8234,6 +8263,11 @@ impl DaemonState {
             ));
         }
 
+        if let Some(scope)=self.call_targets(&raw_target_actor_ids){
+            if raw.get("forward_upstream")==Some(&json!(false)){return Ok(json!({"ok":true,"delivered":false}))}
+            let said=crate::said::Said{text:&text,modality:"typed",from:None,event_id:raw.get("id").and_then(Value::as_str),for_all:false,wakes:true,answered:false};
+            return Ok(self.hand_over(&said,&scope))
+        }
         let mut event_obj = Map::new();
         if let Some(id) = raw.get("id").cloned() {
             event_obj.insert("id".to_string(), id);
@@ -8715,10 +8749,17 @@ impl DaemonState {
             allowed.push(crate::hub_ops::NOBODY.to_string());
         }
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if guard.targeted_actor_ids != allowed {
-            let before = std::mem::replace(&mut guard.targeted_actor_ids, allowed.clone());
-            guard.chosen_before.retain(|(until, _)| until.elapsed() < std::time::Duration::from_secs(600));
-            guard.chosen_before.push((Instant::now(), before));
+        if !guard.call.visit.members.is_empty() || guard.call.message.is_some() {
+            return Err(DaemonError::BadRequest("Use the call to change who hears you.".into()));
+        }
+        let invalidates = guard.targeted_actor_ids!=allowed && (guard.call.undo.is_some() || guard.call.consent.is_some());
+        guard.choose(&allowed);
+        if invalidates {
+            guard.call.undo=None;
+            guard.call.consent=None;
+            guard.call.updates+=1;
+            drop(guard);
+            self.broadcast_ws(&self.call_snapshot());
         }
         Ok(crate::hub_ops::targeted_actors_payload(&allowed))
     }
@@ -9289,6 +9330,7 @@ impl DaemonState {
         snap.insert("daemon".to_string(), Value::String(DAEMON_NAME.to_string()));
         snap.insert("version".to_string(), Value::String(DAEMON_VERSION.to_string()));
         snap.insert("uptime_ms".to_string(), json!(self.uptime_ms()));
+        snap.insert("call".to_string(), self.call_snapshot());
         snap.insert("operations".to_string(), json!(marks));
         snap.insert("marks".to_string(), json!(marks));
         snap.insert("styles".to_string(), json!(styles));
@@ -10107,7 +10149,8 @@ mod unit_tests {
                 .find(|a| a.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
                 .expect("spawned peer must appear in list_actors");
             assert_eq!(row["speaking"], false);
-            assert_eq!(row["on_call"], true);
+            assert_eq!(row["reachable"], true);
+            assert_eq!(row["on_call"], false);
         }
 
         // Stop one streaming peer and verify the other streaming peer & turn peer survive!

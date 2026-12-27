@@ -1265,7 +1265,7 @@ impl VoiceRuntime {
         heard.count += 1;
         let me = heard.count;
         let line = loop {
-            if let Some(at) = heard.lines.iter().position(|line| line.target_actors.is_empty() || line.waits_for.iter().any(|who| is_one_of(names, who))) {
+            if let Some(at) = heard.lines.iter().position(|line| (line.target_actors.is_empty() && !names.iter().any(|id|id.starts_with("answer:"))) || line.waits_for.iter().any(|who| is_one_of(names, who))) {
                 heard.lines[at].waits_for.retain(|who| !is_one_of(names, who));
                 break if heard.lines[at].waits_for.is_empty() { heard.lines.remove(at) } else { Some(heard.lines[at].clone()) };
             }

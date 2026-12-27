@@ -686,6 +686,8 @@ pub fn dispatch_op(
             Ok(crate::platform::dispatch_platform_op("cli_platform_adapter", &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": "cli_platform failed" })))
         }
+        "call" => state.call_op(req, client),
+        "set_targeted_actors" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden("Ask the person to change the audience.".into())),
         "set_targeted_actors" => state.set_targeted_actors(req),
         "get_targeted_actors" => Ok(state.get_targeted_actors()),
         "doctor_fixes" | "doctor_serve_notes" | "doctor_report_lines" | "doctor_selected_key_report" => {
@@ -1082,13 +1084,16 @@ pub fn dispatch_op(
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0)
                 .clamp(0.0, 60.0);
-            let actor = req
+            let actor = if crate::surfaces_party::is_an_ai(client) { client } else { req
                 .get("name")
                 .and_then(|v| v.as_str())
-                .or(client);
+                .or(client) };
             // Somebody who is removed while they listen hears nothing more.
             let is_out = || state.is_kicked_request(actor, req) || state.is_kicked_request(client, req);
-            let heard = if is_out() { None } else { state.hear_line(actor, client, Duration::from_secs_f64(timeout_s), is_out) };
+            let heard = if is_out() { None } else if let Some(id)=req.get("question_id").and_then(Value::as_u64) {
+                let key=state.answer_key(client.unwrap_or_default(),id);
+                state.voice_runtime().hear(&[key], Duration::from_secs_f64(timeout_s), is_out)
+            } else { state.hear_line(actor, client, Duration::from_secs_f64(timeout_s), is_out) };
             Ok(match heard {
                 Some(heard) => json!({
                     "heard": true,
@@ -1158,7 +1163,18 @@ pub fn dispatch_op(
             // What is spoken, when that is less than what is shown.
             let aloud = req.get("aloud").and_then(|v| v.as_str()).unwrap_or(text);
             // The words are there when the voice begins, and also when there is no voice.
-            if !synthesize_only {
+            let wait = req.get("wait_s").and_then(Value::as_f64).unwrap_or(0.0);
+            let expects = wait > 0.0 || req.get("expects_answer")==Some(&Value::Bool(true));
+            let volume = state.voice_volume(client);
+            let in_call = state.call_epoch().1;
+            let asking = in_call && expects && !synthesize_only;
+            let question = if asking {
+                let q = client.filter(|_| volume>0.0 && state.voice_runtime().fast_reply().config.play_audio_on_kokoro)
+                    .and_then(|id|state.begin_question(id,wait));
+                if q.is_none() {return Ok(json!({"ok":false,"spoken":false,"words":"Wait for your turn on this call."}))}
+                q
+            } else {None};
+            if !synthesize_only && !in_call {
                 let speaker_id = client.or_else(|| said(&["actor_id", "speaker_id"])).unwrap_or("");
                 let speaker_name = name.as_deref().unwrap_or(if matches!(speaker_id, "" | "client") { "Peer" } else { speaker_id });
                 let id = format!("say:{}", crate::state::now_epoch_ms());
@@ -1173,11 +1189,15 @@ pub fn dispatch_op(
                     "partial": false,
                 } }));
             }
+            let playing=client.filter(|_| in_call && !synthesize_only && volume>0.0 && state.voice_runtime().fast_reply().config.play_audio_on_kokoro);
+            if let Some(id)=playing {state.speaking_on_call(id,true);}
             let (ok, latency_ms, bytes) =
                 state
                     .voice_runtime()
                     .fast_reply()
-                    .speak_kokoro(aloud, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
+                    .speak_kokoro(aloud, resolved_voice.as_deref(), volume, synthesize_only);
+            if let Some(id)=playing {state.speaking_on_call(id,false);}
+            if let Some(id) = question {state.playback_result(id,ok,wait);}
             let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
             let words = match (synthesize_only, ok) {
                 (true, _) => json!({ "ok": ok, "bytes": bytes }).to_string(),
@@ -1186,7 +1206,8 @@ pub fn dispatch_op(
             };
             Ok(json!({
                 "ok": ok,
-                "spoken": ok,
+                "spoken": ok && !synthesize_only,
+                "question_id": question,
                 "voice": resolved_voice,
                 "latency_ms": latency_ms,
                 "bytes": bytes,
@@ -1251,7 +1272,9 @@ pub fn dispatch_op(
                 }
             }
             let had_explicit_targets = !targets.is_empty();
-            if !had_explicit_targets {
+            if let Some(ids) = state.call_targets(&targets) {
+                targets = ids;
+            } else if !had_explicit_targets {
                 let req_room = req.get("room_id").and_then(|v| v.as_str());
                 targets = state.collect_broadcast_actor_targets(req_room);
             }
@@ -1285,6 +1308,7 @@ pub fn dispatch_op(
             }
             Ok(resp)
         }
+        "trigger" if state.call_epoch().1 => Err(DaemonError::Forbidden("Send a message on the current call.".into())),
         "trigger" => {
             let dry_run = req.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
             let wait_for_spawns = req.get("wait_for_spawns").and_then(|v| v.as_bool()).unwrap_or(false);

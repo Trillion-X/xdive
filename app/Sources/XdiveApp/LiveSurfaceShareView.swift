@@ -150,6 +150,48 @@ final class LiveSurfaceShareController: ObservableObject {
     /// Where joining stands, beside the box the link was pasted in.
     @Published private(set) var joinNote: String?
     private let guestRoom: RoomVideoSender
+    private var talkPress: UUID?
+    @Published private(set) var hostedCall = CallPresentation()
+    @Published private(set) var guestCall = CallPresentation()
+
+    /// No room can inherit another room's microphone or the local chat session.
+    private func observeVoice(_ sender: RoomVideoSender, guest: Bool) {
+        sender.maySendVoice = { [weak self] in
+            guard let self else { return false }
+            let other = guest ? self.videoSender : self.guestRoom
+            guard !other.isTalking else { return false }
+            guard let app = self.appState else { return true }
+            return app.call.members.isEmpty && app.call.messageFor == nil && !app.isMicMuted
+                && !app.live && !app.listening && app.voiceCaptureMode == .idle
+        }
+        sender.onVoiceChanged = { [weak self, weak sender] in
+            guard let self, let sender else { return }
+            var call = guest ? self.guestCall : self.hostedCall
+            if let voice = sender.voiceSnapshot, let stream = sender.voiceStream {
+                if call.room != stream.uuidString { call = CallPresentation() }
+                if voice.ringing?.contains(sender.voiceActorID) == true && !call.face(sender.voiceActorID).ringing {
+                    self.appState?.triggerSoundCue(.partyKnock)
+                }
+                let left = call.members.filter { !voice.members.contains($0) }
+                call.receive(["revision": voice.revision, "sequence": call.sequence + 1,
+                              "room": stream.uuidString, "here": sender.voicePeers,
+                              "members": voice.members.sorted(), "ringing": (voice.ringing ?? []).sorted(),
+                              "recipients": sender.isTalking ? voice.recipients.sorted() : [],
+                              "left": left.isEmpty && voice.revision == call.revision
+                                  ? call.departed : left])
+            } else { call = CallPresentation() }
+            if guest { self.guestCall = call } else { self.hostedCall = call }
+        }
+    }
+
+    func muteRoomVoices() {
+        talkPress = nil
+        guestRoom.muteVoice()
+        videoSender.muteVoice()
+    }
+
+    func roomVoice(asGuest: Bool) -> RoomVideoSender { asGuest ? guestRoom : videoSender }
+
     /// The friend's room hears this Mac's microphone.
     @Published private(set) var isTalking = false
     /// This Mac's own screen in a friend's room, by surface id.
@@ -212,6 +254,10 @@ final class LiveSurfaceShareController: ObservableObject {
         self.selectedScopeID = policyRegistry.scopes.first?.id ?? "entire_screen"
         self.selectedEndRuleID = policyRegistry.endRules.first?.id ?? "never"
         self.availableRoutes = policyRegistry.transportRoutes
+        observeVoice(self.guestRoom, guest: true)
+        observeVoice(self.videoSender, guest: false)
+        appState?.stopRoomVoice = { [weak self] in self?.muteRoomVoices() }
+        self.guestRoom.onTalkingChanged = { [weak self] on in self?.isTalking = on }
         // Room messages and surface updates go to the daemon through the same call as every other operation.
         self.videoSender.daemon = { [weak self] payload in
             _ = try? await self?.send(payload)
@@ -971,6 +1017,7 @@ final class LiveSurfaceShareController: ObservableObject {
             self?.leaveRoom()
             self?.joinError = "This isn't the person your link came from. Ask them for a new link."
         }
+        talkPress = nil
         guestRoom.join(link) { [weak self] _ in
             Task { @MainActor in
                 self?.leaveRoom()
@@ -984,15 +1031,26 @@ final class LiveSurfaceShareController: ObservableObject {
 
     /// Talk, or stop talking. macOS asks for the microphone the first time.
     func toggleTalking() async {
-        let wanted = !isTalking
         guard isInFriendsRoom else { return }
-        if wanted, await !mayHearMe() {
+        if isTalking || talkPress != nil {
+            talkPress = nil
+            guestRoom.muteVoice()
+            joinError = nil
+            return
+        }
+        let press = UUID()
+        talkPress = press
+        defer { if talkPress == press { talkPress = nil } }
+        let stream = guestRoom.voiceStream
+        let allowed = await mayHearMe()
+        guard talkPress == press, !Task.isCancelled else { return }
+        if !allowed {
             joinError = "xDive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
             return
         }
-        guestRoom.setTalking(wanted)
-        isTalking = guestRoom.isTalking
-        joinError = wanted && !isTalking ? "Your link only lets you watch and listen. Ask for one that lets you join in." : nil
+        let started = stream == guestRoom.voiceStream ? await guestRoom.startTalking() : false
+        guard talkPress == press else { return }
+        joinError = !started ? "Your link only lets you watch and listen. Ask for one that lets you join in." : nil
     }
 
     /// Shares what is chosen above in the friend's room too, or stops it. The friend's screen stays.
@@ -1019,6 +1077,7 @@ final class LiveSurfaceShareController: ObservableObject {
     }
 
     func leaveRoom() {
+        talkPress = nil
         guestRoom.stop()
         isTalking = false
         sharedInRoom = nil

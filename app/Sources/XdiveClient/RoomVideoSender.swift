@@ -746,7 +746,10 @@ public final class RoomVideoSender {
     /// Ends capture, the room connection and every connection. Nothing is sent after this.
     public func stop() {
         if isGuest { others.clear() }
-        (isTalking, voice, drawn) = (false, nil, [])
+        disconnectVoice()
+        unconfirmedAudience = false
+        privateAudience = nil
+        drawn = []
         names.removeAll()
         earlyAddresses = RoomEarlyAddresses()
         run = nil
@@ -894,6 +897,8 @@ public final class RoomVideoSender {
         let room = self.room
         roomTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
+                let stream = UUID()
+                self?.voiceStream = stream
                 do {
                     try await room.readEvents(
                         origin: target.signalOrigin,
@@ -904,6 +909,11 @@ public final class RoomVideoSender {
                             self?.reconnectWait = 0.25
                         } },
                         onEvent: { name, data in
+                            if name == "room.snapshot" || name == "voice.updated" {
+                                let state = name == "voice.updated" ? data : data["voice"] as? [String: Any]
+                                Task { @MainActor in self?.receiveVoice(state, stream: stream) }
+                                if name == "voice.updated" { return }
+                            }
                             // A removal is applied at once, ahead of the queue, so the person stops seeing the screen now.
                             if Self.isRemoval(name, data) {
                                 Task { @MainActor in self?.removeNow(name, data, run: run) }
@@ -916,7 +926,8 @@ public final class RoomVideoSender {
                     self?.end(run, because: Self.roomClosed)
                     return
                 } catch {}
-                guard let self, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.run == run else { return }
+                self.disconnectVoice()
                 try? await Task.sleep(for: .milliseconds(Int(self.reconnectWait * 1000)))
                 self.reconnectWait = min(self.reconnectWait * 2, 4)
             }
@@ -934,6 +945,7 @@ public final class RoomVideoSender {
         var attempt = 0.0
         while run == self.run, !ready {
             do {
+                let joiningStream = voiceStream
                 let joined = try await room.call(
                     origin: target.signalOrigin, method: "POST", path: Self.path(target, "join"),
                     token: target.hostToken, body: [:]
@@ -942,6 +954,11 @@ public final class RoomVideoSender {
                 let snapshot = joined["snapshot"] as? [String: Any] ?? [:]
                 let transport = snapshot["transport"] as? [String: Any] ?? [:]
                 selfID = (joined["peer"] as? [String: Any])?["actor_id"] as? String ?? target.actorID
+                if let stream = voiceStream {
+                    if stream == joiningStream { receiveVoice(snapshot["voice"] as? [String: Any], stream: stream) }
+                    if let pendingVoice { receiveVoice(pendingVoice, stream: stream) }
+                    pendingVoice = nil
+                }
                 mayPoint = Self.mayPoint(joined["peer"] as? [String: Any])
                 hostID = snapshot["host_actor"] as? String
                 // What the room says is the fallback for what ice-credentials gives.
@@ -1033,7 +1050,6 @@ public final class RoomVideoSender {
         case "acl.updated":
             guard let id = data["actor_id"] as? String else { break }
             if id == selfID { mayPoint = Self.mayPoint(data) } else if isGuest { others.people[id]?.mayPoint = Self.mayPoint(data) }
-            if !mayPoint, isGuest { setTalking(false) }
         default:
             break
         }
@@ -1137,6 +1153,7 @@ public final class RoomVideoSender {
         link.pc = pc
         link.pendingIce = earlyAddresses.take(from: id, session: session)
         links.replace(id, with: link)
+        refreshVoice()
         tellScreens()
         if opens {
             // The opening side creates the data channels and the video sender before its first offer.
@@ -1361,7 +1378,7 @@ public final class RoomVideoSender {
         // An offer of ours that gave way to theirs is gone with everything in it, so what it was for is offered again.
         if ensureVideoSenders(link) || hasUnsent(link) { await negotiate(link) }
         gate(link)
-        sendVoice(link)
+        refreshVoice()
     }
 
     /// Something of ours is not agreed on yet: a screen or our voice has no lane that sends, or no answer to us was checked.
@@ -1398,7 +1415,7 @@ public final class RoomVideoSender {
         link.verified = true
         ensureVideoSenders(link)
         gate(link)
-        sendVoice(link)
+        refreshVoice()
     }
 
     private func handleIce(_ data: [String: Any]) async {
@@ -1436,6 +1453,7 @@ public final class RoomVideoSender {
         offers.close(link.connectionID)
         personQueues.cancel(id)
         links.remove(id)
+        refreshVoice()
         tellScreens()
         if isGuest { others.gone(id, removed: removed) }
         if let target {
@@ -1572,28 +1590,154 @@ public final class RoomVideoSender {
 
     // MARK: Voice
 
-    /// This person's microphone goes to everybody they are connected to. The others' voices play by themselves.
+    private let voice = RoomVoiceRouting<RoomViewerLink>()
+    public private(set) var voiceStream: UUID?
+    private var pendingVoice: [String: Any]?
+    private var voiceRequest: UUID?
+    private var voicePress = UUID()
+    private var unconfirmedAudience = false
+    private var privateAudience: Set<String>?
+    public var voiceSnapshot: RoomVoiceSnapshot? { voice.snapshot }
+    public var onVoiceChanged: (@MainActor () -> Void)?
+    public var maySendVoice: (@MainActor () -> Bool)?
+    public var voiceActorID: String { selfID }
+    public var voicePeers: [String] { links.values.filter { !$0.leftRoom }.map(\.remoteID) }
+    public var onTalkingChanged: (@MainActor (Bool) -> Void)?
     public private(set) var isTalking = false
-    private var voice: RTCAudioTrack?
 
-    /// Off means off: the microphone is let go, not sent as silence. Asks nothing: whoever calls this has the permission.
-    public func setTalking(_ on: Bool) {
-        guard isRunning, !on || mayPoint || !isGuest else { return }
-        isTalking = on
-        if on, voice == nil {
-            let source = factory.audioSource(with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
-            voice = factory.audioTrack(with: source, trackId: "xdive-voice")
+    /// Voice updates must not wait for unrelated ICE credentials or SDP operations.
+    private func receiveVoice(_ data: [String: Any]?, stream: UUID) {
+        guard voiceStream == stream else { return }
+        guard !selfID.isEmpty else {
+            pendingVoice = data
+            return
         }
-        for link in links.values { sendVoice(link) }
+        let wasJoined = voice.joined
+        voice.receive(data, selfID: selfID, links: links.values)
+        if voice.snapshot == nil || (wasJoined && !voice.joined) { voicePress = UUID() }
+        refreshVoice()
     }
 
-    /// Only on a connection whose offer or answer was checked. The first time it needs an offer of its own.
-    private func sendVoice(_ link: RoomViewerLink) {
-        if let sender = link.voiceSender {
-            sender.track = isTalking ? voice : nil
-        } else if isTalking, link.checked, let voice {
-            link.voiceSender = link.pc.add(voice, streamIds: ["voice"])
+    private func disconnectVoice() {
+        voiceStream = nil
+        pendingVoice = nil
+        voiceRequest = nil
+        voicePress = UUID()
+        voice.disconnect(links: links.values)
+        refreshVoice()
+    }
+
+    private func refreshVoice() {
+        voice.recheck(links: links.values)
+        for link in links.values {
+            let enabled = stillLinked(link) && voice.hears(link)
+            for receiver in link.pc.receivers {
+                (receiver.track as? RTCAudioTrack)?.isEnabled = enabled
+            }
         }
+        if isTalking != voice.talking {
+            isTalking = voice.talking
+            onTalkingChanged?(isTalking)
+        }
+        onVoiceChanged?()
+    }
+
+    /// Only an explicit Talk press calls this. Admission, offers and reconnects cannot enable capture.
+    @discardableResult public func startTalking() async -> Bool {
+        guard !isTalking, !unconfirmedAudience, voiceRequest == nil else { return false }
+        let press = UUID()
+        voicePress = press
+        guard await joinVoice(), press == voicePress, !Task.isCancelled else { return false }
+        return openVoice()
+    }
+
+    private func openVoice() -> Bool {
+        guard maySendVoice?() != false else { return false }
+        // A reset or another session of the same actor cannot broaden this Mac's private selection.
+        if let privateAudience, voice.snapshot?.recipients.isSubset(of: privateAudience) != true { return false }
+        let opened = voice.open(links: links.values) {
+            let source = factory.audioSource(with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
+            return factory.audioTrack(with: source, trackId: "xdive-voice-\(UUID())")
+        }
+        refreshVoice()
+        return opened && isTalking
+    }
+
+    public func muteVoice() {
+        voicePress = UUID()
+        voice.close(links: links.values)
+        refreshVoice()
+    }
+
+    @discardableResult public func joinVoice() async -> Bool {
+        guard voice.snapshot?.allowed.contains(selfID) == true else { return false }
+        return await changeVoice(["action": "join"]) && voice.joined
+    }
+
+    /// Inviting someone does not enable either microphone.
+    @discardableResult public func ringVoice(_ actorID: String? = nil) async -> Bool {
+        muteVoice()
+        unconfirmedAudience = true
+        let press = voicePress
+        guard await joinVoice(), press == voicePress else { return false }
+        var body: [String: Any] = ["action": "ring"]
+        if let actorID { body["actor_id"] = actorID }
+        guard await changeVoice(body), press == voicePress, let current = voice.snapshot else { return false }
+        let selected = actorID.map { Set([$0]) }
+        let expected = current.members.subtracting([selfID])
+        guard current.recipients == (selected?.intersection(expected) ?? expected) else { return false }
+        privateAudience = selected
+        unconfirmedAudience = false
+        return true
+    }
+
+    @discardableResult public func leaveVoice() async -> Bool {
+        muteVoice()
+        return await changeVoice(["action": "leave"]) && !voice.joined
+    }
+
+    /// nil explicitly selects the group. An empty set selects nobody, even if others are present.
+    @discardableResult public func setVoiceRecipients(_ recipients: Set<String>?) async -> Bool {
+        let wasLive = isTalking
+        let press = UUID()
+        voicePress = press
+        let detached = voice.close(links: links.values)
+        refreshVoice()
+        unconfirmedAudience = true
+        guard detached, voice.joined else { return false }
+        let audience: Any = recipients.map { $0.sorted() as Any } ?? NSNull()
+        guard await changeVoice(["action": "target", "recipients": audience]),
+              press == voicePress, let current = voice.snapshot, voice.joined,
+              current.recipients == (recipients ?? current.members.subtracting([selfID])) else { return false }
+        privateAudience = recipients
+        unconfirmedAudience = false
+        return !wasLive || current.recipients.isEmpty || openVoice()
+    }
+
+    @discardableResult public func setVoiceAllowed(_ allowed: Bool, for actorID: String) async -> Bool {
+        if !allowed && voice.snapshot?.recipients.contains(actorID) == true { muteVoice() }
+        return await changeVoice(["action": allowed ? "allow" : "remove", "actor_id": actorID])
+            && voice.snapshot?.allowed.contains(actorID) == allowed
+    }
+
+    /// Compare the response to the latest projection, since SSE can beat the HTTP reply.
+    private func changeVoice(_ body: [String: Any]) async -> Bool {
+        guard ready, let target, let stream = voiceStream, voiceRequest == nil else { return false }
+        let request = UUID()
+        voiceRequest = request
+        defer { if voiceRequest == request { voiceRequest = nil } }
+        var requestBody = body
+        if body["action"] as? String != "leave" { requestBody["revision"] = voice.snapshot?.revision }
+        guard let result = try? await post(target, "voice", requestBody),
+              stream == voiceStream, request == voiceRequest, !Task.isCancelled,
+              let state = RoomVoiceSnapshot.parse(result["voice"], selfID: selfID) else { return false }
+        receiveVoice(result["voice"] as? [String: Any], stream: stream)
+        return voice.snapshot == state
+    }
+
+    fileprivate func voiceArrived(_ link: RoomViewerLink) {
+        guard stillLinked(link) else { return }
+        refreshVoice()
     }
 
     // MARK: Screens of the others
@@ -1668,6 +1812,12 @@ public final class RoomVideoSender {
 
     func linkStateChanged(_ link: RoomViewerLink, _ state: RTCPeerConnectionState) {
         guard isRunning, links[link.remoteID] === link else { return }
+        // A rapid recovery can already have changed pc.connectionState before this callback runs.
+        if state != .connected, voice.snapshot?.recipients.contains(link.remoteID) == true {
+            muteVoice()
+        } else {
+            refreshVoice()
+        }
         if link.leftRoom, state == .disconnected || state == .failed {
             dropLink(link.remoteID, removed: false)
             return
@@ -1718,7 +1868,10 @@ public final class RoomVideoSender {
             return
         }
         guard link.session == session else { return }
-        if link.pc.connectionState == .connected { link.leftRoom = true } else { dropLink(id, removed: false) }
+        if link.pc.connectionState == .connected {
+            link.leftRoom = true
+            refreshVoice()
+        } else { dropLink(id, removed: false) }
     }
 
     /// The opening side starts a new connection to someone who is still in the room (as announce does).
@@ -1919,6 +2072,8 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
         dataChannels = []
         lanes = [:]
         videoSenders = [:]
+        voiceSender?.track = nil
+        voiceSender = nil
         screens = [:]
         pc?.close()
     }
@@ -1943,6 +2098,11 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
+        if let audio = rtpReceiver.track as? RTCAudioTrack {
+            audio.isEnabled = false
+            Task { @MainActor in owner?.voiceArrived(self) }
+            return
+        }
         guard let track = rtpReceiver.track as? RTCVideoTrack, let surfaceID = mediaStreams.first?.streamId else { return }
         Task { @MainActor in owner?.linkScreen(self, surfaceID, track) }
     }
@@ -2002,5 +2162,22 @@ private extension RTCPeerConnection {
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
+    }
+}
+
+
+extension RTCAudioTrack: RoomVoiceTrack {}
+
+extension RoomViewerLink: RoomVoiceLink {
+    var voiceReady: Bool { checked && !leftRoom && pc.connectionState == .connected }
+
+    func attachVoice(_ track: RTCAudioTrack?) -> Bool {
+        if let sender = voiceSender {
+            sender.track = track
+        } else if let track {
+            voiceSender = pc.add(track, streamIds: ["voice"])
+        }
+        guard let track else { return voiceSender?.track == nil }
+        return voiceSender?.track?.isEqual(track) == true
     }
 }

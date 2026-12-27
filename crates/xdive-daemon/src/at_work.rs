@@ -21,6 +21,7 @@ pub fn start(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) -> io::Result<J
         let mut told: Option<(usize, Vec<Value>)> = None;
         while !shutdown.load(Ordering::Acquire) {
             thread::sleep(EVERY);
+            state.tick_call();
             let listeners = state.ws_subscriber_count();
             if listeners == 0 {
                 told = None;
@@ -31,6 +32,7 @@ pub fn start(state: Arc<DaemonState>, shutdown: Arc<AtomicBool>) -> io::Result<J
             if told.as_ref().is_some_and(|(n, before)| *n >= listeners && *before == rows) {
                 continue;
             }
+            state.call_activity(&rows);
             state.broadcast_ws(&json!({ "type": EVENT, "rows": rows }));
             told = Some((listeners, rows));
         }

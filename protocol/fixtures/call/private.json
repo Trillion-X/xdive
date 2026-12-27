@@ -1,0 +1,6 @@
+{
+  "type": "call:updated", "room": "main", "revision": 2, "sequence": 5,
+  "here": ["bot-a", "bot-b", "bot-c"], "members": ["bot-a", "bot-b"],
+  "recipients": ["bot-b"], "named": ["bot-b"], "speakers": ["bot-a"],
+  "activity": {"bot-a": "working"}, "held": false, "can_undo": true
+}

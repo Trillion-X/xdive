@@ -12,6 +12,26 @@
   ],
   "tools": [
     {
+      "id": "xdive_call",
+      "daemon_op": "call",
+      "mcp_exposed": true,
+      "description": "Read call status or ask the person to approve one exact change. Give IDs or names, roles, work or team names. Use return to give back your own one-to-one visit.",
+      "inputSchema": {
+        "type": "object",
+        "required": ["action"],
+        "properties": {
+          "action": {"type":"string","description":"What the person wants to do on this call.","enum":["status","call","group","add","remove","only","all","hold","resume","transfer","hangup","return","clip"]},
+          "ids": {"type":"array","items":{"type":"string"},"description":"Chat IDs in the current room."},
+          "names": {"type":"array","items":{"type":"string"},"description":"Names, teams or tasks to look up in the current room."},
+          "topic": {"type":"string","description":"Subject to prefer when several team members are free."},
+          "asset": {"type":"string","description":"A local media key the person shared for calls."},
+          "start_ms": {"type":"integer","description":"Where to begin the excerpt in milliseconds."},
+          "duration_ms": {"type":"integer","description":"Play up to ten seconds, measured in milliseconds."},
+          "revision": {"type":"integer","description":"The current call revision from status."}
+        }
+      }
+    },
+    {
       "id": "xdive_may_i",
       "daemon_op": "may_i",
       "mcp_exposed": true,
@@ -376,6 +396,10 @@
           "text": {
             "type": "string",
             "description": "The words to say out loud. One or two short sentences."
+          },
+          "expects_answer": {
+            "type": "boolean",
+            "description": "Set for a spoken question even when you will not wait. A positive wait_s implies this."
           },
           "wait_s": {
             "type": "number",

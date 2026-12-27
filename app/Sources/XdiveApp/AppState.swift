@@ -1163,7 +1163,63 @@ final class AppState: ObservableObject {
     @Published var seatsByAgent: [String: SeatSeen] = [:] {
         didSet { syncOverlayActors() }
     }
-    /// Every actor row the brain reports (actors.updated), in the order sent: the Teammates list.
+    @MainActor private(set) lazy var excerpt = CallExcerpt()
+    @Published private(set) var call = CallPresentation()
+
+    /// One press, one revision. A rejected change never alters the local audience.
+    @MainActor @discardableResult
+    func changeCall(_ action: String, ids: [String] = []) async -> Bool {
+        guard reachesDaemon, !pressedByAnAI(), let response = await askService([
+            "op": "call", "action": action, "ids": ids, "revision": call.revision
+        ]), response["ok"] as? Bool == true else { return false }
+        receiveCall(response)
+        return true
+    }
+
+    @MainActor @discardableResult
+    func setAutomaticPickup(_ enabled: Bool) async -> Bool {
+        guard reachesDaemon, !pressedByAnAI(), let response = await askService([
+            "op": "call", "action": "auto", "enabled": enabled
+        ]), response["ok"] as? Bool == true else { return false }
+        receiveCall(response)
+        return true
+    }
+
+    var stopRoomVoice: (() -> Void)?
+    private var openedForAddress = false
+
+    private func closeAddressedCall(_ revision: Int) {
+        Task { @MainActor in
+            guard call.automatic, call.revision == revision else { return }
+            _ = await changeCall("hangup")
+        }
+    }
+
+    private func receiveCall(_ payload: [String: Any], liveEvent: Bool = false) {
+        var next = call
+        if next.receive(payload) {
+            if next.revision != call.revision { MainActor.assumeIsolated { excerpt.stop() } }
+            let started = next.automatic && !call.automatic
+            if !next.members.isEmpty || next.messageFor != nil { stopRoomVoice?() }
+            call = next
+            if openedForAddress && (next.members.isEmpty || !next.autoPickup || next.held) {
+                openedForAddress = false
+                endLive(notify: true, keepsLastWords: false)
+            } else if started && liveEvent && next.autoPickup && reachesDaemon && !live {
+                // Never open on hydration, replay, a manual mute or a missing grant.
+                guard !isMicMuted, !listeningOff, disclosureAccepted, voiceCaptureMode != .turnDictate,
+                      !stoppedByPermission(howTheyTalk) else {
+                    closeAddressedCall(next.revision)
+                    return
+                }
+                setLive(true)
+                openedForAddress = live
+                if !live { closeAddressedCall(next.revision) }
+            }
+        }
+    }
+
+    /// Every actor row the brain reports (actors.updated), in the order sent.
     @Published var actors: [ActorSeen] = [] {
         didSet {
             AvatarStyleStore.shared.know(actors)
@@ -2691,8 +2747,20 @@ final class AppState: ObservableObject {
     func handleCoordinatorActivityEvent(type: String, payload: [String: Any], now: Date = Date()) {
         let lower = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch lower {
+        case "call:clip":
+            MainActor.assumeIsolated { excerpt.play(payload, in: self) }
+        case "call:stop":
+            stopSpeakingNow()
+        case "call:notice":
+            peerDispatchError = payload["words"] as? String
+        case "call:updated":
+            receiveCall(payload, liveEvent: true)
         case "state":
             let stateObj = (payload["state"] as? [String: Any]) ?? payload
+            if let snapshot = stateObj["call"] as? [String: Any] {
+                call = CallPresentation()
+                receiveCall(snapshot)
+            }
             if let actorRows = stateObj["actors"] as? [[String: Any]] {
                 applyHydratedActors(Self.parseActors(from: actorRows))
             }
@@ -3722,6 +3790,10 @@ final class AppState: ObservableObject {
 
     /// Immediately silences both local Swift speech and Kokoro TTS on `:8179`.
     func stopSpeakingNow() {
+        MainActor.assumeIsolated {
+            excerpt.stop()
+            if reachesDaemon { SoundFeedbackEngine.shared.player.stopAllVoices() }
+        }
         session?.stopSpeaking()
         if reachesDaemon, let url = URL(string: "http://127.0.0.1:8179/v1/audio/stop") {
             var req = URLRequest(url: url)
@@ -3735,6 +3807,7 @@ final class AppState: ObservableObject {
 
     /// Mutes or unmutes YOUR microphone input independently of AI voice & sound effects output.
     func setMicMuted(_ muted: Bool) {
+        if muted { stopRoomVoice?() }
         isMicMuted = muted
         listeningOff = muted
         session?.setMicPaused(muted)
@@ -3788,6 +3861,7 @@ final class AppState: ObservableObject {
     /// Starts the watchdog for one capture run and wires the mic callbacks to
     /// that run's generation, so a late callback from an earlier run is ignored.
     private func beginAudioCapture(requiresLive: Bool) {
+        stopRoomVoice?()
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
@@ -4391,6 +4465,10 @@ final class AppState: ObservableObject {
 
     /// In `.turnTalk` what they've said so far is still sent, unless they took it back.
     func endLive(notify: Bool, keepsLastWords: Bool = true) {
+        if openedForAddress {
+            openedForAddress = false
+            closeAddressedCall(call.revision)
+        }
         audioTransitionGeneration &+= 1
         let wasLive = live || voiceCaptureMode.isLive
         let tookTurns = voiceCaptureMode == .turnTalk

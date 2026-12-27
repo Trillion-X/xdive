@@ -26,6 +26,7 @@ impl DaemonState {
     /// neither, it is for everybody who is here. `row` is how they were heard. A way for AIs that listen all the time reaches only those, and
     /// so does every line said hands free to nobody in particular: it never wakes an AI that takes turns.
     pub fn whom_it_reaches(&self, said_to: &[String], row: &Value) -> (Vec<String>, bool) {
+        if let Some(ids) = self.call_targets(said_to) { return (ids, true); }
         let meant = if said_to.is_empty() { self.targeted_actor_ids_snapshot() } else { said_to.to_vec() };
         let for_somebody = !meant.is_empty();
         let mut reaches = if for_somebody { meant } else { self.collect_broadcast_actor_targets(None) };
@@ -57,6 +58,12 @@ impl DaemonState {
 
     /// Hands a line to these AIs. Back comes who got it, and why somebody didn't. An AI's kind decides when it gets the words, never whether.
     pub fn hand_over(&self, said: &Said, targets: &[String]) -> Value {
+        if !crate::surfaces_party::is_an_ai(said.from) {
+            if let Some(receipt)=self.leave_call_message(said.text){return receipt}
+        }
+        if said.from.is_none() && said.modality=="voice" {
+            if let Some(receipt)=self.answer_turn(said.event_id,said.text) {return receipt}
+        }
         // What an AI sends stands under its name, and reaches the others as its words, not as the person's.
         let from = said.from.filter(|_| crate::surfaces_party::is_an_ai(said.from)).map(|ai| self.who(ai).map_or_else(|| "Another AI".to_string(), |who| who.call_name));
         let (words, modality) = match &from {
@@ -74,7 +81,10 @@ impl DaemonState {
         if let Some(id) = said.event_id.filter(|id| !id.trim().is_empty()) {
             event.insert("id".to_string(), json!(id));
         }
-        let _ = self.append_or_update_desk_event(&event);
+        let scope = self.call_targets(targets);
+        let private = scope.is_some();
+        let targets = if targets.is_empty() { targets } else { scope.as_deref().unwrap_or(targets) };
+        if !private { let _ = self.append_or_update_desk_event(&event); }
         let dispatched = if targets.is_empty() { Vec::new() } else { self.tell(&words, targets, said.wakes.then_some(modality)) };
         let unreachable: Vec<&Value> = dispatched.iter().filter(|told| told["mode"] == "setup_required" || told["mode"] == "inbox_only").collect();
         let problem = match unreachable.first() {
@@ -95,7 +105,8 @@ impl DaemonState {
             all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             all
         };
-        self.broadcast_ws(&with(json!({ "type": "room:message_delivered", "text": said.text, "modality": modality, "broadcast": said.for_all })));
+        if private && told["delivered"]==true {self.record_call_delivery(targets);}
+        self.broadcast_ws(&with(json!({ "type": "room:message_delivered", "text": (!private).then_some(said.text), "modality": modality, "broadcast": said.for_all && !private })));
         with(json!({ "ok": true, "dispatched": dispatched, "engine": "rust" }))
     }
 

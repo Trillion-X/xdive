@@ -388,9 +388,10 @@ fn execute_queued_turn(
     if !queue.clear_cancel_if_current(job.queue_epoch, barge_in_cancel) {
         return;
     }
+    if state.call_epoch().2.is_some_and(|changed| job.t_pipeline < changed) { return; }
     // Lone filler guard ("um", "uh", whatever the row of its mode lets go): classify as stay_quiet before
     // emitting any user transcript or waking any peer!
-    if state.is_lone_filler(&job.capture_mode, &job.text) {
+    if !state.call_epoch().1 && state.is_lone_filler(&job.capture_mode, &job.text) {
         send_envelope(
             tx,
             "coordinator:silent_ack",
@@ -425,6 +426,20 @@ fn execute_queued_turn(
     }
     let voice_rt = state.voice_runtime();
     let profile = voice_rt.turn_profile();
+    if queue.is_the_persons.load(Ordering::Acquire) {
+        let rules=state.call_rules();
+        let command=if state.call_epoch().1 && profile.is_end_call_command(&job.text) {
+            Some(json!({"action":"hangup"}))
+        } else {crate::call_words::parse(&rules,&job.text).filter(|c|{
+            state.call_epoch().1 || matches!(c["action"].as_str(),Some("call"|"group"|"add"|"undo"|"stop"))
+        })};
+        if let Some(command)=command {
+            let result=state.call_op(command.as_object().unwrap(),None);
+            if let Err(e)=result { send_envelope(tx,"computer.label.updated",Some(&job.session_id),started,json!({"label":e.message()})); }
+            return;
+        }
+        if (job.stt_ms>0.0 || job.vad_end_ms>0) && state.notice_address(&job.text,&job.turn_event_id,&rules) {return}
+    }
     if profile.is_end_call_command(&job.text) {
         if let Some(ref promoted) = job.promoted_speculative {
             promoted.cancel_token.cancel("voice_end_call");
@@ -1034,6 +1049,7 @@ struct HandsFree {
 }
 
 struct SessionRuntimeState {
+    call_revision: u64,
     session_id: String,
     /// What this connection shows: the person's screen, or one AI's own desktop.
     screen: Arc<crate::computer_rpc::ComputerRpcHub>,
@@ -1228,6 +1244,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     ));
 
     let mut sess = SessionRuntimeState {
+        call_revision: state.call_epoch().0,
         session_id: format!("rust-sess-{}", now_epoch_ms()),
         screen: Arc::clone(state.computer_rpc()),
         is_desk: false,
@@ -1500,7 +1517,7 @@ fn follow_the_person(
     hands.looked = Instant::now();
     if !hands.ready && state.voice_runtime().stt_registry().is_ready() {
         hands.ready = true;
-        audio_cap.tells_speech_by(state.voice_runtime().silero_model());
+        if !cfg!(test) { audio_cap.tells_speech_by(state.voice_runtime().silero_model()); }
         send_envelope(tx, "audio.mode.updated", Some(&sess.session_id), started, json!({ "mode": audio_cap.capture_mode(), "ready": true }));
     }
     if was_away || audio_cap.is_active() || state.tts_echo().is_playing_or_grace() {
@@ -1670,20 +1687,28 @@ fn handle_binary_frame(
         return;
     }
 
+    let (revision, _, _) = state.call_epoch();
+    if sess.call_revision != revision {
+        audio_cap.reset();
+        sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
+        if let Some(hands) = sess.hands_free.as_mut() { hands.said = None; }
+        sess.call_revision = revision;
+    }
     follow_the_person(state, sess, audio_cap, turn_queue, tx, started);
     // What is said to an AI that takes turns is turned into words here, and no live connection hears it.
-    let active_transports = if audio_cap.is_heard_live() { all_live_peer_transports(&sess.peer_streams) } else { Vec::new() };
-    if !active_transports.is_empty() {
+    if audio_cap.is_heard_live() {
         sess.audio_seq = sess.audio_seq.wrapping_add(1);
-        for transport in active_transports {
-            let _ = transport.try_send_audio(AudioChunk::new(
-                pcm_payload.clone(),
-                sess.input_sample_rate,
-                sess.audio_seq,
-            ));
+        let peers = sess.peer_streams.lock().unwrap_or_else(|e| e.into_inner());
+        for (id, slot) in peers.iter() {
+            if let Some(transport) = slot.current_transport() {
+                state.send_call_samples(revision, id, || {
+                    let _ = transport.try_send_audio(AudioChunk::new(
+                        pcm_payload.clone(), sess.input_sample_rate, sess.audio_seq));
+                });
+            }
         }
     }
-
+    if state.call_epoch().0 != revision { audio_cap.reset(); return; }
     let events = audio_cap.feed_pcm16_bytes(state, &pcm_payload);
     let early_pause_ticks = audio_cap.drain_early_pause_ticks();
     state.tts_echo().a_person_talks(audio_cap.a_person_talks());
@@ -2496,7 +2521,7 @@ fn handle_text_frame(
             if is_live || state.capture_mode(mode).is_object() {
                 crate::doors::prepare();
                 get_ready_to_hear(state, is_live.then(|| Arc::downgrade(&waits)));
-                audio_cap.tells_speech_by(state.voice_runtime().silero_model());
+                if !cfg!(test) { audio_cap.tells_speech_by(state.voice_runtime().silero_model()); }
             }
             sess.hands_free = is_live.then(|| HandsFree {
                 chosen: state.targeted_actor_ids_snapshot(),
@@ -2879,6 +2904,12 @@ fn handle_text_frame(
             };
             send_raw_json(tx, &reply);
         }
+        "call" if sess.is_owner => {
+            let answer=match state.call_op(data.as_object().unwrap_or(&Map::new()),None) {
+                Ok(v)=>v, Err(e)=>json!({"type":"call:error","error":e.message()})
+            };
+            send_raw_json(tx,&answer);
+        }
         "actors.list" => {
             send_raw_json(
                 tx,
@@ -3249,6 +3280,16 @@ fn spawn_early_pause_worker(
 
             let words = format!("{} {}", tick.words_before, hyp.text.trim()).trim().to_string();
 
+            // Use the existing short pause for a direct request. This is
+            // endpointing only. Authorization and execution wait for the final.
+            if !echo_detected && crate::call_words::parse(&state.call_rules(),&words).is_some() {
+                if let Ok(mut answer)=pause_answer.lock(){
+                    *answer=Some(PauseAnswer{pause:tick.pause,verdict:PauseVerdict::Asked,sentence_prob:1.0,
+                        words,is_all:false,until:tick.current_sample});
+                }
+                return;
+            }
+            if state.call_epoch().1 || state.auto_pickup_enabled() {return}
             // Stream verified, non-echo partial user words directly into chat as they speak.
             let _ = emit_user_partial_transcript(
                 &tx,
@@ -3458,7 +3499,7 @@ fn spawn_early_pause_worker(
                                         .into_iter()
                                         .filter(|t| state_exec.peer_supports_live_stream(t))
                                         .collect();
-                                    if !stream_targets.is_empty() {
+                                    if !stream_targets.is_empty() && !state_exec.call_epoch().1 {
                                         state_exec.tell(&text, &stream_targets, None);
                                     }
                                     Ok(String::new())
@@ -4105,6 +4146,7 @@ fn run_routed_reply(
             started,
             json!({ "label": "Listening", "detail": "interrupt_stop" }),
         );
+        state.broadcast_ws(&json!({"type":"call:stop"}));
         state.broadcast_ws(&json!({ "type": "coordinator:done", "reason": "interrupt_stop" }));
         eprintln!(
             "[voice] turn={turn_id} router_us={} action=interrupt_stop cancelled=true",
@@ -4115,7 +4157,7 @@ fn run_routed_reply(
         }
     }
 
-    if decision.action == "stay_quiet" {
+    if decision.action == "stay_quiet" && !state.call_epoch().1 {
         let reason = decision.silent_ack_reason();
         state.broadcast_ws(&json!({
             "type": "coordinator:silent_ack",
@@ -5902,6 +5944,7 @@ mod tests {
             });
             let session_cancel = TurnCancelToken::new();
             let sess = SessionRuntimeState {
+        call_revision: state.call_epoch().0,
                 session_id: "sess-talk".into(),
                 screen: Arc::clone(state.computer_rpc()),
                 is_desk: false,
@@ -6161,6 +6204,108 @@ mod tests {
         talk.chooses(&[&takes_turns]);
         talk.hears(20, 0.0);
         assert!(talk.sent("audio.mode.updated").is_empty());
+    }
+
+    #[test]
+    fn the_owner_can_enable_and_close_a_direct_address(){
+        let mut talk=Talk::new("Hey Sorrel, check the rain.");
+        let b=talk.comes("Sorrel","turn");
+        talk.state.call_op(json!({"action":"auto","enabled":true}).as_object().unwrap(),Some("person")).unwrap();
+        talk.queue.is_the_persons.store(true,Ordering::Release);
+        talk.wants("live");
+        talk.hears(1200,LOUD);
+        talk.hears(3500,0.0);
+        let thought=talk.is_over().pop().unwrap();
+        talk.hands_on(thought);
+        let call=talk.state.call_snapshot();
+        assert_eq!(call["automatic"],true);
+        assert_eq!(call["named"],json!([b]));
+        assert_eq!(call["recipients"],json!([b]));
+        assert_eq!(talk.got(1),["Hey Sorrel, check the rain."]);
+        let end=talk.state.call_op(json!({"action":"hangup"}).as_object().unwrap(),None).unwrap();
+        assert_eq!(end["left"],json!([b]));
+        assert_eq!(end["automatic"],false);
+    }
+
+    #[test]
+    fn spoken_team_call_and_visit_restore() {
+        let mut talk=Talk::new("Put me through to research.");
+        talk.state.surfaces_party().attach_owner(Arc::downgrade(&talk.state));
+        let a=talk.comes("Juniper","turn");
+        let b=talk.comes("Sorrel","turn");
+        talk.chooses(&[&a]);
+        talk.state.set_worker_busy(&a,true).unwrap();
+        fs::write(talk.dir.join("calls.json"),json!({"teams":{"research":[a,b]}}).to_string()).unwrap();
+        talk.queue.is_the_persons.store(true,Ordering::Release);
+        talk.wants("live");
+        talk.hears(1200,LOUD);
+        let end=Instant::now();
+        // Play the synthetic silence at wall-clock speed. Do not stop
+        // the timer until the local speaker has actually received a line.
+        let thought=loop {
+            talk.hears(20,0.0);
+            if let Ok(turn)=talk.thoughts.recv_timeout(Duration::from_millis(20)){break turn}
+            assert!(end.elapsed()<Duration::from_secs(2),"not endpointed within two seconds");
+        };
+        let thought_ms=thought.vad_end_ms;
+        talk.hands_on(thought);
+        assert_eq!(talk.state.targeted_actor_ids_snapshot(),[b.clone()]);
+        let line=talk.out_loud.recv_timeout(Duration::from_secs(2)).unwrap();
+        let wall=end.elapsed();
+        let audio_time=Duration::from_millis(thought_ms);
+        eprintln!("synthetic speech end to fake pickup {wall:?}, including {audio_time:?} input silence");
+        assert!(line["input"].as_str().unwrap().contains("Sorrel"));
+        assert!(end.elapsed()<Duration::from_secs(2));
+        talk.state.call_op(json!({"action":"hangup"}).as_object().unwrap(),None).unwrap();
+        assert_eq!(talk.state.targeted_actor_ids_snapshot(),[a]);
+    }
+
+    #[test]
+    fn near_voice_picks_up_before_a_busy_worker() {
+        let talk=Talk::new("stand-in");
+        talk.state.surfaces_party().attach_owner(Arc::downgrade(&talk.state));
+        let actor=talk.comes("Sorrel","turn");
+        talk.state.set_worker_busy(&actor,true).unwrap();
+        let start=Instant::now();
+        let view=talk.state.call_op(json!({"action":"call","ids":[actor],"topic":"rain"}).as_object().unwrap(),None).unwrap();
+        assert_eq!(view["recipients"],json!([actor]));
+        let pickup=talk.out_loud.recv_timeout(Duration::from_secs(2)).unwrap();
+        let elapsed=start.elapsed();
+        eprintln!("pickup to synthetic voice {:?}",elapsed);
+        assert!(elapsed<Duration::from_secs(2));
+        assert!(pickup["input"].as_str().unwrap().contains("Sorrel"));
+        assert!(talk.to_the_app.try_iter().any(|e|e.contains("chime:event")));
+        assert_eq!(talk.state.call_snapshot()["members"],json!([actor]));
+    }
+
+    #[test]
+    fn handoff_keeps_the_reply() {
+        let mut talk = Talk::new("Yes.");
+        let a = talk.comes("Juniper", "turn");
+        let b = talk.comes("Sorrel", "turn");
+        let state = Arc::clone(&talk.state);
+        let send = |op, args: Value, who: &str| crate::socket::dispatch_op(&state, op, args.as_object().unwrap(), Some(who), None).unwrap();
+        send("call", json!({"action":"group","ids":[a,b],"focus":a}), "person");
+        state.enqueue_heard_line("older", std::slice::from_ref(&b));
+        let ask = send("say", json!({"text":"Continue?","expects_answer":true,"wait_s":5}), &b);
+        assert_eq!(ask["spoken"],true);
+        assert_eq!(state.targeted_actor_ids_snapshot(), [b.clone()]);
+        talk.wants("live");
+        talk.hears(1200, LOUD);
+        talk.hears(3500, 0.0);
+        let thought = talk.is_over().pop().unwrap();
+        let receipts = talk.hands_on(thought);
+        assert_eq!(receipts[0]["targets"],json!([b]));
+        assert_eq!(state.targeted_actor_ids_snapshot(),[a.clone()]);
+        let answer = send("listen",json!({"question_id":ask["question_id"]}),&b);
+        assert_eq!(answer["text"],"Yes.");
+        assert_eq!(send("listen",json!({}),&b)["text"],"older");
+        assert!(send("listen",json!({}),&a).is_null());
+        let next=send("actor_steer",json!({"text":"next","invoke_bridge":false}),"person");
+        assert_eq!(next["targets"],json!([a]));
+        assert_eq!(send("listen",json!({}),&a)["text"],"next");
+        assert!(send("listen",json!({}),&b).is_null());
+        assert!(talk.got(0).is_empty());
     }
 
     #[test]

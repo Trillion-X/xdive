@@ -312,9 +312,7 @@ function initViewer() {
   let lastFallbackBlobUrl = null;
   let aiTokenRevealed = false;
   let copyResetTimer = null;
-  // Voice: this page's microphone is one local track under VOICE_KEY, sent on every connection like a
-  // screen track, so the same encrypt transform, offers and late-joiner path apply. Mute disables the
-  // track (silence is sent, the sender stays); leaving the room stops it.
+  // The microphone is a local track. Mute sends silence. Leaving voice stops capture.
   const VOICE_KEY = 'voice';
   let voiceOn = false;
   let micOpening = false;
@@ -328,6 +326,7 @@ function initViewer() {
   const peerConnections = new Map();
   const localStreams = new Map();
   const remoteVoice = new Map();
+  const voiceSources = new Map();
   // Each picture that arrives, and the id its stream came with.
   const pictures = new WeakMap();
   const seenSurfaces = new Set();
@@ -1893,8 +1892,40 @@ function initViewer() {
     entry.sframe = sframeNeeded(entry.kind, remoteKind);
   }
 
-  // Make the RTCRtpSenders of this connection match the local streams: every live track is sent,
-  // and every track that was stopped is removed. Nothing is sent before there is a room key and the
+  // Only the server's snapshot for this sender can open an audio path. An unknown audience is empty.
+  let voiceState = null;
+  let voiceGeneration = 0;
+  const inVoice = id => Boolean(voiceState?.members.includes(id) && voiceState.allowed.includes(id));
+  function applyVoice(next) {
+    if (next && voiceState) {
+      if (next.revision < voiceState.revision) return;
+      if (next.revision === voiceState.revision && JSON.stringify(next) === JSON.stringify(voiceState)) return;
+      // Loss of continuity requires a fresh decision to open the microphone.
+      if (next.revision !== voiceState.revision + 1) next = null;
+    }
+    const ids = list => Array.isArray(list) && list.every(id => typeof id === 'string' && id.length);
+    voiceState = Number.isSafeInteger(next?.revision) && next.revision >= 0
+      && ids(next.allowed) && ids(next.members) && ids(next.recipients)
+      && next.members.every(id => next.allowed.includes(id))
+      && next.recipients.every(id => id !== selfId && next.members.includes(id))
+      && (!next.recipients.length || next.members.includes(selfId)) ? next : null;
+    if (!inVoice(selfId)) {
+      voiceGeneration++;
+      if (micTrack()) {
+        stopMicrophone();
+        setVoice(false);
+      }
+    }
+    for (const [track, id] of voiceSources) track.enabled = inVoice(selfId) && inVoice(id);
+    syncTracksAll();
+  }
+
+  function maySendTrack(entry, track) {
+    return track.kind !== 'audio' || (inVoice(selfId) && inVoice(entry.remoteId)
+      && voiceState.recipients.includes(entry.remoteId) && peerConnections.get(entry.remoteId) === entry);
+  }
+
+  // Make this connection's senders match the allowed streams. Nothing is sent before there is a room key and the
   // connection's kind is agreed. A track that needs the frame lock and cannot get it is not sent.
   // Reads the connection's own senders each time: a rolled-back offer removes its transceivers, so a
   // cached list would keep a track that is no longer sent.
@@ -1902,19 +1933,21 @@ function initViewer() {
     if (ended || !roomKeys || entry.sframe === null) return;
     const wanted = new Set();
     for (const stream of localStreams.values()) {
-      for (const track of stream.getTracks()) wanted.add(track);
+      for (const track of stream.getTracks()) if (maySendTrack(entry, track)) wanted.add(track);
     }
     const sending = new Set();
     for (const sender of entry.pc.getSenders()) {
       if (!sender.track) continue;
       if (wanted.has(sender.track)) sending.add(sender.track);
       else {
-        try { entry.pc.removeTrack(sender); } catch {}
+        try { entry.pc.removeTrack(sender); } catch {
+          if (sender.track?.kind === 'audio') return closeEntry(entry);
+        }
       }
     }
     for (const stream of localStreams.values()) {
       for (const track of stream.getTracks()) {
-        if (sending.has(track)) continue;
+        if (!wanted.has(track) || sending.has(track)) continue;
         if (entry.sframe && !ensureMediaWorker()) {
           reportNotSent(track);
           continue;
@@ -2152,7 +2185,7 @@ function initViewer() {
     for (const lane of entry.pc.getTransceivers()) {
       const { track } = lane.sender;
       const stream = track && [...localStreams.values()].find((s) => s.getTracks().includes(track));
-      if (!stream || lane.stopped || lane.currentDirection !== 'recvonly') continue;
+      if (!stream || lane.stopped || lane.currentDirection !== 'recvonly' || !maySendTrack(entry, track)) continue;
       if (!offered.some((part) => part.includes(`a=mid:${lane.mid}\r\n`) && part.includes('a=sendrecv\r\n'))) continue;
       lane.sender.replaceTrack(null).catch(() => {});
       lane.direction = 'recvonly';
@@ -2286,13 +2319,20 @@ function initViewer() {
       toast(mic.enabled ? 'Voice on' : 'Voice muted');
       return;
     }
-    if (selfPeer?.acl_mode === 'view') {
-      toast('View-only guests cannot talk in this room');
+    if (!voiceState?.allowed.includes(selfId)) {
+      toast('Ask the host to allow voice in this room.');
       return;
     }
     micOpening = true;
     try {
-      await openMicrophone();
+      const generation = voiceGeneration;
+      if (!inVoice(selfId)) {
+        const result = await api(`/rooms/${encodeURIComponent(roomId)}/voice`, { action: 'join', revision: voiceState.revision });
+        if (ended || generation !== voiceGeneration) return;
+        applyVoice(result.voice);
+        if (!inVoice(selfId)) return;
+      }
+      await openMicrophone(generation);
       setVoice(true);
       toast('Voice on');
     } catch (err) {
@@ -2303,16 +2343,17 @@ function initViewer() {
     }
   }
 
-  async function openMicrophone() {
+  async function openMicrophone(generation) {
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       throw Object.assign(new Error('no microphone API'), { name: 'NotSupportedError' });
     }
     await ensureRoomKeys();
+    if (ended || generation !== voiceGeneration || !inVoice(selfId)) throw new Error('Voice ended');
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       video: false,
     });
-    if (ended) {
+    if (ended || generation !== voiceGeneration || !inVoice(selfId)) {
       for (const t of stream.getTracks()) t.stop();
       throw Object.assign(new Error('room ended'), { name: 'AbortError' });
     }
@@ -2395,6 +2436,7 @@ function initViewer() {
     const el = remoteVoice.get(track);
     if (!el) return;
     remoteVoice.delete(track);
+    voiceSources.delete(track);
     el.srcObject = null;
     el.remove();
   }
@@ -2405,6 +2447,8 @@ function initViewer() {
       return;
     }
     if (e.track.kind === 'audio') {
+      voiceSources.set(e.track, entry.remoteId);
+      e.track.enabled = inVoice(selfId) && inVoice(entry.remoteId);
       playRemoteVoice(e.track);
       return;
     }
@@ -3073,7 +3117,12 @@ function initViewer() {
       enterEndedState();
       return;
     }
+    if (eventName === 'voice.updated') {
+      applyVoice(data);
+      return;
+    }
     if (eventName === 'room.snapshot') {
+      applyVoice(data.voice);
       await iceReady;
       await freshWays();
       applySnapshot(data);
@@ -3134,6 +3183,8 @@ function initViewer() {
         await connectBearerEventStream(handleRoomEvent);
       } catch {
         // Network lost or relay restarting: reconnect below.
+      } finally {
+        applyVoice(null);
       }
       if (ended) return;
       await sleep(wait);

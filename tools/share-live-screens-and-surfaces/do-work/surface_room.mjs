@@ -468,6 +468,12 @@ export class SurfaceRoom {
     this.active_surface_id = null;
     /** @type {Map<string, object>} actor_id -> peer state */
     this.peers = new Map();
+    // Voice is independent of the screen ACL. Permission never joins a person or starts capture.
+    this.voiceAllowed = new Set([this.host_actor]);
+    this.voiceMembers = new Set();
+    this.voiceRinging = new Set();
+    this.voiceTargets = new Map();
+    this.voiceRevision = 0;
     /** @type {Map<string, string>} actor_id -> acl_mode override set by host */
     this.acl_overrides = new Map();
     /** @type {Map<string, object>} actor_id -> explicit control approval record */
@@ -514,7 +520,15 @@ export class SurfaceRoom {
   }
 
   static fromKept(kept, policy = DEFAULT_POLICIES) {
-    return Object.assign(Object.create(SurfaceRoom.prototype), kept, { policy });
+    // A restart breaks all live connections. Keep grants and private mode, never live listeners.
+    return Object.assign(Object.create(SurfaceRoom.prototype), kept, {
+      policy,
+      voiceAllowed: kept.voiceAllowed ?? new Set([kept.host_actor]),
+      voiceMembers: new Set(),
+      voiceRinging: new Set(),
+      voiceTargets: new Map(Array.from(kept.voiceTargets?.keys() ?? [], id => [id, new Set()])),
+      voiceRevision: (kept.voiceRevision ?? 0) + 1,
+    });
   }
 
   /**
@@ -530,6 +544,10 @@ export class SurfaceRoom {
     this.recent_handoffs.clear();
     this.last_cursor_handoff = null;
     this.peers.clear();
+    this.voiceAllowed.clear();
+    this.voiceMembers.clear();
+    this.voiceRinging.clear();
+    this.voiceTargets.clear();
     this.control_approvals.clear();
     this.acl_overrides.clear();
     this.active_surface_id = null;
@@ -670,6 +688,95 @@ export class SurfaceRoom {
     };
   }
 
+  voiceFor(id) {
+    const members = [...this.voiceMembers];
+    // An absent target list means the whole group. An empty private list means nobody.
+    const targets = this.voiceTargets.get(id);
+    const recipients = this.voiceMembers.has(id)
+      ? members.filter(other => other !== id && (!targets || targets.has(other))) : [];
+    return { revision: this.voiceRevision, allowed: [...this.voiceAllowed], members, recipients,
+      ...(this.voiceRinging.size && { ringing: [...this.voiceRinging] }) };
+  }
+
+  leaveVoice(id, remove = false) {
+    const left = this.voiceMembers.delete(id);
+    const removed = remove && this.voiceAllowed.delete(id);
+    const declined = this.voiceRinging.delete(id);
+    if (!left && !removed && !declined) return;
+    if (id === this.host_actor) this.voiceRinging.clear();
+    if (removed) this.voiceTargets.delete(id);
+    for (const targets of this.voiceTargets.values()) targets.delete(id);
+    this.voiceRevision++;
+  }
+
+  changeVoice(id, { action, actor_id, recipients, revision }, connected, online) {
+    if (revision !== undefined && revision !== this.voiceRevision) {
+      throw new SurfaceValidationError('The call changed. Choose again.');
+    }
+    if (action === 'ring') {
+      if (id !== this.host_actor || !this.voiceMembers.has(id)) {
+        throw new SurfaceAccessError('Only the host on the call can ring someone.');
+      }
+      const guests = [...online].filter(other => other !== id && this.peers.has(other));
+      if (actor_id !== undefined && !guests.includes(actor_id)) {
+        throw new SurfaceValidationError('Choose a guest in this room.');
+      }
+      const previous = this.voiceTargets.get(id);
+      const group = actor_id === undefined;
+      const changed = group ? !!previous : previous?.size !== 1 || !previous.has(actor_id);
+      if (group) this.voiceTargets.delete(id);
+      else this.voiceTargets.set(id, new Set([actor_id]));
+      const ringing = new Set(guests.filter(guest =>
+        (group || actor_id === guest) && !this.voiceMembers.has(guest)));
+      for (const guest of ringing) {
+        this.voiceAllowed.add(guest);
+        // Answering a direct invitation cannot send the first reply to bystanders.
+        // A later group invitation never widens the guest's own selection.
+        if (!group) this.voiceTargets.set(guest, new Set([id]));
+      }
+      if (changed || this.voiceRinging.size !== ringing.size || [...ringing].some(peer => !this.voiceRinging.has(peer))) {
+        this.voiceRinging = ringing;
+        this.voiceRevision++;
+      }
+      return;
+    }
+    if (action === 'allow' || action === 'remove') {
+      if (id !== this.host_actor) throw new SurfaceAccessError('Only the host can change voice permissions.');
+      if (!this.peers.has(actor_id) || actor_id === this.host_actor) {
+        throw new SurfaceValidationError('Choose a guest in this room.');
+      }
+      if (action === 'remove') return this.leaveVoice(actor_id, true);
+      if (this.voiceAllowed.has(actor_id)) return;
+      this.voiceAllowed.add(actor_id);
+    } else if (action === 'leave') {
+      return this.leaveVoice(id);
+    } else if (action === 'join') {
+      if (!this.voiceAllowed.has(id) || !connected || !this.peers.has(id)) {
+        throw new SurfaceAccessError('Join the room and ask the host to allow voice.');
+      }
+      if (this.voiceMembers.has(id)) return;
+      this.voiceRinging.delete(id);
+      this.voiceMembers.add(id);
+    } else if (action === 'target') {
+      if (!this.voiceMembers.has(id)) throw new SurfaceAccessError('Join voice first.');
+      if (recipients === null) {
+        if (!this.voiceTargets.delete(id)) return;
+      } else {
+        if (!Array.isArray(recipients)) throw new SurfaceValidationError('Choose a list of listeners.');
+        if (recipients.some(other => other === id || !this.voiceMembers.has(other))) {
+          throw new SurfaceAccessError('Choose listeners who are on the call.');
+        }
+        const targets = new Set(recipients);
+        const before = this.voiceTargets.get(id);
+        if (before && before.size === targets.size && recipients.every(other => before.has(other))) return;
+        this.voiceTargets.set(id, targets);
+      }
+    } else {
+      throw new SurfaceValidationError('Unknown voice action.');
+    }
+    this.voiceRevision++;
+  }
+
   joinPeer(token, { now_ms = Date.now() } = {}) {
     const claims = this.verifyToken(token, { now_ms });
     const effectiveAcl = this.acl_overrides.get(claims.actor_id) ?? claims.acl_mode;
@@ -776,6 +883,7 @@ export class SurfaceRoom {
       this.minted_jtis.delete(target);
       this.acl_overrides.delete(target);
       this.control_approvals.delete(target);
+      this.leaveVoice(target, true);
       this.peers.delete(target);
       for (const layerMap of this.surface_layers.values()) {
         layerMap.delete(target);
@@ -1233,6 +1341,7 @@ export class SurfaceRoom {
       allow_default_copy_link: this.allow_default_copy_link,
       active_surface_id: this.active_surface_id,
       surfaces,
+      voice: this.voiceFor(claims.actor_id),
       peers: [...this.peers.values()].filter((peer) => !peer.left),
       last_cursor_handoff: this.last_cursor_handoff,
       transport: this.transport,
