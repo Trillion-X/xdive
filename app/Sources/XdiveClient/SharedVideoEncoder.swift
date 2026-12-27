@@ -142,6 +142,7 @@ extension SharedVideoEncoder {
         private var accepting = true
 
         // The rest is only touched on the encoder's queue.
+        private var isOpen = true
         fileprivate var kbit = 0
         fileprivate var needsKey = true
         /// A key picture is on its way to them until then. They ask again and again as long as it isn't there.
@@ -164,7 +165,10 @@ extension SharedVideoEncoder {
                 generation += 1
                 pending = nil
                 accepting = true
-                all.queue.async { (self.kbit, self.size, self.needsKey) = (kbit, size, true) }
+                all.queue.async {
+                    self.isOpen = true
+                    (self.kbit, self.size, self.needsKey) = (kbit, size, true)
+                }
             }
             return 0
         }
@@ -172,9 +176,11 @@ extension SharedVideoEncoder {
         func release() -> Int {
             handing.withLock { callback = nil }
             inputLock.withLock {
+                generation += 1
                 accepting = false
                 pending = nil
                 all.queue.async {
+                    self.isOpen = false
                     self.table?.leave(self)
                     self.table = nil
                 }
@@ -219,17 +225,20 @@ extension SharedVideoEncoder {
 
         /// What this person's line carries now.
         func setBitrate(_ bitrateKbit: UInt32, framerate: UInt32) -> Int32 {
-            all.queue.async { [self] in
-                kbit = Int(bitrateKbit)
-                sit()
-                table?.setRate()
+            inputLock.withLock {
+                guard accepting else { return }
+                all.queue.async { [self] in
+                    kbit = Int(bitrateKbit)
+                    sit()
+                    table?.setRate()
+                }
             }
             return 0
         }
 
         /// On the queue.
         private func sit() {
-            guard let screen else { return }
+            guard isOpen, let screen else { return }
             shrink = SharedVideoEncoder.shrink(kbit, dots: Int(size.width) * Int(size.height), was: shrink)
             var kind = Kind(screen: screen, codec: codec, width: size.width / Int32(shrink) & ~1, height: size.height / Int32(shrink) & ~1)
             let others = all.seats(like: kind).filter { $0 !== self && $0.kbit > 0 }.map(\.kbit)
