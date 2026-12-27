@@ -102,7 +102,10 @@ public final class LiveCursor: ObservableObject, Identifiable {
     @Published public fileprivate(set) var face: MotionCall?
     @Published public fileprivate(set) var clicks = 0
     @Published private(set) var gesture = 0
+    @Published fileprivate(set) var acting = false
     fileprivate func endPress() {
+        if let aside, word == aside.word { word = work }
+        aside = nil
         guard clicks > 0 else { return }
         gesture += 1
         arrow = nil
@@ -509,7 +512,6 @@ public final class LiveCursors: ObservableObject {
             cursor.place.spring.triggerPoke()
         } else {
             cursor.endPress()
-            cursor.aside = nil
         }
         cursor.does(newDid(what), now: now)
         play(what, on: cursor)
@@ -894,7 +896,8 @@ public final class LiveCursors: ObservableObject {
 
     private func tell(_ cursor: LiveCursor, about one: Working, others: [Working], now: Double) {
         cursor.goodbye = nil
-        cursor.set(\.here, cursor.screen != nil)  // drawn once before it is here, so you see it come
+        cursor.set(\.acting, targets[cursor.id]?.acting == true)
+        cursor.set(\.here, cursor.acting || cursor.screen != nil)
         cursor.set(\.actor, one.actor)
         cursor.set(\.offersQuiet, cursor.id == resting)
         cursor.set(\.quiet, cursor.whose == nil && audio.levels(for: one.actor.id).isVoiceEffectivelyMuted)

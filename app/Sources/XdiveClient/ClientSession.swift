@@ -1883,7 +1883,7 @@ public final class ClientSession {
             MainActor.assumeIsolated { touch(cmd.by, at: point) }
         }
         let check = checkAfter(cmd), follows = config.flyToTargets
-        work.async { [weak self] in
+        work.async(qos: .userInitiated) { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             if case .drag = command, follows {
