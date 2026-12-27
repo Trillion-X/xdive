@@ -533,6 +533,29 @@ extension ActorListScrollTests {
         }
     }
 
+    /// Whoever they count on stands there while the program is closed, and hears them like anybody else.
+    @Test func whoeverSleepsIsThereAndHearsThem() async throws {
+        var ais = Made.ais(6)
+        for i in [0, 1] { (ais[i].rests, ais[i].atWork, ais[i].working_on, ais[i].on_call) = (true, false, nil, false) }
+        let stage = try await Stage(ais) { service in
+            var all = AIArrangement((0..<6).map { ListRow(id: key($0), isGroup: false) })
+            all.change([key(1)]) { $0.isPinned = true }
+            service.lists["ais-main"] = all
+        }
+        defer { stage.close() }
+        stage.letsYouTalk()
+        try await withAScreenReader {
+            try stage.picture("sleeps")
+            try await stage.choose(0)
+            #expect(stage.mic.isOpen && stage.targets == [[ais[0].id]] && stage.says("Ada hears you…"))
+            try stage.picture("sleeps-and-hears-you")
+            stage.state.session?.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": false, "reason": "quiet"]))
+            try await stage.wait(400)
+            #expect(stage.list.picked == [key(0)] && !stage.toldEverybody)
+            try stage.picture("sleeps-and-is-picked")
+        }
+    }
+
     @Test func aClickOpensTheMicrophoneAndSaysWhoHearsYou() async throws {
         let stage = try await Stage(Made.ais(6))
         defer { stage.close() }

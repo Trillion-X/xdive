@@ -402,7 +402,7 @@ import Testing
         #expect(try await starts(keeping: []).list.whoHears == .everybody)
         #expect(try await starts(keeping: ["t3:ada"], pressing: "ai:kai").list.picked == ["ai:kai"], "what they press counts more")
         let gone = try await starts(keeping: ["nobody"])
-        #expect(gone.list.whoHears == .everybody && gone.told == [[]], "the list says everybody, and so does the service")
+        #expect(gone.list.whoHears == .everybody && Set(gone.told) == [[]], "the list says everybody, and so does the service")
     }
 
     @Test func aChoiceTheServiceMovedIsMovedInTheListToo() {

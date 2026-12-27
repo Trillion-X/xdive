@@ -428,6 +428,8 @@ struct AIFace: View {
         .environment(\.livingAvatarStatic, isStill || ai.rests)
         .saturation(ai.rests ? 0.4 : 1)
         .opacity(ai.isDeaf ? 0.42 : ai.rests ? 0.62 : 1)
+        // Whoever sleeps wakes up in front of them, and falls asleep the same way.
+        .animation(isStill || reduceMotion ? nil : Theme.Motion.soft, value: ai.rests)
     }
 }
 
