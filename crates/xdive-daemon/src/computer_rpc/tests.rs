@@ -1534,7 +1534,7 @@ fn with_one_app_and_none_chosen_an_ai_neither_looks_nor_works() {
         ("virtual_display", hub.op_virtual_display(state, &Map::new())),
     ] {
         let Err(DaemonError::Forbidden(why)) = answer else { panic!("{what}: {answer:?}") };
-        assert!(why.contains("has not chosen it yet") && why.contains("Settings, Privacy, Share"), "{what}: {why}");
+        assert!(why.contains("has not chosen it yet") && why.contains("Settings, Privacy, What they see"), "{what}: {why}");
     }
     assert_eq!((app.seen(), app.is().lists), (vec![], 0), "the app was asked");
     assert_eq!(app.act("say \"Hello\""), "(ok)", "talking shows nothing of the screen");
@@ -1560,7 +1560,7 @@ fn an_ai_cannot_see_more_than_the_one_app_the_person_picked() {
     let desk = hub.screen_of(&state, &ask(json!({ "actor": "nova" }))).map(|_| Value::Null);
     for refused in more.iter().map(|more| hub.op_set_target(&ask(more.clone()))).chain(screens.iter().map(|screen| hub.op_virtual_display(&state, &ask(screen.clone())))).chain([desk]) {
         let Err(DaemonError::Forbidden(why)) = refused else { panic!("{refused:?}") };
-        assert!(why.contains("only Notes") && why.contains("Settings, Privacy, Share"), "{why}");
+        assert!(why.contains("only Notes") && why.contains("Settings, Privacy, What they see"), "{why}");
     }
     assert!(told.try_iter().next().is_none(), "the app was told to change");
     let same = hub.op_set_target(&ask(json!({ "app": "notes" }))).unwrap();
