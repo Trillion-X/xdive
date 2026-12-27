@@ -13,6 +13,9 @@ public struct PictureTileSizeRows: Codable, Sendable, Equatable {
     public var actionGap: Double
     /// Between the buttons and the picture's lower edge.
     public var actionInset: Double
+    /// How big the switch in the corner is, next to the one in a settings row, and how far it stands from the edges.
+    public var switchScale: Double
+    public var switchInset: Double
 }
 
 /// A line around a picture: its colour and width.
@@ -75,8 +78,24 @@ public struct PictureTileAction: Identifiable {
     }
 }
 
-/// A picture that comes alive while the pointer rests on it, with its name below. One click takes it. Small buttons come
-/// with the pointer or the keyboard, and a right click lists the same ones by name. `picture` is told whether it is alive, so at rest it can be a plain still that costs nothing.
+/// The switch in the corner of a tile, for something that can happen by itself. `name` says when: "When somebody buys something".
+public struct PictureTileSwitch {
+    public var name: String
+    public var isOn: Bool
+    public var shortcut: KeyboardShortcut?
+    public var turn: (Bool) -> Void
+
+    public init(name: String, isOn: Bool, shortcut: KeyboardShortcut? = nil, turn: @escaping (Bool) -> Void) {
+        self.name = name
+        self.isOn = isOn
+        self.shortcut = shortcut
+        self.turn = turn
+    }
+}
+
+/// A picture that comes alive while the pointer rests on it, with its name below. One click takes it. Small buttons and a
+/// switch come with the pointer or the keyboard, and a right click lists the same ones by name. A switch that is on is always
+/// there. `picture` is told whether it is alive, so at rest it can be a plain still that costs nothing.
 public struct PictureTile<Picture: View>: View {
     private let title: String
     private let spoken: String?
@@ -86,6 +105,7 @@ public struct PictureTile<Picture: View>: View {
     private let isChosen: Bool
     private let keepsActions: Bool
     private let actions: [PictureTileAction]
+    private let toggle: PictureTileSwitch?
     private let onRest: ((Bool) -> Void)?
     private let action: () -> Void
     private let picture: (Bool) -> Picture
@@ -108,6 +128,7 @@ public struct PictureTile<Picture: View>: View {
         isChosen: Bool = false,
         keepsActions: Bool = false,
         actions: [PictureTileAction] = [],
+        toggle: PictureTileSwitch? = nil,
         onRest: ((Bool) -> Void)? = nil,
         action: @escaping () -> Void,
         @ViewBuilder picture: @escaping (Bool) -> Picture
@@ -120,6 +141,7 @@ public struct PictureTile<Picture: View>: View {
         self.isChosen = isChosen
         self.keepsActions = keepsActions
         self.actions = actions
+        self.toggle = toggle
         self.onRest = onRest
         self.action = action
         self.picture = picture
@@ -135,21 +157,35 @@ public struct PictureTile<Picture: View>: View {
         }
         .buttonStyle(TactilePressStyle())
         .overlay(alignment: .top) {
-            if !actions.isEmpty, hovered || isHere || keepsActions {
-                // The same shape as the picture, so the buttons sit on its lower edge whatever the name below takes.
+            let isAtHand = hovered || isHere || keepsActions
+            if isAtHand || toggle?.isOn == true {
+                // The same shape as the picture, so what stands on it keeps its place whatever the name below takes.
                 Color.clear
                     .aspectRatio(CGFloat(sizes.wideByTall), contentMode: .fit)
                     .allowsHitTesting(false)
                     .overlay(alignment: .bottom) {
-                        HStack(spacing: CGFloat(sizes.actionGap)) {
-                            ForEach(actions) { button($0) }
+                        if isAtHand, !actions.isEmpty {
+                            HStack(spacing: CGFloat(sizes.actionGap)) {
+                                ForEach(actions) { one in
+                                    IconButton(name: one.name, symbol: one.symbol, size: .large, isActive: one.isActive, tooltip: one.name, action: one.action)
+                                        .keyboardShortcut(one.shortcut)
+                                }
+                            }
+                            .padding(.bottom, CGFloat(sizes.actionInset))
                         }
-                        .padding(.bottom, CGFloat(sizes.actionInset))
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if let toggle {
+                            SwitchButton(toggle.name, isOn: toggle.isOn, scale: sizes.switchScale, around: sizes.switchInset, turn: toggle.turn)
+                                .keyboardShortcut(toggle.shortcut)
+                                .tooltip(toggle.name, name: toggle.name)
+                        }
                     }
                     .transition(.opacity)
             }
         }
         .contextMenu {
+            if let toggle { Toggle(toggle.name, isOn: Binding(get: { toggle.isOn }, set: toggle.turn)) }
             ForEach(actions) { one in
                 Button(action: one.action) { Label(one.name, systemImage: one.symbol) }
             }
@@ -161,20 +197,12 @@ public struct PictureTile<Picture: View>: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([title, spoken].compactMap { $0 }.joined(separator: ". "))
+        .accessibilityValue(toggle.map { $0.isOn ? look.rows(RowLook.self).onWord : look.rows(RowLook.self).offWord } ?? "")
         .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { action() }
         .accessibilityActions {
+            if let toggle { Button(toggle.name) { toggle.turn(!toggle.isOn) } }
             ForEach(actions) { one in Button(one.name, action: one.action) }
-        }
-    }
-
-    @ViewBuilder
-    private func button(_ one: PictureTileAction) -> some View {
-        let face = IconButton(name: one.name, symbol: one.symbol, size: .large, isActive: one.isActive, tooltip: one.name, action: one.action)
-        if let shortcut = one.shortcut {
-            face.keyboardShortcut(shortcut)
-        } else {
-            face
         }
     }
 }

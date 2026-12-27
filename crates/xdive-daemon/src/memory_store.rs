@@ -132,7 +132,7 @@ extern "C" {
 
 const SQLITE_NULL: c_int = 5;
 
-struct SqliteConn {
+pub(crate) struct SqliteConn {
     raw: *mut Sqlite3,
 }
 
@@ -151,7 +151,7 @@ impl Drop for SqliteConn {
 }
 
 impl SqliteConn {
-    fn open(path: Option<&Path>) -> Result<Self, String> {
+    pub(crate) fn open(path: Option<&Path>) -> Result<Self, String> {
         let target = match path {
             Some(p) => p.to_string_lossy().into_owned(),
             None => ":memory:".to_string(),
@@ -189,7 +189,7 @@ impl SqliteConn {
         unsafe { c_errmsg(self.raw) }
     }
 
-    fn exec_batch(&self, sql: &str) -> Result<(), String> {
+    pub(crate) fn exec_batch(&self, sql: &str) -> Result<(), String> {
         let c_sql = CString::new(sql.as_bytes()).map_err(|e| format!("nul in sql: {e}"))?;
         let mut err_ptr: *mut c_char = ptr::null_mut();
         let rc = unsafe { sqlite3_exec(self.raw, c_sql.as_ptr(), None, ptr::null_mut(), &mut err_ptr) };
@@ -206,7 +206,7 @@ impl SqliteConn {
         Ok(())
     }
 
-    fn prepare(&self, sql: &str) -> Result<SqliteStmt<'_>, String> {
+    pub(crate) fn prepare(&self, sql: &str) -> Result<SqliteStmt<'_>, String> {
         let bytes = sql.as_bytes();
         let mut raw: *mut Sqlite3Stmt = ptr::null_mut();
         let rc = unsafe {
@@ -224,7 +224,7 @@ impl SqliteConn {
         Ok(SqliteStmt { raw, conn: self })
     }
 
-    fn query_i64(&self, sql: &str) -> Result<i64, String> {
+    pub(crate) fn query_i64(&self, sql: &str) -> Result<i64, String> {
         let stmt = self.prepare(sql)?;
         match stmt.step()? {
             true => Ok(stmt.col_i64(0)),
@@ -251,7 +251,7 @@ unsafe fn c_errmsg(db: *mut Sqlite3) -> String {
     }
 }
 
-struct SqliteStmt<'a> {
+pub(crate) struct SqliteStmt<'a> {
     raw: *mut Sqlite3Stmt,
     conn: &'a SqliteConn,
 }
@@ -268,7 +268,7 @@ impl Drop for SqliteStmt<'_> {
 }
 
 impl SqliteStmt<'_> {
-    fn bind_text(&self, idx: c_int, val: &str) -> Result<(), String> {
+    pub(crate) fn bind_text(&self, idx: c_int, val: &str) -> Result<(), String> {
         let bytes = val.as_bytes();
         let rc = unsafe {
             sqlite3_bind_text(
@@ -307,7 +307,7 @@ impl SqliteStmt<'_> {
     }
 
     /// Advances the statement. Returns `Ok(true)` on `SQLITE_ROW`, `Ok(false)` on `SQLITE_DONE`.
-    fn step(&self) -> Result<bool, String> {
+    pub(crate) fn step(&self) -> Result<bool, String> {
         let rc = unsafe { sqlite3_step(self.raw) };
         match rc {
             SQLITE_ROW => Ok(true),
@@ -332,7 +332,7 @@ impl SqliteStmt<'_> {
         unsafe { sqlite3_column_double(self.raw, col) }
     }
 
-    fn col_string(&self, col: c_int) -> String {
+    pub(crate) fn col_string(&self, col: c_int) -> String {
         let ptr = unsafe { sqlite3_column_text(self.raw, col) };
         if ptr.is_null() {
             return String::new();

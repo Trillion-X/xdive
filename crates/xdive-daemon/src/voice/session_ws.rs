@@ -442,7 +442,7 @@ fn execute_queued_turn(
     let profile = voice_rt.turn_profile();
     let ends_the_call = profile.is_end_call_command(&job.text);
     let spoken = job.user_transcript_to_emit.as_deref().unwrap_or(&job.text);
-    let bound = (!ends_the_call).then(|| state.sound_gestures().bound_operation("voice_phrase", spoken)).flatten();
+    let bound = (!ends_the_call).then(|| state.sound_gestures().bound_operation("voice_phrase", spoken).or_else(|| state.moments().takes("voice_phrase", spoken))).flatten();
     // Whatever xdive does with it itself was for xdive. Of any other sentence the app hears only when it is clear whom it is for (`run_routed_reply`).
     if let Some(words) = heard.filter(|_| ends_the_call || bound.is_some()) {
         tell_the_app(words);

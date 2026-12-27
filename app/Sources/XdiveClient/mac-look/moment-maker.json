@@ -1,0 +1,96 @@
+{
+  "_what": "The panel where moments are found, made, changed and sent, and the wheel (MomentMaker target). Every number, every word on it, and which picker a kind of word opens. A new kind of word is a row in picker.kinds; one with no row opens `other`. as: tiles (pictures), rows (words), slider, screen (a small screen to point at), colours, words (a field). across: how many side by side. emoji: every emoji too. symbols: the symbols of symbol-colour first. softly: the pointer plays them softly. own: the kinds of files a person may bring.",
+  "panel": { "width": 548, "height": 700, "tight": 600, "padding": 16, "gap": 12, "groupGap": 18, "headerGap": 8, "cornerRadius": 14 },
+  "field": {
+    "height": 40, "cornerRadius": 14, "leading": 14, "inset": 6, "gap": 6,
+    "font": { "size": 13.5, "weight": "regular", "monospacedDigits": false }, "ink": "ink", "promptInk": "ink_3"
+  },
+  "chip": { "text": { "size": 12, "weight": "medium", "colour": "ink" }, "picture": 28, "pictureRadius": 8, "gap": 8, "mostWide": 190 },
+  "hint": { "size": 11.5, "weight": "regular", "colour": "ink_3" },
+  "make": {
+    "symbol": "sparkles", "symbolSize": 20, "ink": "#FFFFFF",
+    "ground": ["#FF1D1D", "#EC4899", "#7C4DFF", "#2563EB"], "turnSeconds": 6
+  },
+  "desktop": {
+    "tall": 1.6, "low": 2.7, "lowest": 3.4, "cornerRadius": 12,
+    "top": { "light": "#DCE6F2", "dark": "#26304A" }, "bottom": { "light": "#F3E6DC", "dark": "#12131C" },
+    "bar": { "light": "#FFFFFF@0.55", "dark": "#000000@0.35" }, "barTall": 0.045,
+    "window": { "light": "#FFFFFF@0.62", "dark": "#FFFFFF@0.07" }, "windowEdge": { "light": "#000000@0.06", "dark": "#FFFFFF@0.08" },
+    "windows": [[0.09, 0.17, 0.42, 0.56], [0.46, 0.3, 0.42, 0.5]], "windowRadius": 6,
+    "dock": { "light": "#FFFFFF@0.6", "dark": "#FFFFFF@0.12" }, "dockBox": [0.33, 0.9, 0.34, 0.075],
+    "edge": "glass_border", "edgeWidth": 0.5
+  },
+  "head": { "icon": 38, "gap": 12, "ring": "canopy", "ringWidth": 1.5, "ringGap": 2 },
+  "sentence": {
+    "size": 20, "weight": "regular", "changeWeight": "semibold", "ink": "ink_2", "changeInk": "ink",
+    "space": 5.5, "lineGap": 9, "mostTall": 114, "tightTall": 76,
+    "line": { "tall": 1.5, "below": 1.5, "rest": "ink_3@0.42", "hover": "ink", "open": "canopy" }
+  },
+  "picker": {
+    "gap": 10, "columnGap": 4,
+    "screenWide": 240, "area": "canopy@0.14", "areaEdge": "canopy",
+    "sliderText": { "size": 12.5, "weight": "medium", "colour": "ink_2" },
+    "kinds": {
+      "picture": { "as": "tiles", "across": 8, "titles": false, "search": true, "emoji": true, "own": ["public.image"] },
+      "face": { "as": "tiles", "across": 8, "titles": false, "search": true, "own": ["public.image"] },
+      "video": { "as": "tiles", "across": 4, "titles": true, "search": true, "own": ["public.movie"] },
+      "live": { "as": "rows", "across": 2 },
+      "moment": { "as": "tiles", "across": 4, "titles": true, "search": true },
+      "step": { "as": "tiles", "across": 4, "titles": true, "search": true },
+      "sound": { "as": "rows", "across": 3, "search": true, "own": ["public.audio"], "softly": true, "symbol": "speaker.wave.2" },
+      "song": { "as": "rows", "across": 3, "search": true, "own": ["public.audio"], "softly": true, "symbol": "music.note" },
+      "event": { "as": "rows", "across": 2, "search": true },
+      "who": { "as": "rows", "across": 2 },
+      "person": { "as": "rows", "across": 3, "search": true },
+      "choice": { "as": "rows", "across": 3 },
+      "place": { "as": "screen", "across": 1 },
+      "colour": { "as": "colours", "across": 100 },
+      "icon": { "as": "tiles", "across": 10, "titles": false, "search": true, "emoji": true, "symbols": true, "own": ["public.image"] },
+      "group": { "as": "rows", "across": 3, "search": true },
+      "words": { "as": "words", "across": 1 },
+      "time": { "as": "words", "across": 1 },
+      "date": { "as": "words", "across": 1 },
+      "number": { "as": "slider", "across": 1, "low": "few", "high": "many" },
+      "how-many": { "as": "slider", "across": 1, "low": "one", "high": "a storm" },
+      "how-long": { "as": "slider", "across": 1, "low": "a blink", "high": "a long time" },
+      "how-often": { "as": "slider", "across": 1, "low": "all the time", "high": "now and then" },
+      "how-big": { "as": "slider", "across": 1, "low": "tiny", "high": "huge" },
+      "how-loud": { "as": "slider", "across": 1, "low": "a whisper", "high": "loud" }
+    },
+    "other": { "as": "tiles", "across": 6, "titles": true }
+  },
+  "faces": {
+    "size": 52, "across": 6, "gap": 10, "lineGap": 14, "titleGap": 6,
+    "title": { "size": 11.5, "weight": "medium", "colour": "ink" }, "answer": { "size": 11, "weight": "medium", "colour": "ink_3" },
+    "says": { "size": 20, "weight": "regular", "colour": "ink_2" }, "landed": "landed", "going": "working", "overlap": 0.42, "under": { "light": "#FFFFFF", "dark": "#141416" }, "ring": "focus_border", "ringWidth": 1.5
+  },
+  "videos": {
+    "cornerRadius": 7, "edge": { "light": "#000000@0.10", "dark": "#FFFFFF@0.14" }, "checks": [{ "light": "#CBCBD1", "dark": "#3C3C43" }, { "light": "#ABABB4", "dark": "#2A2A30" }], "checkSide": 6,
+    "veil": "#000000@0.52", "ink": "#FFFFFF", "stopSize": 7.5,
+    "kinds": [
+      { "id": "video.wide", "name": "Video", "width": 1920, "height": 1080, "ground": "colour" },
+      { "id": "video.tall", "name": "For stories", "width": 1080, "height": 1920, "ground": "colour" },
+      { "id": "video.clear", "name": "See‑through", "width": 1920, "height": 1080, "ground": "clear" }
+    ]
+  },
+  "wheel": {
+    "reach": 112, "tile": 72, "middle": 34, "stir": 8, "most": 8, "grows": 1.28, "rim": "#FFFFFF@0.85", "rimWidth": 2, "pointedRim": "canopy",
+    "shadow": { "radius": 14, "y": 6 }, "shadowColour": "#000000@0.38",
+    "name": { "size": 13, "weight": "semibold", "colour": "#FFFFFF" }, "nameGround": "#141416@0.88", "nameWide": 132,
+    "motion": { "spring": { "response": 0.26, "damping": 0.68 } }
+  },
+  "grow": { "spring": { "response": 0.42, "damping": 0.86 } },
+  "words": {
+    "prompt": "Make anything happen…", "listen": "Say it", "go": "Make it", "find": "Play it",
+    "make": "Make it", "making": "Making it…", "madeWrong": "That one didn’t work. Try it in other words, or start from one of these.",
+    "nothing": "Nothing yet. Say what should happen.",
+    "love": "Heart", "loved": "Take the heart off", "send": "Send", "change": "Change", "stop": "Stop", "stopAll": "Stop everything",
+    "running": "{many} running", "escape": "Esc stops it too.",
+    "changePrompt": "Or say it: slower, and with my dog", "keep": "Keep", "kept": "Kept", "tryIt": "Try it", "undo": "Undo", "redo": "Redo", "back": "Back",
+    "throwAway": "Throw it away", "reset": "Back to the original", "gone": "“{name}” is gone.", "isReset": "“{name}” is back to the original.", "switchedOn": "Switched on",
+    "emoji": "Emoji", "symbols": "Symbols", "then": "And then…", "search": "Find", "own": "Your own…", "paste": "The one you copied", "takeOut": "Take it out", "changeWrong": "That didn’t work. Nothing was changed.",
+    "typeHere": "Type here", "sendTo": "Who gets it?", "nobody": "Nobody is here yet. Invite a friend, and they show up here.",
+    "invite": "Copy an invite link", "sending": "On its way",
+    "filmSays": "Makes a video and saves it in Movies", "filmReady": "Saved in Movies, ready to share", "filmed": "Saved", "filmIs": "“{name}” is in Movies", "filmWrong": "Try again", "inFinder": "Show in Finder"
+  }
+}

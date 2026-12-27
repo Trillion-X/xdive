@@ -30,7 +30,7 @@ MACHINE_PATH = re.compile(
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z][\w.-]*")
 # A name that ends in .invalid is nobody's, ever (RFC 2606).
 EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com|[\w.-]+\.invalid)$")
-LICENCES = ("app/licences/",)  # other people's licence texts name their authors, and must stay as they are
+LICENCES = ("app/licences/", "tools/play-moments/show/looks/fonts/licences/")  # other people's licence texts name their authors, and must stay as they are
 SKIP_DIRS = ("docs/",)  # the website: generated from a template the export already scanned
 
 

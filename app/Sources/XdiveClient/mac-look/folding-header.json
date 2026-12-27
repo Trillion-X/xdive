@@ -1,0 +1,12 @@
+{
+  "_what": "The name of a group that folds when it is clicked (ScreenLookMacChrome/Parts/FoldingHeader.swift).",
+  "text": { "size": 12, "weight": "semibold", "colour": "ink_2" },
+  "hover": "ink",
+  "gap": 5,
+  "height": 20,
+  "chevron": { "symbol": "chevron.right", "size": 8.5, "weight": "bold", "colour": "ink_3" },
+  "openTurn": 90,
+  "motion": { "spring": { "response": 0.28, "damping": 0.82 } },
+  "folded": "Folded",
+  "open": "Open"
+}

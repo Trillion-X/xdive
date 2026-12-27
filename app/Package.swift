@@ -69,6 +69,8 @@ let package = Package(
         .package(name: "SharedCameraBus", path: "../tools/act-on-what-any-device-sees/do-work/act-on-what-any-device-sees-swift"),
         // Canonical shared macOS menu-bar popover chrome, lossless dictation, and delivery receipts (synced from tool-registry tools/screen-look/do-work/swift; unique dir name avoids SwiftPM 6 identity clash with capture-the-screen/do-work/swift).
         .package(name: "ScreenLookMacChrome", path: "../tools/screen-look/do-work/screen-look-swift"),
+        // The Mac stage of play-moments: moments over the desktop.
+        .package(name: "MomentStage", path: "../tools/play-moments/do-work/moment-stage-swift"),
         // The screen in memory that other programs look at (tools/share-live-data-between-programs). macOS only.
         .package(name: "ShareLiveData", path: "../tools/share-live-data-between-programs/do-work/share-live-data-swift"),
         // Google's WebRTC for the Mac app's live video to each person in a room. Pinned; macOS only.
@@ -126,6 +128,8 @@ let package = Package(
                 "XdiveRoomKit",
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
                 .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
+                .product(name: "MomentMaker", package: "ScreenLookMacChrome"),
+                .product(name: "MomentStage", package: "MomentStage"),
             ],
             // The screen list stays at the project root, and the app ships that same file.
             resources: [.copy("Resources/HoloFoil.metal"), .copy("Resources/ShowLight.metal"), .copy("Resources/show-score.m4a"), .copy("Resources/show-waits.m4a"), .copy("Resources/show-comes.m4a"),
@@ -149,6 +153,8 @@ let package = Package(
                 "XdiveApp",
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
                 .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
+                .product(name: "MomentMaker", package: "ScreenLookMacChrome"),
+                .product(name: "MomentStage", package: "MomentStage"),
             ],
             swiftSettings: testSwift,
             linkerSettings: testLink

@@ -978,6 +978,7 @@ final class AppState: ObservableObject {
     /// Live Screen Sharing (V80-22) and Phase S2 Isolated Actor Surface Streaming Hub.
     @MainActor lazy var surfaceShare: LiveSurfaceShareController = LiveSurfaceShareController(appState: self)
     @MainActor lazy var actorSurfaceHub: ActorSurfaceStreamHub = .shared
+    @MainActor lazy var moments = Moments.of(self)
 
     /// Plan 2 thin open-DATA controllers (Party presence, Profile triggers, Chimes & schedules, Tool rules, Spatial chrome placement).
     @MainActor lazy var partyPresence: PartyPresenceController = PartyPresenceController { [weak self] payload in
@@ -997,7 +998,7 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
-            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
+            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open || companion.wheel != oldValue.wheel {
                 shortcutsChanged?()
             }
             if companion.talkMode != oldValue.talkMode { talkModeChanged(from: oldTalkMode(oldValue)) }
@@ -2508,6 +2509,7 @@ final class AppState: ObservableObject {
         draft = ""
         return Task { @MainActor [weak self] in
             guard let self else { return false }
+            if await self.moments.takes(typed: t) { return true }
             let receipt = await self.steerPeersWithReceipt(targetIDs: [], text: t)
             if !receipt.ok || !receipt.delivered {
                 self.peerDispatchError = "No AI could be reached."
@@ -2662,6 +2664,7 @@ final class AppState: ObservableObject {
     /// Handles incoming peer & room activity WebSocket events (`state`, `actors:updated`, `actor:update`, `desk:event`).
     func handleCoordinatorActivityEvent(type: String, payload: [String: Any], now: Date = Date()) {
         let lower = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        Moments.hear(lower, payload, in: self)
         switch lower {
         case "state":
             let stateObj = (payload["state"] as? [String: Any]) ?? payload
@@ -3713,6 +3716,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         stopProfileRecording.send()
+        Moments.appStops(self)
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         heardVoiceActive = false
         liveVoicePartialText = ""

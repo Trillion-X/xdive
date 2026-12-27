@@ -1,0 +1,9 @@
+{"what": "Cursors that know when to be there: at night, in a show, or when you wave them off",
+ "name": "Cursors",
+ "colour": "#3F7F8C",
+ "rows": {
+  "shoo": {"name":"Shoo","icon":"picture:👋","colour":"#3F7F8C","words":"Shake the pointer and every cursor hurries off. They come back after a while.","when":[{"on":"shake"}],"do":[{"play":"sound:swish","with":{"loud":0.35}},{"set":{"cursor.show":"none"},"for":600000}],"how":{"quiet":"play","again":"ignore"},"from":{"by":"xDive","licence":"ours"}},
+  "quiet-nights": {"name":"Quiet nights","icon":"picture:🌙","colour":"#4A5A8C","words":"At {bedtime} the cursors go to bed. At {morning} they are up again.","when":[{"on":"time","if":{"at":"{bedtime}"}}],"do":[{"set":{"cursor.show":"none"},"for":"stay"}],"ends":[{"on":"time","if":{"at":"{morning}"}}],"blanks":{"bedtime":{"label":"When do they go to bed?","kind":"time","start":"22:00"},"morning":{"label":"When do they get up?","kind":"time","start":"08:00"}},"how":{"quiet":"play","keep":true},"from":{"by":"xDive","licence":"ours"}},
+  "only-who-needs-me": {"name":"Only who needs me","icon":"picture:🔔","colour":"#C9A227","words":"While your show runs, a cursor comes only when it has a question for you.","when":[{"on":"on-air"}],"do":[{"set":{"cursor.show":"needs-me"},"for":"stay"}],"ends":[{"on":"off-air"}],"how":{"quiet":"play","keep":true},"from":{"by":"xDive","licence":"ours"}},
+  "just-this-one": {"name":"Just this one","icon":"picture:☝️","colour":"#6B4F8A","words":"Only {one} stays on your screen, and big. Everybody else is out of sight until you stop it.","do":[{"set":{"cursor.show":{"all":"none","{one}":"all"},"cursor.size":{"{one}":2}},"for":"stay"}],"blanks":{"one":{"label":"Who stays?","kind":"person","start":""}},"how":{"quiet":"play"},"from":{"by":"xDive","licence":"ours"}}
+}}

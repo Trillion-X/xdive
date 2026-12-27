@@ -1,0 +1,114 @@
+{
+ "what": "What a moment may change until it ends",
+ "rows": {
+  "light": {
+   "words": "The light things are seen in",
+   "kind": "light",
+   "start": "as-is"
+  },
+  "theme": {
+   "words": "The app’s own look",
+   "kind": "theme"
+  },
+  "loud": {
+   "words": "How loud everything is",
+   "kind": "number",
+   "start": 1,
+   "least": 0,
+   "most": 1
+  },
+  "surprises": {
+   "words": "What happens to moments nobody tapped",
+   "kind": "choice",
+   "start": "play",
+   "choices": [
+    "play",
+    "later",
+    "words",
+    "skip"
+   ]
+  },
+  "music": {
+   "words": "The music that is already playing",
+   "kind": "choice",
+   "start": "play",
+   "choices": [
+    "play",
+    "quieter",
+    "pause"
+   ]
+  },
+  "beat": {
+   "words": "Beats in a minute. Taps, repeats and sounds wait for it",
+   "kind": "number",
+   "least": 40,
+   "most": 200
+  },
+  "style": {
+   "words": "How everything moves",
+   "kind": "style"
+  },
+  "material": {
+   "words": "What everything is made of",
+   "kind": "material"
+  },
+  "cursor.show": {
+   "words": "Whose cursors are shown",
+   "kind": "choice",
+   "start": "all",
+   "choices": [
+    "all",
+    "needs-me",
+    "none"
+   ],
+   "each": true
+  },
+  "cursor.parts": {
+   "words": "What a cursor shows",
+   "kind": "choice",
+   "many": true,
+   "start": [
+    "arrow",
+    "face"
+   ],
+   "choices": [
+    "arrow",
+    "face",
+    "name",
+    "news",
+    "words",
+    "past"
+   ],
+   "each": true
+  },
+  "cursor.size": {
+   "words": "How big a cursor is",
+   "kind": "number",
+   "start": 1,
+   "least": 0.6,
+   "most": 8,
+   "each": true
+  },
+  "cursor.place": {
+   "words": "Where a cursor waits",
+   "kind": "place",
+   "each": true
+  },
+  "cursor.moves": {
+   "words": "How a cursor moves when something happens",
+   "kind": "motions",
+   "each": true
+  },
+  "cursor.family": {
+   "words": "Which characters a cursor is picked from: favorites, any-family, or the name of a set",
+   "kind": "family",
+   "each": true
+  },
+  "cursor.things": {
+   "words": "Whether what a cursor puts on the screen is shown: its marks, lines, stickers and notes",
+   "kind": "yes-no",
+   "start": true,
+   "each": true
+  }
+ }
+}

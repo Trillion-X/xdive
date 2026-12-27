@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play moments</title>
+<style>
+  :root { color-scheme: light; --desk: #7f9bb5; --pane: #fbfaf7; --ink: #23211e; --line: #0000001a; --faint: #23211e26; --bar: #ffffffb3; }
+  /* `?bare`: no desktop, the moment on nothing. */
+  :root[data-bare] { --desk: transparent; }
+  :root[data-dark] { color-scheme: dark; --desk: #171a21; --pane: #23262e; --ink: #e9e6df; --line: #ffffff1c; --faint: #e9e6df24; --bar: #14161bcc; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--desk); color: var(--ink); font: 13px/1.4 system-ui, sans-serif; }
+  #stage { position: fixed; inset: 0; z-index: 2; pointer-events: none; }
+  .menu { position: fixed; left: 0; right: 0; top: 0; height: 26px; background: var(--bar); display: flex; gap: 20px; align-items: center; padding: 0 16px; font-weight: 600; }
+  .menu span + span { font-weight: 400; }
+  .menu time { margin-left: auto; font-weight: 400; }
+  .pane { position: fixed; background: var(--pane); border-radius: 11px; box-shadow: 0 18px 44px #0000004d, 0 0 0 1px var(--line); overflow: hidden; }
+  .pane header { height: 36px; display: flex; gap: 8px; align-items: center; padding: 0 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
+  .pane header i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; }
+  .pane header i + i { background: #febc2e; }
+  .pane header i + i + i { background: #28c840; margin-right: 10px; }
+  .pane b { display: block; height: 9px; margin: 14px 22px; border-radius: 5px; background: var(--faint); }
+  .dock { position: fixed; left: 50%; bottom: 8px; translate: -50% 0; display: flex; gap: 9px; padding: 7px 9px; border-radius: 18px; background: var(--bar); }
+  .dock i { width: 42px; height: 42px; border-radius: 11px; background: var(--tone); }
+  .name { position: fixed; transform: translateX(-50%); font-size: 12px; white-space: nowrap; z-index: 1; }
+  nav { position: fixed; z-index: 3; left: 16px; top: 40px; bottom: 80px; width: 250px; overflow: auto; background: var(--pane); border-radius: 11px; padding: 6px; box-shadow: 0 12px 30px #0000004d; }
+  nav button { display: block; width: 100%; text-align: left; border: 0; border-radius: 6px; padding: 6px 9px; background: none; color: inherit; font: inherit; cursor: pointer; }
+  nav button:hover, nav button:focus-visible { background: var(--faint); }
+  nav h2 { font-size: 13px; margin: 10px 9px 4px; }
+</style>
+<div id="desk"></div>
+<div id="stage"></div>
+<script type="module">
+// Every row, over a drawn desktop. `?row=id&blanks={…}&events=[…]&seed=1&dark` shows one; a hidden browser films it
+// with `ready`, `step(ms)` and `said`. `?motions=come|go|do&on=picture|words` shows the motions side by side.
+import { openStage, pagePieces, trial } from './stage.mjs';
+import { openSound } from './sound-in-a-page.mjs';
+import { openCore } from '../do-work/moments.mjs';
+
+const query = new URLSearchParams(location.search);
+const hand = navigator.webdriver || query.has('hand');
+const seed = Number(query.get('seed') ?? 1);
+const desk = document.getElementById('desk');
+const root = document.getElementById('stage');
+const json = async (path) => {
+  const answer = await fetch(new URL(path, import.meta.url));
+  if (!answer.ok) throw new Error(`${answer.status} ${path}`);
+  return answer.json();
+};
+if (query.has('dark')) document.documentElement.dataset.dark = '';
+if (query.has('bare')) document.documentElement.dataset.bare = '';
+window.said = [];
+
+function make(tag, props = {}, ...children) {
+  const it = Object.assign(document.createElement(tag), props);
+  it.append(...children);
+  return it;
+}
+
+/** Windows to play over, and to stand on. */
+function desktop() {
+  const [wide, tall] = [innerWidth, innerHeight];
+  const pane = (title, left, top, width, height, lines) => {
+    const it = make('div', { className: 'pane' }, make('header', {}, make('i'), make('i'), make('i'), title),
+      ...Array.from({ length: lines }, (_, i) => make('b', { style: `width:${30 + ((i * 37 + title.length * 13) % 55)}%` })));
+    it.style.cssText = `left:${left}px;top:${top}px;width:${width}px;height:${height}px`;
+    return it;
+  };
+  const panes = [
+    pane('Notes for Thursday', wide * 0.08, tall * 0.16, wide * 0.38, tall * 0.62, 14),
+    pane('main.rs', wide * 0.52, tall * 0.3, wide * 0.4, tall * 0.52, 12),
+  ];
+  desk.replaceChildren(make('div', { className: 'menu' }, make('span', {}, 'Editor'), make('span', {}, 'File'), make('span', {}, 'Edit'), make('time', {}, 'Thu 9:41')),
+    ...panes, make('div', { className: 'dock' }, ...['#e8643c', '#3b82f6', '#22a06b', '#f2b01e', '#8b5cf6', '#e5484d', '#64748b'].map((tone) => make('i', { style: `--tone:${tone}` }))));
+  return () => panes.map((p) => { const r = p.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; });
+}
+
+/** A host that plays nothing and writes down everything it is told. */
+const recorder = () => Object.fromEntries(['sound', 'hush', 'say', 'tap', 'app', 'set', 'unset', 'tell', 'count', 'words', 'ended', 'taps', 'wants', 'rest']
+  .map((name) => [name, (what) => window.said.push(Array.isArray(what) ? { c: name, boxes: what } : { c: name, ...what })]));
+
+const tables = async (names) => Object.fromEntries(await Promise.all(names.map(async (name) => [name.split('/').pop(), (await json(`../read-data/${name}.json`)).rows])));
+
+const openTheCore = (data) => openCore({ data });
+
+// ---- The motions, side by side ----
+
+async function motions(kind) {
+  const data = await tables(['motions', 'styles', 'materials', 'lights', 'looks', 'effects', 'pieces/pictures', 'pieces/sounds']);
+  const names = Object.keys(data.motions).filter((name) => (kind === 'all' || data.motions[name].for === kind) && (!query.has('only') || query.get('only').split(',').includes(name)));
+  const across = Number(query.get('across') ?? Math.min(8, names.length));
+  const down = Math.ceil(names.length / across);
+  const [cellWide, cellTall] = [innerWidth / across, innerHeight / down];
+  const words = query.get('on') === 'words';
+  const due = [];
+  let clock = 0;
+  names.forEach((name, i) => {
+    const at = [cellWide * ((i % across) + 0.5), cellTall * (Math.floor(i / across) + 0.46)];
+    const size = Math.min(cellWide, cellTall) * 0.46;
+    const piece = { c: 'show', piece: i + 1, run: 1, at, seed: seed + i, taps: false,
+      ...(words ? { kind: 'words', words: 'Hooray!', size: [Math.min(150, cellWide * 0.7), null], with: { look: query.get('look') ?? 'banner' } }
+        : { kind: 'picture', name: query.get('name') ?? '🐸', size: [size, size], with: { material: query.get('material') ?? undefined, style: query.get('style') ?? undefined } }) };
+    const role = data.motions[name].for;
+    due.push({ at: 0, command: { ...piece, move: role === 'come' ? name : 'appear' } });
+    if (role === 'go') due.push({ at: 700, command: { c: 'leave', piece: i + 1, leave: name } });
+    if (role === 'do') due.push({ at: 700, command: { c: 'move', piece: i + 1, move: name } });
+    document.body.append(make('div', { className: 'name', textContent: name, style: `left:${at[0]}px;top:${cellTall * (Math.floor(i / across) + 1) - 20}px` }));
+  });
+  // A core that only reads out this list.
+  const core = {
+    call(call) {
+      if (call.do === 'open') return { ok: true, stage: 1 };
+      if (call.do !== 'start' && call.do !== 'step') return { ok: true };
+      if (call.do === 'step') clock += call.ms;
+      const out = [];
+      while (due.length && due[0].at <= clock) out.push(due.shift().command);
+      return { ok: true, run: 1, out, next: due.length ? Math.max(0, due[0].at - clock) : null };
+    },
+    frame: () => null,
+  };
+  due.sort((a, b) => a.at - b.at);
+  const { pieces } = await pagePieces(data);
+  const stage = await openStage({ root, core, data, pieces, host: recorder(), clock: hand ? 'hand' : 'screen', seed });
+  stage.start({});
+  return stage;
+}
+
+// ---- The rows ----
+// `row` is a row's id, or a file and its id: `row=read-data/packs/wins.json%23jackpot`. A pack is read fresh, so what
+// is filmed is what its writer just saved.
+
+async function findRow(data, chosen) {
+  const [file, id] = chosen.includes('.json') ? chosen.split('#') : [null, chosen];
+  const paths = file ? [file] : Object.keys(data.packs ?? {}).map((pack) => `read-data/packs/${pack}.json`);
+  for (const path of paths) {
+    const held = await json(`../${path}`);
+    const rows = held.rows ?? (held.do ? { [held.id ?? id ?? 'row']: held } : held);
+    const found = id ?? Object.keys(rows)[0];
+    if (rows[found]) {
+      // Rows of the same file may play each other.
+      for (const [name, row] of Object.entries(rows)) data.moments[name] = { id: name, ...row };
+      return data.moments[found];
+    }
+  }
+  if (data.moments[id]) return data.moments[id];
+  throw new Error(`No row “${chosen}”. A new pack: run node do-work/build.mjs data, or give row=read-data/packs/<pack>.json%23<id>.`);
+}
+
+async function rows() {
+  const grounds = query.has('bare') ? () => [] : desktop();
+  const data = await json('../built-stored-bytes/data.json');
+  data.moments ??= {};
+  // What is being worked on is read fresh, so nobody films yesterday's rows.
+  Object.assign(data, await tables(['motions', 'styles', 'materials', 'lights', 'looks', 'effects', 'forces', 'places']));
+  const chosen = query.get('row');
+  // `row=-`: nothing plays by itself. Whoever films it starts and drives the player as an app would (`window.player`).
+  const row = chosen && chosen !== '-' ? await findRow(data, chosen) : null;
+  const beside = await pagePieces(data);
+  const core = await openTheCore(data);
+  const own = !hand && openSound({ address: beside.address });
+  const note = recorder();
+  let stage;
+  const host = {
+    ...note,
+    sound: (c) => { note.sound(c); own && own.sound(c); },
+    hush: (c) => { note.hush(c); own && own.hush(c); },
+    say: (c) => { note.say(c); own && own.say(c); },
+    // The windows of the drawn desktop are what there is to stand on, and the right one is the one in front.
+    wants: (needs) => {
+      note.wants(needs);
+      if (needs.ground) queueMicrotask(() => stage.ground(grounds()));
+      if (needs.front_window) queueMicrotask(() => stage.frontWindow(grounds()[1] ?? null));
+    },
+  };
+  // `?unguarded`: nothing holds back what flashes, so that a count of flashes can be seen to count.
+  const unguarded = query.has('unguarded') ? { guard: () => ({ across: 48, down: 30, clear() {}, canvas() {}, box() {}, owe() {}, everywhere() {}, flashing: () => false, commit() {}, quiet: () => true }) } : {};
+  // The drawn desktop stands in for the screen. Who films this page gives its picture (test/film.mjs).
+  const pieces = (kind, name, points) => (kind === 'live' && name === 'screen-still' && window.stillOfDesk ? window.stillOfDesk() : beside.pieces(kind, name, points));
+  stage = await openStage({ root, core, data, pieces, host, clock: hand ? 'hand' : 'screen', seed, scale: Number(query.get('scale') ?? 1), calm: query.has('calm'), parts: unguarded });
+
+  const given = (name, otherwise) => (query.has(name) ? JSON.parse(query.get(name)) : otherwise);
+  /** A row as a test press plays it. */
+  const play = (one, own) => stage.start(one, { event: given('event', trial(one, data.events)), blanks: given('blanks'), people: given('people'), test: true, own });
+
+  window.player = stage;
+  addEventListener('pointermove', (e) => stage.pointer({ x: e.clientX, y: e.clientY, down: e.buttons > 0 }));
+  addEventListener('pointerdown', (e) => stage.pointer({ x: e.clientX, y: e.clientY, down: true }));
+  addEventListener('pointerup', (e) => stage.pointer({ x: e.clientX, y: e.clientY, down: false }));
+  addEventListener('keydown', (e) => { if (!e.repeat) stage.key(e.key, true); });
+  addEventListener('keyup', (e) => stage.key(e.key, false));
+
+  if (chosen === '-') return stage;
+  if (!row) {
+    const list = make('nav');
+    for (const [pack, about] of Object.entries(data.packs ?? {})) {
+      list.append(make('h2', { textContent: about.name ?? pack }));
+      for (const id of about.moments) {
+        const one = data.moments[id];
+        list.append(make('button', { textContent: one.name ?? id, title: one.words, onclick: (e) => { e.stopPropagation(); stage.stop(); play(one, true); } }));
+      }
+    }
+    document.body.append(list);
+    return stage;
+  }
+
+  play(row);
+  // `events=[{"at":1200,"on":"tap","thing":"coin"},{"at":2000,"pointer":{"x":700,"y":400,"down":true}},{"at":2500,"key":"left"}]`
+  const events = [...given('events', [])].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  let clock = 0;
+  return {
+    async step(ms) {
+      clock += ms;
+      while (events.length && (events[0].at ?? 0) <= clock) {
+        const { at, pointer, key, down, ...event } = events.shift();
+        if (pointer) stage.pointer(pointer);
+        else if (key) stage.key(key, down ?? true);
+        else stage.hear(event);
+      }
+      await stage.step(ms);
+    },
+  };
+}
+
+window.ready = (async () => {
+  if (query.has('motions')) desk.replaceChildren();
+  const stage = query.has('motions') ? await motions(query.get('motions') || 'all') : await rows();
+  window.stage = stage;
+  if (hand) await stage.step(0);
+  window.step = (ms) => stage.step(ms);
+})();
+</script>
+</html>

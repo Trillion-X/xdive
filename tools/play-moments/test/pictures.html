@@ -1,0 +1,133 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>pictures</title>
+<!--
+  Every picture, on a page that test/film.mjs can film: one step, one more page of pictures.
+    ?size=128&bg=white|black|colour|all    how big, on what
+    ?only=gold-coin,gold-bar               just these
+    ?emoji=1                               a page of emoji, 3D and drawn
+    ?all=1                                 opens every picture and every emoji once and says which would not
+-->
+<style>
+  html, body { margin: 0; overflow: hidden; }
+  body { font: 11px system-ui; }
+  .page { display: flex; flex-wrap: wrap; align-content: flex-start; width: 100vw; height: 100vh; }
+  figure { margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; box-sizing: border-box; }
+  figure .art { display: flex; align-items: center; justify-content: center; gap: 6px; }
+  figcaption { height: 14px; line-height: 14px; opacity: .55; }
+  .white { background: #ffffff; color: #000; }
+  .black { background: #0d0c12; color: #fff; }
+  .colour { background: #3f7fd1; color: #fff; }
+</style>
+<div class="page"></div>
+<script type="module">
+  import { openPictures } from '../pieces/pictures/pictures.mjs';
+  const ask = new URLSearchParams(location.search);
+  const rows = (await (await fetch('../read-data/pieces/pictures.json', { cache: 'no-store' })).json()).rows;
+  const read = async (path) => {
+    const answer = await fetch(`../${path}`, { cache: 'no-store' });
+    if (!answer.ok) throw new Error(`${answer.status} ${path}`);
+    return answer.arrayBuffer();
+  };
+  const pictures = await openPictures({ rows, read });
+  const page = document.querySelector('.page');
+  const size = Number(ask.get('size') ?? 128);
+  const emoji = ask.has('emoji');
+  const grounds = ask.get('bg') === 'all' || !ask.get('bg') ? ['white', 'black', 'colour'] : [ask.get('bg')];
+  const names = ask.get('only')?.split(',')
+    ?? (emoji ? [...'🌮🎉😂🔥🚀🐌🦆🪙👑🏆🍕🎂👍👉🐸🦄🌈☕🎸🤖👻💎🍀🌋🫎🪼🐦‍🔥🏳️‍🌈🏴‍☠️🧑‍🚀🧙‍♀️🦩🪿🫐🛼🪇🧿🪬🫨🩷'.match(/\p{RGI_Emoji}/gv) ?? []]
+              : Object.keys(rows).filter((name) => rows[name].file));
+
+  async function picture(name, points) {
+    const row = rows[name];
+    const ratio = row?.wide_by_tall ?? 1;
+    const wide = ratio >= 1 ? points : points * ratio, tall = ratio >= 1 ? points / ratio : points;
+    const blob = await pictures.blob(name, points);
+    if (!blob) {
+      const text = document.createElement('span');
+      text.textContent = name;
+      text.style.cssText = `font-size:${points * 0.85}px;line-height:1`;
+      return text;
+    }
+    const image = new Image(wide, tall);
+    image.src = URL.createObjectURL(blob);
+    await image.decode();
+    return image;
+  }
+
+  // With all three grounds, a figure is split in three; with one, it fills the cell.
+  const cell = Math.max(size, 72) + 16;
+  const across = Math.max(1, Math.floor(innerWidth / (cell * grounds.length)));
+  const down = Math.max(1, Math.floor(innerHeight / (cell + 14)));
+  const each = across * down;
+  let at = 0;
+  async function show() {
+    const figures = [];
+    for (const name of names.slice(at * each, (at + 1) * each)) {
+      for (const ground of grounds) {
+        const figure = document.createElement('figure');
+        figure.className = ground;
+        figure.style.width = `${innerWidth / (across * grounds.length)}px`;
+        figure.style.height = `${innerHeight / down}px`;
+        const art = document.createElement('div');
+        art.className = 'art';
+        art.style.cssText = 'flex:1';
+        art.append(await picture(name, size));
+        const caption = document.createElement('figcaption');
+        caption.textContent = name;
+        figure.append(art, caption);
+        figures.push(figure);
+      }
+    }
+    page.replaceChildren(...figures);
+    // WebKit paints a decoded picture a frame or two later.
+    for (let i = 0; i < 3; i += 1) await new Promise((done) => requestAnimationFrame(done));
+    window.said = { pages: Math.ceil(names.length / each), each, names: names.length };
+  }
+  /** Every picture and emoji through the same door the player uses, decoded, and checked for having something in it. */
+  async function all() {
+    const index = JSON.parse(new TextDecoder().decode(await read('pieces/pictures/emoji/index.json')));
+    const todo = [
+      ...Object.keys(rows).map((name) => [name, 128]),
+      ...index.three.map((code) => [code, 128]),
+      ...Object.keys(index.at).map((code) => [code, 512]),
+    ];
+    const canvas = new OffscreenCanvas(32, 32);
+    const pen = canvas.getContext('2d', { willReadFrequently: true });
+    const bad = [];
+    for (let from = 0; from < todo.length; from += 24) {
+      await Promise.all(todo.slice(from, from + 24).map(async ([name, points]) => {
+        const image = new Image();
+        try {
+          image.src = URL.createObjectURL(await pictures.blob(name, points));
+          await image.decode();
+        } catch (error) { bad.push(`${name}@${points} ${error}`); return; }
+        finally { URL.revokeObjectURL(image.src); }
+        pen.clearRect(0, 0, 32, 32);
+        pen.drawImage(image, 0, 0, 32, 32);
+        if (!pen.getImageData(0, 0, 32, 32).data.some((value, i) => i % 4 === 3 && value > 40)) bad.push(`${name}@${points} empty`);
+      }));
+    }
+    // Every moving part is where its row says it is, measured on the drawing itself.
+    for (const [name, row] of Object.entries(rows)) {
+      if (!row.parts) continue;
+      const svg = document.importNode(new DOMParser().parseFromString(new TextDecoder().decode(await read(row.file)), 'image/svg+xml').documentElement, true);
+      document.body.append(svg);
+      const whole = svg.getBoundingClientRect();
+      for (const [id, part] of Object.entries(row.parts)) {
+        const found = svg.querySelector(`#${CSS.escape(id)}`);
+        if (!found) { bad.push(`${name} has no ${id}`); continue; }
+        const box = found.getBoundingClientRect();
+        const x = whole.left + part.at[0] * whole.width, y = whole.top + part.at[1] * whole.height;
+        const away = Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom)) / whole.width;
+        if (away > 0.04) bad.push(`${name} ${id} is ${away.toFixed(2)} away`);
+      }
+      svg.remove();
+    }
+    const none = await pictures.blob('🫩');
+    window.said = { opened: todo.length, bad: bad.slice(0, 30), count: bad.length, unknown: none };
+    page.textContent = `${todo.length} opened, ${bad.length} bad`;
+  }
+  window.ready = ask.has('all') ? all() : show();
+  window.step = async () => { if (ask.has('all')) return; at = Math.min(at + 1, Math.ceil(names.length / each) - 1); await show(); };
+</script>

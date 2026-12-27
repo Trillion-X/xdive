@@ -1,0 +1,12 @@
+{"what": "Facts the app keeps. A row may name one in curly brackets, and the app hands it in when the row starts",
+ "rows": {
+  "my_name": {"words": "Your own name"},
+  "unread": {"words": "Unread notices"},
+  "waiting": {"words": "AIs that wait for your answer"},
+  "working": {"words": "AIs that work right now"},
+  "here": {"words": "People and AIs in the room"},
+  "streak": {"words": "Days in a row"},
+  "hour": {"words": "The hour, from 0 to 23"},
+  "day": {"words": "The day of the week", "kind": "day"},
+  "date": {"words": "The date", "kind": "date"}
+ }}

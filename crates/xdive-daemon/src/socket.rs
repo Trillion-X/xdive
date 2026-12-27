@@ -747,7 +747,9 @@ pub fn dispatch_op(
             let operation = state
                 .sound_gestures()
                 .bound_operation(word("modality"), word("key"))
-                .unwrap_or_else(|| word("action").to_string());
+                .or_else(|| Some(word("action").to_string()).filter(|action| !action.is_empty()))
+                .or_else(|| state.moments().takes(word("modality"), word("key")))
+                .unwrap_or_default();
             let params = json!({ "modality": word("modality"), "key": word("key") });
             let fired = crate::sound_gestures::dispatch_sound_gesture_operation(state, &operation, &params);
             Ok(json!({ "ok": true, "fired": fired, "operation": operation }))
@@ -1360,6 +1362,7 @@ pub fn dispatch_op(
                 "spawned": spawned,
             }))
         }
+        op if op.starts_with("moments_") || op.starts_with("moment:") => crate::moments::op(state, op, req, client),
         "" => Err(DaemonError::BadRequest("missing op".to_string())),
         other => {
             if let Some(resp) =
