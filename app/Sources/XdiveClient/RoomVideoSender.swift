@@ -1579,7 +1579,9 @@ public final class RoomVideoSender {
     // MARK: Voice
 
     /// This person's microphone goes to everybody they are connected to. The others' voices play by themselves.
-    public private(set) var isTalking = false
+    public private(set) var isTalking = false { didSet { if isTalking != oldValue { onTalking?(isTalking) } } }
+    /// Also when the host takes it away.
+    public var onTalking: (@MainActor (Bool) -> Void)?
     private var voice: RTCAudioTrack?
 
     /// Off means off: the microphone is let go, not sent as silence. Asks nothing: whoever calls this has the permission.

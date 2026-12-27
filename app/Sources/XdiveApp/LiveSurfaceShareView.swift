@@ -995,6 +995,7 @@ final class LiveSurfaceShareController: ObservableObject {
             joinNote = "You're in the room."
             appState.onOpenSurfaceViewer?([])
         }
+        guestRoom.onTalking = { [weak self] in self?.isTalking = $0 }
         guestRoom.onWrongHost = { [weak self] in
             self?.leaveRoom()
             self?.joinError = "This isn't the person your link came from. Ask them for a new link."

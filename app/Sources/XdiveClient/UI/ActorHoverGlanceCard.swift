@@ -1297,7 +1297,8 @@ public struct ActorHoverGlanceCard: View {
     /// Who has a cursor because of what they do now. Their card never says the opposite.
     @MainActor static var isAtWork: (ActorSeen) -> Bool = { _ in false }
     /// The AI you are saying a message to, and what ends that. What you said is kept.
-    @MainActor static var hearing: (id: String, stop: () -> String)?
+    @MainActor static var hearing: (id: String, stop: () -> String)? { didSet { if hearing != nil { beginsToHear.send() } } }
+    @MainActor static let beginsToHear = PassthroughSubject<Void, Never>()
 
     @MainActor static func stopHearing(_ id: String?) {
         guard let now = hearing, now.id == id else { return }
@@ -2544,13 +2545,15 @@ public final class ActorHoverGlanceController: ObservableObject {
             await ActorSurfaceGlanceCapturer.captureThumbnail(for: actor, maxEdgePx: maxEdge)
         }
         // The card is all that shows that it hears them. Hidden together with xdive, it closes.
-        unseenWatch = NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification).sink { [weak self] note in
-            MainActor.assumeIsolated {
-                guard let self, let panel = self.panel, note.object as? NSWindow === panel, !panel.occlusionState.contains(.visible),
-                      let hearing = ActorHoverGlanceCard.hearing, hearing.id == self.state.actor?.id else { return }
-                self.dismissImmediately()
+        unseenWatch = NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification).map { $0.object as? NSWindow }
+            .merge(with: ActorHoverGlanceCard.beginsToHear.map { [weak self] _ in self?.panel as NSWindow? })
+            .sink { [weak self] window in
+                MainActor.assumeIsolated {
+                    guard let self, let panel = self.panel, window === panel, !self.isSeen(panel),
+                          let hearing = ActorHoverGlanceCard.hearing, hearing.id == self.state.actor?.id else { return }
+                    self.dismissImmediately()
+                }
             }
-        }
     }
 
     deinit {

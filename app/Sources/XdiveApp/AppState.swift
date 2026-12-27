@@ -911,7 +911,9 @@ final class AppState: ObservableObject {
     /// They were heard already when they took the pen out, so putting it away closes nothing.
     private var talkedBeforeThePen = false
     /// The panel was closed while they dictated.
-    private var leftDictating = false
+    private var leftDictating = false { didSet { boxHasIt = false } }
+    /// A box out of sight has the words already.
+    private var boxHasIt = false
     private var panelIsSeen: @MainActor () -> Bool = { true }
     private var staysClosedAtThePen: Bool {
         get { defaults.bool(forKey: "staysClosedAtThePen") }
@@ -1220,17 +1222,47 @@ final class AppState: ObservableObject {
         setVoice(voice, of: actor.name)
         Task { @MainActor [weak self] in _ = await self?.postPeerIdentity(actor.canonicalKey ?? actor.id, ["voice": voice]) }
     }
-    func screenLocked(_ isLocked: Bool) {}
+    /// Behind a locked screen nobody can see who hears them, so nobody does. What listens all the time goes on with the unlocking.
+    func screenLocked(_ isLocked: Bool) {
+        screenIsLocked = isLocked
+        guard isLocked else {
+            if lockEndedLive { sayNobodyHears() }
+            lockEndedLive = false
+            return microphoneMayWorkAgain()
+        }
+        if isHeardInRoom { MainActor.assumeIsolated { surfaceShare.stopTalking() } }
+        if live {
+            endLive(notify: true)
+            lockEndedLive = true
+        } else if question.isRecorded {
+            cancelListening()
+        } else if voiceCaptureMode == .turnDictate {
+            endDictatingWithThePanel()
+        }
+        stopListening(sounds: false)
+    }
+    private var screenIsLocked = false, lockEndedLive = false
+
+    @MainActor func closesTheMicrophoneWhileLocked() {
+        screenIsLocked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+        let mac = DistributedNotificationCenter.default(), workspace = NSWorkspace.shared.notificationCenter
+        for (center, name, isLocked) in [
+            (mac, Notification.Name("com.apple.screenIsLocked"), true), (mac, Notification.Name("com.apple.screenIsUnlocked"), false),
+            (workspace, NSWorkspace.sessionDidResignActiveNotification, true), (workspace, NSWorkspace.sessionDidBecomeActiveNotification, false),
+        ] as [(NotificationCenter, Notification.Name, Bool)] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.screenLocked(isLocked) }
+        }
+    }
     func sendAgentVoices() { session?.setVoices(companion.agentVoices ?? [:]) }
 
     private func startIfAlwaysListening() {
-        if status == .connected, !listening, !listeningOff { talk(.connected) }
+        if status == .connected, !listening, !listeningOff, !screenIsLocked { talk(.connected) }
     }
 
     /// The Mac woke, its default microphone changed, or the open microphone stopped delivering sound: a talk mode
     /// that opens on `woke` opens the microphone again, so hands-free never stays closed without the person asking.
     func microphoneMayWorkAgain() {
-        if status == .connected, !live, !listeningOff { talk(.woke) }
+        if status == .connected, !live, !listeningOff, !screenIsLocked { talk(.woke) }
     }
     /// Set by the app delegate: re-register the global shortcuts.
     var shortcutsChanged: (() -> Void)?
@@ -1541,7 +1573,11 @@ final class AppState: ObservableObject {
         }
         overlay.model.onHangUp = { [weak self] in
             guard let self else { return }
-            if isHeardInRoom { MainActor.assumeIsolated { self.surfaceShare.stopTalking() } }
+            if isHeardInRoom {
+                MainActor.assumeIsolated { self.surfaceShare.stopTalking() }
+                guard live || listening, !isClosed else { return }  // it said nothing about anybody else
+            }
+            if question.isRecorded { return cancelListening() }
             live ? setLive(false) : stopDeskVoice()
         }
         whoHearsWatch.append(overlay.model.$isPenOut.removeDuplicates().sink { [weak self] isOut in
@@ -2517,15 +2553,17 @@ final class AppState: ObservableObject {
         NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
                 let panels = panels().compactMap { $0 }
-                guard panels.contains(where: { $0 === note.object as? NSWindow }), !panels.contains(where: { isSeen($0) }) else { return }
-                self?.endDictatingWithThePanel()
+                guard panels.contains(where: { $0 === note.object as? NSWindow }) else { return }
+                // In sight again, it has the words that came meanwhile.
+                guard panels.contains(where: { isSeen($0) }) else { self?.endDictatingWithThePanel(); return }
+                if self?.boxHasIt == true { self?.boxShowsWhatWasSaid() }
             }
         }
     }
 
     /// The box has what they said. Out of sight it doesn't count: they may open a new one.
     @MainActor func boxShowsWhatWasSaid() {
-        if panelIsSeen() { _ = takeWhatWasLeft() }
+        if panelIsSeen() { _ = takeWhatWasLeft() } else { boxHasIt = leftDictating }
     }
 
     /// What they had said when they closed the panel while dictating. Once.
@@ -3979,9 +4017,15 @@ final class AppState: ObservableObject {
     }
 
     @MainActor private var whoHearsNow: BuddyModel.Hears? {
-        if isHeardInRoom { return .init(words: "The room hears you") }
+        guard isHeardInRoom else { return whoHearsHere }
+        // They may talk with a friend and with their AIs at the same time.
+        guard let here = whoHearsHere, here.isOpen else { return .init(words: "The room hears you") }
+        return .init(who: here.who, words: "The room hears you. \(here.words)")
+    }
+
+    @MainActor private var whoHearsHere: BuddyModel.Hears? {
         // The panel shows that they dictate, and it ends with the panel. What they say about something circled has no panel.
-        guard voiceCaptureMode != .turnDictate else { return listening && question.isRecorded ? .init(words: "xDive hears you") : nil }
+        guard voiceCaptureMode != .turnDictate else { return listening && question.isRecorded && !isClosed ? .init(words: "xDive hears you") : nil }
         guard live || listening, !isClosed else {
             // Only where they may think that somebody hears them.
             let mayThinkSo = overlay.model.isPenOut || closedByItself || live || listening && !handsFree
@@ -4082,6 +4126,9 @@ final class AppState: ObservableObject {
         guard !overlay.model.isPenOut else { return }
         endLive(notify: true, keepsLastWords: false)
         triggerSoundCue(.agentError)
+        sayNobodyHears()
+    }
+    private func sayNobodyHears() {
         closedByItself = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.closedByItself = false }
     }
@@ -4880,7 +4927,7 @@ final class AppState: ObservableObject {
 
     /// What they dictated and send unchanged is spoken, like what goes by itself. It counts once.
     func wasDictated(_ text: String) -> Bool {
-        defer { dictationFinalEvent = nil }
+        defer { (dictationFinalEvent, leftDictating) = (nil, false) }
         return dictationFinalEvent?.text.trimmingCharacters(in: .whitespacesAndNewlines) == text
     }
 
