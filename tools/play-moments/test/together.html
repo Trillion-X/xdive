@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>together</title>
+<!--
+  Two screens side by side, one game, and a made-up line between them. For test/film.mjs: one step, one frame of both.
+    ?row=sea-pong          which game: sea-pong, tug, keep-it-up, cursor-tag, high-noon
+    ?late=80&uneven=30&lost=0.05     the line, one way, in milliseconds
+    ?break=6000,11000      nothing gets through between these two
+    ?bad=9000              from then on the friend plays badly, so that somebody wins
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #14161c; }
+  body { display: flex; align-items: center; justify-content: center; gap: 24px; }
+  .screen { position: relative; overflow: hidden; border-radius: 12px; }
+  .screen > svg { position: absolute; z-index: 9; left: 0; top: 0; width: 16px; height: 20px; filter: drop-shadow(0 1px 2px #0008); }
+</style>
+<div class="screen" id="Juno" style="width:768px;height:480px;background:linear-gradient(160deg,#dbe9f4,#8fb3d1)"></div>
+<div class="screen" id="Maya" style="width:768px;height:432px;background:linear-gradient(160deg,#f3dfd0,#c98f7c)"></div>
+<script type="module">
+import { openCore } from '../do-work/moments.mjs';
+import { openFar, openShared } from '../show/far.mjs';
+import { openStage, pagePieces } from '../show/stage.mjs';
+import { openLine } from './line.mjs';
+
+const ask = new URLSearchParams(location.search);
+const number = (name, start) => Number(ask.get(name) ?? start);
+const id = ask.get('row') ?? 'sea-pong';
+const people = ['Juno', 'Maya'];
+const wides = { Juno: 1440, Maya: 2560 };
+const line = openLine({ late: number('late', 80), uneven: number('uneven', 30), lost: number('lost', 0.05), breaks: ask.has('break') ? [ask.get('break').split(',').map(Number)] : [] });
+
+/** What a hand needs to know: where the things with a name are, as shares of its screen. */
+function eyes(end, root, wide) {
+  const names = new Map();
+  const at = {};
+  const look = (out) => out?.forEach((c) => {
+    if (c.c === 'show') names.set(c.piece, c.thing);
+    if (c.words) at.said = c.words;
+    if (c.at && names.has(c.piece)) at[names.get(c.piece)] = [c.at[0] / wide, c.at[1] / (wide * root.clientHeight / root.clientWidth)];
+    if (c.c === 'leave') delete at[names.get(c.piece)];
+  });
+  return {
+    at,
+    end: { ...end, call(call) { const answer = end.call(call); look(answer.out); return answer; },
+      frame(stage) {
+        const numbers = end.frame(stage);
+        for (let i = 0; i < numbers.length; i += 8) at[names.get(numbers[i])] = [numbers[i + 1] / wide, numbers[i + 2] / (wide * root.clientHeight / root.clientWidth)];
+        return numbers;
+      } },
+  };
+}
+
+const bad = number('bad', 1e9);
+const press = (thing, each, from = 0) => (seat, now) => { const at = seat.at[thing]; if (at) seat.go(at, now > from && Math.floor(now / each) !== Math.floor((now - 17) / each)); };
+const HANDS = {
+  'sea-pong': [(seat) => seat.go([0.4, seat.at.ball?.[1] ?? 0.5]), (seat, now) => seat.go([0.6 + 0.1 * Math.sin(now / 400), now > bad ? 0.5 + 0.4 * Math.sin(now / 500) : seat.at.ball?.[1] ?? 0.5])],
+  tug: [press('red', 420, 1500), press('blue', 210, 1500)],
+  'keep-it-up': [press('balloon', 1400), press('balloon', 1000)],
+  'cursor-tag': [(seat, now) => seat.go([0.5 + 0.3 * Math.cos(now / 900), 0.5 + 0.3 * Math.sin(now / 900)]), (seat, now) => seat.go([0.5 + 0.35 * Math.sin(now / 800), 0.5 + 0.3 * Math.cos(now / 600)])],
+  'high-noon': [() => {}, (seat, now) => seat.go(seat.at.trigger ?? [0.5, 0.5], seat.at.said === 'DRAW!' && now % 400 < 17)],
+}[id];
+
+const ends = {};
+const seats = [];
+window.said = {};
+window.ready = (async () => {
+  const data = await (await fetch('../built-stored-bytes/data.json')).json();
+  const { pieces } = await pagePieces(data);
+  for (const name of people) {
+    const root = document.getElementById(name);
+    const core = await openCore({ data: structuredClone(data) });
+    const [other] = people.filter((one) => one !== name);
+    const say = (message, lane) => line.send(message, lane, name, (arrived) => ends[other]?.hear(arrived, name));
+    ends[name] = name === 'Juno' ? openShared({ core, say, people, me: name, id: 'film' }) : openFar({ core, say, people, me: name, from: 'Juno', id: 'film', clock: line.clock });
+    const scale = root.clientWidth / wides[name];
+    const { at, end } = eyes(ends[name], root, wides[name]);
+    const stage = await openStage({ root, core: end, data, pieces, clock: 'hand', seed: 7, me: name, scale });
+    root.insertAdjacentHTML('beforeend', '<svg viewBox="0 0 16 20"><path d="M1 1v15l4-4 3 7 3-1-3-7h6z" fill="#111" stroke="#fff"/></svg>');
+    const arrow = root.lastElementChild;
+    const seat = { at, stage, go(place, down = false) {
+      const [x, y] = [place[0] * root.clientWidth, place[1] * root.clientHeight];
+      arrow.style.transform = `translate(${x}px,${y}px)`;
+      stage.pointer({ x, y, down });
+      if (down) stage.pointer({ x, y, down: false });
+    } };
+    seats.push(seat);
+    stage.start(data.moments[id], { key: 'film' });
+  }
+})();
+window.step = async (ms) => {
+  for (let left = ms; left > 0.01; left -= 1000 / 60) {
+    const now = Math.min(left, 1000 / 60);
+    line.go(now);
+    for (const [nth, seat] of seats.entries()) {
+      HANDS[nth](seat, line.now);
+      await seat.stage.step(now);
+    }
+  }
+  Object.assign(window.said, { behind: ends.Maya.behind, longest: line.longest, seconds: line.seconds, over: [ends.Juno.over, ends.Maya.over] });
+};
+</script>
+</html>

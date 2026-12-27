@@ -1,0 +1,13 @@
+{
+ "what": "What the one who sent a moment hears of it, and the other sentences of sending one. Never why. last: nothing comes after it. hidden: it only takes the line away. by_clock: the friend never says it, the sender’s own clock does",
+ "rows": {
+  "playing": {"words": "Playing for {name}"},
+  "waiting": {"words": "{name} is busy, it waits"},
+  "not-now": {"words": "Not now", "last": true},
+  "stopped": {"words": "Stopped", "last": true},
+  "over": {"words": "", "last": true, "hidden": true, "by_clock": true},
+  "too-much": {"words": "This one does more than a friend can say yes to", "last": true},
+  "yes": {"words": "{name} is in"},
+  "in-a-game": {"words": "{name} is in another game", "last": true}
+ }
+}

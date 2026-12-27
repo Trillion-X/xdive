@@ -1,0 +1,38 @@
+{
+  "what": "“Clip that”: where xstage listens, how many seconds are kept, how its file is cut and what is said when there is none. A file of the same name beside moments.sqlite changes any of these. tools: the first one that is there and reads that kind of file cuts it; in its words, {from} is the file xstage wrote, {to} the clip, {seconds} how much is kept and {start} where that begins. seconds_long: a tool that says how long a file is, when the Mac itself can't.",
+  "address": "http://127.0.0.1:8790/api/clip",
+  "request": { "reason": "a clip in xDive" },
+  "seconds": 30,
+  "most_seconds": 90,
+  "answers_in_s": 20,
+  "most_source_s": 900,
+  "most_source_mb": 2000,
+  "most_mb": 700,
+  "row": { "words": "Plays your clip.", "icon": "symbol:scissors", "how": { "loud": 1 }, "do": [{ "with": { "size": 0.5 } }] },
+  "name": "Clip, {time}",
+  "tools": [
+    {
+      "program": "ffmpeg",
+      "in": ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"],
+      "reads": ["mp4", "mov", "mkv"],
+      "words": ["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-sseof", "-{seconds}", "-i", "file:{from}", "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "{to}"]
+    },
+    {
+      "program": "avconvert",
+      "in": ["/usr/bin"],
+      "reads": ["mp4", "mov"],
+      "words": ["--source", "{from}", "--output", "{to}", "--preset", "PresetPassthrough", "--start", "{start}", "--duration", "{seconds}"]
+    }
+  ],
+  "seconds_long": { "program": "ffprobe", "in": ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"], "words": ["-v", "error", "-protocol_whitelist", "file", "-show_entries", "format=duration", "-of", "csv=p=0", "file:{from}"] },
+  "say": {
+    "no_xstage": "xstage isn’t open. Open it, go on air or record, and say “clip that” again.",
+    "silent": "xstage didn’t answer in time. Say “clip that” again.",
+    "nothing": "Nothing is on air or recorded. Start recording in xstage, and say “clip that” again.",
+    "rubbish": "xstage gave no video that can be played. Say “clip that” again.",
+    "too_long": "xstage gave {minutes} minutes, which is no clip. Start a new recording and say “clip that” again.",
+    "cannot_cut": "This Mac can’t cut an .{ending} file. In OBS, set the recording format to mp4.",
+    "busy": "The last clip is still being made."
+  },
+  "open": { "words": "Open xstage", "address": "http://127.0.0.1:8790" }
+}

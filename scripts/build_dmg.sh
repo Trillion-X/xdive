@@ -138,6 +138,12 @@ cp "$ROOT/LICENSE" "$ROOT"/LICENSE-UPSTREAM-* "$ROOT/tools/agent-cursor/LICENSE-
   "$ROOT/docs/THIRD_PARTY_NOTICES_PHONE_CONTROL.md" "$OWN/"
 cp "$ROOT/tools/read-silently-mouthed-words-from-headphone-motion/do-work/third-party-licences.txt" "$OWN/LICENSE-silent-speech.txt"
 cp "$ROOT/app/licences/speech-models.txt" "$ROOT/app/licences/first-minute.txt" "$APP/Contents/Resources/licences/"
+# Who made the songs, sounds, pictures and letters of the moments.
+MOMENTS="$APP/Contents/Resources/licences/moments"
+mkdir -p "$MOMENTS"
+cp "$ROOT/tools/play-moments/pieces/made-by.txt" "$MOMENTS/"
+cp "$ROOT/tools/play-moments/pieces/pictures/emoji/LICENSE" "$MOMENTS/LICENSE-fluent-emoji.txt"
+cp "$ROOT"/tools/play-moments/show/looks/fonts/licences/LICENSE-*.txt "$MOMENTS/"
 
 step "Tool data the app reads at runtime"
 "$ROOT/scripts/stage-tool-data.sh" "$APP"

@@ -1,4 +1,6 @@
 import AppKit
+import MomentMaker
+import MomentStage
 import SharedCameraBus
 import Metal
 import QuartzCore
@@ -654,6 +656,103 @@ struct EveryScreenPictures {
             SettingsView(state: live, navigation: SettingsNavigationState(selectedPane: .sharing))
         }
         try await draw("keep-out-menu", .bubble) { KeepOutMenu(controller: live.surfaceShare) }
+    }
+
+    // MARK: The place for fun
+
+    @Test func funPlace() async throws {
+        let wasMuted = SoundFeedbackEngine.shared.player.panicMuted
+        SoundFeedbackEngine.shared.player.panicMuted = true
+        defer { SoundFeedbackEngine.shared.player.panicMuted = wasMuted }
+
+        let momentsTable = Moments.rows["moments"] as? [String: [String: Any]] ?? [:]
+        func packIDs(_ pack: String) -> [String] {
+            guard let player = Moments.player,
+                  let data = try? Data(contentsOf: player.appendingPathComponent("read-data/packs/\(pack).json")),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rows = json["rows"] as? [String: Any] else { return [] }
+            let keys = rows.keys.sorted()
+            if pack == "games", let idx = keys.firstIndex(of: "window-snake") {
+                var reordered = keys
+                reordered.remove(at: idx)
+                reordered.insert("window-snake", at: 0)
+                return reordered
+            }
+            return keys
+        }
+        let gameIDs = packIDs("games")
+        let winIDs = packIDs("wins")
+        func itemRow(_ id: String) -> [String: Any]? {
+            guard var row = momentsTable[id] else { return nil }
+            row["id"] = id
+            return [
+                "id": id,
+                "name": row["name"] ?? id,
+                "words": row["words"] ?? "",
+                "value": row,
+            ]
+        }
+        let groupsPayload: [[String: Any]] = [
+            ["id": "wins", "name": "Wins", "home": false, "items": winIDs.compactMap(itemRow)],
+            ["id": "games", "name": "Games", "home": false, "items": gameIDs.compactMap(itemRow)],
+        ]
+
+        func funState(people: [ActorSeen] = [Self.ada, Self.theo, Self.mina], open: Bool) throws -> AppState {
+            let state = try state(people)
+            state.controlSocketSend = { _, question, _ in
+                if question["op"] as? String == "moments_find" {
+                    return ["ok": true, "groups": groupsPayload]
+                }
+                return ["ok": true]
+            }
+            if open {
+                state.moments.makerOpen = true
+            }
+            return state
+        }
+
+        func shot(_ name: String, _ state: AppState) async throws {
+            try await draw(name, .none, turns: 12, waits: 0.35) {
+                PopoverView(state: state, maximumHeight: 900, showArrow: true, isFloating: false, onToggleDock: {})
+                    .padding(28).background(Color(nsColor: .underPageBackgroundColor))
+            }
+        }
+
+        // 1. Closed/main panel with its Fun entry
+        let closed = try funState(open: false)
+        try await shot("fun-panel-closed", closed)
+
+        // 2. Place for fun open (all 23 Games first, scrolling panel, Songs bar on top)
+        let open = try funState(open: true)
+        try await shot("fun-place-open", open)
+
+        // 3. A song playing
+        let songState = try funState(open: true)
+        if let song = songState.moments.songs.songs.first(where: { $0.id == "arcade" }) ?? songState.moments.songs.songs.first {
+            _ = songState.moments.songs.play(song)
+        }
+        defer { songState.moments.songs.stop() }
+        try await shot("fun-song-playing", songState)
+
+        // 4. A game running (Window snake)
+        let runningState = try funState(open: true)
+        if let snakeRow = momentsTable["window-snake"] {
+            var full = snakeRow
+            full["id"] = "window-snake"
+            runningState.moments.maker.running = [MomentItem(moment: MomentValue(any: full))]
+        }
+        try await shot("fun-game-running", runningState)
+
+        // 5. A game that needs a friend (Sea pong started while alone — actionable Invite / Play with an AI bar)
+        let friendState = try funState(people: [], open: true)
+        if let pongRow = momentsTable["sea-pong"] {
+            var full = pongRow
+            full["id"] = "sea-pong"
+            let val = MomentValue(any: full)
+            friendState.moments.maker.running = [MomentItem(moment: val)]
+            friendState.moments.companyNeeded = "Sea pong"
+        }
+        try await shot("fun-game-needs-friend", friendState)
     }
 
     /// What the service would say, for the pages that ask it.

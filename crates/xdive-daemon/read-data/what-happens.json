@@ -1,0 +1,40 @@
+{
+  "what": "Which message of the service is which event of tool:play-moments, and where its facts are. A new event is a new row here, never code. on: the event (a word of events.json). if: what must stand in the message; a list means any of these, null means it isn't there. id: the same one counts once. Every other field is a fact. a.b: read at this place in the message. =word: the word itself. name:a.b: the name of whoever stands there, as friends may see it, or what follows the | when there is none to show. own: the person did it themselves on this computer. compare: a list that comes again and again; what changed in it since the last one are the events. count:here: how many AIs are here. loved: the moments that have a heart from the start, in their order. They fill the wheel round the pointer. sends: events that need no row, because the moments' own clock says them, a press, two things that meet, or the app. app: what the app looks or asks for only while a moment waits for it. told: what this computer can't see, so whoever sees it says it with moments_tell. Every other event waits until something in xDive says it. shows: the pictures of right now that this app gives (pieces/lives.json). Every other one waits for the part of xDive that gives it.",
+  "loved": ["cha-ching", "coin-pile", "high-five", "stop-press", "paper-plane", "gravity-hiccup", "first-snow", "kind-raid"],
+  "sends": ["time", "birthday", "tap", "typed", "touch", "idle", "back", "shake", "on-air", "off-air", "notice.read", "room.joined", "room.left"],
+  "app": ["idle", "back", "shake", "on-air", "off-air", "typed", "said"],
+  "shows": ["screen-still"],
+  "told": ["sale", "tip", "follow", "subscribe", "raid", "chat", "likes", "goal.started", "goal.part", "goal.hit", "clip.ready", "trip.started", "trip.arrived", "news"],
+  "rows": {
+    "actor:joined": [{ "on": "joined", "name": "name:actor.name", "kind": "=ai", "first": "first_time", "here": "count:here" }],
+    "actor:left": [{ "on": "left", "name": "name:actor_id", "kind": "=ai", "here": "count:here" }],
+    "actor:kicked": [{ "on": "left", "name": "name:actor_id", "kind": "=ai", "here": "count:here" }],
+    "ais:doing": [
+      {
+        "compare": "rows",
+        "working": "work.started",
+        "step": "work.step",
+        "finished": "work.done",
+        "failed": "work.failed",
+        "needs-you": "needs.you",
+        "long": { "on": "work.long", "minutes": [2, 5, 15, 30, 60] }
+      }
+    ],
+    "decision:updated": [{ "on": "needs.you", "if": { "decision.status": ["pending", "open"] }, "id": "decision.decision_id", "name": "name:decision.made_by" }],
+    "actor:handoff": [{ "on": "handed-over", "id": "handoff.id", "name": "name:handoff.from_actor", "to": "name:handoff.to_actor" }],
+    "party:knock": [{ "on": "notice", "name": "name:from_actor_id|A friend" }],
+    "drop:arrived": [{ "on": "drop.landed", "name": "name:from_actor_id|A friend" }],
+    "chime:event": [{ "on": "notice", "name": "name:actor_id" }],
+    "desk:event": [
+      { "on": "message", "if": { "event.mine": false, "event.partial": [false, null], "event.modality": ["voice", "text", "typed", null] }, "id": "event.id", "name": "name:event.speaker_name" }
+    ],
+    "room:message_delivered": [{ "on": "message.sent", "if": { "delivered": true }, "name": "name:targets.0|Everybody" }],
+    "session:saved": [{ "on": "saved" }],
+    "actor:undo": [{ "on": "stepped.back" }],
+    "sound_gesture:operation": [
+      { "on": "said", "if": { "params.modality": ["voice_phrase", "silent_speech"], "params.by_an_ai": [false, null] }, "words": "params.key", "own": true },
+      { "on": "key", "if": { "params.modality": "hotkey", "params.by_an_ai": [false, null] }, "key": "params.key", "own": true },
+      { "on": "gesture", "if": { "params.modality": ["hand_gesture", "head", "eye", "watch", "sound"], "params.by_an_ai": [false, null] }, "gesture": "params.key", "own": true }
+    ]
+  }
+}

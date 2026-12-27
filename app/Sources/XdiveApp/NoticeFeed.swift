@@ -97,6 +97,20 @@ final class NoticeFeed {
                           actions: [NoticeAction(id: "reply", label: "Reply", icon: "Reply")], at: now(), about: speakerID)])
     }
 
+    /// What a moment only said, because the person was busy: one row for all of it, and it calls nobody.
+    func momentSaid(_ title: String, _ words: String, about id: String?) {
+        serial += 1
+        put([NoticeRecord(id: "moment:\(Int(now()))-\(serial)", group: "moments", kind: "moment", title: title, detail: words,
+                          actions: id == nil ? [] : [Self.press], at: now(), read: true, quiet: true, about: id)])
+    }
+
+    /// “Clip that” found no clip: why, and a button that helps.
+    func clipFailed(_ words: String, address: String?, button: String?) {
+        serial += 1
+        put([NoticeRecord(id: "moment:clip-\(serial)", group: "moments", kind: "moment", title: "No clip", detail: words,
+                          actions: address == nil ? [] : [NoticeAction(id: "open", label: button ?? "Open")], at: now(), about: address)])
+    }
+
     /// The answers the app is waiting for, as the service lists them. One that has gone was answered, or its time ran out.
     func decisionsPending(_ items: [CoordinatorDecisionItem]) {
         decisions = items

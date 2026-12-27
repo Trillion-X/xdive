@@ -1,0 +1,243 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The forces</title>
+<!--
+  The forces as circles and boxes, to look at them. It needs the core's own WebAssembly beside it, built with the
+  feature "look" (from do-work/rust):
+    cargo build --release --target wasm32-unknown-unknown --features look
+    cp "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/play_moments.wasm" ../../test/forces.wasm
+  Then: node test/film.mjs 'test/forces.html?scene=heap' --ms 6000 --every 100
+-->
+<style>
+  html, body { margin: 0; background: #f4f1ea; }
+  canvas { display: block; }
+</style>
+<canvas></canvas>
+<script type="module">
+const scene = new URLSearchParams(location.search).get('scene') ?? 'heap';
+const WIDE = innerWidth, TALL = innerHeight;
+const canvas = document.querySelector('canvas');
+canvas.width = WIDE; canvas.height = TALL;
+const ink = canvas.getContext('2d');
+
+const { instance } = await WebAssembly.instantiate(await (await fetch('forces.wasm')).arrayBuffer(), {});
+const core = instance.exports;
+const rows = await (await fetch('../read-data/forces.json')).json();
+const text = (value) => {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  const at = core.look_room(bytes.length);
+  new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes);
+};
+text(rows);
+core.look_open(WIDE, TALL, 11);
+const tell = (list) => { if (list.length) { text(list); core.look_tell(); } };
+
+// What is drawn for each thing: its colour, and words over a column.
+const looks = {};
+const words = [];
+let windows = [];
+let pointer = null;
+let trail = false;
+
+let next = 0;
+function add(force, count, more = {}) {
+  const list = [];
+  const first = next;
+  for (let i = 0; i < count; i += 1) {
+    const one = { do: 'add', piece: next, force, ...more };
+    delete one.colour; delete one.mark;
+    if (more.line && i) one.leader = next - 1;
+    looks[next] = { colour: more.colour ?? '#d99a2b', mark: more.mark ?? true };
+    list.push(one);
+    next += 1;
+  }
+  tell(list);
+  return { first, ids: list.map((one) => one.piece) };
+}
+const size = (w, h = w) => [w, h];
+const box = (left, top, wide, tall) => [left, top, wide, tall];
+const middleOf = (place) => [place[0] + place[2] / 2, place[1] + place[3] / 2];
+const room = (place) => ({ place, at: middleOf(place), ground: 'none' });
+const open = (title, place) => { words.push([title, place[0] + 14, place[1] + 24]); return room(place); };
+const panel = (i, across, down) => box((i % across) * WIDE / across, Math.floor(i / across) * TALL / down, WIDE / across, TALL / down);
+const every = [];  // [from seconds, to seconds, (t) => instructions]
+const at = (seconds, make) => every.push([seconds, seconds, make]);
+const during = (from, to, make) => every.push([from, to, make]);
+const hand = (make) => during(0, 1e9, (t) => { pointer = make(t); return [{ do: 'pointer', at: pointer.at, keys: pointer.keys ?? [] }]; });
+const desks = (make) => during(0, 1e9, (t) => { windows = make(t); return [{ do: 'ground', boxes: windows }]; });
+
+const scenes = {
+  heap() {
+    add('pile', 400, { at: [130, TALL - 30], place: box(0, TALL * 0.7, WIDE, TALL * 0.3), size: size(28) });
+  },
+  fall() {
+    trail = true;
+    const column = (i, title) => { const x = WIDE * (i + 0.5) / 4; words.push([title, x - 40, 26]); return { at: [x, TALL * 0.3], place: box(x - 110, 0, 220, TALL), ground: 'edge' }; };
+    add('fall', 6, { ...column(0, 'paper, weight 0.15'), weight: 0.15, size: size(46, 56), shape: 'box', colour: '#f2f0e8', thing: 'paper' });
+    add('fall', 6, { ...column(1, 'felt, 0.3'), weight: 0.3, size: size(44), colour: '#c5533f', thing: 'felt' });
+    add('fall', 6, { ...column(2, 'coins, 1.5'), weight: 1.5, size: size(34), thing: 'coin' });
+    add('fall', 6, { ...column(3, 'feather, 0.04'), weight: 0.04, size: size(16, 60), shape: 'box', colour: '#8aa7c4', thing: 'feather' });
+  },
+  rain() {
+    add('fall', 120, { size: size(30) });
+  },
+  tip() {
+    const { ids } = add('pile', 260, { size: size(30), place: box(0, TALL * 0.7, WIDE, TALL * 0.3) });
+    at(3.5, () => ids.map((piece) => ({ do: 'change', piece, force: 'tip' })));
+  },
+  windows() {
+    desks((t) => {
+      const drag = Math.min(Math.max(t - 4, 0), 1);
+      const list = [box(180 + drag * 260, 330 - drag * 40, 420, 260), box(760, 520, 430, 260)];
+      return t > 6.5 ? [list[0]] : list;
+    });
+    add('pile', 90, { at: [390, 100], size: size(24), ground: 'windows' });
+    add('fall', 60, { at: [960, 80], size: size(24), ground: 'windows', colour: '#4f8f6a', thing: 'leaf' });
+    add('roll', 8, { at: [820, 200], size: size(44), ground: 'windows', colour: '#4a6fd4', thing: 'ball' });
+  },
+  walk() {
+    desks(() => [box(160, TALL - 250, 360, 250), box(640, 400, 420, 300), box(1100, TALL - 160, 200, 100)]);
+    add('walk', 7, { size: size(46, 56), shape: 'box', ground: 'windows', colour: '#3d7a57' });
+    trail = true;
+  },
+  flee() {
+    hand((t) => ({ at: [WIDE / 2 + Math.sin(t * 0.7) * WIDE * 0.42, TALL - 40 - Math.max(0, Math.sin(t * 1.9)) * 80] }));
+    add('flee', 9, { size: size(44), colour: '#b5537a' });
+    trail = true;
+  },
+  train() {
+    hand((t) => ({ at: [WIDE / 2 + Math.cos(t * 1.1) * 480, TALL / 2 + Math.sin(t * 2.2) * 260] }));
+    const head = add('steer', 1, { at: [200, 700], size: size(34), colour: '#c5533f', thing: 'head' });
+    add('train', 16, { at: [200, 700], size: size(30), line: true, leader: head.first, thing: 'bead', colour: '#e0a030' });
+    add('train', 9, { at: [1200, 150], size: size(26), line: true, thing: 'duck', colour: '#4a6fd4' });
+  },
+  bounce() {
+    // A player who catches it, now left and now right of the middle of the paddle.
+    let ball;
+    hand((t) => {
+      const now = poses().find((pose) => pose[0] === ball?.first);
+      return { at: [(now ? now[1] : WIDE / 2) + Math.sin(t * 1.3) * 75, TALL - 30] };
+    });
+    add('grid', 40, { at: [WIDE / 2, 70], size: size(96, 34), shape: 'box', thing: 'brick', colour: '#c5533f', mark: false });
+    add('follow', 1, { at: [WIDE / 2, TALL - 22], size: size(180, 26), shape: 'box', thing: 'paddle', goal: { pointer: 'me' }, colour: '#333', mark: false });
+    ball = add('bounce', 1, { at: [300, 500], size: size(30), colour: '#2f9fb0', open: ['bottom'] });
+    trail = true;
+  },
+  hang() {
+    add('swing', 5, { at: [200, 420], size: size(60), ground: 'none', thing: 'a', colour: '#d99a2b' });
+    add('swing', 1, { at: [520, 300], size: size(90, 60), shape: 'box', thing: 'b', colour: '#4f8f6a' });
+    add('orbit', 9, { at: [950, 260], size: size(30), colour: '#4a6fd4' });
+    add('float', 14, { ...open('float', box(0, TALL / 2, WIDE / 2, TALL / 2)), size: size(40), colour: '#b5537a' });
+    add('grid', 30, { at: [1080, 700], size: size(56, 30), shape: 'box', colour: '#a5683a', mark: false });
+    words.push(['swing', 20, 24], ['orbit', 880, 24], ['grid, grows upwards from below', 900, 860]);
+    trail = true;
+  },
+  chase() {
+    hand((t) => ({ at: t < 1.5 ? [200, 200] : t < 3 ? [1100, 250] : t < 4.5 ? [700, 700] : [700 + Math.cos(t * 3) * 300, 450 + Math.sin(t * 3) * 250] }));
+    add('follow', 7, { at: [200, 600], size: size(46), goal: { pointer: 'me' }, colour: '#4a6fd4' });
+    add('magnet', 40, { at: [1100, 700], size: size(26), goal: { pointer: 'me' }, colour: '#c5533f' });
+    trail = true;
+  },
+  flock() {
+    hand((t) => ({ at: [WIDE / 2 + Math.cos(t * 0.8) * 400, TALL / 2 + Math.sin(t * 1.1) * 220] }));
+    add('flock', 90, { size: size(22, 14), shape: 'box', colour: '#333', mark: false });
+  },
+  wind() {
+    add('blow', 26, { size: size(30, 36), shape: 'box', colour: '#c0772f', thing: 'leaf' });
+    add('path', 5, { at: [WIDE / 2, 200], size: size(56, 30), shape: 'box', colour: '#4a6fd4', thing: 'bird' });
+    add('path', 1, { at: [100, 800], size: size(50), goal: { point: [1200, 500] }, colour: '#c5533f', thing: 'card' });
+    trail = true;
+  },
+  snow() {
+    const three = [box(120, 250, 420, 300), box(640, 480, 380, 260), box(1080, 330, 280, 320)];
+    desks((t) => [t < 8 ? three[0] : box(three[0][0] + Math.min(t - 8, 1) * 300, three[0][1] + Math.min(t - 8, 1) * 60, 420, 300), three[1], ...(t > 10 ? [] : [three[2]])]);
+    add('settle', 300, { size: size(17), weight: 0.6, speed: 0.7, ground: 'windows', colour: '#8fb8e8', mark: false });
+  },
+  hand() {
+    add('pile', 140, { at: [720, 880], size: size(30), thing: 'coin' });
+    add('walk', 4, { size: size(44, 52), shape: 'box', colour: '#3d7a57', thing: 'cat' });
+    add('bounce', 2, { at: [300, 300], size: size(36), colour: '#2f9fb0', thing: 'ball' });
+    const bat = add('still', 1, { at: [80, 700], size: size(34, 150), shape: 'box', colour: '#8a5a2b', thing: 'bat', mark: false });
+    const swing = (t) => (t < 2.5 ? [80, 700] : t < 3 ? [80 + (t - 2.5) * 2600, 840] : t < 4.5 ? [1380, 840] : t < 5 ? [1380 - (t - 4.5) * 2600, 780] : [80 + Math.max(0, t - 6) * 500, 780 - Math.abs(Math.sin(t * 5)) * 400]);
+    during(0, 1e9, (t) => [{ do: 'carry', piece: bat.first, at: swing(t) }]);
+    trail = true;
+  },
+  edges() {
+    trail = true;
+    add('round-the-edge', 9, { size: size(46, 40), shape: 'box', colour: '#b5537a' });
+  },
+  burst() {
+    trail = true;
+    const colours = ['#c5533f', '#d99a2b', '#4a6fd4', '#4f8f6a', '#b5537a'];
+    colours.forEach((colour, i) => at(0.2, () => { add('burst', 18, { at: [WIDE * 0.3, TALL * 0.55], size: size(12, 20), shape: 'box', weight: 0.2, colour, thing: `bit${i}`, mark: false }); return []; }));
+    at(0.2, () => { add('burst', 40, { at: [WIDE * 0.72, TALL * 0.55], size: size(30), weight: 1.5, thing: 'coin' }); return []; });
+  },
+};
+scenes[scene]();
+
+let ticks = 0;
+const past = [];
+function advance(count) {
+  for (let i = 0; i < count; i += 1, ticks += 1) {
+    const t = ticks / 120;
+    if (ticks % 2 === 0) tell(every.filter(([from, to]) => (from === to ? Math.abs(t - from) < 0.025 : t >= from && t <= to)).flatMap(([, , make]) => make(t)));
+    core.look_step(1);
+    if (trail && ticks % 12 === 0) { past.push(poses()); if (past.length > 12) past.shift(); }
+  }
+}
+function poses() {
+  const n = core.look_count();
+  const numbers = new Float32Array(core.memory.buffer, core.look_frame(), n * 8);
+  return Array.from({ length: n }, (_, i) => Array.from(numbers.subarray(i * 8, i * 8 + 8)));
+}
+function shape([id, x, y, turn, w, h, , kind], faint) {
+  const isBox = kind % 2 === 1;
+  const nose = kind >= 2 ? -1 : 1;
+  const look = looks[id];
+  if (!look) return;
+  ink.save();
+  ink.translate(x, y);
+  ink.rotate(turn * Math.PI / 180);
+  ink.beginPath();
+  if (isBox) ink.roundRect(-w / 2, -h / 2, w, h, Math.min(w, h) * 0.15);
+  else ink.ellipse(0, 0, w / 2, h / 2, 0, 0, Math.PI * 2);
+  ink.globalAlpha = faint ?? 1;
+  ink.fillStyle = look.colour;
+  ink.fill();
+  if (!faint) {
+    ink.strokeStyle = 'rgba(30,20,10,.55)';
+    ink.lineWidth = 1.5;
+    ink.stroke();
+    // A line from the middle shows how it is turned.
+    if (look.mark) { ink.beginPath(); ink.moveTo(0, 0); ink.lineTo(nose * w / 2, 0); ink.stroke(); }
+  }
+  ink.restore();
+}
+function draw() {
+  ink.clearRect(0, 0, WIDE, TALL);
+  for (const [x, y, w, h] of windows) {
+    ink.fillStyle = '#d9d5cc'; ink.fillRect(x, y, w, h);
+    ink.fillStyle = '#b9b4a9'; ink.fillRect(x, y, w, 24);
+  }
+  past.forEach((frame, i) => frame.forEach((pose) => shape(pose, 0.03 + 0.2 * (i / past.length) ** 2)));
+  const now = poses();
+  now.forEach((pose) => shape(pose));
+  if (pointer) {
+    ink.fillStyle = '#111';
+    ink.beginPath();
+    const [x, y] = pointer.at;
+    ink.moveTo(x, y); ink.lineTo(x, y + 20); ink.lineTo(x + 6, y + 15); ink.lineTo(x + 14, y + 15);
+    ink.fill();
+  }
+  ink.fillStyle = '#333';
+  ink.font = '15px system-ui';
+  for (const [word, x, y] of words) ink.fillText(word, x, y);
+  const awake = now.filter((pose) => pose[6]).length;
+  ink.fillText(`${scene}   ${(ticks / 120).toFixed(1)} s   ${now.length} things, ${awake} awake`, WIDE - 300, TALL - 10);
+  window.said = { things: now.length, awake };
+}
+
+window.step = (ms) => { advance(Math.round(ms * 0.12)); draw(); };
+window.sum = (seconds) => String(BigInt.asUintN(64, core.look_scene(seconds)));
+window.ready = Promise.resolve().then(draw);
+</script>

@@ -1,0 +1,128 @@
+<!doctype html>
+<!-- A stand-in for the player that speaks the same messages. A row says what it should do. -->
+<meta charset="utf-8">
+<body style="margin:0;background:transparent">
+<script>
+  const post = (message) => window.webkit.messageHandlers.moments.postMessage(message);
+  const tell = (word, facts) => post({ c: 'tell', word, facts });
+  const live = new Map();
+  let runs = 0;
+
+  // A run is asked for by its number or by its moment's key.
+  const runsOf = (which) => (which === undefined ? [...live.keys()]
+    : typeof which === 'string' ? [...live].filter(([, it]) => it.key === which).map(([run]) => run) : [which]);
+  const keyed = (key) => (key === undefined ? {} : { key });
+
+  function end(run, why) {
+    const it = live.get(run);
+    if (!it) return;
+    live.delete(run);
+    it.shown?.remove();
+    // A game says goodbye to the others, on every way out.
+    if (it.game) post({ c: 'send', message: { say: 'game', id: it.game, k: 'bye' }, lane: 'control' });
+    post({ c: 'ended', run, row: it.row.id, why, ...keyed(it.key), ...(it.key && { left: runsOf(it.key).length }) });
+    if (!live.size) post({ c: 'rest' });
+  }
+
+  function load(element, attribute, address) {
+    return new Promise((done) => {
+      element.onload = () => done('loaded');
+      element.onerror = () => done('blocked');
+      element[attribute] = address;
+      document.body.append(element);
+      setTimeout(() => done('nothing'), 700);
+    });
+  }
+
+  /** Tries every way a page has of reaching an address that isn't ours. */
+  async function links(row, options) {
+    const base = row.links;
+    const status = (address) => fetch(address).then((answer) => answer.status, () => 'blocked');
+    const got = {
+      own: await status('moments.html'),
+      theirs: await status('moments://player/own/ab12.png'),
+      outside: await status('moments://player/..%2fsecret.txt'),
+      'outside theirs': await status('moments://player/own/..%2fsecret.txt'),
+      handed: await status(options.pieces?.[row.handed] ?? 'nothing-handed'),
+      fetch: await status(`${base}/fetch`),
+      picture: await load(new Image(), 'src', `${base}/picture.png`),
+      script: await load(document.createElement('script'), 'src', `${base}/script.js`),
+      sheet: await load(Object.assign(document.createElement('link'), { rel: 'stylesheet' }), 'href', `${base}/style.css`),
+      frame: await load(document.createElement('iframe'), 'src', `${base}/frame.html`),
+      socket: await new Promise((done) => {
+        try {
+          const socket = new WebSocket(`${base.replace('http', 'ws')}/socket`);
+          socket.onopen = () => done('loaded');
+          socket.onerror = () => done('blocked');
+        } catch { done('blocked'); }
+        setTimeout(() => done('nothing'), 700);
+      }),
+    };
+    navigator.sendBeacon?.(`${base}/beacon`, 'x');
+    location.href = `${base}/go`;
+    setTimeout(() => tell('loaded', got), 700);
+  }
+
+  addEventListener('pointerdown', (event) => tell('press', { at: [event.clientX, event.clientY] }));
+
+  window.moments = {
+    async play(row, options) {
+      window.asked = { id: row.id, options, wide: innerWidth };
+      if (row.refuse) throw new Error('no such thing as that');
+      const run = (runs += 1);
+      const it = { row, shown: null, key: options.key };
+      live.set(run, it);
+      if (row.shows) {
+        it.shown = document.body.appendChild(document.createElement('div'));
+        it.shown.textContent = row.words;
+        it.shown.style.cssText = 'position:absolute;left:100px;top:100px;width:50px;height:40px;background:gold';
+      }
+      post({ c: 'words', run, row: row.id, words: row.words, ...keyed(it.key) });
+      for (const command of row.send ?? []) post({ ...command, ...(command.c === 'sound' && { run }), ...keyed(it.key) });
+      if (row.lasts) post({ c: 'lasts', run, ms: row.lasts });
+      if (row.links) links(row, options);
+      if (row.hang) setTimeout(() => { for (;;); }, 50);
+      if (row.ends !== undefined) {
+        setTimeout(() => (row.noRest ? post({ c: 'ended', run, row: row.id, why: 'done' }) : end(run, 'done')), row.ends);
+      }
+      return run;
+    },
+    game(row, options) {
+      const run = (runs += 1);
+      window.asked = { id: row.id, options, wide: innerWidth };
+      const it = { row, shown: null, key: options.key, game: options.id };
+      live.set(run, it);
+      if (row.shows) {
+        it.shown = document.body.appendChild(document.createElement('div'));
+        it.shown.style.cssText = 'position:absolute;left:100px;top:100px;width:50px;height:40px;background:gold';
+      }
+      post({ c: 'words', run, row: row.id, words: row.words, ...keyed(it.key) });
+      for (const command of row.send ?? []) post(command);
+      return run;
+    },
+    heard(message, from) {
+      tell('arrived', { message, from });
+      // What the test asks it to say back.
+      for (const command of message.answer ?? []) post(command);
+    },
+    left: (id, name) => tell('left', { id, name }),
+    data: (rows) => tell('learned', { rows, played: runs }),
+    hear: (event) => tell('heard', event),
+    fill: (run, blanks) => tell('filled', { run, blanks }),
+    stop(which) {
+      for (const one of runsOf(which)) end(one, 'stopped');
+    },
+    end(which) {
+      tell('goodbye', { which });
+      for (const one of runsOf(which)) end(one, 'ended');
+    },
+    keep: () => [...live.values()].filter((it) => it.key).map((it) => ({ key: it.key, kept: { id: it.row.id } })),
+    calm: (calm) => tell('calm', { calm }),
+    care: (state) => tell('care', state),
+    pointer: (first, at) => (typeof first === 'string' ? tell('other', { who: first, at }) : tell('pointer', { at: first })),
+    ground: (boxes) => tell('ground', { boxes }),
+    front_window: (box) => tell('front', { box }),
+    key: (name, down) => tell('key', { name, down }),
+  };
+  post({ c: 'ready', askers: ['com.apple.UserNotificationCenter'] });
+</script>

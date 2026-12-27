@@ -1,0 +1,28 @@
+{
+ "what": "The other sentences a person reads when moments go from friend to friend",
+ "rows": {
+  "too-big": {"words": "This one is too big to send"},
+  "stays": {"words": "These need the voice of whoever starts them, so they stay with the person who has them", "ids": ["say-it-to-play-it"]},
+  "nobody": {"words": "Nobody is here yet. Invite a friend, and they show up here."},
+  "gone": {"words": "They aren’t in the room any more"},
+  "only-watching": {"words": "You can only watch in this room"},
+  "several": {"words": "{name} sent you {many}"},
+  "with-an-ai": {"words": "{name}’s {ai}"},
+  "guest": {"words": "Guest"},
+  "asks": {"words": "{name} is asked first"},
+  "stop": {"words": "Stop"},
+  "stop-all": {"words": "Stop everything from {name}"},
+  "back": {"words": "Send one back", "first": ["paper-plane", "bottle-post", "hat-toss", "high-five", "jelly-on-the-dock", "coffee-spill", "colour-wave", "gravity-hiccup"]},
+  "wants-to-play": {"words": "{name} wants to play {game}"},
+  "waiting-others": {"words": "Waiting for the others"},
+  "finish-first": {"words": "Finish this game first"},
+  "already-asked": {"words": "{name} already asked you"},
+  "only-watches": {"words": "{name} can only watch here"},
+  "needs-more": {"words": "This game needs {many} people"},
+  "not-while-busy": {"words": "Not during a call, a show or screen sharing"},
+  "not-over-a-password": {"words": "Not while a password is on the screen"},
+  "no-games": {"words": "{name}’s app doesn’t know games yet"},
+  "begun": {"words": "{name}’s game has already begun"},
+  "gave-up": {"words": "Not enough people came to play"}
+ }
+}

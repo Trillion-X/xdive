@@ -1,0 +1,23 @@
+{
+ "what": "Programs whose windows ask the person something that matters: a permission, a password, a payment. No moment is seen over one, takes a click from it or stands on it",
+ "rows": {
+  "com.apple.UserNotificationCenter": {"words": "A question whether an app may do something"},
+  "com.apple.tcc.AuthorizationPromptService": {"words": "A question whether an app may do something"},
+  "com.apple.accessibility.universalAccessAuthWarn": {"words": "A question whether an app may control this Mac"},
+  "com.apple.CoreLocationAgent": {"words": "A question whether an app may know where this Mac is"},
+  "com.apple.SecurityAgent": {"words": "A password for this Mac"},
+  "com.apple.LocalAuthentication.UIAgent": {"words": "Touch ID"},
+  "com.apple.LocalAuthenticationRemoteService": {"words": "Touch ID in an app's own window"},
+  "com.apple.NetAuthAgent": {"words": "A name and password for another computer"},
+  "com.apple.coreservices.uiagent": {"words": "A question whether something from the internet may open"},
+  "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent": {"words": "A passkey or a kept password"},
+  "com.apple.AuthKitUI.AKAuthorizationRemoteViewService": {"words": "Sign in with Apple"},
+  "com.apple.authkit.AuthKitHeadlessUIHelper": {"words": "Sign in with Apple"},
+  "com.apple.PlatformSSO.PlatformSSOUIAgent": {"words": "Sign in at work"},
+  "com.apple.EscrowSecurityAlert": {"words": "The code of another device"},
+  "com.apple.security.Keychain-Circle-Notification": {"words": "A question whether another device may have the passwords"},
+  "com.apple.RapportUIAgent": {"words": "A code for a device nearby"},
+  "com.apple.storeuid": {"words": "A purchase or a sign-in in the App Store"},
+  "com.apple.PassKit.PaymentAuthorizationUIExtension": {"words": "Apple Pay"}
+ }
+}

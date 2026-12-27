@@ -1,0 +1,51 @@
+{
+ "what": "What one yes covers. A room carries these words, the player checks that a row does no more",
+ "rows": {
+  "drop-sticker": {
+   "words": "Put a sticker on your screen",
+   "size": 0.1,
+   "ms": 20000,
+   "moving": 1,
+   "silent": true,
+   "yes": "on for friends"
+  },
+  "play-sound": {
+   "words": "Play a short sound",
+   "sound_ms": 3000,
+   "draws": false,
+   "yes": "asked once for each friend"
+  },
+  "send-moment": {
+   "words": "Send a small moment, with a sound",
+   "size": 0.25,
+   "ms": 20000,
+   "moving": 60,
+   "sound_ms": 6000,
+   "yes": "asked once for each friend"
+  },
+  "show-card": {
+   "words": "Show you a card",
+   "size": 0.25,
+   "silent_until_tapped": true,
+   "yes": "asked once for each friend"
+  },
+  "take-over-screen": {
+   "words": "Take over your whole screen for a moment",
+   "size": 1,
+   "ms": 20000,
+   "yes": "once, 10 minutes, 1 hour or today"
+  },
+  "play-together": {
+   "words": "Play something together",
+   "yes": "every time"
+  },
+  "leave-something": {
+   "words": "Leave something small that waits until you tap it",
+   "size": 0.15,
+   "ms": 259200000,
+   "moving": 6,
+   "silent_until_tapped": true,
+   "yes": "asked once for each friend"
+  }
+ }
+}

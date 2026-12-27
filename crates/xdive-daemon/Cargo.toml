@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 bootstrap-workspace = { path = "../../tools/bootstrap-a-workspace-in-one-step/do-work/rust" }
+play-moments = { path = "../../tools/play-moments/do-work/rust", default-features = false }
 keep-lists-of-rows = { path = "../../tools/keep-lists-of-rows/do-work/rust" }
 share-live-data = { path = "../../tools/share-live-data-between-programs/do-work/rust" }
 surface-bridge-engine = { path = "../../tools/share-live-screens-and-surfaces/do-work/rust" }

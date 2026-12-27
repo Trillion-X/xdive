@@ -361,10 +361,12 @@ struct PopoverView: View {
     /// `repositionPopover()`, and `PopoverView.effectiveMaxHeight`.
     static func maxHeightCeiling(
         screenMaxHeight: CGFloat,
+        makerOpen: Bool = false,
         expandedSectionOpen: Bool,
         customHeight: CGFloat?,
-        listIsTall: Bool
+        listIsTall: Bool = false
     ) -> CGFloat {
+        if makerOpen { return min(screenMaxHeight, MakerInMenu.tall) }
         if expandedSectionOpen, let customHeight {
             return clampedHeight(customHeight, screenLimit: screenMaxHeight)
         }
@@ -377,6 +379,7 @@ struct PopoverView: View {
     static func ceiling(for state: AppState, screenMaxHeight: CGFloat) -> CGFloat {
         maxHeightCeiling(
             screenMaxHeight: screenMaxHeight,
+            makerOpen: state.withMoments { $0.makerOpen },
             expandedSectionOpen: state.coordinatorChatExpanded || state.addPeerLauncherOpen,
             customHeight: state.popoverCustomHeight,
             listIsTall: state.showsAIs || state.addPeerLauncherOpen
@@ -552,7 +555,7 @@ struct PopoverView: View {
     /// Explicit user-resized height (`260...840`, clamped to display `maximumHeight`), or `nil` for auto-size.
     /// Never stretches compact/idle/live popover into a giant empty gap when no expandable drawer is open.
     var activeCustomHeight: CGFloat? {
-        guard coordinatorChatExpanded || showAddPeerLauncher else { return nil }
+        guard !state.moments.makerOpen, coordinatorChatExpanded || showAddPeerLauncher else { return nil }
         guard let raw = preferredHeight ?? state.popoverCustomHeight else { return nil }
         return Self.clampedHeight(raw, screenLimit: maximumHeight)
     }
@@ -564,6 +567,7 @@ struct PopoverView: View {
         }
         return Self.maxHeightCeiling(
             screenMaxHeight: screenMax,
+            makerOpen: state.moments.makerOpen,
             expandedSectionOpen: coordinatorChatExpanded || showAddPeerLauncher,
             customHeight: preferredHeight ?? state.popoverCustomHeight,
             listIsTall: state.showsAIs || showAddPeerLauncher
@@ -861,22 +865,28 @@ struct PopoverView: View {
             VStack(spacing: 10) {
                 if !connectionAlone { header }
 
-                if !isCutOff { roomToolbarRow }
+                if state.moments.makerOpen {
+                    ScreenOpener.open("screen:xdive/moment-maker") { MakerInMenu(maker: state.moments.maker, moments: state.moments, songs: state.moments.songs, width: width ?? activeWidth, most: effectiveMaxHeight) }
+                } else {
+                    if !isCutOff { roomToolbarRow }
 
-                adaptiveMiddleSection
-            }
-
-            VStack(spacing: 0) {
-                Group {
-                    if !liveAgents.visible.isEmpty && showsBox {
-                        peerComposerSection
-                    } else if showsBox, !isCutOff || state.voiceCaptureMode == .turnDictate {
-                        askField
-                    }
+                    adaptiveMiddleSection
                 }
-                .padding(.top, 10)
             }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { belowHeight = $0 }
+
+            if !state.moments.makerOpen {
+                VStack(spacing: 0) {
+                    Group {
+                        if !liveAgents.visible.isEmpty && showsBox {
+                            peerComposerSection
+                        } else if showsBox, !isCutOff || state.voiceCaptureMode == .turnDictate {
+                            askField
+                        }
+                    }
+                    .padding(.top, 10)
+                }
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { belowHeight = $0 }
+            }
         }
         .padding(.top, activeArrowHeight + 16)
         .padding(.horizontal, 16)
@@ -932,15 +942,18 @@ struct PopoverView: View {
         .overlay(alignment: .bottom) {
             if let toast = state.openInToast, !toast.isEmpty {
                 Text(toast)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(P.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(P.popoverGlassBacking))
-                    .overlay(Capsule().strokeBorder(P.glassBorder, lineWidth: 0.5))
-                    .padding(.bottom, 8)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(P.popoverGlassBacking))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(P.glassBorder, lineWidth: 0.5))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
@@ -974,6 +987,12 @@ struct PopoverView: View {
         .animation(.easeOut(duration: 0.18), value: stepsExpanded)
         .animation(Theme.Motion.snappy, value: coordinatorChatExpanded)
         .animation(Theme.Motion.snappy, value: focusedActorID)
+        .onChange(of: state.addPeerLauncherOpen) { _, open in
+            if open && !showAddPeerLauncher {
+                showAddPeerLauncher = true
+                Task { await state.refreshPeerCatalog() }
+            }
+        }
         .onAppear {
             registerDismissMentionPicker? {
                 dismissMentionPicker()
@@ -1053,6 +1072,8 @@ struct PopoverView: View {
     private func noticeAction(_ record: NoticeRecord, _ action: NoticeAction, _ words: String?) {
         if record.kind == "transfer" {
             hoverPopoverGroup.toggleClickPin(id: "drops")
+        } else if record.kind == "moment", let id = record.about {
+            state.moments.open(id)
         } else if action.id == "reply" {
             PeerReplyRequest.shared.message = RoomToastMessage(
                 id: UUID().uuidString, speakerID: record.about ?? "", speakerName: record.title, provider: record.face?.provider,
@@ -1310,6 +1331,15 @@ struct PopoverView: View {
                     }
                 }
                 .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
+
+                ScreenLookTactileButton(
+                    title: "Fun",
+                    symbol: "party.popper",
+                    variant: .subtle,
+                    isOpen: state.moments.makerOpen
+                ) { state.moments.turnMaker() }
+                    .iconTooltip("Fun — games, songs, sounds & effects")
+                    .accessibilityLabel("Fun — games, songs, sounds and effects")
 
                 // Hand / Screen access (unified hover + direct-click popover)
                 ScreenLookTactileButton(symbol: partyDesc.symbol, variant: .subtle, isOpen: handActive, tint: partyTint) {
@@ -2117,6 +2147,7 @@ struct PopoverView: View {
         let eventID = "room:steer:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
         state.recordRoomMessage(id: eventID, role: "user", text: text, partial: false, modality: isSpoken ? "voice" : "typed")
         Task { @MainActor in
+            guard !(await state.moments.takes(typed: text)) else { return }
             let res = await state.steerPeersWithReceipt(targetIDs: targetIDs, text: text, spoken: isSpoken)
             if !res.ok {
                 if targetIDs.count == 1,

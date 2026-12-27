@@ -70,7 +70,7 @@ fn did(words: &[String]) -> Result<String, String> {
 }
 
 /// This program, as the AI calls it.
-fn program() -> String {
+pub(crate) fn program() -> String {
     let path = std::env::current_exe().map_or_else(|_| "xdive-daemon".to_string(), |path| path.display().to_string());
     if path.contains(' ') { format!("\"{path}\"") } else { path }
 }

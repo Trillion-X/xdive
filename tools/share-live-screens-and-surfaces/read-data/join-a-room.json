@@ -348,6 +348,48 @@
         "actor_id": "<your id>",
         "item_id": "a1"
       }
+    },
+    "moment_ask": {
+      "lane": "control",
+      "says": "a moment for them: confetti, a sticker, a small game. They are asked before anything of it shows. The row is as THE-FORMAT.md in play-moments says, and its pictures are names of ones that ship or bytes",
+      "message": {
+        "type": "moment",
+        "say": "ask",
+        "id": "<yours, new and random>",
+        "row": {
+          "name": "Gold rain",
+          "words": "It rains gold.",
+          "do": [
+            {
+              "play": "picture:gold-coin",
+              "for": 4000,
+              "with": { "many": 24, "force": "fall" }
+            },
+            {
+              "play": "sound:coin-pour"
+            }
+          ]
+        }
+      }
+    },
+    "moment_answer": {
+      "lane": "control",
+      "says": "what became of it, to the person who sent it",
+      "message": {
+        "type": "moment",
+        "say": "answer",
+        "id": "<theirs>",
+        "answer": "playing"
+      }
+    },
+    "moment_stop": {
+      "lane": "control",
+      "says": "takes back one you sent",
+      "message": {
+        "type": "moment",
+        "say": "stop",
+        "id": "<yours>"
+      }
     }
   },
   "limits": {

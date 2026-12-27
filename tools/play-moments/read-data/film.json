@@ -1,0 +1,17 @@
+{
+ "what": "How a moment is filmed: how long, on what ground, how loud and how fine",
+ "rows": {
+  "longest": {"words": "A moment that ends is filmed to its end, but never longer than this, in ms", "value": 30000},
+  "stays": {"words": "One that stays (a mode, a game, a pet) is filmed this long, in ms", "value": 10000},
+  "shortest": {"words": "No film is shorter than this, in ms", "value": 1000},
+  "looks": {"words": "What waits for a tap is looked at this long before a finger taps it, in ms, so that a film tells the whole story", "value": 2600},
+  "between": {"words": "From one tap to the next, in ms. With many things to tap it is half of that", "value": 1100},
+  "presses": {"words": "One and the same thing is tapped no more often than this, unless a tap counts something", "value": 4},
+  "finger": {"words": "How wide the finger is, as a share of the film", "value": 0.06},
+  "under": {"words": "What shows through the moment's color at the top of the ground, as behind its tile", "value": "#12131C"},
+  "top": {"words": "How much of the moment's color the top of the ground has, as on its tile", "value": 0.62},
+  "no-colour": {"words": "The ground of a moment that has no color", "value": "#3A4056"},
+  "ceiling": {"words": "The highest any sample of the film's sound may reach, so many things at once don't crack", "value": 0.89},
+  "bits": {"words": "Bits for each pixel of each picture of the film", "value": 0.16}
+ }
+}

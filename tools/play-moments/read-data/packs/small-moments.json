@@ -1,0 +1,203 @@
+{
+  "what": "The eleven small moments of every day: calm, short, never in the way",
+  "name": "Small moments",
+  "colour": "#5B8DEF",
+  "rows": {
+    "arrived": {
+      "name": "Arrived",
+      "icon": "symbol:person.badge.plus",
+      "colour": "#5B8DEF",
+      "words": "{name} arrived.",
+      "when": [{"on": "joined", "if": {"kind": "ai"}}],
+      "where": "it",
+      "do": [
+        {
+          "pick": [
+            {
+              "name": "The first time ever",
+              "if": {"first": true},
+              "do": [
+                {"play": "picture:✨", "as": "spark", "for": 700, "move": "pop", "leave": "glint", "with": {"size": 0.026, "depth": -0.6}},
+                {"text": "{name}", "as": "tag", "at": 180, "for": 2850, "move": "arrive", "leave": "fade", "with": {"look": "bubble", "size": 0.09, "colour": "#5B8DEF"}},
+                {"play": "tap:light", "at": 570}
+              ]
+            },
+            {"name": "Back again", "do": [{"text": "{name}", "as": "tag", "for": 3000, "move": "appear", "leave": "fade", "with": {"look": "bubble", "size": 0.08, "colour": "#5B8DEF"}}]}
+          ]
+        }
+      ],
+      "how": {"gather": 1000, "rest": 0, "again": "again", "quiet": "play", "most": {"times": 600, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    },
+    "left": {
+      "name": "Left",
+      "icon": "symbol:person.badge.minus",
+      "colour": "#8A8F99",
+      "words": "{name} left.",
+      "when": [{"on": "left"}],
+      "where": "it",
+      "do": [
+        {"text": "{name}", "as": "tag", "for": 300, "leave": "evaporate", "with": {"look": "bubble", "size": 0.075, "colour": "#8A8F99"}},
+        {
+          "pick": [
+            {
+              "name": "A person waves",
+              "if": {"kind": "person"},
+              "do": [{"play": "picture:👋", "as": "hand", "at": 380, "for": 520, "move": "appear", "leave": "fade", "with": {"size": 0.024}}, {"change": "hand", "at": 480, "move": "wave"}]
+            },
+            {"name": "An AI just goes", "do": [{"play": "picture:✨", "at": 380, "for": 120, "move": "appear", "leave": "glint", "with": {"size": 0.016}}]}
+          ]
+        }
+      ],
+      "how": {"gather": 1000, "rest": 0, "again": "again", "quiet": "play", "most": {"times": 600, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    },
+    "working": {
+      "name": "Working",
+      "icon": "symbol:ellipsis",
+      "colour": "#5B8DEF",
+      "words": "{name} is working.",
+      "when": [{"on": "work.started"}],
+      "where": "it",
+      "do": [
+        {"text": "Working", "as": "word", "for": 4200, "move": "type", "leave": "fade", "with": {"look": "bubble", "size": 0.075, "colour": "#5B8DEF"}},
+        {"change": "word", "at": 1200, "move": "glow"},
+        {"change": "word", "at": 2450, "move": "glow"},
+        {"change": "word", "at": 3700, "move": "glow"}
+      ],
+      "how": {"rest": 0, "again": "again", "quiet": "play", "most": {"times": 600, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    },
+    "needs-you": {
+      "name": "Needs you",
+      "icon": "symbol:hand.raised.fill",
+      "colour": "#E8A13A",
+      "words": "{name} needs your answer.",
+      "when": [{"on": "needs.you"}],
+      "where": "it",
+      "do": [
+        {"play": "picture:ring", "as": "ring", "for": "stay", "move": "zoom", "leave": "shrink", "with": {"size": 0.045, "depth": -0.3, "colour": "#E8A13A"}},
+        {"text": "{name} needs you", "as": "card", "for": "stay", "move": "rise", "leave": "sink", "with": {"look": "sticky-note", "size": 0.11}, "where": "corner"},
+        {"play": "sound:ding", "at": 250, "with": {"loud": 0.55}},
+        {"play": "tap:firm", "at": 250},
+        {"change": "card", "at": 9000, "move": "nod"}
+      ],
+      "ends": [{"on": "tap", "if": {"thing": ["card", "ring"]}}, {"on": "close", "if": {"thing": "card"}}],
+      "how": {"rest": 0, "again": "again", "quiet": "words", "most": {"times": 200, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    },
+    "done": {
+      "name": "Done",
+      "icon": "symbol:checkmark",
+      "colour": "#2E9E6B",
+      "words": "{name} is done.",
+      "when": [{"on": "work.done"}],
+      "where": "it",
+      "do": [
+        {
+          "pick": [
+            {
+              "name": "After an hour or more",
+              "if": {"minutes": [60, null]},
+              "do": [
+                {"text": "☕ Done. {minutes} minutes.", "as": "tag", "for": 2600, "move": "appear", "leave": "sink", "with": {"look": "bubble", "size": 0.12, "colour": "#2E9E6B"}},
+                {"change": "tag", "at": 500, "move": "nod"},
+                {"play": "sound:success", "at": 620, "with": {"loud": 0.4}}
+              ]
+            },
+            {
+              "name": "Long enough to have looked away",
+              "if": {"minutes": [2, 59.99]},
+              "do": [
+                {"text": "✓ Done", "as": "tag", "for": 1700, "move": "appear", "leave": "sink", "with": {"look": "bubble", "size": 0.08, "colour": "#2E9E6B"}},
+                {"change": "tag", "at": 450, "move": "nod"},
+                {"play": "sound:success", "at": 570, "with": {"loud": 0.35}}
+              ]
+            },
+            {
+              "name": "Quick",
+              "do": [{"text": "✓ Done", "as": "tag", "for": 1500, "move": "appear", "leave": "sink", "with": {"look": "bubble", "size": 0.08, "colour": "#2E9E6B"}}, {"change": "tag", "at": 450, "move": "nod"}]
+            }
+          ]
+        }
+      ],
+      "how": {"rest": 0, "again": "again", "quiet": "words", "most": {"times": 600, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    },
+    "stuck": {
+      "name": "Stuck",
+      "icon": "symbol:exclamationmark.circle",
+      "colour": "#C2553F",
+      "words": "{name} is stuck.",
+      "when": [{"on": "work.failed"}],
+      "where": "it",
+      "do": [
+        {"text": "🪨 {name} is stuck", "as": "card", "for": "stay", "move": "drop", "leave": "fade", "with": {"look": "bubble", "size": 0.12, "colour": "#C2553F"}},
+        {"play": "sound:soft-no", "at": 300, "with": {"loud": 0.5}}
+      ],
+      "ends": [{"on": "tap", "if": {"thing": "card"}}, {"on": "close", "if": {"thing": "card"}}],
+      "how": {"rest": 0, "again": "again", "quiet": "words", "most": {"times": 200, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    },
+    "sent": {
+      "name": "Sent",
+      "icon": "symbol:arrow.up",
+      "colour": "#5B8DEF",
+      "words": "Sent.",
+      "when": [{"on": "message.sent"}],
+      "where": "it",
+      "do": [{"play": "picture:paper-plane", "as": "plane", "for": 200, "leave": "fly-off", "with": {"size": 0.03, "material": "paper"}}],
+      "how": {"rest": 0, "again": "again", "quiet": "play", "most": {"times": 1000, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    },
+    "saved": {
+      "name": "Saved",
+      "icon": "symbol:checkmark.circle",
+      "colour": "#2E9E6B",
+      "words": "{word}.",
+      "when": [{"on": "saved"}],
+      "where": "it",
+      "do": [{"text": "✓ {word}", "as": "check", "for": 1400, "move": "draw", "leave": "fade", "with": {"look": "bubble", "size": 0.08, "colour": "#2E9E6B"}}, {"play": "tap:light", "at": 200}],
+      "blanks": {"word": {"label": "What does it say?", "kind": "words", "start": "Copied"}},
+      "how": {"rest": 0, "again": "restart", "quiet": "play", "most": {"times": 1000, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    },
+    "joined": {
+      "name": "Joined",
+      "icon": "symbol:door.left.hand.open",
+      "colour": "#7C5CD6",
+      "words": "{name} joined the room.",
+      "when": [{"on": "room.joined"}],
+      "where": "it",
+      "do": [
+        {"play": "picture:👋", "as": "hand", "for": 850, "move": "slide-in", "leave": "shrink", "with": {"size": 0.032}},
+        {"change": "hand", "at": 420, "move": "wave"},
+        {"text": "{name}", "as": "tag", "at": 900, "for": 2500, "move": "slide-in", "leave": "fade", "with": {"look": "bubble", "size": 0.09, "colour": "#7C5CD6"}}
+      ],
+      "how": {"rest": 0, "again": "again", "quiet": "play", "most": {"times": 200, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    },
+    "dropped": {
+      "name": "Dropped",
+      "icon": "symbol:arrow.down.to.line",
+      "colour": "#5B8DEF",
+      "words": "{name} dropped something here.",
+      "when": [{"on": "drop.landed"}],
+      "where": "it",
+      "do": [{"change": "it", "move": "land"}, {"play": "effect:ripple", "at": 380, "for": 900, "with": {"reach": 0.11, "place": "it", "colour": "#2563eb"}}, {"play": "tap:light", "at": 380}],
+      "how": {"rest": 0, "again": "again", "quiet": "play", "most": {"times": 300, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    },
+    "stepped-back": {
+      "name": "Stepped back",
+      "icon": "symbol:arrow.uturn.backward",
+      "colour": "#8A8F99",
+      "words": "Stepped back one.",
+      "when": [{"on": "stepped.back"}],
+      "where": "it",
+      "do": [{"change": "view", "move": "nudge"}, {"text": "↩ Back", "as": "arrow", "for": 700, "move": "appear", "leave": "fade", "with": {"look": "bubble", "size": 0.08, "colour": "#8A8F99"}}],
+      "how": {"rest": 0, "again": "restart", "quiet": "play", "most": {"times": 1000, "per": "hour"}},
+      "from": {"by": "xDive", "licence": "ours"}
+    }
+  }
+}

@@ -20,12 +20,15 @@ public final class RoomOthers: ObservableObject {
     struct Person {
         var name: String?
         var mayPoint: Bool
+        /// The lasting key they proved on this connection. A yes that is kept belongs to it, never to a name.
+        var key: String?
     }
 
     @Published public private(set) var lines: [Line] = []
     /// Everybody's cursors. Each shared screen has its own place on their desk (`place(of:)`).
     public let cursors = LiveCursors(see: nil)
-    var people: [String: Person] = [:]
+    var people: [String: Person] = [:] { didSet { peopleChanged() } }
+    var peopleChanged: () -> Void = {}
     private var places: [String: CGRect] = [:]
 
     // MARK: Which screen

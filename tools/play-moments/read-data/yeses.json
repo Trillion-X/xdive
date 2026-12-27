@@ -1,0 +1,11 @@
+{
+ "what": "The ways a person can answer a moment from a friend, in the order they stand on the card. fits: the words an action of actions.json has for how it is asked; without it, always. The strictest of all the actions a moment needs decides. for_ms: how long the yes goes on, 0 is this one only. until: midnight ends it. kept: it goes on until it is taken back, and only for somebody whose key is known",
+ "rows": {
+  "once": {"words": "Play", "for_ms": 0, "main": true},
+  "ten-minutes": {"words": "10 minutes", "for_ms": 600000, "fits": ["once, 10 minutes, 1 hour or today"]},
+  "one-hour": {"words": "1 hour", "for_ms": 3600000, "fits": ["once, 10 minutes, 1 hour or today"]},
+  "today": {"words": "Today", "until": "midnight", "fits": ["once, 10 minutes, 1 hour or today"]},
+  "always": {"words": "Always from {name}", "kept": true, "fits": ["asked once for each friend", "on for friends"]},
+  "no": {"words": "Not now", "no": true}
+ }
+}

@@ -632,6 +632,8 @@ struct SettingsGeneralPane: View {
                     isOn: $state.followCursor
                 )
 
+                SurprisesRow(moments: state.moments)
+
                 SettingsRow(title: "Where the listening bar sits") {
                     ScreenLookTactileButton(title: "Put it back", variant: .secondary) { state.resetFloatingPillPosition() }
                         .disabled(!state.hasCustomFloatingPillOffset)
@@ -1116,6 +1118,8 @@ struct SettingsShortcutsPane: View {
                         state.companion.stop = s
                     }
                 }
+
+                WheelShortcutRow(state: state)
 
                 SettingsRow(title: "Say yes or no to a question") {
                     ShortcutKeys(["Return", "Esc"])
