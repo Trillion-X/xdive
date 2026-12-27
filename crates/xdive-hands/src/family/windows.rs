@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, OpenThread, ResumeThread,
     TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-    STARTUPINFOEXW, STARTUPINFOW, THREAD_SUSPEND_RESUME,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, THREAD_SUSPEND_RESUME,
 };
 
 /// How long a stop waits for the job to be empty before it reports what is left.
@@ -273,7 +273,11 @@ impl Holder {
 
         let mut attrs = AttrList::with_conpty(screen.hpcon)?;
         let mut si = STARTUPINFOEXW {
-            StartupInfo: STARTUPINFOW { cb: size_of::<STARTUPINFOEXW>() as u32, ..unsafe { std::mem::zeroed() } },
+            StartupInfo: STARTUPINFOW {
+                cb: size_of::<STARTUPINFOEXW>() as u32,
+                dwFlags: STARTF_USESTDHANDLES,
+                ..unsafe { std::mem::zeroed() }
+            },
             lpAttributeList: attrs.as_ptr(),
         };
         let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };

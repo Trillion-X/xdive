@@ -207,7 +207,10 @@ impl Programs {
         drop(typing);
         // Not sooner: when an ending program is the last to let go of a terminal, a Mac can throw away what is unread.
         // Not later: while this end is open, reading never comes to an end.
+        #[cfg(unix)]
         drop(slave);
+        #[cfg(windows)]
+        let _ = slave;
         // Said now, because something it started may hold the output open for a long time yet.
         let _ = work.say(Out::Words(how.clone()));
         // On Windows reading only ends once this is gone.
