@@ -436,6 +436,7 @@ struct EveryScreenPictures {
             let model = BuddyModel()
             (model.hears, model.micLevel) = (BuddyModel.Hears(who: [Self.ada.id], words: "Ada hears you"), 0.5)
             happens(model)
+            model.advance(pointer: .zero)  // its clock runs
             let size = CGSize(width: 560, height: 220)
             try await draw("screen-overlay--hears-and-\(name)", .none, size: size) {
                 OverlayRootView(model: model, displayID: model.hearsDisplay, origin: .zero, size: size).background(desk)

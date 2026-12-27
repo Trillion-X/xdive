@@ -3935,9 +3935,11 @@ final class AppState: ObservableObject {
         guard isHeard else { return isAsked ? .init(words: hearsSoon ?? "One moment…") : nil }
         // Whoever is here now, and not whom the menu showed last: it may never have been open.
         let here = hereByKey, keys = aiList.listening.isEmpty ? aiList.hearers(among: Set(here.map(\.key))) : aiList.listening
-        let who = here.filter { keys.contains($0.key) }.map(\.actor)
-        if let words = ActiveActors.hearYou(who.map(\.name)) { return .init(who: who.map(\.id), words: words) }
-        return isAsked ? .init(words: voiceCaptureMode == .liveDuplex ? "Everybody hears you" : "Say a name") : nil
+        // With nobody chosen the only AI there is has it, or whoever listens all the time.
+        let chats = here.filter { $0.actor.harnessKind != "stream" }, isLive = voiceCaptureMode == .liveDuplex
+        let who = (keys.isEmpty ? isLive ? here : chats.count == 1 ? chats : [] : here.filter { keys.contains($0.key) }).map(\.actor)
+        if isAsked || !keys.isEmpty, let words = ActiveActors.hearYou(who.map(\.name)) { return .init(who: who.map(\.id), words: words) }
+        return isAsked ? .init(words: isLive ? "xDive hears you" : "Say a name") : nil
     }
 
     /// The person took the pen out. Showing and saying is one thing: they can talk while they draw, and the screen says who hears them. Not when
