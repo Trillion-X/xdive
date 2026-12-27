@@ -1125,8 +1125,10 @@ mod tests {
         for engine in ["short_bypass", "open_no_prints", "gate_unavailable", "fallback", "bypass"] {
             let open = SpeakerGateDecision::allow_open("test", 0.0, engine);
             let speaker = Speaker::from_gate(Some(&open), Some("Primary Profile"));
-            assert_eq!(json!(speaker), json!({"name":null, "sure":false, "checked":engine == "short_bypass"}));
+            assert_eq!(json!(speaker), json!({"name":null, "sure":false, "checked":false}));
         }
+        let short = SpeakerGateDecision::reject("rejected_tts_overlap_too_short", "test", None, 0.0, "test");
+        assert_eq!(Speaker::label(&json!(Speaker::from_gate(Some(&short), Some("Owner")))), "not checked");
         assert_eq!(json!(Speaker::from_gate(None, Some("Pilot"))), json!({"name":null, "sure":false, "checked":false}));
         assert_eq!(theirs_at("live_duplex"), None, "what listens all the time stays as strict as it was");
     }

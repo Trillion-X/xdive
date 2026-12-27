@@ -1644,6 +1644,18 @@ mod voice_stack_tests {
     }
 
     #[test]
+    fn only_the_person_can_restore_a_maker_named_in_the_saved_pick() {
+        let rt = test_runtime("missing-maker");
+        let saved = json!({"thinks_with":"studio:model:tag"});
+        merge_coordinator_config_at(&rt.config_path, saved.as_object().unwrap()).unwrap();
+        let maker = json!({"kind":"maker", "id":"studio", "base_url":"http://127.0.0.1:9/v1"});
+        let add = |person| rt.register_custom_voice_engine(maker.as_object().unwrap(), person);
+        assert_eq!(add(false).unwrap_err(), ONLY_PERSON_PICKS);
+        assert_eq!(read_coordinator_config_at(&rt.config_path)["thinks_with"], saved["thinks_with"]);
+        add(true).unwrap();
+    }
+
+    #[test]
     fn only_the_person_can_pick_a_server_added_by_an_ai() {
         let rt = test_runtime("server-picks");
         let (address, _) = server_at("127.0.0.1", |asked| (200, if asked.what.ends_with("/speech") { b"RIFF".to_vec() } else { br#"{"text":"hi"}"#.to_vec() }));

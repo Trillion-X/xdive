@@ -1417,6 +1417,11 @@ pub struct LocalCascadeTransport {
 }
 
 impl LocalCascadeTransport {
+    #[cfg(test)]
+    pub(crate) fn take_audio(&self) -> Option<AudioChunk> {
+        self.audio_ring.pop_front()
+    }
+
     pub fn new(desc: TransportAdapterDescriptor) -> Self {
         let wake = Arc::new(TxWakeup::new());
         Self {

@@ -10541,7 +10541,7 @@ mod unit_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        assert_eq!(fs::read_to_string(&out).unwrap(), "--say|two words|hi there|mine|||shell|");
+        assert_eq!(fs::read_to_string(&out).unwrap(), "--say|two words|hi there|mine||||");
         for name in ["XDIVE_APP_KEYS", "XDIVE_T1_API_KEY", "XDIVE_T2_API_KEY", "XDIVE_SHELL_API_KEY"] { std::env::remove_var(name); }
 
         // One with nothing to run can't be reached, and a pack from the internet can't bring a command.
