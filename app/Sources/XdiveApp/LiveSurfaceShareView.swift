@@ -1559,7 +1559,7 @@ struct LiveSurfaceShareView: View {
     private var spokenRepliesSection: some View {
         SettingsSection(title: "Answers out loud") {
             SettingsRow(
-                title: "Preferred device"
+                title: "Where you hear them"
             ) {
                 ScreenLookSegmentedControl(
                     selection: Binding(

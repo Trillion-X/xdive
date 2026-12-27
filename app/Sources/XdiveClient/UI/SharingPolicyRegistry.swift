@@ -168,7 +168,7 @@ public final class SharingPolicyRegistry: @unchecked Sendable {
     public let loadedFromBundle: Bool
 
     public static let compiledFallbackEndRules: [SharingEndRuleDefinition] = [
-        SharingEndRuleDefinition(id: "never", label: "Until stopped, 24 hours at most", shortLabel: "When I stop"),
+        SharingEndRuleDefinition(id: "never", label: "Until stopped, 24 hours at most", shortLabel: "Until I stop"),
         SharingEndRuleDefinition(id: "1h", label: "After 1 hour", shortLabel: "1 hour", ttlSeconds: 3600),
         SharingEndRuleDefinition(id: "8h", label: "After 8 hours", shortLabel: "8 hours", ttlSeconds: 28_800),
     ]

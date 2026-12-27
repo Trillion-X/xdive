@@ -12,7 +12,7 @@ import XdiveCore
     @MainActor
     @Test func screenLookLabelsEliminateRawMachineSlugs() {
         #expect(TriggerAction.name(of: "show_everyone") == "Open everything your AIs show")
-        #expect(TriggerAction.name(of: "party_set_mode:lock") == "Lock the room")
+        #expect(TriggerAction.name(of: "party_set_mode:lock") == "Let nobody else in")
         #expect(ScreenLookLabels.cleanVoiceLabel("Clive (Ming)") == "Clive")
         #expect(ScreenLookLabels.schedulePosture("dnd") == "Do Not Disturb")
         #expect(ScreenLookLabels.schedulePosture("lock") == "Locked")

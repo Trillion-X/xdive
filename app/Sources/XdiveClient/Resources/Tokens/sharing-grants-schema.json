@@ -60,7 +60,7 @@
     {
       "id": "never",
       "label": "Until stopped, 24 hours at most",
-      "short_label": "When I stop",
+      "short_label": "Until I stop",
       "ttl_seconds": null,
       "unused_days": null
     },

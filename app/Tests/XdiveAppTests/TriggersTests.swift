@@ -37,7 +37,7 @@ import Testing
     @Test func eachRowSaysItsWordOrItsHandAndWhatHappens() async throws {
         store.keep(ProfileTriggerBinding(label: "Night", modality: "hotkey", match_key: "control+option+u", operation: "party_set_mode:lock"))
         try await words { _, words in
-            for (title, does) in [("“undock”", "Keep xdive on the screen"), ("Open palm", "Mute your mic"), ("Wrist flick", "Decline the request"), ("⌃⌥U", "Lock the room"), ("Triple clap", "Stop everything")] {
+            for (title, does) in [("“undock”", "Keep xdive on the screen"), ("Open palm", "Mute your mic"), ("Wrist flick", "Say no to a question"), ("⌃⌥U", "Let nobody else in"), ("Triple clap", "Stop everything")] {
                 #expect(words.contains(title) && words.contains(does), "\(title): \(words)")
             }
             #expect(!words.contains { $0.contains("→") || $0.contains("_") || $0.contains("party") }, "\(words)")
