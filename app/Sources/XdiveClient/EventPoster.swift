@@ -10,6 +10,8 @@ public enum PostTarget: Hashable, Sendable {
     case system
     /// One process (background mode): the real pointer does not move.
     case process(pid_t)
+    /// One window of a process, by its number and frame, also when it isn't on the desktop in view.
+    case window(CGWindowID, of: pid_t, at: CGRect)
 }
 
 public protocol EventPoster: AnyObject {
@@ -67,6 +69,7 @@ public final class CGEventPoster: EventPoster {
     }
 
     private func window(_ target: PostTarget, at point: CGPoint?) -> Executor.BackgroundWindow? {
+        if case .window(let wid, let pid, let bounds) = target { keyWindow = .init(pid: pid, wid: wid, bounds: bounds); return keyWindow }
         guard case .process(let pid) = target else { return nil }
         if point == nil, let keyWindow, keyWindow.pid == pid { return keyWindow }
         guard let found = Executor.liveBackgroundWindow(for: pid, at: point) else { return nil }
@@ -83,7 +86,7 @@ public final class CGEventPoster: EventPoster {
         }
         switch target {
         case .system: ev.post(tap: .cghidEventTap)
-        case .process(let pid): ev.postToPid(pid)
+        case .process(let pid), .window(_, let pid, _): ev.postToPid(pid)
         }
     }
 

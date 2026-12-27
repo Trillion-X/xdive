@@ -293,6 +293,62 @@ extension Executor {
         #expect(act(.type(text: "seven")) == why)
     }
 
+    /// "Send" in the browser Dia, whose window the test puts on another desktop. `said`: what the app answers to the press by name.
+    private func presses(_ said: AXError?, in mode: InputMode = .background, window: (window: Executor.BackgroundWindow, isInView: Bool)?) -> (ExecOutcome, Executor, RecordingPoster) {
+        let poster = RecordingPoster(), executor = Executor(mode: mode, poster: poster)
+        let send = ElementSnapshot(role: "AXButton", name: "Send", frame: [-700, 1500, 40, 20], enabled: true, pid: Executor.madeUpApp)
+        (executor.preferAX, executor.appKeys) = (false, AppKeys())
+        (executor.lookAt, executor.press, executor.windowOf, executor.appName) = ({ _ in send }, { _ in said }, { _ in window }, { _ in "Dia" })
+        return (executor.executeElement(.pressElement(n: 1), node: .application(pid: Executor.madeUpApp), expected: send, mapping: mapping), executor, poster)
+    }
+    private let its = Executor.BackgroundWindow(pid: Executor.madeUpApp, wid: 78, bounds: CGRect(x: -1280, y: 1117, width: 1280, height: 800))
+
+    /// Seen on Dec 26 2026: the person swiped to another app, and "Send" was refused because that one lay at its place.
+    @Test func aClickOnANamedThingGoesToItsOwnWindowOnWhicheverDesktop() {
+        for isInView in [false, true] {
+            let (out, executor, poster) = presses(.actionUnsupported, window: (its, isInView))
+            #expect(out.ok && out.via == "pid-events" && out.axError == .actionUnsupported)
+            #expect(poster.log.map(\.0.kind) == [.mouseMove, .mouseDown, .mouseUp])
+            #expect(poster.log.allSatisfy { $0.1 == .window(78, of: its.pid, at: its.bounds) && $0.0.x == -679.5 && $0.0.y == 1510.5 })
+            #expect(out.observed["away"] == (isInView ? nil : "true") && out.observed["app"] == (isInView ? nil : "Dia"))
+            // The next click by its place is looked up again.
+            let sent = poster.log.count
+            (executor.targetApp, executor.programOf) = ("Another", { _ in 999_904 })
+            #expect(executor.execute(.click(x: 600, y: 400, button: .left, count: 1), mapping: mapping).ok)
+            #expect(poster.log.count > sent && poster.log.dropFirst(sent).allSatisfy { $0.1 == .process(999_904) })
+        }
+        let (out, _, poster) = presses(.success, window: (its, false))
+        #expect(out.ok && out.via == "ax-press" && out.observed["away"] == "true" && poster.log.isEmpty)
+    }
+
+    @Test func aPressThatMayHaveHappenedOrHasNoWindowIsNotClicked() {
+        let elsewhere = Executor.BackgroundWindow(pid: its.pid, wid: 78, bounds: CGRect(x: 0, y: 0, width: 500, height: 500))
+        for (said, mode, window, why) in [
+            (AXError.cannotComplete, InputMode.background, (its, false), "press_unsure"),
+            (.actionUnsupported, .background, nil, "window_unknown"),
+            (.actionUnsupported, .background, (elsewhere, true), "window_unknown"),
+            // The real pointer presses what lies in front, and that is never this app's.
+            (.actionUnsupported, .drive, (its, true), "covered"),
+        ] as [(AXError, InputMode, (window: Executor.BackgroundWindow, isInView: Bool)?, String)] {
+            let (out, _, poster) = presses(said, in: mode, window: window)
+            #expect(!out.ok && out.error == why && poster.log.isEmpty && out.observed["away"] == nil)
+        }
+    }
+
+    @Test func aWindowIsKnownByItsNumberOrByAFrameNoOtherOneHas() {
+        func row(_ pid: pid_t, _ wid: Int, _ x: CGFloat, isInView: Bool = false) -> [String: Any] {
+            [kCGWindowOwnerPID as String: pid, kCGWindowNumber as String: wid, kCGWindowBounds as String: ["X": x, "Y": 0, "Width": 100, "Height": 100] as [String: CGFloat]]
+                .merging(isInView ? [kCGWindowIsOnscreen as String: true] : [:]) { $1 }
+        }
+        let all = [row(1, 10, 0, isInView: true), row(2, 20, 0), row(2, 21, 50, isInView: true), row(2, 22, 50)]
+        func look(_ number: CGWindowID?, _ x: CGFloat) -> (window: Executor.BackgroundWindow, isInView: Bool)? {
+            Executor.window(of: 2, number: number, frame: CGRect(x: x, y: 0, width: 100, height: 100), in: all)
+        }
+        #expect(look(21, 0)?.window.wid == 21 && look(21, 0)?.isInView == true)
+        #expect(look(nil, 0)?.window.wid == 20 && look(nil, 0)?.isInView == false, "the other app's window has that frame too")
+        #expect(look(nil, 50) == nil && look(nil, 70) == nil && look(10, 70) == nil)
+    }
+
     /// It waits for its turn in the app. Meanwhile the person goes to another window of it.
     @Test func whereTheCursorIsCountsOnceItsTurnHasCome() {
         let poster = RecordingPoster(), executor = Executor(mode: .background, poster: poster), keys = AppKeys(), other = Executor(mode: .background, poster: RecordingPoster())

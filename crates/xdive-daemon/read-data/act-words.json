@@ -29,6 +29,8 @@
     "off_target_app": "it is not in the app xDive works in. Choose the app with xdive_set_target first",
     "takes_no_keys": "it doesn't take the keyboard, and a click could press it, so nothing was done. Press it if that is what you mean",
     "covered": "another window lies over it. Open its app first, like open \"Mail\"",
+    "window_unknown": "its window can't be reached right now. Look with xdive_elements and try again",
+    "press_unsure": "the app didn't say whether it was pressed. Look before you press it again",
     "off_target_element": "it is not in the app xDive works in. Choose the app with xdive_set_target first",
     "no_target_app": "the app xDive works in is not open. Open it, or choose another one with xdive_set_target",
     "no_frame_mapping": "there is no picture of the screen yet, so a place means nothing. Name the thing instead",

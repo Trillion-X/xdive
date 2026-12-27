@@ -704,7 +704,9 @@ fn went_to(line: &Line, on: Option<&AxElementRecord>, observed: &Value, is_sent:
     let (app, window, named) = (own("app"), own("window"), on.map(|el| format!(", {}", said(el, policy))));
     let place = app.map(|app| window.map_or_else(|| app.to_string(), |window| format!("the window {} of {app}", quoted(window))));
     if let Some(named) = named {
-        return place.filter(|_| window.is_some()).map_or_else(|| named.clone(), |place| format!("{named}, in {place}"));
+        let told = place.filter(|_| window.is_some()).map_or_else(|| named.clone(), |place| format!("{named}, in {place}"));
+        let is_away = is_sent && own("away") == Some("true");
+        return if is_away { format!("{told}. It isn't on the desktop in view, so look with xdive_elements whether it worked") } else { told };
     }
     if !is_sent || !matches!(line.verb.as_str(), "type" | "press") {
         return String::new();
