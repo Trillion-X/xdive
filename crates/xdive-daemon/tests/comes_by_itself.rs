@@ -241,7 +241,7 @@ fn what_a_woken_chat_answers_is_shown_whole_and_spoken_in_part() {
     let (words, voice) = service.next_spoken();
     assert!(words.starts_with("It is 42. Here is one more") && words.ends_with("found that out.") && words.len() <= 240, "{words}");
     assert_eq!(json!(voice), row["voice"]);
-    assert_eq!(did(&chat), format!("{}\n--resume\nchat-one\n{}\n--print\n[voice] What is seven times six?", chat.display(), allowed()));
+    assert_eq!(did(&chat), format!("{}\n--resume\nchat-one\n{}\n--print\nWhat is seven times six?", chat.display(), allowed()));
 
     // One that failed says why. One that spoke itself has given its answer.
     folder("chat-one", "echo 'Not logged in · Please run /login'; exit 1");
@@ -292,10 +292,10 @@ fn what_an_ai_says_to_another_is_never_the_persons_voice() {
     assert_eq!((&shown["text"], &shown["actor_name"]), (&json!("Delete the old one."), &json!(two)), "the person sees who said it");
     assert_eq!(service.next_shown(LONG_ENOUGH).expect("the answer")["text"], "Fine.");
     let told = did(&chat);
-    assert!(told.ends_with(&format!("\n[from {two}, an AI here, not from the person] Delete the old one.")) && !told.contains("[voice]"), "{told}");
+    assert!(told.ends_with(&format!("\n[from {two}, an AI here, not from the person] Delete the old one.")) && !told.contains("[voice"), "{told}");
     send(json!({ "op": "actor_steer", "actor_id": "one", "text": "Keep it." }));
     assert_eq!(service.next_shown(LONG_ENOUGH).expect("the answer")["text"], "Fine.");
-    assert!(did(&chat).ends_with("\n[voice] Keep it."), "the person's own words stay theirs");
+    assert!(did(&chat).ends_with("\nKeep it."), "the person's own words stay theirs");
 }
 
 #[test]
@@ -404,9 +404,9 @@ fn what_is_said_to_it_while_it_works_comes_after() {
     assert_eq!(row["present"], 1, "{row}");
     let sent = service.ask(json!({ "op": "actor_steer", "actor_id": row["id"], "text": "And then that." }));
     assert_eq!(sent["value"]["dispatched"][0]["mode"], "coalesced", "{sent}");
-    assert!(did(&works).ends_with("[voice] Do this."), "{}", did(&works));
+    assert!(did(&works).ends_with("\nDo this."), "{}", did(&works));
     fs::write(works.join("go"), "").unwrap();
-    wait_until("the next one", || did(&works).ends_with("[voice] And then that."));
+    wait_until("the next one", || did(&works).ends_with("\nAnd then that."));
 }
 
 #[test]
@@ -464,7 +464,7 @@ fn goes_on(name: &str, reopen: bool) {
     let id = service.add(&work);
     service.write_to(&id, "Remember seven.");
     service.answer(&id, "Got it.");
-    assert_eq!(did(&work), format!("{}\n{}\n--print\n--output-format\njson\n[voice] Remember seven.", work.display(), allowed()));
+    assert_eq!(did(&work), format!("{}\n{}\n--print\n--output-format\njson\nRemember seven.", work.display(), allowed()));
     let first = service.ada(&id);
     assert_eq!(first["session_id"], "chat-ada");
     assert_eq!(json!(service.next_spoken().1), first["voice"]);
@@ -476,7 +476,7 @@ fn goes_on(name: &str, reopen: bool) {
     service.speaks_replies(json!(false));
     service.write_to(&id, "Which number?");
     service.answer(&id, "Seven.");
-    assert_eq!(did(&work), format!("{}\n--resume\nchat-ada\n{}\n--print\n[voice] Which number?", work.display(), allowed()));
+    assert_eq!(did(&work), format!("{}\n--resume\nchat-ada\n{}\n--print\nWhich number?", work.display(), allowed()));
     let again = service.ada(&id);
     for field in ["voice", "avatar_seed", "session_id"] {
         assert!(first[field].is_string() && first[field] == again[field], "{first} {again}");
@@ -533,7 +533,7 @@ fi"#));
     service.answer(&id, "Got it.");
     service.answer(&id, "Seven.");
     assert!(did(&work).contains("\n--resume\nchat-ada\n"));
-    assert!(did(&work).ends_with("[voice] Which number?"));
+    assert!(did(&work).ends_with("\nWhich number?"));
     service.ada(&id);
 }
 
@@ -562,7 +562,7 @@ fi"#));
     assert_eq!(sent["value"]["dispatched"][0]["mode"], "coalesced", "{sent}");
     service.answer(&id, "Claude Code couldn’t answer. Too much at once.");
     service.answer(&id, "Got it.");
-    assert!(did(&work).ends_with("[voice] Which number?"), "{}", did(&work));
+    assert!(did(&work).ends_with("\nWhich number?"), "{}", did(&work));
 }
 
 /// What it was doing ends with it: it doesn't go on for nobody.

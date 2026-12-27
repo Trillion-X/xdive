@@ -2000,6 +2000,8 @@ pub struct DeskEvent {
     pub speaker_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6130,21 +6132,52 @@ impl DaemonState {
         self.app_notes().block_for(&self.computer_rpc().apps_in_use())
     }
 
-    /// Says a line to these AIs, once to each: who listens hears it now, the others get it as a message, or, without a
-    /// `modality`, when they listen next. How to see a picture that is named in it, and the person's notes for the app in use, go with it.
-    pub fn tell(&self, text: &str, targets: &[String], modality: Option<&str>) -> Vec<Value> {
-        self.tell_among(text, targets, modality, &self.room_keys(targets))
+    pub(crate) fn owner_name(&self) -> Option<String> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let profile = guard.active_profile_id.as_ref().and_then(|id| guard.profiles.get(id))
+            .filter(|p| p["actor_kind"] == "human")
+            .or_else(|| guard.profiles.values().find(|p| p["actor_kind"] == "human"))?;
+        profile["display_name"].as_str().map(str::to_owned)
     }
 
-    /// `among` are all who heard it. What these AIs answer is for nobody else.
-    pub(crate) fn tell_among(&self, text: &str, targets: &[String], modality: Option<&str>, among: &[String]) -> Vec<Value> {
-        targets.iter().for_each(|who| self.tells_in_room(who, among));
-        let text = &format!("{text}{}{}", crate::wake::how_to_see_it(text), self.app_notes_block());
-        let have_it = self.enqueue_heard_line(text, targets);
-        let Some(modality) = modality else { return Vec::new() };
-        let (heard, others): (Vec<String>, Vec<String>) = targets.iter().cloned().partition(|who| have_it.contains(who));
-        let mut told: Vec<Value> = heard.iter().map(|who| json!({ "actor_id": who, "mode": "heard" })).collect();
-        told.extend(self.dispatch_wake_or_steer(&others, text, modality));
+    pub(crate) fn words_for_ai(&self, text: &str, modality: &str, speaker: Option<&crate::voice::speaker_gate::Speaker>, aloud: bool) -> String {
+        if modality != "voice" { return text.to_string(); }
+        let heard = json!({ "text": text, "modality": modality, "speaker": speaker, "answers_aloud": aloud, "heard_at": now_iso_utc() });
+        let message = crate::wake::format_wake_message(&heard, "", Some(false), None, None, None, &crate::wake::load_default_rules(), None);
+        message["message"].as_str().unwrap_or(text).to_string()
+    }
+
+    /// Whoever listens gets the same line as a chat that wakes later.
+    pub fn tell(&self, text: &str, targets: &[String], modality: Option<&str>) -> Vec<Value> {
+        self.tell_among(text, targets, modality.unwrap_or("text"), modality.is_some(), &self.room_keys(targets), None)
+    }
+
+    pub(crate) fn tell_among(&self, text: &str, targets: &[String], modality: &str, wakes: bool, among: &[String],
+        speaker: Option<&crate::voice::speaker_gate::Speaker>) -> Vec<Value> {
+        let text = format!("{text}{}{}", crate::wake::how_to_see_it(text), self.app_notes_block());
+        let line = self.words_for_ai(&text, modality, speaker, modality == "voice" && self.voice_runtime().speaks_replies());
+        if targets.is_empty() {
+            self.enqueue_heard_line(&line, targets);
+            return Vec::new();
+        }
+        let mut told = Vec::new();
+        for target in targets {
+            self.tells_in_room(target, among);
+            let mut words = line.clone();
+            if matches!(modality, "voice" | "text" | "typed") {
+                let key = self.line_key(target, &mut None);
+                self.room().add_notice(&key, &mut words);
+            }
+            let who = std::slice::from_ref(target);
+            let listening = !self.enqueue_heard_line(&words, who).is_empty();
+            if !wakes { continue; }
+            if listening {
+                told.push(json!({ "actor_id": target, "mode": "heard" }));
+            } else {
+                let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+                told.extend(self.dispatch_with_rules(who, &words, modality, rules, catalog));
+            }
+        }
         told
     }
 
@@ -6202,7 +6235,8 @@ impl DaemonState {
         modality: &str,
     ) -> Vec<Value> {
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
-        self.dispatch_with_rules(targets, text, modality, rules, catalog)
+        let words = self.words_for_ai(text, modality, None, modality == "voice" && self.voice_runtime().speaks_replies());
+        self.dispatch_with_rules(targets, &words, modality, rules, catalog)
     }
 
     pub(crate) fn dispatch_with_rules(
@@ -6271,6 +6305,7 @@ impl DaemonState {
                             "actor_id": peer.id,
                             "mode": "local_cascade_inproc",
                             "handled_by": "voice_runtime",
+                            "words": text,
                         }));
                     } else {
                         receipts.push(json!({
@@ -6316,15 +6351,7 @@ impl DaemonState {
             let steer_opt = crate::wake::resolve_other_command("steer", &where_map, &rules, &catalog, None, None);
             let mut anew = peer.as_ref().and_then(|_| crate::wake::resolve_other_command("anew", &where_map, &rules, &catalog, None, None));
 
-            let words = if own.is_some() {
-                text.to_string()
-            } else {
-                let answers_aloud = modality == "voice" && self.voice_runtime().speaks_replies();
-                let heard = json!({ "text": text, "modality": modality, "answers_aloud": answers_aloud, "heard_at": now_epoch_ms().to_string() });
-                let message = crate::wake::format_wake_message(&heard, &display_name, Some(false), None, None, None, &rules, None);
-                message["message"].as_str().unwrap_or(text).to_string()
-            };
-
+            let words = text.to_string();
             let ok_codes: Vec<i32> = route
                 .as_ref()
                 .and_then(|r| r.get("ok_exit_codes"))
@@ -8230,7 +8257,11 @@ impl DaemonState {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty() && !Self::is_generic_speaker_label(s));
         let mut speaker_verified = raw.get("speaker_verified").and_then(|v| v.as_bool());
-        if mine && (speaker_name.is_none() || speaker_id.is_none()) {
+        let speaker = raw.get("speaker").filter(|s| mine && modality == "voice" && s.is_object()).cloned();
+        if let Some(checked) = &speaker {
+            speaker_name = checked["name"].as_str().map(str::to_owned);
+            speaker_verified = Some(checked["sure"] == true && checked["checked"] == true);
+        } else if mine && (speaker_name.is_none() || speaker_id.is_none()) {
             if let Some(resolved) = self.resolve_turn_speaker_identity(
                 speaker_id.as_deref(),
                 speaker_name.as_deref(),
@@ -8309,9 +8340,10 @@ impl DaemonState {
                 if speaker_id.is_some() {
                     ev.speaker_id = speaker_id;
                 }
-                if speaker_name.is_some() {
+                if speaker.is_some() || speaker_name.is_some() {
                     ev.speaker_name = speaker_name;
                 }
+                if speaker.is_some() { ev.speaker = speaker; }
                 if speaker_verified.is_some() {
                     ev.speaker_verified = speaker_verified;
                 }
@@ -8349,6 +8381,7 @@ impl DaemonState {
                     speaker_id,
                     speaker_name,
                     speaker_verified,
+                    speaker,
                     worker_id,
                     decision_id,
                     reply_to,
@@ -8449,12 +8482,17 @@ impl DaemonState {
             event_obj.insert("source_refs".to_string(), Value::Array(refs));
         }
 
+        // The web composer can send dictation, but it cannot certify a voice.
+        let spoken = event_obj["modality"] == "voice";
+        if spoken {
+            event_obj.insert("speaker".into(), json!(crate::voice::speaker_gate::Speaker::default()));
+        }
         let stored = self.append_or_update_desk_event(&event_obj)?;
 
         let routed = self
             .route_turn(&json!({
                 "text": text,
-                "modality": "typed",
+                "modality": if spoken { "voice" } else { "typed" },
                 "target_actor_ids": target_actor_ids,
             }))
             .ok();
@@ -8465,7 +8503,7 @@ impl DaemonState {
             .unwrap_or(true);
         let all_targets_kicked = had_explicit_targets && target_actor_ids.is_empty();
         if should_forward && !all_targets_kicked {
-            self.tell(&text, &target_actor_ids, Some("text"));
+            self.tell(&text, &target_actor_ids, Some(if spoken { "voice" } else { "text" }));
         }
 
         let mut resp = json!({

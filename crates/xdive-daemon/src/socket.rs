@@ -1261,6 +1261,7 @@ pub fn dispatch_op(
             };
             let (targets, called_by_name) = (takers.who, takers.called_by_name);
             let said = crate::said::Said {
+                speaker: None,
                 called_by_name,
                 room: &takers.room,
                 text,
@@ -1340,9 +1341,10 @@ pub fn dispatch_op(
                         }
                         "spawn" => {
                             let title = act.get("title").and_then(|v| v.as_str()).or(Some(text));
+                            let words = state.words_for_ai(text, modality, None, modality == "voice" && state.voice_runtime().speaks_replies());
                             spawned.push(match harness.filter(|_| stays) {
-                                Some(harness) => state.call_to_stay(project, harness, text, actor)?,
-                                None => state.spawn_parallel_worker(project, title, harness, text, actor, wait_for_spawns)?,
+                                Some(harness) => state.call_to_stay(project, harness, &words, actor)?,
+                                None => state.spawn_parallel_worker(project, title, harness, &words, actor, wait_for_spawns)?,
                             });
                         }
                         _ => {}

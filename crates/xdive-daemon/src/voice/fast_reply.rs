@@ -112,6 +112,7 @@ pub fn execute_turn(
     cancel_flag: &Arc<AtomicBool>,
     synthesize_only_tts: bool,
     turn_event_id: Option<&str>,
+    speaker: Option<&super::speaker_gate::Speaker>,
     capture_mode: &str,
     mut on_clause: impl FnMut(&str),
 ) -> FastReplyOutcome {
@@ -120,13 +121,14 @@ pub fn execute_turn(
     cancel_flag.store(false, Ordering::Release);
 
     let trimmed_user_text = decision.text.trim();
+    let modality = if speaker.is_some() { "voice" } else { "text" };
     let (actors_woken, itself) = who_has_it(state, decision, capture_mode);
     let mut dispatched = Value::Null;
     if !trimmed_user_text.is_empty() {
         if !actors_woken.is_empty() || itself.is_some() {
             let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
         }
-        let said = crate::said::Said { called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality: "voice", from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
+        let said = crate::said::Said { called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality, speaker, from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
         let mut told = state.hand_over(&said, &actors_woken);
         dispatched = told["dispatched"].take();
     }
@@ -147,8 +149,14 @@ pub fn execute_turn(
             (spoken.ok, spoken.ms, spoken.bytes)
         };
         let t_llm = Instant::now();
+        let words = speaks_with_it.and_then(|peer| peer["words"].as_str()).map(str::to_owned).unwrap_or_else(|| {
+            let mut words = state.words_for_ai(trimmed_user_text, modality, speaker, false);
+            let key = state.line_key("xdive", &mut None);
+            state.room().add_notice(&key, &mut words);
+            words
+        });
         let answer = thinks_with::answer(
-            voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry, speaker_peer_name.as_deref().unwrap_or("xdive")), trimmed_user_text,
+            voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry, speaker_peer_name.as_deref().unwrap_or("xdive")), &words,
             || {
                 if current() && voice.speaks_replies() {
                     let words = thinks_with::line("preparing");

@@ -2,7 +2,7 @@
 use crate::chats::who_is;
 use crate::state::DaemonState;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
@@ -37,9 +37,21 @@ pub(crate) struct Room {
     /// Who may know what an AI says next, and whether it has said something since it was told anything.
     for_whom: HashMap<String, (Vec<String>, bool)>,
     lines: VecDeque<Line>,
+    missed_voice: HashSet<String>,
 }
 
 impl Room {
+    pub(crate) fn kept_out(&mut self, keys: Vec<String>) {
+        self.missed_voice.extend(keys);
+    }
+
+    pub(crate) fn add_notice(&mut self, key: &str, line: &mut String) {
+        if self.missed_voice.remove(key) {
+            line.push_str("\n(Somebody else spoke too. xDive kept their words out.)");
+        }
+    }
+
+
     fn remember(&mut self, mut line: Line) {
         line.words = line.words.chars().take(300).collect();
         self.lines.retain(|line| line.when.elapsed() < REMEMBERED);
@@ -238,7 +250,7 @@ impl DaemonState {
     }
 
     pub(crate) fn said_in_room(&self, text: &str, keys: Vec<String>, when: Instant, was_called: bool) {
-        self.room().remember(Line { who: String::new(), words: format!("The person: {text}"), when, keys, was_called });
+        self.room().remember(Line { who: String::new(), words: text.to_string(), when, keys, was_called });
     }
 
     pub(crate) fn told_in_room(&self, key: String, when: Instant) {
@@ -275,7 +287,7 @@ mod tests {
             let profile = TurnReleaseProfile::default();
             let takes = |chosen: &[String]| route_what_was_said_to(state, None, &profile, "Any news?", chosen).target_actors;
             assert_eq!(takes(ids), ids[..1]);
-            state.hand_over(&Said { called_by_name: false, room: &ids[4..], text: "Hi", modality: "text", from: None, event_id: None, for_all: false, wakes: false, answered: false }, &ids[4..]);
+            state.hand_over(&Said { speaker: None, called_by_name: false, room: &ids[4..], text: "Hi", modality: "text", from: None, event_id: None, for_all: false, wakes: false, answered: false }, &ids[4..]);
             assert_eq!(takes(ids), ids[4..]);
             assert_eq!(takes(&[]), ids[4..]);
             let with = |words: &str| route_what_was_said_to(state, None, &profile, words, &[]).target_actors;
@@ -326,7 +338,7 @@ mod tests {
     fn says(state: &DaemonState, words: &str, began: Instant) -> Vec<String> {
         let decision = route_what_was_said_to(state, None, &TurnReleaseProfile::default(), words, &state.chosen_at(began));
         state.goes_over_to(&decision.target_actors, decision.called_by_name, began);
-        let said = Said { called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false };
+        let said = Said { speaker: None, called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false };
         state.hand_over(&said, &decision.target_actors);
         decision.target_actors
     }
@@ -455,7 +467,7 @@ mod tests {
             let named = json!({ "kind": "addressed", "targets": [{ "id": ids[0] }] });
             for route in [None, Some(&named)] {
                 let Takers { who, called_by_name, .. } = state.takers(&[], ids, route);
-                let said = Said { room: ids, called_by_name, text: "Any news?", modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false };
+                let said = Said { speaker: None, room: ids, called_by_name, text: "Any news?", modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false };
                 state.hand_over(&said, &who);
                 let heard = state.voice_runtime().hear(&state.room_keys(&who), Duration::ZERO, || false).unwrap().text;
                 assert_eq!(heard.contains("They called you by name, so answer."), route.is_some());
@@ -482,23 +494,23 @@ mod tests {
     fn a_line_to_one_alone_and_its_answer_never_reach_another() {
         with_five(|state, ids| {
             let (both, first, second) = (&ids[..2], &ids[..1], &ids[1..2]);
-            let say = |text, room, targets| state.hand_over(&Said { called_by_name: false, room, text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false }, targets);
+            let say = |text, room, targets| state.hand_over(&Said { speaker: None, called_by_name: false, room, text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false }, targets);
             let read = |who| state.voice_runtime().hear(&state.room_keys(who), Duration::ZERO, || false).unwrap().text;
             say("Only for you.", first, first);
-            assert_eq!(read(first), "Only for you.");
+            assert_eq!(read(first), "[voice · not checked] Only for you.");
             state.spoke_in_room(&ids[0], "Emma", "Private answer.");
             say("Shared question.", both, first);
             read(first);
             state.spoke_in_room(&ids[0], "Emma", "Shared answer.");
             say("And you?", both, second);
             let heard = read(second);
-            assert!(heard.contains("The person: Shared question.\nEmma: Shared answer."), "{heard}");
+            assert!(heard.contains("[voice · not checked] Shared question.\nEmma: Shared answer."), "{heard}");
             assert!(!heard.contains("Only for you") && !heard.contains("Private answer"));
             say("Next.", both, both);
             let (one, two) = (read(first), read(second));
             assert!(one.contains("Max is asked too") && one.contains("And you?") && !one.contains("Shared answer"));
             assert!(two.contains("Emma is asked too") && !two.contains("Before that"));
-            let private = Said { room: first, called_by_name: false, text: "Private note.", modality: "text", from: None, event_id: None, for_all: false, wakes: false, answered: false };
+            let private = Said { speaker: None, room: first, called_by_name: false, text: "Private note.", modality: "text", from: None, event_id: None, for_all: false, wakes: false, answered: false };
             state.hand_over(&private, first);
             state.spoke_in_room(&ids[0], "Emma", "Private reply.");
             say("Back together.", both, second);
@@ -510,7 +522,7 @@ mod tests {
     fn a_late_answer_is_only_for_those_who_heard_the_question() {
         with_five(|state, ids| {
             let (emma, max, both) = (&ids[..1], &ids[1..2], &ids[..2]);
-            let say = |text: &str, room: &[String], targets: &[String]| state.hand_over(&Said { called_by_name: false, room, text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false }, targets);
+            let say = |text: &str, room: &[String], targets: &[String]| state.hand_over(&Said { speaker: None, called_by_name: false, room, text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false }, targets);
             let read = |who| state.voice_runtime().hear(&state.room_keys(who), Duration::ZERO, || false).unwrap().text;
             // They go on with somebody else, or with her, before she has answered.
             for taker in [max, emma] {
@@ -525,7 +537,7 @@ mod tests {
             // Somebody hands the room's question on. The answer is for the room, too.
             state.register_present("mcp_ada", json!({ "name": "Ada" }).as_object().unwrap()).unwrap();
             say("And now?", both, &["mcp_ada".to_string()]);
-            let hands_on = Said { called_by_name: false, room: &[], text: "Can you?", modality: "text", from: Some("mcp_ada"), event_id: None, for_all: false, wakes: false, answered: false };
+            let hands_on = Said { speaker: None, called_by_name: false, room: &[], text: "Can you?", modality: "text", from: Some("mcp_ada"), event_id: None, for_all: false, wakes: false, answered: false };
             state.hand_over(&hands_on, &ids[2..3]);
             state.spoke_in_room(&ids[2], "Kero", "It's done.");
             say("Good.", both, max);
@@ -547,7 +559,7 @@ mod tests {
     fn what_was_for_nobody_is_forgotten_whatever_follows() {
         with_five(|state, ids| {
             let nobody = ["nobody".to_string()];
-            let say = |text, room: &[String], called_by_name, targets: &[String]| state.hand_over(&Said { called_by_name, room, text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false }, targets);
+            let say = |text, room: &[String], called_by_name, targets: &[String]| state.hand_over(&Said { speaker: None, called_by_name, room, text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false }, targets);
             let read = |who| state.voice_runtime().hear(&state.room_keys(who), Duration::ZERO, || false).unwrap().text;
             for (next, called) in [("Any news, Emma, on that poster?", true), ("Any news?", false), ("Hey Emma!", true), ("Emma!", true)] {
                 assert!(say("Dinner is ready.", &nobody, false, &[])["error"].as_str().unwrap().starts_with("Nobody got that."));
@@ -575,7 +587,7 @@ mod tests {
             std::thread::scope(|scope| {
                 let listens = scope.spawn(|| state.voice_runtime().hear(&state.room_keys(&ids[..1]), Duration::from_secs(20), || false));
                 while !state.voice_runtime().somebody_listens() { std::thread::sleep(Duration::from_millis(1)); }
-                let told = state.hand_over(&Said { called_by_name: false, room: ids, text: "Hi", modality: "voice", from: None, event_id: None, for_all: false, wakes: true, answered: false }, &ids[..2]);
+                let told = state.hand_over(&Said { speaker: None, called_by_name: false, room: ids, text: "Hi", modality: "voice", from: None, event_id: None, for_all: false, wakes: true, answered: false }, &ids[..2]);
                 assert_eq!((&told["targets"], &told["target_count"], &told["delivered"]), (&json!(ids[..1]), &json!(1), &json!(true)));
                 assert!(told["error"].as_str().unwrap().starts_with("Max didn't get this yet"), "{told}");
                 assert!(listens.join().unwrap().is_some());

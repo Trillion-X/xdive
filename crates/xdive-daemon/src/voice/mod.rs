@@ -487,6 +487,8 @@ pub struct VoiceRuntime {
     earlybird_sidecar: OnceLock<Option<Arc<EarlybirdSidecarAdapter>>>,
     potion: OnceLock<Option<Arc<PotionTurnClassifier>>>,
     speaker_gate: OnceHere<SpeakerGateEngine>,
+    #[cfg(test)]
+    pub(super) gate_for_test: Mutex<Option<SpeakerGateDecision>>,
     active_sessions: Mutex<HashSet<String>>,
     heard: Mutex<HeardLines>,
     spoken_problems: Mutex<HashMap<&'static str, Instant>>,
@@ -541,6 +543,8 @@ impl VoiceRuntime {
             earlybird_sidecar: OnceLock::new(),
             potion: OnceLock::new(),
             speaker_gate: OnceHere::default(),
+            #[cfg(test)]
+            gate_for_test: Mutex::default(),
             active_sessions: Mutex::new(HashSet::new()),
             heard: Mutex::default(),
             spoken_problems: Mutex::default(),
@@ -1332,6 +1336,13 @@ impl VoiceRuntime {
         self.listener().write_down(pcm_16k, span_start, false).ok()?.filter(|heard| !heard.text.trim().is_empty())
     }
 
+    pub(super) fn checks_voice(&self, state: &DaemonState) -> bool {
+        if state.get_voice_gate()["voice_gate_enabled"] == false { return false; }
+        #[cfg(test)]
+        if self.gate_for_test.lock().unwrap().is_some() { return true; }
+        self.speaker_gate().knows_a_voice()
+    }
+
     pub fn gate_speaker_16k(&self, state: &DaemonState, pcm_16k: &[i16]) -> SpeakerGateDecision {
         self.speaker_gate().gate_utterance_16k(state, pcm_16k)
     }
@@ -1343,6 +1354,8 @@ impl VoiceRuntime {
         captured_during_tts: bool,
         theirs_at: Option<f64>,
     ) -> SpeakerGateDecision {
+        #[cfg(test)]
+        if let Some(result) = self.gate_for_test.lock().unwrap().clone() { return result; }
         self.speaker_gate()
             .gate_utterance_16k_ex(state, pcm_16k, captured_during_tts, theirs_at)
     }

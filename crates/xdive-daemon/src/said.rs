@@ -12,6 +12,7 @@ pub struct Said<'a> {
     pub room: &'a [String],
     pub text: &'a str,
     pub modality: &'a str,
+    pub speaker: Option<&'a crate::voice::speaker_gate::Speaker>,
     /// The connection it came over. None is the person at this computer.
     pub from: Option<&'a str>,
     /// Its place among the room's messages, when it has one already.
@@ -88,6 +89,9 @@ impl DaemonState {
             ("text".to_string(), json!(said.text)),
             ("partial".to_string(), json!(false)),
         ]);
+        if modality == "voice" {
+            event.insert("speaker".into(), json!(said.speaker.unwrap_or(&Default::default())));
+        }
         if let Some(id) = said.event_id.filter(|id| !id.trim().is_empty()) {
             event.insert("id".to_string(), json!(id));
         }
@@ -98,7 +102,7 @@ impl DaemonState {
             self.tell_each(said, targets)
         } else if targets.is_empty() { Vec::new() } else {
             let among = said.from.and_then(|ai| self.may_know_what_it_says(ai)).unwrap_or_else(|| self.room_keys(targets));
-            self.tell_among(&words, targets, said.wakes.then_some(modality), &among)
+            self.tell_among(&words, targets, modality, said.wakes, &among, None)
         };
         let unreachable: Vec<&Value> = dispatched.iter().filter(|told| told["mode"] == "setup_required" || told["mode"] == "inbox_only").collect();
         let problem = match unreachable.first() {
@@ -125,7 +129,9 @@ impl DaemonState {
         // A reply from xdive has no peer recipients. A failed delivery receipt
         // would tell the app to show "No AI is here yet" over the answer.
         if !said.answered || !targets.is_empty() {
-            self.broadcast_ws(&with(json!({ "type": "room:message_delivered", "text": if is_for_nobody { "" } else { said.text }, "modality": modality, "broadcast": said.for_all })));
+            let mut receipt = with(json!({ "type": "room:message_delivered", "text": if is_for_nobody { "" } else { said.text }, "modality": modality, "broadcast": said.for_all }));
+            if let Some(speaker) = event.get("speaker") { receipt["speaker"] = speaker.clone(); }
+            self.broadcast_ws(&receipt);
         }
         with(json!({ "ok": true, "dispatched": dispatched, "engine": "rust" }))
     }
@@ -173,10 +179,13 @@ impl DaemonState {
                 *line = crate::wake::interpolate_template(rules[if people.len() > 1 { "in_a_room" } else { "called_over" }].as_str().unwrap_or("{words}"), &values, true);
             }
         }
-        if said.modality == "voice" { self.said_in_room(said.text, keys.clone(), when, said.called_by_name); }
+        if said.modality == "voice" {
+            let line = self.words_for_ai(said.text, said.modality, said.speaker, false);
+            self.said_in_room(&line, keys.clone(), when, said.called_by_name);
+        }
         let mut dispatched = Vec::new();
         for ((target, key), line) in targets.iter().zip(takers).zip(lines) {
-            let told = self.tell_among(&line, std::slice::from_ref(target), said.wakes.then_some(said.modality), &keys);
+            let told = self.tell_among(&line, std::slice::from_ref(target), said.modality, said.wakes, &keys, said.speaker);
             if !told.iter().any(|t| matches!(t["mode"].as_str(), Some("setup_required" | "inbox_only" | "skipped_kicked"))) {
                 self.told_in_room(key, when);
             }
@@ -223,7 +232,7 @@ mod tests {
         let comes = |id: &str, name: &str| state.register_present(id, json!({ "name": name }).as_object().unwrap()).unwrap();
         let reaches = |named: &[&str], mode: &str| {
             let (whom, for_somebody) = state.whom_it_reaches(&named.iter().map(|who| who.to_string()).collect::<Vec<_>>(), &state.capture_mode(mode));
-            let said = Said { called_by_name: false, room: &[], text: "What did you find?", modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false };
+            let said = Said { speaker: None, called_by_name: false, room: &[], text: "What did you find?", modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false };
             let told = state.hand_over(&said, &whom);
             (whom.join(" "), for_somebody, told["error"].as_str().unwrap_or("").to_string())
         };
@@ -249,7 +258,7 @@ mod tests {
             assert!(reaches_nobody());
         }
         // Somebody is chosen and here, and nothing can wake them: their words wait, and that is said.
-        let said = Said { called_by_name: false, room: &[], text: "What did you find?", modality: "voice", from: None, event_id: None, for_all: false, wakes: true, answered: false };
+        let said = Said { speaker: None, called_by_name: false, room: &[], text: "What did you find?", modality: "voice", from: None, event_id: None, for_all: false, wakes: true, answered: false };
         let told = state.hand_over(&said, &["bot-two".to_string()]);
         assert_eq!((&told["delivered"], &told["error"]), (&json!(false), &json!("Two didn't get this yet: xDive can't wake it. It hears it the next time it listens.")));
         // An AI app whose own command isn't on this computer hears it then, too. An AI that is only a command never does.
