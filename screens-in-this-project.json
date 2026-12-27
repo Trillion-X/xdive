@@ -253,6 +253,10 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "HearersFaces",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
       "symbol": "HistoryClockLegend",
       "part_of": "screen:xdive/pane-history"
     },
@@ -509,6 +513,10 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "AIListLine",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
       "symbol": "AIMenu",
       "part_of": "screen:xdive/menu-bar-popover"
     },
@@ -574,10 +582,6 @@
     },
     {
       "symbol": "RoomLink",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "TheirStepLine",
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {

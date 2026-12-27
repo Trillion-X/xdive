@@ -91,8 +91,10 @@ impl DaemonState {
         if let Some(id) = said.event_id.filter(|id| !id.trim().is_empty()) {
             event.insert("id".to_string(), json!(id));
         }
-        let _ = self.append_or_update_desk_event(&event);
-        let dispatched = if from.is_none() {
+        // They talk to each other: nobody writes it down and nobody else is told what they said, only that nobody got it.
+        let is_for_nobody = from.is_none() && modality == "voice" && targets.is_empty() && !said.answered;
+        if !is_for_nobody { let _ = self.append_or_update_desk_event(&event); }
+        let dispatched = if is_for_nobody { Vec::new() } else if from.is_none() {
             self.tell_each(said, targets)
         } else if targets.is_empty() { Vec::new() } else {
             let among = said.from.and_then(|ai| self.may_know_what_it_says(ai)).unwrap_or_else(|| self.room_keys(targets));
@@ -123,7 +125,7 @@ impl DaemonState {
         // A reply from xdive has no peer recipients. A failed delivery receipt
         // would tell the app to show "No AI is here yet" over the answer.
         if !said.answered || !targets.is_empty() {
-            self.broadcast_ws(&with(json!({ "type": "room:message_delivered", "text": said.text, "modality": modality, "broadcast": said.for_all })));
+            self.broadcast_ws(&with(json!({ "type": "room:message_delivered", "text": if is_for_nobody { "" } else { said.text }, "modality": modality, "broadcast": said.for_all })));
         }
         with(json!({ "ok": true, "dispatched": dispatched, "engine": "rust" }))
     }

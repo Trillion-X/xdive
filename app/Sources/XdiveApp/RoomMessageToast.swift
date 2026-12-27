@@ -197,8 +197,7 @@ final class RoomMessageToastController {
             p.ignoresMouseEvents = false
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
             p.hidesOnDeactivate = false
-            let host = NSHostingController(rootView: ScreenOpener.open("screen:xdive/room-message-toast") { card })
-            p.contentViewController = host
+            p.contentViewController = NSHostingController(rootView: card)
             panel = p
         }
 
@@ -208,31 +207,33 @@ final class RoomMessageToastController {
         }
     }
 
-    private var card: RoomMessageToastView {
-        RoomMessageToastView(
-            model: model,
-            onReply: { [weak self] msg in
-                self?.dismiss()
-                self?.onReply?(msg)
-            },
-            onWriteTo: { [weak self] actor in
-                self?.dismiss()
-                self?.onWriteTo?(actor)
-            },
-            onQuiet: { [weak self] in
-                self?.dismiss()
-                self?.onQuiet?()
-            },
-            onDismiss: { [weak self] in
-                self?.dismiss()
-            },
-            onHoverChanged: { [weak self] hovered in
-                self?.model.isHovered = hovered
-                if !hovered {
-                    self?.scheduleDismiss()
+    private var card: some View {
+        ScreenOpener.open("screen:xdive/room-message-toast") {
+            RoomMessageToastView(
+                model: model,
+                onReply: { [weak self] msg in
+                    self?.dismiss()
+                    self?.onReply?(msg)
+                },
+                onWriteTo: { [weak self] actor in
+                    self?.dismiss()
+                    self?.onWriteTo?(actor)
+                },
+                onQuiet: { [weak self] in
+                    self?.dismiss()
+                    self?.onQuiet?()
+                },
+                onDismiss: { [weak self] in
+                    self?.dismiss()
+                },
+                onHoverChanged: { [weak self] hovered in
+                    self?.model.isHovered = hovered
+                    if !hovered {
+                        self?.scheduleDismiss()
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 }
 

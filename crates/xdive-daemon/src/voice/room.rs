@@ -49,7 +49,7 @@ impl Room {
         self.lines.push_back(line);
     }
 
-    /// Nothing but a name, right after a sentence that called nobody: that sentence was for them, whoever got it.
+    /// Nothing but a name, right after a sentence that called nobody: that sentence was for them, whoever got it. What nobody got is not kept.
     pub(crate) fn claim(&mut self, by: &[String]) -> bool {
         let last = self.lines.iter_mut().rev().find(|line| line.who.is_empty()).filter(|line| !line.was_called && line.when.elapsed() < SAME_BREATH);
         let Some(line) = last else { return false };
@@ -118,7 +118,7 @@ impl DaemonState {
 
     /// A name decides, whoever they were talking with. Without one whoever they are talking with goes on listening, in a room the last one who talked.
     /// With nobody chosen that is whoever talked with them a moment ago, or the only AI there is. Anything else they say to other people in the room, and
-    /// it is for nobody.
+    /// it is for nobody, whoever they talk about.
     pub(super) fn takers(&self, rows: &[Value], chosen: &[String], route: Option<&Value>) -> Takers {
         let route = route.unwrap_or(&Value::Null);
         let id_of = |who: &str| who_is(rows, who).and_then(|row| row["id"].as_str()).unwrap_or(who).to_string();
@@ -130,8 +130,8 @@ impl DaemonState {
             return Takers { who: named, room, called_by_name: true, unclear: false };
         }
         if here.iter().any(|who| who == crate::hub_ops::NOBODY) { return Takers { who: here.clone(), room: here, ..Default::default() }; }
-        // "Everybody, stop" is for more than the one they talk with. "Everybody knows that" is not.
-        let all = is("broadcast") && (here.len() != 1 || route["reason"] == "everybody_called_out_loud");
+        // "Everybody, stop" is for more than the one they talk with, or for more than nobody. "Everybody knows that" is not.
+        let all = is("broadcast") && (here.len() > 1 || route["reason"] == "everybody_called_out_loud");
         let mut who = self.newest_first(if here.is_empty() || (all && here.len() == 1) { last_at_work_first(rows) } else { here.clone() });
         if all {
             who.truncate(3);
@@ -142,12 +142,15 @@ impl DaemonState {
             let is_talking = self.room().talked.get(&key).is_some_and(|at| at.elapsed() < RECENT);
             if !is_talking {
                 let chats: Vec<String> = who.iter().filter(|one| !self.peer_supports_live_stream(one)).cloned().collect();
-                who = if !named.is_empty() { named.clone() } else if chats.len() > 1 { vec![crate::hub_ops::NOBODY.into()] } else if chats.is_empty() { who } else { chats };
+                who = if chats.len() > 1 { vec![crate::hub_ops::NOBODY.into()] } else if chats.is_empty() { who } else { chats };
             }
-            if is_talking || named.is_empty() { who.truncate(1); }
+            who.truncate(1);
         }
-        // "Emma can you see it" or "Emma can see it": she knows at once, so she gets it too.
-        if is("unclear") { who.extend(named); }
+        // "Emma can you see it?": she knows at once whether she is meant, so she gets it too.
+        if is("unclear") {
+            who.retain(|one| one != crate::hub_ops::NOBODY);
+            who.extend(named);
+        }
         let mut room = here;
         room.extend(who.iter().filter(|one| *one != crate::hub_ops::NOBODY).cloned());
         let mut once = std::collections::HashSet::new();
@@ -283,7 +286,7 @@ mod tests {
             assert_eq!(takes(&[]), ids[4..]);
             let with = |words: &str| route_what_was_said_to(state, None, &profile, words, &[]).target_actors;
             assert_eq!(with("What did Emma say about it?"), ids[4..], "she is only talked about, and never all who are here");
-            assert_eq!(with("Kero can you open the window"), [ids[4].clone(), ids[2].clone()]);
+            assert_eq!(with("Kero can you open the window?"), [ids[4].clone(), ids[2].clone()]);
             assert_eq!(takes(&["nobody".into()]), ["nobody"]);
             let listed = state.list_actors(None);
             let rows = listed["actors"].as_array().unwrap();
@@ -297,6 +300,11 @@ mod tests {
             let key = state.line_key(&ids[4], &mut None);
             state.room().talked.insert(key, Instant::now() - RECENT);
             assert_eq!(takes(&[]), ["nobody"], "that long ago, they talk to somebody else in the room");
+            for words in ["What did Emma say about it?", "Did Emma ask Kero?", "Emma is working on the logo.", "Everybody knows that."] {
+                assert_eq!(with(words), ["nobody"], "whoever is only talked about gets nothing: {words}");
+            }
+            assert_eq!(with("Emma can you see it?"), ids[..1], "she knows whether she is asked");
+            assert_eq!(with("Everybody, stop.").len(), 3);
             let one = listed["actors"].as_array().unwrap()[..1].to_vec();
             assert_eq!(state.takers(&one, &[], None).who, [one[0]["id"].as_str().unwrap()], "the only AI there is");
             assert_eq!(state.who_takes(&[], "Any news?").who.len(), 1, "but what they dictated and sent is for somebody");
@@ -386,12 +394,13 @@ mod tests {
     fn who_cannot_be_told_from_the_words_gets_it_beside_the_one_they_talk_with() {
         with_five(|state, ids| {
             picks(state, &ids[..1]);
-            assert_eq!(says(state, "Kero can you open the window", Instant::now()), [ids[0].clone(), ids[2].clone()]);
+            assert_eq!(says(state, "Kero can you open the window?", Instant::now()), [ids[0].clone(), ids[2].clone()]);
+            assert_eq!(says(state, "Kero is working on the logo.", Instant::now()), ids[..1], "that is about him");
             assert_eq!(state.targeted_actor_ids_snapshot(), ids[..1]);
             // In a group it isn't only the last one who talked.
             picks(state, &ids[..2]);
             says(state, "Max, any news?", Instant::now());
-            assert_eq!(says(state, "Emma can you see it", Instant::now()), [ids[1].clone(), ids[0].clone()]);
+            assert_eq!(says(state, "Emma can you see it?", Instant::now()), [ids[1].clone(), ids[0].clone()]);
         });
     }
 
@@ -524,15 +533,15 @@ mod tests {
     }
 
     #[test]
-    fn what_was_for_nobody_is_forgotten_unless_a_name_follows() {
+    fn what_was_for_nobody_is_forgotten_whatever_follows() {
         with_five(|state, ids| {
             let nobody = ["nobody".to_string()];
             let say = |text, room: &[String], called_by_name, targets: &[String]| state.hand_over(&Said { called_by_name, room, text, modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false }, targets);
             let read = |who| state.voice_runtime().hear(&state.room_keys(who), Duration::ZERO, || false).unwrap().text;
-            for (next, called, is_given) in [("Any news, Emma, on that poster?", true, false), ("Any news?", false, false), ("Hey Emma!", true, false), ("Emma!", true, true)] {
+            for (next, called) in [("Any news, Emma, on that poster?", true), ("Any news?", false), ("Hey Emma!", true), ("Emma!", true)] {
                 assert!(say("Dinner is ready.", &nobody, false, &[])["error"].as_str().unwrap().starts_with("Nobody got that."));
                 say(next, &ids[..1], called, &ids[..1]);
-                assert_eq!(read(&ids[..1]).contains("Dinner is ready."), is_given, "{next}");
+                assert!(!read(&ids[..1]).contains("Dinner"), "{next}");
             }
             // The one who got it says that it was for nobody.
             say("Kids, come here.", ids, false, &ids[2..3]);

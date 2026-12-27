@@ -133,7 +133,7 @@ import XdiveCore
     }
 
     @MainActor
-    @Test func setLiveFalseTurnsOffHandsFreeSoLiveButtonNeverGetsStuck() throws {
+    @Test func switchingLiveOffPausesListeningAllDayAndNeverChangesHowTheyTalk() throws {
         let suite = "ai.xdive.tests.live-toggle.\(UUID().uuidString)"
         let store = try #require(UserDefaults(suiteName: suite))
         store.removePersistentDomain(forName: suite)
@@ -156,10 +156,10 @@ import XdiveCore
         #expect(state.handsFree == true)
         #expect(state.live == false)
 
-        // Clicking Live while handsFree == true and live == false MUST toggle off cleanly (never no-op!).
+        // Switched off, nothing listens any more. How they talk is their own setting, so the next press listens all day again.
         state.setLive(false)
         #expect(state.live == false)
-        #expect(state.handsFree == false)
+        #expect(state.handsFree && state.listeningOff)
     }
 
     @MainActor

@@ -46,6 +46,7 @@ import Testing
             state.recordReadiness = { _ in }
             state.schedulePermissionCheck = { _ in }
             state.overlay.opensWindows = false
+            state.pressedByAnAI = { false }  // other tests run beside these, and there an AI may be pressing
             state.talkModes = modes
             state.onSoundCue = { [weak self] in self?.cues.append($0) }
             state.audioClock = { [weak self] in self?.now ?? 0 }
@@ -478,6 +479,33 @@ import Testing
         #expect(desk.isListening)
     }
 
+    @Test func whoeverHadItOffBeforeTheyDrewHasItOffAfterwards() {
+        let desk = desk()
+        desk.state.setMicMuted(true)
+        desk.state.overlay.screenLayer.setInteractive(true)
+        desk.state.tookThePenOut()
+        desk.state.overlay.model.onTalk?()
+        #expect(desk.isListening && !desk.state.isMicMuted)
+        desk.state.overlay.screenLayer.setInteractive(false)
+        #expect(!desk.isListening, "what they opened for the drawing goes with it")
+    }
+
+    /// Nothing but the panel shows that it writes down what they say.
+    @Test func dictatingStopsWithThePanel() {
+        let desk = desk(clicked: [])
+        let state = desk.state
+        state.setPopoverOpen(true)
+        state.startTurnDictation()
+        #expect(desk.mic.isOpen)
+        state.setPopoverOpen(false)
+        #expect(!desk.mic.isOpen && !state.listening && state.voiceCaptureMode == .idle)
+        #expect(desk.types.last == EventType.inputAudioEnd, "what they had said until then is still written down")
+        #expect(state.takeWhatWasLeft() == nil)
+        state.handleRawSessionEnvelope(Envelope(type: "dictation.final", ts: 0, data: ["text": "Make it blue.", "auto_send": .bool(false)]))
+        #expect(state.takeWhatWasLeft() == "Make it blue.", "and is in the box when the panel opens again")
+        #expect(state.takeWhatWasLeft() == nil && !desk.mic.isOpen)
+    }
+
     @Test func aYesThatComesAfterTheDrawingOpensNothing() {
         let desk = desk(clicked: [])
         let state = desk.state
@@ -504,17 +532,83 @@ import Testing
         }
     }
 
-    @Test func whoeverHasItListenAllDayDoesNotHaveItOnTheScreenAllDay() async throws {
+    @Test func whoeverHasItListenAllDaySeesThatItListens() async throws {
         let desk = desk(Self.always, clicked: [])
-        for _ in 0 ..< 20 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(desk.state.listening && desk.state.overlay.model.hears == nil)
-        desk.state.setMicMuted(true)
-        for _ in 0 ..< 20 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(desk.state.overlay.model.hears == nil, "and not that it's off, either")
-        desk.state.setMicMuted(false)
+        let state = desk.state, pill = state.overlay.model
+        func says(_ hears: BuddyModel.Hears?, _ why: Comment? = nil, at: SourceLocation = #_sourceLocation) async throws {
+            for _ in 0 ..< 100 where pill.hears != hears { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(pill.hears == hears, why, sourceLocation: at)
+        }
+        #expect(state.listening && desk.mic.isOpen)
+        let everybody = state.actors
+        state.actors = []
+        try await says(.init(words: "xDive hears you"), "with no AI here it answers by itself")
+        state.actors = everybody
+        try await says(.init(words: "Say a name"))
         desk.tells("room:listens", ["kai"])
-        for _ in 0 ..< 100 where desk.state.overlay.model.hears == nil { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(desk.state.overlay.model.hears == .init(who: ["kai"], words: "Kai hears you"))
+        try await says(.init(who: ["kai"], words: "Kai hears you"))
+        state.setMicMuted(true)
+        try await says(nil, "they turned it off, so there is nothing to say about it")
+        state.setMicMuted(false)
+        desk.tells("room:listens", [])
+        try await says(.init(words: "Say a name"))
+        pill.onHangUp?()
+        #expect(!desk.mic.isOpen && !state.listening, "one press closes it")
+        #expect(state.handsFree && state.listeningOff, "and the key they talk with opens it again, in the same way as before")
+        try await says(nil)
+        state.talk(.keyDown)
+        #expect(desk.mic.isOpen && state.handsFree)
+        // The same while somebody they clicked hears them.
+        state.talk(with: ["ada"])
+        #expect(desk.isListening)
+        pill.onHangUp?()
+        #expect(!desk.mic.isOpen && !state.live && state.handsFree && state.listeningOff)
+    }
+
+    /// After a break in the line only what never arrived is said again.
+    @Test func whatHasArrivedIsNotSaidAgainAfterABreak() {
+        let desk = desk(Self.always, clicked: [])
+        let state = desk.state
+        for arrives in [{ desk.thoughtIsOver() }, { desk.hears("", isAll: true) }, { desk.hears("Is it done?", isAll: true) }] {
+            state.recovery.append(Data(count: 4_800))
+            #expect(!state.recovery.snapshot().isEmpty)
+            arrives()
+            #expect(state.recovery.open && state.recovery.snapshot().isEmpty)
+        }
+    }
+
+    @Test func anEarlierDictationNeitherEndsTheNextOneNorIsSentWithIt() {
+        let desk = desk(clicked: [])
+        let state = desk.state
+        func comes(_ words: String, isSent: Bool) {
+            state.handleRawSessionEnvelope(Envelope(type: "dictation.final", ts: 0, data: ["text": .string(words), "auto_send": .bool(isSent)]))
+        }
+        state.startTurnDictation()
+        state.finishTurnDictation(autoSend: false)
+        state.startTurnDictation()
+        comes("Make it blue.", isSent: false)
+        #expect(desk.mic.isOpen && state.listening && state.voiceCaptureMode == .turnDictate)
+        state.finishTurnDictation(autoSend: true)
+        comes("Make it blue.", isSent: false)
+        #expect(state.dictationFinalEvent?.autoSend == false)
+        comes("And bigger.", isSent: true)
+        #expect(state.dictationFinalEvent?.text == "And bigger." && state.dictationFinalEvent?.autoSend == true)
+    }
+
+    /// They talked to each other. The panel showed it while they did, and forgets it.
+    @Test func whatWasForNobodyStaysNowhere() {
+        let desk = desk(clicked: [])
+        let state = desk.state
+        state.setLive(true)
+        desk.takes("turn_talk")
+        desk.hears("Can you help?", isAll: true)
+        desk.hears("She is getting")
+        #expect(state.liveVoicePartialText == "She is getting" && state.coordinatorMessages.count == 2)
+        desk.hears("", isAll: true)
+        #expect(state.liveVoicePartialText.isEmpty && state.lastHeardUtterance == nil)
+        #expect(state.coordinatorMessages.map(\.text) == ["Can you help?"])
+        desk.delivers("", to: [], error: "Nobody got that. Say a name, or click somebody.")
+        #expect(state.peerDispatchError == "Nobody got that. Say a name, or click somebody." && state.whoGotIt == nil)
     }
 
     @Test func aPressCountsMoreThanANameTheySaidBeforeIt() {

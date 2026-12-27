@@ -437,7 +437,10 @@ public final class BuddyModel: ObservableObject {
     public func showError(_ text: String, actor: ActorSeen? = nil) { set(state: .error, text: CompanionNotice.fit(text), actor: actor) }
 
     public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
-    public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
+    /// Without a word in it, what they said was for nobody, and what stood there of it goes.
+    public func transcript(_ text: String) {
+        if !text.isEmpty { bubble = Bubble(text: text, style: .transcript, start: Self.now) } else if bubble?.style == .transcript { bubble = nil }
+    }
 
     /// Who answered the confirmation pill; logged with every approval.
     public enum ConfirmSource: String, Sendable {

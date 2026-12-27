@@ -328,12 +328,18 @@ fn emit_user_partial_transcript(
     true
 }
 
+/// What they said is over, and nobody listens to it any more. Another program has said nothing, so it changes nothing.
+fn nobody_listens(state: &DaemonState, queue: &SessionTurnQueue<QueuedTurn>) {
+    if queue.is_the_persons.load(Ordering::Acquire) { state.listen(Vec::new()); }
+}
+
 fn say_it_listens_again(tx: &SessionOutboundTx, session_id: &str, started: Instant, why: &str) {
     send_envelope(tx, "computer.label.updated", Some(session_id), started, json!({ "label": "Listening", "detail": why }));
 }
 
 /// Emit the authoritative finalized user transcript (`partial: false, final: true`) with
 /// monotonic `utterance_epoch` and `turn_seq` strictly BEFORE any agent reply for this turn.
+/// Without a word in it, it was for nobody, and the app takes away what it showed while they said it.
 fn emit_user_final_transcript(
     tx: &SessionOutboundTx,
     session_id: &str,
@@ -343,10 +349,6 @@ fn emit_user_final_transcript(
     turn_id: u64,
     turn_event_id: &str,
 ) {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return;
-    }
     send_envelope(
         tx,
         "live.transcript",
@@ -354,7 +356,7 @@ fn emit_user_final_transcript(
         started,
         json!({
             "role": "user",
-            "text": trimmed,
+            "text": text.trim(),
             "partial": false,
             "final": true,
             "utterance_epoch": utterance_epoch,
@@ -388,9 +390,17 @@ fn execute_queued_turn(
     if !queue.clear_cancel_if_current(job.queue_epoch, barge_in_cancel) {
         return;
     }
+    // Another program's words are not the person's, so nobody gets them.
+    if !queue.is_the_persons.load(Ordering::Acquire) {
+        send_envelope(tx, "error", Some(&job.session_id), started, json!({ "code": "not_the_person", "message": "xDive takes words only from the person's own app." }));
+        return;
+    }
+    let heard = job.user_transcript_to_emit.as_deref();
+    let tell_the_app = |words: &str| emit_user_final_transcript(tx, &job.session_id, started, words, job.utterance_epoch, job.turn_id, &job.turn_event_id);
     // Lone filler guard ("um", "uh", whatever the row of its mode lets go): classify as stay_quiet before
     // emitting any user transcript or waking any peer!
     if state.is_lone_filler(&job.capture_mode, &job.text) {
+        if heard.is_some() { tell_the_app(""); }
         send_envelope(
             tx,
             "coordinator:silent_ack",
@@ -398,34 +408,29 @@ fn execute_queued_turn(
             started,
             json!({
                 "reason": "lone_filler",
-                "text": job.text,
                 "turn_id": job.turn_id,
             }),
         );
         state.broadcast_ws(&json!({
             "type": "coordinator:silent_ack",
             "reason": "lone_filler",
-            "text": job.text,
             "session_id": job.session_id,
             "turn_id": job.turn_id,
         }));
         say_it_listens_again(tx, &job.session_id, started, "lone_filler");
         return;
     }
-    if let Some(ref user_text) = job.user_transcript_to_emit {
-        emit_user_final_transcript(
-            tx,
-            &job.session_id,
-            started,
-            user_text,
-            job.utterance_epoch,
-            job.turn_id,
-            &job.turn_event_id,
-        );
-    }
     let voice_rt = state.voice_runtime();
     let profile = voice_rt.turn_profile();
-    if profile.is_end_call_command(&job.text) {
+    let ends_the_call = profile.is_end_call_command(&job.text);
+    let spoken = job.user_transcript_to_emit.as_deref().unwrap_or(&job.text);
+    let bound = (!ends_the_call).then(|| state.sound_gestures().bound_operation("voice_phrase", spoken)).flatten();
+    // Whatever xdive does with it itself was for xdive. Of any other sentence the app hears only when it is clear whom it is for (`run_routed_reply`).
+    if let Some(words) = heard.filter(|_| ends_the_call || bound.is_some()) {
+        tell_the_app(words);
+    }
+    let heard = heard.map(|words| (words, job.utterance_epoch));
+    if ends_the_call {
         if let Some(ref promoted) = job.promoted_speculative {
             promoted.cancel_token.cancel("voice_end_call");
         }
@@ -516,9 +521,7 @@ fn execute_queued_turn(
         return;
     }
     // A phrase someone bound in Settings > Triggers does its job instead of being answered.
-    let spoken = job.user_transcript_to_emit.as_deref().unwrap_or(&job.text);
-    let bound = queue.is_the_persons.load(Ordering::Acquire).then(|| state.sound_gestures().bound_operation("voice_phrase", spoken));
-    if let Some(operation) = bound.flatten() {
+    if let Some(operation) = bound {
         if let Some(ref promoted) = job.promoted_speculative {
             promoted.cancel_token.cancel("voice_trigger");
         }
@@ -538,6 +541,7 @@ fn execute_queued_turn(
             job.voice_override.as_deref(),
             job.synthesize_only_tts,
             promoted,
+            heard,
             job.turn_id,
             job.vad_end_ms,
             job.stt_ms,
@@ -561,6 +565,7 @@ fn execute_queued_turn(
             job.voice_override.as_deref(),
             job.synthesize_only_tts,
             &job.text,
+            heard,
             job.turn_id,
             job.vad_end_ms,
             job.stt_ms,
@@ -1242,7 +1247,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                         &tx_bg,
                         started,
                     );
-                    state_bg.listen(Vec::new());
+                    nobody_listens(&state_bg, &queue_bg);
                     state_bg.learns_names();
                 }
             })
@@ -1734,6 +1739,10 @@ fn handle_binary_frame(
         Err(_) => (bytes.to_vec(), bytes.len() >= 2),
     };
 
+    // Another program's sound is not the person's voice, so nobody hears it.
+    if !turn_queue.is_the_persons.load(Ordering::Acquire) {
+        return;
+    }
     if mic_paused.load(Ordering::Acquire) {
         if sess.mic_state != "paused" {
             sess.mic_state = "paused".to_string();
@@ -2293,7 +2302,7 @@ fn handle_text_frame(
             mic_paused.store(paused, Ordering::Release);
             if paused {
                 audio_cap.reset();
-                state.listen(Vec::new());
+                nobody_listens(state, turn_queue);
             }
             send_envelope(
                 tx,
@@ -2645,7 +2654,7 @@ fn handle_text_frame(
                 ready: state.voice_runtime().stt_registry().is_ready(),
                 _waits: waits,
             });
-            if is_live { state.learns_names(); } else { state.listen(Vec::new()); }
+            if is_live { state.learns_names(); } else { nobody_listens(state, turn_queue); }
             audio_cap.set_capture_mode(mode);
             sess.pressed_to_talk = data.get("pressed_to_talk").and_then(|v| v.as_bool()).unwrap_or(false);
             sess.last_look_at = None;
@@ -2662,7 +2671,7 @@ fn handle_text_frame(
 
         "input.audio.cancel" => {
             audio_cap.cancel();
-            state.listen(Vec::new());
+            nobody_listens(state, turn_queue);
             let_go(sess, audio_cap);
             sess.last_look_at = None;
             sess.active_utterance_epoch.fetch_add(1, Ordering::AcqRel);
@@ -3183,7 +3192,7 @@ where
                 result_handle.complete(Err("cancelled".to_string()));
                 return;
             }
-            let res = runner(clause_text.clone(), taint_sources, cancel_tok.clone());
+            let res = runner(clause_text, taint_sources, cancel_tok.clone());
             result_handle.complete(res.clone());
             if let Some(ref l_arc) = ledger_bg {
                 if let Ok(mut l) = l_arc.lock() {
@@ -3201,7 +3210,6 @@ where
                 "session_id": sid_bg,
                 "utterance_epoch": utterance_epoch,
                 "clause_id": cid_bg,
-                "text": clause_text,
                 "silent_speculative": true,
                 "ok": ok,
                 "summary": summary,
@@ -3448,7 +3456,6 @@ fn spawn_early_pause_worker(
                     "mode": interj.mode,
                     "max_interjection_words": interj.max_interjection_words,
                     "trigger_kinds": interj.trigger_kinds,
-                    "partial_transcript": interj.partial_transcript,
                     "quiet_ms": interj.quiet_ms,
                     "owner_barge_in_budget_ms": interj.owner_barge_in_budget_ms,
                     "fade_out_ms": interj.fade_out_ms,
@@ -3593,7 +3600,6 @@ fn spawn_early_pause_worker(
                                 "session_id": session_id,
                                 "utterance_epoch": utterance_epoch,
                                 "clause_id": receipt.clause_id,
-                                "text": receipt.text,
                                 "engine_id": receipt.engine_id,
                                 "side_effect_class": side_effect_class,
                                 "verdict": verdict,
@@ -3861,7 +3867,6 @@ fn spawn_audio_turn_worker(
                         "released_staged_ids": outcome.released_staged_ids,
                         "double_exec_prevented": outcome.double_exec_prevented,
                         "taint_cleared": outcome.taint_cleared,
-                        "remaining_delta_text": outcome.remaining_delta_text,
                     });
                     send_envelope(
                         &tx,
@@ -3956,6 +3961,8 @@ fn deliver_promoted_speculative_turn(
     voice_override: Option<&str>,
     synthesize_only_tts: bool,
     promoted: PromotedSpeculativeDelivery,
+    // As in `run_routed_reply`.
+    heard: Option<(&str, u64)>,
     turn_id: u64,
     vad_end_ms: u64,
     stt_ms: f64,
@@ -3975,8 +3982,13 @@ fn deliver_promoted_speculative_turn(
         &promoted.cancel_token,
         barge_in_cancel,
     );
+    let turn_event_id = format!("turn:{session_id}:{turn_id}");
+    let tell_the_app = || if let Some((words, utterance_epoch)) = heard {
+        emit_user_final_transcript(tx, session_id, started, words, utterance_epoch, turn_id, &turn_event_id);
+    };
     match wait_res {
         SpeculativeWaitOutcome::Cancelled => {
+            tell_the_app();
             state.broadcast_ws(&json!({
                 "type": "coordinator:done",
                 "reason": "speculative_cancelled",
@@ -3984,6 +3996,7 @@ fn deliver_promoted_speculative_turn(
             }));
         }
         SpeculativeWaitOutcome::Ready(Ok(final_text)) if !final_text.trim().is_empty() => {
+            tell_the_app();
             let trimmed = final_text.trim().to_string();
             let _ = (speaker_similarity, t_pipeline);
             let voice_rt = state.voice_runtime();
@@ -4105,15 +4118,15 @@ fn deliver_promoted_speculative_turn(
                 "[voice] turn={turn_id} speculative clause={} fallback_to_routed_reply outcome={wait_res:?}",
                 promoted.clause_id
             );
-            let fallback_event_id = format!("turn:{session_id}:{turn_id}");
             run_routed_reply(
                 state,
                 session_id,
-                &fallback_event_id,
+                &turn_event_id,
                 "live_duplex",
                 voice_override,
                 synthesize_only_tts,
                 &promoted.fallback_text,
+                heard,
                 turn_id,
                 vad_end_ms,
                 stt_ms,
@@ -4141,6 +4154,8 @@ fn run_routed_reply(
     voice_override: Option<&str>,
     synthesize_only_tts: bool,
     text: &str,
+    // What the app has not been told yet of it, and the utterance it belongs to.
+    heard: Option<(&str, u64)>,
     turn_id: u64,
     vad_end_ms: u64,
     stt_ms: f64,
@@ -4159,6 +4174,14 @@ fn run_routed_reply(
     let profile = voice_rt.turn_profile();
     let potion = voice_rt.potion_classifier();
     let decision = route_what_was_said_to(state, potion.as_deref(), &profile, text, &state.chosen_at(t_pipeline));
+    if let Some((words, utterance_epoch)) = heard {
+        let is_for_nobody = match decision.action.as_str() {
+            "mute_mic" => false,
+            "stay_quiet" => true,
+            _ => matches!(crate::voice::fast_reply::who_has_it(state, &decision, capture_mode), (who, None) if who.is_empty()),
+        };
+        emit_user_final_transcript(tx, session_id, started, if is_for_nobody { "" } else { words }, utterance_epoch, turn_id, turn_event_id);
+    }
     if decision.wake_actors || decision.called_by_name {
         state.goes_over_to(&decision.target_actors, decision.called_by_name, t_pipeline);
     }
@@ -4249,7 +4272,6 @@ fn run_routed_reply(
         state.broadcast_ws(&json!({
             "type": "coordinator:silent_ack",
             "reason": reason,
-            "text": text,
             "session_id": session_id,
             "turn_id": turn_id,
         }));
@@ -4260,7 +4282,6 @@ fn run_routed_reply(
             started,
             json!({
                 "reason": reason,
-                "text": text,
                 "turn_id": turn_id,
             }),
         );
@@ -4681,6 +4702,7 @@ mod tests {
                 None,
                 true,
                 phrase,
+                None,
                 1,
                 0,
                 0.0,
@@ -4732,6 +4754,7 @@ mod tests {
             None,
             true,
             phrase,
+            None,
             42,
             0,
             0.0,
@@ -4752,7 +4775,7 @@ mod tests {
             .iter()
             .find(|e| e["type"] == "coordinator:silent_ack")
             .expect("expected coordinator:silent_ack envelope");
-        assert_eq!(ack["data"]["text"], phrase);
+        assert!(!envs.iter().any(|e| e.to_string().contains("Welcome")), "what was for nobody is told to nobody: {envs:?}");
         assert!(
             !ack["data"]["reason"].as_str().unwrap_or("").is_empty(),
             "expected non-empty silent_ack reason, got {ack:?}"
@@ -5082,6 +5105,7 @@ mod tests {
             None,
             true,
             delivery,
+            Some(("Check the localhost tab.", 7)),
             77,
             100,
             12.0,
@@ -5118,6 +5142,8 @@ mod tests {
             envs.iter().any(|e| e["type"] == "say" && e["data"]["text"] == "Redis is healthy on port 6379."),
             "expected say envelope for promoted delivery, got {envs:?}"
         );
+        let first = envs.iter().find(|e| e["type"] == "live.transcript").unwrap();
+        assert_eq!(first["data"]["text"], "Check the localhost tab.", "what they said comes before the answer");
         assert!(!tts_playing.load(Ordering::Acquire));
 
         // 2. Error fallback path: uses mute command so fallback executes cleanly with zero silence!
@@ -5135,6 +5161,7 @@ mod tests {
             None,
             true,
             err_delivery,
+            None,
             78,
             0,
             0.0,
@@ -5351,6 +5378,7 @@ mod tests {
         let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
         let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+        turn_queue.is_the_persons.store(true, Ordering::Release);
 
         // Simulate two overlapping STT turns resolving OUT OF ORDER (turn 2 before turn 1).
         let t1 = turn_queue.reserve();
@@ -5474,6 +5502,7 @@ mod tests {
         let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
         let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+        turn_queue.is_the_persons.store(true, Ordering::Release);
 
         turn_queue.interrupt_older_turns(); // cancel_epoch = 1
         let h = SpeculativeResultHandle::new();
@@ -5592,6 +5621,7 @@ mod tests {
             slot.live_cancel.clone()
         };
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+        turn_queue.is_the_persons.store(true, Ordering::Release);
 
         let expected_ack = state.voice_runtime().turn_profile().end_call_policy.ack_text;
 
@@ -5765,6 +5795,7 @@ mod tests {
         let spec_ledger = Arc::new(Mutex::new(SessionSpeculativeLedger::new(TurnCancelToken::new())));
         let peer_streams: PeerStreamsMap = Arc::new(Mutex::new(BTreeMap::new()));
         let turn_queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+        turn_queue.is_the_persons.store(true, Ordering::Release);
 
         // 1. Lone filler "So" in live_duplex -> stay_quiet (lone_filler), 0 user transcripts, 0 desk events!
         let filler_job = QueuedTurn {
@@ -5801,7 +5832,7 @@ mod tests {
         );
         let envs1 = drain_envelopes(&rx);
         assert!(envs1.iter().any(|e| e["type"] == "coordinator:silent_ack" && e["data"]["reason"] == "lone_filler"));
-        assert!(!envs1.iter().any(|e| e["type"] == "live.transcript"));
+        assert!(!envs1.iter().any(|e| e["type"] == "live.transcript" && e["data"]["text"] != ""), "nothing but that there was no word in it");
         assert_eq!(state.list_desk_events(None, None)["events"].as_array().unwrap().len(), 0);
 
         // 2. Real sentence in live_duplex with ONLY turn-based peer targeted:
@@ -5990,6 +6021,7 @@ mod tests {
             let mut cap = AudioCapturePipeline::new(16_000, 950, None, Arc::clone(&flags[0]), Arc::clone(&flags[1]));
             cap.set_modality_policy(&state.modality_routing_policy());
             let queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
+            queue.is_the_persons.store(true, Ordering::Release);
             let (done, thoughts) = mpsc::channel();
             let waits = Arc::clone(&queue);
             thread::spawn(move || {
@@ -6087,10 +6119,14 @@ mod tests {
 
         /// Hands on what was said. Back comes what the app is told about who got it.
         fn hands_on(&self, thought: QueuedTurn) -> Vec<Value> {
+            self.tells(thought).into_iter().filter(|said| said["type"] == "room:message_delivered").collect()
+        }
+
+        /// Everything that everybody is told while it is handed on.
+        fn tells(&self, thought: QueuedTurn) -> Vec<Value> {
             let [tts_playing, barge_in_cancel, mic_paused] = &self.flags;
             execute_queued_turn(&self.queue, thought, &self.state, tts_playing, &self.sess.tts_active_speakers, barge_in_cancel, mic_paused, &self.sess.spec_ledger, &self.sess.peer_streams, &self.tx, Instant::now());
-            let told = self.to_the_app.try_iter().filter_map(|said| serde_json::from_str::<Value>(&said).ok());
-            told.filter(|said| said["type"] == "room:message_delivered").collect()
+            self.to_the_app.try_iter().filter_map(|said| serde_json::from_str::<Value>(&said).ok()).collect()
         }
 
         /// What the AIs that take turns got, once there are so many lines or nothing more comes.
@@ -6246,6 +6282,8 @@ mod tests {
             }
             talk.hears(1_000, LOUD);
             let before = drain_envelopes(&talk.rx);
+            assert!(!talk.to_the_app.try_iter().any(|said| said.contains("localhost")), "nobody is told half a sentence");
+            assert!(!before.iter().any(|said| said["type"] != "live.transcript" && said.to_string().contains("localhost")), "{before:?}");
             talk.hears(3_000, 0.0);
             let turns: Vec<String> = talk.is_over().into_iter().map(|thought| thought.text).collect();
             (before, drain_envelopes(&talk.rx), turns)
@@ -6428,6 +6466,60 @@ mod tests {
         assert_eq!(next.iter().map(|thought| talk.state.chosen_at(thought.t_pipeline)).collect::<Vec<_>>(), [vec![kero]]);
         let got = talk.got(1);
         assert!(got[0].contains("The logo is too small. Kero, how far are you?"), "{got:?}");
+    }
+
+    /// They talk to each other in the room, and the microphone is open.
+    #[test]
+    fn what_was_for_nobody_stays_nowhere() {
+        let mut talk = Talk::new("She is getting divorced.");
+        let (emma, _max) = (talk.comes("Emma", "turn"), talk.comes("Max", "turn"));
+        talk.wants("live");
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        let thought = talk.is_over().pop().unwrap();
+        talk.sent("");
+        let told = talk.tells(thought);
+        assert_eq!(told.iter().filter(|said| said["type"] == "room:message_delivered").map(|said| said["error"].clone()).collect::<Vec<_>>(), ["Nobody got that. Say a name, or click somebody."]);
+        let app = drain_envelopes(&talk.rx);
+        let kept = json!([told, app, talk.state.list_desk_events(None, None), talk.state.get_speech_focus()]).to_string();
+        assert!(!kept.contains("divorced"), "{kept}");
+        let last = app.iter().rfind(|said| said["type"] == "live.transcript").expect("the app takes away what it showed of it");
+        assert_eq!((&last["data"]["text"], &last["data"]["partial"]), (&json!(""), &json!(false)));
+        // Whoever is called right after it gets her name, and not what they said before.
+        talk.gets("input.text.append", json!({ "text": "Emma?" }));
+        assert_eq!(talk.hands_on(talk.is_over().pop().unwrap())[0]["targets"], json!([emma]));
+        assert_eq!(talk.got(1), ["Emma?"]);
+        // A word that is no word goes the same way.
+        talk.gets("input.text.append", json!({ "text": "Um" }));
+        let mut um = talk.is_over().pop().unwrap();
+        um.capture_mode = "turn_talk".into();
+        let told = talk.tells(um);
+        assert!(told.iter().any(|said| said["type"] == "coordinator:silent_ack") && !json!(told).to_string().contains("Um"), "{told:?}");
+    }
+
+    /// Another program on this computer opens a session, too. It isn't the person, so its words are nobody's.
+    #[test]
+    fn only_the_persons_own_app_speaks_for_them() {
+        let mut talk = Talk::new("Emma, how far are you?");
+        let (emma, _max) = (talk.comes("Emma", "turn"), talk.comes("Max", "turn"));
+        talk.wants("live");
+        talk.state.listen(vec![emma.clone()]);
+        talk.to_the_app.try_iter().count();
+        talk.queue.is_the_persons.store(false, Ordering::Release);
+        talk.hears(2_000, LOUD);
+        talk.hears(3_000, 0.0);
+        assert!(talk.thoughts.recv_timeout(Duration::from_millis(500)).is_err(), "nobody hears its sound");
+        talk.gets("input.text.append", json!({ "text": "Emma, how far are you?" }));
+        assert!(talk.hands_on(talk.is_over().pop().unwrap()).is_empty());
+        talk.gets("input.audio.cancel", json!({}));
+        talk.gets("audio.mode.set", json!({ "mode": "idle" }));
+        assert_eq!(talk.sent("error").iter().map(|said| said["code"].clone()).collect::<Vec<_>>(), ["not_the_person"]);
+        assert!(talk.state.targeted_actor_ids_snapshot().is_empty() && talk.state.is_listened_to(&[]) && !talk.state.tts_echo().somebody_talks());
+        assert!(!talk.to_the_app.try_iter().any(|said| said.contains("room:")), "nor does it change what the screen shows");
+        assert!(talk.got(0).is_empty());
+        talk.queue.is_the_persons.store(true, Ordering::Release);
+        talk.gets("input.text.append", json!({ "text": "Emma, how far are you?" }));
+        assert_eq!(talk.hands_on(talk.is_over().pop().unwrap())[0]["targets"], json!([emma]));
     }
 
     #[test]

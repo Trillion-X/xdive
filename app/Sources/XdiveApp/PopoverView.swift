@@ -977,6 +977,7 @@ struct PopoverView: View {
             onMentionPickerOpenChanged?(isMentionPickerVisible)
             state.setRoomChatExpanded(coordinatorChatExpanded)
             answerRequestedPeer(peerReply.message)
+            if let words = state.takeWhatWasLeft() { inlineChatDraft = words }
         }
         .onChange(of: peerReply.message) { _, message in
             answerRequestedPeer(message)
@@ -1002,6 +1003,7 @@ struct PopoverView: View {
             guard let event else { return }
             let clean = event.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty else { return }
+            _ = state.takeWhatWasLeft()  // it is open again already
             inlineChatDraft = clean
             if event.autoSend {
                 sendInlineChatMessage(spoken: clean)

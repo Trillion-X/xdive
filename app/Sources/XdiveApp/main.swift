@@ -1274,6 +1274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // Only this window's close: a replaced window's close must not drop the new one's watch.
                     guard let self, (note.object as? NSWindow) === self.commandPanel else { return }
                     self.stopPanelWatch()
+                    self.state.endDictatingWithThePanel()
                 }
             },
         ]

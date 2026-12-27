@@ -5,8 +5,8 @@
 use crate::ActorEntry;
 
 /// How much a word has to sound like a name: with a break on both sides or in a row of names, after one or two words ("Hey Kero, …"), and anywhere else.
-/// Measured on December 26, 2026 with 324 sentences, twelve voices and 29 names: 292 reached the right one, 27 whoever they were talking with, and 5
-/// somebody else. Without the ways the ears write a name it is 279. In 345 lines of real speech in which nobody was called, one woke somebody.
+/// Measured on December 26, 2026 with 324 sentences, twelve voices and 29 names: 280 reached the right one, 38 whoever they were talking with, and 6
+/// somebody else. In 345 lines of real speech in which nobody was called, one woke somebody.
 const ALONE: f64 = 0.7;
 const GREETED: f64 = 0.82;
 const ELSEWHERE: f64 = 0.8;
@@ -18,7 +18,7 @@ const AHEAD: f64 = 0.08;
 #[derive(Debug, Default)]
 pub struct Called<'a> {
     pub called: Vec<&'a ActorEntry>,
-    /// "Emma can you see it" and "Emma can see it" look the same from here. She knows at once whether she is meant.
+    /// "Emma can you see it?" asks her, or asks somebody else about her. She knows at once whether she is meant. "Emma can see it." is about her.
     pub unclear: Vec<&'a ActorEntry>,
     pub talked_about: Vec<&'a ActorEntry>,
     /// The line, with the names of those who are called the way they are written.
@@ -31,6 +31,8 @@ struct Word<'t> {
     /// A break comes before it, or after it.
     opens: bool,
     closes: bool,
+    /// A question ends with it.
+    asks: bool,
 }
 
 struct Name<'a> {
@@ -100,12 +102,12 @@ fn sentences(line: &str) -> Vec<Vec<Word<'_>>> {
             continue;
         }
         if let Some(from) = from.take() {
-            words.push(Word { text: &line[from..at], from, opens: std::mem::take(&mut opens), closes: false });
+            words.push(Word { text: &line[from..at], from, opens: std::mem::take(&mut opens), closes: false, asks: false });
         }
         let ends = matches!(c, '!' | '?' | '…' | '\n' | '。' | '！' | '？' | '؟') || (c == '.' && line[at + 1..].chars().next().is_none_or(char::is_whitespace));
         if ends || matches!(c, ',' | ';' | ':' | '—' | '–' | '、' | '，' | '،') {
             opens = true;
-            if let Some(word) = words.last_mut() { word.closes = true; }
+            if let Some(word) = words.last_mut() { (word.closes, word.asks) = (true, matches!(c, '?' | '？' | '؟')); }
         }
         if ends && !words.is_empty() { all.push(std::mem::take(&mut words)); }
     }
@@ -167,7 +169,7 @@ pub fn who_is_called<'a>(actors: &[&'a ActorEntry], line: &str) -> Called<'a> {
     }).collect();
     let (mut result, mut right) = (Called::default(), Vec::new());
     for words in sentences(line) {
-        let found = names_in(&words, &names);
+        let (found, asks) = (names_in(&words, &names), words.last().is_some_and(|word| word.asks));
         let mut rest = &found[..];
         // Behind the last name that was only talked about. "Emma asked Tony, but …": in the same breath nobody else is called either.
         let mut told: Option<usize> = None;
@@ -187,10 +189,11 @@ pub fn who_is_called<'a>(actors: &[&'a ActorEntry], line: &str) -> Called<'a> {
             // "Emma met Tony." looks like "Emma and Tony." When it's the whole sentence, it calls nobody.
             let is_told = ends && row.windows(2).any(|pair| pair[1].from > pair[0].to) && !words[1..=row[0].from].iter().any(|word| word.opens);
             let is_told = is_told || told.is_some_and(|to| !words[to..=row[0].from].iter().any(|word| word.opens));
-            let is_called = before <= 2 && closes && !is_told;
+            // "Come on, Emma." and "Hey Emma." call her. "I saw Emma." is about her.
+            let is_called = before <= 2 && closes && !is_told && !(ends && before == 2);
             let least = if !is_called { ELSEWHERE } else if many > 1 || before == 0 { ALONE } else if ends { RIGHT } else { GREETED };
             for one in row.iter().filter(|one| one.like >= least && (one.like >= RIGHT || one.ahead >= AHEAD)) {
-                let list = if is_called { &mut result.called } else if before == 0 && !is_told && one.like >= RIGHT { &mut result.unclear } else { &mut result.talked_about };
+                let list = if is_called { &mut result.called } else if before == 0 && asks && !is_told && one.like >= RIGHT { &mut result.unclear } else { &mut result.talked_about };
                 if !list.iter().any(|who| who.id == one.who.id) { list.push(one.who); }
                 if is_called { right.push((words[one.from].from, words[one.to - 1].from + words[one.to - 1].text.len(), &one.who.name)); } else { told = Some(one.to); }
             }
@@ -247,7 +250,13 @@ mod tests {
         assert_eq!(hears("Tony, ask Emma if it's ready."), ("Tony".into(), "".into(), "Emma".into()));
         assert_eq!(hears("What did Emma say, Tony?").0, "Tony");
         assert_eq!(hears("Can you send it to Emma, Tony?").0, "Tony");
-        assert_eq!(hears("Emma can you open the window"), ("".into(), "Emma".into(), "".into()));
+        assert_eq!(hears("Emma can you open the window?"), ("".into(), "Emma".into(), "".into()), "she knows whether she is asked");
+        for line in ["Come on, Emma.", "Hey Emma.", "Okay so Emma, can you open it?"] {
+            assert_eq!(hears(line), ("Emma".into(), "".into(), "".into()), "{line}");
+        }
+        for line in ["Emma is working on the logo.", "Emma already told me.", "Emma can open the window.", "Ready? Emma is.", "I saw Emma.", "This was Emma!"] {
+            assert_eq!(hears(line), ("".into(), "".into(), "Emma".into()), "{line}");
+        }
         assert_eq!(hears("Emma, can you open the window and look at it?").0, "Emma", "\"can\" sounds a little like Kero, and is no name in a row");
     }
 
@@ -255,7 +264,7 @@ mod tests {
     fn a_name_that_was_heard_a_little_wrong_is_written_right() {
         let here = [somebody("Prenor", &[]), somebody("Finn", &[])];
         let called = |words: &str| who_is_called(&here.iter().collect::<Vec<_>>(), words).called.len();
-        assert_eq!([called("Come on prenner."), called("That's fine.")], [1, 0]);
+        assert_eq!([called("Come on, prenner."), called("That's fine.")], [1, 0]);
         let here = [somebody("Agent2", &["agent two"]), somebody("李", &[]), somebody("The one who paints it", &[])];
         let called = |words: &str| who_is_called(&here.iter().collect::<Vec<_>>(), words).called.iter().map(|who| who.name.clone()).collect::<Vec<_>>().join(" ");
         assert_eq!([called("Agent3, stop."), called("Agent two, stop."), called("李，停。"), called("The one who paints it, stop.")], ["", "Agent2", "李", "The one who paints it"]);

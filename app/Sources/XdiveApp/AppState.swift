@@ -908,6 +908,10 @@ final class AppState: ObservableObject {
     private var whoHearsWatch: [AnyCancellable] = []
     /// The microphone was opened with the pen, and closes with it.
     private var talksWithThePen = false
+    /// They were heard already when they took the pen out, so putting it away closes nothing.
+    private var talkedBeforeThePen = false
+    /// The panel was closed while they dictated.
+    private var leftDictating = false
     private var staysClosedAtThePen: Bool {
         get { defaults.bool(forKey: "staysClosedAtThePen") }
         set { defaults.set(newValue, forKey: "staysClosedAtThePen") }
@@ -1528,12 +1532,17 @@ final class AppState: ObservableObject {
         }
         overlay.model.onTalk = { [weak self] in
             guard let self, !pressedByAnAI() else { return }
-            let talked = live
             turnMicrophoneOn()
-            if overlay.model.isPenOut, !talked { talksWithThePen = live || wantsLive }
+            if overlay.model.isPenOut, !talkedBeforeThePen { talksWithThePen = live || wantsLive }
         }
-        overlay.model.onHangUp = { [weak self] in self?.setLive(false) }
-        whoHearsWatch.append(overlay.model.$isPenOut.removeDuplicates().sink { [weak self] in if !$0 { self?.putThePenAway() } })
+        overlay.model.onHangUp = { [weak self] in
+            guard let self else { return }
+            live ? setLive(false) : stopDeskVoice()
+        }
+        whoHearsWatch.append(overlay.model.$isPenOut.removeDuplicates().sink { [weak self] isOut in
+            guard let self else { return }
+            if isOut { talkedBeforeThePen = live && !isClosed } else { putThePenAway() }
+        })
         whoHearsWatch.append(Publishers.Merge(objectWillChange.map { _ in }, overlay.model.$isPenOut.removeDuplicates().map { _ in })
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in MainActor.assumeIsolated { self?.showWhoHears() } })
@@ -2150,10 +2159,10 @@ final class AppState: ObservableObject {
                     heardQuestion(text)
                     return true
                 }
-                let serverAutoSend = obj["auto_send"]?.bool ?? false
-                let shouldAutoSend = serverAutoSend || dictationAutoSendRequested
-                dictationAutoSendRequested = false
-                if voiceCaptureMode == .turnDictate {
+                // It says itself whether it is to be sent: the next one may be on its way already, or being said.
+                let shouldAutoSend = obj["auto_send"]?.bool ?? dictationAutoSendRequested
+                if shouldAutoSend { dictationAutoSendRequested = false }
+                if voiceCaptureMode == .turnDictate, !listening {
                     voiceCaptureMode = .idle
                 }
                 if !text.isEmpty {
@@ -2280,6 +2289,8 @@ final class AppState: ObservableObject {
                 }
                 return
             }
+            if isUser, !partial { self.whatTheySaidArrived() }
+            if isUser, trimmed.isEmpty, !partial { return self.forgetWhatWasForNobody() }
             if isUser {
                 // Close any stale assistant bubble BEFORE upserting a user voice turn so the next
                 // assistant reply ALWAYS appends strictly after this user bubble.
@@ -2401,6 +2412,7 @@ final class AppState: ObservableObject {
                 self.lastWords = .none
                 self.triggerSoundCue(.voiceSent)
             }
+            self.whatTheySaidArrived()
             guard self.listening, self.talkMode.keeps_listening != true else { return }
             self.recovery.finish()  // the brain ended the utterance itself: it has all of it
             self.closeMicrophone()
@@ -2474,6 +2486,7 @@ final class AppState: ObservableObject {
         if popoverIsOpen != open {
             popoverIsOpen = open
             MainActor.assumeIsolated { open ? aiList.open() : aiList.close() }
+            if !open { endDictatingWithThePanel() }
         }
         syncSoundCueContext()
         if open && decisionsTransport == nil {
@@ -2483,6 +2496,20 @@ final class AppState: ObservableObject {
                 await self?.refreshRooms()
             }
         }
+    }
+
+    /// The panel closed, or the window that stands in for it. Nothing else shows that it writes down what they say. Their words wait for it to open again.
+    func endDictatingWithThePanel() {
+        guard voiceCaptureMode == .turnDictate, !question.isRecorded else { return }
+        (leftDictating, dictationFinalEvent) = (true, nil)
+        finishTurnDictation(autoSend: false)
+    }
+
+    /// What they had said when they closed the panel while dictating. Once.
+    func takeWhatWasLeft() -> String? {
+        guard leftDictating, let words = dictationFinalEvent?.text else { return nil }
+        leftDictating = false
+        return words
     }
 
     func setCoordinatorChatExpanded(_ expanded: Bool) {
@@ -3929,20 +3956,21 @@ final class AppState: ObservableObject {
     }
 
     @MainActor private var whoHearsNow: BuddyModel.Hears? {
-        guard voiceCaptureMode != .turnDictate else { return nil }
-        let isOpen = live || listening
-        // Whoever has it listen all day doesn't want it on the screen all day, only when somebody hears them or while they draw.
-        let isAsked = overlay.model.isPenOut || closedByItself || live || isOpen && !handsFree
-        guard isOpen, !isClosed else { return isAsked ? .init(words: "Nobody hears you", isOpen: false) : nil }
-        guard isHeard else { return isAsked ? .init(words: hearsSoon ?? "One moment…") : nil }
+        guard voiceCaptureMode != .turnDictate else { return nil }  // the panel shows that, and it ends with the panel
+        guard live || listening, !isClosed else {
+            // Only where they may think that somebody hears them.
+            let mayThinkSo = overlay.model.isPenOut || closedByItself || live || listening && !handsFree
+            return mayThinkSo ? .init(words: "Nobody hears you", isOpen: false) : nil
+        }
+        guard isHeard else { return .init(words: hearsSoon ?? "One moment…") }
         // Whoever is here now, and not whom the menu showed last: it may never have been open.
         let here = hereByKey, keys = aiList.listening.isEmpty ? aiList.hearers(among: Set(here.map(\.key))) : aiList.listening
         // With nobody chosen the only AI there is has it, or whoever listens all the time. A choice with nobody in it is for nobody.
         let chats = here.filter { $0.actor.harnessKind != "stream" }, isLive = voiceCaptureMode == .liveDuplex
         let anybody = aiList.whoHears != .everybody ? [] : isLive ? here : chats.count == 1 ? chats : []
         let who = (keys.isEmpty ? anybody : here.filter { keys.contains($0.key) }).map(\.actor)
-        if isAsked || !keys.isEmpty, let words = ActiveActors.hearYou(who.map(\.name)) { return .init(who: who.map(\.id), words: words) }
-        return isAsked ? .init(words: isLive ? "xDive hears you" : "Say a name") : nil
+        if let words = ActiveActors.hearYou(who.map(\.name)) { return .init(who: who.map(\.id), words: words) }
+        return .init(words: isLive || here.isEmpty ? "xDive hears you" : "Say a name")
     }
 
     /// The person took the pen out. Showing and saying is one thing: they can talk while they draw, and the screen says who hears them. Not when
@@ -3952,6 +3980,19 @@ final class AppState: ObservableObject {
               currentPermissions().microphone == .allowed, !microphoneIsTaken() else { return }
         setLive(true)
         talksWithThePen = live
+    }
+
+    /// Whoever has it listen all the time never ends what is kept for a break in the line. So it begins anew here, and brings back nothing that was heard.
+    private func whatTheySaidArrived() {
+        if listening, handsFree, voiceCaptureMode != .turnDictate { recovery.begin() }
+    }
+
+    /// They talked to each other. The panel showed it while they did, and nothing of it stays.
+    private func forgetWhatWasForNobody() {
+        if takesTurns, lastWords != .none { lastWords = .heard }
+        (activeVoiceUserEventID, lastHeardUtterance, liveVoicePartialText) = (nil, nil, "")
+        coordinatorMessages.removeAll { $0.isUser && $0.partial && $0.modality == "voice" }
+        handsFreeEndpointTracker.noteDaemonEndpointed()
     }
 
     private func putThePenAway() {
@@ -4047,11 +4088,8 @@ final class AppState: ObservableObject {
             closedByHand()
             wantsLive = false
             endLive(notify: true)
-            if handsFree {
-                setHandsFree(false)
-            } else if listening && voiceCaptureMode != .turnDictate {
-                stopListening()
-            }
+            if handsFree { listeningOff = true }  // until they press the key again, and it listens the same way as before
+            if listening && voiceCaptureMode != .turnDictate { stopListening() }
             voiceCaptureMode = .idle
             return
         }
@@ -4142,7 +4180,7 @@ final class AppState: ObservableObject {
         listeningOff = off  // one dictated message does not switch always-listening back on
         session?.resumeInput()
         handsFreeEndpointTracker.reset()
-        dictationAutoSendRequested = false
+        (dictationAutoSendRequested, leftDictating) = (false, false)
         dictationDraftText = ""
         liveVoicePartialText = ""
         voiceCaptureMode = .turnDictate
@@ -4252,6 +4290,7 @@ final class AppState: ObservableObject {
     /// flushing any spoken utterance in progress so nothing the user just said is lost.
     func stopDeskVoice() {
         closedByHand()
+        if handsFree, live || listening { listeningOff = true }  // as in setLive(false)
         if live {
             if handsFreeEndpointTracker.hasPendingSpeech, let session, status == .connected {
                 session.endAudio()
@@ -4262,7 +4301,6 @@ final class AppState: ObservableObject {
                 closeMicrophone()
             }
         } else if listening {
-            if handsFree { listeningOff = true }
             stopListening()
         }
     }
@@ -5289,8 +5327,7 @@ final class AppState: ObservableObject {
         voiceGateNotice = nil
         guard takesTurns else { return }
         // No sound: a TV in the room would set it off all the time.
-        if lastWords != .none { lastWords = .heard }
-        liveVoicePartialText = ""
+        forgetWhatWasForNobody()
         whoGotIt = Self.notYou
         clearWhoGotIt(after: 8) { true }
     }

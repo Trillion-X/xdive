@@ -320,6 +320,21 @@ fn parse_http_url(raw: &str) -> Option<ParsedLoopbackUrl> {
     })
 }
 
+/// xdive's own voice, where the mode ends a thought by itself.
+fn own_voice(state: &DaemonState, row: &Value, adapter: Option<&str>) -> Option<Value> {
+    state.voice_runtime().resolve_voice_engine_entry(adapter).filter(|engine| row["vad_auto_endpoint"] == true && engine["wire_dialect"] == "local_cascade_inproc")
+}
+
+/// Who has what was said: these AIs, or xdive itself, when it was for nobody in particular and nobody who listens all the time is here. Nobody at all: then
+/// it was for somebody in the room, and stays nowhere.
+pub(super) fn who_has_it(state: &DaemonState, decision: &TurnDecision, capture_mode: &str) -> (Vec<String>, Option<Value>) {
+    let row = state.capture_mode(capture_mode);
+    // Whoever is called by name hears it, however everybody else is listening.
+    let (woken, for_somebody) = if decision.called_by_name { (decision.target_actors.clone(), true) } else { state.reaches(decision.target_actors.clone(), &row) };
+    let itself = if for_somebody || !woken.is_empty() || decision.text.trim().is_empty() { None } else { own_voice(state, &row, None) };
+    (woken, itself)
+}
+
 pub struct FastReplyClient {
     pub config: FastReplyConfig,
     tts_echo: Option<Arc<TtsEchoTracker>>,
@@ -573,18 +588,12 @@ impl FastReplyClient {
         let _ = (session_id, speaker_similarity);
 
         let trimmed_user_text = decision.text.trim();
-        let row = state.capture_mode(capture_mode);
-        let hands_free = row["vad_auto_endpoint"] == true;
-        // Whoever is called by name hears it, however everybody else is listening.
-        let (actors_woken, for_somebody) = if decision.called_by_name { (decision.target_actors.clone(), true) } else { state.reaches(decision.target_actors.clone(), &row) };
-        let own_voice = |adapter: Option<&str>| {
-            state.voice_runtime().resolve_voice_engine_entry(adapter).filter(|engine| hands_free && engine["wire_dialect"] == "local_cascade_inproc")
-        };
-        // Said to nobody in particular while nobody who listens all the time is here: xdive answers itself.
-        let itself = if for_somebody || !actors_woken.is_empty() || trimmed_user_text.is_empty() { None } else { own_voice(None) };
+        let (actors_woken, itself) = who_has_it(state, decision, capture_mode);
         let mut dispatched = Value::Null;
         if !trimmed_user_text.is_empty() {
-            let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
+            if !actors_woken.is_empty() || itself.is_some() {
+                let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
+            }
             let said = crate::said::Said { called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality: "voice", from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
             let mut told = state.hand_over(&said, &actors_woken);
             dispatched = told["dispatched"].take();
@@ -595,7 +604,7 @@ impl FastReplyClient {
             speaks_with_it.and_then(|told| told["actor_id"].as_str()).map_or((None, None, None), |who| resolve_local_cascade_peer(state, who));
         let its_voice = speaker_peer_id.as_deref().and_then(|id| state.who(id)).map(|who| who.voice_id).filter(|voice| !voice.is_empty());
         let voice_override = its_voice.as_deref().or(voice_override);
-        let engine_entry = if speaks_with_it.is_some() { own_voice(preferred_adapter_id.as_deref()) } else { itself };
+        let engine_entry = if speaks_with_it.is_some() { own_voice(state, &state.capture_mode(capture_mode), preferred_adapter_id.as_deref()) } else { itself };
         let current = || !cancel_flag.load(Ordering::Acquire) && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen;
         if let Some(entry) = engine_entry.filter(|_| current()) {
             let voice = state.voice_runtime();

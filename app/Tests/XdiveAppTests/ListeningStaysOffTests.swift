@@ -99,12 +99,20 @@ import Testing
 
     @Test func liveTurnedOffInTheWindow() {
         with("live") { store in
-            let (before, _) = open(store)
-            before.setLive(false)
-            let (state, mic) = open(store)
-            state.microphoneMayWorkAgain()
-            state.ensureHandsFreeMicActive()
-            #expect(!state.handsFree && !state.listening && mic.starts == 0)
+            open(store).0.setLive(false)
+            expectStaysOff(store, "Live turned off")
+        }
+    }
+
+    @Test func stoppedInTheMiddleOfATalk() {
+        for stops in [{ $0.setLive(false) }, { $0.stopDeskVoice() }] as [(AppState) -> Void] {
+            with("talk") { store in
+                let (state, _) = open(store)
+                state.setLive(true)
+                #expect(state.live)
+                stops(state)
+                expectStaysOff(store, "A talk stopped")
+            }
         }
     }
 
