@@ -778,7 +778,7 @@ mod tests {
         call(json!({ "do": "make", "words": "rain" }));
         let asked = told.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!((&asked["op"], &asked["words"], asked.get("do")), (&json!("moments_make"), &json!("rain"), None));
-        for wrong in [json!({}), json!({ "do": "dance" })] {
+        for wrong in [json!({}), json!({ "do": "dance" }), json!({ "do": "clip" })] {
             let refused = call(wrong);
             assert_eq!(refused["isError"], true);
             assert!(refused["content"][0]["text"].as_str().unwrap().contains("find, read, make"), "{refused}");

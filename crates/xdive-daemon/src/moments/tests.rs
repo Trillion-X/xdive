@@ -18,12 +18,12 @@ fn service(folder: &Path) -> Arc<DaemonState> {
 }
 
 fn ask(state: &DaemonState, op: &str, ask: Value) -> Value {
-    super::op(state, op, ask.as_object().unwrap(), None).unwrap_or_else(|e| panic!("{op}: {}", e.message()))
+    super::op(state, op, ask.as_object().unwrap(), Some("xdive-app")).unwrap_or_else(|e| panic!("{op}: {}", e.message()))
 }
 
 /// Why a call was refused.
 fn refused(state: &DaemonState, op: &str, ask: Value, client: Option<&str>) -> String {
-    super::op(state, op, ask.as_object().unwrap(), client).expect_err(&format!("{op} {ask}")).message().to_string()
+    super::op(state, op, ask.as_object().unwrap(), client.or(Some("xdive-app"))).expect_err(&format!("{op} {ask}")).message().to_string()
 }
 
 /// The messages of one kind since the last look.
@@ -728,4 +728,24 @@ fn a_picture_of_their_own_goes_along_and_leaves_no_file_behind() {
     ask(&two.juno, "moments_stop", json!({}));
     assert!(!file.exists(), "gone with the moment");
     let _ = std::fs::remove_file(png);
+}
+
+
+#[test]
+fn the_service_opens_no_moments_store_for_an_idle_app() {
+    let folder = folder("cold");
+    let state = service(&folder);
+    let moments = state.moments();
+    moments.turn(&state);
+    ask(&state, "moment:state", json!({"state":{"surprises":"play"}}));
+    ask(&state, "moment:people", json!({"people":[]}));
+    assert_eq!(ask(&state, "moment:ready", json!({}))["play"], json!([]));
+    moments.save();
+    assert!(!folder.join(store::FILE).exists());
+    let (_, heard) = state.subscribe_ws();
+    ask(&state, "moments_make", json!({"row":hooray()}));
+    assert!(folder.join(store::FILE).is_file());
+    ask(&state, "moments_play", json!({"id":"hooray"}));
+    assert_eq!(sent(&heard, "moment:play").len(), 1);
+    let _ = std::fs::remove_dir_all(&folder);
 }

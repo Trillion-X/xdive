@@ -11,6 +11,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+const APP: Option<&str> = Some("xdive-app");
 const AN_AI: Option<&str> = Some("mcp_rust_1a_900501");
 
 fn folder(tag: &str) -> PathBuf {
@@ -51,6 +52,7 @@ fn xstage(answer: Option<String>) -> String {
         for mut stream in listener.incoming().flatten() {
             let mut bytes = [0; 4096];
             let read = stream.read(&mut bytes).unwrap_or(0);
+            if read == 0 { continue; }
             assert!(String::from_utf8_lossy(&bytes[..read]).starts_with("POST /api/clip "));
             match &answer {
                 Some(answer) => {
@@ -70,6 +72,38 @@ fn wrote(file: &Path) -> Option<String> {
 
 fn set(folder: &Path, rows: Value) {
     std::fs::write(folder.join("clips.json"), rows.to_string()).unwrap();
+}
+
+fn enable(state: &DaemonState) {
+    let change = json!({ "id": "clip-the-last", "on": true });
+    op(state, "moments_change", change.as_object().unwrap(), APP).unwrap();
+}
+
+#[test]
+fn only_the_app_after_opt_in_can_keep_a_clip() {
+    let folder = folder("private");
+    let state = service(&folder);
+    set(&folder, json!({ "address": "http://127.0.0.1:0/api/clip" }));
+    let find = |who| op(&state, "moments_find", json!({"words":"keep the last"}).as_object().unwrap(), who).unwrap().to_string();
+    assert!(!find(APP).contains("clip-the-last"));
+    set(&folder, json!({ "address": xstage(Some("{}".into())) }));
+    assert!(find(APP).contains("clip-the-last"));
+    for who in [APP, AN_AI, None, Some("other")] {
+        assert!(call(&state, json!({}), who).is_err());
+        assert!(op(&state, "moment:told", json!({"event":{"on":"clip.wanted"}}).as_object().unwrap(), who).is_err());
+    }
+    enable(&state);
+    for who in [AN_AI, None, Some("other")] {
+        assert!(call(&state, json!({}), who).is_err());
+        assert!(!find(who).contains("clip-the-last"));
+        for verb in ["moments_play", "moments_read", "moments_change"] {
+            assert!(op(&state, verb, json!({"id":"clip-the-last"}).as_object().unwrap(), who).is_err());
+        }
+        let row = json!({"row":{"name":"Keep","words":"Keep it.","do":[{"tell":"clip.wanted"}]}});
+        assert!(op(&state, "moments_make", row.as_object().unwrap(), who).is_err());
+    }
+    assert!(kept_files(&folder).is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 fn call(state: &DaemonState, ask: Value, client: Option<&str>) -> Result<Value, String> {
@@ -94,15 +128,16 @@ fn the_last_seconds_become_a_moment_of_theirs() {
     let state = service(&folder);
     let (_, heard) = state.subscribe_ws();
     set(&folder, json!({ "address": xstage(wrote(&recording)) }));
+    enable(&state);
     let began = Instant::now();
-    let made = call(&state, json!({ "seconds": 7, "wait": true }), None).unwrap();
+    let made = call(&state, json!({ "seconds": 7, "wait": true }), APP).unwrap();
     println!("MEASURED clip: card can open {} ms after xstage was asked (the file is there at once)", began.elapsed().as_millis());
     assert!(began.elapsed() < Duration::from_secs(2));
     let step = &made["row"]["do"][0];
     assert!(step["play"].as_str().unwrap().starts_with("video:"), "{made}");
     assert!((6_900.0..=7_200.0).contains(&made["lasts"].as_f64().unwrap()), "{made}");
     let cut = json!({ "id": made["id"], "put": { "at": "do.0.with.cut", "value": [2000, 5000] } });
-    let cut = op(&state, "moments_change", cut.as_object().unwrap(), None).map_err(|why| why.message().to_string()).unwrap();
+    let cut = op(&state, "moments_change", cut.as_object().unwrap(), APP).map_err(|why| why.message().to_string()).unwrap();
     assert_eq!(cut["lasts"].as_f64(), Some(3000.0), "cut, it plays its part once and does not go round to fill the old time");
     assert!(made["row"]["name"].as_str().unwrap().starts_with("Clip, "), "{made}");
     assert_eq!(made["row"]["how"]["loud"], 1);
@@ -120,8 +155,9 @@ fn thirty_seconds_of_a_whole_screen_are_there_in_two() {
     let Some(recording) = video_of(&folder, "mp4", "1920x1080", 40) else { return println!("skipped: no ffmpeg") };
     let state = service(&folder);
     set(&folder, json!({ "address": xstage(wrote(&recording)) }));
+    enable(&state);
     let began = Instant::now();
-    let made = call(&state, json!({ "wait": true }), None).unwrap();
+    let made = call(&state, json!({ "wait": true }), APP).unwrap();
     let took = began.elapsed();
     println!("MEASURED clip of thirty seconds, 1920 by 1080: {} ms", took.as_millis());
     assert!((29_900.0..=30_200.0).contains(&made["lasts"].as_f64().unwrap()), "{made}");
@@ -139,8 +175,9 @@ fn a_mac_without_ffmpeg_cuts_it_too() {
     let own: Vec<&Value> = rows["tools"].as_array().unwrap().iter().filter(|tool| tool["program"] == "avconvert").collect();
     assert_eq!(own.len(), 1);
     set(&folder, json!({ "address": xstage(wrote(&recording)), "tools": own }));
+    enable(&state);
     let began = Instant::now();
-    let made = call(&state, json!({ "seconds": 7, "wait": true }), None).unwrap();
+    let made = call(&state, json!({ "seconds": 7, "wait": true }), APP).unwrap();
     println!("MEASURED clip, by the Mac's own tool: {} ms", began.elapsed().as_millis());
     // It begins on a whole frame that stands by itself, so it may be a little longer.
     assert!((6_900.0..=9_100.0).contains(&made["lasts"].as_f64().unwrap()), "{made}");
@@ -149,18 +186,33 @@ fn a_mac_without_ffmpeg_cuts_it_too() {
 }
 
 #[test]
-fn an_ai_gets_the_row_and_can_cut_it() {
+fn only_the_person_can_find_read_cut_and_delete_a_recording() {
     let folder = folder("ai");
     let Some(recording) = video(&folder, "mkv") else { return println!("skipped: no ffmpeg") };
     let state = service(&folder);
     set(&folder, json!({ "address": xstage(wrote(&recording)) }));
-    let said = call(&state, json!({ "seconds": 10, "name": "The save" }), AN_AI).unwrap();
-    let words = said["words"].as_str().unwrap();
-    assert!(words.contains("The save") && words.contains("do.0.with.cut") && words.contains("video:"), "{words}");
-    let id = words.split("with id ").nth(1).unwrap().split('.').next().unwrap().to_string();
+    enable(&state);
+    let request = json!({ "seconds": 10, "name": "The save", "wait": true });
+    assert!(call(&state, request.clone(), AN_AI).is_err());
+    let made = call(&state, request, APP).unwrap();
+    let id = &made["id"];
     let cut = json!({ "id": id, "put": { "at": "do.0.with.cut", "value": [2000, 5000] } });
-    let changed = op(&state, "moments_change", cut.as_object().unwrap(), AN_AI).map_err(|why| why.message().to_string()).unwrap();
-    assert!(changed["words"].as_str().unwrap().contains("0:02"), "{changed}");
+    for who in [AN_AI, None, Some("other")] {
+        for verb in ["moments_read", "moments_play", "moments_change", "moments_forget"] {
+            assert!(op(&state, verb, cut.as_object().unwrap(), who).is_err());
+        }
+        for ask in [json!({"words":"The save"}), json!({"choices":"video"}), json!({"choices":"moment"})] {
+            let found = op(&state, "moments_find", ask.as_object().unwrap(), who).unwrap().to_string();
+            assert!(!found.contains("The save") && !found.contains("the-save"), "{found}");
+        }
+    }
+    let changed = op(&state, "moments_change", cut.as_object().unwrap(), APP).unwrap();
+    assert_eq!(changed["lasts"].as_f64(), Some(3000.0));
+    assert_eq!(kept_files(&folder), ["mp4", "png", "wav"]);
+    let gone = op(&state, "moments_forget", json!({"id":id}).as_object().unwrap(), APP).unwrap();
+    assert_eq!(gone["undo"], false);
+    assert!(kept_files(&folder).is_empty());
+    assert!(recording.is_file());
     let _ = std::fs::remove_dir_all(&folder);
 }
 
@@ -185,10 +237,12 @@ fn what_goes_wrong_is_one_sentence_and_leaves_nothing() {
     if let Some(long) = &long {
         cases.push((xstage(wrote(long)), "which is no clip"));
     }
+    set(&folder, json!({ "address": xstage(Some("{}".into())) }));
+    enable(&state);
     for (address, why) in cases {
         set(&folder, json!({ "address": address, "answers_in_s": 1, "most_source_s": if why.contains("clip") { 10 } else { 900 } }));
         let began = Instant::now();
-        let said = call(&state, json!({ "wait": true }), None).expect_err(why);
+        let said = call(&state, json!({ "wait": true }), APP).expect_err(why);
         assert!(said.contains(why), "{why}: {said}");
         assert!(began.elapsed() < Duration::from_secs(5), "{why} took {:?}", began.elapsed());
         assert!(kept_files(&folder).is_empty(), "{why} left {:?}", kept_files(&folder));
@@ -203,10 +257,11 @@ fn a_moment_that_tells_clip_wanted_gets_one() {
     let state = service(&folder);
     let (_, heard) = state.subscribe_ws();
     set(&folder, json!({ "address": xstage(wrote(&recording)) }));
+    enable(&state);
     let shutdown = Arc::new(AtomicBool::new(false));
     super::super::start(&state, Arc::clone(&shutdown)).unwrap();
     let told = json!({ "event": { "on": "clip.wanted", "seconds": 5 } });
-    op(&state, "moment:told", told.as_object().unwrap(), None).map_err(|why| why.message().to_string()).unwrap();
+    op(&state, "moment:told", told.as_object().unwrap(), APP).map_err(|why| why.message().to_string()).unwrap();
     let began = Instant::now();
     let card = loop {
         if let Some(card) = sent(&heard, "moment:clipped").pop() {
