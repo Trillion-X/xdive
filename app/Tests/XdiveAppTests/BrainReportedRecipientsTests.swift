@@ -24,6 +24,19 @@ struct BrainReportedRecipientsTests {
         return (state, s, { disclosed })
     }
 
+    @Test func disclosureSaysVoiceStaysLocalOnlyWhenTheBrainReportsIt() {
+        let state = onboardingState()
+        for report in [true, false, nil] as [Bool?] {
+            state.brainReportsVoiceLocal = report
+            #expect(state.voiceStaysLocal == (report == true))
+        }
+        let (connectedState, _, _) = connected([:], accepted: ["Google"])
+        connectedState.hear(goesTo: ["voice": "Google"])
+        #expect(!connectedState.voiceStaysLocal)
+        connectedState.hear(goesTo: [:])
+        #expect(connectedState.voiceStaysLocal)
+    }
+
     @Test func somebodyNewIsNamedBeforeAnythingIsSent() {
         let (state, _, disclosed) = connected(["words": "Anthropic"])
         #expect(state.recipients == ["Anthropic"] && state.disclosureText.contains("goes to Anthropic"))
@@ -31,6 +44,13 @@ struct BrainReportedRecipientsTests {
         #expect(state.session == nil && state.status == .off)
         #expect(state.pendingText == ["open Notes"])  // not sent; waits for the answer
         #expect(state.disclosureNewLine == "New since you last agreed: Anthropic.")
+    }
+
+    @Test func theCompanyThatSpeaksIsNamedBeforeAnythingIsSent() {
+        let (state, _, disclosed) = connected(["speech": "OpenAI"])
+        #expect(state.recipients == ["OpenAI"] && state.disclosureText.contains("goes to OpenAI"))
+        #expect(state.session == nil && state.needsDisclosure && disclosed() == 1)
+        #expect(state.pendingText == ["open Notes"])
     }
 
     @Test func somebodyAcceptedIsNotAskedForAgain() {
@@ -47,11 +67,5 @@ struct BrainReportedRecipientsTests {
             #expect(state.recipients.isEmpty && disclosed() == 0)
             #expect(state.status == .connected && state.session === s)
         }
-    }
-
-    @Test func theAppsOwnOpenAIVoiceIsNamedToo() {
-        let state = onboardingState()
-        state.voiceEngine = .openai
-        #expect(state.recipients == ["OpenAI"] && state.disclosureText.contains("What xdive says goes to OpenAI"))
     }
 }

@@ -77,7 +77,7 @@ struct ProfileTriggerBinding: Codable, Equatable, Identifiable, Sendable {
         switch (id, label) {
         case ("starter-undock", "Float popover"), ("starter-dock", "Dock popover to menu bar"),
              ("starter-quiet-mode", "Lock party & mute chimes"):
-            return ScreenLookLabels.triggerOperation(operation)
+            return TriggerAction.name(of: operation)
         default: return label
         }
     }
@@ -364,8 +364,9 @@ final class PartyPresenceController: ObservableObject {
 
 @MainActor
 final class ProfileTriggersStore: ObservableObject {
-    @Published var bindings: [ProfileTriggerBinding]
-    @Published var statusNote: String?
+    @Published var problem: String?
+    @Published private(set) var bindings: [ProfileTriggerBinding]
+    @Published private(set) var sounds: [TriggerSound]
 
     let fileURL: URL
 
@@ -377,6 +378,25 @@ final class ProfileTriggersStore: ObservableObject {
     init(fileURL: URL = ProfileTriggersStore.defaultFileURL) {
         self.fileURL = fileURL
         self.bindings = Self.load(from: fileURL) ?? ProfileTriggerBinding.starterBindings
+        self.sounds = TriggerSound.known(in: fileURL.deletingLastPathComponent())
+    }
+
+    func readSounds() { sounds = TriggerSound.known(in: fileURL.deletingLastPathComponent()) }
+
+    /// Every trigger that does something. A sound with an action of its own does it until the person says otherwise, so it's a row, too.
+    var rows: [ProfileTriggerBinding] {
+        bindings + sounds
+            .filter { sound in !sound.action.isEmpty && !bindings.contains { $0.kind == .sound && $0.match_key.lowercased() == sound.id } }
+            .map { ProfileTriggerBinding(id: "sound-\($0.id)", label: $0.name, modality: TriggerKind.sound.rawValue, match_key: $0.id, operation: $0.action, custom: false) }
+    }
+
+    /// One word, gesture or sound does one thing: this trigger takes the place of the one that had it.
+    @discardableResult
+    func keep(_ item: ProfileTriggerBinding) -> Bool {
+        var bindings = self.bindings
+        bindings.removeAll { $0.id != item.id && $0.kind == item.kind && $0.match_key.lowercased() == item.match_key.lowercased() }
+        if let place = bindings.firstIndex(where: { $0.id == item.id }) { bindings[place] = item } else { bindings.append(item) }
+        return save(bindings)
     }
 
     /// Told after every change, so a new hotkey works at once.
@@ -407,8 +427,7 @@ final class ProfileTriggersStore: ObservableObject {
             enabled: true,
             custom: true
         )
-        bindings.append(item)
-        save()
+        keep(item)
     }
 
     /// What a hand gesture does; empty when nothing.
@@ -417,37 +436,34 @@ final class ProfileTriggersStore: ObservableObject {
     }
 
     func setGesture(_ id: String, label: String, operation: String) {
-        bindings.removeAll { $0.modality == "hand_gesture" && $0.match_key == id }
-        if operation.isEmpty { save() } else { add(label: label, modality: "hand_gesture", matchKey: id, operation: operation) }
-    }
-
-    func update(_ item: ProfileTriggerBinding) {
-        guard let idx = bindings.firstIndex(where: { $0.id == item.id }) else { return }
-        bindings[idx] = item
-        save()
-    }
-
-    func setEnabled(_ id: String, enabled: Bool) {
-        guard let idx = bindings.firstIndex(where: { $0.id == id }) else { return }
-        bindings[idx].enabled = enabled
-        save()
-    }
-
-    func remove(id: String) {
-        bindings.removeAll { $0.id == id }
-        save()
-    }
-
-    /// The service reads this same file.
-    private func save() {
-        let dir = fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(bindings) {
-            try? data.write(to: fileURL, options: .atomic)
+        if operation.isEmpty {
+            save(bindings.filter { !($0.modality == "hand_gesture" && $0.match_key == id) })
+        } else {
+            add(label: label, modality: "hand_gesture", matchKey: id, operation: operation)
         }
+    }
+
+    @discardableResult
+    func remove(id: String) -> Bool {
+        save(bindings.filter { $0.id != id })
+    }
+
+    /// The service reads this same file. A failed write must not change the rows or register a shortcut.
+    @discardableResult
+    private func save(_ next: [ProfileTriggerBinding]) -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(next).write(to: fileURL, options: .atomic)
+        } catch {
+            problem = "That wasn't saved. Try again."
+            return false
+        }
+        problem = nil
+        bindings = next
         onChange?()
+        return true
     }
 
     private static func load(from url: URL) -> [ProfileTriggerBinding]? {
@@ -632,15 +648,13 @@ final class ToolRulesStore: ObservableObject {
     }
 }
 
-// MARK: - Voice Quiet Mode & Memory Settings
+// MARK: - Voice Quiet Mode
 
 @MainActor
 final class CapabilitiesSettingsStore: ObservableObject {
     typealias ControlTransport = @Sendable ([String: Any]) async throws -> [String: Any]
 
     @Published var livestreamCameraQuietMode: Bool
-    @Published var longHorizonFTS5Enabled: Bool
-    @Published var rememberQuietTurns: Bool
 
     /// What wasn't saved, in words for the person.
     @Published var problem: String?
@@ -664,38 +678,23 @@ final class CapabilitiesSettingsStore: ObservableObject {
 
         let saved = Self.saved(at: fileURL)
         livestreamCameraQuietMode = saved["livestream_camera_quiet_mode"] as? Bool ?? true
-        longHorizonFTS5Enabled = saved["long_horizon_fts5_enabled"] as? Bool ?? true
-        rememberQuietTurns = saved["remember_quiet_turns"] as? Bool ?? false // what the service does until someone turns it on
     }
 
     func setLivestreamQuietMode(_ enabled: Bool) {
-        set(\.livestreamCameraQuietMode, enabled)
-    }
-
-    func setLongHorizonFTS5(_ enabled: Bool) {
-        set(\.longHorizonFTS5Enabled, enabled)
-    }
-
-    func setRememberQuietTurns(_ enabled: Bool) {
-        set(\.rememberQuietTurns, enabled)
-    }
-
-    /// What isn't kept goes back to what it was, and the person hears it.
-    private func set(_ setting: ReferenceWritableKeyPath<CapabilitiesSettingsStore, Bool>, _ enabled: Bool) {
-        let before = self[keyPath: setting]
-        self[keyPath: setting] = enabled
+        let before = livestreamCameraQuietMode
+        livestreamCameraQuietMode = enabled
         problem = nil
-        guard write() else { return putBack(setting, before) }
+        guard write() else { return putBack(before) }
         guard let transport else { return }
-        saves.save(back: { [weak self] in self?.putBack(setting, before) }) { [weak self] in
+        saves.save(back: { [weak self] in self?.putBack(before) }) { [weak self] in
             guard let self else { return true }
             let answer = try? await transport(["op": "capabilities_set_preferences"].merging(self.settings) { _, new in new })
             return answer != nil && answer?["ok"] as? Bool != false
         }
     }
 
-    private func putBack(_ setting: ReferenceWritableKeyPath<CapabilitiesSettingsStore, Bool>, _ before: Bool) {
-        self[keyPath: setting] = before
+    private func putBack(_ before: Bool) {
+        livestreamCameraQuietMode = before
         _ = write()
         problem = AppState.notSaved
     }
@@ -703,8 +702,6 @@ final class CapabilitiesSettingsStore: ObservableObject {
     private var settings: [String: Bool] {
         [
             "livestream_camera_quiet_mode": livestreamCameraQuietMode,
-            "long_horizon_fts5_enabled": longHorizonFTS5Enabled,
-            "remember_quiet_turns": rememberQuietTurns,
         ]
     }
 

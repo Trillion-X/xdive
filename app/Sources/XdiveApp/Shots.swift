@@ -209,18 +209,12 @@ enum Shots {
                 state.overlay.things.look = { made.enumerated().map { .init(id: "\($0.offset)", by: $0.element.0, kind: $0.element.1) } }
                 state.actors.dropFirst().first.map { state.overlay.cursors.settings.lay([$0.id: .init(things: false)], by: "shot") }
             }
-            w = AppWindows.make("settings", state: state)
-            w.contentViewController = NSHostingController(rootView: SettingsView(state: state, initialPane: targetPane)
-                .environment(\.colorScheme, scheme))
+            w = AppWindows.settings(state: state, navigation: SettingsNavigationState(selectedPane: targetPane))
             w.appearance = appearance
-            w.setContentSize(NSSize(
-                width: SettingsMetrics.windowWidth,
-                height: option("--height").flatMap(Double.init).map { CGFloat($0) } ?? SettingsMetrics.windowHeight
-            ))
-            w.titleVisibility = .hidden
-            w.titlebarAppearsTransparent = true
+            if let height = option("--height").flatMap(Double.init) { w.setContentSize(NSSize(width: SettingsMetrics.windowWidth, height: height)) }
         default:
-            w = AppWindows.make(name, state: state)
+            fputs("--shot: there's no picture called \(name)\n", stderr)
+            exit(2)
         }
         keep.append(w)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -254,7 +248,7 @@ enum Shots {
             try? await Task.sleep(for: .seconds(1)) // A person looks at a page for at least as long.
         }
         await click("Settings") {
-            window = AppWindows.make("settings", state: state, settingsNavigation: navigation)
+            window = AppWindows.settings(state: state, navigation: navigation)
             window?.appearance = appearance
         }
         for visit in ["first", "back"] {

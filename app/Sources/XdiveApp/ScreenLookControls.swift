@@ -134,30 +134,6 @@ struct ScreenLookAudioMixerPanel: View {
 /// Converts internal machine identifiers (`show_everyone`, `party_set_mode:lock`, `dnd`,
 /// `tink_clear`, `files_read`, `Clive (Ming)`) into clean human-readable Settings copy.
 enum ScreenLookLabels {
-    static func triggerModality(_ raw: String) -> String {
-        switch raw.lowercased() {
-        case "voice_phrase": return "Voice phrase"
-        case "silent_speech": return "Silent speech"
-        case "hand_gesture": return "Hand gesture"
-        case "hotkey": return "Hotkey"
-        case "sound": return "Sound"
-        default: return humanizeSlug(raw)
-        }
-    }
-
-    static func triggerOperation(_ raw: String) -> String {
-        switch raw.lowercased() {
-        case "undock": return "Keep xdive on the screen"
-        case "dock": return "Put xdive back in the menu bar"
-        case "show_everyone": return "Open all actor surfaces"
-        case "party_set_mode:lock": return "Lock the room"
-        case "dismiss_pending": return "Decline the request"
-        case "party_set_mode:knock": return "Ask before joining"
-        case "party_set_mode:open": return "Open screen access"
-        default: return humanizeSlug(raw)
-        }
-    }
-
     static func chimeEvent(_ raw: String) -> String {
         switch raw.lowercased() {
         case "task_finished": return "Task finished"
@@ -195,6 +171,13 @@ enum ScreenLookLabels {
         case "payments": return "Payments"
         default: return humanizeSlug(raw)
         }
+    }
+
+    /// Strips internal parenthetical model/engine suffixes like `"Clive (Ming)"` → `"Clive"`.
+    static func cleanVoiceLabel(_ raw: String) -> String {
+        let stripped = raw.replacingOccurrences(of: #"\s*\([^)]*\)\s*"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? raw : stripped
     }
 
     private static func humanizeSlug(_ raw: String) -> String {

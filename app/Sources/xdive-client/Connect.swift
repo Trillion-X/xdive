@@ -40,15 +40,6 @@ enum Connect {
         }
         cfg.speakLive = args.flags.contains("speak")
         cfg.sendsMicrophone = false  // this client never opens the microphone (public #1182)
-        // --tts voice-server|openai|off: speak `say` lines through this Mac's voice server (off by default here).
-        switch args.options["tts"] {
-        case nil, "off": break
-        case "voice-server": cfg.speech = SpeechSettings(enabled: true, engine: .voiceServer)
-        case "openai":
-            cfg.speech = SpeechSettings(enabled: true, engine: .openai)
-            cfg.speechKey = { ProcessInfo.processInfo.environment["OPENAI_API_KEY"] }
-        case let t?: fail("unknown --tts '\(t)' (system|openai|off)")
-        }
         if args.flags.contains("overlay") {
             let o = MainActor.assumeIsolated { OverlayController() }
             o.show()

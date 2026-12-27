@@ -13,7 +13,7 @@ import Testing
        {"id": "own-studio-mac", "name": "Studio Mac", "company": "your server at 192.168.1.20", "missing": "Can't be reached", "models": []},
        {"id": "anthropic", "name": "Anthropic", "company": "Anthropic", "missing": null, "models": [
          {"id": "claude-opus-5-6", "name": "Claude Opus 5.6"}, {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5"}]},
-       {"id": "openai", "name": "OpenAI", "company": "OpenAI", "missing": "The key was not accepted", "models": []}],
+       {"id": "openai", "name": "OpenAI", "company": "OpenAI", "missing": "Doesn't accept the key", "models": []}],
      "own": [{"id": "own-studio-mac", "label": "Studio Mac", "base_url": "http://192.168.1.20:8080/v1"}]}
     """
     static func list(picking pick: String? = nil) throws -> ThinksWith {
@@ -25,7 +25,7 @@ import Testing
     @Test func everybodyIsThereUnderTheirNameAndWhoCantAnswerSaysWhy() throws {
         let options = try Self.list().options
         #expect(options.map(\.value) == ["", "ollama:qwen3:8b", "own-studio-mac:", "anthropic:claude-opus-5-6", "anthropic:claude-haiku-5-5", "openai:"])
-        #expect(options.map(\.label) == ["Gemma 4 E2B", "qwen3:8b", "Can't be reached", "Claude Opus 5.6", "Claude Haiku 5.5", "The key was not accepted"])
+        #expect(options.map(\.label) == ["Gemma 4 E2B", "qwen3:8b", "Can't be reached", "Claude Opus 5.6", "Claude Haiku 5.5", "Doesn't accept the key"])
         #expect(options.map(\.group) == ["On this Mac", "Ollama", "Studio Mac", "Anthropic", "Anthropic", "OpenAI"])
         #expect(options.map(\.isEnabled) == [true, true, false, true, true, false])
     }
@@ -33,12 +33,14 @@ import Testing
     @Test func whenThePickedOneCantAnswerItSaysWhy() throws {
         #expect(try Self.list().trouble == nil)
         #expect(try Self.list(picking: "").trouble == nil)
-        #expect(try Self.list(picking: "openai:gpt-6").trouble == "OpenAI: The key was not accepted")
+        #expect(try Self.list(picking: "openai:gpt-6").trouble == "OpenAI doesn't accept the key.")
         #expect(try Self.list(picking: "anthropic:claude-haiku-3").trouble == "Claude Haiku 3 isn't there any more. Anthropic has 2 others.")
         #expect(try Self.list(picking: "own-gone:a").trouble == "Its server is gone. Pick another one.")
         var nothingHere = try Self.list(picking: "")
-        nothingHere.this_mac.missing = "Not on this Mac yet"
-        #expect(nothingHere.trouble == "Not on this Mac yet")
+        nothingHere.this_mac.missing = "Isn't on this Mac yet"
+        #expect(nothingHere.options.first?.isEnabled == false)
+        #expect(nothingHere.options.contains { $0.isEnabled && $0.value == "ollama:qwen3:8b" })
+        #expect(nothingHere.trouble == "Gemma 4 E2B isn't on this Mac yet.")
     }
 
     @Test func behindARouterEachCompanyIsAskedForByItsName() throws {
@@ -78,12 +80,12 @@ import Testing
         let store = VoiceStackStore(daemonBaseURL: service.url)
         store.authToken = { "made-up-token" }
         await store.refresh()
-        #expect(store.snapshot?.active.thinksWith?.name == "Claude Haiku 5.5")  // known before anybody is asked for a list
+        #expect(store.snapshot?.active.thinks_with?.name == "Claude Haiku 5.5")  // known before anybody is asked for a list
         await store.refreshThinkers()
         await store.update(["thinks_with": nil])
-        #expect(store.thinkers?.active.pick == nil && store.snapshot?.goesTo == [:] && store.errorMessage == nil)
+        #expect(store.thinkers?.active.pick == nil && store.snapshot?.goes_to == [:] && store.errorMessage == nil)
         await store.update(["thinks_with": "anthropic:claude-haiku-5-5"])
-        #expect(store.thinkers?.active.pick == "anthropic:claude-haiku-5-5" && store.snapshot?.goesTo == ["words": "Anthropic"])
+        #expect(store.thinkers?.active.pick == "anthropic:claude-haiku-5-5" && store.snapshot?.goes_to == ["words": "Anthropic"])
         #expect(service.questions.map(\.line) == ["GET /api/voice-stack", "GET /api/voice-stack/thinks-with", "POST /api/voice-stack", "POST /api/voice-stack"])
         #expect(service.questions.last?.body["thinks_with"] as? String == "anthropic:claude-haiku-5-5")
         #expect(service.questions.allSatisfy { $0.token == "Bearer made-up-token" })  // so the service knows it's the person
@@ -106,23 +108,23 @@ import Testing
     @Test func aServerOfOnesOwnComesAndGoes() async throws {
         let service = try MadeUpService { $0.line.hasPrefix("GET") ? (200, Self.everybody) : (200, Self.snapshot("null")) }
         let store = VoiceStackStore(daemonBaseURL: service.url)
-        let id = try #require(await store.addServer(name: " Studio Mac ", address: " http://192.168.1.20:8080/v1 "))
+        let id = try #require(await store.addServer("maker", name: " Studio Mac ", address: " http://192.168.1.20:8080/v1 ", ["has_key": false]))
         #expect(id.hasPrefix("own-studio-mac-"))
         #expect(store.thinkers?.own.map(\.label) == ["Studio Mac"], "the new list is there")
-        #expect(await store.removeServer("own-studio-mac"))
+        #expect(await store.removeServer("maker", "own-studio-mac"))
         let asked = service.questions.filter { $0.line == "POST /api/voice-stack/register" }.map(\.body)
         #expect(NSDictionary(dictionary: asked[0]) == ["kind": "maker", "id": id, "label": "Studio Mac", "base_url": "http://192.168.1.20:8080/v1", "has_key": false])
         #expect(asked[1]["remove"] as? Bool == true && asked[1]["id"] as? String == "own-studio-mac")
         let nobody = VoiceStackStore(daemonBaseURL: URL(string: "http://127.0.0.1:9"))
-        #expect(await nobody.removeServer("own-studio-mac") == false, "so its key stays, too")
+        #expect(await nobody.removeServer("maker", "own-studio-mac") == false, "so its key stays, too")
     }
 
     /// A key goes by the id of its server. The next one with the same name would get it.
     @Test func twoServersWithOneNameNeverShareAKey() async throws {
         let service = try MadeUpService { $0.line.hasPrefix("GET") ? (200, Self.everybody) : (200, Self.snapshot("null")) }
         let store = VoiceStackStore(daemonBaseURL: service.url)
-        let first = await store.addServer(name: "Studio Mac", address: "https://one.example.com/v1", key: "k", keep: { _, _ in true })
-        let second = await store.addServer(name: "Studio Mac", address: "https://two.example.com/v1", key: "k", keep: { _, _ in true })
+        let first = await store.addServer("maker", name: "Studio Mac", address: "https://one.example.com/v1", ["has_key": true])
+        let second = await store.addServer("maker", name: "Studio Mac", address: "https://two.example.com/v1", ["has_key": true])
         #expect(try BrainLaunch.keyAccount(ofServer: #require(first)) != BrainLaunch.keyAccount(ofServer: #require(second)))
     }
 
@@ -146,26 +148,32 @@ import Testing
         let service = try MadeUpService { _ in (200, Self.snapshot("null")) }
         let store = VoiceStackStore(daemonBaseURL: service.url)
         for label in ["Studio Voice", "Studio-Voice", "Studio Voice"] {
-            #expect(await store.registerCustomEngine(kind: "tts", label: label, baseURL: "http://127.0.0.1:9/v1", model: "a"))
+            #expect(await store.addServer("tts", name: label, address: "http://127.0.0.1:9/v1", ["model": "a"]) != nil)
         }
         let ids = service.questions.compactMap { $0.body["id"] as? String }
         #expect(Set(ids).count == 3)
         #expect(!ids.contains("own-studio-voice"), "the id of an engine saved before the update")
     }
 
+    /// Without its key it would never answer, and the next try would add it a second time.
     @Test func aServerWhoseKeyCannotBeKeptGoesAgain() async throws {
-        var goes = true
+        let service = try MadeUpService { $0.line.hasPrefix("GET") ? (200, Self.everybody) : (200, Self.snapshot("null")) }
+        let store = VoiceStackStore(daemonBaseURL: service.url)
+        func add(_ isKept: Bool) async -> String? { await store.addServer(name: "Mine", address: "https://one.example.com/v1", key: "k", keep: { _, _ in isKept }) }
+        #expect(await add(false) == "Your Keychain didn't take the key. Try again.")
+        #expect(await add(true) == nil)
+        let asked = service.questions.filter { $0.line == "POST /api/voice-stack/register" }.map(\.body)
+        #expect(asked.count == 3 && asked[1]["remove"] as? Bool == true && asked[1]["id"] as? String == asked[0]["id"] as? String)
+    }
+
+    @Test func failedRemovalNamesTheServer() async throws {
         let service = try MadeUpService { question in
             if question.line.hasPrefix("GET") { return (200, Self.everybody) }
-            return question.body["remove"] as? Bool == true && !goes ? (400, #"{"ok": false, "error": "No."}"#) : (200, Self.snapshot("null"))
+            return question.body["remove"] as? Bool == true ? (400, #"{"ok": false, "error": "No."}"#) : (200, Self.snapshot("null"))
         }
         let store = VoiceStackStore(daemonBaseURL: service.url)
-        #expect(await store.addServer(name: "Studio Mac", address: "https://one.example.com/v1", key: "k", keep: { _, _ in false }) == nil)
-        #expect(service.questions.last { $0.line.hasPrefix("POST") }?.body["remove"] as? Bool == true)
-        #expect(store.errorMessage == "Your Keychain didn't take the key. Try again.")
-        goes = false
-        #expect(await store.addServer(name: "Studio Mac", address: "https://one.example.com/v1", key: "k", keep: { _, _ in false }) == nil)
-        #expect(store.errorMessage == "Your Keychain didn't take the key of Studio Mac. Remove it below, then add it again.")
+        let problem = await store.addServer(name: "Studio Mac", address: "https://one.example.com/v1", key: "k", keep: { _, _ in false })
+        #expect(problem == "Your Keychain didn't take the key of Studio Mac. Remove it below, then add it again.")
     }
 
     /// One from an earlier version says what keeps xdive from asking it. One that was turned off can be turned on.
@@ -177,7 +185,7 @@ import Testing
         await store.refreshThinkers()
         let rows = try #require(store.thinkers?.own)
         #expect(rows.map(\.why) == ["A key only goes to an address that starts with https.", nil] && rows.map(\.is_off) == [nil, true])
-        await store.turnOn(rows[1])
+        #expect(await store.turnOn(rows[1]) == nil)
         let asked = try #require(service.questions.first { $0.line == "POST /api/voice-stack/register" }?.body)
         #expect(NSDictionary(dictionary: asked) == ["kind": "maker", "id": "off", "label": "Off", "base_url": "https://b.example.com/v1", "has_key": true])
     }
@@ -201,7 +209,7 @@ import Testing
         #expect(EarlierSetup.provider(in: store) == "Ollama", "the list above calls it that")
         var now = try Self.list(picking: "")
         #expect(EarlierSetup.whatBecame(of: "ChatGPT plan", now: now) == "xdive can't think with it. Gemma 4 E2B on this Mac answers you. Your saved keys are still here.")
-        now.this_mac.missing = "Not on this Mac yet"
+        now.this_mac.missing = "Isn't on this Mac yet"
         #expect(EarlierSetup.whatBecame(of: "Anthropic", now: now) == "Nobody answers you until you pick a model. To use Anthropic, pick one of its models above. Your saved keys are still here.")
         store.set(true, forKey: "providerPickedForMe")
         #expect(EarlierSetup.provider(in: store) == nil, "xdive had picked that one")
@@ -225,11 +233,10 @@ import Testing
         store.set("Anthropic", forKey: "provider")
         store.set("typed by hand", forKey: "model")
         let refuses = try MadeUpService { _ in (400, #"{"error": "OpenAI didn't accept your key."}"#) }
-        let refused = VoiceStackStore(daemonBaseURL: refuses.url)
-        await EarlierSetup.replace(with: "openai:a", in: refused, store)
-        #expect(EarlierSetup.provider(in: store) == "Anthropic" && refused.errorMessage == "OpenAI didn't accept your key.")
+        #expect(await EarlierSetup.replace(with: "openai:a", in: VoiceStackStore(daemonBaseURL: refuses.url), store) == "OpenAI didn't accept your key.")
+        #expect(EarlierSetup.provider(in: store) == "Anthropic")
         let takes = try MadeUpService { _ in (200, Self.snapshot(#"{"pick": "openai:a", "name": "A", "company": "OpenAI"}"#)) }
-        await EarlierSetup.replace(with: "openai:a", in: VoiceStackStore(daemonBaseURL: takes.url), store)
+        #expect(await EarlierSetup.replace(with: "openai:a", in: VoiceStackStore(daemonBaseURL: takes.url), store) == nil)
         #expect(EarlierSetup.provider(in: store) == nil)
         #expect(store.string(forKey: "model") == "typed by hand")
     }

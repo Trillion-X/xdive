@@ -118,7 +118,7 @@ struct RoomView: View {
             }
             Spacer(minLength: 0)
             if room.isEmpty { nobody } else { faces(room) }
-            if step.showsKeys { keys }
+            if step.showsKeys, !room.isEmpty { keys }
         }
         .padding(.vertical, Theme.Space.s24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -138,10 +138,13 @@ struct RoomView: View {
         }
     }
 
-    private var nobody: some View {
+    @ViewBuilder private var nobody: some View {
         EmptyPlace(desktops.query.isEmpty ? "You’ll see everyone who joins your room here." : "Nobody matches “\(desktops.query)”.",
                    symbol: desktops.query.isEmpty ? "person" : "magnifyingglass",
                    press: desktops.query.isEmpty ? "Back to my screen" : "Clear search", isSmall: true) { step.back() }
+        if desktops.query.isEmpty, let add = step.addAnAI {
+            ScreenLookTactileButton(title: "Add an AI", variant: .secondary, action: add)
+        }
     }
 
     private var keys: some View {
@@ -179,7 +182,7 @@ struct RoomView: View {
     init(_ step: StepBack, in size: CGSize) {
         // Friends stand next to you, then the AIs' desktops, then their windows.
         let shown = step.desktops.wallTiles(), tiles = shown.filter { $0.shared != nil } + shown.filter { $0.shared == nil }
-        let quiet = step.desktops.quietActors(), screens = step.screens.all, row = quiet.isEmpty ? 0 : step.look.faces.row
+        let quiet = step.desktops.quietActors(), screens = step.screens.all, row = quiet.isEmpty && !tiles.isEmpty ? 0 : step.look.faces.row
         plan = RoomPlan(room: CGSize(width: size.width, height: size.height - row), mine: screens.map(\.frame), others: tiles.map(Self.shape), step.look.room)
         mine = zip(screens, plan.mine).map { Mine(screen: $0, place: $1) }
         others = zip(plan.order, plan.others).map { Other(tile: tiles[$0], place: $1) }

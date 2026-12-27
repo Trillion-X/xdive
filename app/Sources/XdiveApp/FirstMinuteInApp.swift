@@ -42,7 +42,7 @@ import XdiveCore
         if !isLive { state.serveOnly() }
         // Whoever has just come and chose nothing yet is heard only while they hold the keys.
         if !state.onboarded, state.companion.talkMode == nil, let hold = state.talkModes.first(where: { $0.stops.contains(.keyUp) }) { state.companion.talkMode = hold.id }
-        voice.refresh()
+        Task { [voice] in await voice.refresh() }
     }
 
     /// Tells the guide when a message of the person went out.
@@ -80,7 +80,7 @@ import XdiveCore
             self.owes = nil
             goLive()
         }
-        return .init(somebodyIsHere: whoIsHere != nil, agreed: state.disclosureAccepted, hands: hands, eyes: mac.screenRecording, hasVoices: voice.available && voice.toCome[SpeechModels.voice] == 0)
+        return .init(somebodyIsHere: whoIsHere != nil, agreed: state.disclosureAccepted, hands: hands, eyes: mac.screenRecording, hasVoices: voice.voice.flatMap { voice.toCome[$0] } == 0)
     }
 
     // MARK: The person

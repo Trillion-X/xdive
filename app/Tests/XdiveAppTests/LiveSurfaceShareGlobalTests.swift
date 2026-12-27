@@ -5,10 +5,26 @@ import SwiftUI
 import Testing
 import WebRTC
 @testable import XdiveApp
-import XdiveClient
+@testable import XdiveClient
 import XdiveCore
 
 // MARK: - Hermetic Test Doubles for Live Media Producer
+
+/// A friend's room that lets this Mac in and lets it draw. It keeps what it was asked.
+private final class FriendsRoom: RoomVideoRoomTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [String] = []
+    var asked: [String] { lock.withLock { calls } }
+    func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
+        lock.withLock { calls.append("\(method) \(path)") }
+        return path.hasSuffix("/join") ? ["peer": ["actor_id": "ben", "acl_mode": "draw"]] : [:]
+    }
+    func readEvents(origin: URL, roomID: String, token: String, onOpen: @escaping @Sendable () -> Void,
+                    onEvent: @escaping @Sendable (String, [String: Any]) -> Void) async throws {
+        onOpen()
+        try await Task.sleep(for: .seconds(3600))
+    }
+}
 
 private final class MockCaptureBackend: ActorSurfaceCaptureBackend, ActorSurfaceBufferCaptureBackend, @unchecked Sendable {
     var hasScreenRecordingAccess: Bool = true
@@ -57,9 +73,7 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, ActorSurface
         onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
-        lock.lock()
-        _startedDisplayCalls += 1
-        lock.unlock()
+        lock.withLock { _startedDisplayCalls += 1 }
 
         if let img = Self.makeSolidCGImage(width: 64, height: 48) {
             onFrame(ActorSurfaceFrame(
@@ -90,9 +104,7 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, ActorSurface
         onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
-        lock.lock()
-        _startedDisplayCalls += 1
-        lock.unlock()
+        lock.withLock { _startedDisplayCalls += 1 }
         await whileStarting?()
         var buffer: CVPixelBuffer?
         if CVPixelBufferCreate(nil, 64, 48, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess, let buffer {
@@ -215,7 +227,7 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(controller.isLoopbackRefused)
         #expect(controller.reachScope == "loopback")
         #expect(controller.allowDefaultCopyLink == false)
-        #expect(controller.plainReachStatus == "This Mac only — connect internet relay to share remotely")
+        #expect(controller.plainReachStatus == LiveSurfaceShareController.loopbackRefusalCopy)
         // Default copy link MUST be refused under Gate H1
         #expect(controller.copyLink(controller.shareLink, targetID: "default") == false)
         #expect(controller.copiedTargetID == nil)
@@ -226,7 +238,7 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(!controller.isLoopbackRefused)
         #expect(controller.reachScope == "global")
         #expect(controller.allowDefaultCopyLink == true)
-        #expect(controller.plainReachStatus == "Live • Anyone with link can join")
+        #expect(controller.plainReachStatus == LiveSurfaceShareController.globalLiveCopy)
         #expect(controller.shareLink == "https://join.goxdive.com/r/room-global-2#t=cap2&k=key2")
     }
 
@@ -255,9 +267,8 @@ private let roomKey = String(repeating: "A", count: 43)
     @MainActor
     @Test func h2ZeroJargonDefaultSurfaceAndNo127001InPreviewSample() throws {
         let sample = LiveSurfaceShareController.previewSample(active: true)
-        #expect(sample.isAdvancedRouteExpanded == false)
         #expect(sample.isLoopbackRefused == false)
-        #expect(sample.plainReachStatus == "Live • Anyone with link can join")
+        #expect(sample.plainReachStatus == LiveSurfaceShareController.globalLiveCopy)
         #expect(sample.shareLink?.contains("127.0.0.1") == false)
         #expect(sample.shareLink?.contains("localhost") == false)
         #expect(sample.shareLink?.contains("?token=") == false)
@@ -282,7 +293,7 @@ private let roomKey = String(repeating: "A", count: 43)
             "Start sharing",
             "Copy link",
             "Stop",
-            "Retry connection",
+            "Try again",
         ].joined(separator: " ").lowercased()
 
         for word in forbidden {
@@ -307,45 +318,44 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(cg.width >= 600 && cg.height >= 700)
     }
 
+    /// An address typed here did nothing unless a second menu was changed too, "Test route" praised xDive's own server, and both
+    /// were forgotten when xDive closed.
     @MainActor
-    @Test func h3OpenDataTransportRoutesAcceptSyntheticRouteWithoutRecompilation() throws {
-        let syntheticDoc = ShareTransportsDocument(
-            schema: "trillion.share-transports.v1",
-            reachScopes: SharingPolicyRegistry.compiledFallbackTransports.reachScopes,
-            routes: [
-                ShareTransportRouteDefinition(
-                    id: "synthetic_corp_relay",
-                    priority: 5,
-                    enabled: true,
-                    reachScope: "global",
-                    kind: "enterprise_mesh",
-                    origin: "https://corp-relay.example.test",
-                    label: "Synthetic Corp Relay"
-                ),
-                ShareTransportRouteDefinition(
-                    id: "managed_goxdive_rendezvous",
-                    priority: 10,
-                    enabled: true,
-                    reachScope: "global",
-                    kind: "https_rendezvous",
-                    origin: "https://join.goxdive.com",
-                    label: "Managed global relay"
-                ),
-            ]
-        )
-        let registry = SharingPolicyRegistry(
-            schema: SharingPolicyRegistry.compiledFallbackSchema,
-            surfacePolicies: nil,
-            shareTransports: syntheticDoc
-        )
-        let controller = LiveSurfaceShareController(policyRegistry: registry)
-        #expect(controller.availableRoutes.first?.id == "synthetic_corp_relay")
-        #expect(controller.availableRoutes.first?.label == "Synthetic Corp Relay")
+    @Test func aServerOfOnesOwnIsKeptAskedAndNamedWhenItIsAway() async throws {
+        let suite = "ai.xdive.tests.own-server.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        var asked: [String?] = [], scope: String? = "global"
+        func controller() -> LiveSurfaceShareController {
+            LiveSurfaceShareController(transport: { payload in
+                asked.append(payload["custom_origin"] as? String)
+                guard let scope else { throw CancellationError() }
+                return ["ok": true, "active": false, "room_id": "r", "reach_scope": scope, "allow_default_copy_link": scope == "global"]
+            }, defaults: store)
+        }
+        let share = controller()
+        await share.refresh()
+        await share.askOwnServer() // nothing typed: nobody to ask
+        #expect(asked == [nil] && share.serverNote == nil)
 
-        // Verify shared registry also loads share-transports.json with custom self-hosted route
-        let sharedIDs = SharingPolicyRegistry.shared.transportRoutes.map(\.id)
-        #expect(sharedIDs.contains("managed_goxdive_rendezvous"))
-        #expect(sharedIDs.contains("custom_self_hosted_relay"))
+        share.ownServer = " share.example.com "
+        await share.askOwnServer()
+        #expect(share.serverNote?.words == "share.example.com answers." && share.serverNote?.isProblem == false)
+        #expect(controller().ownServer == " share.example.com ") // kept
+        await share.refresh()
+        #expect(asked == [nil, "https://share.example.com", "https://share.example.com"])
+
+        scope = "loopback"
+        await share.askOwnServer()
+        #expect(share.serverNote?.words == "share.example.com doesn't answer. Check the address." && share.serverNote?.isProblem == true)
+        _ = await share.startSharing()
+        #expect(share.isLoopbackRefused && share.plainReachStatus == "share.example.com doesn't answer. Check the address of your server, then try again.")
+
+        scope = nil
+        await share.askOwnServer()
+        #expect(share.serverNote?.words == "Couldn't ask share.example.com. Make sure xdive is connected.")
+        share.ownServer = ""
+        #expect(share.serverNote == nil && share.refusal == LiveSurfaceShareController.loopbackRefusalCopy)
     }
 
     /// The sharing server restarted, and the app sent the screen to a room that was gone for as long as it ran.
@@ -417,20 +427,6 @@ private let roomKey = String(repeating: "A", count: 43)
     /// In a friend's room too, and also when the picture is only just starting. The friend's room goes on.
     @MainActor
     @Test func takingTheYesBackReachesAShareThatIsStillStarting() async throws {
-        final class FriendsRoom: RoomVideoRoomTransport, @unchecked Sendable {
-            private let lock = NSLock()
-            private var calls: [String] = []
-            var asked: [String] { lock.withLock { calls } }
-            func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
-                lock.withLock { calls.append("\(method) \(path)") }
-                return path.hasSuffix("/join") ? ["peer": ["actor_id": "ben", "acl_mode": "draw"]] : [:]
-            }
-            func readEvents(origin: URL, roomID: String, token: String, onOpen: @escaping @Sendable () -> Void,
-                            onEvent: @escaping @Sendable (String, [String: Any]) -> Void) async throws {
-                onOpen()
-                try await Task.sleep(for: .seconds(3600))
-            }
-        }
         let screen = MockCaptureBackend(), room = FriendsRoom(), state = onboardingState()
         state.ensureBrain = { _, _ in }  // never the real service
         let friends = RoomVideoSender(captureBackend: screen, room: room)
@@ -452,6 +448,35 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(share.joinError == "Sharing stopped, because nobody can see your screen now.")
         #expect(share.isInFriendsRoom && friends.isRunning)
         share.leaveRoom()
+    }
+
+    /// The first press can take a few seconds. A second one starts nothing more, and whoever leaves meanwhile shares nothing.
+    @MainActor
+    @Test func whileAShareStartsInAFriendsRoomTheButtonWaits() async throws {
+        let screen = MockCaptureBackend(), room = FriendsRoom()
+        let guest = RoomVideoSender(captureBackend: screen, room: room)
+        guest.readyWait = 30
+        let share = LiveSurfaceShareController(
+            guestRoom: guest, transport: { _ in [:] }, openURL: { _ in false })
+        func shared() -> Int { room.asked.filter { $0 == "POST rooms/room-1/surfaces" }.count }
+        for leaves in [false, true] {
+            share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
+            #expect(share.joinSharedScreen())
+            screen.whileStarting = {
+                await MainActor.run { screen.whileStarting = nil }
+                #expect(await share.startingInRoom != nil)
+                if leaves { await share.leaveRoom() } else { await share.toggleSharingInRoom() }
+            }
+            await share.toggleSharingInRoom()
+            #expect(share.startingInRoom == nil && share.joinError == nil && shared() == 1)
+            #expect(screen.startedDisplayCalls == (leaves ? 2 : 1) && screen.stoppedCalls == (leaves ? 2 : 0))
+            #expect((share.sharedInRoom != nil) == !leaves)
+            if !leaves {
+                await share.toggleSharingInRoom()
+                #expect(share.sharedInRoom == nil && screen.stoppedCalls == 1)
+                share.leaveRoom()
+            }
+        }
     }
 
     /// Without Accessibility nobody can say where a password is. The link that was made for it is closed again.
@@ -548,8 +573,10 @@ private let roomKey = String(repeating: "A", count: 43)
     @MainActor
     @Test func talkingNeedsTheMicrophoneAndALinkThatLetsYouJoinIn() async {
         var mayHearMe = false
+        let guest = RoomVideoSender(room: QuietRoom())
+        guest.readyWait = 30
         let share = LiveSurfaceShareController(
-            guestRoom: RoomVideoSender(room: QuietRoom()), mayHearMe: { mayHearMe }, transport: { _ in [:] }, openURL: { _ in false })
+            guestRoom: guest, mayHearMe: { mayHearMe }, transport: { _ in [:] }, openURL: { _ in false })
         await share.toggleTalking()
         #expect(!share.isTalking && share.joinError == nil) // in no room
         share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
@@ -574,7 +601,7 @@ private let roomKey = String(repeating: "A", count: 43)
             try? FileManager.default.removeItem(at: own)
             store.removePersistentDomain(forName: own.lastPathComponent)
         }
-        let state = AppState(store: store, memory: MemoryStore(directory: own))
+        let state = AppState(store: store)
         state.actorSurfaceHub = ActorSurfaceStreamHub()
         var opened = 0
         state.onOpenSurfaceViewer = { _ in opened += 1 }
@@ -733,7 +760,7 @@ private let roomKey = String(repeating: "A", count: 43)
         _ = await start.value
         for _ in 0..<20 { await Task.yield() }
         #expect(share.isSharing && !share.isStreamingMedia && screen.startedDisplayCalls == 0, "so Stop is still there to press")
-        #expect(share.statusNote == "Nothing is being sent, but the link could not be closed. Press Stop sharing.")
+        #expect(share.statusNote == "Nothing is being sent, but the link is still open. Press Stop once more.")
         closes = true
         #expect(await share.stopSharing() && !share.isSharing && share.shareLink == nil)
     }

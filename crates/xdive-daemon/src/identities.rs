@@ -1224,7 +1224,7 @@ impl IdentityStore {
             // Repair voice if missing, no longer offered or mismatched with locked sex while voice isn't user-locked
             if !ident.voice_locked && !req.voices.is_empty() {
                 let needs_voice = ident.voice_id.trim().is_empty()
-                    || !req.voices.iter().any(|v| crate::voice::fast_reply::is_voice(&v.id, &ident.voice_id))
+                    || !req.voices.iter().any(|v| crate::voice::speaks_with::is_voice(&v.id, &ident.voice_id))
                     || ident.sex.as_deref().map(|sex| {
                         req.voices
                             .iter()

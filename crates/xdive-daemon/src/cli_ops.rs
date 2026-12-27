@@ -1146,7 +1146,7 @@ pub fn format_voice_start_error(req: &Value) -> Value {
         "off" => {
             let provider = req.get("provider").and_then(|v| v.as_str()).unwrap_or("");
             format!(
-                "speech-to-text: your model {provider} runs on this computer, so voice is not sent to a hosted service. Pass --stt with a speech model on this computer (parakeet:v3) or the hosted one you want."
+                "speech-to-text: your model {provider} runs on this computer, so voice is not sent to a hosted service. Pick who hears you in Settings > Voice."
             )
         }
         "missing_key" => {
@@ -1159,7 +1159,7 @@ pub fn format_voice_start_error(req: &Value) -> Value {
                 .map(String::from)
                 .unwrap_or_else(|| format!("an API key for {vendor}"));
             format!(
-                "No key for speech to text {stt_name}, so nothing was recorded. Set {env_hint}, pick another --stt, or run xdive doctor."
+                "No key for speech to text {stt_name}, so nothing was recorded. Set {env_hint}, pick somebody else in Settings > Voice, or run xdive doctor."
             )
         }
         "transcription_failed" => {

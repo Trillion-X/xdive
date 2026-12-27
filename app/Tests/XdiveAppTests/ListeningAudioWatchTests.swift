@@ -46,7 +46,6 @@ private func watchState(_ mic: FakeMic) -> AppState {
     store.removePersistentDomain(forName: suite)
     let s = AppState(store: store, mic: mic)
     s.keyIsSaved = { _ in false }
-    s.speechModel = ""
     s.captureMode = .screen
     s.voiceOn = true
     s.consent = Disclosure.Consent(accepted: Set(s.recipients))

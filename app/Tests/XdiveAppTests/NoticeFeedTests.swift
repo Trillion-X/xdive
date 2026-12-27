@@ -125,7 +125,7 @@ import XdiveCore
     @Test func theServiceSaysWhoJoinedAndHelpersAndMutedOnesShowNoCard() async {
         let place = FileManager.default.temporaryDirectory.appendingPathComponent("who-joined-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: place) }
-        let app = AppState(store: UserDefaults(suiteName: place.lastPathComponent)!, memory: MemoryStore(directory: place))
+        let app = AppState(store: UserDefaults(suiteName: place.lastPathComponent)!)
         defer { UserDefaults.standard.removePersistentDomain(forName: place.lastPathComponent) }
         var shown: [String] = []
         app.onJoined = { actor, isNew in shown.append("\(actor.name) \(isNew)") }

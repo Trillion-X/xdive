@@ -2033,7 +2033,7 @@ pub fn keep_local(cfg: &mut EgressConfig) -> Vec<String> {
         return Vec::new();
     }
     let why = format!("your model {} runs on this computer", cfg.provider);
-    keep_unnamed_local(cfg, &why, "Settings > Voice, or --stt parakeet:v3")
+    keep_unnamed_local(cfg, &why, "Settings > Voice")
 }
 
 pub fn keep_unnamed_local(cfg: &mut EgressConfig, why: &str, voice_hint: &str) -> Vec<String> {

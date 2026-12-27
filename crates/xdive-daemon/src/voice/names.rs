@@ -87,7 +87,7 @@ impl DaemonState {
         if self.spoken_route(rows, heard, None).is_none_or(|route| route["kind"] == "addressed" || route["kind"] == "broadcast") { return heard.into(); }
         let names: Vec<&str> = rows.iter().filter_map(|row| row["name"].as_str()).collect();
         let sign = heard.chars().last().filter(char::is_ascii_punctuation).map(String::from).unwrap_or_default();
-        self.voice_runtime().likeliest_name(pcm_16k, &names, AS_LIKELY).map_or_else(|| heard.into(), |name| name + &sign)
+        self.voice_runtime().listener().local_ears().and_then(|ears| ears.likeliest_name(pcm_16k, &names, AS_LIKELY)).map_or_else(|| heard.into(), |name| name + &sign)
     }
 
     /// Every name that is new to these ears gets said to them once, while nobody talks.
@@ -95,15 +95,20 @@ impl DaemonState {
         if cfg!(test) || self.names.listens.swap(true, Ordering::AcqRel) { return; }
         let state = Arc::clone(self);
         let learns = move || {
-            let ears = state.voice_runtime().which_ears();
+            let listener = state.voice_runtime().listener();
+            let Some(local) = listener.local_ears() else {
+                state.names.listens.store(false, Ordering::Release);
+                return;
+            };
+            let ears = format!("{}:{}", local.engine_id(), local.variant_id());
             let listed = state.list_actors(None);
             for name in listed["actors"].as_array().into_iter().flatten().filter_map(|row| row["name"].as_str()) {
                 if state.names.heard().as_ref().and_then(|all| all.get(&ears)).is_some_and(|names| names.contains_key(name)) { continue; }
                 let mut ways: Vec<String> = Vec::new();
                 for (voice, (before, after)) in VOICES.iter().flat_map(|voice| SAYS.iter().map(move |says| (voice, says))) {
                     while state.tts_echo().is_playing_or_grace() || state.tts_echo().somebody_talks() { std::thread::sleep(Duration::from_millis(500)); }
-                    let said = state.voice_runtime().fast_reply().says_into_memory(&format!("{before}{name}{after}"), voice);
-                    let line = said.and_then(|wav| super::speaker_gate::read_wav_pcm16(&wav).ok()).and_then(|(rate, pcm)| state.voice_runtime().transcribe_16k(&state.resample_pcm16(&pcm, rate, 16_000)).ok());
+                    let said = state.voice_runtime().speaker().says_into_memory(&format!("{before}{name}{after}"), voice);
+                    let line = said.and_then(|wav| super::speaker_gate::read_wav_pcm16(&wav).ok()).and_then(|(rate, pcm)| local.feed_chunk(&state.resample_pcm16(&pcm, rate, 16_000), 0, false, true).ok().flatten());
                     // Half of it would count as all of it. The next time it begins again with this name.
                     let Some(line) = line else {
                         eprintln!("[voice] name={name} not learned: the voice or the ears did not answer");
@@ -174,6 +179,7 @@ mod tests {
             names.iter().find(|name| **name == "Drew").map(|name| name.to_string())
         }
         fn reset_utterance(&self) {}
+        fn is_installed(&self) -> bool { true }
     }
 
     #[test]
@@ -184,7 +190,7 @@ mod tests {
             enable_native_engines: false, turn_router_dylib: Some(crate::state::tests_router()), http_port: 0, auto_approve_rules_path: dir.join("rules.json"), ..Default::default()
         });
         let asked = Arc::<std::sync::atomic::AtomicUsize>::default();
-        state.voice_runtime().stt_registry().use_adapter(Arc::new(FindsDrew(Arc::clone(&asked))));
+        state.voice_runtime().stt_registry().stand_in("parakeet-ultra", Arc::new(FindsDrew(Arc::clone(&asked))));
         let hears = |words: &str| state.or_a_name(words, &[0; 1600]);
         state.register_present("bot-emma", json!({ "name": "Emma" }).as_object().unwrap()).unwrap();
         assert_eq!(hears(" True? "), "True?", "nobody here is called Drew");

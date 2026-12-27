@@ -106,11 +106,6 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                         .join(format!("control-{}.sock", cfg.http_port));
                 }
             }
-            "--stt" | "--stt-language" | "--answer-routes" => {
-                let _ = args
-                    .next()
-                    .ok_or_else(|| format!("{arg} requires a value"))?;
-            }
             "--screen-layer-dir" => {
                 let val = args
                     .next()

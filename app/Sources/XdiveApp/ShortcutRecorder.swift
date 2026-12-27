@@ -36,6 +36,8 @@ struct ShortcutRecorder: View {
     /// The other xdive shortcuts: a new one must differ from each.
     var others: [Shortcut?]
     var clearable: Bool
+    /// Without a shortcut it listens as soon as it's there.
+    var startsAtOnce = false
     var onSet: (Shortcut?) -> Void
 
     /// True while any recorder is actively listening for keys, so modifier-only
@@ -77,6 +79,7 @@ struct ShortcutRecorder: View {
                     .multilineTextAlignment(.trailing).frame(maxWidth: 280, alignment: .trailing)
             }
         }
+        .onAppear { if startsAtOnce, current == nil { start() } }
         .onDisappear { stop() }
     }
 

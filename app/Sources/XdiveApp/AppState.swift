@@ -499,9 +499,10 @@ final class AppState: ObservableObject {
     /// `init(store:)` instead: tests run in parallel, and one that swapped this
     /// global changed the settings another test's AppState read.
     static var store = UserDefaults.standard
-    /// Where task memory lives; `--self-test` points it at its own folder.
     static var memoryDirectory = MemoryStore.defaultDirectory
     @MainActor static let shared = AppState(memory: MemoryStore(directory: memoryDirectory))
+    let memory: MemoryStore
+    private var liveAdapter: String?
 
     @Published var mode: InputMode {
         didSet {
@@ -524,7 +525,10 @@ final class AppState: ObservableObject {
     func modeHeld() {
         guard !mode.postsInput, !defaults.bool(forKey: Self.toldModeIsHeldKey) else { return }
         defaults.set(true, forKey: Self.toldModeIsHeldKey)
-        overlay.model.tell("Your AIs can't click or type right now.", button: "Let them") { [weak self] in self?.mode = .background }
+        overlay.model.tell("Your AIs can't click or type right now.", button: "Let them") { [weak self] in
+            guard let self, !pressedByAnAI() else { return }
+            mode = .background
+        }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
@@ -714,10 +718,6 @@ final class AppState: ObservableObject {
     @Published var updateNote: String?
     /// The popover's "Download…" on the update note (set by the app delegate).
     var openUpdate: () -> Void = {}
-    /// "Voice stays on this Mac": speech-to-text on a local Whisper server (README: Voice that stays on your Mac).
-    @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
-    /// Spoken language, ISO 639-1 ("" = detect).
-    @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
     /// "Only my voice" speaker-ID lock in Always-On Live mode (synced with brain `voice_gate_set`).
     @Published var voiceGateEnabled: Bool { didSet { defaults.set(voiceGateEnabled, forKey: "voiceGateEnabled") } }
     /// Display name of the active personal profile (Settings > Profiles).
@@ -732,9 +732,7 @@ final class AppState: ObservableObject {
 
     // Spoken replies (Settings > Voice & Footer Audio Mixer). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
-    @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
-    @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
-    @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
+    @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate") } }
     /// Separate microphone mute state (mutes YOUR mic input only — never mutes AI voice or sound effects).
     @Published var isMicMuted: Bool = false { didSet { forgetTurnedOff() } }
     /// Global AI voice playback mute (persisted in `defaults`, independent of mic mute and sound effects).
@@ -769,34 +767,29 @@ final class AppState: ObservableObject {
     /// default), never muted, and never in a quiet session.
     var liveVoice: Bool { voiceOn && !quietSessions && !voiceMuted && voiceVolume > 0.001 }
 
-    var speechSettings: SpeechSettings {
-        SpeechSettings(
-            enabled: voiceOn && !voiceMuted && voiceVolume > 0.001,
-            engine: voiceEngine,
-            voice: voiceName.isEmpty ? nil : voiceName,
-            rate: voiceRate
-        )
-    }
+    /// The running session hears of the new settings.
+    func speechChanged() { session?.speakLive = liveVoice }
 
-    /// The running session keeps its engine; swap it for the new settings.
-    func speechChanged() {
-        session?.speakLive = liveVoice
-        session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
-    }
-
-    /// "Play a test reply" (Settings > Voice): one fixed line in
-    /// the picked voice. No microphone, no brain. The cloud voice sends only
-    /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
     static let testReplyText = "Hi, I'm xdive. Hold the talk keys and tell me what to do."
-    var testVoice: SpeechEngine?
 
-    func playTestReply(_ text: String = AppState.testReplyText) {
-        testVoice?.stop()
-        var s = speechSettings
-        s.enabled = true
-        testVoice = Speech.make(s, openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") })
-        testVoice?.speak(text)
+    /// The service says one line in the picked voice. False when nobody could.
+    func playSample() async -> Bool {
+        let answer = try? await controlSocketSend(controlSocketPath, ["op": "say", "text": Self.testReplyText, "speaker_name": "xdive"], 30)
+        return answer?["spoken"] as? Bool == true
     }
+
+    /// Who hears, speaks and thinks, for every page that shows it.
+    @MainActor lazy var voiceStack: VoiceStackStore = {
+        let store = VoiceStackStore()
+        store.authToken = { [weak self] in self?.brain.ownerToken(for: ScreenLayerHostController.daemonURL()) }
+        store.onGoesTo = { [weak self] in self?.hear(goesTo: $0) }
+        store.onLiveChange = { [weak self] in self?.liveVoiceChanged(goesTo: $0) }
+        return store
+    }()
+    /// A voice setting the service didn't take.
+    @Published var voiceProblem: String?
+    static let notSaved = "That wasn't saved. Make sure xdive is running."
+    private let (speakSaves, rateSaves) = (SavesInOrder(), SavesInOrder())
 
     /// The first minute once more, and one of their tours (Settings > General). Set by the app delegate.
     var showMeRound: () -> Void = {}
@@ -862,7 +855,7 @@ final class AppState: ObservableObject {
     /// The service is still loading what turns sound into words. What they say meanwhile arrives a little later.
     @Published private(set) var getsReadyToHear = false
     /// What hears them and what their AIs speak with. Whoever opens the microphone on a Mac that has neither gets both.
-    let speech = SpeechModels()
+    let speech: SpeechModels
     /// Why nobody can hear them yet (`SpeechModels.soon`).
     @Published private(set) var hearsSoon: String?
     /// "Ada got it: " and the words, until the next ones come.
@@ -968,17 +961,16 @@ final class AppState: ObservableObject {
     var decisionPollIntervalSeconds: TimeInterval = 5.0
     var coordinatorDecisionPollTask: Task<Void, Never>?
 
-    /// Brief, non-intrusive 2.5 s notice shown when `Only my voice` filters an unmatched utterance.
+    @Published var activeAttentionDevice = "mac"
+    @Published var activeAttentionSeq = 0
+
+    /// Shown when only the owner can speak and the voice was not theirs.
     @Published var voiceGateNotice: String?
     private var voiceGateNoticeTask: Task<Void, Never>?
 
     /// DND / quiet-hour diverted Locket Drops inbox (`drop_list` / `drop_ack`).
     @Published var dropsInbox: [LocketDropItem] = []
     @Published var unreadDropsCount: Int = 0
-
-    /// Cross-device continuity state (`device_attention_get` / `device_attention_set`).
-    @Published var activeAttentionDevice: String = "mac"
-    @Published var activeAttentionSeq: Int = 0
 
     /// Live AI-conjured moment tour launch status (V80-3).
     /// The tours that show the person round.
@@ -1000,6 +992,7 @@ final class AppState: ObservableObject {
         return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
     }
     @MainActor lazy var profileTriggers = ProfileTriggersStore()
+    let stopProfileRecording = PassthroughSubject<Void, Never>()
     @MainActor lazy var chimesAndSchedules = ChimesAndSchedulesStore()
     @MainActor lazy var toolRules = ToolRulesStore()
     lazy var surfacePlacementStore: SurfacePlacementStore = SurfacePlacementStore { [weak self] payload in
@@ -1007,7 +1000,7 @@ final class AppState: ObservableObject {
         return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
     }
 
-    /// Shortcuts, microphone and memory (one JSON value in UserDefaults).
+    /// Shortcuts, microphone and voices (one JSON value in UserDefaults).
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
@@ -1059,7 +1052,7 @@ final class AppState: ObservableObject {
         case .stop:
             if handsFree { listeningOff = true }
             stopListening()
-        case .none: if event == .keyDown { session?.stopSpeaking() }  // the talk shortcut still silences xdive
+        case .none: if event == .keyDown { stopSpeakingNow() }  // the talk shortcut still silences xdive
         }
     }
 
@@ -1232,6 +1225,7 @@ final class AppState: ObservableObject {
             lockEndedLive = false
             return microphoneMayWorkAgain()
         }
+        stopProfileRecording.send()
         if isHeardInRoom { MainActor.assumeIsolated { surfaceShare.stopTalking() } }
         MainActor.assumeIsolated { ActorHoverGlanceCard.stopHearing() }
         if live {
@@ -1323,7 +1317,6 @@ final class AppState: ObservableObject {
     /// The try in progress after a drop; 0 when connected or not recovering.
     private(set) var reconnectAttempt = 0
     private var reconnectWork: DispatchWorkItem?
-    let memory: MemoryStore
     let loginItem: LaunchAtLogin
     @Published private(set) var launchAtLoginEnabled: Bool = false
     @Published private(set) var launchAtLoginNote: String? = nil
@@ -1351,19 +1344,6 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
-    /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
-    @Published var speechModel: String {
-        didSet {
-            guard speechModel != oldValue else { return }
-            defaults.set(speechModel, forKey: "speechModel")
-            brainSettingsChanged()
-        }
-    }
-    /// A voice setting the service didn't take.
-    @Published var voiceProblem: String?
-    static let notSaved = "That wasn't saved. Make sure xdive is running."
-    private let (speakSaves, rateSaves) = (SavesInOrder(), SavesInOrder())
-    private var liveAdapter: String?
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// The beat the first minute stopped at (`FirstMinute.Beat`), so it goes on there: macOS closes the app for Screen Recording.
@@ -1449,10 +1429,11 @@ final class AppState: ObservableObject {
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
          mic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store
+        self.memory = memory
+        speech = SpeechModels()
         self.reachesDaemon = store === AppState.store
         if !reachesDaemon { controlSocketSend = { _, _, _ in throw URLError(.cannotConnectToHost) } }
         self.overlay = OverlayController(model: BuddyModel(defaults: store))
-        self.memory = memory
         self.loginItem = loginItem
         self.launchAtLoginEnabled = loginItem.isOn
         self.launchAtLoginNote = loginItem.note
@@ -1507,17 +1488,12 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         letScreenBeSeen = d === AppState.store ? ScreenConsent.set : { _ in }
-        speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
-        voiceLocal = d.bool(forKey: "voiceLocal")
-        voiceLanguage = d.string(forKey: "voiceLanguage") ?? ""
         voiceGateEnabled = d.object(forKey: "voiceGateEnabled") as? Bool ?? true
         activeProfileName = d.string(forKey: "activeProfileName") ?? ""
         // Answers are written on screen; speaking them is opt-in (off until turned on).
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
-        voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .voiceServer  // cloud is opt-in
-        voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         voiceMuted = d.object(forKey: "audio.voiceMuted") as? Bool ?? false
         let savedVoiceVol = d.object(forKey: "audio.voiceVolume") as? Double ?? 1.0
@@ -1696,39 +1672,24 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    /// Voice flags for the brain we start (a brain someone else runs keeps its own).
-    var brainArguments: [String] {
-        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel,
-                          answerRoutes: BrainLaunch.bundledAnswerRoutesFile(
-                              bundlePath: Bundle.main.bundlePath,
-                              exists: { FileManager.default.fileExists(atPath: $0) }) ?? "").serveArguments
-    }
-
-    /// Whether Live sends microphone audio to another computer
+    /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
     @Published var brainReportsVoiceLocal: Bool?
     /// What the connected brain sends with the models picked now, and to whom (`session.created.goes_to`).
     @Published var brainGoesTo: Disclosure.GoesTo = [:]
 
-    /// True only when the connected brain reported that the voice stays on
-    /// this Mac: what the disclosure says, and what drops the Live model's
-    /// company from the recipients. The setting alone never counts.
-    var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
+    /// Only the service can say whether the voice stays here.
+    var voiceStaysLocal: Bool { brainReportsVoiceLocal == true }
 
     // MARK: - What leaves the Mac
 
-    /// What xdive itself sends now, and to whom: what the brain says, and the text of its answers while the app speaks them with OpenAI.
-    var goesTo: Disclosure.GoesTo {
-        voiceEngine == .openai ? brainGoesTo.merging(["speech": "OpenAI"]) { $1 } : brainGoesTo
-    }
-
-    var recipients: [String] { Set(goesTo.values).sorted() }
+    var recipients: [String] { Set(brainGoesTo.values).sorted() }
 
     /// What an AI can see and what xdive itself sends: in the question, in the first minute and in Settings > Privacy.
     var disclosureText: String { disclosureText(capture: captureMode, app: sharedApp) }
 
     /// What they agree to if this is shared: the question also says it for a choice nobody has said yes to yet.
-    func disclosureText(capture: CaptureMode, app: String?) -> String { Disclosure.text(capture: capture, targetApp: app, goesTo: goesTo) }
+    func disclosureText(capture: CaptureMode, app: String?) -> String { Disclosure.text(capture: capture, targetApp: app, goesTo: brainGoesTo) }
 
     /// The app Private mode shares, nil when none is picked.
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
@@ -1753,7 +1714,7 @@ final class AppState: ObservableObject {
     /// Settings > Privacy: whether AIs can see this screen at all. Only the person ever turns it on. Off: whoever looks stops at
     /// once, and whatever needs the screen next asks again.
     func letAIsSee(_ yes: Bool) {
-        guard yes != (consent.accepted != nil) else { return }
+        guard !pressedByAnAI(), yes != (consent.accepted != nil) else { return }
         (needsDisclosure, wantsLive) = (yes, false)
         if yes { return acceptDisclosure() }
         consent = Disclosure.Consent()  // first, so nothing that is starting right now gets a picture
@@ -1833,6 +1794,7 @@ final class AppState: ObservableObject {
     func hear(goesTo: Disclosure.GoesTo) {
         let wasHeld = !disclosureAccepted
         brainGoesTo = goesTo
+        if session != nil { brainReportsVoiceLocal = goesTo["voice"] == nil }
         if session != nil, !disclosureAccepted {
             holdForTheYes()
         } else if wasHeld, disclosureAccepted {
@@ -2080,8 +2042,7 @@ final class AppState: ObservableObject {
         }
         let accounts = self.brainAccounts
         let read = self.brainKeys
-        self.brain.ensure(brainURL: url, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+        self.brain.ensure(brainURL: url, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -2094,7 +2055,7 @@ final class AppState: ObservableObject {
         sayLiveStopped(Self.noService)
     }
 
-    /// A key or a voice setting changed: restart the brain we started so it picks them up.
+    /// A key changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
         if session != nil, !disclosureAccepted { return holdForTheYes() }
         // The first connect after the consent starts it with what is chosen by then. Whoever said "Later" to one company and picks
@@ -2159,9 +2120,6 @@ final class AppState: ObservableObject {
         cfg.endOnSilenceMs = talkMode.end_on_silence_ms
         cfg.addressedOnly = talkMode.addressed_only == true
         cfg.vqeBackend = mic.vqeBackend
-        cfg.speech = speechSettings
-        // Read only when the cloud voice is picked; it stays in this process.
-        cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
         if quietSessions { cfg = Self.withoutCapture(cfg) }
         let s = ClientSession(config: cfg, overlay: overlay)
         wire(s)
@@ -2233,6 +2191,10 @@ final class AppState: ObservableObject {
         case "dictation.final":
             if case .object(let obj) = env.data {
                 let text = (obj["text"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty, let why = obj["why"]?.string {
+                    voiceProblem = why
+                    session?.events.error(ErrorEvent(code: "audio", message: why))
+                }
                 if question.waits {
                     heardQuestion(text)
                     return true
@@ -2244,16 +2206,19 @@ final class AppState: ObservableObject {
                     voiceCaptureMode = .idle
                 }
                 waitsForWords = false
-                if !text.isEmpty {
-                    dictationDraftText = text
-                    dictationFinalEvent = DictationFinalEvent(id: UUID(), text: text, autoSend: shouldAutoSend)
-                }
+                dictated(text, autoSend: shouldAutoSend)
             }
             return true
 
         default:
             return false
         }
+    }
+
+    private func dictated(_ text: String, autoSend: Bool) {
+        guard !text.isEmpty else { return }
+        dictationDraftText = text
+        dictationFinalEvent = DictationFinalEvent(id: UUID(), text: text, autoSend: autoSend)
     }
 
     /// Sends a typed or custom envelope directly over the live `ClientSession` WebSocket.
@@ -2275,6 +2240,7 @@ final class AppState: ObservableObject {
             }
             self.startIfAlwaysListening()
         }
+        s.beQuiet = { [weak self] in self?.stopSpeakingNow() }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.brainSession = created.session
@@ -3565,7 +3531,7 @@ final class AppState: ObservableObject {
         return true
     }
 
-    /// Syncs pure voice I/O settings to `POST /api/voice/settings` (`speech_rate`, `speak_replies`).
+    /// Syncs pure voice I/O settings to `POST /api/voice/settings` (`speech_rate`, `speak_replies`, `muted`).
     /// Zero `base_url`, zero `model`, zero `/api/coordinator`.
     /// When the service doesn't take it the person hears it, and `back` puts the old value back.
     func syncVoiceSettings(
@@ -3616,9 +3582,6 @@ final class AppState: ObservableObject {
         if isTouched("voiceOn"), let speak = obj["speak_replies"] as? Bool, voiceOn != speak {
             voiceOn = speak
         }
-        if let voice = obj["tts_voice"] as? String, !voice.isEmpty, voiceName != voice {
-            voiceName = voice
-        }
         if isTouched("voiceRate"), let rate = obj["speech_rate"] as? Double {
             let clampedUI = min(1.0, max(0.0, (rate - 0.75) / 0.60))
             voiceRate = clampedUI
@@ -3667,8 +3630,6 @@ final class AppState: ObservableObject {
         cfg.inputTap = false
         cfg.flyToTargets = false
         cfg.speakLive = false
-        cfg.speech = nil  // silent: no spoken `say`, no Keychain read for a cloud voice
-        cfg.speechKey = { nil }
         return cfg
     }
 
@@ -3746,23 +3707,16 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        stopProfileRecording.send()
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         heardVoiceActive = false
         liveVoicePartialText = ""
-        session?.userStop()
+        if let session { session.userStop() } else { stopSpeakingNow() }
     }
 
-    /// Immediately silences both local Swift speech and Kokoro TTS on `:8179`.
+    /// Whoever speaks is quiet at once, and an answer on its way isn't said.
     func stopSpeakingNow() {
-        session?.stopSpeaking()
-        if reachesDaemon, let url = URL(string: "http://127.0.0.1:8179/v1/audio/stop") {
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.httpBody = Data("{}".utf8)
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.timeoutInterval = 1.0
-            URLSession.shared.dataTask(with: req).resume()
-        }
+        Task { _ = await fireTrigger(modality: "", key: "", action: "stop_speaking") }
     }
 
     /// Mutes or unmutes YOUR microphone input independently of AI voice & sound effects output.
@@ -3906,7 +3860,7 @@ final class AppState: ObservableObject {
         let gen = audioGeneration
         audioWatchLock.unlock()
         micOpeningSince = audioClock()
-        speech.bring()
+        Task { @MainActor [speech] in speech.bring() }
         mic.startAsync { [weak self] error in
             if let self {
                 self.audioWatchLock.lock()
@@ -4303,7 +4257,7 @@ final class AppState: ObservableObject {
     func startTurnDictation() {
         guard !isBehindTheLock else { return }
         guard disclosureAccepted else { return askForDisclosure() }  // first, so nothing is heard without the yes
-        session?.stopSpeaking()
+        stopSpeakingNow()
         if live {
             endLive(notify: true, keepsLastWords: false)
         }
@@ -4413,7 +4367,7 @@ final class AppState: ObservableObject {
     /// automatically endpoints via VAD, transcribes via Parakeet, and sends to the Coordinator
     /// without requiring any manual Send click.
     func startDeskHandsFreeVoice() {
-        session?.stopSpeaking()
+        stopSpeakingNow()
         if session?.micPaused == true {
             session?.setMicPaused(false)
         }
@@ -4568,7 +4522,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃⌥ (or the user's chosen shortcut). In Live mode the mic is already open.
     func startListening() {
-        session?.stopSpeaking()  // the talk shortcut silences xdive at once
+        stopSpeakingNow()  // the talk shortcut silences xdive at once
         guard !listening, !live, !isBehindTheLock else { return }
         guard disclosureAccepted else { return askForDisclosure() }
         // The first time they hold the keys, macOS asks whether xdive may hear them. To answer they let go, so nothing is said yet.
@@ -4665,7 +4619,10 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .thinking)
     }
 
-    // MARK: - Companion: microphone, answer, memory
+    // MARK: - Companion: microphone, answer
+
+    /// Hears the app's one microphone until the closure it returns is called.
+    var listenToMicrophone: SoundLesson.Listen { (mic as? MicStreamer ?? MicStreamer()).listen }
 
     /// The saved microphone when it is connected; nil = system default.
     var chosenMicrophone: UInt32? {
@@ -4767,7 +4724,6 @@ final class AppState: ObservableObject {
 
     func clearMemory() {
         try? memory.clear()
-        if status == .connected { session?.setMemory("", clear: true) }
         objectWillChange.send()
     }
 
@@ -5268,6 +5224,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.handleSilentSpeechMatch(match)
         }
+        MultimodalGazeGesturesStore.shared.goOn()
     }
 
     /// Does the part of a trigger that happens in the app. The service has already done its own part.

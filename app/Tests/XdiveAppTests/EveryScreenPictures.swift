@@ -496,7 +496,8 @@ struct EveryScreenPictures {
         await day.until("you are in the room") { day.room }
         try await draw("step-back", .none, size: CGSize(width: 1728, height: 1117), turns: 10) { RoomView(day.step) }
         day.step.goHome()
-        let alone = StepBackRoomTests.Day([], picture: nil)
+        let alone = StepBackRoomTests.Day([])
+        alone.step.addAnAI = {}
         alone.step.open()
         await alone.until("you are in the room") { alone.room }
         try await draw("step-back--alone", .none, size: CGSize(width: 1728, height: 1117), turns: 10) { RoomView(alone.step) }
@@ -509,8 +510,6 @@ struct EveryScreenPictures {
     // MARK: Windows and questions
 
     @Test func windows() async throws {
-        let state = try state()
-        try await draw(window: "default-window") { AppWindows.make("no such window", state: state) }
         // As a person sees them: over a desktop, in the light of the stage.
         let minute: FirstMinuteLook = MacLook.current.rows()
         for id in (Array(minute.cards.keys) + ["hello-left-out"]).sorted() where minute.cards[id]?.title != "" && Self.folder != nil && "first-minute--\(id)".hasPrefix(Self.only) {
@@ -555,6 +554,7 @@ struct EveryScreenPictures {
                 } else {
                     app.status = .unreachable(AppState.noService)
                 }
+                app.speech.tool = { _ in ("/bin/echo", ["parakeet:v3:hearing 0"]) }
                 let name = String(pane.address.dropFirst("screen:xdive/".count))
                 try await draw("\(name)\(state)", .none, size: CGSize(width: 820, height: 1500), turns: 20, still: false) {
                     SettingsView(state: app, navigation: SettingsNavigationState(selectedPane: pane))
@@ -576,6 +576,18 @@ struct EveryScreenPictures {
             SettingsView(state: closed, navigation: SettingsNavigationState(selectedPane: .privacy))
         }
 
+        let trouble = VoiceStackTests.answer(why: "Studio Mac can't be reached. Nobody hears you until you pick somebody else.", kokoroLacks: "Isn't running", isHere: false)
+        for (name, answer, coming, isAdding) in [
+            ("trouble", trouble, nil, false), ("downloading", VoiceStackTests.answer(isHere: false), .init(group: "parakeet:v3:hearing", part: 0.42), false), ("own-server", VoiceStackTests.answer(), nil, true),
+        ] as [(String, String, SpeechModels.Coming?, Bool)] {
+            let service = try MadeUpService { _ in (200, answer) }
+            let app = try self.state(), store = VoiceStackStore(daemonBaseURL: service.url), models = SpeechModels(coming: coming)
+            models.tool = { _ in ("/usr/bin/true", []) }
+            try await draw("pane-voice--\(name)", .none, size: CGSize(width: 620, height: 1100), turns: 20, still: false) {
+                SettingsVoicePane(state: app, capabilities: CapabilitiesSettingsStore(), store: store, models: models, navigation: SettingsNavigationState(selectedPane: .voice), isAdding: isAdding)
+            }
+        }
+
         for (name, kind) in [("voice-signature-sheet", ProfileSetupKind.voiceSignature), ("silent-speech-sheet", .silentSpeech), ("custom-gestures-sheet", .customGestures)] {
             try await draw(name) { kind.setupSheet(controller: .previewSample()) }
         }
@@ -594,17 +606,31 @@ struct EveryScreenPictures {
             }
             try await draw("voice-signature-sheet--\(name)") { VoiceSignatureEnrollmentSheet(controller: controller()) }
         }
-        let share = LiveSurfaceShareController.previewSample()
-        try await draw("pane-sharing--live", .none, size: CGSize(width: 620, height: 1500)) { LiveSurfaceShareView(state: try self.state(), controller: share, staticSnapshot: true).padding(24) }
-        share.isAddingActor = true
-        try await draw("add-access-editor", .none, size: CGSize(width: 620, height: 1500)) { LiveSurfaceShareView(state: try self.state(), controller: share, staticSnapshot: true).padding(24) }
+        // The form for a trigger, once for each way to set something off.
+        let triggers = ProfileTriggersStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent("xdive-pictures-\(UUID().uuidString)/profile-triggers.json"))
+        let lesson = SoundLesson(ask: { _ in [:] }, listen: { _, _ in {} }, mayListen: { true })
+        for (kind, sign, does) in [(TriggerKind.voice_phrase, "good night", "listening.stop"), (.hand_gesture, "thumbs_up", "approve_pending"), (.hotkey, "ctrl+option+m", "audio.mute_all"), (.sound, "triple_clap", "control.emergency_stop")] {
+            let row = ProfileTriggerBinding(label: "", modality: kind.rawValue, match_key: sign, operation: does)
+            try await draw("pane-profiles--trigger-\(kind.rawValue)", .none, size: CGSize(width: 620, height: 420), turns: 20) {
+                TriggerForm(store: triggers, lesson: lesson, taken: [], before: row, draft: row) { _ in }.padding(24)
+            }
+        }
+        try await draw("pane-profiles--trigger-new-sound", .none, size: CGSize(width: 620, height: 420), turns: 20) {
+            TriggerForm(store: triggers, lesson: lesson, taken: [], before: nil, draft: ProfileTriggerBinding(label: "", modality: "sound", match_key: "", operation: ""), teaches: true) { _ in }.padding(24)
+        }
+        let live = try state()
+        live.surfaceShare = .previewSample()
+        try await draw("pane-sharing--live", .none, size: CGSize(width: 820, height: 1500), turns: 20, still: false) {
+            SettingsView(state: live, navigation: SettingsNavigationState(selectedPane: .sharing))
+        }
+        try await draw("keep-out-menu", .bubble) { KeepOutMenu(controller: live.surfaceShare) }
     }
 
     /// What the service would say, for the pages that ask it.
     nonisolated static func service(_ line: String) -> (Int, String) {
         if line.hasSuffix("app-notes") { return (200, #"{"ok":true,"apps":{"Mail":["Keep replies short."]},"enabled":true}"#) }
         if line.hasSuffix("thinks-with") { return (200, Zz.many) }
-        if line.contains("voice-stack") { return (200, Zz.stack) }
+        if line.contains("voice-stack") { return (200, VoiceStackTests.answer(hears: "parakeet-tdt-0.6b-v3")) }
         return (404, "{}")
     }
 
@@ -623,13 +649,6 @@ struct EveryScreenPictures {
          "own": [{"id": "A", "label": "Studio Mac", "base_url": "https://studio.example.com/v1", "has_key": true, "why": null},
            {"id": "B", "label": "Garage server", "base_url": "http://garage.example.com/v1", "has_key": true, "why": "A key only goes to an address that starts with https."},
            {"id": "C", "label": "Old laptop", "base_url": "http://127.0.0.1:8080/v1", "why": null, "is_off": true}]}
-        """
-        static let stack = """
-        {"ok": true, "voice_engines": [{"id":"local","label":"xdive on this Mac"},{"id":"gemini","label":"Gemini Live","billing_tier":"paid"}],
-         "stt_engines": [{"id":"parakeet","label":"Parakeet v3","installed":true,"ready":true}],
-         "tts_engines": [{"id":"kokoro","label":"Kokoro","reachable":true,"voices":["record:voice:kokoro-af_heart","record:voice:kokoro-am_adam"],"languages":["en"]}],
-         "ai_interruption_modes": [{"id":"urgent","label":"Only when it's urgent","description":"An AI waits until you stop talking, unless it can't.","allow_mid_sentence_interjection":true,"min_pause_ms":400,"max_interjection_words":12,"trigger_kinds":[]}],
-         "active": {"voice_engine_id":"local","stt_engine_id":"parakeet","tts_engine_id":"kokoro","thinks_with": {"pick":"anthropic:claude-haiku-5-5","name":"Claude Haiku 5.5","company":"Anthropic"}}, "goes_to": {}}
         """
     }
 }

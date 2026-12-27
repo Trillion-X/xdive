@@ -44,7 +44,7 @@ struct StickersAndStretchyArmTests {
         #expect(readDataDir.path.hasSuffix("tools/place-stickers-and-gifs-on-a-layer/read-data"))
 
         // Verify StretchyArmPhysicsConfig loads from the canonical tool open-DATA contract
-        let cfg = StretchyArmPhysicsConfig.loadFromBundle(.module)
+        let cfg = StretchyArmPhysicsConfig.loadFromBundle(.xdiveClient)
         #expect(cfg.elbowStiffness == 190)
         #expect(cfg.boundaryReturnStiffness == 340)
     }

@@ -7,38 +7,9 @@ import XdiveClient
 @testable import XdiveApp
 
 @Suite(.serialized) struct GazeAndSoundSettingsPolishTests {
-    // MARK: - 1. Open-DATA Action Label & Skin Label Formatters (ZERO Closed Enums)
+    // MARK: - 1. What the cursor of the eyes looks like
 
-    @Test func actionAndSkinLabelFormattersMapKnownAndSyntheticOpenDataIDs() {
-        #expect(MultimodalGazeLabels.actionLabel(for: "pointer.click_at_gaze") == "Click where you look")
-        #expect(MultimodalGazeLabels.actionLabel(for: "pointer.double_click_at_gaze") == "Double-click where you look")
-        #expect(MultimodalGazeLabels.actionLabel(for: "pointer.secondary_click_at_gaze") == "Right-click where you look")
-        #expect(MultimodalGazeLabels.actionLabel(for: "pointer.scroll") == "Scroll")
-        #expect(MultimodalGazeLabels.actionLabel(for: "decision.approve") == "Approve prompt")
-        #expect(MultimodalGazeLabels.actionLabel(for: "decision.confirm") == "Confirm prompt")
-        #expect(MultimodalGazeLabels.actionLabel(for: "decision.dismiss") == "Dismiss prompt")
-        #expect(MultimodalGazeLabels.actionLabel(for: "gaze_cursor.toggle_visibility") == "Show or hide eye pointer")
-        #expect(MultimodalGazeLabels.actionLabel(for: "gaze_speech.resolve_and_focus") == "Focus what you look at")
-        #expect(MultimodalGazeLabels.actionLabel(for: "control.emergency_stop") == "Stop everything")
-
-        // Case-insensitive & whitespace-tolerant matching on known actions
-        #expect(MultimodalGazeLabels.actionLabel(for: "  POINTER.CLICK_AT_GAZE ") == "Click where you look")
-
-        // Synthetic open-DATA custom action IDs (proves zero closed enums and zero raw code slugs)
-        let syntheticNamespaced = MultimodalGazeLabels.actionLabel(for: "workspace.open_daily_notes")
-        #expect(syntheticNamespaced == "Workspace · Open daily notes")
-        #expect(!syntheticNamespaced.contains("_"))
-        #expect(!syntheticNamespaced.contains("."))
-
-        let syntheticCustomPrefix = MultimodalGazeLabels.actionLabel(for: "custom.toggle_studio_lamp")
-        #expect(syntheticCustomPrefix == "Toggle studio lamp")
-        #expect(!syntheticCustomPrefix.contains("_"))
-
-        let syntheticFlat = MultimodalGazeLabels.actionLabel(for: "jump-to-inbox_now")
-        #expect(syntheticFlat == "Jump to inbox now")
-
-        #expect(MultimodalGazeLabels.actionLabel(for: "   ") == "Custom action")
-
+    @Test func everyLookOfTheEyeCursorHasAName() {
         // Skin labels strip "Fovea" jargon cleanly and preserve custom open-DATA skins
         for skin in GazeCursorSkinOption.defaultSkins {
             let label = MultimodalGazeLabels.skinLabel(for: skin)

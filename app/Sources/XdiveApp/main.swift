@@ -8,10 +8,10 @@ import SwiftUI
 import TrillionScreens
 
 // xdive: menu-bar app. The companion lives on screen; this shell is the quiet
-// utility around it (popover, first minute, settings, history).
+// utility around it (popover, first minute, settings).
 //
 //   xdive.app                      normal launch
-//   XdiveApp --shot popover|first-minute|settings|history [--theme light|dark] --out FILE
+//   XdiveApp --shot popover|first-minute|settings|settings-history [--theme light|dark] --out FILE
 //                                     draw one window with sample data to a file, never on screen
 //                                     (no brain connection, no microphone, no prompts)
 //   XdiveApp --shot popover --live [--whole-list] [--open Favorites,Resting] --out FILE
@@ -172,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private lazy var askToSee = AskToSee(state: state, isOnStage: { [weak self] in self?.firstMinute != nil }, comes: { [weak self] in self?.closePopover() })
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     private var shownPopover: NSWindow? { popoverPanel.flatMap { $0.isVisible ? $0 : nil } }
-    var windows: [String: NSWindow] = [:]
+    private var settingsWindow: NSWindow?
     lazy var settingsNavigation: SettingsNavigationState = MainActor.assumeIsolated {
         SettingsNavigationState()
     }
@@ -208,12 +208,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func openSettingsAction() {
-        closePopover()
-        NSApp.activate(ignoringOtherApps: true)
-        show("settings")
-    }
-
     func installMenu() {
         let main = NSMenu()
         let appItem = NSMenuItem()
@@ -221,7 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let openItem = NSMenuItem(title: "Open xdive", action: #selector(openCommandBoxAction), keyEquivalent: "o")
         openItem.target = self
         appMenu.addItem(openItem)
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         appMenu.addItem(settingsItem)
         appMenu.addItem(.separator())
@@ -268,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let micItem = NSMenuItem(title: listenItem.title, action: #selector(toggleListening), keyEquivalent: "")
         micItem.target = self
         menu.addItem(micItem)
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsAction), keyEquivalent: "")
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
         settingsItem.target = self
         menu.addItem(settingsItem)
         return menu
@@ -328,7 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         state.showDisclosure = { [weak self] in MainActor.assumeIsolated { _ = self?.askToSee.ask() } }
         state.showMeRound = { [weak self] in
-            self?.windows["settings"]?.close()
+            self?.settingsWindow?.close()
             MainActor.assumeIsolated { self?.beginFirstMinute() }
         }
         MainActor.assumeIsolated {
@@ -347,6 +341,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let stepBack = StepBack(window: surfaceViewer, desktops: surfaceViewer.controller, overlay: state.overlay, handOver: handOver)
             state.overlay.cursors.onEverybody = { [weak stepBack] in stepBack?.open() }
+            stepBack.addAnAI = { [weak self, weak stepBack] in
+                stepBack?.goHome()
+                self?.state.addPeerLauncherOpen = true
+                self?.openCommandBox()
+            }
             self.stepBack = stepBack
         }
         state.onOpenSurfaceViewer = { [weak self] actors in
@@ -685,7 +684,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         preferredHeight: CGFloat? = nil
     ) -> PopoverView {
         PopoverView(state: state,
-                    openSettings: { [weak self] in self?.show("settings") },
+                    openSettings: { [weak self] in self?.openSettings() },
                     openHarnessesSettings: { [weak self] kind in
                         self?.showSettings(pane: .harnesses, harnessKindFilter: kind)
                     },
@@ -1452,14 +1451,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         screenLayerItem.target = self
         m.addItem(screenLayerItem)
         MainActor.assumeIsolated { if !state.tours.all.isEmpty { m.addItem(toursMenu()) } }
-        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         m.addItem(settings)
         m.addItem(withTitle: "Quit xdive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return m
     }
 
-    @objc func openSettingsWindow() { show("settings") }
+    @objc func openSettings() { showSettings() }
 
     @objc func toggleScreenLayerInteractive() {
         closePopover()
@@ -1493,12 +1492,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return item
     }
 
-    func showSettings(pane: SettingsView.Pane, harnessKindFilter: String? = nil) {
+    /// Brings Settings forward, at this page if one is named. The first time its window is made, in the middle of the screen.
+    func showSettings(pane: SettingsView.Pane? = nil, harnessKindFilter: String? = nil) {
         closePopover()
-        MainActor.assumeIsolated {
-            settingsNavigation.navigate(to: pane, harnessKindFilter: harnessKindFilter)
+        if let pane {
+            MainActor.assumeIsolated { settingsNavigation.navigate(to: pane, harnessKindFilter: harnessKindFilter) }
         }
-        openWindow("settings", initialSettingsPane: pane)
+        let w = settingsWindow ?? AppWindows.settings(state: state, navigation: settingsNavigation)
+        if settingsWindow == nil {
+            w.isReleasedWhenClosed = false
+            w.center()
+            settingsWindow = w
+        }
+        // What a tour opens comes to the screen the tour is on.
+        if let screen = shownOn.flatMap(Displays.screen), !screen.frame.contains(NSPoint(x: w.frame.midX, y: w.frame.midY)) {
+            w.setFrameOrigin(NSPoint(x: (screen.visibleFrame.midX - w.frame.width / 2).rounded(), y: (screen.visibleFrame.midY - w.frame.height / 2).rounded()))
+        }
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     /// Active brain control socket path, reading the live bound port first,
@@ -1594,59 +1605,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateItem.title = u.menuTitle
         updateItem.isEnabled = u.menuEnabled
     }
-
-    func show(_ name: String) {
-        closePopover()
-        openWindow(name)
-    }
-
-    /// Brings a window forward, or makes it in the middle of the screen the first time.
-    private func openWindow(
-        _ name: String,
-        initialSettingsPane: SettingsView.Pane = .general
-    ) {
-        let w: NSWindow
-        if let existing = windows[name] {
-            w = existing
-        } else {
-            w = AppWindows.make(
-                name,
-                state: state,
-                initialSettingsPane: initialSettingsPane,
-                settingsNavigation: settingsNavigation
-            )
-            w.isReleasedWhenClosed = false
-            w.center()
-            windows[name] = w
-        }
-        // What a tour opens comes to the screen the tour is on.
-        if let screen = shownOn.flatMap(Displays.screen), !screen.frame.contains(NSPoint(x: w.frame.midX, y: w.frame.midY)) {
-            w.setFrameOrigin(NSPoint(x: (screen.visibleFrame.midX - w.frame.width / 2).rounded(), y: (screen.visibleFrame.midY - w.frame.height / 2).rounded()))
-        }
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
 }
 
 enum AppWindows {
-    /// The window around a screen.
-    struct Frame {
-        enum Chrome { case plain, settings }
-
-        var title = "xdive"
-        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        var chrome = Chrome.plain
-
-        static let settings = Frame(title: "", style: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                                    chrome: .settings)
-    }
-
-    static let frames: [String: Frame] = [
-        "screen:xdive/settings": .settings,
-        "screen:xdive/history": .settings,
-        "screen:xdive/default-window": Frame(),
-    ]
-
     /// One screen, opened by its address. The caller makes the window around it.
     static func host<Screen: View>(
         _ address: String,
@@ -1659,56 +1620,27 @@ enum AppWindows {
         }
     }
 
-    /// The window for the screen at `screen:xdive/<name>`, or the default window when no window has that name.
-    static func make(
-        _ name: String,
-        state: AppState,
-        initialSettingsPane: SettingsView.Pane = .general,
-        settingsNavigation: SettingsNavigationState? = nil
-    ) -> NSWindow {
-        let named = "screen:xdive/\(name)"
-        let address = frames[named] == nil ? "screen:xdive/default-window" : named
-        let frame = frames[address] ?? Frame()
-        let host = MainActor.assumeIsolated {
-            let screens = ScreenOpener()
-            screens.finished("screen:xdive/settings") {
-                SettingsView(state: state, initialPane: initialSettingsPane, navigation: settingsNavigation)
-            }
-            screens.finished("screen:xdive/history") { SettingsView(state: state, initialPane: .history) }
-            screens.finished("screen:xdive/default-window") { PopoverView(state: state, showArrow: false).background(P.surface) }
-            return NSHostingController(rootView: screens.view(address))
-        }
-        let w: NSWindow
-        if frame.chrome == .settings {
-            // TRUE native macOS 26 Tahoe unified split-view toolbar + floating Liquid Glass sidebar:
-            // `.fullSizeContentView` and `toolbarStyle = .unified` MUST be configured on the NSWindow
-            // BEFORE attaching `contentViewController`. Calling `NSWindow(contentViewController:)`
-            // first and mutating `styleMask` afterwards shifts `NavigationSplitRepresentable` by
-            // -10pt vertically, pushing `NSContainerConcentricGlassEffectView` to asymmetric insets
-            // (L=8, T=8, B=-2) and breaking 26pt -> 18pt concentricity with `NSThemeFrame`.
-            let initialSize = NSSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)
-            w = NSWindow(
-                contentRect: NSRect(origin: .zero, size: initialSize),
-                styleMask: frame.style,
-                backing: .buffered,
-                defer: false
-            )
-            w.title = frame.title
-            w.titleVisibility = .hidden
-            w.titlebarAppearsTransparent = true
-            w.titlebarSeparatorStyle = .none
-            w.toolbarStyle = .unified
-            w.isMovableByWindowBackground = true
-            w.minSize = NSSize(width: 740, height: 520)
-            w.appearance = state.appearanceMode.nsAppearance
-            w.contentViewController = host
-            w.setContentSize(initialSize)
-        } else {
-            w = NSWindow(contentViewController: host)
-            w.styleMask = frame.style
-            w.title = frame.title
-            w.appearance = state.appearanceMode.nsAppearance
-        }
+    /// The window around Settings, the only window with a title bar that xdive has.
+    static func settings(state: AppState, navigation: SettingsNavigationState? = nil) -> NSWindow {
+        // The style and the toolbar's style are set before the screen goes in. Changed afterwards, the split view moves up by 10 points, and
+        // the glass sidebar no longer stands evenly in the corner of the window (macOS 26).
+        let size = NSSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)
+        let w = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        w.title = ""
+        w.titleVisibility = .hidden
+        w.titlebarAppearsTransparent = true
+        w.titlebarSeparatorStyle = .none
+        w.toolbarStyle = .unified
+        w.isMovableByWindowBackground = true
+        w.minSize = NSSize(width: 740, height: 520)
+        w.appearance = state.appearanceMode.nsAppearance
+        w.contentViewController = AppWindows.host("screen:xdive/settings") { SettingsView(state: state, navigation: navigation) }
+        w.setContentSize(size)
         return w
     }
 }

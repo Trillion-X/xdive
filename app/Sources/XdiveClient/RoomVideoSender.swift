@@ -605,7 +605,12 @@ public final class RoomVideoSender {
     private var hostID: String?
     private var hostFingerprint: String?
     private var joinStarted = false
-    private var ready = false
+    /// The room answered: this Mac is in it.
+    public private(set) var ready = false
+    /// How long a share waits for that. Much later a screen that shows up would be a surprise.
+    var readyWait = 10.0
+    /// A share that still waits is in no list. From these it reads that everything was stopped, or that something else is kept out now.
+    private var stops = 0, choices = 0, newestKeepOut = ScreenKeepOutInputs()
     private var pendingEvents: [RoomEvent] = []
     /// One ordered queue per person for their offers, answers and candidates (see receive).
     private lazy var personQueues = RoomKeyedQueues<RoomPersonWork> { [weak self] work in
@@ -675,7 +680,11 @@ public final class RoomVideoSender {
     /// nil, and nothing is sent, when it is not there or the room does not take it. Otherwise its surface id.
     public func share(scopeID: String, scopeTarget: String?, title: String, keepOut: ScreenKeepOutInputs = ScreenKeepOutInputs(),
                       onEnded: @escaping @MainActor (String) -> Void) async -> String? {
-        guard isRunning, ready, mayPoint || !isGuest, let target, let run else { return nil }
+        // Whoever presses Share right after joining is a little early.
+        let asked = self.run, until = Date().addingTimeInterval(readyWait), stopped = stops, chosen = choices
+        while isRunning, asked == self.run, stopped == stops, !ready, Date() < until, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        guard isRunning, ready, asked == self.run, stopped == stops, !Task.isCancelled, mayPoint || !isGuest, let target, let run else { return nil }
+        let keepOut = scopeID == "window" || chosen == choices ? keepOut : newestKeepOut
         let id = "surf-\(UUID().uuidString.prefix(8).lowercased())"
         let started = await capture(id, scopeID: scopeID, scopeTarget: scopeTarget, keepOut: keepOut) { [weak self] why in
             self?.stopSharing(id)
@@ -696,8 +705,9 @@ public final class RoomVideoSender {
         return id
     }
 
-    /// Stops every one of this Mac's screens, also one that is still starting. The room goes on.
+    /// Stops every one of this Mac's screens, also one that is still starting or waits for the room. The room goes on.
     public func stopSharing() {
+        stops += 1
         shares.keys.forEach(stopSharing)
     }
 
@@ -746,6 +756,7 @@ public final class RoomVideoSender {
 
     /// The owner's keep-out choice for every whole screen they share here.
     public func setKeepOut(_ inputs: ScreenKeepOutInputs) {
+        (choices, newestKeepOut) = (choices + 1, inputs)
         for share in shares.values { share.setKeepOut(inputs) }
     }
 

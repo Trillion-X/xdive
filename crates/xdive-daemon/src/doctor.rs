@@ -469,8 +469,7 @@ pub fn voice_check_format(
     }
     if vendor == "off" {
         return (
-            "off (your model runs on this computer; pick a speech model here with --stt parakeet:v3 \
-             or Settings > Voice, or set stt to choose a hosted one)"
+            "off (your model runs on this computer; pick who hears you in Settings > Voice)"
                 .to_string(),
             None,
         );
@@ -497,7 +496,7 @@ pub fn voice_check_format(
             let env = key_env_for.get(key).map(String::as_str).unwrap_or(&fallback);
             Some(format!(
                 "Voice uses {stt}, which needs {env}. Set it, or keep \
-                 the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
+                 the voice on this Mac: pick who hears you in Settings > Voice."
             ))
         } else {
             None

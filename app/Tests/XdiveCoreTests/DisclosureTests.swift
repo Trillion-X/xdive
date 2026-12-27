@@ -11,7 +11,7 @@ import Testing
         #expect(text(["words": "Anthropic"]) == "\(ais) What you say to xdive goes to Anthropic as text, with your notes for the app you're using.")
         #expect(text(["pictures": "your server at studio.local"]) == "\(ais) Pictures of your screen go to your server at studio.local when an AI has xdive check something.")
         #expect(text(["speech": "OpenAI"]) == "\(ais) What xdive says goes to OpenAI as text, for its voice.")
-        #expect(text(["voice": "Google"]) == "\(ais) Your voice goes to Google while you talk live.")
+        #expect(text(["voice": "Google"]) == "\(ais) What you say goes to Google as sound.")
     }
 
     @Test func oneSharedAppIsNamed() {

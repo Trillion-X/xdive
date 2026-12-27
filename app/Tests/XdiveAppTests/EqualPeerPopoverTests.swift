@@ -452,12 +452,13 @@ struct EqualPeerPopoverTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("capabilities-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
         let switches = CapabilitiesSettingsStore(fileURL: file) { _ in ["ok": false] }
-        let looksFar = switches.longHorizonFTS5Enabled
-        switches.setRememberQuietTurns(true)
-        switches.setLongHorizonFTS5(!looksFar)
+        let original = switches.livestreamCameraQuietMode
+        switches.setLivestreamQuietMode(!original)
+        switches.setLivestreamQuietMode(original)
+        switches.setLivestreamQuietMode(!original)
         for _ in 0..<500 where switches.problem == nil { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(!switches.rememberQuietTurns && switches.longHorizonFTS5Enabled == looksFar && switches.problem == "That wasn't saved. Make sure xdive is running.")
-        #expect(!CapabilitiesSettingsStore(fileURL: file).rememberQuietTurns, "and the next start says the same")
+        #expect(switches.livestreamCameraQuietMode == original && switches.problem == "That wasn't saved. Make sure xdive is running.")
+        #expect(CapabilitiesSettingsStore(fileURL: file).livestreamCameraQuietMode == original, "and the next start says the same")
     }
 
     /// For what nobody has touched yet the service names a value of its own. Opening the page turns nothing on by that.

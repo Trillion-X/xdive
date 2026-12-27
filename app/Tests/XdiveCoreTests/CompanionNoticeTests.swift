@@ -65,18 +65,10 @@ import Testing
         #expect(CompanionNotice.reconnected.short == "Back online")
     }
 
-    /// #1237: the label says which setting keeps Live off, whole, for every model.
-    @Test func liveRefusedFitsTheLabelForEveryCause() {
-        for model in LocalSpeechModel.all.map(Optional.some) + [nil] {
-            for whisperServer in [true, false] {
-                let n = CompanionNotice.liveRefused(model: model, whisperServer: whisperServer)
-                #expect(n.short.hasSuffix(": Live is off"), "\(n.short)")  // not cut
-                #expect(n.short.count <= CompanionNotice.limit)
-                // The bubble shows 4 lines and the card 6: what to do comes first, and it stays short.
-                #expect(n.full.hasPrefix("To use Live, ") && n.full.count <= 200, "\(n.full.count): \(n.full)")
-                if let model { #expect(n.short.hasPrefix(model.name) && n.full.contains("choose Cloud")) }
-            }
-        }
+    @Test func aVoiceThatFailsNamesItsReasonOnTheCard() {
+        let n = CompanionNotice.error(code: "voice", message: "Its server is not running")
+        #expect(n.short == "You can't hear me right now" && n.short.count <= CompanionNotice.limit)
+        #expect(n.full == "Its server is not running")
     }
 
     @Test func retriesBackOffThenStop() {

@@ -420,16 +420,8 @@ struct HistoryClockLegend: View {
     }
 }
 
-/// Standalone History view & pure filtering/selection/pagination helpers preserved for compatibility and tests.
-struct HistoryView: View {
-    @ObservedWhileSeen var state: AppState
-    @ViewState var selection: String?
-    @ViewState var query = ""
-
-    var filtered: [TaskRecord] {
-        Self.filter(state.tasks, matching: query)
-    }
-
+/// Which tasks the History page shows, and what it says about each.
+enum HistoryView {
     static func searchTerm(_ query: String) -> String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -575,10 +567,6 @@ struct HistoryView: View {
 
     static let clockNames = ["See", "Send", "Think", "Act", "App", "Check"]
     static let clockColors: [Color] = [P.ink3, P.ink3.opacity(0.5), P.canopy, P.canopyHi.opacity(0.6), P.sky, P.sky.opacity(0.45)]
-
-    var body: some View {
-        SettingsView(state: state, initialPane: .history)
-    }
 }
 
 /// Amber diagonal stripes for time spent waiting on a confirmation.

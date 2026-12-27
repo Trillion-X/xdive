@@ -15,7 +15,7 @@ pub use dialects::{
     ToolWorkerPool, WsRealtimeTransport,
 };
 pub use transport::{
-    resolve_active_stt_engine_id, AudioChunk, AudioRing, AutoResolutionConfig, BackpressurePolicy,
+    AudioChunk, AudioRing, AutoResolutionConfig, BackpressurePolicy,
     CircuitBreaker, CircuitBreakerConfig, CircuitState, CredentialProvider, DialectFactory,
     EndpointConfig, EnvCredentialProvider, LatestFrameMailbox, LiveToolSpec, LiveToolState,
     LiveUsageDelta, PricingConfig, RealtimeEvent, RealtimeEventReceiver, RealtimeSessionMetrics,

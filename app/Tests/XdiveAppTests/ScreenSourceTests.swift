@@ -49,7 +49,7 @@ import XdiveClient
         }
 
         // The popover and Settings are drawn in several windows, so this looks at the screens inside them.
-        let windows = Set(AppWindows.frames.keys).union(Self.drawnBy.keys).union(["screen:xdive/menu-bar-popover"])
+        let windows = Set(Self.drawnBy.keys).union(["screen:xdive/settings", "screen:xdive/menu-bar-popover"])
         let inside = symbols.filter { ScreenOpener.xdiveAddresses.contains($0.key) && !windows.contains($0.key) }
         let addresses = Dictionary(uniqueKeysWithValues: inside.map { ($0.value, $0.key) })
         let uses = #"(?<![\w."])(?<!func )(?<!var )(?<!struct )(\#(addresses.keys.sorted().joined(separator: "|")))(?=\(|[ \t]*$)"#

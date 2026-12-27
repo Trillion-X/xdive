@@ -122,9 +122,7 @@ import Testing
         state.showDisclosure = { asked += 1 }
         state.connect()
         #expect(asked == 0 && !state.needsDisclosure)
-        state.voiceEngine = .openai
-        state.consent = Disclosure.Consent(accepted: ["somebody else"])
-        state.connect()
+        state.connected(["speech": "OpenAI"])
         #expect(asked == 1 && state.needsDisclosure && state.session == nil)
     }
 
@@ -147,6 +145,13 @@ import Testing
         // Who had agreed before is seen from the start on. A new company alone shuts nothing on this Mac, but it gets no session.
         state.consent = Disclosure.Consent()
         #expect(told == [true, false])
+    }
+
+    @Test func anInjectedPressCannotGiveScreenAccess() {
+        let (state, started) = newPerson()
+        state.pressedByAnAI = { true }
+        state.letAIsSee(true)
+        #expect(state.consent.accepted == nil && started().isEmpty)
     }
 
     /// The service that ran with the person's keys ends with their yes, and one without any takes its place.
@@ -287,11 +292,9 @@ import Testing
     @Test func aSessionWithoutCaptureCapturesNothing() {
         var base = SessionConfig()
         (base.captureEnabled, base.inputTap, base.flyToTargets, base.speakLive) = (true, true, true, true)
-        base.speechKey = { "not-a-key" }
         let quiet = AppState.withoutCapture(base)
         #expect(!quiet.captureEnabled && quiet.blankFrames, "plain gray frames, and no Screen Recording")
         #expect(!quiet.inputTap && !quiet.flyToTargets && !quiet.speakLive)
-        #expect(quiet.speech == nil && quiet.speechKey() == nil)
     }
 
     // MARK: The first minute on this computer

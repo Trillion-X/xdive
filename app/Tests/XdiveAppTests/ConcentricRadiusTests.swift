@@ -164,7 +164,7 @@ import XdiveCore
         defer { store.removePersistentDomain(forName: suite) }
 
         let state = AppState(store: store)
-        let w = AppWindows.make("settings", state: state)
+        let w = AppWindows.settings(state: state)
         w.isReleasedWhenClosed = false
         defer { w.orderOut(nil) }
 

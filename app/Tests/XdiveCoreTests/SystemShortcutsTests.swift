@@ -72,14 +72,14 @@ final class MemoryDefaults: UserDefaults {
         withSuite { d in
             var old = CompanionSettings()
             old.talk = controlSpace
-            old.memoryEnabled = false
+            old.microphoneUID = "USB-1"
             old.save(to: d)
 
             let first = CompanionSettings.load(from: d, symbolicHotKeys: nil, keyboardSources: 5)
             #expect(!first.moved)
             #expect(first.settings.talk == Shortcut.defaultTalk)
             #expect(first.settings.talk.display == "⌃⌥")
-            #expect(first.settings.memoryEnabled == false)  // the rest of the settings are kept
+            #expect(first.settings.microphoneUID == "USB-1")  // the rest of the settings are kept
             #expect(CompanionSettings.load(from: d).talk == Shortcut.defaultTalk)  // saved
             #expect(d.bool(forKey: CompanionSettings.talkMigratedToControlOptionKey))
 

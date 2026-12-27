@@ -17,71 +17,6 @@ import XdiveCore
 // MARK: - Plain-English Open-DATA Label Formatters (ZERO Closed Enums)
 
 enum MultimodalGazeLabels {
-    private static let knownActionLabels: [String: String] = [
-        "pointer.click_at_gaze": "Click where you look",
-        "pointer.double_click_at_gaze": "Double-click where you look",
-        "pointer.secondary_click_at_gaze": "Right-click where you look",
-        "pointer.secondary_click": "Right-click",
-        "pointer.scroll": "Scroll",
-        "pointer.down": "Press pointer",
-        "pointer.drag": "Drag pointer",
-        "pointer.up": "Release pointer",
-        "pointer.primary_engage": "Primary click or drag",
-        "decision.approve": "Approve prompt",
-        "decision.confirm": "Confirm prompt",
-        "decision.dismiss": "Dismiss prompt",
-        "decision.focus": "Focus prompt",
-        "decision.cycle": "Next prompt",
-        "gaze_cursor.toggle_visibility": "Show or hide eye pointer",
-        "gaze_speech.resolve_and_focus": "Focus what you look at",
-        "control.emergency_stop": "Stop everything",
-        "tracking.toggle_pause": "Pause or resume tracking",
-        "cursor.grab_actor": "Grab teammate pointer",
-        "space_layer.cycle_lens": "Switch layer view",
-        "attention.point_focus": "Point and focus",
-        "talk.toggle": "Toggle push-to-talk",
-        "coordinator.focus": "Focus Coordinator",
-        "audio.mute_all": "Mute all audio",
-        "canvas.pan": "Pan canvas",
-        "canvas.zoom": "Zoom canvas",
-        "canvas.focus": "Focus canvas item",
-        "canvas.fit_view": "Fit canvas to view",
-        "canvas.stop_pan": "Stop panning",
-        "viewport.steer": "Steer view",
-        "viewport_3d.steer": "Steer view",
-        "viewport_3d.zoom": "Zoom 3D view",
-        "viewport_3d.aim": "Aim 3D view",
-        "viewport_3d.reset_camera": "Reset 3D camera",
-        "viewport_3d.stop": "Stop 3D motion",
-        "viewport_3d.throttle_or_orbit": "Orbit 3D view",
-    ]
-
-    static func actionLabel(for rawAction: String) -> String {
-        let trimmed = rawAction.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "Custom action" }
-        let normalized = trimmed.lowercased()
-        if let known = knownActionLabels[normalized] {
-            return known
-        }
-        var parts = trimmed
-            .split(whereSeparator: { $0 == "." || $0 == ":" })
-            .map { segment -> String in
-                segment
-                    .replacingOccurrences(of: "_", with: " ")
-                    .replacingOccurrences(of: "-", with: " ")
-                    .split(whereSeparator: \.isWhitespace)
-                    .joined(separator: " ")
-            }
-            .filter { !$0.isEmpty }
-        if parts.count > 1,
-           let first = parts.first?.lowercased(),
-           first == "custom" || first == "action" {
-            parts.removeFirst()
-        }
-        let formatted = parts.map { sentenceCase($0) }.joined(separator: " · ")
-        return formatted.isEmpty ? "Custom action" : formatted
-    }
-
     static func skinLabel(for skin: GazeCursorSkinOption) -> String {
         switch skin.id.lowercased() {
         case "reticle": return "Crosshairs"
@@ -102,11 +37,6 @@ enum MultimodalGazeLabels {
     static func calibrationSummary(for receipt: GazeCalibrationReceipt) -> String {
         let off = "Calibrated · off by about \(Int(receipt.meanErrorPx.rounded())) px"
         return receipt.canClick ? off : off + ", too far to click with your eyes"
-    }
-
-    private static func sentenceCase(_ raw: String) -> String {
-        guard let first = raw.first else { return raw }
-        return String(first).uppercased() + raw.dropFirst()
     }
 }
 
@@ -149,7 +79,6 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     @Published var handGesturesEnabled: Bool = false
 
     let gazeState: GazeCursorState
-    let cameraBus: SharedCameraBus
     let visionTracker: VisionMultimodalTracker
     private let gesturesFileURL: URL
     private let gazeCursorFileURL: URL
@@ -164,19 +93,29 @@ final class MultimodalGazeGesturesStore: ObservableObject {
 
     init(
         gazeState: GazeCursorState? = nil,
+        visionTracker: VisionMultimodalTracker? = nil,
         gesturesFileURL: URL? = nil,
         gazeCursorFileURL: URL? = nil,
         cameraBusFileURL: URL? = nil
     ) {
         self.gazeState = gazeState ?? .shared
+        self.visionTracker = visionTracker ?? .shared
         self.gesturesFileURL = gesturesFileURL ?? Self.homeURL(Self.gazeGesturesRelativePath)
         self.gazeCursorFileURL = gazeCursorFileURL ?? Self.homeURL(Self.gazeCursorRelativePath)
         self.cameraBusFileURL = cameraBusFileURL ?? Self.homeURL(Self.cameraBusRelativePath)
-        let initialCamCfg = Self.loadCameraBusConfig(from: self.cameraBusFileURL)
-        self.cameraConfig = initialCamCfg
-        self.cameraBus = SharedCameraBus(config: initialCamCfg)
-        self.visionTracker = VisionMultimodalTracker.shared
+        self.cameraConfig = Self.loadCameraBusConfig(from: self.cameraBusFileURL)
+        self.visionTracker.useCamera(cameraConfig)
         loadSaved()
+    }
+
+    /// xdive has started: a switch that was left on does its work again. It never brings up macOS's question by itself.
+    func goOn() {
+        guard gazeState.gazeEnabled || handGesturesEnabled, visionTracker.permission() == .authorized else { return }
+        syncCamera()
+    }
+
+    private func syncCamera() {
+        visionTracker.syncWithPreferences(gazeEnabled: gazeState.gazeEnabled, handEnabled: handGesturesEnabled)
     }
 
     /// Reads the saved choices again, since other tools write them too, then the cameras.
@@ -209,14 +148,15 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     func setHandGesturesEnabled(_ enabled: Bool) {
         handGesturesEnabled = enabled
         saveGazeCursorStateToDisk()
-        visionTracker.syncWithPreferences(gazeEnabled: gazeState.gazeEnabled, handEnabled: enabled)
+        syncCamera()
     }
 
     /// macOS can take most of a second to list the cameras, so it is never asked on the main thread.
     func refreshCameras() async {
-        let cameraBus = cameraBus
+        let leftOut = cameraConfig.excludeDevicePatterns
         (cameraAuthStatus, discoveredCameras) = await Task.detached {
-            (AVCaptureDevice.authorizationStatus(for: .video), cameraBus.listAllDevicesWithSafety())
+            (AVCaptureDevice.authorizationStatus(for: .video),
+             CameraDeviceSelector.discoverSystemDevices().map { ($0, CameraDeviceSelector.isExcluded($0, patterns: leftOut)) })
         }.value
     }
 
@@ -240,7 +180,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         var next = cameraConfig
         next.preferredDeviceUID = uid
         cameraConfig = next
-        try? cameraBus.updateConfig(next)
+        visionTracker.useCamera(next)
         saveCameraBusConfig(next)
         Task { await refreshCameras() }
     }
@@ -248,7 +188,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     func setGazeEnabled(_ enabled: Bool) {
         gazeState.gazeEnabled = enabled
         saveGazeCursorStateToDisk()
-        visionTracker.syncWithPreferences(gazeEnabled: enabled, handEnabled: handGesturesEnabled)
+        syncCamera()
     }
 
     func setShowGazeCursor(_ show: Bool) {
@@ -296,7 +236,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         }
         syncVisionBindings()
         saveDetectorsToDisk()
-        statusNote = "Added \(count)-blink action: \(MultimodalGazeLabels.actionLabel(for: action))"
+        statusNote = "Added \(count)-blink action: \(TriggerAction.name(of: action))"
     }
 
     func startQuickCalibration() {
@@ -409,7 +349,8 @@ final class MultimodalGazeGesturesStore: ObservableObject {
                 }
             }
         }
-        detectors = rows
+        // The shared file also names gestures no xdive can see yet. A switch for one would do nothing.
+        detectors = rows.filter { VisionMultimodalTracker.sees.contains($0.evaluator) }
     }
 
     private func saveDetectorsToDisk() {
@@ -633,7 +574,7 @@ struct MultimodalGazeGesturesSection: View {
             ForEach(store.detectors) { det in
                 SettingsToggleRow(
                     title: det.label,
-                    subtitle: MultimodalGazeLabels.actionLabel(for: det.action),
+                    subtitle: TriggerAction.name(of: det.action),
                     isOn: Binding(
                         get: { det.enabled },
                         set: { store.toggleDetector(id: det.id, enabled: $0) }
@@ -650,9 +591,13 @@ struct MultimodalGazeGesturesSection: View {
                             valueText: "\(store.customBlinkCount)×",
                             accessibilityLabel: "Blink count"
                         )
-                        ScreenLookTextField(
-                            placeholder: "Action (e.g. Confirm prompt)",
-                            text: $store.customBlinkAction
+                        ScreenLookDropdown(
+                            selection: $store.customBlinkAction,
+                            options: TriggerAction.options(now: store.customBlinkAction),
+                            placeholder: "What happens",
+                            maxWidth: .infinity,
+                            popoverMinWidth: 280,
+                            accessibilityLabel: "What happens"
                         )
                         ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                             showingAddBlinkForm = false
@@ -662,6 +607,7 @@ struct MultimodalGazeGesturesSection: View {
                             store.customBlinkAction = ""
                             showingAddBlinkForm = false
                         }
+                        .disabled(store.customBlinkAction.isEmpty)
                     }
                 }
                 .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)

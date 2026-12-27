@@ -10,30 +10,14 @@ import struct XdiveRoomKit.RoomFragmentLink
 import class XdiveRoomKit.RoomItemReporter
 import struct XdiveRoomKit.SharedSurface
 
-// MARK: - Universal Actor Access Rule (Aligned with `tools/share-live-screens-and-surfaces` + `surface-policies.json`)
+// MARK: - Who is let in
 
-/// Who a custom access rule applies to: any individual (person or AI), any group/team, or anyone.
-enum ShareAudienceKind: String, CaseIterable, Equatable, Sendable {
-    case actor = "actor"
-    case group = "group"
-    case anyone = "anyone"
-
-    var label: String {
-        switch self {
-        case .actor: return "Individual"
-        case .group: return "Group"
-        case .anyone: return "Anyone"
-        }
-    }
-}
-
-/// One custom access rule: every actor (person, AI, group, script) uses the exact same record shape.
-/// Everyone sees the same shared screen; `capabilities` and `endRuleID` come from `sharing-grants-schema.json`.
+/// Somebody with a link of their own: a person, an AI or a group, all the same. Everyone sees the same shared screen.
+/// `capabilities` and `endRuleID` come from `sharing-grants-schema.json`.
 struct ActorShareGrant: Identifiable, Equatable, Sendable {
     var id: String { principal }
     var principal: String
     var displayName: String
-    var audienceKind: ShareAudienceKind = .actor
     var provider: String?
     var capabilities: Set<String>
     var endRuleID: String
@@ -64,11 +48,13 @@ final class LiveSurfaceShareController: ObservableObject {
     typealias Transport = (_ payload: [String: Any]) async throws -> [String: Any]
     typealias URLOpener = (_ url: URL) -> Bool
 
-    static let autoRouteID = "auto"
+    static let loopbackRefusalCopy = "Nobody can open the link yet. Check your internet, then try again."
+    static let ownServerKey = "shareOwnServer"
+    static let globalLiveCopy = "Anyone with the link can join"
+    static let lanOnlyCopy = "Only people on your Wi-Fi can open the link"
 
-    static let loopbackRefusalCopy = "This Mac only — connect internet relay to share remotely"
-    static let globalLiveCopy = "Live • Anyone with link can join"
-    static let lanOnlyCopy = "Same Wi-Fi only — teammates outside your network cannot open this link"
+    /// Everybody with the link, in place of one person's id.
+    static let everybody = "link"
 
     let policyRegistry: SharingPolicyRegistry
     let videoSender: RoomVideoSender
@@ -87,19 +73,18 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published var reachScope: String = "global"
     /// Gate H1: hard-false when loopback or unverified; blocks default `"Copy link"`.
     @Published var allowDefaultCopyLink: Bool = true
-    /// Active DATA route ID from `share-transports.json`.
-    @Published var activeTransportID: String?
     /// Plain-language status shown on the default surface (zero networking jargon).
     @Published var plainReachStatus: String = LiveSurfaceShareController.globalLiveCopy
-    /// Selected connection route inside the collapsed `Advanced: Connection route` disclosure (`"auto"` or DATA route ID).
-    @Published var selectedRouteID: String = LiveSurfaceShareController.autoRouteID
-    /// User-supplied custom self-hosted HTTPS relay URL (Free Trillion independence).
-    @Published var customRelayURL: String = ""
-    /// Open-DATA routes loaded from `share-transports.json` (and optionally refreshed by daemon).
-    @Published var availableRoutes: [ShareTransportRouteDefinition] = []
-    /// Collapsed by default so default Settings > Sharing shows zero technical route labels.
-    @Published var isAdvancedRouteExpanded: Bool = false
-    @Published var routeTestStatus: String?
+    /// The person's own server for share links, kept on this Mac. Empty: links go through xDive's.
+    @Published var ownServer: String {
+        didSet {
+            guard ownServer != oldValue else { return }
+            defaults.set(ownServer, forKey: Self.ownServerKey)
+            serverNote = nil
+        }
+    }
+    /// What that server said when it was asked.
+    @Published private(set) var serverNote: (words: String, isProblem: Bool)?
     @Published var isStreamingMedia: Bool = false
     /// Apps kept out of a whole-screen share, by bundle id, with their names. Remembered on this Mac.
     @Published var keptOutApps: [String: String] = ScreenKeepOutStore.load() {
@@ -129,10 +114,8 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published var windowChoices: [ActorSurfaceWindowCandidate] = []
     /// When it ends (`never`, `1h`, `8h`).
     @Published var selectedEndRuleID: String
-    /// Custom per-person, per-group, or everyone rules.
+    /// Those with a link of their own.
     @Published var actorGrants: [ActorShareGrant] = []
-    @Published var isAddingActor: Bool = false
-    @Published var draftAudienceKind: ShareAudienceKind = .actor
     @Published var draftActorName: String = ""
     @Published var draftActorEndRuleID: String = "never"
     @Published var copiedTargetID: String?
@@ -144,6 +127,10 @@ final class LiveSurfaceShareController: ObservableObject {
         }
     }
     @Published var statusNote: String?
+    /// What didn't work about somebody's access. What did can be seen in the list.
+    @Published private(set) var accessNote: String?
+    /// When the link stops working by itself.
+    @Published private(set) var endsAt: Date?
     @Published var joinError: String?
     /// This Mac is in somebody else's room.
     @Published private(set) var isInFriendsRoom = false
@@ -154,8 +141,11 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published private(set) var isTalking = false { didSet { appState?.isHeardInRoom = isTalking } }
     /// This Mac's own screen in a friend's room, by surface id.
     @Published private(set) var sharedInRoom: String?
+    /// The share that is starting there. It can take a few seconds: a second press starts nothing more, and leaving the room ends it.
+    @Published private(set) var startingInRoom: UUID?
     private let mayHearMe: @MainActor () async -> Bool
     private let openWindows: @MainActor () async -> [ActorSurfaceWindowCandidate]
+    private let openApps: @MainActor () async -> ScreenKeepOutSnapshot
 
     func clearJoinError() {
         if joinError != nil {
@@ -165,6 +155,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
     private weak var appState: AppState?
     private let customTransport: Transport?
+    private let defaults: UserDefaults
     private let openURL: URLOpener
     private var activeSignalOrigin: String?
     private var activeHostToken: String?
@@ -183,7 +174,7 @@ final class LiveSurfaceShareController: ObservableObject {
     /// What the waiting link was made for.
     private var linkChoices: [String] = []
     private var choices: [String] {
-        [selectedScopeID, selectedScopeTarget, selectedEndRuleID, selectedRouteID, customRelayURL] + masterCapabilities.sorted()
+        [selectedScopeID, selectedScopeTarget, selectedEndRuleID, ownServer] + masterCapabilities.sorted()
     }
 
     init(
@@ -193,15 +184,19 @@ final class LiveSurfaceShareController: ObservableObject {
         guestRoom: RoomVideoSender? = nil,
         mayHearMe: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
         openWindows: @escaping @MainActor () async -> [ActorSurfaceWindowCandidate] = { await ScreenCaptureKitSurfaceBackend.shared.listWindowCandidates() },
+        openApps: @escaping @MainActor () async -> ScreenKeepOutSnapshot = { await ScreenCaptureKitSurfaceBackend.shared.keepOutCatalog() },
         transport: Transport? = nil,
+        defaults: UserDefaults = .standard,
         openURL: @escaping URLOpener = { NSWorkspace.shared.open($0) }
     ) {
         self.appState = appState
+        self.defaults = defaults
+        self.ownServer = defaults.string(forKey: Self.ownServerKey) ?? ""
         self.policyRegistry = policyRegistry
         self.guestRoom = guestRoom ?? RoomVideoSender(
             guestKeys: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-guest-keys"))
         self.mayHearMe = mayHearMe
-        self.openWindows = openWindows
+        (self.openWindows, self.openApps) = (openWindows, openApps)
         self.videoSender = videoSender ?? RoomVideoSender(
             personKeyFile: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-person-key.json"))
         // Every sender gets the room's bitrate ceiling, so nothing runs at WebRTC's default.
@@ -211,7 +206,6 @@ final class LiveSurfaceShareController: ObservableObject {
         self.masterCapabilities = policyRegistry.defaultCapabilityIDs
         self.selectedScopeID = policyRegistry.scopes.first?.id ?? "entire_screen"
         self.selectedEndRuleID = policyRegistry.endRules.first?.id ?? "never"
-        self.availableRoutes = policyRegistry.transportRoutes
         // Room messages and surface updates go to the daemon through the same call as every other operation.
         self.videoSender.daemon = { [weak self] payload in
             _ = try? await self?.send(payload)
@@ -249,17 +243,28 @@ final class LiveSurfaceShareController: ObservableObject {
         return "Copy link"
     }
 
-    var selectedRouteNeedsCustomOrigin: Bool {
-        if selectedRouteID == "custom_self_hosted_relay" { return true }
-        return availableRoutes.first(where: { $0.id == selectedRouteID })?.userEditableOrigin == true
+    /// Their own server's address, or nil when links go through xDive's.
+    private var ownAddress: String? {
+        let typed = ownServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed.isEmpty ? nil : typed.contains("://") ? typed : "https://\(typed)"
     }
 
-    func plainScopeLabel(for scopeID: String) -> String {
-        switch scopeID {
-        case "global": return "Global internet"
-        case "lan": return "Same Wi-Fi only"
-        case "loopback": return "This Mac only"
-        default: return policyRegistry.reachScopeDefinition(for: scopeID).label
+    private var ownName: String? { ownAddress.map { URL(string: $0)?.host ?? $0 } }
+
+    /// Why nobody can open the link. When somebody's own server doesn't answer, no other takes its place.
+    var refusal: String {
+        ownName.map { "\($0) doesn't answer. Check the address of your server, then try again." } ?? Self.loopbackRefusalCopy
+    }
+
+    /// Asks their own server whether it's there.
+    func askOwnServer() async {
+        guard let ownAddress, let ownName else { return }
+        let reply = try? await send(["op": "surface_routes", "custom_origin": ownAddress, "force_probe": true])
+        guard ownAddress == self.ownAddress else { return } // typed on meanwhile
+        serverNote = switch (reply?["reach_scope"] as? String).map({ $0 != "loopback" }) {
+        case true?: ("\(ownName) answers.", false)
+        case false?: ("\(ownName) doesn't answer. Check the address.", true)
+        case nil: ("Couldn't ask \(ownName). Make sure xdive is connected.", true)
         }
     }
 
@@ -305,10 +310,6 @@ final class LiveSurfaceShareController: ObservableObject {
     }
 
     /// Everyone with a link can see the screen, so that is not a choice.
-    var availableCapabilities: [SharingCapabilityDefinition] {
-        policyRegistry.capabilities.filter { $0.id != "can_view_stream" }
-    }
-
     var availableScopes: [SharingScopeDefinition] { policyRegistry.scopes }
 
     var availableEndRules: [SharingEndRuleDefinition] { policyRegistry.endRules }
@@ -361,7 +362,7 @@ final class LiveSurfaceShareController: ObservableObject {
         if selectedScopeID == "window", let window = windowChoices.first(where: { String($0.windowID) == selectedScopeTarget }) {
             return window.title.isEmpty ? window.appName : "\(window.appName): \(window.title)"
         }
-        return selectedScopeTarget.isEmpty ? "The screen" : selectedScopeTarget
+        return selectedScopeTarget.isEmpty ? "Your screen" : selectedScopeTarget
     }
 
     var availableDisplayNames: [String] {
@@ -369,9 +370,22 @@ final class LiveSurfaceShareController: ObservableObject {
         return names.isEmpty ? ["Main Display"] : names
     }
 
-    func endRuleLabel(for endRuleID: String) -> String {
-        let rule = availableEndRules.first { $0.id == endRuleID }
-        return (endRuleID == "never" ? rule?.label : rule?.shortLabel) ?? "Until stopped"
+    /// How long somebody's own link works, if it ends by itself.
+    func howLong(_ grant: ActorShareGrant) -> String? {
+        availableEndRules.first { $0.id == grant.endRuleID && $0.ttlSeconds != nil }.map { "For \($0.shortLabel)" }
+    }
+
+    /// Who can join, and until when if a time was picked.
+    var liveStatus: String {
+        guard reachScope == "global", activeEndRuleDefinition.ttlSeconds != nil, let endsAt else { return plainReachStatus }
+        return "\(plainReachStatus) until \(endsAt.formatted(date: .omitted, time: .shortened))"
+    }
+
+    /// What is kept out of the picture, by name.
+    var keptOutNames: [String] {
+        keepOutRows.flatMap { app in
+            isKeptOut(app) ? [app.name] : app.windows.filter { keptOutWindowIDs.contains($0.windowID) }.map { $0.title.isEmpty ? app.name : $0.title }
+        }
     }
 
     private var hostActorID: String {
@@ -431,25 +445,27 @@ final class LiveSurfaceShareController: ObservableObject {
     }
 
     func refreshKeepOutRows() async {
-        openKeepOut = await ScreenCaptureKitSurfaceBackend.shared.keepOutCatalog()
+        openKeepOut = await openApps()
     }
 
-    func toggleMasterCapability(_ capabilityID: String) async {
-        let before = masterCapabilities
-        masterCapabilities.formSymmetricDifference([capabilityID])
-        guard isSharing else { return }
-        if await !changeAccess(of: "link", to: masterCapabilities) { masterCapabilities = before }
+    /// What everybody with the link may do, or one person.
+    func capabilities(of principal: String) -> Set<String>? {
+        principal == Self.everybody ? masterCapabilities : actorGrants.first { $0.principal == principal }?.capabilities
     }
 
-    func toggleActorCapability(_ capabilityID: String, for principal: String) async {
-        guard let idx = actorGrants.firstIndex(where: { $0.principal == principal }) else { return }
-        let before = actorGrants[idx].capabilities
-        actorGrants[idx].capabilities.formSymmetricDifference([capabilityID])
-        guard isSharing else { return }
-        if await !changeAccess(of: principal, to: actorGrants[idx].capabilities),
-           let idx = actorGrants.firstIndex(where: { $0.principal == principal }) {
-            actorGrants[idx].capabilities = before
-        }
+    private func set(_ capabilities: Set<String>, for principal: String) {
+        if principal == Self.everybody { return masterCapabilities = capabilities }
+        guard let nth = actorGrants.firstIndex(where: { $0.principal == principal }) else { return }
+        actorGrants[nth].capabilities = capabilities
+    }
+
+    /// Somebody may do this, and everything that is less than it.
+    func allow(_ capabilityID: String, for principal: String) async {
+        let wanted = policyRegistry.capabilityIDs(upTo: capabilityID)
+        guard let before = capabilities(of: principal), before != wanted else { return }
+        set(wanted, for: principal)
+        guard isSharing, await !changeAccess(of: principal, to: wanted) else { return }
+        set(before, for: principal)
     }
 
     /// Changes what a link that is already out may do. The link stays the same.
@@ -461,38 +477,29 @@ final class LiveSurfaceShareController: ObservableObject {
         ]
         let reply = try? await send(request)
         let changed = reply?["ok"] as? Bool == true
-        statusNote = changed ? nil : "Couldn't change that. Try again."
+        accessNote = changed ? nil : "Couldn't change that. Try again."
         return changed
     }
 
     @discardableResult
     func addActorGrant(
         name rawName: String,
-        audienceKind: ShareAudienceKind = .actor,
         endRuleID: String? = nil,
         capabilities: Set<String>? = nil
     ) async -> ActorShareGrant? {
-        let cleaned = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let display: String
-        if audienceKind == .anyone {
-            display = cleaned.isEmpty ? "Anyone" : cleaned
-        } else {
-            guard !cleaned.isEmpty else { return nil }
-            display = cleaned
-        }
+        let display = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !display.isEmpty else { return nil }
         let slug = display
             .lowercased()
             .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        let prefix = audienceKind == .group ? "group" : (audienceKind == .anyone ? "anyone" : "actor")
-        let principal = "\(prefix):\(slug.isEmpty ? UUID().uuidString.prefix(6).lowercased() : slug)"
+        let principal = "actor:\(slug.isEmpty ? UUID().uuidString.prefix(6).lowercased() : slug)"
         let resolvedEndRule = endRuleID ?? selectedEndRuleID
         let resolvedCaps = capabilities ?? masterCapabilities
 
         var rule = ActorShareGrant(
             principal: principal,
             displayName: display,
-            audienceKind: audienceKind,
             provider: nil,
             capabilities: resolvedCaps,
             endRuleID: resolvedEndRule,
@@ -501,7 +508,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
         if isSharing {
             guard let link = await invite(rule) else {
-                statusNote = "Couldn't add \(display). Try again."
+                accessNote = "Couldn't add \(display). Try again."
                 return nil
             }
             rule.joinURL = link
@@ -510,8 +517,7 @@ final class LiveSurfaceShareController: ObservableObject {
         actorGrants.removeAll { $0.principal == rule.principal }
         actorGrants.append(rule)
         draftActorName = ""
-        isAddingActor = false
-        statusNote = "Added access for \(display)."
+        accessNote = nil
         return rule
     }
 
@@ -521,12 +527,12 @@ final class LiveSurfaceShareController: ObservableObject {
         if isSharing {
             let request = ["op": "share_revoke", "target_type": "surface-room", "actor_id": principal]
             guard let reply = try? await send(request), reply["ok"] as? Bool == true else {
-                statusNote = "\(rule.displayName) still has access. Try again, or stop sharing."
+                accessNote = "\(rule.displayName) still has access. Try again, or stop sharing."
                 return
             }
         }
         actorGrants.removeAll { $0.principal == principal }
-        statusNote = "Stopped access for \(rule.displayName)."
+        accessNote = nil
     }
 
     /// Makes a person's own link, or returns nil when that failed.
@@ -534,7 +540,7 @@ final class LiveSurfaceShareController: ObservableObject {
         var request: [String: Any] = [
             "op": "surface_join",
             "actor_id": rule.principal,
-            "actor_kind": rule.audienceKind.rawValue,
+            "actor_kind": "actor",
             "acl_mode": policyRegistry.wireACLMode(for: rule.capabilities),
         ]
         request["ttl_seconds"] = seconds(for: rule.endRuleID)
@@ -561,13 +567,7 @@ final class LiveSurfaceShareController: ObservableObject {
             if forceProbe {
                 payload["force_probe"] = true
             }
-            if selectedRouteID != Self.autoRouteID {
-                payload["preferred_route_id"] = selectedRouteID
-            }
-            let trimmedCustom = customRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedCustom.isEmpty {
-                payload["custom_origin"] = trimmedCustom
-            }
+            if let ownAddress { payload["custom_origin"] = ownAddress }
             let reply = try await send(payload)
             isOffline = false
             applyListState(reply)
@@ -605,7 +605,7 @@ final class LiveSurfaceShareController: ObservableObject {
             return false
         }
         isBusy = true
-        statusNote = nil
+        (statusNote, accessNote) = (nil, nil)
         defer { isBusy = false }
 
         if isLinkOnly, let roomID {
@@ -640,27 +640,18 @@ final class LiveSurfaceShareController: ObservableObject {
         if forceProbe {
             payload["force_probe"] = true
         }
-        if selectedRouteID != Self.autoRouteID {
-            payload["preferred_route_id"] = selectedRouteID
-        }
-        let trimmedCustom = customRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedCustom.isEmpty {
-            payload["custom_origin"] = trimmedCustom
-        }
+        if let ownAddress { payload["custom_origin"] = ownAddress }
         do {
             let reply = try await send(payload)
             isOffline = false
             applyShareReply(reply)
             isLinkOnly = linkOnly && isSharing
             linkChoices = madeFor
-            if isSharing {
-                statusNote = isLoopbackRefused ? Self.loopbackRefusalCopy : plainReachStatus
-            }
             let grantsToSync = actorGrants
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 for rule in grantsToSync where await self.invite(rule) == nil {
-                    self.statusNote = "Couldn't make a link for \(rule.displayName)."
+                    self.accessNote = "Couldn't make a link for \(rule.displayName)."
                 }
                 if !self.isLinkOnly { await self.startMediaProducerIfReady() }
             }
@@ -680,37 +671,6 @@ final class LiveSurfaceShareController: ObservableObject {
         }
         await refresh(forceProbe: true)
         return !isLoopbackRefused
-    }
-
-    /// Probes the selected connection route inside the collapsed Advanced disclosure.
-    func testSelectedRoute() async {
-        routeTestStatus = "Checking…"
-        var payload: [String: Any] = [
-            "op": "surface_routes",
-            "force_probe": true,
-        ]
-        if selectedRouteID != Self.autoRouteID {
-            payload["preferred_route_id"] = selectedRouteID
-        }
-        let trimmedCustom = customRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedCustom.isEmpty {
-            payload["custom_origin"] = trimmedCustom
-        }
-        do {
-            let reply = try await send(payload)
-            updateAvailableRoutes(from: reply)
-            let scope = (reply["reach_scope"] as? String) ?? "loopback"
-            let allowCopy = (reply["allow_default_copy_link"] as? Bool) ?? (scope != "loopback")
-            if scope == "global" && allowCopy {
-                routeTestStatus = "Reachable · Global internet"
-            } else if scope == "lan" {
-                routeTestStatus = "Reachable · Same Wi-Fi only"
-            } else {
-                routeTestStatus = "Unavailable · This Mac only"
-            }
-        } catch {
-            routeTestStatus = "Unavailable"
-        }
     }
 
     private var isStopping = false
@@ -753,13 +713,12 @@ final class LiveSurfaceShareController: ObservableObject {
             shareLink = nil
             reachScope = "global"
             allowDefaultCopyLink = true
-            activeTransportID = nil
             plainReachStatus = Self.globalLiveCopy
             for idx in actorGrants.indices {
                 actorGrants[idx].joinURL = nil
             }
             copiedTargetID = nil
-            statusNote = "Sharing stopped."
+            (statusNote, accessNote, endsAt) = (nil, nil, nil)
             return true
         } catch {
             statusNote = Self.stillOpen
@@ -866,17 +825,21 @@ final class LiveSurfaceShareController: ObservableObject {
         ) { [weak self] why in
             guard let self else { return }
             alsoShared.removeAll { $0.what == what }
-            alsoShareNote = switch why {
-            case RoomVideoSender.noPicture: "macOS gives no picture of \(what.name), so it isn't shared any more. Check that it's on, then add it again."
-            case ScreenCaptureKitSurfaceBackend.stoppedInMacOS: "\(what.name) isn't shared any more, because you stopped it in macOS."
-            default: "\(what.name) closed, so it isn't shared any more."
-            }
+            alsoShareNote = Self.ended(what.name, why)
         }
         // Stopped while it was starting: the engine has let go of it already.
         guard isLive else { return }
         if let id { alsoShared.append(AlsoShared(surfaceID: id, what: what)) }
         alsoShareNote = id == nil ? missing ?? "\(what.name) couldn't be shared. Is it still open?" : nil
         await refreshMoreToShare()
+    }
+
+    private static func ended(_ name: String, _ why: String) -> String {
+        switch why {
+        case RoomVideoSender.noPicture: "macOS gives no picture of \(name), so it isn't shared any more. Check that it's on, then share it again."
+        case ScreenCaptureKitSurfaceBackend.stoppedInMacOS: "\(name) isn't shared any more, because you stopped it in macOS."
+        default: "\(name) closed, so it isn't shared any more."
+        }
     }
 
     func stopAlsoSharing(_ shared: AlsoShared) async {
@@ -904,8 +867,9 @@ final class LiveSurfaceShareController: ObservableObject {
     private var saidYes: Bool { appState.map { $0.consent.accepted != nil } ?? true }
 
     private static let notYet = "Nothing was shared yet. Say yes first, then share again."
-    private static let stillOpen = "Nothing is being sent, but the link could not be closed. Press Stop sharing."
     private static let nobodySees = "Sharing stopped, because nobody can see your screen now."
+
+    private static let stillOpen = "Nothing is being sent, but the link is still open. Press Stop once more."
 
     /// Stops a share the person did not stop, and says why.
     private func endSharing(_ why: String) async {
@@ -916,7 +880,8 @@ final class LiveSurfaceShareController: ObservableObject {
     /// The relay's passes run out at this time; stop here too, so the screen says so.
     private func stopWhenItEnds(_ reply: [String: Any]) {
         endTimer?.cancel()
-        guard isSharing, let ends = (reply["ends_at_ms"] as? NSNumber)?.doubleValue else { return }
+        guard isSharing, let ends = (reply["ends_at_ms"] as? NSNumber)?.doubleValue else { return endsAt = nil }
+        endsAt = Date(timeIntervalSince1970: ends / 1000)
         let left = max(0, ends / 1000 - Date().timeIntervalSince1970)
         endTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(left))
@@ -929,12 +894,12 @@ final class LiveSurfaceShareController: ObservableObject {
     @discardableResult
     func copyLink(_ link: String?, targetID: String = "default", allowLoopbackOptIn: Bool = false) -> Bool {
         if targetID == "default" && isLoopbackRefused && !allowLoopbackOptIn {
-            statusNote = Self.loopbackRefusalCopy
+            statusNote = refusal
             return false
         }
         guard let link, !link.isEmpty else { return false }
         if !allowLoopbackOptIn && Self.classifyLinkReachScope(link) == "loopback" {
-            statusNote = Self.loopbackRefusalCopy
+            statusNote = refusal
             return false
         }
         let pb = NSPasteboard.general
@@ -970,7 +935,7 @@ final class LiveSurfaceShareController: ObservableObject {
         }
         let opened = openURL(url)
         if opened {
-            statusNote = "Opened shared screen in your browser."
+            joinNote = "It's open in your browser."
         } else {
             joinError = "Could not open that link."
         }
@@ -1032,32 +997,36 @@ final class LiveSurfaceShareController: ObservableObject {
 
     /// Shares what is chosen above in the friend's room too, or stops it. The friend's screen stays.
     func toggleSharingInRoom() async {
-        guard isInFriendsRoom else { return }
+        guard isInFriendsRoom, startingInRoom == nil else { return }
         if let id = sharedInRoom {
             guestRoom.stopSharing(id)
             sharedInRoom = nil
             return
         }
         guard mayBeSeen() else { return joinError = Self.notYet }
-        let name = ownerShareLabel
+        let name = ownerShareLabel, start = UUID()
+        startingInRoom = start
         let id = await guestRoom.share(
             scopeID: selectedScopeID, scopeTarget: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget,
             title: friendFacingTarget ?? "Screen", // never the window's own title
             keepOut: keepsOutOfWholeScreen ? keepOutInputs : ScreenKeepOutInputs()
-        ) { [weak self] _ in
+        ) { [weak self] why in
             self?.sharedInRoom = nil
-            self?.joinError = "\(name) closed, so it isn't shared any more."
+            self?.joinError = Self.ended(name, why)
         }
-        guard isInFriendsRoom else { return }
+        guard startingInRoom == start else { return }
+        startingInRoom = nil
         sharedInRoom = id
-        joinError = id != nil ? nil : !saidYes ? Self.nobodySees : guestRoom.mayPoint ? whyNothing(name)
-            : "Your link only lets you watch and listen. Ask for one that lets you join in."
+        joinError = if id != nil { nil } else if !saidYes { Self.nobodySees }
+            else if !guestRoom.ready { "The room doesn't answer. Check that you're online, then share again." }
+            else if guestRoom.mayPoint { whyNothing(name) }
+            else { "Your link only lets you watch and listen. Ask for one that lets you join in." }
     }
 
     func leaveRoom() {
         guestRoom.stop()
         isTalking = false
-        sharedInRoom = nil
+        (sharedInRoom, startingInRoom) = (nil, nil)
         appState?.actorSurfaceHub.shared = []
         isInFriendsRoom = false
         joinNote = nil
@@ -1075,40 +1044,7 @@ final class LiveSurfaceShareController: ObservableObject {
         return url
     }
 
-    private func updateAvailableRoutes(from reply: [String: Any]) {
-        guard let rawList = reply["available_routes"] as? [[String: Any]], !rawList.isEmpty else {
-            return
-        }
-        let parsed: [ShareTransportRouteDefinition] = rawList.compactMap { row in
-            guard let id = row["id"] as? String, !id.isEmpty else { return nil }
-            let existing = policyRegistry.transportRoutes.first(where: { $0.id == id })
-            return ShareTransportRouteDefinition(
-                id: id,
-                priority: (row["priority"] as? NSNumber)?.intValue ?? existing?.priority ?? 999,
-                enabled: true,
-                defaultVisible: (row["default_visible"] as? Bool) ?? existing?.defaultVisible ?? false,
-                userEditableOrigin: (row["user_editable_origin"] as? Bool) ?? existing?.userEditableOrigin ?? false,
-                reachScope: (row["effective_reach_scope"] as? String)
-                    ?? (row["configured_reach_scope"] as? String)
-                    ?? existing?.reachScope
-                    ?? "global",
-                kind: (row["kind"] as? String) ?? existing?.kind ?? "custom",
-                origin: (row["origin"] as? String) ?? existing?.origin,
-                originEnv: existing?.originEnv,
-                iceProfile: existing?.iceProfile,
-                label: (row["label"] as? String) ?? existing?.label ?? id,
-                description: (row["description"] as? String) ?? existing?.description ?? ""
-            )
-        }
-        if !parsed.isEmpty {
-            availableRoutes = parsed.sorted { $0.priority < $1.priority }
-        }
-    }
-
     private func applyReachabilityFields(from reply: [String: Any], resolvedLink: String?) {
-        updateAvailableRoutes(from: reply)
-        activeTransportID = (reply["transport_id"] as? String) ?? (reply["route_id"] as? String)
-
         let declaredScope = (reply["reach_scope"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let classifiedScope = Self.classifyLinkReachScope(resolvedLink)
 
@@ -1135,9 +1071,9 @@ final class LiveSurfaceShareController: ObservableObject {
         reachScope = effectiveScope
         allowDefaultCopyLink = effectiveAllowCopy
         if effectiveScope == "loopback" || !effectiveAllowCopy {
-            plainReachStatus = Self.loopbackRefusalCopy
+            plainReachStatus = refusal
         } else if effectiveScope == "lan" {
-            plainReachStatus = (reply["plain_status"] as? String) ?? Self.lanOnlyCopy
+            plainReachStatus = Self.lanOnlyCopy
         } else {
             plainReachStatus = Self.globalLiveCopy
         }
@@ -1221,7 +1157,6 @@ final class LiveSurfaceShareController: ObservableObject {
             roomID = nil
             hostURL = nil
             shareLink = nil
-            updateAvailableRoutes(from: reply)
         }
     }
 
@@ -1261,12 +1196,16 @@ final class LiveSurfaceShareController: ObservableObject {
     }
 
     static func previewSample(active: Bool = true) -> LiveSurfaceShareController {
-        let ctrl = LiveSurfaceShareController()
+        let apps = ScreenKeepOutSnapshot(
+            apps: [(1, "com.1password.1password", "1Password"), (2, "com.apple.Notes", "Notes"), (3, "com.apple.Safari", "Safari")].map(ScreenKeepOutApp.init),
+            windows: [(21, 2, "Plan for the week"), (31, 3, "Flights to Lisbon"), (32, 3, "Your bank")].map(ScreenKeepOutWindow.init)
+        )
+        let ctrl = LiveSurfaceShareController(openWindows: { [] }, openApps: { apps })
+        (ctrl.openKeepOut, ctrl.keptOutWindowIDs) = (apps, [32])
         ctrl.isSharing = active
         ctrl.reachScope = "global"
         ctrl.allowDefaultCopyLink = true
         ctrl.plainReachStatus = Self.globalLiveCopy
-        ctrl.activeTransportID = "managed_goxdive_rendezvous"
         ctrl.selectedScopeID = "entire_screen"
         ctrl.selectedEndRuleID = "never"
         ctrl.masterCapabilities = ["can_view_stream", "can_draw_own_layer"]
@@ -1274,16 +1213,14 @@ final class LiveSurfaceShareController: ObservableObject {
             ActorShareGrant(
                 principal: "actor:maya",
                 displayName: "Maya",
-                audienceKind: .actor,
                 provider: nil,
                 capabilities: ["can_view_stream", "can_draw_own_layer"],
                 endRuleID: "8h",
                 joinURL: active ? "https://join.goxdive.com/r/room-4821-live#t=maya-cap&k=preview-e2ee-key" : nil
             ),
             ActorShareGrant(
-                principal: "group:design-team",
+                principal: "actor:design-team",
                 displayName: "Design team",
-                audienceKind: .group,
                 provider: nil,
                 capabilities: ["can_view_stream", "can_draw_own_layer"],
                 endRuleID: "never",
@@ -1292,7 +1229,6 @@ final class LiveSurfaceShareController: ObservableObject {
             ActorShareGrant(
                 principal: "actor:ada",
                 displayName: "Ada",
-                audienceKind: .actor,
                 provider: "anthropic",
                 capabilities: ["can_view_stream", "can_draw_own_layer"],
                 endRuleID: "never",
@@ -1312,7 +1248,6 @@ final class LiveSurfaceShareController: ObservableObject {
         let ctrl = previewSample(active: true)
         ctrl.reachScope = "loopback"
         ctrl.allowDefaultCopyLink = false
-        ctrl.activeTransportID = "loopback_this_mac_only"
         ctrl.plainReachStatus = Self.loopbackRefusalCopy
         ctrl.shareLink = nil
         return ctrl
@@ -1342,20 +1277,20 @@ private enum LiveShareHelp {
         title: "When it ends",
         summary: "The link stops working at this time, or when you click Stop. No link lasts longer than 24 hours."
     )
-    static let everyoneWithLink = SettingHelpContent(
-        id: "sharing.everyone-with-link",
-        title: "Everyone with a link",
-        summary: "Default permissions for anyone who joins with your share link, unless they have a custom access rule below."
-    )
-    static let customAccess = SettingHelpContent(
-        id: "sharing.custom-access",
-        title: "Custom access",
-        summary: "Give a person, AI, or group their own link, with its own permissions and end time. Stop ends only their access."
+    static let whoCanJoin = SettingHelpContent(
+        id: "sharing.who-can-join",
+        title: "Who can join",
+        summary: "What people may do who come with your link. Whoever you add by name gets a link of their own, which you can end by itself."
     )
     static let joinShared = SettingHelpContent(
         id: "sharing.join-shared",
         title: "Join a shared screen",
         summary: "Paste a link somebody sent you. Their screen opens here, in xdive."
+    )
+    static let ownServer = SettingHelpContent(
+        id: "sharing.own-server",
+        title: "Your own server",
+        summary: "Links go through xDive's server. If you run one yourself, type its address, and they go through yours."
     )
 }
 
@@ -1366,8 +1301,8 @@ struct LiveSurfaceShareView: View {
     @ObservedWhileSeen var controller: LiveSurfaceShareController
     var onCompactTitleChange: ((Bool) -> Void)? = nil
     var staticSnapshot: Bool = false
-    @ViewState private var apps: [String] = []
-    @Environment(\.colorScheme) private var colorScheme
+    @ViewState private var showsQRCode = false
+    @ViewState private var choosesWhatToKeepOut = false
 
     init(
         state: AppState,
@@ -1402,158 +1337,102 @@ struct LiveSurfaceShareView: View {
             if !staticSnapshot && !controller.isSharing && !controller.isOffline {
                 await controller.refresh()
             }
-            if !staticSnapshot {
-                _ = await state.refreshDeviceAttention()
-            }
+            if !staticSnapshot { await state.refreshDeviceAttention() }
         }
         .onDisappear {
             controller.clearJoinError()
         }
     }
 
-    @ViewState private var showQRPopover = false
-
     @ViewBuilder
     private var sectionsContent: some View {
-        shareYourScreenSection
-        everyoneWithLinkSection
-        customAccessSection
-        spokenRepliesSection
+        shareSection
+        whoCanJoinSection
         joinSharedScreenSection
-        advancedConnectionRouteSection
+        spokenRepliesSection
+        advancedSection
     }
 
-    // MARK: - Section 1: Share + What you share + When it ends (Presets + Custom…)
+    // MARK: - Share
 
-    private var shareYourScreenSection: some View {
+    private var shareSection: some View {
         SettingsSection(title: "Share") {
-            SettingsRow(title: "Live share", help: LiveShareHelp.liveShare) {
-                if controller.isLive {
-                    HStack(spacing: ScreenLookControlMetrics.gap) {
-                        if controller.isLoopbackRefused {
-                            // Gate H1: Hard Loopback Refusal — disable/replace default "Copy link"
-                            ScreenLookTactileButton(
-                                title: "Retry connection",
-                                symbol: "arrow.clockwise",
-                                isBusy: controller.isBusy
-                            ) {
-                                Task { await controller.retryConnection() }
-                            }
-                        } else {
-                            ScreenLookTactileButton(
-                                title: controller.copiedTargetID == "default" ? "Copied" : controller.copyLinkButtonTitle,
-                                symbol: controller.copiedTargetID == "default" ? "checkmark" : "doc.on.doc",
-                                variant: .secondary,
-                                accessibilityLabelText: "Copy share link"
-                            ) {
-                                controller.copyLink(controller.shareLink, targetID: "default")
-                            }
-
-                            ScreenLookTactileButton(
-                                title: "QR",
-                                symbol: "qrcode",
-                                variant: .secondary,
-                                accessibilityLabelText: "Show phone join QR code"
-                            ) {
-                                showQRPopover.toggle()
-                            }
-                            .popover(isPresented: $showQRPopover, arrowEdge: .bottom) {
-                                ScreenOpener.open("screen:xdive/share-qr-popover") {
-                                    ShareQRCodePopoverContent(link: controller.shareLink ?? "")
-                                }
-                            }
-                        }
-
-                        ScreenLookTactileButton(
-                            title: "Stop",
-                            variant: .secondary,
-                            accessibilityLabelText: "Stop sharing"
-                        ) {
-                            Task { await controller.stopSharing() }
-                        }
-                    }
-                } else {
-                    ScreenLookTactileButton(
-                        title: controller.statusNote == AppState.noService ? "Try again" : "Start sharing",
-                        symbol: "rectangle.on.rectangle",
-                        isBusy: controller.isBusy
-                    ) {
-                        Task { await controller.startSharing() }
-                    }
-                }
-            }
-
-            if controller.isLive {
-                liveReachStatusBanner
-            } else if let note = controller.statusNote {
-                noteText(note) // why it stopped, or why it didn't start
-            }
-
-            SettingsRow(title: "What you share", help: LiveShareHelp.whatYouShare) {
-                ScreenLookSegmentedControl(
-                    selection: $controller.selectedScopeID,
-                    options: controller.availableScopes.map { ($0.id, $0.shortLabel) },
-                    accessibilityLabel: "What you share"
-                )
-                .frame(width: 316)
-            }
-            .disabled(controller.isLive)
-
-            if controller.activeScopeDefinition.needsTarget {
-                targetPickerRow.disabled(controller.isLive)
-            }
-
-            if controller.isLive { alsoShareRows }
-
-            // Only for a whole screen. It can change while the share runs, so it is not disabled when live.
-            if controller.keepsOutOfWholeScreen {
-                keepOutSection
-            }
-
-            SettingsRow(title: "When it ends", help: LiveShareHelp.whenItEnds) {
-                ScreenLookSegmentedControl(
-                    selection: $controller.selectedEndRuleID,
-                    options: controller.availableEndRules.map {
-                        ($0.id, $0.shortLabel)
-                    },
-                    accessibilityLabel: "When it ends"
-                )
-                .frame(width: 316)
-            }
-            .disabled(controller.isLive)
+            if controller.isLive { liveRows } else { startRows }
+            // Only for a whole screen. It can change while the share runs.
+            if controller.keepsOutOfWholeScreen { keepOutRow }
         }
     }
 
-    private func noteText(_ note: String) -> some View {
-        Text(note)
-            .font(T.caption)
-            .foregroundStyle(P.ink2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            .padding(.bottom, 10)
+    @ViewBuilder
+    private var startRows: some View {
+        SettingsRow(title: "Live share", help: AnyView(SettingHelpButton(LiveShareHelp.liveShare))) {
+            ScreenLookTactileButton(title: controller.statusNote == AppState.noService ? "Try again" : "Start sharing", symbol: "rectangle.on.rectangle", variant: .primary, isBusy: controller.isBusy) {
+                Task { await controller.startSharing() }
+            }
+        }
+        if let note = controller.statusNote { noteText(note) } // why it stopped, or why it didn't start
+        SettingsRow(title: "What you share", help: AnyView(SettingHelpButton(LiveShareHelp.whatYouShare))) {
+            ScreenLookSegmentedControl(
+                selection: $controller.selectedScopeID, options: controller.availableScopes.map { ($0.id, $0.shortLabel) },
+                accessibilityLabel: "What you share"
+            )
+            .frame(width: 316)
+        }
+        if controller.activeScopeDefinition.needsTarget { targetPickerRow }
+        SettingsRow(title: "When it ends", help: AnyView(SettingHelpButton(LiveShareHelp.whenItEnds))) {
+            ScreenLookSegmentedControl(
+                selection: $controller.selectedEndRuleID, options: controller.availableEndRules.map { ($0.id, $0.shortLabel) },
+                accessibilityLabel: "When it ends"
+            )
+            .frame(width: 316)
+        }
     }
 
-    /// More screens and windows in the same room, each with its own Stop.
+    /// Everything that is shared now, each with its own end.
     @ViewBuilder
-    private var alsoShareRows: some View {
+    private var liveRows: some View {
+        let isRefused = controller.isLoopbackRefused
+        SettingsRow(
+            title: controller.ownerShareLabel, subtitle: controller.liveStatus, subtitleColour: isRefused ? P.cutaway : nil,
+            leading: AnyView(Circle().fill(isRefused ? P.cutaway : controller.reachScope == "lan" ? P.hold : P.landed).frame(width: 8, height: 8).accessibilityLabel("Live"))
+        ) {
+            HStack(spacing: ScreenLookControlMetrics.gap) {
+                if isRefused {
+                    ScreenLookTactileButton(title: "Try again", symbol: "arrow.clockwise", isBusy: controller.isBusy) {
+                        Task { await controller.retryConnection() }
+                    }
+                } else {
+                    let isCopied = controller.copiedTargetID == "default"
+                    ScreenLookTactileButton(
+                        title: isCopied ? "Copied" : controller.copyLinkButtonTitle, symbol: isCopied ? "checkmark" : "link", variant: .secondary,
+                        accessibilityLabelText: "Copy share link"
+                    ) { controller.copyLink(controller.shareLink, targetID: "default") }
+                    ScreenLookTactileButton(symbol: "qrcode", variant: .secondary, tooltip: "Show the QR code") { showsQRCode.toggle() }
+                        .popover(isPresented: $showsQRCode, arrowEdge: .bottom) {
+                            ScreenOpener.open("screen:xdive/share-qr-popover") { ShareQRCodePopoverContent(link: controller.shareLink ?? "") }
+                        }
+                }
+                ScreenLookTactileButton(title: "Stop", variant: .destructive, accessibilityLabelText: "Stop sharing") {
+                    Task { await controller.stopSharing() }
+                }
+            }
+        }
+        if let note = controller.statusNote { noteText(note) }
         ForEach(controller.alsoShared) { shared in
             SettingsRow(title: shared.what.name) {
-                ScreenLookTactileButton(title: "Stop", variant: .secondary, accessibilityLabelText: "Stop sharing \(shared.what.name)") {
+                ScreenLookTactileButton(symbol: "xmark", variant: .subtle, tooltip: "Stop sharing \(shared.what.name)") {
                     Task { await controller.stopAlsoSharing(shared) }
                 }
             }
         }
         SettingsRow(title: "Also share") {
-            Picker("", selection: Binding<MoreToShare?>(
-                get: { nil },
-                set: { what in if let what { Task { await controller.alsoShare(what) } } }
-            )) {
-                Text("Pick a screen or window").tag(MoreToShare?.none)
-                ForEach(controller.moreToShare) { what in Text(what.name).tag(MoreToShare?.some(what)) }
-            }
-            .labelsHidden()
-            .frame(width: 216)
-            .accessibilityLabel("Also share")
+            ScreenLookDropdown<MoreToShare?>(
+                selection: Binding(get: { nil }, set: { what in if let what { Task { await controller.alsoShare(what) } } }),
+                options: controller.moreToShare.map {
+                    ScreenLookDropdownOption(value: $0, label: $0.name, symbol: $0.scopeID == "display" ? "display" : "macwindow")
+                },
+                placeholder: "Pick a screen or window", minWidth: 160, maxWidth: 224, accessibilityLabel: "Also share"
+            )
         }
         .task { await controller.refreshMoreToShare() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)) { _ in
@@ -1562,205 +1441,120 @@ struct LiveSurfaceShareView: View {
         if let note = controller.alsoShareNote { noteText(note) }
     }
 
-    /// "Keep out of the picture": the open apps and their windows, each with a switch.
-    private var keepOutSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if !controller.keepOutRows.isEmpty { SettingsRow(title: "Keep out of the picture", help: LiveShareHelp.keepOut) { EmptyView() } }
-            ForEach(controller.keepOutRows) { app in
-                if app.bundleID != nil {
-                    SettingsToggleRow(title: app.name, isOn: Binding(
-                        get: { controller.isKeptOut(app) },
-                        set: { controller.setKeptOutApp(app, $0) }
-                    ))
-                }
-                ForEach(app.windows) { window in
-                    SettingsToggleRow(title: window.title.isEmpty ? app.name : window.title, isOn: Binding(
-                        get: { controller.keptOutWindowIDs.contains(window.windowID) },
-                        set: { controller.setKeptOutWindow(window.windowID, $0) }
-                    ))
-                }
-            }
-        }
-        .task { await controller.refreshKeepOutRows() }
-        // Apps that open or close while the picker is showing: the list is read again.
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
-            Task { await controller.refreshKeepOutRows() }
-        }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
-            Task { await controller.refreshKeepOutRows() }
-        }
+    private func noteText(_ note: String, isProblem: Bool = false) -> some View {
+        Text(note)
+            .font(T.caption)
+            .foregroundStyle(isProblem ? P.cutaway : P.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+            .padding(.bottom, Theme.Space.s12)
     }
 
     private var targetPickerRow: some View {
-        let scope = controller.activeScopeDefinition
-        let isDisplay = scope.id == "display"
-        let isWindow = scope.id == "window"
-        let names = isDisplay ? controller.availableDisplayNames : apps.keeping(controller.selectedScopeTarget)
-        return SettingsRow(title: scope.label) {
-            Picker("", selection: $controller.selectedScopeTarget) {
-                if isWindow {
-                    // Tagged by window id: the share is of this window, never of another one from the same app.
-                    Text("Pick a window").tag("")
-                    ForEach(controller.windowChoices, id: \.windowID) { window in
-                        Text(window.title.isEmpty ? window.appName : "\(window.appName): \(window.title)")
-                            .tag(String(window.windowID))
-                    }
-                } else {
-                    Text(isDisplay ? "Pick a screen" : "Pick an app").tag("")
-                    ForEach(names, id: \.self) { Text($0).tag($0) }
-                }
+        let scope = controller.activeScopeDefinition, isDisplay = scope.id == "display"
+        // Tagged by window id: the share is of this window, never of another one from the same app.
+        let options = isDisplay
+            ? controller.availableDisplayNames.map { ScreenLookDropdownOption(value: $0, label: $0, symbol: "display") }
+            : controller.windowChoices.map {
+                ScreenLookDropdownOption(value: String($0.windowID), label: $0.title.isEmpty ? $0.appName : "\($0.appName): \($0.title)", symbol: "macwindow")
             }
-            .labelsHidden()
-            .frame(width: 216)
+        return SettingsRow(title: scope.label) {
+            ScreenLookDropdown(
+                selection: $controller.selectedScopeTarget, options: options, placeholder: isDisplay ? "Pick a display" : "Pick a window",
+                minWidth: 160, maxWidth: 224, accessibilityLabel: scope.label
+            )
             // Reloads when the scope changes too, since the row itself stays in place when going from display to window.
             .task(id: controller.selectedScopeID) { await controller.refreshWindowChoices() }
-            .refreshesWhenSeen { apps = await RunningApps.names() }
         }
     }
 
-    // MARK: - Section 2: Everyone with a link (Default Permissions)
-
-    private var everyoneWithLinkSection: some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 8),
-            GridItem(.flexible(), spacing: 8),
-        ]
-
-        return SettingsSection(title: "Everyone with a link") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 5) {
-                    Text("Default permissions")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(P.ink)
-                    SettingHelpButton(LiveShareHelp.everyoneWithLink)
-                    Spacer(minLength: 0)
+    /// One row, however many apps are open. The menu has them all, each with its windows.
+    private var keepOutRow: some View {
+        let kept = controller.keptOutNames
+        return SettingsRow(title: "Keep out of the picture", help: AnyView(SettingHelpButton(LiveShareHelp.keepOut))) {
+            ScreenLookTactileButton(
+                title: kept.isEmpty ? "Nothing" : kept.formatted(.list(type: .and)), variant: .secondary, isOpen: choosesWhatToKeepOut, opensMenu: true,
+                truncates: true, accessibilityLabelText: "Keep out of the picture"
+            ) { choosesWhatToKeepOut.toggle() }
+                .frame(maxWidth: 224, alignment: .trailing)
+                .popover(isPresented: $choosesWhatToKeepOut, arrowEdge: .bottom) {
+                    ScreenOpener.open("screen:xdive/keep-out-menu") { KeepOutMenu(controller: controller) }
                 }
+        }
+        .task { await controller.refreshKeepOutRows() }
+    }
 
-                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
-                    ForEach(controller.availableCapabilities) { cap in
-                        let enabled = controller.masterCapabilities.contains(cap.id)
-                        CapabilityToggleCell(
-                            capability: cap,
-                            enabled: enabled
-                        ) {
-                            Task { await controller.toggleMasterCapability(cap.id) }
+    // MARK: - Who can join
+
+    private var whoCanJoinSection: some View {
+        SettingsSection(title: "Who can join") {
+            SettingsRow(
+                title: "Anyone with the link", help: AnyView(SettingHelpButton(LiveShareHelp.whoCanJoin)), leading: face(symbol: "link")
+            ) { whatTheyMayDo(LiveSurfaceShareController.everybody, name: "Anyone with the link") }
+
+            ForEach(controller.actorGrants) { somebody in
+                SettingsRow(title: somebody.displayName, subtitle: controller.howLong(somebody), leading: face(of: somebody)) {
+                    HStack(spacing: ScreenLookControlMetrics.gap) {
+                        whatTheyMayDo(somebody.principal, name: somebody.displayName)
+                        if somebody.joinURL != nil, !controller.isLoopbackRefused {
+                            let isCopied = controller.copiedTargetID == somebody.principal
+                            ScreenLookTactileButton(
+                                symbol: isCopied ? "checkmark" : "link", variant: .subtle, tooltip: isCopied ? "Copied" : "Copy \(somebody.displayName)'s link"
+                            ) { controller.copyLink(somebody.joinURL, targetID: somebody.principal) }
+                        }
+                        ScreenLookTactileButton(symbol: "xmark", variant: .subtle, tooltip: "End \(somebody.displayName)'s access") {
+                            Task { await controller.stopActorGrant(somebody.principal) }
                         }
                     }
                 }
             }
-            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            .padding(.vertical, 12)
+            if let note = controller.accessNote { noteText(note, isProblem: true) }
+            addSomebodyRow
         }
     }
 
-    // MARK: - Section 3: Custom access (Who can join — Person/AI, Group, or Anyone)
-
-    private var customAccessSection: some View {
-        SettingsSection(title: "Custom access") {
-            SettingsRow(title: "Who can join", help: LiveShareHelp.customAccess) {
-                ScreenLookTactileButton(
-                    title: "Add access",
-                    symbol: "plus",
-                    variant: .secondary,
-                    accessibilityLabelText: "Add custom access"
-                ) {
-                    withAnimation(Theme.Motion.snappy) {
-                        controller.isAddingActor.toggle()
-                    }
-                }
-            }
-
-            if controller.isAddingActor {
-                ScreenOpener.open("screen:xdive/add-access-editor") { addActorFormRow }
-            }
-
-            if controller.actorGrants.isEmpty {
-                HStack(spacing: 10) {
-                    SettingsIcon(symbol: "person.2", selected: false, size: 28)
-                    Text("Everyone with a link uses the default permissions above.")
-                        .font(T.callout)
-                        .foregroundStyle(P.ink2)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-                .padding(.vertical, 14)
-            } else {
-                ForEach(controller.actorGrants) { rule in
-                    ActorAccessRuleRow(
-                        rule: rule,
-                        capabilities: controller.availableCapabilities,
-                        endLabel: controller.endRuleLabel(for: rule.endRuleID),
-                        copied: controller.copiedTargetID == rule.principal,
-                        allowCopy: !controller.isLoopbackRefused,
-                        onToggleCapability: { capID in
-                            Task { await controller.toggleActorCapability(capID, for: rule.principal) }
-                        },
-                        onCopyLink: {
-                            controller.copyLink(rule.joinURL ?? controller.shareLink, targetID: rule.principal)
-                        },
-                        onStop: {
-                            Task { await controller.stopActorGrant(rule.principal) }
-                        }
-                    )
-                }
-            }
-        }
+    /// Each one includes the ones above it, so one choice says it all.
+    private func whatTheyMayDo(_ principal: String, name: String) -> some View {
+        let registry = controller.policyRegistry
+        return ScreenLookDropdown(
+            selection: Binding(
+                get: { registry.most(of: controller.capabilities(of: principal) ?? []) },
+                set: { most in Task { await controller.allow(most, for: principal) } }
+            ),
+            options: registry.capabilities.map {
+                ScreenLookDropdownOption(value: $0.id, label: "Can \($0.shortLabel.lowercased())", subtitle: $0.requiresApproval ? "Asks you first" : nil)
+            },
+            minWidth: 112, maxWidth: 136, accessibilityLabel: "What \(name) may do"
+        )
     }
 
-    private var addActorFormRow: some View {
-        let isDark = colorScheme == .dark
-        let canAdd = controller.draftAudienceKind == .anyone
-            || !controller.draftActorName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private func face(symbol: String) -> AnyView { AnyView(SettingsIcon(symbol: symbol, selected: false, size: 24)) }
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                ScreenLookSegmentedControl(
-                    selection: Binding(
-                        get: { controller.draftAudienceKind.rawValue },
-                        set: { controller.draftAudienceKind = ShareAudienceKind(rawValue: $0) ?? .actor }
-                    ),
-                    options: ShareAudienceKind.allCases.map { ($0.rawValue, $0.label) },
-                    accessibilityLabel: "Audience type"
-                )
-                .frame(width: 230)
+    private func face(of somebody: ActorShareGrant) -> AnyView {
+        guard let provider = somebody.provider else { return face(symbol: "person.fill") }
+        return AnyView(ActorIdentityStack(actorId: somebody.displayName, size: 24, status: .idle, speechLevel: 0, provider: provider))
+    }
 
-                styledInputField(
-                    placeholder: controller.draftAudienceKind == .group
-                        ? "Group or team name"
-                        : (controller.draftAudienceKind == .anyone ? "Optional label (e.g. Guests)" : "Name"),
-                    text: $controller.draftActorName,
-                    isDark: isDark
-                )
-
-                ScreenLookTactileButton(title: "Add", variant: .secondary) {
-                    Task {
-                        await controller.addActorGrant(
-                            name: controller.draftActorName,
-                            audienceKind: controller.draftAudienceKind,
-                            endRuleID: controller.draftActorEndRuleID
-                        )
-                    }
-                }
-                .disabled(!canAdd)
-
-                ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
-                    withAnimation(Theme.Motion.snappy) {
-                        controller.draftActorName = ""
-                        controller.isAddingActor = false
-                    }
-                }
-            }
-
-            Picker("Ends", selection: $controller.draftActorEndRuleID) {
-                ForEach(controller.availableEndRules) { Text($0.shortLabel).tag($0.id) }
-            }
-            .frame(width: 170)
+    private var addSomebodyRow: some View {
+        HStack(spacing: Theme.Space.s8) {
+            ScreenLookTextField(placeholder: "Name", text: $controller.draftActorName, isStill: staticSnapshot, onSubmit: addSomebody)
+            ScreenLookDropdown(
+                selection: $controller.draftActorEndRuleID, simpleOptions: controller.availableEndRules.map { ($0.id, $0.shortLabel) },
+                minWidth: 112, maxWidth: 136, accessibilityLabel: "When their link ends"
+            )
+            ScreenLookTactileButton(title: "Add", variant: .secondary, action: addSomebody)
+                .disabled(controller.draftActorName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.bottom, 10)
+        .padding(.vertical, SettingsMetrics.rowVerticalPadding)
     }
 
-    // MARK: - Section 4: Cross-Device Continuity (Mac / Phone / Watch attention handoff)
+    private func addSomebody() {
+        Task { await controller.addActorGrant(name: controller.draftActorName, endRuleID: controller.draftActorEndRuleID) }
+    }
+
+    // MARK: - Join a shared screen
 
     private var spokenRepliesSection: some View {
         SettingsSection(title: "Spoken replies") {
@@ -1786,345 +1580,88 @@ struct LiveSurfaceShareView: View {
         }
     }
 
-    // MARK: - Section 5: Join a shared screen
-
     private var joinSharedScreenSection: some View {
-        let isDark = colorScheme == .dark
-        return SettingsSection(title: "Join a shared screen") {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    if controller.isInFriendsRoom {
+        SettingsSection(title: "Join a shared screen") {
+            if controller.isInFriendsRoom {
+                SettingsRow(title: "In a friend's room") {
+                    HStack(spacing: ScreenLookControlMetrics.gap) {
                         let isShared = controller.sharedInRoom != nil
                         ScreenLookTactileButton(
-                            title: isShared ? "Stop sharing" : "Share", variant: .secondary,
+                            title: isShared ? "Stop sharing" : "Share", variant: .secondary, isBusy: controller.startingInRoom != nil,
                             accessibilityLabelText: isShared ? "Stop sharing your screen in the room" : "Share your screen in the room"
-                        ) {
-                            Task { await controller.toggleSharingInRoom() }
-                        }
+                        ) { Task { await controller.toggleSharingInRoom() } }
                         ScreenLookTactileButton(
                             title: controller.isTalking ? "Mute" : "Talk", variant: .secondary,
                             accessibilityLabelText: controller.isTalking ? "Turn your microphone off" : "Talk to the room"
-                        ) {
-                            Task { await controller.toggleTalking() }
-                        }
-                        ScreenLookTactileButton(title: "Leave", variant: .secondary, accessibilityLabelText: "Leave the room") {
-                            controller.leaveRoom()
-                        }
-                    } else {
-                        styledInputField(
-                            placeholder: "Paste a share link",
-                            text: $controller.joinLinkDraft,
-                            isDark: isDark,
-                            onSubmit: { controller.joinSharedScreen() }
-                        )
-
-                        SettingHelpButton(LiveShareHelp.joinShared)
-
-                        ScreenLookTactileButton(
-                            title: "Join",
-                            variant: .secondary,
-                            accessibilityLabelText: "Join shared screen"
-                        ) {
-                            controller.joinSharedScreen()
-                        }
-                        .disabled(controller.joinLinkDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        ) { Task { await controller.toggleTalking() } }
+                        ScreenLookTactileButton(title: "Leave", variant: .destructive, accessibilityLabelText: "Leave the room") { controller.leaveRoom() }
                     }
                 }
-
-                if let note = controller.joinNote {
-                    Text(note)
-                        .font(T.caption)
-                        .foregroundStyle(P.ink2)
-                }
-                if let err = controller.joinError {
-                    Text(err)
-                        .font(T.caption)
-                        .foregroundStyle(P.cutaway)
-                }
-            }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            .padding(.vertical, SettingsMetrics.rowVerticalPadding)
-        }
-    }
-
-    private var liveReachStatusBanner: some View {
-        let dotColor: Color = controller.isLoopbackRefused
-            ? Color.red
-            : (controller.reachScope == "lan" ? Color.orange : Color.green)
-        let textColor: Color = controller.isLoopbackRefused ? P.cutaway : P.ink2
-
-        return HStack(spacing: 8) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 7, height: 7)
-            Text(controller.plainReachStatus)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(textColor)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.bottom, 10)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(controller.plainReachStatus)
-    }
-
-    // MARK: - Section 5: Collapsed-by-Default Advanced: Connection route (Open DATA from share-transports.json)
-
-    private var advancedConnectionRouteSection: some View {
-        let isDark = colorScheme == .dark
-        return DisclosureGroup(isExpanded: $controller.isAdvancedRouteExpanded) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text("Connection route")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(P.ink)
-                    Spacer(minLength: 8)
-                    Picker("", selection: $controller.selectedRouteID) {
-                        Text("Automatic (best available)").tag(LiveSurfaceShareController.autoRouteID)
-                        ForEach(controller.availableRoutes) { route in
-                            Text("\(route.label) · \(controller.plainScopeLabel(for: route.reachScope))")
-                                .tag(route.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 280)
-                    .accessibilityLabel("Connection route")
-                }
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Custom self-hosted HTTPS relay URL (optional)")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(P.ink2)
-                    HStack(spacing: 8) {
-                        styledInputField(
-                            placeholder: "https://share.your-domain.example",
-                            text: $controller.customRelayURL,
-                            isDark: isDark
-                        )
-                        ScreenLookTactileButton(
-                            title: "Test route",
-                            variant: .secondary,
-                            accessibilityLabelText: "Test connection route"
-                        ) {
-                            Task { await controller.testSelectedRoute() }
-                        }
-                    }
-                }
-
-                if let testStatus = controller.routeTestStatus {
-                    Text(testStatus)
-                        .font(T.caption)
-                        .foregroundStyle(P.ink2)
-                }
-            }
-            .padding(.top, 8)
-            .padding(.horizontal, 4)
-        } label: {
-            Text("Advanced: Connection route")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(P.ink2)
-        }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.vertical, 8)
-        .accessibilityLabel("Advanced: Connection route")
-    }
-
-    @ViewBuilder
-    private func styledInputField(
-        placeholder: String,
-        text: Binding<String>,
-        isDark: Bool,
-        onSubmit: (() -> Void)? = nil
-    ) -> some View {
-        Group {
-            if staticSnapshot {
-                Text(text.wrappedValue.isEmpty ? placeholder : text.wrappedValue)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(text.wrappedValue.isEmpty ? P.ink3 : P.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                TextField(placeholder, text: text)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(P.ink)
-                    .onSubmit { onSubmit?() }
+                HStack(spacing: Theme.Space.s8) {
+                    ScreenLookTextField(placeholder: "Paste a share link", text: $controller.joinLinkDraft, isStill: staticSnapshot) { controller.joinSharedScreen() }
+                    SettingHelpButton(LiveShareHelp.joinShared)
+                    ScreenLookTactileButton(title: "Join", variant: .secondary, accessibilityLabelText: "Join shared screen") { controller.joinSharedScreen() }
+                        .disabled(controller.joinLinkDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                .padding(.vertical, SettingsMetrics.rowVerticalPadding)
             }
+            if let note = controller.joinNote { noteText(note) }
+            if let problem = controller.joinError { noteText(problem, isProblem: true) }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                .fill(isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.045))
-        )
+    }
+
+    // MARK: - Advanced
+
+    private var advancedSection: some View {
+        SettingsSection(title: "Advanced") {
+            SettingsRow(title: "Your own server", help: AnyView(SettingHelpButton(LiveShareHelp.ownServer))) {
+                ScreenLookTextField(placeholder: "https://share.example.com", text: $controller.ownServer, monospaced: true, isStill: staticSnapshot) {
+                    Task { await controller.askOwnServer() }
+                }
+                .frame(width: 224)
+                .accessibilityLabel("Your own server")
+            }
+            if let note = controller.serverNote { noteText(note.words, isProblem: note.isProblem) }
+        }
     }
 }
 
-// MARK: - Granular Capability Controls
-
-private struct CapabilityToggleCell: View {
-    let capability: SharingCapabilityDefinition
-    let enabled: Bool
-    let onToggle: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
+/// The open apps to leave out of the picture, each with its windows when it has more than one.
+struct KeepOutMenu: View {
+    @ObservedObject var controller: LiveSurfaceShareController
 
     var body: some View {
-        let isDark = colorScheme == .dark
-        let cornerInset: CGFloat = 6
-        let checkRadius: CGFloat = 4
-        let outerRadius = Theme.Radius.concentricOuter(inner: checkRadius, inset: cornerInset) // 10pt
-        Button(action: onToggle) {
-            HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: checkRadius, style: .continuous)
-                        .fill(enabled
-                            ? (isDark ? Color.white : P.ink)
-                            : (isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)))
-                    RoundedRectangle(cornerRadius: checkRadius, style: .continuous)
-                        .strokeBorder(enabled ? Color.clear : P.glassBorder, lineWidth: 0.75)
-                    if enabled {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(isDark ? Color.black : Color.white)
+        MenuCard {
+            MenuCardLines(high: 320) {
+                ForEach(controller.keepOutRows) { app in
+                    let isOut = controller.isKeptOut(app)
+                    if app.bundleID != nil {
+                        ScreenLookMenuRow(label: app.name, symbol: "app", trailingSymbol: isOut ? "checkmark" : nil) { controller.setKeptOutApp(app, !isOut) }
+                            .accessibilityAddTraits(isOut ? .isSelected : [])
+                    }
+                    if !isOut, app.bundleID == nil || app.windows.count > 1 {
+                        ForEach(app.windows) { window in
+                            let isWindowOut = controller.keptOutWindowIDs.contains(window.windowID)
+                            ScreenLookMenuRow(
+                                label: window.title.isEmpty ? app.name : window.title, symbol: "macwindow", trailingSymbol: isWindowOut ? "checkmark" : nil
+                            ) { controller.setKeptOutWindow(window.windowID, !isWindowOut) }
+                                .accessibilityAddTraits(isWindowOut ? .isSelected : [])
+                                .padding(.leading, app.bundleID == nil ? 0 : Theme.Space.s16)
+                        }
                     }
                 }
-                .frame(width: 16, height: 16)
-
-                HStack(spacing: 5) {
-                    Text(capability.label)
-                        .font(.system(size: 12.5, weight: enabled ? .semibold : .regular))
-                        .foregroundStyle(enabled ? P.ink : P.ink2)
-                        .lineLimit(1)
-                    if capability.requiresApproval {
-                        Text("Asks first")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(P.ink3)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.leading, cornerInset)
-            .padding(.vertical, cornerInset)
-            .padding(.trailing, 10)
-            .background(
-                RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
-                    .fill(isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.025))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: outerRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .help(capability.description)
-        .accessibilityLabel(capability.label)
-        .accessibilityValue(enabled ? "Allowed" : "Not allowed")
-    }
-}
-
-/// One uniform custom access row (person, AI, group, or anyone — identical layout).
-private struct ActorAccessRuleRow: View {
-    let rule: ActorShareGrant
-    let capabilities: [SharingCapabilityDefinition]
-    let endLabel: String
-    let copied: Bool
-    let allowCopy: Bool
-    let onToggleCapability: (String) -> Void
-    let onCopyLink: () -> Void
-    let onStop: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                if let provider = rule.provider {
-                    ActorIdentityStack(
-                        actorId: rule.displayName,
-                        size: 24,
-                        status: .idle,
-                        speechLevel: 0,
-                        provider: provider
-                    )
-                } else {
-                    SettingsIcon(
-                        symbol: rule.audienceKind == .group ? "person.3.fill" : (rule.audienceKind == .anyone ? "globe" : "person.fill"),
-                        selected: false,
-                        size: 24
-                    )
-                }
-
-                HStack(spacing: 6) {
-                    Text(rule.displayName)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(P.ink)
-                        .lineLimit(1)
-                    Text("·")
-                        .foregroundStyle(P.ink3)
-                    Text(endLabel)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(P.ink3)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 8)
-
-                if rule.joinURL != nil && allowCopy {
-                    ScreenLookTactileButton(title: copied ? "Copied" : "Copy link", variant: .secondary, action: onCopyLink)
-                }
-
-                ScreenLookTactileButton(title: "Stop", variant: .destructive, action: onStop)
-            }
-
-            HStack(spacing: 5) {
-                ForEach(capabilities) { cap in
-                    ActorCapabilityChip(
-                        actorName: rule.displayName,
-                        capability: cap,
-                        active: rule.capabilities.contains(cap.id),
-                        onToggle: { onToggleCapability(cap.id) }
-                    )
-                }
-                Spacer(minLength: 0)
             }
         }
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.vertical, 10)
-    }
-}
-
-private struct ActorCapabilityChip: View {
-    let actorName: String
-    let capability: SharingCapabilityDefinition
-    let active: Bool
-    let onToggle: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let isDark = colorScheme == .dark
-        let fill: Color = active
-            ? (isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08))
-            : (isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.03))
-        let stroke: Color = active
-            ? (isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.14))
-            : Color.clear
-
-        Button(action: onToggle) {
-            HStack(spacing: 3.5) {
-                if active {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 8.5, weight: .bold))
-                }
-                Text(capability.shortLabel)
-                    .font(.system(size: 11, weight: active ? .semibold : .regular))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(active ? P.ink : P.ink3)
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous).fill(fill))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous).strokeBorder(stroke, lineWidth: 0.5))
+        .background(P.surface)
+        // Apps that open or close meanwhile: the list is read again.
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
+            Task { await controller.refreshKeepOutRows() }
         }
-        .buttonStyle(TactilePressStyle())
-        .help(capability.description)
-        .accessibilityLabel("\(actorName): \(capability.label)")
-        .accessibilityValue(active ? "Allowed" : "Not allowed")
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
+            Task { await controller.refreshKeepOutRows() }
+        }
     }
 }
 

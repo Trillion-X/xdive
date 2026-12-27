@@ -11,6 +11,7 @@
 //!   and Decide-Once policy evaluation delegated to `libaction_gate.dylib` `auto_approve_op_json`.
 
 use crate::on_your_screen::{Keep, Kept};
+use crate::voice::speaks_with::Spoken;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -4371,21 +4372,18 @@ impl DaemonState {
         let in_env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         match (eng.get("installed").and_then(Value::as_bool), text("status").unwrap_or("")) {
             (Some(true), _) | (None, "installed_ready") => return None,
-            (Some(false), _) => return Some("Not installed".to_string()),
+            (Some(false), _) => return Some("Isn't installed".to_string()),
             _ => {}
         }
         if let Some(key) = text("api_key_env") {
-            return in_env(key).is_none().then(|| format!("Needs a key ({key})"));
+            return in_env(key).is_none().then(|| "Needs a key".to_string());
         }
         let endpoint = text("endpoint_env")
             .and_then(in_env)
             .or_else(|| text("base_url").or_else(|| text("default_endpoint")).map(String::from));
         match endpoint {
-            Some(url) => {
-                let url = url.strip_prefix("ws").map(|rest| format!("http{rest}")).unwrap_or(url);
-                (!crate::voice::fast_reply::is_loopback_url_reachable(&url, 15)).then(|| "Its server is not running".to_string())
-            }
-            None => Some("Not set up on this Mac".to_string()),
+            Some(url) => (!crate::endpoint_cfg::is_there(&url)).then(|| crate::endpoint_cfg::nobody_there(crate::endpoint_cfg::your_server_elsewhere(&url).as_deref()).to_string()),
+            None => Some("Isn't set up on this Mac".to_string()),
         }
     }
 
@@ -5127,7 +5125,7 @@ impl DaemonState {
         let doc = json!({ "volume": volume, "actors": actors });
         fs::write(self.voice_volume_path(), doc.to_string()).map_err(|e| format!("cannot save the volume: {e}"))?;
         let speaking = self.voice_line_actor.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        self.voice_runtime().fast_reply().set_playing_volume(self.voice_volume(speaking.as_deref()));
+        self.voice_runtime().speaker().set_volume(self.voice_volume(speaking.as_deref()));
         Ok(json!({ "ok": true, "volume": volume, "actors": doc["actors"] }))
     }
 
@@ -5141,6 +5139,13 @@ impl DaemonState {
         let level = |v: Option<&Value>| v.and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0);
         let own = actor.and_then(|id| doc.get("actors")?.get(id.to_lowercase()));
         level(doc.get("volume")) * level(own)
+    }
+
+    /// Says it in the picked voice, or in `voice`, as loud as the person wants `actor` (`None`: xdive itself), and shows them when
+    /// nobody can.
+    pub fn say_aloud(&self, words: &str, voice: Option<&str>, actor: Option<&str>, silently: bool) -> Spoken {
+        let volume = self.voice_volume(actor);
+        self.voice_runtime().speaker().say(words, voice, volume, silently).shown(self.computer_rpc())
     }
 
     pub fn is_actor_muted(&self, actor_id: Option<&str>) -> bool {
@@ -5527,8 +5532,8 @@ impl DaemonState {
             .unwrap_or_default();
         let voice_choices: Vec<crate::identities::VoiceChoice> = self
             .voice_runtime()
-            .fast_reply()
-            .fetch_voices()
+            .speaker()
+            .voices()
             .into_iter()
             .filter_map(|v| {
                 let id = v.get("id").and_then(|x| x.as_str())?;
@@ -9928,6 +9933,43 @@ mod unit_tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn who_speaks_out_loud_is_told_when_nobody_heard_it_and_so_is_the_person() {
+        let dir = std::env::temp_dir().join(format!("xdive-say-aloud-{}", std::process::id()));
+        let data = dir.join("tools/talk-to-my-ais-by-voice/read-data");
+        fs::create_dir_all(&data).unwrap();
+        let is_gone = Arc::new(AtomicBool::new(false));
+        let gone = Arc::clone(&is_gone);
+        let how = move |_: &crate::endpoint_cfg::stand_in::Question| (if gone.load(Ordering::Acquire) { 500 } else { 200 }, b"{}".to_vec());
+        let (url, asked) = crate::endpoint_cfg::stand_in::server_at("127.0.0.1", how);
+        // It knows only this voice: a real one may run on this computer, and nothing is ever heard of a test.
+        let engines = json!({ "default_selection_policy": { "fallback_engine_id": "test" }, "engines": [{ "id": "test", "label": "Test", "default_base_url": url }] });
+        fs::write(data.join("tts-engines.json"), engines.to_string()).unwrap();
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.auto_approve_rules_path = dir.join("rules.json");
+        let mut state = DaemonState::new(cfg);
+        let echo = Arc::clone(state.tts_echo());
+        state.voice_runtime = Arc::new(crate::voice::VoiceRuntime::new_with_config_path(vec![dir.clone()], echo, dir.join("voice-config.json")));
+        let state = Arc::new(state);
+        let (app, shown) = mpsc::channel();
+        state.computer_rpc().attach_session("app", app);
+        state.set_voice_volume(json!({ "volume": 0.5 }).as_object().unwrap()).unwrap();
+        let say = |words: &str| {
+            let said = crate::socket::dispatch_op(&state, "say", json!({ "text": words, "voice": "ann" }).as_object().unwrap(), None, None).unwrap();
+            json!([said["spoken"], said["words"]])
+        };
+
+        assert_eq!(say("Hello."), json!([true, "They heard you, and your words are on their screen."]));
+        let line = asked.lock().unwrap().iter().find(|it| it.what.ends_with("/audio/say")).unwrap().json();
+        assert_eq!(line, json!({ "input": "Hello.", "voice": "ann", "volume": 0.5 }));
+        is_gone.store(true, Ordering::Release);
+        assert_eq!(say("Hello?"), json!([false, "Your words are on their screen. Nobody heard them. Test gave no sound."]));
+        let told: Vec<Value> = shown.try_iter().map(|it: String| serde_json::from_str::<Value>(&it).unwrap()).filter(|it| it["type"] == "error").map(|it| it["data"]["message"].clone()).collect();
+        assert_eq!(told, ["Test gave no sound, so I can't say it out loud. You can change that in Settings > Voice."]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

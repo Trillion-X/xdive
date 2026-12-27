@@ -192,8 +192,7 @@ public final class BrainProcess {
     /// Make sure a brain answers at `brainURL`. Starts one when the URL is
     /// local and nothing listens; restarts our own child when a key changed. `keys` (the Keychain read) is called only for
     /// a brain this object starts or already owns. Calls `done` on the main queue.
-    /// `arguments`: extra `serve` flags (voice settings); a change restarts our child too.
-    public func ensure(brainURL: String, arguments: [String] = [],
+    public func ensure(brainURL: String,
                        keys: @escaping () -> [String: String], done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
@@ -204,7 +203,7 @@ public final class BrainProcess {
             if running {
                 let k = keys()
                 current = k
-                if args != arguments || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
             }
             // The brain URL changed (another port) while our brain runs, maybe
             // on the port it moved to: it is not the brain for this URL, and a
@@ -239,7 +238,7 @@ public final class BrainProcess {
                 port = next
             }
             let outcome = start(host: ep.host, port: port, requested: ep.port,
-                                arguments: arguments, keys: current ?? keys())
+                                keys: current ?? keys())
             DispatchQueue.main.async { done(outcome) }
         }
     }
@@ -280,13 +279,13 @@ public final class BrainProcess {
         return lock.withLock { answer }
     }
 
-    func start(host: String, port: Int, requested: Int? = nil, arguments: [String] = [],
+    func start(host: String, port: Int, requested: Int? = nil,
                keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
                 install: install ?? Self.readInstall(), bundlePath: bundlePath, uvCandidates: Self.uvCandidates,
-                host: host, port: port, extraArguments: arguments,
+                host: host, port: port,
                 exists: { FileManager.default.fileExists(atPath: $0) })
         } catch {
             return .failed(BrainLaunch.notInstalledMessage)
@@ -320,7 +319,6 @@ public final class BrainProcess {
         }
         process = p
         setOwner((token, host, port, requested ?? port))
-        args = arguments
         keysPrint = BrainLaunch.fingerprint(keys)
         stdinPipe = pipe
         let deadline = Date().addingTimeInterval(startTimeout)
@@ -358,7 +356,6 @@ public final class BrainProcess {
         stdinPipe = nil
         process = nil
         setOwner(nil)
-        args = []
         keysPrint = nil
     }
 

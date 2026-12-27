@@ -1205,6 +1205,10 @@ impl SurfacesPartyStore {
             })
             .collect();
         routes.sort_by_key(|r| r.get("priority").and_then(|v| v.as_i64()).unwrap_or(999));
+        // Whoever names a server of their own means that one. When it doesn't answer, no other takes its place.
+        if custom_origin.is_some_and(|own| !own.trim().is_empty()) {
+            routes.retain(|r| r.get("user_editable_origin").and_then(|v| v.as_bool()).unwrap_or(false));
+        }
 
         if let Some(pref) = preferred_route_id.map(str::trim).filter(|s| !s.is_empty() && *s != "auto") {
             routes.sort_by_key(|r| {
@@ -4778,6 +4782,25 @@ mod tests {
             !serialized.contains("?token="),
             "query token leaked: {serialized}"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Until now xDive's server took the link when somebody's own didn't answer, or when only its address was given, and nobody said so.
+    #[test]
+    fn a_server_of_ones_own_is_the_only_one_asked() {
+        let dir = temp_test_dir("own-server");
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
+        let probe: ProbeFn = Arc::new(move |origin, _, _| {
+            seen.lock().unwrap().push(origin.to_string());
+            ProbeOutcome { ok: !origin.contains("away"), status: 200, latency_ms: 1, reason: "TEST".to_string() }
+        });
+        let store = SurfacesPartyStore::with_test_transports_and_probe(&dir, &[repo_root()], default_share_transports(), probe);
+        for (address, scope) in [("https://away.example.com", "loopback"), ("http://192.168.1.5:8787", "lan"), ("https://share.example.com", "global")] {
+            assert_eq!(store.resolve_reachability(None, Some(address), false).unwrap().0.reach_scope, scope, "{address}");
+        }
+        assert_eq!(store.resolve_reachability(None, Some("  "), false).unwrap().0.route_id, "managed_goxdive_rendezvous");
+        assert_eq!(*asked.lock().unwrap(), ["https://away.example.com", "http://192.168.1.5:8787", "https://share.example.com", "https://join.goxdive.com"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

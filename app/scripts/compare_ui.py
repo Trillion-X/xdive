@@ -19,7 +19,7 @@ PAIRS = [
     ("onboarding", (419, 1526, 870, 1921), "onboarding-light.png"),
     ("say-hi", (893, 1526, 1343, 1921), "onboarding-voice-light.png"),  # the talk shortcut lives on the voice step
     ("settings", (97, 2086, 675, 2534), "settings-light.png"),
-    ("history", (698, 2086, 1343, 2534), "history-light.png"),
+    ("history", (698, 2086, 1343, 2534), "settings-history-light.png"),
     ("confirm-pill", (690, 205, 1240, 400), "overlay-waiting-light.png"),
 ]
 

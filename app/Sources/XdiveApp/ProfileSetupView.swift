@@ -1,6 +1,7 @@
 import AppKit
 import ScreenLookMacChrome
 import AVFoundation
+import Combine
 import CoreImage
 import Darwin
 import SharedCameraBus
@@ -356,6 +357,9 @@ final class ProfileSetupController: ObservableObject {
     private let makeMic: () -> any MicrophoneStreaming
     private weak var appState: AppState?
     lazy var triggers: ProfileTriggersStore = appState?.profileTriggers ?? ProfileTriggersStore()
+    private var stopRecording: AnyCancellable?
+    lazy var soundLesson = SoundLesson(ask: transport, listen: appState?.listenToMicrophone ?? MicStreamer().listen,
+                                       canRecord: { [weak appState] in appState?.isBehindTheLock != true })
     private var activeMic: (any MicrophoneStreaming)?
     private var capturedPCM = Data()
     private var accumulatedBands: [Double] = Array(repeating: 0, count: 12)
@@ -385,6 +389,11 @@ final class ProfileSetupController: ObservableObject {
             }
         }
         self.makeMic = makeMic
+        stopRecording = appState?.stopProfileRecording.sink { [weak self] in
+            guard let self else { return }
+            if enrollmentPhase.isRecording { cancelVoiceEnrollment() }
+            soundLesson.stop()
+        }
     }
 
     var activeProfile: PersonProfileSummary? {
@@ -605,6 +614,7 @@ final class ProfileSetupController: ObservableObject {
     }
 
     func startVoiceEnrollment() {
+        guard appState?.isBehindTheLock != true else { return }
         stopCaptureResources()
         capturedPCM = Data()
         accumulatedBands = Array(repeating: 0, count: 12)
@@ -1328,7 +1338,7 @@ struct ProfileSetupView: View {
         }
         returnableSetupsSection
         liveListeningSection
-        ProfileTriggersSettingsSection(store: triggers, handGesturesEnabled: camera.handGesturesEnabled)
+        TriggersSection(store: state.profileTriggers, lesson: controller.soundLesson, taken: [state.companion.talk, state.companion.stop, state.companion.open])
         MultimodalGazeGesturesSection()
         ChimesAndSchedulesSettingsSection(store: state.chimesAndSchedules, actors: state.actors)
         if let error = controller.errorMessage {
@@ -1562,7 +1572,7 @@ struct ProfileSetupView: View {
     private func returnableSetupRow(_ kind: ProfileSetupKind) -> some View {
         let gesturesOff = kind == .customGestures && !camera.handGesturesEnabled
         let status: ProfileSetupStatus = kind == .customGestures
-            ? (CustomGesturesSetupSheet.gestures.contains { !triggers.operation(forGesture: $0.id).isEmpty } ? .ready : .empty)
+            ? (TriggerKind.hands.contains { !triggers.operation(forGesture: $0.id).isEmpty } ? .ready : .empty)
             : activeProfile?.status(for: kind) ?? .empty
         let buttonTitle: String = {
             switch kind {
@@ -1773,11 +1783,8 @@ struct VoiceSignatureEnrollmentSheet: View {
                 controller.refreshMicrophoneAccess()
             }
         }
-        .onDisappear {
-            if controller.enrollmentPhase.isRecording {
-                controller.cancelVoiceEnrollment()
-            }
-        }
+        .background { RecordingSight { if controller.enrollmentPhase.isRecording { controller.cancelVoiceEnrollment() } } }
+        .onDisappear { if controller.enrollmentPhase.isRecording { controller.cancelVoiceEnrollment() } }
     }
 
     private var phaseIsError: Bool {
@@ -2641,24 +2648,6 @@ struct CustomGesturesSetupSheet: View {
         triggers = controller.triggers
     }
 
-    static let gestures: [(id: String, title: String)] = [
-        ("pinch", "Pinch"),
-        ("open_palm", "Open palm"),
-        ("wrist_flick", "Wrist flick"),
-        ("two_finger_tap", "Two-finger tap"),
-        ("point_and_hold", "Point and hold"),
-    ]
-    static let actions: [(id: String, title: String)] = [
-        ("", "Nothing"),
-        ("approve_pending", "Approve"),
-        ("dismiss_pending", ScreenLookLabels.triggerOperation("dismiss_pending")),
-        ("pause_mic", "Pause microphone"),
-        ("toggle_live", "Start or stop Live"),
-        ("undock", ScreenLookLabels.triggerOperation("undock")),
-        ("show_everyone", "Open all actor surfaces"),
-        ("party_set_mode:lock", ScreenLookLabels.triggerOperation("party_set_mode:lock")),
-    ].filter { AIDesktops.areOn || $0.0 != "show_everyone" }
-
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s16) {
             SetupSheetHeading(title: "Custom gestures", button: "Done") { dismiss() }
@@ -2667,20 +2656,19 @@ struct CustomGesturesSetupSheet: View {
                 SettingsToggleRow(title: "Hand gestures", isOn: Binding(get: { camera.handGesturesEnabled }, set: { camera.setHandGesturesEnabled($0) }))
             }
             SettingsGroupCard {
-                ForEach(Self.gestures, id: \.id) { gesture in
+                ForEach(TriggerKind.hands, id: \.id) { gesture in
                     let chosen = triggers.operation(forGesture: gesture.id)
-                    let own = Self.actions.contains { $0.id == chosen } ? [] : [(chosen, ScreenLookLabels.triggerOperation(chosen))]
-                    SettingsRow(title: gesture.title) {
+                    SettingsRow(title: gesture.name) {
                         ScreenLookDropdown(
                             selection: Binding(
                                 get: { chosen },
-                                set: { triggers.setGesture(gesture.id, label: gesture.title, operation: $0) }
+                                set: { triggers.setGesture(gesture.id, label: gesture.name, operation: $0) }
                             ),
-                            simpleOptions: Self.actions.map { ($0.id, $0.title) } + own,
-                            placeholder: "Nothing",
-                            minWidth: 168,
-                            maxWidth: 200,
-                            accessibilityLabel: "What \(gesture.title) does"
+                            options: [ScreenLookDropdownOption(value: "", label: "Nothing")] + TriggerAction.options(now: chosen),
+                            minWidth: 208,
+                            maxWidth: 208,
+                            popoverMinWidth: 248,
+                            accessibilityLabel: "What \(gesture.name) does"
                         )
                     }
                 }

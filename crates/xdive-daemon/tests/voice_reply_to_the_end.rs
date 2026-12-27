@@ -174,21 +174,22 @@ impl Room {
             });
         }
 
-        // The daemon, reading its settings from this test's own folder.
-        let dir = PathBuf::from(format!("/tmp/vrte-{}-{}", std::process::id(), rand()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let settings = json!({
-            "base_url": format!("http://127.0.0.1:{model_port}/v1"), "model": "stand-in",
-            "tts_backend": "openai_tts_http", "tts_url": format!("http://127.0.0.1:{voice_port}/v1"),
-            "tts_voice": "record:voice:test", "speak_replies": true,
-            "voice_engine_id": "cascaded_local_splash_kokoro"
-        }).to_string();
+        // The daemon, reading its settings from this test's own folder. It knows no other voice: a real one may run on this Mac.
         let home = PathBuf::from(std::env::var("HOME").unwrap());
         assert!(home.starts_with("/tmp") || home.starts_with("/private/tmp"), "run with a throwaway HOME");
-        std::fs::create_dir_all(home.join(".xdive")).unwrap();
-        std::fs::write(home.join(".xdive/voice-config.json"), &settings).unwrap();
-        std::fs::write(dir.join("voice-config.json"), &settings).unwrap();
-        std::env::set_var("XDIVE_VOICE_LOCAL_URL", format!("http://127.0.0.1:{voice_port}/v1"));
+        let dir = PathBuf::from(format!("/tmp/vrte-{}-{}", std::process::id(), rand()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = |name: &str, what: Value| std::fs::write(dir.join(name), what.to_string()).unwrap();
+        save("tts-engines.json", json!({ "own_server": { "protocol": "openai_audio_speech" }, "engines": [] }));
+        std::env::set_var("XDIVE_TTS_ENGINES_JSON", dir.join("tts-engines.json"));
+        save("custom-voice-engines.json", json!({
+            "makers": [{ "id": "stand-in", "label": "Stand-in", "base_url": format!("http://127.0.0.1:{model_port}/v1") }],
+            "tts_engines": [{ "id": "recorder", "default_base_url": format!("http://127.0.0.1:{voice_port}/v1"), "default_voice": "record:voice:test" }],
+        }));
+        save("voice-config.json", json!({
+            "thinks_with": "stand-in:stand-in", "tts_engine_id": "recorder", "speak_replies": true,
+            "voice_engine_id": "cascaded_local_splash_kokoro"
+        }));
         let daemon = DaemonHandle::start(DaemonConfig {
             socket_path: dir.join("c.sock"),
             http_host: "127.0.0.1".into(),

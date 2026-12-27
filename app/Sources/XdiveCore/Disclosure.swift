@@ -12,18 +12,22 @@ public enum Disclosure {
         case .screen: "An AI sees your screen only when it looks, and what it sees goes to the company behind it."
         case .app: targetApp.map { "An AI sees only \($0), and only when it looks. What it sees goes to the company behind it." } ?? "Pick the app that AIs may see."
         }
-        let sent = [
-            goesTo["words"].map(words),
-            goesTo["pictures"].map { "Pictures of your screen go to \($0) when an AI has xdive check something." },
-            goesTo["speech"].map { "What xdive says goes to \($0) as text, for its voice." },
-            goesTo["voice"].map { "Your voice goes to \($0) while you talk live." },
-        ]
-        return ([sees] + sent.compactMap { $0 }).joined(separator: " ")
+        let sent = Sent.allCases.compactMap { kind in goesTo[kind.rawValue].map(kind.line) }
+        return ([sees] + sent).joined(separator: " ")
     }
 
-    /// What goes along with a question to whoever thinks for xdive.
-    public static func words(to company: String) -> String {
-        "What you say to xdive goes to \(company) as text, with your notes for the app you're using."
+    /// What xdive itself can send to somebody, by the names the service has for it.
+    public enum Sent: String, CaseIterable, Sendable {
+        case words, pictures, speech, voice
+
+        public func line(to company: String) -> String {
+            switch self {
+            case .words: "What you say to xdive goes to \(company) as text, with your notes for the app you're using."
+            case .pictures: "Pictures of your screen go to \(company) when an AI has xdive check something."
+            case .speech: "What xdive says goes to \(company) as text, for its voice."
+            case .voice: "What you say goes to \(company) as sound."
+            }
+        }
     }
 
     /// "OpenAI", "OpenAI and Google", "OpenRouter, Google and OpenAI".

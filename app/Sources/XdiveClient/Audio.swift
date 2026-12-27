@@ -262,7 +262,7 @@ public final class MicrophonePermission: ObservableObject {
 }
 
 /// Studio-grade 55 ms cubic-Bezier gain fade-out envelope so barge-in interrupts and
-/// `stopSpeaking()` never hard-cut audio with an audible pop or click.
+/// stopping never hard-cut audio with an audible pop or click.
 ///
 /// Uses the `easeOutCubic` cubic-Bezier gain curve `g(t) = (1 - t)^3` (`t ∈ [0, 1]`),
 /// which starts at `1.0`, decreases strictly monotonically to `0.0`, and reaches zero slope

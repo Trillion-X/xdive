@@ -89,12 +89,15 @@ private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
     var calls: [String] { lock.withLock { all } }
     var peer: [String: Any] = [:]
     var ways: [String: Any] = [:]
+    /// How long the answer to a join takes.
+    var joinTakes = 0.0
     private var tell: @Sendable (String, [String: Any]) -> Void = { _, _ in }
     var say: @Sendable (String, [String: Any]) -> Void { lock.withLock { tell } }
 
     func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
         lock.withLock { all.append("\(method) \(path)") }
         if gone { throw RoomVideoRoomGone() }
+        if path.hasSuffix("/join"), joinTakes > 0 { try await Task.sleep(for: .seconds(joinTakes)) }
         return path.hasSuffix("/join") ? ["peer": peer] : path.hasSuffix("/ice-credentials") ? ways : [:]
     }
 
@@ -551,8 +554,6 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     var ended = 0
     #expect(await share() == nil && capture.displayStarts == 0, "in no room")
     sender.join(link, onStopped: { _ in })
-    #expect(await roomSettles { sender.mayPoint && room.calls.contains("GET rooms/room-1/ice-credentials") })
-    try await Task.sleep(for: .milliseconds(20))
     let first = try #require(await share()), second = try #require(await share("7"))
     #expect(first != second && room.calls.filter { $0 == "POST rooms/room-1/surfaces" }.count == 2)
     sender.stopSharing(first)
@@ -565,8 +566,48 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
 
     room.peer["acl_mode"] = "view"
     sender.join(link, onStopped: { _ in })
-    try await Task.sleep(for: .milliseconds(100))
     #expect(await share() == nil && capture.displayStarts == 1, "a link that only lets them watch")
+    sender.stop()
+}
+
+/// On a slow line the room answers late. Share, pressed at once, waits for it, but never into another room and not for long.
+@MainActor
+@Test func sharePressedRightAfterJoiningWaitsForTheRoom() async throws {
+    let capture = FakeBufferCapture()
+    let room = FakeRoom()
+    (room.peer, room.joinTakes) = (["actor_id": "ben", "acl_mode": "draw"], 0.5)
+    let sender = RoomVideoSender(captureBackend: capture, room: room)
+    let link = try RoomFragmentLink.parse("https://room.example/r/room-1#t=pass&k=\(vectorRootKey)")
+    @MainActor @Sendable func share() async -> String? { await sender.share(scopeID: "entire_screen", scopeTarget: nil, title: "Screen", onEnded: { _ in }) }
+    sender.join(link, onStopped: { _ in })
+    #expect(!sender.ready)
+    #expect(await share() != nil && capture.displayStarts == 1)
+
+    sender.join(link, onStopped: { _ in })
+    async let early = share()
+    try await Task.sleep(for: .milliseconds(100))
+    sender.join(link, onStopped: { _ in })
+    #expect(await early == nil && capture.displayStarts == 1, "they left the room it was for")
+
+    sender.join(link, onStopped: { _ in })
+    async let stopped = share()
+    try await Task.sleep(for: .milliseconds(100))
+    sender.stopSharing()
+    #expect(await stopped == nil)
+    #expect(await roomSettles { sender.ready })
+    #expect(capture.displayStarts == 1, "they stopped it before the room answered")
+
+    sender.join(link, onStopped: { _ in })
+    async let covered = share()
+    try await Task.sleep(for: .milliseconds(100))
+    let bank = ScreenKeepOutInputs(bundleIDs: ["com.example.bank"])
+    sender.setKeepOut(bank)
+    #expect(await covered != nil && capture.displayKeepOut.last == bank, "what is kept out counts as it is when the screen goes out")
+    let starts = capture.displayStarts
+
+    (room.joinTakes, sender.readyWait) = (30, 0.2)
+    sender.join(link, onStopped: { _ in })
+    #expect(await share() == nil && !sender.ready && capture.displayStarts == starts, "a room that doesn't answer")
     sender.stop()
 }
 

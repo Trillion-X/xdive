@@ -20,8 +20,6 @@ public enum EventType {
     public static let liveStop = "live.stop"
     public static let axResult = "ax.result"
     public static let axElements = "ax.elements"
-    /// The user's local memory as short planner context ("" = none).
-    public static let memorySet = "memory.set"
     public static let routinesSet = "routines.set"
     /// {agent name -> voice row id}: the voice each agent's say lines are spoken in ("xdive" = the planner).
     public static let voicesSet = "voices.set"
@@ -274,29 +272,6 @@ public enum LiveProviders {
         guard let s = spec, let vendor = s.split(separator: ":").first.map(String.init),
               appVendors.contains(vendor.lowercased()) else { return appDefault }
         return s
-    }
-}
-
-/// A speech model the service can run on this Mac (tools/talk-to-my-ais-by-voice/read-data/voice-model-files.json).
-public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
-    public let id: String  // the brain's --stt spec
-    public let name: String
-    public let size: String
-    public let note: String
-
-    public static let all: [LocalSpeechModel] = [
-        .init(id: "parakeet:v3", name: "Parakeet v3", size: "860 MB",
-              note: "Recommended. Accurate and quick, 25 European languages. Comes with a voice for replies."),
-    ]
-
-    /// The saved choice, or nil (cloud) when it names no model here.
-    public static func named(_ id: String?) -> LocalSpeechModel? { all.first { $0.id == id } }
-
-    /// `speech-model status` lines: "<spec> ready" or "<spec> missing".
-    public static func status(line: String) -> (id: String, state: SpeechModelState)? {
-        let parts = line.split(separator: " ").map(String.init)
-        guard parts.count == 2, named(parts[0]) != nil, let s = SpeechModelState(line: parts[1]) else { return nil }
-        return (parts[0], s)
     }
 }
 
@@ -1532,8 +1507,6 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
         self.notes = notes
         self.origin = origin
     }
-
-    public var startedByUser: Bool { origin == "user" }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

@@ -19,7 +19,6 @@ import XdiveClient
         #expect(list.refused.isEmpty)
         #expect(ScreenOpener.xdiveList(from: Self.listFile) == list, "a screen has no usable row, so the built-in list was used")
         #expect(list.screens.map(\.address).sorted() == (ScreenOpener.xdiveAddresses + Self.opensAnotherWay).sorted())
-        #expect(Set(AppWindows.frames.keys).isSubset(of: ScreenOpener.xdiveAddresses))
         for row in list.screens {
             #expect(ScreenOpener().row(row.address) == row, "the app does not ship this row")
         }
@@ -81,27 +80,15 @@ import XdiveClient
         #expect(says(URL(fileURLWithPath: #filePath), inApp: false) == 1)
     }
 
-    @MainActor @Test func everyWindowKeepsItsFrameAndAnUnknownNameGetsTheDefaultWindow() throws {
-        let state = try sampleState()
-        let plain: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
-        let settings = plain.union([.resizable, .fullSizeContentView])
-        let expected: [(name: String, title: String, style: NSWindow.StyleMask, size: CGSize?)] = [
-            ("settings", "", settings, CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)),
-            ("history", "", settings, CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)),
-            ("default-window", "xdive", plain, nil),
-            ("no window has this name", "xdive", plain, nil),
-        ]
-        #expect(expected.count == AppWindows.frames.count + 1)
-        for window in expected {
-            let w = AppWindows.make(window.name, state: state)
-            w.isReleasedWhenClosed = false
-            #expect(w.title == window.title, "\(window.name)")
-            #expect(w.styleMask == window.style, "\(window.name)")
-            #expect(w.isVisible == false)
-            let fits = w.contentViewController?.view.fittingSize ?? .zero
-            #expect(fits.width > 100 && fits.height > 40, "\(window.name) is empty")
-            if let size = window.size { #expect(w.frame.size == size, "\(window.name)") }
-        }
+    @MainActor @Test func settingsKeepsItsFrame() throws {
+        let w = AppWindows.settings(state: try sampleState())
+        w.isReleasedWhenClosed = false
+        #expect(w.title == "")
+        #expect(w.styleMask == [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
+        #expect(!w.isVisible)
+        let fits = w.contentViewController?.view.fittingSize ?? .zero
+        #expect(fits.width > 100 && fits.height > 40)
+        #expect(w.frame.size == CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight))
     }
 
     /// The menu-bar popover is measured before its panel exists and again as it grows, so the opener must add nothing.

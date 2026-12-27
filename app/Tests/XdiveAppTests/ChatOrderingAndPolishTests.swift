@@ -11,9 +11,7 @@ struct ChatOrderingAndPolishTests {
         let suiteName = "ai.xdive.test.chat-ordering.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return AppState(store: defaults, memory: MemoryStore(directory: dir))
+        return AppState(store: defaults)
     }
 
     @MainActor

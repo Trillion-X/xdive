@@ -4,26 +4,6 @@ import Testing
 @testable import XdiveClient
 @testable import XdiveCore
 
-/// Records what it was asked to say; never makes a sound.
-final class FakeSpeech: SpeechEngine {
-    let name = "fake"
-    var spoken: [String] = []
-    var stops = 0
-    func speak(_ text: String) { spoken.append(text) }
-    func stop() { stops += 1 }
-}
-
-/// Records streamed PCM chunks; never makes a sound.
-final class FakeSink: PCMSink {
-    private let lock = NSLock()
-    private var _chunks: [Data] = []
-    private var _flushes = 0
-    var chunks: [Data] { lock.lock(); defer { lock.unlock() }; return _chunks }
-    var flushes: Int { lock.lock(); defer { lock.unlock() }; return _flushes }
-    func play(_ pcm: Data) { lock.lock(); _chunks.append(pcm); lock.unlock() }
-    func flush() { lock.lock(); _flushes += 1; lock.unlock() }
-}
-
 /// Everything offline: no capture, no microphone, no sound, no posted events.
 @Suite struct GuideTests {
     static let acting: [Command] = [
@@ -161,12 +141,12 @@ final class FakeSink: PCMSink {
         #expect(b.ink.isEmpty && b.holdUntil == nil)
     }
 
-    @MainActor @Test func escapeClearsInkAndStopsSpeech() {
+    @MainActor @Test func escapeClearsInkAndWhoeverSpeaksStops() {
         let s = ClientSession(config: SessionConfig())
-        let fake = FakeSpeech()
-        s.speaker = fake
+        var stops = 0
+        s.beQuiet = { stops += 1 }
         s.escapePressed()
-        #expect(fake.stops == 1)
+        #expect(stops == 1)
         // One Esc from the user (not ours) reaches onEscape; our own does not.
         let tap = UserInputTap(clock: SessionClock())
         var escapes = 0
@@ -177,129 +157,8 @@ final class FakeSink: PCMSink {
         #expect(escapes == 1)
     }
 
-    // MARK: Spoken replies
-
-    func sayEnvelope(_ text: String) -> Envelope { Envelope(type: EventType.say, ts: 0, data: ["text": .string(text)]) }
-
-    @MainActor @Test func sayLinesAreSpokenInDryRunAndBackgroundWithoutACloudKey() {
-        for mode: InputMode in [.dryRun, .background, .guide] {
-            var cfg = SessionConfig()
-            cfg.mode = mode
-            cfg.speech = SpeechSettings(enabled: true, engine: .openai)  // the cloud voice picked, but there is no key
-            cfg.speechKey = { nil }
-            let s = ClientSession(config: cfg)
-            #expect(s.speaker is VoiceServerSpeech, "no key: this Mac's voice server, mode \(mode)")
-            let fake = FakeSpeech()
-            s.speaker = fake
-            s.handle(sayEnvelope("Search is the field at the top."))
-            s.handle(sayEnvelope("Then press Search."))
-            #expect(fake.spoken == ["Search is the field at the top.", "Then press Search."], "mode \(mode)")
-            // The talk shortcut and Esc twice both silence it.
-            s.stopSpeaking()
-            s.userStop()
-            #expect(fake.stops == 2)
-            s.handle(sayEnvelope("after stop"))
-            #expect(fake.spoken.count == 2)  // stopped sessions stay quiet until the next request
-        }
-        // Voice off, and default settings (spoken replies are opt-in): no engine at all.
-        #expect(Speech.make(SpeechSettings(enabled: false), openAIKey: { "k" }) == nil)
-        #expect(Speech.make(SpeechSettings(), openAIKey: { "k" }) == nil)
-        #expect(!SpeechSettings().enabled)
-        // Turned on: the on-device voice, or the cloud voice with a key.
-        #expect(Speech.make(SpeechSettings(enabled: true), openAIKey: { "k" }) is VoiceServerSpeech)
-        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai), openAIKey: { "  " }) is VoiceServerSpeech)
-        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai, voice: "nova"), openAIKey: { "k" }) is OpenAISpeech)
-        // xdive-client and other configs without speech stay silent.
-        #expect(ClientSession(config: SessionConfig()).speaker == nil)
-    }
-
-    @MainActor @Test func liveSessionsDoNotDoubleSpeak() throws {
-        let s = ClientSession(config: SessionConfig())
-        let fake = FakeSpeech()
-        s.speaker = fake
-        s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true, "provider": "fake:x"]))
-        s.handle(sayEnvelope("live talks itself"))
-        #expect(fake.spoken.isEmpty)
-    }
-
-    // MARK: Cloud voice, streamed
-
-    /// A fetch that yields `chunks` one by one, waiting `gap` between them.
-    static func slowFetch(_ chunks: [Data], gap: UInt64 = 40_000_000, requests: Box<[URLRequest]>) -> OpenAISpeech.Fetch {
-        { req in
-            requests.value.append(req)
-            return AsyncThrowingStream { c in
-                let t = Task {
-                    for ch in chunks {
-                        try? await Task.sleep(nanoseconds: gap)
-                        if Task.isCancelled { break }
-                        c.yield(ch)
-                    }
-                    c.finish()
-                }
-                c.onTermination = { _ in t.cancel() }
-            }
-        }
-    }
-
-    final class Box<T> { var value: T; init(_ v: T) { value = v } }
-
     func waitUntil(_ cond: () -> Bool, timeout: Double = 60) async {
         let end = Date().addingTimeInterval(timeout)
         while !cond() && Date() < end { try? await Task.sleep(nanoseconds: 10_000_000) }
-    }
-
-    @Test func cloudVoiceStreamsAndStartsOnTheFirstChunk() async throws {
-        let sink = FakeSink()
-        let reqs = Box<[URLRequest]>([])
-        let chunk = Data(repeating: 1, count: 4_800)
-        let tts = OpenAISpeech(key: "sk-test-123", voice: "nova", rate: 0.5, sink: sink,
-                               fetch: Self.slowFetch([chunk, chunk, chunk, Data([1, 2, 3])], requests: reqs))
-        tts.speak("Search is at the top.")
-        await waitUntil { !sink.chunks.isEmpty }
-        // Playing before the stream is done: only the first chunk so far.
-        #expect(sink.chunks.count < 4)
-        await waitUntil { sink.chunks.count == 4 }
-        #expect(sink.chunks.map(\.count) == [4_800, 4_800, 4_800, 2])  // the odd tail byte is dropped
-        let req = try #require(reqs.value.first)
-        #expect(req.url == OpenAISpeech.endpoint && req.httpMethod == "POST")
-        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test-123")
-        let body = try JSONSerialization.jsonObject(with: try #require(req.httpBody)) as? [String: Any]
-        #expect(body?["model"] as? String == OpenAISpeech.model && body?["voice"] as? String == "nova")
-        #expect(body?["response_format"] as? String == "pcm" && body?["input"] as? String == "Search is at the top.")
-        #expect(body?["speed"] as? Double == 1.0)
-    }
-
-    @Test func stopCancelsCloudPlayback() async {
-        let sink = FakeSink()
-        let reqs = Box<[URLRequest]>([])
-        let chunk = Data(repeating: 1, count: 4_800)
-        let tts = OpenAISpeech(key: "k", sink: sink, fetch: Self.slowFetch(Array(repeating: chunk, count: 20), requests: reqs))
-        tts.speak("one long line")
-        tts.speak("a second line that must never play")
-        await waitUntil { !sink.chunks.isEmpty }
-        tts.stop()
-        let played = sink.chunks.count
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        #expect(sink.chunks.count == played && played < 20)  // nothing more after stop
-        #expect(sink.flushes == 1)  // what was scheduled is dropped
-        #expect(reqs.value.count == 1)  // the queued line was never fetched
-        // It speaks again after a stop.
-        tts.speak("again")
-        await waitUntil { reqs.value.count == 2 }
-        #expect(reqs.value.count == 2)
-        tts.stop()
-    }
-
-    @Test func cloudErrorsReportAndNeverShowTheKey() async {
-        let errors = Box<[String]>([])
-        let tts = OpenAISpeech(key: "sk-secret-999", sink: FakeSink(), fetch: { _ in
-            AsyncThrowingStream { $0.finish(throwing: OpenAISpeech.FetchError.status(401)) }
-        })
-        tts.onError = { errors.value.append($0) }
-        tts.speak("hello")
-        await waitUntil { !errors.value.isEmpty }
-        #expect(errors.value.first?.contains("HTTP 401") == true)
-        #expect(!errors.value.joined().contains("sk-secret"))
     }
 }

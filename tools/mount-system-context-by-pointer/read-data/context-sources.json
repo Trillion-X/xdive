@@ -62,16 +62,6 @@
       "description": "User-authored coordinator standing rules managed by voice and chat."
     },
     {
-      "id": "xdive-memory",
-      "kind": "memory_file",
-      "path_template": "{data_dir}/memory.json",
-      "trust_tier": "owner_trusted",
-      "disposition_preference": "indexed_pointer",
-      "priority": 20,
-      "harness_hint": "xdive",
-      "description": "User durable memory facts stored in the local data directory."
-    },
-    {
       "id": "global-claude-md",
       "kind": "instruction_file",
       "path_template": "{home}/.claude/CLAUDE.md",

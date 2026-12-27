@@ -57,10 +57,6 @@ public struct SessionConfig {
     /// streams none, so its overlay never shows Listening: Live sees the
     /// screen there but hears nothing (public #1182).
     public var sendsMicrophone = true
-    /// Spoken `say` lines (Settings > Voice). nil = silent (xdive-client default).
-    public var speech: SpeechSettings?
-    /// The OpenAI key for the optional cloud voice, read only when it is picked.
-    public var speechKey: () -> String? = { nil }
     /// Install the listen-only takeover tap. Drive always installs it; only
     /// the app's `--self-test` (a dry run) turns it off, so the test never
     /// asks for Input Monitoring.
@@ -274,10 +270,8 @@ public final class ClientSession {
         }
     }
 
-    /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
-    public var speaker: SpeechEngine?
-    /// The brain speaks `say` lines itself (session.created `speaks`): `speaker` stays silent for them.
-    public private(set) var brainSpeaks = false
+    /// Silences whoever speaks (Esc).
+    public var beQuiet: () -> Void = {}
 
     /// For a mark at a point: the window under it and the password fields of
     /// the app to check (frames only). Tests replace it so they never read the real screen.
@@ -326,28 +320,12 @@ public final class ClientSession {
         }
         simulation.targetBrowser = browser
         for hands in [executor, simulation] { hands.isClosed = { [weak self] in self?.isClosed($0) ?? true } }
-        if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
-
-    /// Swap the voice (Settings > Voice changed): stops the old one first.
-    public func setSpeech(_ settings: SpeechSettings?, key: () -> String?) {
-        speaker?.stop()
-        speaker = settings.flatMap { Speech.make($0, openAIKey: key) }
-        if let cloud = speaker as? OpenAISpeech {
-            cloud.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
-        }
-        if let server = speaker as? VoiceServerSpeech {
-            server.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
-        }
-    }
-
-    /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
-    public func stopSpeaking() { speaker?.stop() }
 
     /// One Esc: stop talking and leave drawing, or take off the marks the AIs show you. What was put on the drawing panel stays.
     /// Esc twice still stops everything.
     func escapePressed() {
-        stopSpeaking()
+        beQuiet()
         if overlay?.screenLayer.escapeLeaves() != true { takeMarksOff() }
     }
 
@@ -911,17 +889,6 @@ public final class ClientSession {
         send(EventType.agentName, AgentName(id: id, name: name.prefixScalars(64)))  // the brain refuses longer
     }
 
-    /// Planner context from the local memory (pass `clear: true` to clear it on the brain).
-    public func setMemory(_ text: String, clear: Bool = false) {
-        var payload: [String: JSONValue] = [
-            "text": .string(text.prefixScalars(WireLimits.memoryChars)),  // the brain refuses longer
-        ]
-        if clear {
-            payload["clear"] = .bool(true)
-        }
-        send(EventType.memorySet, payload)
-    }
-
     /// The voice each agent's `say` lines are spoken in, by the name the agent
     /// goes by ("xdive" = the planner): voice row ids from session.created
     /// `voices`. Replaces the last map; [:] clears it.
@@ -1334,7 +1301,6 @@ public final class ClientSession {
             if let c = try? env.payload(SessionCreated.self), created(c) {
                 sessionID = c.session
                 dropStickers()  // this session says its own
-                brainSpeaks = c.speaks == true
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 overlay?.screenLayer.loadLiveDaemonIfReachable()
                 events.connected(c)
@@ -1487,7 +1453,9 @@ public final class ClientSession {
             if let e = try? env.payload(ErrorEvent.self) {
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 // A plain line that fits; the app puts the whole reason in the answer card.
-                overlay?.model.showError(CompanionNotice.error(code: e.code, message: e.message).short)
+                let short = CompanionNotice.error(code: e.code, message: e.message).short
+                // Nobody can speak, but what is being done goes on.
+                if e.code == "voice" { overlay?.model.say(short) } else { overlay?.model.showError(short) }
                 events.error(e)
             }
         default:
@@ -1572,10 +1540,9 @@ public final class ClientSession {
                            clip: inkClip(m)))
     }
 
-    /// A `say` line: the bubble, and the voice unless Live is talking itself.
+    /// A `say` line: the bubble. The service speaks it.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped, !brainSpeaks { speaker?.speak(text) }
         events.say(text)
     }
 

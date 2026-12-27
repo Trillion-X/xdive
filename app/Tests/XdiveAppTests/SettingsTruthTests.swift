@@ -116,7 +116,7 @@ import XdiveCore
         }
         var trigger = ProfileTriggerBinding(id: "starter-undock", label: "Float popover", match_key: "undock", operation: "undock")
         #expect(trigger.displayLabel == "Keep xdive on the screen")
-        #expect(ScreenLookLabels.triggerOperation("dismiss_pending") == "Decline the request")
+        #expect(TriggerAction.name(of: "dismiss_pending") == "Decline the request")
         let quiet = ProfileTriggerBinding(id: "starter-quiet-mode", label: "Lock party & mute chimes", match_key: "quiet mode", operation: "party_set_mode:lock")
         #expect(quiet.displayLabel == "Lock the room")
         trigger.label = "My shortcut"

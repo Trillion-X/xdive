@@ -1,13 +1,90 @@
 import Combine
 import Foundation
-import XdiveCore
 import Testing
 @testable import XdiveApp
 
-/// The installer in Settings, driven by a fake
-/// `speech-model` tool that prints fixed lines. No brain, no model, no download.
-@MainActor
-@Suite(.serialized) struct SpeechModelsTests {
+/// What xdive downloads, driven by a made-up `speech-model` command that prints fixed lines. No service, no model, no download.
+@MainActor @Suite struct SpeechModelsTests {
+    /// `$2` is what is asked for, `$here` a file that stands for the download.
+    static func models(_ script: String, here: URL = FileManager.default.temporaryDirectory.appendingPathComponent("speech-\(UUID().uuidString)")) -> SpeechModels {
+        let models = SpeechModels()
+        models.tool = { ("/bin/sh", ["-c", "here='\(here.path)'\n" + script, "sh"] + $0) }
+        return models
+    }
+
+    static func wait(until isDone: () -> Bool) async {
+        for _ in 0 ..< 3000 where !isDone() { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test func aDownloadShowsItsProgressAndThenItIsHere() async {
+        let models = Self.models("""
+        case "$2" in
+          install) echo "progress 0.5"; echo "progress 0.2"; sleep 0.3; touch "$here"; echo ready;;
+          remove) rm "$here"; echo missing;;
+          status) if [ -e "$here" ]; then echo "a:hearing 0"; else echo "a:hearing 700"; fi; echo "a:speaking 176"; echo "garbage";;
+        esac
+        """)
+        await models.refresh()
+        #expect(models.toCome == ["a:hearing": 700, "a:speaking": 176] && models.here.isEmpty && models.voice == "a:speaking")
+        async let isHere = models.bring("a:hearing")
+        await Self.wait { models.coming?.part == 0.5 }
+        #expect(models.coming?.group == "a:hearing" && models.coming?.part == 0.5, "it never goes back")
+        #expect(await models.bring("a:speaking") == false, "one at a time")
+        #expect(await isHere)
+        #expect(models.coming == nil && models.here == ["a"] && models.toCome["a:hearing"] == 0)
+        await models.remove("a")
+        #expect(models.here.isEmpty && models.problems["a"] == nil && models.removing == nil)
+    }
+
+    @Test(arguments: [
+        ("echo 'progress 0.9'; echo 'error The downloaded file vocab.txt is not the expected one. Try again.'; exit 1", "The downloaded file vocab.txt is not the expected one. Try again."),
+        ("echo 'progress 0.1'", "The download stopped. Try again."),
+    ])
+    func whatWentWrongIsSaid(_ script: String, _ why: String) async {
+        let models = Self.models(script)
+        #expect(await models.bring("a:hearing") == false)
+        #expect(models.problems == ["a:hearing": why] && models.coming == nil)
+    }
+
+    @Test func aHashMismatchFailsAndCanBeRetried() async {
+        let models = Self.models("""
+        case "$2" in
+          install) if [ -f "$here" ]; then rm "$here"; echo ready
+                   else touch "$here"; echo "error It is not the expected one."; exit 1; fi;;
+          status) if [ -f "$here" ]; then echo "a:hearing 700"; else echo "a:hearing 0"; fi;;
+        esac
+        """, here: dir.appendingPathComponent("tried"))
+        #expect(await models.bring("a:hearing") == false)
+        #expect(models.problems["a:hearing"] == "It is not the expected one." && models.here.isEmpty)
+        #expect(await models.bring("a:hearing"))
+        #expect(models.problems.isEmpty && models.here == ["a"])
+    }
+
+    @Test func theDefaultIsTheBrainsDefault() {
+        let models = SpeechModels(toCome: ["parakeet:v3:speaking": 176, "other:speaking": 10])
+        #expect(models.voice == "parakeet:v3:speaking")
+        #expect(models.about("parakeet:v3")?.hears == "parakeet-tdt-0.6b-v3")
+    }
+
+    @Test func cancelStopsItWithoutAComplaint() async {
+        let models = Self.models(#"[ "$2" = install ] && echo "progress 0.1" && exec sleep 30"#)
+        async let isHere = models.bring("a:hearing")
+        await Self.wait { models.coming?.part == 0.1 }
+        models.cancel()
+        #expect(models.coming == nil)
+        #expect(await isHere == false)
+        #expect(models.problems.isEmpty && models.here.isEmpty)
+    }
+
+    @Test func whatStaysAfterRemovingSaysWhy() async {
+        let foreign = Self.models(#"[ "$2" = status ] && echo "a:hearing 0"; true"#)
+        await foreign.remove("a")
+        #expect(foreign.problems["a"] == "xdive didn't download this one, so it stays.")
+        let locked = Self.models(#"[ "$2" = status ] || { echo "error Permission denied"; exit 1; }"#)
+        await locked.remove("a")
+        #expect(locked.problems["a"] == "Permission denied")
+    }
+
     let dir: URL
 
     init() throws {
@@ -27,51 +104,6 @@ import Testing
 
     func wait(_ m: SpeechModels, until done: @escaping () -> Bool) async {
         for _ in 0..<500 where !done() { try? await Task.sleep(nanoseconds: 20_000_000) }
-    }
-
-    @Test func installReportsProgressAndHandsBackTheReadyModel() async throws {
-        let m = try models("""
-        case "$2" in
-          status) echo "parakeet:v3 missing";;
-          install) echo "progress 0.5"; sleep 0.2; echo "progress 1"; echo ready;;
-        esac
-        """)
-        m.refresh()
-        await wait(m) { m.state("parakeet:v3") == .missing }
-        #expect(m.state("parakeet:v3") == .missing)
-        var picked: String?
-        // The status run may still be finishing: one tool at a time, so retry until it is accepted.
-        for _ in 0..<250 where m.working == nil && picked == nil {
-            m.install("parakeet:v3") { picked = "parakeet:v3" }
-            if m.working == nil { try? await Task.sleep(nanoseconds: 20_000_000) }
-        }
-        #expect(m.working == "parakeet:v3" || picked == "parakeet:v3")
-        await wait(m) { picked != nil }
-        #expect(picked == "parakeet:v3")
-        #expect(m.state("parakeet:v3") == .ready)
-        #expect(m.working == nil)
-    }
-
-    @Test func aRejectedHashIsShownAndNothingIsSelected() async throws {
-        let m = try models(#"echo "progress 0.9"; echo "error The downloaded file vocab.txt is not the expected one. Try again."; exit 1"#)
-        var picked = false
-        m.install("parakeet:v3") { picked = true }
-        await wait(m) { m.working == nil }
-        #expect(!picked)
-        #expect(m.state("parakeet:v3") == .failed("The downloaded file vocab.txt is not the expected one. Try again."))
-    }
-
-    @Test func cancelStopsTheToolAndTheModelIsMissing() async throws {
-        let m = try models(#"echo "progress 0.1"; exec sleep 30"#)
-        var picked = false
-        m.install("parakeet:v3") { picked = true }
-        await wait(m) { m.state("parakeet:v3") == .downloading(0.1) }
-        m.cancel()
-        #expect(m.working == nil)
-        #expect(m.state("parakeet:v3") == .missing)
-        try? await Task.sleep(nanoseconds: 200_000_000)
-        #expect(!picked)
-        #expect(m.state("parakeet:v3") == .missing)
     }
 
     /// A Mac that has neither: its voice is 176 MB and what hears them 700, and the first try at that breaks off.
@@ -107,7 +139,7 @@ import Testing
         #expect(lines == ["Getting ready to hear you: 88 of 876 MB. Or type…", "Getting ready to hear you: 351 of 876 MB. Or type…",
                           "The download stopped. Check your connection.", "Getting ready to hear you: 526 of 876 MB. Or type…", nil], "never a step back")
         #expect(asked == ["status", "install speaking", "status", "install speech to text", "status", "install speech to text", "status"], "the voice first")
-        #expect(m.toCome[SpeechModels.voice] == 0)
+        #expect(m.toCome["parakeet:v3:speaking"] == 0)
     }
 
     @Test func aVoiceThatWontComeNeverKeepsThemFromBeingHeard() async throws {
@@ -116,8 +148,8 @@ import Testing
         m.triesAgainAfter = 0.05
         m.mayFetch = true
         m.bring()
-        await wait(m) { m.toCome[SpeechModels.ears] == 0 && m.soon == nil }
-        #expect(m.toCome[SpeechModels.ears] == 0 && m.soon == nil)
+        await wait(m) { m.toCome["parakeet:v3:speech to text"] == 0 && m.soon == nil }
+        #expect(m.toCome["parakeet:v3:speech to text"] == 0 && m.soon == nil)
         #expect(asked.filter { $0 != "status" }.prefix(4) == ["install speaking", "install speech to text", "install speaking", "install speech to text"])
     }
 

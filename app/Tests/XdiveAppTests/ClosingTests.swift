@@ -14,9 +14,8 @@ extension OpenedScreensTests {
         }
         #expect(action("m") == #selector(NSWindow.performMiniaturize(_:)))
         let close = try #require(action("w"))
-        let window = AppWindows.make("settings", state: try sampleState())
+        let window = AppWindows.settings(state: try sampleState())
         #expect(closes(window) { window.perform(close, with: nil) })
-        #expect(AppWindows.frames.values.allSatisfy { $0.style.contains(.closable) })
     }
 
     @Test func escClosesEverySheet() async throws {

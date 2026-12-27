@@ -129,19 +129,6 @@ final class FakeInputs: AudioInputListing {
         #expect(result.data["results"]?.array?.first?["ok"]?.bool == true)
     }
 
-    @Test func memoryGoesToTheBrainAsOneEvent() throws {
-        let s = ClientSession(config: SessionConfig())
-        var sent: [Envelope] = []
-        s.connection.sentTap = { sent.append($0) }
-        s.setMemory("Recent tasks (newest first): open mail")
-        s.setMemory("")
-        #expect(sent.map(\.type) == [EventType.memorySet, EventType.memorySet])
-        #expect(sent.map { $0.data["text"]?.string } == ["Recent tasks (newest first): open mail", ""])
-        // Never over the brain's MAX_MEMORY_CHARS, counted in scalars.
-        s.setMemory(String(repeating: "👨‍👩‍👧‍👦", count: 400))
-        #expect(sent.last?.data["text"]?.string?.unicodeScalars.count == WireLimits.memoryChars)
-    }
-
     @Test func launchAtLoginIsOffUntilTurnedOn() {
         let fake = FakeLoginItem()
         let l = LaunchAtLogin(service: fake)

@@ -214,7 +214,7 @@ import XdiveCore
         #expect(assistantBubbles.count == 1)
     }
 
-    // MARK: - Helium #293: XDIVE_WORKSPACE_DIR & memory wipe guard
+    // MARK: - Helium #293: XDIVE_WORKSPACE_DIR
 
     @Test func childEnvironmentAlwaysSetsNonRootWorkspaceDir() {
         let env = BrainLaunch.childEnvironment(base: ["HOME": "/srv/test-home"], keys: [:])
@@ -257,10 +257,8 @@ import XdiveCore
         #expect(try Data(contentsOf: url) == old)
         #expect(sent.isEmpty)
         state.clearMemory()
-        try #require(sent.count == 1)
-        #expect(sent[0].type == EventType.memorySet)
-        #expect(sent[0].data["text"]?.string == "")
-        #expect(sent[0].data["clear"]?.bool == true)
+        #expect(sent.isEmpty, "the service no longer reads or writes the saved file")
+        #expect(state.memory.load().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: url.path))
         var other = task
         other.task_id = "4"

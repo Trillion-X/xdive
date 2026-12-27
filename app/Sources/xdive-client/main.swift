@@ -6,7 +6,6 @@ import XdiveCore
 //
 //   xdive-client connect [--brain URL] [--mode background|dry-run|drive|guide] [--target-app NAME] [--capture screen|app]
 //               [--confirmations on|off] [--fps 4] [--text "task"] [--overlay] [--drive-consent] [--once SECONDS]
-//               [--tts system|openai|off]
 //               [--live [--live-provider gemini-live:gemini-4-live] [--speak]]
 //   xdive-client act [--mode ...] [--target-app NAME] LINE...      run lines locally (no brain)
 //   xdive-client ax --app NAME [--depth N]                         print the AX tree

@@ -626,10 +626,11 @@ public final class HandGestureClassifier: @unchecked Sendable {
 @MainActor
 public final class VisionMultimodalTracker: ObservableObject {
     public static let shared = VisionMultimodalTracker()
+    /// The kinds of eye and head gestures `BlinkAndHeadGestureClassifier` recognises.
+    public nonisolated static let sees: Set<String> = ["blink_hold", "blink_sequence", "wink", "head_oscillation"]
 
     @Published public private(set) var status: VisionTrackerStatus = .idle
     @Published public private(set) var isRunning: Bool = false
-    @Published public private(set) var handGesturesEnabled: Bool = false
     @Published public private(set) var framesProcessed: UInt64 = 0
     @Published public private(set) var lastGestureEvent: MultimodalGestureEvent?
 
@@ -643,18 +644,31 @@ public final class VisionMultimodalTracker: ObservableObject {
         var isProcessingFrame: Bool = false
     }
 
+    /// macOS can take a second to find and open a camera, so that happens on this queue and never on the main thread.
+    private final class Opened: @unchecked Sendable {
+        let queue = DispatchQueue(label: "xdive.vision.camera", qos: .userInitiated)
+        var token: CameraSubscriptionToken?
+    }
+
     private let cameraBus: SharedCameraBus
     private let gazeState: GazeCursorState
     private let visionQueue = DispatchQueue(label: "xdive.vision.multimodal", qos: .userInteractive)
     private let backpressure = BackpressureBox()
-    private var subscriptionToken: CameraSubscriptionToken?
+    private let opened = Opened()
+    /// What it was last told to watch for. An older answer of the camera doesn't count any more.
+    private var watched: Set<String> = []
+
+    /// What macOS says about the camera.
+    public let permission: () -> AVAuthorizationStatus
 
     public init(
         cameraBus: SharedCameraBus? = nil,
-        gazeState: GazeCursorState? = nil
+        gazeState: GazeCursorState? = nil,
+        permission: @escaping () -> AVAuthorizationStatus = { AVCaptureDevice.authorizationStatus(for: .video) }
     ) {
         self.cameraBus = cameraBus ?? SharedCameraBus(config: .default)
         self.gazeState = gazeState ?? .shared
+        self.permission = permission
     }
 
     public func updateBindings(_ bindings: [MultimodalGestureBinding]) {
@@ -662,17 +676,10 @@ public final class VisionMultimodalTracker: ObservableObject {
         handClassifier.bindings = bindings
     }
 
-    public func setHandGesturesEnabled(_ enabled: Bool) {
-        handGesturesEnabled = enabled
-        syncWithPreferences(gazeEnabled: gazeState.gazeEnabled, handEnabled: enabled)
-    }
-
     /// Synchronizes live `SharedCameraBus` subscription with the two perception switches.
     /// When both are false, immediately unsubscribes & releases the camera (LED off).
     public func syncWithPreferences(gazeEnabled: Bool, handEnabled: Bool) {
-        handGesturesEnabled = handEnabled
-        let shouldRun = gazeEnabled || handEnabled
-        if shouldRun {
+        if gazeEnabled || handEnabled {
             start(trackFace: gazeEnabled, trackHands: handEnabled)
         } else {
             stop()
@@ -680,56 +687,60 @@ public final class VisionMultimodalTracker: ObservableObject {
     }
 
     public func start(trackFace: Bool = true, trackHands: Bool = true) {
-        let auth = AVCaptureDevice.authorizationStatus(for: .video)
-        if auth == .denied || auth == .restricted {
+        if [.denied, .restricted].contains(permission()) {
             status = .permissionDenied
             isRunning = false
             return
         }
-        if subscriptionToken != nil {
-            status = .running
-            isRunning = true
-            return
-        }
-
         let modalities: Set<String> = {
             var set = Set<String>()
             if trackFace { set.formUnion(["eye_gaze", "blink", "head_pose"]) }
             if trackHands { set.insert("hand_gesture") }
             return set
         }()
+        guard modalities != watched else { return }
+        watched = modalities
 
         // The screen with the menu bar, which is where the calibration dots are. `main` changes with the active window.
         let screenBounds = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         gazeState.screenBounds = screenBounds
-        do {
-            let token = try cameraBus.subscribe(consumerId: "xdive.vision-multimodal", modalities: modalities) { [weak self] packet in
-                guard let self else { return }
-                self.enqueueFrame(packet, trackFace: trackFace, trackHands: trackHands, screenBounds: screenBounds)
+        opened.queue.async { [weak self, opened, cameraBus] in
+            let last = opened.token
+            // The new one comes before the old one goes, so the camera stays on in between.
+            let result = Result {
+                try cameraBus.subscribe(consumerId: "xdive.vision-multimodal", modalities: modalities) { [weak self] packet in
+                    self?.enqueueFrame(packet, trackFace: trackFace, trackHands: trackHands, screenBounds: screenBounds)
+                }
             }
-            subscriptionToken = token
-            status = .running
-            isRunning = true
-        } catch let err as CameraBusError {
-            switch err {
-            case .noEligibleCamera(let excluded):
-                status = .noEligibleCamera(excludedCount: excluded)
-            case .deviceUnavailable(let uid):
-                status = .error("Camera unavailable (\(uid))")
-            case .configurationFailed(let reason):
-                status = .error(reason)
-            }
-            isRunning = false
-        } catch {
-            status = .error(error.localizedDescription)
-            isRunning = false
+            opened.token = try? result.get()
+            if let last { cameraBus.unsubscribe(last) }
+            Task { @MainActor [weak self] in self?.answered(result, for: modalities) }
         }
     }
 
+    private func answered(_ result: Result<CameraSubscriptionToken, any Error>, for modalities: Set<String>) {
+        guard watched == modalities else { return }
+        switch result {
+        case .success: status = .running
+        case .failure(CameraBusError.noEligibleCamera(let excluded)): status = .noEligibleCamera(excludedCount: excluded)
+        case .failure(CameraBusError.deviceUnavailable(let uid)): status = .error("Camera unavailable (\(uid))")
+        case .failure(CameraBusError.configurationFailed(let reason)): status = .error(reason)
+        case .failure(let error): status = .error(error.localizedDescription)
+        }
+        isRunning = status == .running
+        if !isRunning { watched = [] }
+    }
+
+    /// Another camera was picked. If it's on, it goes on with that one.
+    public func useCamera(_ config: CameraBusConfig) {
+        opened.queue.async { [cameraBus] in try? cameraBus.updateConfig(config) }
+    }
+
     public func stop() {
-        if let token = subscriptionToken {
-            cameraBus.unsubscribe(token)
-            subscriptionToken = nil
+        watched = []
+        opened.queue.async { [opened, cameraBus] in
+            if let last = opened.token { cameraBus.unsubscribe(last) }
+            opened.token = nil
         }
         gazeClassifier.reset()
         handClassifier.reset()

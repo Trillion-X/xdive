@@ -80,11 +80,11 @@ struct TalkModesTests {
 
     @Test func settingsSavedBeforeTalkModesStillLoad() throws {
         var saved = CompanionSettings()
-        saved.memoryEnabled = false
+        saved.microphoneUID = "USB-1"
         var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as? [String: Any])
         object.removeValue(forKey: "talkMode")  // what a build before talk modes saved
         let s = try JSONDecoder().decode(CompanionSettings.self, from: JSONSerialization.data(withJSONObject: object))
         #expect(s.talkMode == nil)
-        #expect(s.memoryEnabled == false)
+        #expect(s.microphoneUID == "USB-1")
     }
 }

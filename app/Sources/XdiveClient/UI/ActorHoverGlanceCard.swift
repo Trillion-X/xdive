@@ -1671,6 +1671,12 @@ public struct ActorHoverGlanceCard: View {
         let allMuted = levels.isAllMuted
         let voiceMuted = levels.isVoiceEffectivelyMuted
         let sfxMuted = levels.isSfxEffectivelyMuted
+        let write = { (isOpen: Bool) in
+            withAnimation(Theme.Motion.snappy) {
+                messageBinding.wrappedValue = isOpen
+                if isOpen { audioBinding.wrappedValue = false }
+            }
+        }
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -1683,10 +1689,7 @@ public struct ActorHoverGlanceCard: View {
                         isPresented: openInBinding,
                         group: openInGroup ?? ownOpenInGroup,
                         onLoad: onLoadHarnesses,
-                        onChatHere: onSendMessage == nil ? nil : {
-                            audioBinding.wrappedValue = false
-                            messageBinding.wrappedValue = true
-                        }
+                        onChatHere: onSendMessage == nil ? nil : { write(true) }
                     ) { chosen in
                         onOpenIn?(actor, chosen)
                     }
@@ -1709,13 +1712,7 @@ public struct ActorHoverGlanceCard: View {
                         isOpen: messageBinding.wrappedValue,
                         tooltip: "Message \(shortName)",
                         accessibilityLabelText: "Message \(shortName)",
-                        action: {
-                            withAnimation(Theme.Motion.snappy) {
-                                let next = !messageBinding.wrappedValue
-                                messageBinding.wrappedValue = next
-                                if next { audioBinding.wrappedValue = false }
-                            }
-                        }
+                        action: { write(!messageBinding.wrappedValue) }
                     )
                 }
 

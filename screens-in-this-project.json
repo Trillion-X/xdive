@@ -13,14 +13,6 @@
   ],
   "parts": [
     {
-      "symbol": "ActorAccessRuleRow",
-      "part_of": "screen:xdive/pane-sharing"
-    },
-    {
-      "symbol": "ActorCapabilityChip",
-      "part_of": "screen:xdive/pane-sharing"
-    },
-    {
       "symbol": "ActorHoverGlanceHostView",
       "part_of": "screen:xdive/actor-hover-card"
     },
@@ -181,10 +173,6 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
-      "symbol": "CapabilityToggleCell",
-      "part_of": "screen:xdive/pane-sharing"
-    },
-    {
       "symbol": "ChimesAndSchedulesSettingsSection",
       "part_of": "screen:xdive/pane-voice"
     },
@@ -258,10 +246,6 @@
     },
     {
       "symbol": "HistoryClockLegend",
-      "part_of": "screen:xdive/pane-history"
-    },
-    {
-      "symbol": "HistoryView",
       "part_of": "screen:xdive/pane-history"
     },
     {
@@ -341,6 +325,26 @@
       "part_of": "screen:xdive/pane-models"
     },
     {
+      "symbol": "WhoDoesIt",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "WhoHearsOrSpeaks",
+      "part_of": "screen:xdive/pane-voice"
+    },
+    {
+      "symbol": "VoiceChoiceRow",
+      "part_of": "screen:xdive/pane-voice"
+    },
+    {
+      "symbol": "TriggersSection",
+      "part_of": "screen:xdive/pane-profiles"
+    },
+    {
+      "symbol": "TriggerForm",
+      "part_of": "screen:xdive/pane-profiles"
+    },
+    {
       "symbol": "ToolRulesSettingsSection",
       "part_of": "screen:xdive/pane-safety"
     },
@@ -375,10 +379,6 @@
     {
       "symbol": "PopoverResizeHandlesOverlay",
       "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "ProfileTriggersSettingsSection",
-      "part_of": "screen:xdive/pane-profiles"
     },
     {
       "symbol": "ScreenLookOptionCard",
@@ -599,14 +599,6 @@
     {
       "symbol": "UnifiedRowSecondaryAction",
       "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "SpeechModelsOnThisMac",
-      "part_of": "screen:xdive/pane-voice"
-    },
-    {
-      "symbol": "VoiceStackSettingsSection",
-      "part_of": "screen:xdive/pane-voice"
     },
     {
       "symbol": "VoiceWaveView",
@@ -872,32 +864,6 @@
         "mac"
       ],
       "opened_by": "When xdive needs your yes before it sends anything, outside the first minute: another company would get what an AI sees, or you said Later and now want something that needs it"
-    },
-    {
-      "address": "screen:xdive/history",
-      "title": "History window",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/SettingsView.swift",
-        "symbol": "SettingsView"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Nothing opens this yet"
-    },
-    {
-      "address": "screen:xdive/default-window",
-      "title": "Command box in a plain window",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/PopoverView.swift",
-        "symbol": "PopoverView"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Nothing opens this yet. It is the window for a name no other window has"
     },
     {
       "address": "screen:xdive/invite-popover",
@@ -1459,17 +1425,17 @@
       "opened_by": "Membership Card button in About"
     },
     {
-      "address": "screen:xdive/add-access-editor",
-      "title": "Add access",
+      "address": "screen:xdive/keep-out-menu",
+      "title": "Keep out of the picture",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/LiveSurfaceShareView.swift",
-        "symbol": "addActorFormRow"
+        "symbol": "KeepOutMenu"
       },
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Add custom access in the Custom access section of Sharing"
+      "opened_by": "Keep out of the picture in the Share section of Sharing"
     },
     {
       "address": "screen:xdive/voice-signature-sheet",

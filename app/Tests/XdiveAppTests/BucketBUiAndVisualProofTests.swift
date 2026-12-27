@@ -81,10 +81,11 @@ import XdiveCore
             }
         )
 
-        // Verify DATA-driven open capability list & Master Default toggle
-        #expect(controller.availableCapabilities.map(\.id) == ["can_draw_own_layer", "can_control_host_input"])
-        await controller.toggleMasterCapability("can_control_host_input")
-        #expect(controller.masterCapabilities.contains("can_control_host_input"))
+        // What people may do comes from the data, from the least to the most. One choice takes everything before it along.
+        let everybody = LiveSurfaceShareController.everybody, levels = controller.policyRegistry.capabilities.map(\.id)
+        #expect(levels == ["can_view_stream", "can_draw_own_layer", "can_control_host_input"])
+        await controller.allow("can_control_host_input", for: everybody)
+        #expect(controller.masterCapabilities == Set(levels))
 
         // Start sharing
         let started = await controller.startSharing()
@@ -107,24 +108,27 @@ import XdiveCore
         #expect(joinCall["ttl_seconds"] as? Int == 3600)
 
         // A change of rights applies to the link that is already out.
-        await controller.toggleActorCapability("can_control_host_input", for: "actor:maya")
-        await controller.toggleMasterCapability("can_control_host_input")
+        await controller.allow("can_control_host_input", for: "actor:maya")
+        await controller.allow("can_draw_own_layer", for: everybody)
+        await controller.allow("can_draw_own_layer", for: everybody)  // it is so already, so nothing is sent
+        await controller.allow("can_view_stream", for: everybody)
         let changes = recordedPayloads.filter { ($0["op"] as? String) == "surface_acl" }
-        #expect(changes.map { $0["actor_id"] as? String } == ["actor:maya", "link"])
-        #expect(changes.map { $0["acl_mode"] as? String } == ["control", "draw"])
+        #expect(changes.map { $0["actor_id"] as? String } == ["actor:maya", "link", "link"])
+        #expect(changes.map { $0["acl_mode"] as? String } == ["control", "draw", "view"])
 
         // Not confirmed means they still have access, and it says so.
         refused = ["share_revoke", "surface_acl", "surface_join"]
         await controller.stopActorGrant("actor:maya")
         #expect(controller.actorGrants.map(\.principal) == ["actor:maya"])
-        #expect(controller.statusNote?.contains("still has access") == true)
-        await controller.toggleActorCapability("can_control_host_input", for: "actor:maya")
-        #expect(controller.actorGrants[0].capabilities.contains("can_control_host_input"))
+        #expect(controller.accessNote == "Maya still has access. Try again, or stop sharing.")
+        await controller.allow("can_view_stream", for: "actor:maya")
+        #expect(controller.actorGrants[0].capabilities == Set(levels) && controller.accessNote == "Couldn't change that. Try again.")
         #expect(await controller.addActorGrant(name: "Sam") == nil)
+        #expect(controller.accessNote == "Couldn't add Sam. Try again.")
         refused = []
 
         await controller.stopActorGrant("actor:maya")
-        #expect(controller.actorGrants.isEmpty)
+        #expect(controller.actorGrants.isEmpty && controller.accessNote == nil)
         let revokeCall = try #require(recordedPayloads.last { ($0["op"] as? String) == "share_revoke" })
         #expect(revokeCall["actor_id"] as? String == "actor:maya")
         #expect(revokeCall["target_type"] as? String == "surface-room")

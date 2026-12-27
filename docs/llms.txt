@@ -17,7 +17,7 @@ License: MIT (free, open source; upstream Freefall MIT notice preserved)
 - **Keep your mouse & virtual displays:** Background mode (`ax+pid`) and off-screen virtual display surfaces (`CGVirtualDisplay` on the macOS host) let multiple AIs stream and draft in parallel while physical OS input serializes safely to one actor at a time (`acting_lock.rs`). Friends' AIs run on their own machines.
 - **Local-first voice, typing & profiles:** Local-first voice (`Parakeet v3` / `parakeet-ultra` with Apple Silicon ANE acceleration where available, `Canary`, `Whisper`, `Caramel-2` / `Kokoro-82M`), binary owner voiceprint gate via WeSpeaker ResNet34-LM ONNX (`"Lock onto your voiceprint, or open the mic to the whole room"`), typing mode from a global shortcut, and multi-user profiles + face & gaze calibration.
 - **Fail-closed safety enforced in code:** Normal actions run straight through; risky actions (paying, sending messages, deleting files, passwords, quitting apps) open the fail-closed `ConfirmPill` (`<summary> · 3 s left · Cancel / Allow`, configurable `1–10 s`; no answer cancels), with a non-disableable floor on quitting/closing and hardware-level `Esc Esc` instant emergency stop. Private mode limits capture to one app with password-field blackout.
-- **Local-first memory & privacy:** Memory stays in local SQLite/files under `~/.xdive/`. API keys stay in the OS keychain. No telemetry by default.
+- **Local-first privacy:** API keys stay in the OS keychain. No telemetry by default.
 
 ## OpenAI Skydive Alternatives Context (Dec 2026)
 

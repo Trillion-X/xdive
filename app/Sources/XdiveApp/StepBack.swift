@@ -65,6 +65,8 @@ final class StepBack: ObservableObject {
     @Published private(set) var held: Held?
     @Published private(set) var landing: Landing?
     var under: Somebody?
+    /// Opens the list of AIs to add. Without it the empty room has no button.
+    var addAnAI: (() -> Void)?
     /// Where each face is.
     var faces: [String: CGRect] = [:]
 

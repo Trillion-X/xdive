@@ -152,76 +152,10 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765, bundled: true) == BrainLaunch.foreignListenerNote())
     }
 
-    @Test func theBundledBrainGetsTheVoiceArgumentsToo() throws {
-        let bundled = BrainLaunch.bundledRustDaemon(bundlePath: app)
-        let cmd = try BrainLaunch.command(
-            install: nil, bundlePath: app, uvCandidates: [], host: "127.0.0.1", port: 8765,
-            extraArguments: BrainLaunch.Voice(local: true, language: "es").serveArguments, exists: { $0 == bundled })
-        #expect(cmd.bundled && cmd.isRustDaemon && cmd.arguments.first == "serve")
-        #expect(Array(cmd.arguments.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "es"])
-    }
-
-    @Test func voiceSettingsBecomeServeArguments() throws {
-        #expect(BrainLaunch.Voice().serveArguments == [])
-        #expect(BrainLaunch.Voice(local: true).serveArguments == ["--stt", "whisper-local"])
-        #expect(BrainLaunch.Voice(local: true, language: "es").serveArguments
-            == ["--stt", "whisper-local", "--stt-language", "es"])
-        #expect(BrainLaunch.Voice(language: "ja").serveArguments == ["--stt-language", "ja"])
-        // A stored value that is not a known code never reaches the command line.
-        #expect(BrainLaunch.Voice(language: "--provider").serveArguments == [])
-        #expect(BrainLaunch.Voice(language: "xx").serveArguments == [])
-        // With the answer routes file found, `local` hears with the row's model in the brain; none found, the Whisper server.
-        #expect(BrainLaunch.Voice(local: true, answerRoutes: "/p/tools/route-model-calls/src/model-routes.json").serveArguments
-            == ["--stt", "local", "--answer-routes", "/p/tools/route-model-calls/src/model-routes.json"])
-        #expect(BrainLaunch.Voice(local: true, language: "es", answerRoutes: "/p/r.json").serveArguments
-            == ["--stt", "local", "--answer-routes", "/p/r.json", "--stt-language", "es"])
-        #expect(BrainLaunch.Voice(local: true, answerRoutes: "--provider").serveArguments == ["--stt", "whisper-local"])
-        #expect(BrainLaunch.Voice(answerRoutes: "/p/r.json").serveArguments == [])  // the routes file alone turns nothing on
-    }
-
-    @Test func theAnswerRoutesFileIsTheOneStagedInTheBundle() {
-        let bundle = "/Applications/xdive.app"
-        let routes = bundle + "/Contents/Resources/brain/tools/route-model-calls/src/model-routes.json"
-        #expect(BrainLaunch.bundledAnswerRoutesFile(bundlePath: bundle, exists: { $0 == routes }) == routes)
-        // No staged row, or a relative bundle path: nil, and the Whisper server stays.
-        #expect(BrainLaunch.bundledAnswerRoutesFile(bundlePath: bundle, exists: { _ in false }) == nil)
-        #expect(BrainLaunch.bundledAnswerRoutesFile(bundlePath: "relative/xdive.app", exists: { _ in true }) == nil)
-    }
-
-    @Test func voiceLanguagesStillReachTheCommand() throws {
-        let codes = BrainLaunch.Voice.languages.map(\.code)
-        for c in ["es", "fr", "de", "pt", "ar", "hi", "zh", "ja", "ko", "ru"] { #expect(codes.contains(c)) }
-        let daemon = "/x/crates/xdive-daemon/target/release/xdive-daemon"
-        let cmd = try BrainLaunch.command(
-            install: .init(root: "/x"), bundlePath: app, uvCandidates: [],
-            host: "127.0.0.1", port: 8765,
-            extraArguments: BrainLaunch.Voice(local: true, language: "fr").serveArguments,
-            exists: { $0 == daemon })
-        #expect(cmd.isRustDaemon)
-        #expect(Array(cmd.arguments.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "fr"])
-    }
-
-    @Test func disclosureSaysVoiceStaysLocalOnlyWhenTheBrainReportsIt() throws {
-        // Only the connected brain's report counts: not the setting, not our launch flags.
-        #expect(BrainLaunch.Voice.staysLocal(brainReported: true))
-        #expect(!BrainLaunch.Voice.staysLocal(brainReported: false))
-        #expect(!BrainLaunch.Voice.staysLocal(brainReported: nil))  // not connected yet, or an older brain
-        // session.created carries it; older brains leave it out.
+    @Test func theServiceSaysWhetherYourVoiceStays() throws {
         let new = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"s","brain":"b","voice_local":true}"#.utf8))
-        #expect(BrainLaunch.Voice.staysLocal(brainReported: new.voice_local))
         let old = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"s","brain":"b"}"#.utf8))
-        #expect(old.voice_local == nil && !BrainLaunch.Voice.staysLocal(brainReported: old.voice_local))
-
-    }
-
-    @Test func passesTheSpeechToTextChoice() throws {
-        let daemon = "/x/crates/xdive-daemon/target/release/xdive-daemon"
-        let c = try BrainLaunch.command(install: .init(root: "/x"), bundlePath: app, uvCandidates: [],
-                                        host: "127.0.0.1", port: 1,
-                                        extraArguments: BrainLaunch.Voice(local: true, model: LocalSpeechModel.all[0].id).serveArguments,
-                                        exists: { $0 == daemon })
-        #expect(c.isRustDaemon)
-        #expect(Array(c.arguments.suffix(2)) == ["--stt", "parakeet:v3"])
+        #expect(new.voice_local == true && old.voice_local == nil)
     }
 
     @Test func explainsCommonFailuresInPlainWords() {

@@ -135,12 +135,6 @@ enum SettingsHelpCatalog {
         summary: "Opens while you hold the push-to-talk shortcut, or stays open while Live is on. Unplugged devices fall back to the system default."
     )
 
-    static let voiceLanguage = SettingHelpContent(
-        id: "settings.voice-language",
-        title: "Spoken language",
-        summary: "The language you speak. Used by speech recognition and passed to the model so it reads your requests accurately."
-    )
-
     static let speakReplies = SettingHelpContent(
         id: "settings.speak-replies",
         title: "Speak replies",
@@ -151,12 +145,6 @@ enum SettingsHelpCatalog {
         id: "settings.sound-effects",
         title: "Sound effects",
         summary: "Short audio cues when replies, decisions, peer updates, or stickers arrive. Pick a built-in pack, add your own audio files, and choose when cues play."
-    )
-
-    static let voiceEngine = SettingHelpContent(
-        id: "settings.voice-engine",
-        title: "Voice engine",
-        summary: "Choose whether spoken replies are generated locally on this computer for free, or streamed from OpenAI using your API key."
     )
 
     static let shortcuts = SettingHelpContent(
@@ -204,6 +192,8 @@ enum SettingsMetrics {
     static let cardCornerRadius: CGFloat = Theme.Radius.card
     static let contentHorizontalPadding: CGFloat = 24
     static let sectionSpacing: CGFloat = 20
+    /// Lists that stand under each other on a page start and end at the same edge.
+    static let listWidth: CGFloat = 280
     static let sidebarMinWidth: CGFloat = 212
     static let sidebarIdealWidth: CGFloat = 224
     static let sidebarMaxWidth: CGFloat = 244
@@ -334,7 +324,7 @@ struct SettingsView: View {
             case .profiles:
                 return ["lock party & mute chimes", "lock the room", "dismiss pending", "decline the request", "not enrolled", "your voice isn't set up", "float popover", "dock popover to menu bar", "keep xdive on the screen", "put xdive back in the menu bar", "reticle", "crosshairs", "profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
-                return ["agent names", "favorite call-names", "what you call your ais", "names to use first", "voice & ears stack", "ears (speech recognition)", "voice (speech engine)", "live voice engine", "audio format: live mic stream", "how xdive hears you", "how your ais sound", "when you talk live", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime"]
+                return ["agent names", "favorite call-names", "what you call your ais", "names to use first", "voice & ears stack", "ears (speech recognition)", "voice (speech engine)", "live voice engine", "audio format: live mic stream", "how xdive hears you", "how your ais sound", "when you talk live", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime", "voice", "hears with", "hearing", "transcription", "speaks with", "speaking", "speed", "download", "own server", "live", "interrupt"]
             case .harnesses:
                 return ["another ai", "custom a2a peer", "custom mcp", "custom acp", "harnessrouter (uhp)", "harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
             case .models:
@@ -450,6 +440,7 @@ struct SettingsView: View {
             .ignoresSafeArea(.container, edges: .top)
         }
         .onAppear {
+            let state = self.state
             capabilities.transport = { [weak state] payload in
                 guard let state else { return [:] }
                 return try await state.controlSocketSend(state.controlSocketPath, payload, 4.0)
@@ -511,7 +502,7 @@ struct SettingsView: View {
             ProfileSetupView(state: state, controller: profiles, onCompactTitleChange: onCompactTitleChange)
         }
         screens.finished("screen:xdive/pane-voice") {
-            SettingsVoicePane(state: state, capabilities: capabilities, navigation: navigation, onCompactTitleChange: onCompactTitleChange)
+            SettingsVoicePane(state: state, capabilities: capabilities, store: state.voiceStack, models: state.speech, navigation: navigation, onCompactTitleChange: onCompactTitleChange)
         }
         screens.finished("screen:xdive/pane-harnesses") {
             SettingsHarnessesPane(
@@ -520,7 +511,7 @@ struct SettingsView: View {
                 onCompactTitleChange: onCompactTitleChange
             )
         }
-        screens.finished("screen:xdive/pane-models") { SettingsModelsPane(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-models") { SettingsModelsPane(voice: state.voiceStack, state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-safety") { SettingsSafetyPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-shortcuts") { SettingsShortcutsPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-privacy") {
@@ -601,7 +592,7 @@ struct SettingsGeneralPane: View {
                     subtitleColor: P.ink2,
                     help: SettingsHelpCatalog.inputMode
                 ) {
-                    ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
+                    ModeSegments(mode: Binding(get: { state.mode }, set: { if !state.pressedByAnAI() { state.mode = $0 } }), driveAllowed: state.driveConsent)
                 }
 
                 SettingsRow(
@@ -732,7 +723,7 @@ struct SettingsSafetyPane: View {
                 SettingsToggleRow(
                     title: SettingsHelpCatalog.allowDrive.title,
                     help: SettingsHelpCatalog.allowDrive,
-                    isOn: $state.driveConsent
+                    isOn: Binding(get: { state.driveConsent }, set: { if !state.pressedByAnAI() { state.driveConsent = $0 } })
                 )
 
                 SettingsRow(title: "Emergency stop") {
@@ -760,10 +751,10 @@ struct SettingsSafetyPane: View {
 // MARK: - Your AI & Models
 
 struct SettingsModelsPane: View {
+    @ObservedWhileSeen var voice: VoiceStackStore
     @ObservedWhileSeen var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
-    @StateObject private var voice = VoiceStackStore()
     @ViewState private var showingAdvancedBrain = false
 
     var body: some View {
@@ -845,10 +836,10 @@ struct SettingsPrivacyPane: View {
     @ViewState private var allowed: InputReadiness.Permissions?
     @ViewState private var cameraAllowed: Bool?
     @ViewState private var askingForMicrophone = false
-    @ViewState private var noteApp = ""
-    @ViewState private var noteText = ""
     @ViewState private var memoryContents = MemoryStore.Contents()
     @ViewState private var showingMemoryItems = false
+    @ViewState private var noteApp = ""
+    @ViewState private var noteText = ""
 
     var body: some View {
         SettingsPaneScroll(pane: .privacy, onCompactTitleChange: onCompactTitleChange) {
@@ -1145,65 +1136,39 @@ struct SettingsShortcutsPane: View {
 struct SettingsVoicePane: View {
     @ObservedWhileSeen var state: AppState
     @ObservedWhileSeen var capabilities: CapabilitiesSettingsStore
+    @ObservedWhileSeen var store: VoiceStackStore
+    @ObservedWhileSeen var models: SpeechModels
     let navigation: SettingsNavigationState
+    /// The form for a server that hears is open from the start.
+    var isAdding = false
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
     @ViewState private var microphoneList: [AudioInputDevice] = []
+    @ViewState private var isPlaying = false
 
     var body: some View {
-        let micOptions: [ScreenLookDropdownOption<String>] = {
-            var list: [ScreenLookDropdownOption<String>] = [
-                ScreenLookDropdownOption(value: "", label: "System default", symbol: "mic")
-            ]
-            list.append(contentsOf: microphoneList.map {
-                ScreenLookDropdownOption(value: $0.uid, label: $0.name, symbol: "mic")
-            })
-            if let uid = state.companion.microphoneUID,
-               MicrophoneChoice.resolve(uid: uid, in: microphoneList) == nil {
-                list.append(ScreenLookDropdownOption(value: uid, label: "Not connected (system default)", symbol: "mic.slash"))
-            }
-            return list
-        }()
-
-        return SettingsPaneScroll(pane: .voice, onCompactTitleChange: onCompactTitleChange) {
-            SettingsSection(title: "Microphone") {
-                SettingsRow(
-                    title: "Input device",
-                    help: SettingsHelpCatalog.microphone
-                ) {
+        SettingsPaneScroll(pane: .voice, onCompactTitleChange: onCompactTitleChange) {
+            SettingsSection(title: "Hearing") {
+                SettingsRow(title: "Microphone", help: SettingsHelpCatalog.microphone) {
                     ScreenLookDropdown(
                         selection: Binding(
                             get: { state.companion.microphoneUID ?? "" },
                             set: { state.companion.microphoneUID = $0.isEmpty ? nil : $0 }
                         ),
-                        options: micOptions,
+                        options: microphones,
                         placeholder: "System default",
-                        minWidth: 170,
-                        maxWidth: 236,
+                        minWidth: SettingsMetrics.listWidth,
+                        maxWidth: SettingsMetrics.listWidth,
                         accessibilityLabel: "Microphone"
                     )
                 }
-
+                WhoHearsOrSpeaks(part: .hearing, state: state, store: store, models: models, isAdding: isAdding)
             }
 
             if let problem = state.voiceProblem ?? capabilities.problem {
-                NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true) { (state.voiceProblem, capabilities.problem) = (nil, nil) }
+                NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true, close: { (state.voiceProblem, capabilities.problem) = (nil, nil) })
             }
-            VoiceStackSettingsSection(state: state)
-
-            SpeechModelsOnThisMac()
-
-            SettingsSection(title: "Voice & Audio") {
-                SettingsToggleRow(
-                    title: "Stay quiet while I talk to a camera",
-                    isOn: Binding(
-                        get: { capabilities.livestreamCameraQuietMode },
-                        set: { capabilities.setLivestreamQuietMode($0) }
-                    )
-                )
-            }
-
-            SettingsSection(title: "Speech playback") {
+            SettingsSection(title: "Speaking") {
                 SettingsToggleRow(
                     title: "Speak replies",
                     help: SettingsHelpCatalog.speakReplies,
@@ -1216,8 +1181,22 @@ struct SettingsVoicePane: View {
                         }
                     )
                 )
-
-                SettingsRow(title: "Speech rate") {
+                WhoHearsOrSpeaks(part: .speaking, state: state, store: store, models: models)
+                if let now = store.snapshot, let voices = now.engine(.speaking, now.picked(.speaking))?.voiceOptions, !voices.isEmpty {
+                    VoiceChoiceRow(title: "Voice", key: "tts_voice", picked: now.active.tts_voice, options: voices, store: store, pressedByAnAI: state.pressedByAnAI) {
+                        ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, tooltip: "Play a sample") {
+                            guard !state.pressedByAnAI() else { return }
+                            isPlaying = true
+                            Task {
+                                // When nobody could say it, the row above says why.
+                                if await !state.playSample() { await store.refresh() }
+                                isPlaying = false
+                            }
+                        }
+                        .disabled(isPlaying)
+                    }
+                }
+                SettingsRow(title: "Speed") {
                     ScreenLookSliderRow(
                         value: Binding(
                             get: { state.voiceRate },
@@ -1231,22 +1210,32 @@ struct SettingsVoicePane: View {
                         minLabel: "Slow",
                         maxLabel: "Fast",
                         sliderWidth: 140,
-                        accessibilityLabel: "Speech rate"
+                        accessibilityLabel: "Speed"
                     )
                 }
                 .disabled(!state.voiceOn)
+            }
 
-                SettingsRow(title: "Test voice") {
-                    ScreenLookTactileButton(
-                        title: "Play sample",
-                        symbol: "play.fill",
-                        variant: .secondary,
-                        tooltip: "Speaks one sample line. No microphone needed."
-                    ) {
-                        state.playTestReply()
+            SettingsSection(title: "Conversation") {
+                if let now = store.snapshot {
+                    if let engines = now.voice_engines, engines.filter({ $0.missing == nil }).count > 1 || now.trouble(.live) != nil {
+                        WhoHearsOrSpeaks(part: .live, state: state, store: store, models: models)
                     }
-                    .disabled(!state.voiceOn)
+                    if let modes = now.ai_interruption_modes, !modes.isEmpty {
+                        let picked = modes.first { $0.id == now.active.ai_interruption_mode } ?? modes[0]
+                        VoiceChoiceRow(title: "When AI can interrupt you", subtitle: picked.description, key: "ai_interruption_mode", picked: picked.id, options: modes.map {
+                            ScreenLookDropdownOption(value: $0.id, label: $0.label, subtitle: $0.description,
+                                                     symbol: $0.allow_mid_sentence_interjection == true ? "bubble.left.and.bubble.right" : "hand.raised")
+                        }, store: store, pressedByAnAI: state.pressedByAnAI) {}
+                    }
                 }
+                SettingsToggleRow(
+                    title: "Stay quiet while I talk to a camera",
+                    isOn: Binding(
+                        get: { capabilities.livestreamCameraQuietMode },
+                        set: { capabilities.setLivestreamQuietMode($0) }
+                    )
+                )
             }
 
             SettingsSection(title: "Sound effects & chimes") {
@@ -1268,9 +1257,22 @@ struct SettingsVoicePane: View {
         }
         .refreshesWhenSeen {
             let microphones = state.microphones
+            async let now: Void = store.refresh()
+            async let downloads: Void = models.refresh()
             microphoneList = await Task.detached { microphones.inputDevices() }.value
             await state.refreshVoiceSettings()
+            _ = await (now, downloads)
         }
+        .onChange(of: state.status) { _, now in if now == .connected { Task { await store.refresh() } } }
+    }
+
+    private var microphones: [ScreenLookDropdownOption<String>] {
+        var list = [ScreenLookDropdownOption(value: "", label: "System default", symbol: "mic")]
+        list += microphoneList.map { ScreenLookDropdownOption(value: $0.uid, label: $0.name, symbol: "mic") }
+        if let uid = state.companion.microphoneUID, MicrophoneChoice.resolve(uid: uid, in: microphoneList) == nil {
+            list.append(ScreenLookDropdownOption(value: uid, label: "Not connected (system default)", symbol: "mic.slash"))
+        }
+        return list
     }
 }
 
@@ -1321,81 +1323,6 @@ struct SettingsAboutPane: View {
                             reportNote = state.pasteboard.write(state.diagnosticReport()) ? "Copied" : "Could not copy"
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Speech models on this Mac
-
-private struct SpeechModelsOnThisMac: View {
-    @StateObject private var models = SpeechModels()
-
-    var body: some View {
-        // The engines above are the models on this Mac; this list needs a downloader to offer.
-        if models.available {
-            SettingsSection(title: "Models on this computer") {
-                if models.needsRuntime {
-                    SettingsRow(
-                        title: "On-device speech runtime",
-                        subtitle: "Reinstall xdive to add it"
-                    ) {
-                        Text("Unavailable")
-                            .font(T.caption)
-                            .foregroundStyle(P.ink3)
-                    }
-                }
-                ForEach(LocalSpeechModel.all) { m in
-                    modelRow(m)
-                }
-            }
-            .onAppear { models.refresh() }
-        }
-    }
-
-    private func modelRow(_ m: LocalSpeechModel) -> some View {
-        let modelHelp = SettingHelpContent(
-            id: "settings.speech-model.\(m.id)",
-            title: m.name,
-            summary: m.note
-        )
-        let errorLine: String? = {
-            if case .failed(let why) = models.state(m.id) { return why }
-            return models.removalErrors[m.id]
-        }()
-
-        return SettingsRow(
-            title: m.name,
-            subtitle: errorLine ?? m.size,
-            subtitleColor: errorLine != nil ? P.cutaway : P.ink3,
-            help: modelHelp
-        ) {
-            HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
-                switch models.state(m.id) {
-                case .checking, .unavailable:
-                    WaitRing()
-                case .missing, .failed:
-                    ScreenLookTactileButton(title: "Download", variant: .secondary) {
-                        models.install(m.id) {}
-                    }
-                    .disabled(models.working != nil || models.needsRuntime)
-                case .downloading(let p):
-                    ProgressView(value: p).frame(width: 90)
-                    Text("\(Int(p * 100))%")
-                        .font(T.mono.monospacedDigit())
-                        .foregroundStyle(P.ink2)
-                    ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
-                        models.cancel()
-                    }
-                case .ready:
-                    ScreenLookTactileButton(title: "Remove", variant: .destructive) {
-                        Task {
-                            let words = BigQuestionWords("Remove \(m.name)?", text: "You can download it again.", press: "Remove", later: "Keep it", takesAway: true)
-                            if await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("waveform") }).answer == .press { models.remove(m.id) }
-                        }
-                    }
-                    .disabledWhen(models.working != nil)
                 }
             }
         }
@@ -1623,8 +1550,12 @@ struct SettingsSection<Content: View>: View {
 
 /// Fields for something new, with Cancel and Add under them, and why it didn't work.
 struct SettingsAddForm<Fields: View>: View {
+    var press = "Add"
     let canAdd: Bool
+    /// What was added is being tried.
+    var isTrying = false
     let problem: String?
+    var remove: (() -> Void)?
     let cancel: () -> Void
     let add: () -> Void
     @ViewBuilder let fields: () -> Fields
@@ -1633,10 +1564,12 @@ struct SettingsAddForm<Fields: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             fields()
             HStack(spacing: 8) {
+                if let remove { ScreenLookTactileButton(title: "Remove", variant: .destructive, action: remove) }
                 Text(problem ?? "").font(T.caption).foregroundStyle(P.cutaway).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                if isTrying { WaitRing() }
                 ScreenLookTactileButton(title: "Cancel", variant: .secondary, action: cancel)
-                ScreenLookTactileButton(title: "Add", variant: .primary, action: add).disabled(!canAdd)
+                ScreenLookTactileButton(title: press, variant: .primary, action: add).disabled(!canAdd || isTrying)
             }
         }
         .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)

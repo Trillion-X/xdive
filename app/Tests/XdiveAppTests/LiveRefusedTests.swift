@@ -18,7 +18,7 @@ import Testing
         func stop() { stops += 1 }
     }
 
-    private func makeState(brain: Bool) throws -> (AppState, FakeLiveMic, UserDefaults, String) {
+    private func makeState(brain: Bool?) throws -> (AppState, FakeLiveMic, UserDefaults, String) {
         let suite = "ai.xdive.live-transport-tests.\(UUID().uuidString)"
         let store = try #require(UserDefaults(suiteName: suite))
         store.removePersistentDomain(forName: suite)
@@ -55,8 +55,10 @@ import Testing
         #expect(localState.live == true)
         #expect(localState.liveDetail == "Cascaded Duplex")
         #expect(!localState.needsDisclosure)
+        #expect(localState.overlay.model.state == .listening && !localState.answerIsProblem)
         #expect(localMic.starts == 1)
         localState.setLive(false)
+        #expect(!localState.live && localMic.stops == 1)
 
         // A company's live voice without consent -> still gated behind disclosure before opening mic.
         let (cloudState, cloudMic, cloudStore, cloudSuite) = try makeState(brain: false)

@@ -149,6 +149,13 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
         return isModifierOnly ? mods : mods + Self.keyName(keyCode)
     }
 
+    /// How it's saved as text, so that `Shortcut(_:)` reads the same one back: "control+option+u". Nil for a key without a name.
+    public var written: String? {
+        let mods = modifiers.sorted().map(\.rawValue)
+        if isModifierOnly { return mods.joined(separator: "+") }
+        return Keys.codes.filter { $0.value == keyCode && $0.key != "+" && !Keys.isModifier($0.key) }.keys.min().map { (mods + [$0]).joined(separator: "+") }
+    }
+
     /// Individual keycap labels for UI pills (e.g. `["⌃ control", "⌥ option"]` for `⌃⌥`).
     public var keyCaps: [String] {
         var caps = modifiers.sorted().map { m -> String in

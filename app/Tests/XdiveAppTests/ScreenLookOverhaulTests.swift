@@ -11,8 +11,9 @@ import XdiveCore
 @Suite(.serialized) struct ScreenLookOverhaulTests {
     @MainActor
     @Test func screenLookLabelsEliminateRawMachineSlugs() {
-        #expect(ScreenLookLabels.triggerOperation("show_everyone") == "Open all actor surfaces")
-        #expect(ScreenLookLabels.triggerOperation("party_set_mode:lock") == "Lock the room")
+        #expect(TriggerAction.name(of: "show_everyone") == "Open all actor surfaces")
+        #expect(TriggerAction.name(of: "party_set_mode:lock") == "Lock the room")
+        #expect(ScreenLookLabels.cleanVoiceLabel("Clive (Ming)") == "Clive")
         #expect(ScreenLookLabels.schedulePosture("dnd") == "Do Not Disturb")
         #expect(ScreenLookLabels.schedulePosture("lock") == "Locked")
         #expect(ScreenLookLabels.scheduleDays(["mon", "tue", "wed", "thu", "fri"]) == "Weekdays")
@@ -86,7 +87,7 @@ import XdiveCore
     }
 
     @MainActor
-    @Test func voiceAndMemorySettingsAreKeptAndSpendCapsSupportMasterToggle() throws {
+    @Test func voiceSettingsAreKeptAndSpendCapsSupportMasterToggle() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-caps-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -94,26 +95,15 @@ import XdiveCore
         let capURL = tempDir.appendingPathComponent("capabilities.json")
         let caps = CapabilitiesSettingsStore(fileURL: capURL)
 
-        // Changing another setting must not start remembering quiet turns.
-        #expect(caps.rememberQuietTurns == false)
         caps.setLivestreamQuietMode(false)
-        caps.setLongHorizonFTS5(false)
-        let reloadedCaps = CapabilitiesSettingsStore(fileURL: capURL)
-        #expect(reloadedCaps.livestreamCameraQuietMode == false)
-        #expect(reloadedCaps.longHorizonFTS5Enabled == false)
+        #expect(CapabilitiesSettingsStore(fileURL: capURL).livestreamCameraQuietMode == false)
 
-        // The service writes only the settings it was sent.
-        try Data(#"{"remember_quiet_turns": true, "livestream_camera_quiet_mode": false}"#.utf8).write(to: capURL)
-        let partly = CapabilitiesSettingsStore(fileURL: capURL)
-        #expect(partly.rememberQuietTurns == true)
-        #expect(partly.livestreamCameraQuietMode == false)
-        #expect(partly.longHorizonFTS5Enabled == true)
-
-        // What the service keeps in the same file stays.
-        try Data(#"{"coordinator_voice_engine_id": "kokoro"}"#.utf8).write(to: capURL)
+        // What the service keeps in the same file stays, so a no there never turns into a yes.
+        try Data(#"{"coordinator_voice_engine_id": "kokoro", "long_horizon_fts5_enabled": false}"#.utf8).write(to: capURL)
         CapabilitiesSettingsStore(fileURL: capURL).setLivestreamQuietMode(false)
         let kept = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: capURL)) as? [String: Any])
         #expect(kept["coordinator_voice_engine_id"] as? String == "kokoro")
+        #expect(kept["long_horizon_fts5_enabled"] as? Bool == false)
         #expect(kept["livestream_camera_quiet_mode"] as? Bool == false)
 
         // The service reads this file, and starts from the same rules.

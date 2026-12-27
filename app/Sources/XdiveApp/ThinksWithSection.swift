@@ -34,7 +34,7 @@ struct ThinksWith: Decodable, Equatable {
     struct Own: Decodable, Equatable, Identifiable {
         var id: String
         var label: String
-        var base_url: String
+        var base_url: String?
         var has_key: Bool?
         /// What keeps xdive from asking it.
         var why: String?
@@ -58,7 +58,7 @@ struct ThinksWith: Decodable, Equatable {
 
     /// Everything there is, under the name of who has it. The value is what the service takes; "" is the model on this Mac.
     var options: [ScreenLookDropdownOption<String>] {
-        [ScreenLookDropdownOption(value: "", label: this_mac.name, subtitle: this_mac.missing, group: "On this Mac")] + makers.flatMap { maker in
+        [ScreenLookDropdownOption(value: "", label: this_mac.name, subtitle: this_mac.missing, group: "On this Mac", isEnabled: this_mac.missing == nil)] + makers.flatMap { maker in
             maker.models.isEmpty
                 ? [ScreenLookDropdownOption(value: maker.id + ":", label: maker.missing ?? "No models", group: maker.name, isEnabled: false)]
                 : maker.models.map { ScreenLookDropdownOption(value: "\(maker.id):\($0.id)", label: $0.name, group: maker.name) }
@@ -74,9 +74,9 @@ struct ThinksWith: Decodable, Equatable {
 
     /// Why the picked one can't answer; nil when it can.
     var trouble: String? {
-        guard let pick = active.pick else { return this_mac.missing }
+        guard let pick = active.pick else { return this_mac.missing.map { VoiceEngine.sentence(this_mac.name, $0) } }
         guard let maker = maker(of: pick) else { return "Its server is gone. Pick another one." }
-        if let missing = maker.missing { return "\(maker.name): \(missing)" }
+        if let missing = maker.missing { return VoiceEngine.sentence(maker.name, missing) }
         guard !maker.models.contains(where: { "\(maker.id):\($0.id)" == pick }) else { return nil }
         return "\(active.name ?? pick) isn't there any more. \(maker.name) has \(maker.models.count) others."
     }
@@ -98,8 +98,10 @@ enum EarlierSetup {
 
     /// This one is picked now, and what was picked before is history. When that doesn't work, nothing changes.
     @MainActor
-    static func replace(with pick: String, in store: VoiceStackStore, _ defaults: UserDefaults) async {
-        if await store.update(["thinks_with": pick.isEmpty ? nil : pick]) { forget(in: defaults) }
+    static func replace(with pick: String, in store: VoiceStackStore, _ defaults: UserDefaults) async -> String? {
+        let problem = await store.update(["thinks_with": pick.isEmpty ? nil : pick])
+        if problem == nil { forget(in: defaults) }
+        return problem
     }
 
     /// What became of it, and who answers now.
@@ -114,111 +116,59 @@ enum EarlierSetup {
 /// Settings > Models: who answers when the person talks to xdive itself, and the servers they added.
 struct ThinksWithSection: View {
     @ObservedWhileSeen var state: AppState
-    @StateObject private var store: VoiceStackStore
-    /// Picked, and on its way to the service.
-    @ViewState private var picking: String?
-    /// Somebody who doesn't get the person's words yet.
-    @ViewState private var asking: Asked?
-    @ViewState private var isAdding = false
-    @ViewState private var name = ""
-    @ViewState private var address = ""
-    @ViewState private var key = ""
+    @ObservedWhileSeen var store: VoiceStackStore
     /// What they had picked on the page before this one.
     @ViewState private var earlier: String?
 
-    private struct Asked { var pick, name, company: String }
-    private static let addsServer = "+"
-
-    init(state: AppState, store: VoiceStackStore? = nil) {
-        _state = ObservedWhileSeen(wrappedValue: state)
-        _store = StateObject(wrappedValue: store ?? VoiceStackStore())
-    }
-
-    private var active: ThinksWith.Picked? { store.thinkers?.active ?? store.snapshot?.active.thinksWith }
+    private var active: ThinksWith.Picked? { store.thinkers?.active ?? store.snapshot?.active.thinks_with }
 
     var body: some View {
         SettingsSection(title: "When you talk to xdive") {
-            SettingsRow(title: "Thinks with", subtitle: (isAdding ? nil : store.errorMessage) ?? store.thinkers?.trouble, subtitleColor: P.cutaway) {
-                if store.errorMessage == AppState.noService || (active == nil && store.errorMessage != nil) {
-                    ScreenLookTactileButton(title: "Try again", variant: .secondary) {
-                        if case .unreachable = state.status { state.connect() }
-                        Task { await load() }
+            WhoDoesIt(
+                title: "Thinks with",
+                verb: "Think",
+                gives: .words,
+                state: state,
+                picked: active.map { $0.pick ?? "" },
+                // The name is known at once. The list takes as long as the slowest company needs to answer.
+                options: store.thinkers?.options ?? active.map { [ScreenLookDropdownOption(value: $0.pick ?? "", label: $0.name ?? "")] } ?? [],
+                placeholder: active?.name ?? "",
+                trouble: store.thinkers == nil || store.errorMessage == AppState.noService ? store.errorMessage : store.thinkers?.trouble,
+                own: store.thinkers?.own ?? [],
+                extra: ("API key (optional)", true),
+                asksFor: { store.thinkers?.asksFor($0, state.consent) },
+                load: load,
+                pick: { pick in
+                    let problem = await EarlierSetup.replace(with: pick, in: store, state.defaults)
+                    earlier = EarlierSetup.provider(in: state.defaults)
+                    return problem
+                },
+                add: addServer,
+                remove: { server in
+                    let removed = store.thinkers?.own.first { $0.id == server }
+                    guard await store.removeServer("maker", server) else { return store.errorMessage }
+                    if let account = removed?.keyToDelete(remaining: store.thinkers?.own ?? []) {
+                        KeychainStore.delete(account: account)
+                        state.keySaved()
                     }
-                } else {
-                    ScreenLookDropdown(
-                        selection: Binding(get: { picking ?? active?.pick ?? "" }, set: choose),
-                        options: options,
-                        placeholder: active?.name ?? "",
-                        minWidth: 184,
-                        maxWidth: 280,
-                        popoverMinWidth: 300,
-                        accessibilityLabel: "Thinks with"
-                    )
-                }
-            }
-            if let earlier, let now = store.thinkers, now.active.pick == nil {
-                SettingsRow(title: "You had picked \(earlier) before", subtitle: EarlierSetup.whatBecame(of: earlier, now: now)) {
-                    ScreenLookTactileButton(title: "OK", variant: .secondary) { forgetEarlier() }
-                }
-            }
-            ForEach(store.thinkers?.own ?? []) { server in
-                SettingsRow(title: server.label, subtitle: server.why ?? (server.is_off == true ? "Turned off" : server.base_url), subtitleColor: server.why == nil ? P.ink3 : P.cutaway) {
-                    HStack(spacing: 8) {
-                        if server.is_off == true, server.why == nil {
-                            ScreenLookTactileButton(title: "Turn on", variant: .secondary) { change { await $0.turnOn(server) } }
-                        }
-                        ScreenLookTactileButton(symbol: "trash", variant: .destructive, tooltip: "Remove \(server.label)") {
-                            change {
-                                let words = BigQuestionWords("Remove \(server.label)?", text: server.has_key == true ? "Its key goes from your Keychain, too." : nil, press: "Remove", later: "Keep it", takesAway: true)
-                                guard await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("server.rack") }).answer == .press,
-                                      await $0.removeServer(server.id) else { return }
-                                if let remaining = $0.thinkers?.own, let account = server.keyToDelete(remaining: remaining) {
-                                    KeychainStore.delete(account: account)
-                                    state.keySaved()  // the service starts again without it
-                                }
-                            }
-                        }
+                    return nil
+                },
+                turnOn: store.turnOn
+            ) {
+                if let earlier, let now = store.thinkers, now.active.pick == nil {
+                    SettingsRow(title: "You had picked \(earlier) before", subtitle: EarlierSetup.whatBecame(of: earlier, now: now)) {
+                        ScreenLookTactileButton(title: "OK", variant: .secondary) { forgetEarlier() }
                     }
-                }
-            }
-            if isAdding {
-                SettingsAddForm(canAdd: canAdd, problem: store.errorMessage,
-                                cancel: { isAdding = false }, add: addServer) {
-                    HStack(spacing: 8) {
-                        ScreenLookTextField(placeholder: "Name (e.g. Studio Mac)", text: $name).frame(width: 176)
-                        ScreenLookTextField(placeholder: "Address (e.g. http://192.168.1.20:8080/v1)", text: $address, onSubmit: addServer)
-                    }
-                    ScreenLookTextField(placeholder: "API key (optional)", text: $key, isSecure: true, onSubmit: addServer)
                 }
             }
         }
         .task { await load() }
         // A key was saved, so the service started again with it.
         .onChange(of: state.status) { _, now in if now == .connected { Task { await load() } } }
-        .confirmationDialog(
-            "Think with \(asking?.name ?? "")?",
-            isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
-            titleVisibility: .visible,
-            presenting: asking
-        ) { asked in
-            Button("Use \(asked.name)") {
-                if state.consent.accepted != nil { state.consent.accept([asked.company]) }
-                save(asked.pick)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { asked in
-            Text(Disclosure.words(to: asked.company))
-        }
-    }
-
-    private var options: [ScreenLookDropdownOption<String>] {
-        // The name is known at once. The list takes as long as the slowest company needs to answer.
-        let all = store.thinkers?.options ?? active.map { [ScreenLookDropdownOption(value: $0.pick ?? "", label: $0.name ?? "")] } ?? []
-        return all + [ScreenLookDropdownOption(value: Self.addsServer, label: "Your own server…", symbol: "plus", isDividerBefore: true)]
     }
 
     private func load() async {
-        store.authToken = { [weak state] in state?.brain.ownerToken(for: ScreenLayerHostController.daemonURL()) }
+        if store.errorMessage == AppState.noService, case .unreachable = state.status { state.connect() }
         async let now: Void = store.refresh()
         async let everybody: Void = store.refreshThinkers()
         _ = await (now, everybody)
@@ -230,43 +180,10 @@ struct ThinksWithSection: View {
         earlier = nil
     }
 
-    private func choose(_ pick: String) {
-        if pick == Self.addsServer {
-            isAdding = true
-        } else if let company = store.thinkers?.asksFor(pick, state.consent) {
-            asking = Asked(pick: pick, name: options.first { $0.value == pick }?.label ?? pick, company: company)
-        } else {
-            save(pick)
-        }
-    }
-
-    private func save(_ pick: String) {
-        picking = pick
-        change {
-            await EarlierSetup.replace(with: pick, in: $0, state.defaults)
-            earlier = EarlierSetup.provider(in: state.defaults)
-        }
-    }
-
-    private var canAdd: Bool { ![name, address].contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
-
-    private func addServer() {
-        guard canAdd else { return }
-        change {
-            let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard await $0.addServer(name: name, address: address, key: key) != nil else { return }
-            if !key.isEmpty { state.keySaved() }
-            (isAdding, name, address, self.key) = (false, "", "", "")
-        }
-    }
-
-    /// Whatever changes here can change who gets something, so the app hears it at once.
-    private func change(_ work: @escaping (VoiceStackStore) async -> Void) {
-        Task {
-            await work(store)
-            if let goesTo = store.snapshot?.goesTo { state.hear(goesTo: goesTo) }
-            picking = nil
-        }
+    private func addServer(_ name: String, _ address: String, _ key: String) async -> (pick: String?, problem: String?) {
+        let problem = await store.addServer(name: name, address: address, key: key)
+        if problem == nil, !key.isEmpty { state.keySaved() }
+        return (nil, problem)
     }
 }
 
@@ -289,8 +206,8 @@ struct APIKeysSection: View {
                     options: BrainLaunch.makers.map {
                         ScreenLookDropdownOption(value: $0.account, label: $0.name, subtitle: saved.contains($0.account) ? "Saved" : nil)
                     },
-                    minWidth: 184,
-                    maxWidth: 236,
+                    minWidth: SettingsMetrics.listWidth,
+                    maxWidth: SettingsMetrics.listWidth,
                     accessibilityLabel: "Company"
                 )
                 .onChange(of: account) { (draft, problem, unchecked) = (KeychainDraft(), nil, nil) }

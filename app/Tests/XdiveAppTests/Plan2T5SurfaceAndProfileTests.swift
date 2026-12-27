@@ -316,7 +316,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
 
         let seen = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../Sources/XdiveClient/VisionMultimodalTracker.swift"), encoding: .utf8)
-        for gesture in CustomGesturesSetupSheet.gestures {
+        for gesture in TriggerKind.hands {
             #expect(seen.contains("emitIfReady(id: \"\(gesture.id)\""), "\(gesture.id)")
         }
     }
@@ -369,7 +369,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         // Render all 3 new Settings sections in both color schemes
         for scheme in [ColorScheme.dark, ColorScheme.light] {
             let stack = VStack(spacing: 16) {
-                ProfileTriggersSettingsSection(store: triggers)
+                TriggersSection(store: triggers, lesson: SoundLesson(ask: { _ in [:] }, listen: { _, _ in {} }))
                 ChimesAndSchedulesSettingsSection(store: chimes)
                 ToolRulesSettingsSection(store: gate)
             }

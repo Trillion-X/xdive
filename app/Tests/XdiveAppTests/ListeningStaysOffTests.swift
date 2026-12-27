@@ -122,7 +122,6 @@ import Testing
             saved.stop = Shortcut.defaultOpen
             saved.open = nil
             saved.microphoneUID = "mic"
-            saved.memoryEnabled = false
             saved.talkMode = "hold"
             saved.agentVoices = ["Codex": "af_heart"]
             for field in Mirror(reflecting: saved).children where field.label != "talk" && field.label != "open" {

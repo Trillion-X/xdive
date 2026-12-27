@@ -15,7 +15,7 @@ import Testing
     @Test func sessionsCaptureAndTapByDefaultAndBlankFramesHoldNoPixels() throws {
         let cfg = SessionConfig()
         #expect(cfg.captureEnabled && cfg.inputTap && !cfg.blankFrames && cfg.flyToTargets)
-        #expect(!cfg.speakLive && cfg.speech == nil)  // spoken replies are opt-in
+        #expect(!cfg.speakLive)
         #expect(!ClientSession(config: cfg).speakLive)
         let jpeg = try #require(ClientSession.grayJPEG(width: 64, height: 40))
         #expect(jpeg.prefix(2) == Data([0xFF, 0xD8]))

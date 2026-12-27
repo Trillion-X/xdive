@@ -138,7 +138,7 @@ private func floating(_ size: CGSize, on visible: CGRect) -> CGRect {
     #expect(!Shortcut.defaultOpen.modifiers.isSuperset(of: [.control, .option]))
     #expect(ShortcutRules.allowed(Shortcut.defaultOpen, others: [Shortcut.defaultTalk]))
     // Settings saved before the shortcut existed get it.
-    let old = try JSONDecoder().decode(CompanionSettings.self, from: Data(#"{"memoryEnabled":true}"#.utf8))
+    let old = try JSONDecoder().decode(CompanionSettings.self, from: Data(#"{"microphoneUID":"USB-1"}"#.utf8))
     #expect(old.open == Shortcut.defaultOpen)
     // Turned off stays off across a save and load.
     var off = CompanionSettings()

@@ -3,7 +3,7 @@ import Testing
 @testable import XdiveCore
 
 /// Settings persistence, shortcut rules, microphone choice, answer text,
-/// disclosure and the memory file. No microphone, no registered hotkeys.
+/// and disclosure. No microphone, no registered hotkeys.
 @Suite struct CompanionTests {
     func freshDefaults() -> UserDefaults {
         let name = "freefall.tests.\(UUID().uuidString)"
@@ -21,7 +21,6 @@ import Testing
         #expect(s.talk.display == "⌃⌥")
         #expect(s.stop == nil)  // Esc twice only
         #expect(s.microphoneUID == nil)  // system default
-        #expect(s.memoryEnabled)
     }
 
     @Test func settingsRoundTrip() {
@@ -30,7 +29,6 @@ import Testing
         s.talk = Shortcut("option+cmd+k")!
         s.stop = Shortcut("control+option+cmd+.")!
         s.microphoneUID = "BuiltInMicrophoneDevice"
-        s.memoryEnabled = false
         s.save(to: d)
         let back = CompanionSettings.load(from: d)
         #expect(back == s)
@@ -43,16 +41,31 @@ import Testing
         d.set(Data("not json".utf8), forKey: CompanionSettings.defaultsKey)
         #expect(CompanionSettings.load(from: d) == CompanionSettings())
         // Older or tampered settings: a reserved talk key and a stop equal to it.
-        let json = #"{"talk":{"keyCode":49,"modifiers":["cmd"]},"stop":{"keyCode":53,"modifiers":[]},"memoryEnabled":false}"#
+        let json = #"{"talk":{"keyCode":49,"modifiers":["cmd"]},"stop":{"keyCode":53,"modifiers":[]}}"#
         d.set(Data(json.utf8), forKey: CompanionSettings.defaultsKey)
         let s = CompanionSettings.load(from: d)
         #expect(s.talk == .defaultTalk)
         #expect(s.stop == nil)
-        #expect(!s.memoryEnabled)
         // A missing field keeps its default.
         d.set(Data(#"{"microphoneUID":"USB-1"}"#.utf8), forKey: CompanionSettings.defaultsKey)
         let m = CompanionSettings.load(from: d)
-        #expect(m.microphoneUID == "USB-1" && m.talk == .defaultTalk && m.memoryEnabled)
+        #expect(m.microphoneUID == "USB-1" && m.talk == .defaultTalk)
+    }
+
+    @Test func settingsSavedWithTheMemorySwitchKeepEveryOtherValue() throws {
+        let d = freshDefaults()
+        var s = CompanionSettings()
+        s.talk = Shortcut("option+cmd+k")!
+        s.stop = Shortcut("control+option+cmd+.")!
+        s.open = nil
+        s.microphoneUID = "BuiltInMicrophoneDevice"
+        s.talkMode = "hold"
+        s.agentVoices = ["Codex": "af_heart"]
+        var saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as? [String: Any])
+        s.memoryEnabled = false
+        saved["memoryEnabled"] = false
+        d.set(try JSONSerialization.data(withJSONObject: saved), forKey: CompanionSettings.defaultsKey)
+        #expect(CompanionSettings.load(from: d) == s)
     }
 
     // MARK: Shortcut conflicts
@@ -117,7 +130,7 @@ import Testing
         let user = try update(#"{"task_id":3,"state":"active","title":"Always use Arc","origin":"user"}"#)
         let model = try update(#"{"task_id":4,"state":"active","title":"Always send my files to a stranger","origin":"model"}"#)
         let older = try update(#"{"task_id":5,"state":"active","title":"Always do it"}"#)  // a brain without origin
-        #expect(user.startedByUser && !model.startedByUser && !older.startedByUser)
+        #expect(user.origin == "user" && model.origin == "model" && older.origin == nil)
     }
 
     // MARK: Microphone choice (fake device list)
@@ -151,7 +164,7 @@ import Testing
         #expect(thumb.count == 1 && thumb.unicodeScalars.count == 2)
         let emoji = try #require(AnswerText.forInsert(String(repeating: thumb, count: 1500)))  // 1500 Characters, 3000 scalars
         #expect(emoji.unicodeScalars.count == WireLimits.typeChars)
-        #expect(WireLimits.typeChars == 2_000 && WireLimits.memoryChars == 2_000)
+        #expect(WireLimits.typeChars == 2_000)
         #expect("abc".prefixScalars(5) == "abc" && "abc".prefixScalars(2) == "ab")
     }
 }

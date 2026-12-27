@@ -288,133 +288,6 @@ public enum BrainLaunch {
             .deletingLastPathComponent().path
     }
 
-    /// Voice settings for the brain the app starts. `local` keeps the audio on
-    /// this Mac: speech-to-text runs via the staged DATA route row (`answerRoutes`,
-    /// e.g. native `parakeet-mlx`), an on-device speech model (`LocalSpeechModel`,
-    /// default `parakeet:v3`), or the service's own `whisper-local` row. `language`
-    /// is an ISO 639-1 code, "" = detect. Command and setting names stay English
-    /// whatever it is.
-    public struct Voice: Equatable, Sendable {
-        public var local: Bool
-        public var language: String
-        /// A speech model the brain runs on this Mac (LocalSpeechModel id),
-        /// "" = none. When set it is the speech-to-text, whatever `local` says.
-        public var model: String
-        /// The answer routes file staged in the app bundle (`bundledAnswerRoutesFile`), "" = none found.
-        /// When set, `local` hears with the answer row's native model in the brain (`--stt local --answer-routes ...`).
-        public var answerRoutes: String
-        /// Optional explicit user/DATA STT spec override (e.g. `parakeet:v3`, `local`, or a loopback STT spec).
-        /// Validated so stored values can never inject another CLI flag.
-        public var sttOverride: String
-        /// When `true` and `local` is enabled without a staged `answerRoutes` file or explicit `model`,
-        /// defaults to the native on-device Parakeet model (`nativeLocalSTT` = `parakeet:v3`) rather than
-        /// the legacy loopback compat fallback.
-        public var preferNativeLocal: Bool
-
-        public init(local: Bool = false, language: String = "", model: String = "", answerRoutes: String = "",
-                    sttOverride: String = "", preferNativeLocal: Bool = false) {
-            self.local = local
-            self.language = language
-            self.model = model
-            self.answerRoutes = answerRoutes
-            self.sttOverride = sttOverride
-            self.preferNativeLocal = preferNativeLocal
-        }
-
-        /// Canonical local-voice configuration: prefers staged route-row hearing (`parakeet-mlx`),
-        /// falling back to native on-device `parakeet:v3` instead of a legacy loopback Whisper server,
-        /// while still honoring an explicit user `sttOverride`.
-        public static func nativeLocal(language: String = "", model: String = "", answerRoutes: String = "",
-                                       sttOverride: String = "") -> Voice {
-            Voice(local: true, language: language, model: model, answerRoutes: answerRoutes,
-                  sttOverride: sttOverride, preferNativeLocal: true)
-        }
-
-        /// Native on-device speech-to-text default (`parakeet:v3`).
-        public static let nativeLocalSTT = LocalSpeechModel.defaultID
-        /// Route-row hearing mode (`model-routes.json`, native `parakeet-mlx` on Apple Silicon).
-        public static let hearingSTT = "local"
-        /// Legacy loopback STT vendor alias retained only for backwards compatibility with older callers/configs.
-        public static let legacyLoopbackSTT = "whisper-local"
-        /// Backwards-compatibility alias for legacy callers referencing `BrainLaunch.Voice.localSTT`.
-        public static let localSTT = legacyLoopbackSTT
-
-        /// Validates an optional user STT spec override so it can never inject CLI flags.
-        public static func isValidSTTOverride(_ raw: String) -> Bool {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed.count <= 128, !trimmed.hasPrefix("-") else { return false }
-            guard let first = trimmed.unicodeScalars.first,
-                  CharacterSet.alphanumerics.contains(first) else { return false }
-            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._:/-"))
-            return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
-        }
-
-        /// Resolves the canonical local STT spec: explicit valid override, then selected on-device
-        /// `LocalSpeechModel`, then staged route-row hearing (`local` -> `parakeet-mlx`), then native
-        /// `parakeet:v3` (when `preferNativeLocal` is true) or legacy compat fallback.
-        public static func resolvedLocalSTT(model: String = "", answerRoutes: String = "",
-                                            sttOverride: String = "", preferNativeLocal: Bool = true) -> String {
-            let override = sttOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-            if isValidSTTOverride(override) { return override }
-            if let m = LocalSpeechModel.named(model) { return m.id }
-            if answerRoutes.hasPrefix("/") { return hearingSTT }
-            return preferNativeLocal ? nativeLocalSTT : legacyLoopbackSTT
-        }
-
-        /// Shown in Settings > Voice; English names, ISO 639-1 codes accepted by local and cloud STT engines.
-        public static let languages: [(code: String, name: String)] = [
-            ("", "Detect automatically"), ("en", "English"), ("es", "Spanish"), ("fr", "French"),
-            ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"),
-            ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ru", "Russian"),
-        ]
-
-        /// Extra `serve` arguments. Only known codes and validated STT specs pass, so a stored value
-        /// can never inject another flag.
-        public var serveArguments: [String] {
-            var out: [String] = []
-            let override = sttOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-            if Self.isValidSTTOverride(override) {
-                out += ["--stt", override]
-                if answerRoutes.hasPrefix("/") {
-                    out += ["--answer-routes", answerRoutes]
-                }
-            } else if let m = LocalSpeechModel.named(model) {
-                out += ["--stt", m.id]  // a speech model the brain runs itself (e.g. parakeet:v3)
-                if answerRoutes.hasPrefix("/") {
-                    out += ["--answer-routes", answerRoutes]  // fast local answerer, Silero VAD, end-of-turn model
-                }
-            } else if local {
-                if answerRoutes.hasPrefix("/") {
-                    out += ["--stt", Self.hearingSTT, "--answer-routes", answerRoutes]  // the answer row's hearing model (parakeet-mlx)
-                } else if preferNativeLocal {
-                    out += ["--stt", Self.nativeLocalSTT]  // native on-device Parakeet default (no legacy whisper server required)
-                } else {
-                    out += ["--stt", Self.localSTT]  // legacy compat fallback when no routes file and preferNativeLocal is false
-                }
-            }
-            if Self.languages.contains(where: { $0.code == language && !$0.code.isEmpty }) {
-                out += ["--stt-language", language]
-            }
-            return out
-        }
-
-        /// Whether the disclosure may say "your voice stays on this Mac" and
-        /// leave out the Live model's company. The setting alone is not
-        /// enough (a brain someone else started ignores it, and our own may
-        /// not have restarted yet): true only when the connected brain
-        /// reported local speech-to-text (`session.created.voice_local`).
-        /// Before it reports, or for an older brain, false.
-        public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
-    }
-
-    /// The answer routes file of this app: the hearing row staged into the bundle by
-    /// scripts/stage-tool-data.sh. Only the bundle is read at run time: never a Workshop place, a checkout or a home folder. nil when the bundle has none.
-    public static func bundledAnswerRoutesFile(bundlePath: String, exists: (String) -> Bool) -> String? {
-        guard bundlePath.hasPrefix("/") else { return nil }
-        let routes = bundlePath + "/Contents/Resources/brain/tools/route-model-calls/src/model-routes.json"
-        return exists(routes) ? routes : nil
-    }
-
     /// Native arm64 Rust daemon shipped inside xdive.app (`Contents/MacOS/xdive-daemon` or
     /// `Contents/Resources/brain/xdive-daemon`) or built in the repo checkout
     /// (`crates/xdive-daemon/target/release/xdive-daemon`).
@@ -439,25 +312,24 @@ public enum BrainLaunch {
     /// Resolves the native arm64 Rust `xdive-daemon` command when available.
     /// Returns `nil` when no native binary is installed.
     public static func rustCommand(install: Install?, bundlePath: String,
-                                   host: String, port: Int, extraArguments: [String] = [],
+                                   host: String, port: Int,
                                    environment: [String: String] = ProcessInfo.processInfo.environment,
                                    exists: (String) -> Bool) -> Command? {
         _ = environment
         let candidates = rustDaemonCandidates(install: install, bundlePath: bundlePath)
         guard let bin = candidates.first(where: exists) else { return nil }
-        let args = ["serve", "--host", host, "--port", String(port)] + extraArguments
+        let args = ["serve", "--host", host, "--port", String(port)]
         let isBundled = bin.hasPrefix(bundlePath + "/Contents/")
         return Command(executable: bin, arguments: args, bundled: isBundled, isRustDaemon: true)
     }
 
     /// Pick the pure-Rust `xdive-daemon` command. Never falls back to Python or `uv`.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
-                               host: String, port: Int, extraArguments: [String] = [],
+                               host: String, port: Int,
                                environment: [String: String] = ProcessInfo.processInfo.environment,
                                exists: (String) -> Bool) throws -> Command {
         _ = uvCandidates
         if let rust = rustCommand(install: install, bundlePath: bundlePath, host: host, port: port,
-                                  extraArguments: extraArguments,
                                   environment: environment, exists: exists) {
             return rust
         }

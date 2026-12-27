@@ -166,7 +166,7 @@ extension OpenedScreensTests {
         })
         let happenings: [(what: () async -> Void, says: String, not: String)] = [
             ({ _ = await state.surfaceShare.startSharing() }, "Copy share link", "Start sharing"),
-            ({ reach = "loopback"; _ = await state.surfaceShare.retryConnection() }, "Retry connection", "Copy share link"),
+            ({ reach = "loopback"; _ = await state.surfaceShare.retryConnection() }, "Try again", "Copy share link"),
             ({ _ = await state.surfaceShare.stopSharing() }, "Start sharing", "Stop sharing"),
         ]
         try await withAScreenReader {
@@ -186,6 +186,25 @@ extension OpenedScreensTests {
         }
     }
 
+    /// What didn't work is said while a share runs, too: somebody still has access, or the link is still open. The open apps are one row.
+    @Test func sharingSaysWhatDidNotWorkWhileItRuns() async throws {
+        let state = try sampleState()
+        state.surfaceShare = .previewSample()  // nobody answers it
+        try await withAScreenReader {
+            let window = hidden(SettingsView(state: state, initialPane: .sharing), size: CGSize(width: 820, height: 1200))
+            try await settle(window, 12)
+            #expect(state.surfaceShare.keptOutNames == ["1Password", "Your bank"])
+            await state.surfaceShare.stopActorGrant("actor:maya")
+            _ = await state.surfaceShare.stopSharing()
+            try await settle(window)
+            let words = labels(in: window.contentView)
+            #expect(words.contains("Maya still has access. Try again, or stop sharing."))
+            #expect(words.contains("Nothing is being sent, but the link is still open. Press Stop once more."))
+            #expect(words.contains("Keep out of the picture") && !words.contains("Safari"))
+            #expect(state.surfaceShare.keptOutNames == ["1Password"], "a window is kept out for one share only")
+        }
+    }
+
     /// Whoever said no has nothing to choose about what is seen.
     @Test func whatTheySeeIsOnlyThereWithAYes() async throws {
         let state = try sampleState()
@@ -198,6 +217,7 @@ extension OpenedScreensTests {
                 let words = labels(in: window.contentView)
                 #expect(words.contains("AIs can see your screen"))
                 #expect(words.contains("What they see") == yes && words.contains("They also see xdive") == yes)
+                #expect(!words.contains("Local memory") && !words.contains("Clear memory"))
             }
         }
     }

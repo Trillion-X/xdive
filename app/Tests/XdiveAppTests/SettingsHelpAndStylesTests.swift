@@ -320,7 +320,7 @@ import XdiveCore
         #expect(history.entries == [.general, .voice, .safety])
         #expect(!history.canGoForward)
 
-        // 4. AppWindows.make configures TRUE native macOS 26 Tahoe unified split-view toolbar chrome
+        // 4. The window has the unified split-view toolbar of macOS 26,
         // without activating or showing any window on screen.
         let suite = "ai.xdive.tests.settings-window-chrome.\(UUID().uuidString)"
         let store = try #require(UserDefaults(suiteName: suite))
@@ -329,16 +329,15 @@ import XdiveCore
         let state = AppState(store: store)
         state.keyIsSaved = { _ in true }
 
-        for name in ["settings", "history"] {
-            let w = AppWindows.make(name, state: state)
-            #expect(w.title == "", "\(name) window title must be empty so macOS 26 draws zero titlebar strip")
-            #expect(w.titleVisibility == .hidden)
-            #expect(w.titlebarAppearsTransparent == true)
-            #expect(w.toolbarStyle == .unified)
-            #expect(w.isMovableByWindowBackground == true)
-            #expect(w.styleMask.contains(.fullSizeContentView))
-            #expect(w.styleMask.contains(.resizable))
-        }
+        let w = AppWindows.settings(state: state)
+        #expect(w.title == "", "the window title must be empty so macOS 26 draws zero titlebar strip")
+        #expect(w.titleVisibility == .hidden)
+        #expect(w.titlebarAppearsTransparent == true)
+        #expect(w.toolbarStyle == .unified)
+        #expect(w.isMovableByWindowBackground == true)
+        #expect(w.styleMask == [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
+        #expect(w.frame.size == CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight))
+        #expect(!w.isVisible)
     }
 
     // MARK: - 7. Headless ImageRenderer Visual Proofs (Light + Dark, Top Hero + Scrolled Compact Toolbar)

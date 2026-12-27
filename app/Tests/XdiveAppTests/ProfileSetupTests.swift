@@ -397,6 +397,21 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
     }
 
     @MainActor
+    @Test func enrollmentCannotStartOrContinueBehindTheLock() {
+        let state = makeTestAppState()
+        let mic = FakeEnrollmentMic()
+        let controller = ProfileSetupController(appState: state, makeMic: { mic })
+        state.macIsLocked = { true }
+        controller.startVoiceEnrollment()
+        #expect(!mic.started && !controller.enrollmentPhase.isRecording)
+        state.macIsLocked = { false }
+        controller.startVoiceEnrollment()
+        #expect(mic.started && controller.enrollmentPhase.isRecording)
+        state.screenLocked(true)
+        #expect(mic.stopped && controller.enrollmentPhase == .idle)
+    }
+
+    @MainActor
     @Test func voiceEnrollmentStateTransitionsAndWavPayload() async {
         let state = makeTestAppState()
         let fakeMic = FakeEnrollmentMic()

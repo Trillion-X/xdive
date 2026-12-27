@@ -707,24 +707,14 @@ public struct AgentOpenInPopover: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+            if !harnesses.isEmpty {
                 Text("Open \(ActiveActors.shortName(for: actorName)) in")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.Palette.ink2)
                     .lineLimit(1)
-                Spacer(minLength: 4)
-                if let onChatHere, !harnesses.isEmpty {
-                    ScreenLookTactileButton(
-                        title: "Chat here",
-                        symbol: "bubble.left",
-                        variant: .subtle,
-                        accessibilityLabelText: "Chat here with \(ActiveActors.shortName(for: actorName))",
-                        action: onChatHere
-                    )
-                }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 2)
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 2)
 
             if loading && harnesses.isEmpty {
                 WaitRing().frame(maxWidth: .infinity, minHeight: 72)
@@ -789,6 +779,8 @@ public struct OpenInButton: View {
         self.onSelect = onSelect
     }
 
+    private func close() { group.dismissAll(recordWarmTimestamp: false) }
+
     /// What the list is made from: an open list is drawn again when this changes.
     private var contentStamp: [String] {
         [String(loading)] + harnesses.map { "\($0.id) \($0.name) \($0.isFavorite)" }
@@ -811,11 +803,8 @@ public struct OpenInButton: View {
             contentStamp: contentStamp
         ) {
             ScreenOpener.open("screen:xdive/actor-open-in-popover") {
-                AgentOpenInPopover(actorName: actorName, harnesses: harnesses, loading: loading,
-                                   onChatHere: harnesses.isEmpty ? onChatHere.map { chat in
-                                       { group.dismissAll(recordWarmTimestamp: false); chat() }
-                                   } : nil) { chosen in
-                    group.dismissAll(recordWarmTimestamp: false)
+                AgentOpenInPopover(actorName: actorName, harnesses: harnesses, loading: loading, onChatHere: harnesses.isEmpty ? onChatHere.map { chat in { close(); chat() } } : nil) { chosen in
+                    close()
                     onSelect(chosen)
                 }
             }

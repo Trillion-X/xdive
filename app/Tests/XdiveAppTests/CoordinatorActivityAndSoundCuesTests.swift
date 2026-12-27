@@ -15,9 +15,7 @@ struct CoordinatorActivityAndSoundCuesTests {
         let suiteName = "ai.xdive.test.coord-sound.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return AppState(store: defaults, memory: MemoryStore(directory: dir))
+        return AppState(store: defaults)
     }
 
     // MARK: - 1. Duplicate Coordinator Message Guard
@@ -417,7 +415,7 @@ struct CoordinatorActivityAndSoundCuesTests {
         let suite = "ai.xdive.test.failed-mute"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let state = AppState(store: defaults, memory: MemoryStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(suite)))
+        let state = AppState(store: defaults)
         let bot = ActorSeen(id: "agent:test-failed-mute", name: "Bo", voice: nil, working_on: nil, speaking: false)
         state.toggleMute(for: bot)
         #expect(state.mutedActorIDs.contains(bot.id))
@@ -442,11 +440,8 @@ struct CoordinatorActivityAndSoundCuesTests {
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
 
-        let state = AppState(store: defaults, memory: MemoryStore(directory: dir))
+        let state = AppState(store: defaults)
         state.voiceOn = true
         state.liveDetail = "rust-onnx-splash · 1 fps"
 
@@ -484,7 +479,7 @@ struct CoordinatorActivityAndSoundCuesTests {
         #expect(abs(state.effectiveVoiceGain - 0.64) < 0.001)
         #expect(state.liveVoice == true)
 
-        let reloaded = AppState(store: defaults, memory: MemoryStore(directory: dir))
+        let reloaded = AppState(store: defaults)
         #expect(reloaded.voiceMuted == false)
         #expect(abs(reloaded.voiceVolume - 0.64) < 0.001)
 

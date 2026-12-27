@@ -1,57 +1,22 @@
-//! Direct Voice Turn Router -> Parallel Peer Delivery (`DaemonState::tell`)
-//! + local TTS playback.
+//! Brings what the person said to the AIs it is for, and has xdive's own answer said when one of them answers through xdive's voice.
 //!
-//! Zero embedded LLM harness, zero local model middleman, zero fake `"Got it."` drops.
+//! Where that answer comes from stands in `thinks_with`, and who says it in `speaks_with`.
 
 use crate::state::DaemonState;
-use crate::voice::own_voice_echo::TtsEchoTracker;
 use crate::voice::thinks_with;
 use crate::voice::turn_pipeline::TurnDecision;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 static ACTIVE_VOICE_GEN: AtomicU64 = AtomicU64::new(1);
 pub(super) static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const EMBEDDED_TTS_ENGINES_JSON: &str =
-    include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/tts-engines.json");
-
-pub(super) const TTS_BACKEND: &str = "openai_tts_http";
-
-fn default_tts_backend_name() -> String {
-    TTS_BACKEND.to_string()
-}
-
-pub(crate) fn embedded_tts_engines_manifest() -> Value {
-    serde_json::from_str(EMBEDDED_TTS_ENGINES_JSON).unwrap_or_else(|_| json!({ "engines": [] }))
-}
-
-/// Bump generation so any in-flight voice reply immediately stops speaking/streaming.
+/// Whatever is answered now is out of date: no later step of it is taken.
 pub fn cancel_active_voice_turns() -> u64 {
     ACTIVE_VOICE_GEN.fetch_add(1, Ordering::AcqRel) + 1
-}
-
-/// Clear shared conversation history hook (no-op now that external peers own memory).
-pub fn clear_voice_history() {}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FastReplyConfig {
-    pub kokoro_url: String,
-    pub default_voice: String,
-    #[serde(default)]
-    pub tts_tone: String,
-    #[serde(default)]
-    pub tts_language: String,
-    #[serde(default = "default_tts_backend_name")]
-    pub tts_backend: String,
-    pub play_audio_on_kokoro: bool,
-    pub timeout_ms: u64,
 }
 
 /// Default path for pure voice I/O configuration (`~/.xdive/voice-config.json`).
@@ -110,115 +75,7 @@ pub(super) fn save_coordinator_config(
     Ok(Value::Object(current))
 }
 
-fn resolve_verified_loopback_addrs(parsed: &ParsedLoopbackUrl) -> Option<Vec<SocketAddr>> {
-    if parsed.scheme != "http" {
-        return None;
-    }
-    if parsed.host.is_empty()
-        || parsed.host.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b.is_ascii_whitespace())
-    {
-        return None;
-    }
-    let addrs: Vec<SocketAddr> = if let Ok(ip) = parsed.host.parse::<IpAddr>() {
-        if !ip.is_loopback() {
-            return None;
-        }
-        vec![SocketAddr::new(ip, parsed.port)]
-    } else if parsed.host.eq_ignore_ascii_case("localhost") {
-        let resolved: Vec<SocketAddr> = (parsed.host.as_str(), parsed.port)
-            .to_socket_addrs()
-            .ok()?
-            .collect();
-        if resolved.is_empty() || !resolved.iter().all(|a| a.ip().is_loopback()) {
-            return None;
-        }
-        resolved
-    } else {
-        return None;
-    };
-    Some(addrs)
-}
-
-/// The server plays the sound itself. It must run here and accept the same transport as playback.
-pub fn validate_tts_url(url: &str) -> Result<String, String> {
-    let parsed = parse_http_url(url).ok_or("Enter the address of a speech server on this Mac.")?;
-    resolve_verified_loopback_addrs(&parsed)
-        .ok_or("Choose a speech server on this Mac with an address that starts with http://.")?;
-    Ok(url.trim().trim_end_matches('/').to_string())
-}
-
-/// Fast loopback TCP reachability probe (`timeout_ms`, e.g. 15 ms).
-/// Verifies EVERY resolved socket address is strictly loopback before connecting.
-pub fn is_loopback_url_reachable(raw_url: &str, timeout_ms: u64) -> bool {
-    let Some(parsed) = parse_http_url(raw_url) else {
-        return false;
-    };
-    let Some(addrs) = resolve_verified_loopback_addrs(&parsed) else {
-        return false;
-    };
-    let timeout = Duration::from_millis(timeout_ms.max(1));
-    addrs
-        .into_iter()
-        .any(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
-}
-
-impl Default for FastReplyConfig {
-    fn default() -> Self {
-        let cfg_val = read_coordinator_config_at(&default_coordinator_config_path());
-        let manifest = embedded_tts_engines_manifest();
-        let default = super::default_tts_engine(&manifest);
-        let cfg_tts_url = cfg_val
-            .get("tts_url")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-        let cfg_tts_voice = cfg_val
-            .get("tts_voice")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-        let tts_tone = cfg_val
-            .get("tts_tone")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| default["default_tone"].as_str().unwrap_or("normal").to_string());
-        let tts_language = cfg_val
-            .get("tts_language")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| default["default_language"].as_str().unwrap_or("en").to_string());
-        let kokoro_url = std::env::var("XDIVE_VOICE_LOCAL_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or(cfg_tts_url)
-            .unwrap_or_else(|| default["default_base_url"].as_str().unwrap_or_default().to_string());
-        let default_voice = std::env::var("XDIVE_DEFAULT_VOICE")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or(cfg_tts_voice)
-            .unwrap_or_else(|| "default".to_string());
-        let play_audio_on_kokoro = std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS")
-            .map(|v| v != "1")
-            .unwrap_or(true);
-        Self {
-            kokoro_url: kokoro_url.trim_end_matches('/').to_string(),
-            default_voice,
-            tts_tone,
-            tts_language,
-            tts_backend: default_tts_backend_name(),
-            play_audio_on_kokoro,
-            timeout_ms: 4000,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct FastReplyOutcome {
     pub reply_text: String,
     pub first_clause: String,
@@ -230,94 +87,6 @@ pub struct FastReplyOutcome {
     pub cancelled: bool,
     pub actors_woken: Vec<String>,
     pub model_used: String,
-}
-
-#[derive(Debug, Clone)]
-struct ParsedLoopbackUrl {
-    scheme: String,
-    host: String,
-    port: u16,
-    path: String,
-}
-
-impl ParsedLoopbackUrl {
-    fn host_header(&self) -> String {
-        if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
-        } else {
-            format!("{}:{}", self.host, self.port)
-        }
-    }
-}
-
-fn parse_http_url(raw: &str) -> Option<ParsedLoopbackUrl> {
-    if raw.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-        return None;
-    }
-    let trimmed = raw.trim_matches(|c| c == ' ' || c == '\t');
-    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
-        return None;
-    }
-    let (scheme, rest, default_port) = if let Some(r) = trimmed.strip_prefix("http://") {
-        ("http", r, 80u16)
-    } else if let Some(r) = trimmed.strip_prefix("https://") {
-        ("https", r, 443u16)
-    } else {
-        return None;
-    };
-    let (authority, path) = match rest.find(|c| c == '/' || c == '?' || c == '#') {
-        Some(idx) => {
-            let tail = &rest[idx..];
-            let clean_path = if tail.starts_with('/') {
-                tail.to_string()
-            } else {
-                format!("/{tail}")
-            };
-            (&rest[..idx], clean_path)
-        }
-        None => (rest, "/".to_string()),
-    };
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    let (host, port) = if let Some(bracket_rest) = authority.strip_prefix('[') {
-        let close = bracket_rest.find(']')?;
-        let ipv6_host = &bracket_rest[..close];
-        let after = &bracket_rest[close + 1..];
-        let p = if after.is_empty() {
-            default_port
-        } else if let Some(port_str) = after.strip_prefix(':') {
-            let parsed = port_str.parse::<u16>().ok()?;
-            if parsed == 0 {
-                return None;
-            }
-            parsed
-        } else {
-            return None;
-        };
-        (ipv6_host.to_string(), p)
-    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
-        let parsed = p_str.parse::<u16>().ok()?;
-        if parsed == 0 {
-            return None;
-        }
-        (h.to_string(), parsed)
-    } else {
-        (authority.to_string(), default_port)
-    };
-    if host.is_empty()
-        || host
-            .bytes()
-            .any(|b| b == b'\r' || b == b'\n' || b == 0 || b.is_ascii_whitespace() || b == b':' && !host.parse::<IpAddr>().is_ok())
-    {
-        return None;
-    }
-    Some(ParsedLoopbackUrl {
-        scheme: scheme.to_string(),
-        host,
-        port,
-        path,
-    })
 }
 
 /// xdive's own voice, where the mode ends a thought by itself.
@@ -335,345 +104,107 @@ pub(super) fn who_has_it(state: &DaemonState, decision: &TurnDecision, capture_m
     (woken, itself)
 }
 
-pub struct FastReplyClient {
-    pub config: FastReplyConfig,
-    tts_echo: Option<Arc<TtsEchoTracker>>,
-}
+#[allow(clippy::too_many_arguments)]
+pub fn execute_turn(
+    state: &Arc<DaemonState>,
+    decision: &TurnDecision,
+    tts_playing: &Arc<AtomicBool>,
+    cancel_flag: &Arc<AtomicBool>,
+    synthesize_only_tts: bool,
+    turn_event_id: Option<&str>,
+    capture_mode: &str,
+    mut on_clause: impl FnMut(&str),
+) -> FastReplyOutcome {
+    // Supersede any older in-flight voice turn so turns NEVER stack up or talk over each other!
+    let my_gen = cancel_active_voice_turns();
+    cancel_flag.store(false, Ordering::Release);
 
-impl FastReplyClient {
-    pub fn new(config: FastReplyConfig) -> Self {
-        Self {
-            config,
-            tts_echo: None,
+    let trimmed_user_text = decision.text.trim();
+    let (actors_woken, itself) = who_has_it(state, decision, capture_mode);
+    let mut dispatched = Value::Null;
+    if !trimmed_user_text.is_empty() {
+        if !actors_woken.is_empty() || itself.is_some() {
+            let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
         }
+        let said = crate::said::Said { called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality: "voice", from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
+        let mut told = state.hand_over(&said, &actors_woken);
+        dispatched = told["dispatched"].take();
     }
+    // For an AI that speaks with xdive's own voice it answers here, too. Every other one answers through its program (`say_its_answer`).
+    let speaks_with_it = dispatched.as_array().into_iter().flatten().find(|told| told["mode"] == "local_cascade_inproc");
+    let (preferred_adapter_id, speaker_peer_id, speaker_peer_name) =
+        speaks_with_it.and_then(|told| told["actor_id"].as_str()).map_or((None, None, None), |who| resolve_local_cascade_peer(state, who));
+    let its_voice = speaker_peer_id.as_deref().and_then(|id| state.who(id)).map(|who| who.voice_id).filter(|voice| !voice.is_empty());
 
-    pub fn from_env() -> Self {
-        Self::new(FastReplyConfig::default())
-    }
-
-    pub fn from_env_with_echo(tts_echo: Arc<TtsEchoTracker>) -> Self {
-        Self::new_with_echo(FastReplyConfig::default(), tts_echo)
-    }
-
-    pub fn new_with_echo(config: FastReplyConfig, tts_echo: Arc<TtsEchoTracker>) -> Self {
-        Self {
-            config,
-            tts_echo: Some(tts_echo),
-        }
-    }
-
-    /// Fetch available voices from the configured HTTP TTS server (`GET /v1/audio/voices` or `/v1/voices`).
-    pub fn fetch_voices(&self) -> Vec<Value> {
-        fetch_voices_from_base_url(&self.config.kokoro_url)
-    }
-
-    /// Stop active playback on Kokoro / Caramel-2 (with fade_out_ms).
-    pub fn stop_kokoro_playback(&self) -> bool {
-        if let Some(ref echo) = self.tts_echo {
-            echo.mark_tts_stopped();
-        }
-        if self.config.kokoro_url.trim().is_empty() {
-            return true;
-        }
-        let url = format!("{}/audio/stop", self.config.kokoro_url.trim_end_matches('/'));
-        let Some(parsed) = parse_http_url(&url) else {
-            return false;
+    let engine_entry = if speaks_with_it.is_some() { own_voice(state, &state.capture_mode(capture_mode), preferred_adapter_id.as_deref()) } else { itself };
+    let current = || !cancel_flag.load(Ordering::Acquire) && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen;
+    if let Some(entry) = engine_entry.filter(|_| current()) {
+        let voice = state.voice_runtime();
+        let speak = |words: &str| {
+            tts_playing.store(true, Ordering::Release);
+            let spoken = state.say_aloud(words, its_voice.as_deref(), speaker_peer_id.as_deref(), synthesize_only_tts);
+            tts_playing.store(false, Ordering::Release);
+            (spoken.ok, spoken.ms, spoken.bytes)
         };
-        http_request_bytes(
-            &parsed,
-            "POST",
-            br#"{"fade_out_ms":55}"#,
-            Duration::from_millis(250),
-        )
-        .map(|(s, _)| (200..300).contains(&s))
-        .unwrap_or(false)
-    }
-
-    /// Change how loud the line playing now is.
-    pub fn set_playing_volume(&self, volume: f64) {
-        let url = format!("{}/audio/volume", self.config.kokoro_url.trim_end_matches('/'));
-        if let Some(parsed) = parse_http_url(&url) {
-            let body = json!({ "volume": volume }).to_string();
-            let _ = http_request_bytes(&parsed, "POST", body.as_bytes(), Duration::from_millis(250));
-        }
-    }
-
-    /// Speak text via Kokoro / Caramel-2 HTTP TTS (`POST /v1/audio/say` when `play_audio_on_kokoro` is true,
-    /// else synthesize WAV via `POST /v1/audio/speech` for silent/test verification).
-    pub fn speak_kokoro(
-        &self,
-        text: &str,
-        voice: Option<&str>,
-        volume: f64,
-        synthesize_only: bool,
-    ) -> (bool, f64, usize) {
-        self.speak_kokoro_with_rate(text, voice, None, volume, synthesize_only)
-    }
-
-    /// A voice says it into memory, as a WAV file. Nobody hears it.
-    pub(super) fn says_into_memory(&self, text: &str, voice: &str) -> Option<Vec<u8>> {
-        let speech = parse_http_url(&format!("{}/audio/speech", self.config.kokoro_url.trim_end_matches('/')))?;
-        let body = json!({ "input": text, "voice": voice, "response_format": "wav" }).to_string();
-        let (status, wav) = http_request_bytes(&speech, "POST", body.as_bytes(), Duration::from_secs(20)).ok()?;
-        (status == 200).then_some(wav)
-    }
-
-    pub fn speak_kokoro_with_rate(
-        &self,
-        text: &str,
-        voice: Option<&str>,
-        speed: Option<f64>,
-        volume: f64,
-        synthesize_only: bool,
-    ) -> (bool, f64, usize) {
-        let t0 = Instant::now();
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return (false, 0.0, 0);
-        }
-        let chosen_voice = voice
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or(self.config.default_voice.as_str());
-        let _turn = self.tts_echo.as_ref().filter(|_| !synthesize_only).map(|echo| echo.takes_its_turn());
-        let plays_aloud = !synthesize_only && self.config.play_audio_on_kokoro;
-        let endpoint = if plays_aloud {
-            format!("{}/audio/say", self.config.kokoro_url.trim_end_matches('/'))
-        } else {
-            format!("{}/audio/speech", self.config.kokoro_url.trim_end_matches('/'))
-        };
-        let Some(parsed) = parse_http_url(&endpoint) else {
-            return (false, 0.0, 0);
-        };
-        let build_body = |voice_id: &str| -> Option<Vec<u8>> {
-            let mut payload = json!({
-                "input": trimmed,
-                "voice": voice_id,
-                "volume": volume,
-                "while_listening": self.tts_echo.as_ref().is_some_and(|echo| echo.microphone_is_open()),
-            });
-            if !self.config.tts_tone.trim().is_empty() {
-                payload["tone"] = json!(self.config.tts_tone.trim());
-            }
-            if !self.config.tts_language.trim().is_empty() {
-                payload["language"] = json!(self.config.tts_language.trim());
-            }
-            if let Some(rate) = speed.filter(|r| r.is_finite() && *r > 0.25 && *r <= 2.5) {
-                payload["speed"] = json!(rate);
-            }
-            serde_json::to_vec(&payload).ok()
-        };
-        let Some(body) = build_body(chosen_voice) else {
-            return (false, 0.0, 0);
-        };
-        let req_timeout = Duration::from_millis(if plays_aloud {
-            self.config.timeout_ms.max(30_000)
-        } else {
-            self.config.timeout_ms
-        });
-        // A voice that has answered before starts again now and then, for a new version of itself, and takes a while to load. What is said
-        // then is heard a little later, and not never.
-        static WAS_THERE: AtomicBool = AtomicBool::new(false);
-        let until = Instant::now() + Duration::from_secs(25);
-        let mut resp = loop {
-            if let Some(echo) = self.tts_echo.as_ref().filter(|_| plays_aloud) {
-                echo.mark_tts_started_in_voice(chosen_voice, trimmed, TtsEchoTracker::estimate_duration_ms(trimmed, speed));
-            }
-            let resp = http_request_bytes(&parsed, "POST", &body, req_timeout);
-            let is_away = resp.as_ref().is_err_and(|why| why.starts_with("connect "));
-            if !is_away || !plays_aloud || !WAS_THERE.load(Ordering::Acquire) || Instant::now() >= until {
-                WAS_THERE.fetch_or(resp.is_ok(), Ordering::AcqRel);
-                break resp;
-            }
-            if let Some(echo) = self.tts_echo.as_ref() {
-                echo.mark_tts_stopped();
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        };
-        // If the TTS server rejects a short/stale voice ID (e.g. `af_heart` when it offers
-        // `record:voice:kokoro-af_heart`), resolve against live offered voices and retry once.
-        if let Ok((400, _)) = &resp {
-            let offered = self.fetch_voices();
-            if let Some(resolved_voice) = resolve_offered_voice(chosen_voice, &offered) {
-                if resolved_voice != chosen_voice {
-                    if let Some(retry_body) = build_body(&resolved_voice) {
-                        eprintln!(
-                            "[voice] tts voice '{chosen_voice}' rejected (HTTP 400); retrying with offered voice '{resolved_voice}'"
-                        );
-                        resp = http_request_bytes(&parsed, "POST", &retry_body, req_timeout);
-                    }
+        let t_llm = Instant::now();
+        let answer = thinks_with::answer(
+            voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry, speaker_peer_name.as_deref().unwrap_or("xdive")), trimmed_user_text,
+            || {
+                if current() && voice.speaks_replies() {
+                    let words = thinks_with::line("preparing");
+                    on_clause(words);
+                    if current() { speak(words); }
                 }
-            }
-        }
-        if plays_aloud {
-            if let Some(ref echo) = self.tts_echo {
-                echo.mark_tts_stopped();
-            }
-        }
-        match resp {
-            Ok((status, resp_bytes)) if (200..300).contains(&status) => {
-                (true, t0.elapsed().as_secs_f64() * 1000.0, resp_bytes.len())
-            }
-            Ok((status, resp_bytes)) => {
-                let err_snip = String::from_utf8_lossy(&resp_bytes);
-                eprintln!(
-                    "[voice] tts POST {endpoint} voice={chosen_voice} failed http={status}: {}",
-                    err_snip.trim()
-                );
-                (false, t0.elapsed().as_secs_f64() * 1000.0, 0)
-            }
-            Err(err) => {
-                eprintln!(
-                    "[voice] tts POST {endpoint} voice={chosen_voice} transport error: {err}"
-                );
-                (false, t0.elapsed().as_secs_f64() * 1000.0, 0)
-            }
-        }
-    }
-
-    /// Execute one unified voice Coordinator turn through `CoordinatorHarness` (Goose `oi-kit`
-    /// multi-step loop + OpenMausBot safety + unified voice/typed memory + verified `[Speaker]` +
-    /// zero-bypass `libaction_gate.dylib`) while streaming clauses immediately to Kokoro `:8179`!
-    pub fn execute_turn<F>(
-        &self,
-        state: &Arc<DaemonState>,
-        session_id: &str,
-        speaker_similarity: Option<f64>,
-        decision: &TurnDecision,
-        voice_override: Option<&str>,
-        tts_playing: &Arc<AtomicBool>,
-        cancel_flag: &Arc<AtomicBool>,
-        synthesize_only_tts: bool,
-        on_clause: F,
-    ) -> FastReplyOutcome
-    where
-        F: FnMut(&str),
-    {
-        self.execute_turn_with_context(
-            state,
-            session_id,
-            speaker_similarity,
-            decision,
-            voice_override,
-            tts_playing,
-            cancel_flag,
-            synthesize_only_tts,
-            None,
-            "live_duplex",
-            on_clause,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn execute_turn_with_context<F>(
-        &self,
-        state: &Arc<DaemonState>,
-        session_id: &str,
-        speaker_similarity: Option<f64>,
-        decision: &TurnDecision,
-        voice_override: Option<&str>,
-        tts_playing: &Arc<AtomicBool>,
-        cancel_flag: &Arc<AtomicBool>,
-        synthesize_only_tts: bool,
-        turn_event_id: Option<&str>,
-        capture_mode: &str,
-        mut on_clause: F,
-    ) -> FastReplyOutcome
-    where
-        F: FnMut(&str),
-    {
-        // Supersede any older in-flight voice turn so turns NEVER stack up or talk over each other!
-        let my_gen = cancel_active_voice_turns();
-        cancel_flag.store(false, Ordering::Release);
-        let _ = (session_id, speaker_similarity);
-
-        let trimmed_user_text = decision.text.trim();
-        let (actors_woken, itself) = who_has_it(state, decision, capture_mode);
-        let mut dispatched = Value::Null;
-        if !trimmed_user_text.is_empty() {
-            if !actors_woken.is_empty() || itself.is_some() {
-                let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
-            }
-            let said = crate::said::Said { called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality: "voice", from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
-            let mut told = state.hand_over(&said, &actors_woken);
-            dispatched = told["dispatched"].take();
-        }
-        // For an AI that speaks with xdive's own voice it answers here, too. Every other one answers through its program (`say_its_answer`).
-        let speaks_with_it = dispatched.as_array().into_iter().flatten().find(|told| told["mode"] == "local_cascade_inproc");
-        let (preferred_adapter_id, speaker_peer_id, speaker_peer_name) =
-            speaks_with_it.and_then(|told| told["actor_id"].as_str()).map_or((None, None, None), |who| resolve_local_cascade_peer(state, who));
-        let its_voice = speaker_peer_id.as_deref().and_then(|id| state.who(id)).map(|who| who.voice_id).filter(|voice| !voice.is_empty());
-        let voice_override = its_voice.as_deref().or(voice_override);
-        let engine_entry = if speaks_with_it.is_some() { own_voice(state, &state.capture_mode(capture_mode), preferred_adapter_id.as_deref()) } else { itself };
-        let current = || !cancel_flag.load(Ordering::Acquire) && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen;
-        if let Some(entry) = engine_entry.filter(|_| current()) {
-            let voice = state.voice_runtime();
-            let speak = |words: &str| {
-                tts_playing.store(true, Ordering::Release);
-                let result = self.speak_kokoro(words, voice_override, state.voice_volume(None), synthesize_only_tts);
-                tts_playing.store(false, Ordering::Release);
-                result
+            },
+        );
+        let llm_ms = t_llm.elapsed().as_secs_f64() * 1000.0;
+        // A stop or an interruption withdraws the request. Never resume an
+        // older turn over the person or speak on a closed session.
+        if current() {
+            let (reply_text, model_used, problem) = match answer {
+                Ok((text, model)) if !text.trim().is_empty() => (text, model, None),
+                other => {
+                    let why = other.err().unwrap_or_else(|| thinks_with::problem("empty"));
+                    (why.words, "none".into(), Some(why.cause))
+                }
             };
-            let t_llm = Instant::now();
-            let answer = thinks_with::answer(
-                voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry, speaker_peer_name.as_deref().unwrap_or("xdive")), trimmed_user_text,
-                || {
-                    if current() && voice.speaks_replies() {
-                        let words = thinks_with::line("preparing");
-                        on_clause(words);
-                        if current() { speak(words); }
-                    }
-                },
-            );
-            let llm_ms = t_llm.elapsed().as_secs_f64() * 1000.0;
-            // A stop or an interruption withdraws the request. Never resume an
-            // older turn over the person or speak on a closed session.
-            if current() {
-                let (reply_text, model_used, problem) = match answer {
-                    Ok((text, model)) if !text.trim().is_empty() => (text, model, None),
-                    other => {
-                        let why = other.err().unwrap_or_else(|| thinks_with::problem("empty"));
-                        (why.words, "none".into(), Some(why.cause))
-                    }
-                };
-                let id = speaker_peer_id.as_deref().unwrap_or("xdive");
-                let name = speaker_peer_name.as_deref().unwrap_or("xdive");
-                let aloud = show_reply(state, id, name, &reply_text, problem) && current();
-                // The client can also speak a say event. Suppress that event for
-                // repeats, but always return text for live.transcript.
-                let (fast_spoke, tts_first_ms, tts_bytes) = if aloud {
-                    on_clause(&reply_text);
-                    let result = if current() { speak(&reply_text) } else { (false, 0.0, 0) };
-                    if !result.0 && current() && problem.is_none() {
-                        eprintln!("[voice] answer_delivery cause=speech");
-                        state.broadcast_ws(&json!({ "type": "voice:problem", "message": thinks_with::line("speech") }));
-                    }
-                    result
-                } else {
-                    (false, 0.0, 0)
-                };
-                return FastReplyOutcome {
-                    first_clause: reply_text.clone(), reply_text, fast_spoke,
-                    llm_ttft_ms: llm_ms, llm_total_ms: llm_ms, tts_first_ms, tts_bytes,
-                    cancelled: !current(), actors_woken, model_used,
-                };
-            }
-            eprintln!("[voice] answer_cancelled llm_ms={llm_ms:.0} reason=stopped_or_superseded");
+            let id = speaker_peer_id.as_deref().unwrap_or("xdive");
+            let name = speaker_peer_name.as_deref().unwrap_or("xdive");
+            let aloud = show_reply(state, id, name, &reply_text, problem) && current();
+            // The client can also speak a say event. Suppress that event for
+            // repeats, but always return text for live.transcript.
+            let (fast_spoke, tts_first_ms, tts_bytes) = if aloud {
+                on_clause(&reply_text);
+                let result = if current() { speak(&reply_text) } else { (false, 0.0, 0) };
+                if !result.0 && current() && problem.is_none() {
+                    eprintln!("[voice] answer_delivery cause=speech");
+                    state.broadcast_ws(&json!({ "type": "voice:problem", "message": thinks_with::line("speech") }));
+                }
+                result
+            } else {
+                (false, 0.0, 0)
+            };
+            return FastReplyOutcome {
+                first_clause: reply_text.clone(), reply_text, fast_spoke,
+                llm_ttft_ms: llm_ms, llm_total_ms: llm_ms, tts_first_ms, tts_bytes,
+                cancelled: !current(), actors_woken, model_used,
+            };
         }
+        eprintln!("[voice] answer_cancelled llm_ms={llm_ms:.0} reason=stopped_or_superseded");
+    }
 
-        let cancelled = !current();
-        FastReplyOutcome {
-            reply_text: String::new(),
-            first_clause: String::new(),
-            fast_spoke: false,
-            llm_ttft_ms: 0.0,
-            llm_total_ms: 0.0,
-            tts_first_ms: 0.0,
-            tts_bytes: 0,
-            cancelled,
-            actors_woken,
-            model_used: "direct:peer_steer".to_string(),
-        }
+    let cancelled = !current();
+    FastReplyOutcome {
+        reply_text: String::new(),
+        first_clause: String::new(),
+        fast_spoke: false,
+        llm_ttft_ms: 0.0,
+        llm_total_ms: 0.0,
+        tts_first_ms: 0.0,
+        tts_bytes: 0,
+        cancelled,
+        actors_woken,
+        model_used: "direct:peer_steer".to_string(),
     }
 }
 
@@ -729,367 +260,9 @@ fn instructions(state: &DaemonState, engine: &Value, name: &str) -> String {
     format!("{}{}", how.replace("{name}", name), state.app_notes_block())
 }
 
-fn http_request_bytes(
-    parsed: &ParsedLoopbackUrl,
-    method: &str,
-    body: &[u8],
-    timeout: Duration,
-) -> Result<(u16, Vec<u8>), String> {
-    if method.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b.is_ascii_whitespace())
-        || parsed.path.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b.is_ascii_whitespace())
-    {
-        return Err("refusing HTTP request with invalid control/whitespace characters".to_string());
-    }
-    let addrs = resolve_verified_loopback_addrs(parsed)
-        .ok_or_else(|| format!("refusing non-loopback HTTP target '{}'", parsed.host))?;
-    let mut last_err = String::new();
-    let mut connected: Option<TcpStream> = None;
-    for addr in addrs {
-        match TcpStream::connect_timeout(&addr, timeout) {
-            Ok(s) => {
-                connected = Some(s);
-                break;
-            }
-            Err(e) => {
-                last_err = format!("connect {addr}: {e}");
-            }
-        }
-    }
-    let mut stream = connected.ok_or_else(|| last_err)?;
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-
-    let host_hdr = parsed.host_header();
-    let head = if body.is_empty() {
-        format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-            method, parsed.path, host_hdr
-        )
-    } else {
-        format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
-            method,
-            parsed.path,
-            host_hdr,
-            body.len()
-        )
-    };
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|_| {
-            if !body.is_empty() {
-                stream.write_all(body)
-            } else {
-                Ok(())
-            }
-        })
-        .and_then(|_| stream.flush())
-        .map_err(|e| format!("write req: {e}"))?;
-
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("read resp: {e}"))?;
-
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "malformed HTTP response".to_string())?;
-    let header_str = String::from_utf8_lossy(&raw[..split]);
-    let status = header_str
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    let is_chunked = header_str
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked");
-    let body_slice = &raw[split + 4..];
-    let out = if is_chunked {
-        decode_chunked(body_slice)
-    } else {
-        body_slice.to_vec()
-    };
-    Ok((status, out))
-}
-
-fn decode_chunked(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < input.len() {
-        let Some(rel_end) = input[i..].windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_str = String::from_utf8_lossy(&input[i..i + rel_end]);
-        let size_hex = size_str.split(';').next().unwrap_or("").trim();
-        let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
-            break;
-        };
-        i += rel_end + 2;
-        if chunk_len == 0 {
-            break;
-        }
-        let end = i.saturating_add(chunk_len).min(input.len());
-        out.extend_from_slice(&input[i..end]);
-        i = end.saturating_add(2).min(input.len());
-    }
-    out
-}
-
-/// Query offered voice IDs from an OpenAI-compatible local TTS server (`GET {base}/audio/voices`,
-/// falling back to `GET {base}/voices`).
-pub fn fetch_voices_from_base_url(base_url: &str) -> Vec<Value> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    for suffix in ["/audio/voices", "/voices"] {
-        let url = format!("{trimmed}{suffix}");
-        let Some(parsed) = parse_http_url(&url) else {
-            continue;
-        };
-        let Ok((status, body)) = http_request_bytes(&parsed, "GET", &[], Duration::from_millis(1_000))
-        else {
-            continue;
-        };
-        if !(200..300).contains(&status) {
-            continue;
-        }
-        let Ok(val) = serde_json::from_slice::<Value>(&body) else {
-            continue;
-        };
-        let Some(arr) = val.get("voices").and_then(|v| v.as_array()) else {
-            continue;
-        };
-        let parsed_voices: Vec<Value> = arr
-            .iter()
-            .filter_map(|row| {
-                if let Some(id) = row.as_str() {
-                    return Some(json!({ "id": id, "label": id, "default": false }));
-                }
-                let id = row.get("id").and_then(|x| x.as_str())?;
-                let label = row
-                    .get("name")
-                    .or_else(|| row.get("label"))
-                    .and_then(|x| x.as_str())
-                    .unwrap_or(id);
-                let is_default = row.get("default").and_then(|x| x.as_bool()).unwrap_or(false);
-                Some(json!({
-                    "id": id,
-                    "label": label,
-                    "default": is_default,
-                }))
-            })
-            .collect();
-        if !parsed_voices.is_empty() {
-            return parsed_voices;
-        }
-    }
-    Vec::new()
-}
-
-/// Whether an offered voice is the one that was asked for, by its whole id or by the end of it.
-pub(crate) fn is_voice(offered: &str, asked: &str) -> bool {
-    let (offered, asked) = (offered.to_ascii_lowercase(), asked.trim().to_ascii_lowercase());
-    !asked.is_empty() && offered.strip_suffix(&asked).is_some_and(|before| before.is_empty() || before.ends_with(['-', ':']))
-}
-
-/// Resolves a requested voice ID against live voices offered by a TTS server:
-/// exact ID match -> `-<req>` / `:<req>` suffix match -> server default -> first offered voice.
-pub fn resolve_offered_voice(requested: &str, offered: &[Value]) -> Option<String> {
-    let req = requested.trim();
-    let ids: Vec<(&str, bool)> = offered
-        .iter()
-        .filter_map(|row| {
-            let id = row.get("id").and_then(|v| v.as_str())?;
-            let is_default = row.get("default").and_then(|v| v.as_bool()).unwrap_or(false);
-            Some((id, is_default))
-        })
-        .collect();
-    if ids.is_empty() {
-        return None;
-    }
-    let exactly = ids.iter().find(|(id, _)| id.eq_ignore_ascii_case(req));
-    let found = exactly.or_else(|| ids.iter().find(|(id, _)| is_voice(id, req))).or_else(|| ids.iter().find(|(_, is_default)| *is_default)).or(ids.first());
-    found.map(|(id, _)| (*id).to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_line_waits_for_a_voice_that_is_starting_again() {
-        use std::io::{Read, Write};
-        // Hears one line to its end, answers and is gone.
-        let answers_once = |listener: std::net::TcpListener| {
-            std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let (mut asked, mut piece) = (Vec::new(), [0u8; 4096]);
-                while !asked.ends_with(b"}") {
-                    let read = stream.read(&mut piece).unwrap();
-                    assert!(read > 0, "the line broke off");
-                    asked.extend_from_slice(&piece[..read]);
-                }
-                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
-            })
-        };
-        let voice = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let at = voice.local_addr().unwrap();
-        let config = FastReplyConfig { kokoro_url: format!("http://{at}/v1"), play_audio_on_kokoro: true, tts_backend: "openai_tts_http".to_string(), ..FastReplyConfig::default() };
-        let mouth = FastReplyClient::new(config);
-        let first = answers_once(voice);
-        assert!(mouth.speak_kokoro("One.", Some("a"), 1.0, false).0);
-        first.join().unwrap();
-        // Half a second later it is there again, at the same address.
-        let back = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            answers_once(std::net::TcpListener::bind(at).unwrap()).join().unwrap();
-        });
-        assert!(mouth.speak_kokoro("Two.", Some("a"), 1.0, false).0, "heard a little later");
-        back.join().unwrap();
-    }
-
-    /// Two had something to say. When the first was done, the second counted as quiet, and talking over it didn't stop it.
-    #[test]
-    fn whoever_speaks_second_waits_and_can_be_stopped_too() {
-        use std::io::{Read, Write};
-        let voice = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = FastReplyConfig { kokoro_url: format!("http://{}/v1", voice.local_addr().unwrap()), play_audio_on_kokoro: true, tts_backend: "openai_tts_http".to_string(), ..FastReplyConfig::default() };
-        let echo = Arc::new(TtsEchoTracker::from_roots(&[]));
-        let mouth = Arc::new(FastReplyClient::new_with_echo(config, Arc::clone(&echo)));
-        let (asked, lines) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for mut line in voice.incoming().flatten() {
-                let (mut body, mut piece) = (Vec::new(), [0u8; 4096]);
-                while !body.ends_with(b"}") {
-                    let read = line.read(&mut piece).unwrap();
-                    body.extend_from_slice(&piece[..read]);
-                }
-                asked.send(line).unwrap();
-            }
-        });
-        let is_over = |mut line: std::net::TcpStream| line.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
-        let both = ["One.", "3,776."].map(|words| {
-            let mouth = Arc::clone(&mouth);
-            std::thread::spawn(move || mouth.speak_kokoro(words, Some("a"), 1.0, false).0)
-        });
-        let first = lines.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(lines.recv_timeout(Duration::from_millis(200)).is_err(), "two spoke at once");
-        is_over(first);
-        let second = lines.recv_timeout(Duration::from_secs(5)).unwrap();
-        std::thread::sleep(Duration::from_millis(1_500));
-        assert!(echo.is_playing_or_grace(), "a number takes longer to say than to write");
-        is_over(second);
-        assert!(both.into_iter().all(|one| one.join().unwrap()));
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(!echo.is_playing_or_grace(), "both are done");
-    }
-
-    #[test]
-    fn speak_kokoro_resolves_short_voice_id_on_http_400() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock tts server");
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            for _ in 0..3 {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut raw = Vec::new();
-                let mut chunk = [0u8; 1024];
-                loop {
-                    let n = stream.read(&mut chunk).unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    raw.extend_from_slice(&chunk[..n]);
-                    if let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let hdr = String::from_utf8_lossy(&raw[..split]);
-                        let content_len = hdr
-                            .lines()
-                            .find_map(|l| {
-                                let (k, v) = l.split_once(':')?;
-                                k.trim()
-                                    .eq_ignore_ascii_case("content-length")
-                                    .then(|| v.trim().parse::<usize>().ok())
-                                    .flatten()
-                            })
-                            .unwrap_or(0);
-                        if raw.len() >= split + 4 + content_len {
-                            break;
-                        }
-                    }
-                }
-                let req = String::from_utf8_lossy(&raw);
-                let first_line = req.lines().next().unwrap_or("");
-                let (status, body) = if first_line.starts_with("GET /v1/audio/voices") {
-                    (
-                        "200 OK",
-                        r#"{"voices":[{"id":"record:voice:clive","default":true},{"id":"record:voice:kokoro-af_heart","default":false}]}"#,
-                    )
-                } else if req.contains("record:voice:kokoro-af_heart") && req.contains(r#""volume":0.5"#) {
-                    ("200 OK", r#"{"ok":true,"voice":"record:voice:kokoro-af_heart"}"#)
-                } else {
-                    ("400 Bad Request", r#"{"error":"no voice af_heart"}"#)
-                };
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-            }
-        });
-
-        let client = FastReplyClient::new(FastReplyConfig {
-            kokoro_url: format!("http://127.0.0.1:{port}/v1"),
-            default_voice: "af_heart".to_string(),
-            tts_tone: "normal".to_string(),
-            tts_language: "en".to_string(),
-            tts_backend: "openai_tts_http".to_string(),
-            play_audio_on_kokoro: true,
-            timeout_ms: 2000,
-        });
-
-        let (ok, _ms, bytes) = client.speak_kokoro("Hello out loud.", None, 0.5, false);
-        assert!(ok, "short voice id should resolve to offered record:voice:kokoro-af_heart");
-        assert!(bytes > 0);
-        let _ = server.join();
-    }
-
-    #[test]
-    fn validate_tts_url_blocks_ssrf_and_crlf_injection() {
-        for url in [
-            "http://169.254.169.254/latest/meta-data",
-            "http://127.0.0.1:8183/v1\r\nX-Injected: 1",
-            "http://127.0.0.1:8183/v1\0evil",
-            "http://127.0.0.1@169.254.169.254/v1",
-            "http://api.example.com/v1",
-            "https://api.example.com/v1",
-            "https://localhost:8183/v1",
-        ] {
-            assert!(validate_tts_url(url).is_err());
-            assert!(!is_loopback_url_reachable(url, 15));
-        }
-
-        // Valid loopback HTTP URLs accepted
-        assert_eq!(
-            validate_tts_url("http://127.0.0.1:8183/v1/").unwrap(),
-            "http://127.0.0.1:8183/v1"
-        );
-        assert_eq!(
-            validate_tts_url("http://[::1]:8183/v1").unwrap(),
-            "http://[::1]:8183/v1"
-        );
-        assert_eq!(
-            validate_tts_url("http://localhost:8183/v1").unwrap(),
-            "http://localhost:8183/v1"
-        );
-    }
 
     #[test]
     fn concurrent_merge_coordinator_config_preserves_all_keys() {

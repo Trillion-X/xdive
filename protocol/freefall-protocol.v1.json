@@ -149,7 +149,6 @@
             "live.stop",
             "ax.result",
             "ax.elements",
-            "memory.set",
             "answer.insert",
             "routines.set",
             "voices.set",
@@ -447,22 +446,6 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/AXElements"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "type": {
-                "const": "memory.set"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "data": {
-                "$ref": "#/$defs/MemorySet"
               }
             }
           }
@@ -1541,7 +1524,7 @@
         },
         "replay": {
           "type": "boolean",
-          "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."
+          "description": "true: a History replay. The title may be model text, so the task starts with origin model. Absent or false: typed by the user."
         }
       },
       "examples": [
@@ -1752,32 +1735,6 @@
             "Claude": "record:voice:clive",
             "Freefall": "record:voice:lewis"
           }
-        }
-      ]
-    },
-    "MemorySet": {
-      "x-events": [
-        "memory.set"
-      ],
-      "x-direction": "client-to-brain",
-      "description": "The user's local memory (recent tasks, stated preferences) as planner context. The brain keeps it in the session only, adds it to the planner prompt, and leaves it out of run logs. Empty clears it.",
-      "type": "object",
-      "required": [
-        "text"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "text": {
-          "type": "string",
-          "maxLength": 2000
-        }
-      },
-      "examples": [
-        {
-          "text": "Stated preferences: I use Arc"
-        },
-        {
-          "text": ""
         }
       ]
     },
@@ -3666,7 +3623,7 @@
             "user",
             "model"
           ],
-          "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin. Memory keeps only user tasks."
+          "description": "user: typed, spoken or re-activated in the app; model: added by the model, delegated by the Live model or started by an MCP client; re-activation keeps the origin."
         }
       },
       "examples": [

@@ -1104,7 +1104,6 @@ pub fn dispatch_op(
                     "kicked": true,
                     "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
                     "words": crate::hub_ops::KICKED_REFUSAL_ERROR,
-                    "engine": "rust:kokoro",
                 }));
             }
             // Use the same cursor and volume when the program speaks over its own connection.
@@ -1120,7 +1119,6 @@ pub fn dispatch_op(
                     "spoken": false,
                     "muted": true,
                     "words": "The person has muted you, so nobody heard that.",
-                    "engine": "rust:kokoro",
                 }));
             }
             // Who speaks is who is connected: nobody puts words beside somebody else's cursor.
@@ -1162,24 +1160,20 @@ pub fn dispatch_op(
                     "partial": false,
                 } }));
             }
-            let (ok, latency_ms, bytes) =
-                state
-                    .voice_runtime()
-                    .fast_reply()
-                    .speak_kokoro(aloud, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
+            let spoken = state.say_aloud(aloud, resolved_voice.as_deref(), client, synthesize_only);
             let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
-            let words = match (synthesize_only, ok) {
-                (true, _) => json!({ "ok": ok, "bytes": bytes }).to_string(),
-                (_, true) => format!("They heard you, and your words are on their screen.{you}"),
-                _ => format!("Your words are on their screen. Nobody heard them, because this computer has no voice yet.{you}"),
+            let words = match (synthesize_only, &spoken.why) {
+                (true, _) => json!({ "ok": spoken.ok, "bytes": spoken.bytes }).to_string(),
+                (_, None) => format!("They heard you, and your words are on their screen.{you}"),
+                (_, Some(why)) if spoken.is_unsure => format!("Your words are on their screen, and they may have heard them. {why}.{you}"),
+                (_, Some(why)) => format!("Your words are on their screen. Nobody heard them. {why}.{you}"),
             };
             Ok(json!({
-                "ok": ok,
-                "spoken": ok,
+                "ok": spoken.ok,
+                "spoken": spoken.ok,
                 "voice": resolved_voice,
-                "latency_ms": latency_ms,
-                "bytes": bytes,
-                "engine": "rust:kokoro",
+                "latency_ms": spoken.ms,
+                "bytes": spoken.bytes,
                 "words": words,
             }))
         }
@@ -1403,16 +1397,25 @@ mod tests {
         let (state, dir) = temp_state("voc");
         let ask = |op: &str, what: Value, client: Option<&str>| dispatch_op(&state, op, what.as_object().unwrap(), client, None).map_err(|refused| refused.message().to_string());
         let far = json!({ "kind": "voice_engine", "id": "far", "base_url": "wss://far.example.com/live", "wire_dialect": "openai_realtime_ws" });
-        let says = json!({ "tts_engine_id": "custom-openai-tts", "tts_url": "https://far.example.com/v1" });
+        ask("voice_register_engine", far.clone(), None).unwrap();
+        let mut others = vec![("voice_register_engine", far), ("voice_configure_stack", json!({ "voice_engine_id": "far" })), ("voice_configure_stack", json!({ "thinks_with": null }))];
+        // Whoever speaks or hears has to be there before anybody can pick them.
+        if let Some(host) = crate::endpoint_cfg::stand_in::elsewhere() {
+            let (address, _) = crate::endpoint_cfg::stand_in::server_at(&host, |asked| (200, if asked.what.ends_with("/speech") { b"RIFF".to_vec() } else { br#"{"text":""}"#.to_vec() }));
+            for (kind, pick) in [("tts", "tts_engine_id"), ("stt", "stt_engine_id")] {
+                let far = json!({ "kind": kind, "id": format!("far-{kind}"), "base_url": address });
+                ask("voice_register_engine", far.clone(), None).unwrap();
+                others.extend([("voice_register_engine", far), ("voice_configure_stack", json!({ pick: format!("far-{kind}") }))]);
+            }
+        }
         for ai in ["mcp_7", "mcp_other_9"] {
-            for (op, what) in [("voice_register_engine", &far), ("voice_configure_stack", &says), ("voice_configure_stack", &json!({ "thinks_with": null }))] {
+            for (op, what) in &others {
                 assert!(ask(op, what.clone(), Some(ai)).is_err_and(|why| why.starts_with("Only the person")), "{ai} {op} {what}");
             }
         }
-        ask("voice_register_engine", far, None).unwrap();
-        ask("voice_configure_stack", json!({ "voice_engine_id": "far" }), None).unwrap();
-        assert!(ask("voice_configure_stack", says, None).is_err_and(|why| why.contains("this Mac")));
-        ask("voice_configure_stack", json!({ "tts_engine_id": "custom-openai-tts", "tts_url": "http://127.0.0.1:9/v1" }), None).unwrap();
+        for (op, what) in others {
+            ask(op, what, None).unwrap();
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1792,14 +1795,14 @@ mod tests {
         assert_eq!(missing(json!({ "status": "installed_ready" })), None);
         assert_eq!(
             missing(json!({ "status": "available_cloud", "api_key_env": "XDIVE_TEST_NO_SUCH_KEY" })).as_deref(),
-            Some("Needs a key (XDIVE_TEST_NO_SUCH_KEY)")
+            Some("Needs a key")
         );
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let eng = json!({ "status": "installed_weights_ready", "default_endpoint": format!("ws://{}/duplex", server.local_addr().unwrap()) });
         assert_eq!(missing(eng.clone()), None);
         drop(server);
-        assert_eq!(missing(eng).as_deref(), Some("Its server is not running"));
-        assert_eq!(missing(json!({ "status": "available_experimental" })).as_deref(), Some("Not set up on this Mac"));
+        assert_eq!(missing(eng).as_deref(), Some("Isn't running"));
+        assert_eq!(missing(json!({ "status": "available_experimental" })).as_deref(), Some("Isn't set up on this Mac"));
     }
 
     #[test]
