@@ -292,7 +292,7 @@ struct HoloMembershipCardModel: Equatable, Sendable {
     ) -> HoloMembershipCardModel {
         let signals = CollectibleBadgeEngine.signals(from: state, profile: profile)
         let unlocked = CollectibleBadgeEngine.sync(signals: signals, in: store)
-        let ethosState = state.ethosAuth.state
+        let ethosState = state.ethosAuth.membership
         return HoloMembershipCardModel(
             memberName: ethosState.isConfirmedMember ? (state.ethosAuth.memberName ?? "ethös member") : "",
             memberNumber: nil,
@@ -566,7 +566,7 @@ struct MembershipCardSheet: View {
     }
 
     private var effectiveState: EthosMemberState {
-        readsLiveAuth ? liveAuth.state : model.ethosState
+        readsLiveAuth ? liveAuth.membership : model.ethosState
     }
 
     private var effectiveModel: HoloMembershipCardModel {
@@ -640,6 +640,18 @@ struct MembershipCardSheet: View {
                         }
                     }
                     .frame(width: HoloTiltPhysics.cardSize.width)
+                    if readsLiveAuth {
+                        if !liveAuth.state.isConfirmedMember {
+                            Text(liveAuth.state.inviteLine).font(T.caption).foregroundStyle(P.ink2)
+                                .frame(width: HoloTiltPhysics.cardSize.width)
+                        }
+                        HStack(spacing: ScreenLookControlMetrics.gap) {
+                            if !liveAuth.state.isConfirmedMember {
+                                ScreenLookTactileButton(title: "Try again", variant: .secondary) { runEthosStateAction(liveAuth) }
+                            }
+                            ScreenLookTactileButton(title: "Sign out", variant: .subtle) { liveAuth.signOut() }
+                        }
+                    }
                 } else {
                     VStack(spacing: 14) {
                         Image(systemName: effectiveState.symbol)

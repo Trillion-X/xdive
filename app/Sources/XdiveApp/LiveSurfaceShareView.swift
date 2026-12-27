@@ -49,6 +49,8 @@ final class LiveSurfaceShareController: ObservableObject {
     typealias URLOpener = (_ url: URL) -> Bool
 
     static let loopbackRefusalCopy = "Nobody can open the link yet. Check your internet, then try again."
+    static let membersOnlyCopy = "This link works only on this Mac. To invite friends elsewhere, sign in with ethös or use your own server."
+    private var roomPassNeeded = false
     static let ownServerKey = "shareOwnServer"
     static let globalLiveCopy = "Anyone with the link can join"
     static let lanOnlyCopy = "Only people on your Wi-Fi can open the link"
@@ -76,7 +78,7 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published var allowDefaultCopyLink: Bool = true
     /// Plain-language status shown on the default surface (zero networking jargon).
     @Published var plainReachStatus: String = LiveSurfaceShareController.globalLiveCopy
-    /// The person's own server for share links, kept on this Mac. Empty: links go through xDive's.
+    /// The person's own server for share links, kept on this Mac. Empty: members use ethös.
     @Published var ownServer: String {
         didSet {
             guard ownServer != oldValue else { return }
@@ -233,8 +235,13 @@ final class LiveSurfaceShareController: ObservableObject {
             guard let self, room == self.roomID else { return }
             self.cursorPort?.forgetFriend(whose)
         }
-        self.ethosAuth.onSignedIn = { [weak self] in
-            await self?.openRoomAfterEthosSignIn()
+        self.ethosAuth.onSignedIn = { [weak self] actor, pass in
+            guard let self, !self.isBusy, !self.isSharing, self.roomID == nil, self.canStart else { return }
+            // A room can outlive this controller. Checking it must not change it.
+            guard let room = try? await self.send(["op": "surface_list", "status_only": true]),
+                  room["ok"] as? Bool != false, room["active"] as? Bool != true, room["room_id"] as? String == nil,
+                  !self.isSharing, self.roomID == nil, !Task.isCancelled else { return }
+            await self.startSharing(linkOnly: true, signIn: (actor, pass))
         }
     }
 
@@ -251,17 +258,23 @@ final class LiveSurfaceShareController: ObservableObject {
         return "Copy link"
     }
 
-    /// Their own server's address, or nil when links go through xDive's.
+    /// Their own server's address, or nil when members use ethös.
     private var ownAddress: String? {
         let typed = ownServer.trimmingCharacters(in: .whitespacesAndNewlines)
         return typed.isEmpty ? nil : typed.contains("://") ? typed : "https://\(typed)"
     }
 
+    var usesOwnServer: Bool { ownAddress != nil }
+
     private var ownName: String? { ownAddress.map { URL(string: $0)?.host ?? $0 } }
 
     /// Why nobody can open the link. When somebody's own server doesn't answer, no other takes its place.
     var refusal: String {
-        ownName.map { "\($0) doesn't answer. Check the address of your server, then try again." } ?? Self.loopbackRefusalCopy
+        if roomPassNeeded || (!usesOwnServer && ethosAuth.prefersLocalFallback) {
+            if ethosAuth.membership.isConfirmedMember { return "This link works only on this Mac. Try again to invite friends elsewhere." }
+            return Self.membersOnlyCopy
+        }
+        return ownName.map { "\($0) doesn't answer. Check the address of your server, then try again." } ?? Self.loopbackRefusalCopy
     }
 
     /// Asks their own server whether it's there.
@@ -408,12 +421,6 @@ final class LiveSurfaceShareController: ObservableObject {
     /// The sanitized host actor id sent to both ethös (`/api/room-pass`) and the room server (`POST /rooms`).
     var ethosHostActorID: String {
         EthosMemberAuth.validHostActor(hostActorID)
-    }
-
-    /// After ethös browser sign-in finishes, confirm membership with a pass and open the room on ethös's server.
-    @discardableResult
-    func openRoomAfterEthosSignIn() async -> Bool {
-        await startSharing(forceProbe: true, linkOnly: !isLive)
     }
 
     private func send(_ payload: [String: Any]) async throws -> [String: Any] {
@@ -587,6 +594,7 @@ final class LiveSurfaceShareController: ObservableObject {
                 payload["force_probe"] = true
             }
             if let ownAddress { payload["custom_origin"] = ownAddress }
+            else if ethosAuth.prefersLocalFallback { payload["preferred_route_id"] = "loopback_this_mac_only" }
             let reply = try await send(payload)
             isOffline = false
             applyListState(reply)
@@ -604,20 +612,22 @@ final class LiveSurfaceShareController: ObservableObject {
         if !outOfDate {
             guard !isBusy else { return isSharing }
             await refresh()
-            if isSharing, let link = shareLink, !link.isEmpty { return true }
+            if isSharing { return !isLoopbackRefused && shareLink?.isEmpty == false }
         }
-        return await startSharing(linkOnly: true)
+        guard await startSharing(linkOnly: true) else { return false }
+        return !isLoopbackRefused && shareLink?.isEmpty == false
     }
 
     /// Someone may open the link now, so the screen is sent from here on.
     func linkHandedOut() {
-        guard isLinkOnly else { return }
+        guard isLinkOnly, !isLoopbackRefused else { return }
         isLinkOnly = false
         Task { await startMediaProducerIfReady() }
     }
 
     @discardableResult
-    func startSharing(forceProbe: Bool = false, linkOnly: Bool = false) async -> Bool {
+    func startSharing(forceProbe: Bool = false, linkOnly: Bool = false,
+                      signIn: (actor: String, pass: EthosRoomPass?)? = nil) async -> Bool {
         guard !isBusy else { return false }
         guard canStart else {
             statusNote = "Pick what to share first."
@@ -627,9 +637,6 @@ final class LiveSurfaceShareController: ObservableObject {
         (statusNote, accessNote) = (nil, nil)
         defer { isBusy = false }
 
-        if isLinkOnly, let roomID {
-            _ = try? await send(["op": "surface_stop", "room_id": roomID])
-        }
         if selectedScopeID == "window" {
             // Checked again now: the window may have closed since it was picked.
             guard await refreshWindowChoices() else {
@@ -645,10 +652,7 @@ final class LiveSurfaceShareController: ObservableObject {
             titleOverride: friendFacingTarget,
             aclMode: aclMode
         )
-        activeSurfaceID = (surfaceSpec["surface_id"] as? String) ?? "surf-main-display"
-        activeSurfaceSpec = surfaceSpec
-
-        let actor = ethosHostActorID
+        let actor = signIn?.actor ?? ethosHostActorID
         var payload: [String: Any] = [
             "op": "surface_share",
             "host_actor": actor,
@@ -662,19 +666,32 @@ final class LiveSurfaceShareController: ObservableObject {
         }
         if let ownAddress {
             payload["custom_origin"] = ownAddress
-        } else if ethosAuth.hasSavedCredentials {
-            if let roomPass = await ethosAuth.requestRoomPass(hostActor: actor) {
-                payload["signal_url"] = roomPass.server
-                payload["room_pass"] = roomPass.pass
+        } else if signIn != nil || ethosAuth.hasSavedCredentials || ethosAuth.prefersLocalFallback {
+            var pass = signIn?.pass
+            if signIn == nil && ethosAuth.hasSavedCredentials {
+                pass = await ethosAuth.requestRoomPass(hostActor: actor)
+            }
+            if let pass {
+                payload["signal_url"] = pass.server
+                payload["room_pass"] = pass.pass
             } else if ethosAuth.prefersLocalFallback {
                 payload["preferred_route_id"] = "loopback_this_mac_only"
+            } else {
+                statusNote = ethosAuth.state.inviteLine
+                return false
             }
-        } else if ethosAuth.prefersLocalFallback {
-            payload["preferred_route_id"] = "loopback_this_mac_only"
+        }
+        guard !Task.isCancelled else { return false }
+        if signIn != nil {
+            guard !isSharing, roomID == nil else { return false }
+        } else if isLinkOnly, let roomID {
+            _ = try? await send(["op": "surface_stop", "room_id": roomID])
         }
         do {
             let reply = try await send(payload)
             isOffline = false
+            activeSurfaceID = (surfaceSpec["surface_id"] as? String) ?? "surf-main-display"
+            activeSurfaceSpec = surfaceSpec
             applyShareReply(reply)
             isLinkOnly = linkOnly && isSharing
             linkChoices = madeFor
@@ -743,6 +760,7 @@ final class LiveSurfaceShareController: ObservableObject {
             hostURL = nil
             shareLink = nil
             reachScope = "global"
+            roomPassNeeded = false
             allowDefaultCopyLink = true
             plainReachStatus = Self.globalLiveCopy
             for idx in actorGrants.indices {
@@ -924,7 +942,7 @@ final class LiveSurfaceShareController: ObservableObject {
     /// Gate H1: Refuses copying a loopback link through the default `"Copy link"` path.
     @discardableResult
     func copyLink(_ link: String?, targetID: String = "default", allowLoopbackOptIn: Bool = false) -> Bool {
-        if targetID == "default" && isLoopbackRefused && !allowLoopbackOptIn {
+        if isLoopbackRefused && !allowLoopbackOptIn {
             statusNote = refusal
             return false
         }
@@ -1081,7 +1099,9 @@ final class LiveSurfaceShareController: ObservableObject {
 
         // Fail-closed: if the link itself is loopback, NEVER upgrade to global/lan
         let effectiveScope: String
-        if let declaredScope, !declaredScope.isEmpty {
+        if roomPassNeeded {
+            effectiveScope = "loopback"
+        } else if let declaredScope, !declaredScope.isEmpty {
             if declaredScope == "loopback" || (resolvedLink != nil && classifiedScope == "loopback") {
                 effectiveScope = "loopback"
             } else {
@@ -1128,10 +1148,11 @@ final class LiveSurfaceShareController: ObservableObject {
                   !first.isEmpty {
             resolvedLink = first
         } else {
-            resolvedLink = hostURL
+            resolvedLink = nil
         }
-        shareLink = resolvedLink
+        roomPassNeeded = reply["room_pass_needed"] as? Bool == true
         applyReachabilityFields(from: reply, resolvedLink: resolvedLink)
+        shareLink = isLoopbackRefused ? nil : resolvedLink
         return rawInvites
     }
 
@@ -1273,7 +1294,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
 // MARK: - Plain-Language Help Tooltips (`?` popovers — zero bulky subtext walls)
 
-private enum LiveShareHelp {
+enum LiveShareHelp {
     static let liveShare = SettingHelpContent(
         id: "sharing.live-share",
         title: "Live share",
@@ -1304,10 +1325,15 @@ private enum LiveShareHelp {
         title: "Join a shared screen",
         summary: "Paste a link somebody sent you. Their screen opens here, in xdive."
     )
+    static let membership = SettingHelpContent(
+        id: "sharing.membership",
+        title: "What ethös sees",
+        summary: "When ethös hosts a room, it sees who opened it, when, the names on invitations and the names of shared screens or apps. Only people in the room can see the picture."
+    )
     static let ownServer = SettingHelpContent(
         id: "sharing.own-server",
         title: "Your own server",
-        summary: "Links go through xDive's server. If you run one yourself, type its address, and they go through yours."
+        summary: "By default, ethös hosts rooms for members. To use your own server, enter its address here."
     )
 }
 
@@ -1376,6 +1402,7 @@ struct LiveSurfaceShareView: View {
             EthosMembershipRow(
                 auth: controller.ethosAuth,
                 hostActor: controller.ethosHostActorID,
+                usesOwnServer: controller.usesOwnServer,
                 staticSnapshot: staticSnapshot
             )
         }

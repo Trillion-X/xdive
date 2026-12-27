@@ -4,9 +4,9 @@ import XdiveClient
 
 /// Shared action dispatch for every `EthosMemberState` across Invite, Settings > Sharing, and Membership card.
 @MainActor
-func runEthosStateAction(_ auth: EthosAuthController, hostActor: String = "host") {
+func runEthosStateAction(_ auth: EthosAuthController, hostActor: String? = nil) {
     switch auth.state {
-    case .signedOut, .sessionExpired, .offline, .browserClosed:
+    case .signedOut, .sessionExpired, .offline, .browserClosed, .tooMany:
         Task { await auth.signIn(hostActor: hostActor) }
     case .waitingForBrowser:
         auth.cancelSignIn()
@@ -14,8 +14,6 @@ func runEthosStateAction(_ auth: EthosAuthController, hostActor: String = "host"
         auth.signOut()
     case .notAMember:
         auth.openAboutEthos()
-    case .tooMany:
-        break
     }
 }
 
@@ -23,6 +21,7 @@ func runEthosStateAction(_ auth: EthosAuthController, hostActor: String = "host"
 struct EthosInviteLine: View {
     @ObservedObject var auth: EthosAuthController
     let hostActor: String
+    let usesOwnServer: Bool
     var staticSnapshot: Bool = false
 
     var body: some View {
@@ -41,7 +40,7 @@ struct EthosInviteLine: View {
                             Text("Sign in with ethös")
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(P.ink)
-                            Text(auth.state.inviteLine)
+                            Text(auth.state.line(usesOwnServer: usesOwnServer))
                                 .font(T.caption)
                                 .foregroundStyle(P.ink2)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -60,7 +59,7 @@ struct EthosInviteLine: View {
                     } else {
                         ProgressView().controlSize(.small)
                     }
-                    Text(auth.state.inviteLine).font(T.caption).foregroundStyle(P.ink)
+                    Text(auth.state.line(usesOwnServer: usesOwnServer)).font(T.caption).foregroundStyle(P.ink)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
                     ScreenLookTactileButton(title: "Cancel", variant: .subtle) { auth.cancelSignIn() }
@@ -75,7 +74,7 @@ struct EthosInviteLine: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(P.ink)
                             .lineLimit(1)
-                        Text(auth.state.inviteLine)
+                        Text(auth.state.line(usesOwnServer: usesOwnServer))
                             .font(T.caption)
                             .foregroundStyle(P.ink2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -85,12 +84,12 @@ struct EthosInviteLine: View {
                 }
                 .padding(.vertical, 2)
 
-            case .tooMany:
-                calmNote(symbol: auth.state.symbol, tint: P.ink2)
-
-            case .notAMember, .offline, .browserClosed, .sessionExpired:
+            case .notAMember, .offline, .browserClosed, .sessionExpired, .tooMany:
                 VStack(alignment: .leading, spacing: Theme.Space.s8) {
                     calmNote(symbol: auth.state.symbol, tint: auth.state == .notAMember ? P.ink2 : P.hold)
+                    if auth.membership.isConfirmedMember {
+                        ScreenLookTactileButton(title: "Sign out", variant: .subtle) { auth.signOut() }
+                    }
                     if let actionTitle = auth.state.actionTitle {
                         MenuCardLines {
                             ScreenLookMenuRow(
@@ -108,7 +107,7 @@ struct EthosInviteLine: View {
     private func calmNote(symbol: String, tint: Color) -> some View {
         HStack(alignment: .top, spacing: Theme.Space.s8) {
             Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(tint).padding(.top, 1)
-            Text(auth.state.inviteLine).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            Text(auth.state.line(usesOwnServer: usesOwnServer)).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 2)
     }
@@ -118,10 +117,11 @@ struct EthosInviteLine: View {
 struct EthosMembershipRow: View {
     @ObservedObject var auth: EthosAuthController
     let hostActor: String
+    let usesOwnServer: Bool
     var staticSnapshot: Bool = false
 
     private var title: String {
-        if auth.state.isConfirmedMember, let name = auth.memberName { return "ethös · \(name)" }
+        if auth.membership.isConfirmedMember, let name = auth.memberName { return "ethös · \(name)" }
         return "ethös"
     }
 
@@ -136,13 +136,17 @@ struct EthosMembershipRow: View {
     var body: some View {
         SettingsRow(
             title: title,
-            subtitle: auth.state.settingsSubtitle,
+            subtitle: auth.state.line(usesOwnServer: usesOwnServer, settings: true),
+            help: AnyView(SettingHelpButton(LiveShareHelp.membership)),
             leading: dotColor.map { c in AnyView(Circle().fill(c).frame(width: 8, height: 8)) }
         ) {
+            if auth.membership.isConfirmedMember && !auth.state.isConfirmedMember {
+                ScreenLookTactileButton(title: "Sign out", variant: .subtle) { auth.signOut() }
+            }
             if let actionTitle = auth.state.actionTitle {
                 let symbol: String? = switch auth.state {
                 case .signedOut, .sessionExpired: "globe"
-                case .offline, .browserClosed: "arrow.clockwise"
+                case .offline, .browserClosed, .tooMany: "arrow.clockwise"
                 case .notAMember: "arrow.up.right"
                 default: nil
                 }
