@@ -44,6 +44,7 @@
   "with.depth": {"words": "Far or near", "value": [-1, 1], "kind": "number", "start": 0, "from": "The format"},
   "with.force": {"words": "What moves it", "kind": "force", "start": "still", "from": "The format"},
   "with.speed": {"words": "How fast", "value": [0, 4], "kind": "number", "start": 1, "from": "The format"},
+  "with.cut": {"words": "Which part of a video or a sound, from and to in milliseconds. To null: to its end", "value": [0, 86400000], "kind": "part", "from": "The format"},
   "with.material": {"words": "What it is made of", "kind": "material", "from": "The format"},
   "with.style": {"words": "How it moves and is drawn", "kind": "style", "start": "smooth", "from": "The format"},
   "with.look": {"words": "How words and choices look", "kind": "look", "start": "plain", "from": "The format"},

@@ -88,7 +88,8 @@ pub(super) fn goal(world: &World, p: &Piece) -> Option<[f32; 2]> {
 
 fn inside(world: &World, p: &Piece, at: [f32; 2]) -> [f32; 2] {
     let [w, h] = [p.body.size[0] / 2.0, p.body.size[1] / 2.0];
-    [keep(at[0], w, world.wide - w), keep(at[1], h, world.tall - h)]
+    let [l, t, r, b] = p.body.keep.unwrap_or([0.0, 0.0, world.wide, world.tall]);
+    [keep(at[0], l + w, (r - w).max(l + w)), keep(at[1], t + h, (b - h).max(t + h))]
 }
 
 /// Which way the wind blows in this world.
@@ -117,7 +118,8 @@ pub(super) fn begin(world: &mut World, p: &mut Piece) {
     match p.row.how {
         How::Chase => {
             let at = p.body.at;
-            let far = [at[0], world.wide - at[0], at[1], world.tall - at[1]];
+            let [l, t, r, b] = p.body.keep.unwrap_or([0.0, 0.0, world.wide, world.tall]);
+            let far = [at[0] - l, r - at[0], at[1] - t, b - at[1]];
             let near = (0..4).min_by(|&a, &b| far[a].total_cmp(&far[b])).unwrap_or(3);
             // One put on the pointer is to go wherever that goes, even if the pointer happens to be at an edge.
             let held = world.pointers.values().any(|o| long(minus(o.at, at)) <= big(p));

@@ -19,6 +19,8 @@ public final class MomentCardModel: ObservableObject {
     @Published public private(set) var trying: MomentValue?
     /// The `at` of the word whose picker is open.
     @Published public private(set) var open: String?
+    /// The strip of the open word, when it is a part of a video or a sound.
+    @Published var strip: ClipStripModel?
     /// The `at` of the word the keyboard is on.
     @Published public private(set) var word: String?
     @Published public private(set) var choices: [MomentGroup] = [] { didSet { across = howManyAcross() } }
@@ -49,7 +51,7 @@ public final class MomentCardModel: ObservableObject {
     let host: MomentMakerHost
     /// What the person has copied. Only looked at when a picker that takes pictures opens.
     var clipboard = MomentClipboard.system
-    private let look: MomentMakerLook
+    let look: MomentMakerLook
     private let menuRow: MenuRowLook
     private let colours: [MomentItem]
     private let symbols: [MomentItem]
@@ -64,6 +66,8 @@ public final class MomentCardModel: ObservableObject {
     private var asked: String?
     private var filming: [String: (number: Int, began: Date, work: Task<Void, Never>)] = [:]
     private var lastFilm: (number: Int, work: Task<Void, Never>)?
+    /// Share was pressed, and the video for it is being made.
+    var wantsShare = false
     /// Where each video stands, for the share list to open from.
     let spots = NSMapTable<NSString, NSView>.strongToWeakObjects()
     /// Opens the share list for a file. False: nobody can see the view.
@@ -79,7 +83,11 @@ public final class MomentCardModel: ObservableObject {
         symbols = look.rows(SymbolColourLook.self).symbols.map { MomentItem(id: $0.value, name: $0.name, value: .words("symbol:" + $0.value)) }
         self.whenKept = whenKept
         share = { [inFinder = maker.words.inFinder] in ShareList.open([$0], from: $1, inFinder: inFinder) != nil }
-        queue { card in await card.read() }
+        queue { card in
+            await card.read()
+            // One video and nothing else: it plays, with its sound, and what there is to do with it is to pick the part.
+            if card.open == nil, card.host.part != nil, card.row.oneVideo != nil { card.show(Self.cutAt, playing: true) }
+        }
     }
 
     private func read() async {
@@ -104,7 +112,9 @@ public final class MomentCardModel: ObservableObject {
     var hasToKeep: Bool { host.stands == nil || stands.map { !$0.isKept } ?? isChanged }
     /// What the button under the sentence adds: one more step.
     var thenWord: MomentWord { MomentWord(look.words.then, at: Self.after, kind: "step") }
-    var openWord: MomentWord? { open == Self.after ? thenWord : (head + sentence).first { $0.at != nil && $0.at == open } }
+    var openWord: MomentWord? {
+        open == Self.after ? thenWord : (head + sentence).first { $0.at != nil && $0.at == open } ?? (open == Self.cutAt ? cutWord : nil)
+    }
     /// Whether the word that is open stands above the sentence.
     var opensHead: Bool { open != nil && head.contains { $0.at == open } }
     var openKind: MomentMakerLook.Picker.Kind? { openWord.map(look.picker.kind(of:)) }
@@ -136,6 +146,8 @@ public final class MomentCardModel: ObservableObject {
         choices = []
         here = nil
         exact = false
+        strip?.stop()
+        strip = nil
     }
 
     /// Opens the word that has to be filled in first, unless it is.
@@ -146,11 +158,12 @@ public final class MomentCardModel: ObservableObject {
         }
     }
 
-    private func show(_ at: String) {
+    private func show(_ at: String, playing: Bool = false) {
         close()
         open = at
         word = at
         if search.isEmpty { find() } else { search = "" }
+        if openKind?.as == .part { openStrip(playsAtOnce: playing) }
     }
 
     private func find() {
@@ -161,7 +174,7 @@ public final class MomentCardModel: ObservableObject {
             choices = [MomentGroup(id: "", name: "", items: word.choices.map { MomentItem(id: $0.name, name: $0.name, value: $0.value, box: $0.box) })]
             return
         }
-        guard let shape = openKind?.as, shape != .slider, shape != .words else { return }
+        guard let shape = openKind?.as, shape != .slider, shape != .words, shape != .part else { return }
         if shape == .colours {
             choices = [MomentGroup(id: "", name: "", items: colours)]
             return
@@ -291,11 +304,16 @@ public final class MomentCardModel: ObservableObject {
         let before = Set(sentence.compactMap(\.at))
         filming.keys.forEach(stopFilm)
         films = [:]
+        wantsShare = false
         row = next
         kept = false
         settle()
         await read()
         if at != nil, at == asked { switchIt(true) }
+        if let strip, let word = openWord {
+            let cut = Self.cut(word.value)
+            strip.set(from: cut.from, to: cut.to)
+        }
         // "I say …" brings a word of its own to fill in. It opens by itself, as it is what comes next.
         if let at, at != Self.after, open == at,
            let new = sentence.first(where: { word in word.at.map { $0.hasPrefix(at + ".") && !before.contains($0) } ?? false })?.at {
@@ -403,6 +421,7 @@ public final class MomentCardModel: ObservableObject {
 
     /// One click sends. Somebody who has it on the way isn't sent it twice.
     public func send(to friend: MomentFriend) {
+        guard isTheirs() else { return }
         guard onTheWay.insert(friend.id).inserted else { return }
         pointed = friend.id
         answers[friend.id] = nil
@@ -418,13 +437,25 @@ public final class MomentCardModel: ObservableObject {
         answers[friend] = answer
     }
 
+    /// What leaves the maker leaves it by the person's own press. An AI that clicks here hears why nothing happens.
+    func isTheirs() -> Bool {
+        if host.isTheirs() { return true }
+        host.note?(look.words.notAnAI)
+        return false
+    }
+
     // MARK: Videos
 
-    var videos: [MomentVideo] { host.film == nil ? [] : look.videos.kinds }
+    var videos: [MomentVideo] { host.film == nil ? [] : ownVideo.map { [$0] } ?? look.videos.kinds }
+
+    func filmIs(_ video: MomentVideo) -> String { look.words.filmIs.replacingOccurrences(of: "{name}", with: row["name"].words ?? video.name) }
+
+    /// Opens the system's list at the Share button. False: nobody can see it.
+    @discardableResult func shareHere(_ file: URL) -> Bool { spots.object(forKey: "share").map { share(file, $0) } ?? false }
 
     /// A click makes it, a click while it is made stops it, and a click on one that is there shares it.
     public func film(_ video: MomentVideo) {
-        guard let film = host.film else { return }
+        guard let film = host.film, isTheirs() else { return }
         let id = video.id
         pointed = id
         switch films[id] {
@@ -438,7 +469,7 @@ public final class MomentCardModel: ObservableObject {
         default: break
         }
         let (row, note, number, before) = (row, host.note, (lastFilm?.number ?? 0) + 1, lastFilm?.work)
-        let quiet = look.words.filmIs.replacingOccurrences(of: "{name}", with: row["name"].words ?? video.name)
+        let quiet = filmIs(video)
         films[id] = .making(0)
         let work = Task { @MainActor [weak self] in
             // One after the other: each of them takes all the Mac can give.
@@ -449,6 +480,7 @@ public final class MomentCardModel: ObservableObject {
                 end = .made(try await film(row, video) { [weak self] in self?.went(id, number, $0) })
             } catch { end = .wrong(error.localizedDescription) }
             guard !Task.isCancelled else { return }
+            if case .wrong = end { self?.wantsShare = false }
             if self?.filming[id]?.number == number {
                 self?.filming[id] = nil
                 self?.films[id] = end
@@ -471,6 +503,10 @@ public final class MomentCardModel: ObservableObject {
     }
 
     private func hand(_ file: URL, _ id: String) -> Bool {
+        if wantsShare, id == look.videos.own.id {
+            wantsShare = false
+            return shareHere(file)
+        }
         guard sending, let view = spots.object(forKey: id as NSString) else { return false }
         // Somebody is picking for another video. This one says that it is there.
         return ShareList.isOpen.value || share(file, view)
@@ -502,6 +538,11 @@ public final class MomentCardModel: ObservableObject {
         if key == .escape {
             close()
             return true
+        }
+        // The strip's handles take their own keys.
+        if kind.as == .part {
+            if key == .take { close() }
+            return key == .take
         }
         if kind.as == .slider {
             switch key {

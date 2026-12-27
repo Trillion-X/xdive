@@ -14,6 +14,10 @@ pub fn in_words(op: &str, answer: Value, name: &str) -> Value {
             _ => "It doesn’t play now.".to_string(),
         },
         "moments_stop" => format!("Stopped {}.", answer["stopped"]),
+        "moments_clip" => format!(
+            "Kept as “{}”, with id {}. To keep a part of it, do \"change\" with that id and put: {{\"at\": \"do.0.with.cut\", \"value\": [from, to]}} in milliseconds, with to null for its end. Only the person sends, saves or shares it.\n{}",
+            text(&answer["row"]["name"]), text(&answer["id"]), answer["row"]
+        ),
         "moments_send" => text(&answer["words"]).to_string(),
         "moments_people" => match all(&answer["people"]).map(|one| text(&one["name"])).collect::<Vec<_>>().join(", ") {
             nobody if nobody.is_empty() => "No friend is in the room now.".to_string(),

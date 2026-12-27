@@ -178,7 +178,7 @@ import XdiveCore
             #expect(panel.isVisible)
             page.webView.evaluateJavaScript("while (true) {}", completionHandler: nil)
             try? await Task.sleep(for: .milliseconds(200))
-            _ = app.sounds.hold(round, file: URL(fileURLWithPath: "/tmp/song.m4a"), from: 0, loud: 1, speed: 1, loops: true, round: nil)
+            _ = app.sounds.hold(round, file: URL(fileURLWithPath: "/tmp/song.m4a"), from: 0, to: nil, back: 0, loud: 1, speed: 1, loops: true, round: nil)
             let key = ProcessInfo.processInfo.systemUptime
             #expect(moments.stops(escape(key)))
             let took = (ProcessInfo.processInfo.systemUptime - key) * 1000

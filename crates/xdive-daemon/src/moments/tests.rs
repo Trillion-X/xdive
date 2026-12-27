@@ -672,6 +672,43 @@ fn an_ai_sends_when_asked_and_never_answers() {
     assert!(refused(&two.maya, "moments_send", json!({ "id": "hooray" }), None).starts_with("Nobody is here yet"));
 }
 
+/// A clip can show everything that was on the person's screen. Every road an AI has, with one on it.
+#[test]
+fn an_ai_has_no_road_on_which_a_clip_leaves() {
+    let two = Two::new("ai-clip");
+    let clip = ask(&two.maya, "moment:piece", json!({ "kind": "video", "name": "The save", "file": "moments-files/ab12.mp4", "ms": 30_000 }))["value"].clone();
+    let plays = |id: &str, what: Value| json!({ "id": id, "name": id, "words": "It plays.", "do": [{ "play": what, "for": 1000 }] });
+    for row in [plays("clip", clip.clone()), plays("around", json!("moment:clip")), plays("coin", json!("picture:gold-coin"))] {
+        ask(&two.maya, "moments_make", json!({ "row": row }));
+    }
+    sent(&two.of_maya, "moment:tell");
+    let only_theirs = "only the person sends it";
+    let roads = [
+        ("moments_send", json!({ "id": "clip" }), only_theirs),
+        ("moments_send", json!({ "id": "clip", "to": ["Juno"] }), only_theirs),
+        ("moments_send", json!({ "id": "around", "to": ["Juno"] }), only_theirs),
+        ("moments_send", json!({ "id": "coin", "to": ["Juno"], "blanks": { "what": clip } }), only_theirs),
+        ("moments_send", json!({ "row": plays("new", clip.clone()), "to": ["Juno"] }), ""),
+        ("moments_piece", json!({ "file": "/etc/hosts" }), "Only the person"),
+        ("moments_tell", json!({ "event": { "on": "clip.wanted" } }), ""),
+        ("moment:told", json!({ "event": { "on": "clip.wanted" } }), "Only the app"),
+        ("moment:tell", json!({ "to": "room/juno", "message": { "row": plays("new", clip.clone()) } }), "Only the app"),
+        ("moment:answer", json!({ "from": "room/juno", "shown": 1, "choice": "always" }), "Only the app"),
+    ];
+    for (op, asked, why) in roads {
+        let said = refused(&two.maya, op, asked.clone(), AN_AI);
+        assert!(said.contains(why), "{op} {asked}: {said}");
+        assert!(!two.maya.moments().clipping.load(Ordering::Acquire), "{op} {asked} made a clip");
+    }
+    // It may change it and show it here. Neither leaves this computer.
+    for (op, asked) in [("moments_change", json!({ "id": "clip", "put": { "at": "do.0.with.cut", "value": [2000, 5000] } })), ("moments_change", json!({ "id": "clip", "put": { "at": "who", "value": "room" } })), ("moments_play", json!({ "id": "clip" })), ("moments_read", json!({ "id": "clip" })), ("moments_find", json!({ "choices": "video" }))] {
+        if let Ok(answer) = super::op(&two.maya, op, asked.as_object().unwrap(), AN_AI) {
+            assert!(!answer.to_string().contains("ab12.mp4"), "{op} says where the file is: {answer}");
+        }
+    }
+    assert!(sent(&two.of_maya, "moment:tell").is_empty(), "nothing went to anybody");
+}
+
 #[test]
 fn a_picture_of_their_own_goes_along_and_leaves_no_file_behind() {
     let two = Two::new("picture");

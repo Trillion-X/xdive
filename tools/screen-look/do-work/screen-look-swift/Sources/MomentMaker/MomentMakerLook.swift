@@ -100,7 +100,7 @@ public struct MomentMakerLook: LookRows {
 
     public struct Picker: Codable, Sendable {
         public enum Shape: String, Codable, Sendable {
-            case tiles, rows, slider, screen, colours, words
+            case tiles, rows, slider, screen, colours, words, part
         }
 
         public struct Kind: Codable, Sendable, Equatable {
@@ -172,6 +172,8 @@ public struct MomentMakerLook: LookRows {
         public var ink: LookColour
         public var stopSize: Double
         public var kinds: [MomentVideo]
+        /// In place of those for a moment that is one video: the video itself.
+        public var own: MomentVideo
     }
 
     public struct Wheel: Codable, Sendable {
@@ -204,7 +206,7 @@ public struct MomentMakerLook: LookRows {
         public var throwAway, reset, gone, isReset, switchedOn: String
         public var emoji, symbols, then, search, own, paste, takeOut, changeWrong, typeHere: String
         public var sendTo, nobody, invite, sending: String
-        public var filmSays, filmReady, filmed, filmIs, filmWrong, inFinder: String
+        public var filmSays, filmReady, filmed, filmIs, filmWrong, inFinder, save, share, notAnAI: String
     }
 
     public var panel: Panel

@@ -23,13 +23,18 @@ const KINDS = { '.html': 'text/html', '.mjs': 'text/javascript', '.js': 'text/ja
   '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.gif': 'image/gif',
   '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.woff2': 'font/woff2', '.glsl': 'text/plain', '.mp4': 'video/mp4' };
 
-/** The tools folder on a port only this computer can reach. */
-export async function serve() {
+/** The tools folder on a port only this computer can reach. `made`: a folder with files a test made, under `/made/`. */
+export async function serve({ made } = {}) {
   const server = createServer((request, response) => {
     const path = normalize(decodeURIComponent(new URL(request.url, 'http://here').pathname));
     try {
-      const bytes = readFileSync(join(tools, path));
-      response.writeHead(200, { 'content-type': KINDS[extname(path)] ?? 'application/octet-stream' }).end(bytes);
+      const bytes = readFileSync(made && path.startsWith('/made/') ? join(made, path.slice(6)) : join(tools, path));
+      const type = KINDS[extname(path)] ?? 'application/octet-stream';
+      // A browser goes to a place in a video only when it may ask for a part of the file.
+      const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '') ?? [];
+      if (from === undefined || Number(from) >= bytes.length) return response.writeHead(200, { 'content-type': type, 'accept-ranges': 'bytes' }).end(bytes);
+      const end = to ? Math.min(Number(to), bytes.length - 1) : bytes.length - 1;
+      response.writeHead(206, { 'content-type': type, 'accept-ranges': 'bytes', 'content-range': `bytes ${from}-${end}/${bytes.length}` }).end(bytes.subarray(Number(from), end + 1));
     } catch { response.writeHead(404).end(); }
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));

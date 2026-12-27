@@ -234,7 +234,7 @@ impl Stage {
         Some(New { run: id, kind: kind.into(), what, name, step: step.clone(), filled: Arc::new(filled), about: about.clone(), lasts, due })
     }
 
-    fn loud(&self, id: u32, filled: &Row) -> f64 {
+    pub(super) fn loud(&self, id: u32, filled: &Row) -> f64 {
         let row = self.runs.get(&id).and_then(|run| run.row["how"]["loud"].as_f64()).unwrap_or(1.0);
         let part = filled.get("with").and_then(|with| with["loud"].as_f64()).unwrap_or(1.0);
         // Who turns everything down means everything else: the app makes this one quieter too, so it gets that back here.
@@ -258,10 +258,13 @@ impl Stage {
             }
         }
         let piece = self.next_piece();
-        let own = needs::own_length(&self.data, &new.kind, &new.what).map(us);
         let with = new.filled.get("with").and_then(Value::as_object).cloned().unwrap_or_default();
         let speed = with.get("speed").and_then(Value::as_f64).unwrap_or(1.0);
-        let long = new.lasts.is_none_or(|lasts| own.is_some_and(|own| lasts > (own as f64 / speed.max(0.01)) as Us + 1000));
+        let cut = new.filled.get("with").and_then(|with| with.get("cut")).filter(|_| crate::part::cut(new.filled.get("with")).is_some()).cloned();
+        let own = crate::part::length(new.filled.get("with"), needs::own_length(&self.data, &new.kind, &new.what)).map(us);
+        // A part that was cut goes round at once, a whole sound only when there is a second or more to fill.
+        let slack = if cut.is_some() { us(40.0) } else { us(1000.0) };
+        let long = new.lasts.is_none_or(|lasts| own.is_some_and(|own| lasts > (own as f64 / speed.max(0.01)) as Us + slack));
         let thing = Thing {
             piece,
             run: new.run,
@@ -281,6 +284,7 @@ impl Stage {
             group: piece,
             stays: new.lasts.is_none(),
             open_end: false,
+            voice: None,
             over: None,
             way: None,
             past: false,
@@ -291,8 +295,12 @@ impl Stage {
         if let Some(lasts) = new.lasts {
             self.over_at(piece, Some(new.due + lasts));
         }
-        self.out.push(json!({"c": "sound", "piece": piece, "run": self.told(new.run), "thing": new.name, "kind": new.kind, "name": new.what,
-            "loud": self.loud(new.run, &new.filled), "loop": long, "speed": speed}));
+        let mut sound = json!({"c": "sound", "piece": piece, "run": self.told(new.run), "thing": new.name, "kind": new.kind, "name": new.what,
+            "loud": self.loud(new.run, &new.filled), "loop": long, "speed": speed});
+        if let Some(cut) = cut {
+            sound["cut"] = cut;
+        }
+        self.out.push(sound);
         self.unsettled = true;
     }
 

@@ -23,6 +23,17 @@ function lengthOf(file) {
   }
 }
 
+/** A video is heard: its sound is written beside it, as a file every player starts on the instant. None: it is silent. */
+function heardBeside(video) {
+  const wav = video.replace(/\.\w+$/, '.wav');
+  try {
+    if (!existsSync(wav)) execFileSync('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEI16@48000', video, wav], { timeout: 30000, stdio: 'ignore' });
+    return { heard: `own/${path.basename(wav)}`, ms: lengthOf(wav) };
+  } catch {
+    return {};
+  }
+}
+
 /** `my_dog-final.png` as a person would say it. */
 function inWords(file) {
   const words = path.basename(file, path.extname(file)).replace(/[\s_.-]+/g, ' ').trim();
@@ -50,7 +61,7 @@ export function openOwnFiles(folder) {
           mkdirSync(folder, { recursive: true });
           writeFileSync(to, bytes);
         }
-        return { kind, name: name || inWords(from), file: `own/${kept}`, ...more };
+        return { kind, name: name || inWords(from), file: `own/${kept}`, ...more, ...(kind === 'video' && heardBeside(to)) };
       }
       throw new Error('That is no picture, sound or video I know. PNG, JPEG, GIF, WebP, WAV, MP3, M4A, AIFF, FLAC, MP4 and MOV work.');
     },

@@ -239,8 +239,9 @@ impl<S: Store> Keeper<S> {
         first_free(wanted, |id| !self.mine.contains_key(id) && !self.ready_made.contains_key(id))
     }
 
-    /// A picture, sound or video of their own: `{kind, name, file}`, and `ms` for a sound. The app has the file. Here it gets
-    /// a word that rows can use, and the same file is always the same word.
+    /// A picture, sound or video of their own: `{kind, name, file}`, `ms` for a sound or a video, and `heard`, the file with
+    /// the sound of a video. The app has the files. Here it gets a word that rows can use, and the same file is always the
+    /// same word.
     fn take_piece(&mut self, ask: &Value) -> Answer {
         let text = |name: &str| ask[name].as_str().map(str::trim).filter(|text| !text.is_empty());
         let (Some(kind), Some(name), Some(file)) = (text("kind").filter(|kind| ["picture", "sound", "video"].contains(kind)), text("name"), text("file")) else {
@@ -249,6 +250,7 @@ impl<S: Store> Keeper<S> {
         let name: String = name.chars().take(self.data.most("name") as usize).collect();
         let table = format!("{kind}s");
         let known = |found: &mut dyn FnMut(&String, &Value) -> bool| self.data.table(&table).into_iter().flatten().find(|(id, row)| found(id, row)).map(|(id, row)| (id.clone(), row.clone()));
+        let heard = if kind == "video" { text("heard") } else { None };
         let (id, mut row) = known(&mut |_, row| row["file"] == file).unwrap_or_else(|| {
             let id = first_free(&as_id(&name, 58), |id| self.data.row(&table, id).is_none());
             let mut row = json!({ "words": name, "file": file, "own": true });
@@ -257,6 +259,19 @@ impl<S: Store> Keeper<S> {
             }
             (id, row)
         });
+        // How long a video is, and the sound that lies beside it, also for one that was brought before videos were heard.
+        if kind == "video" && !ask["ms"].is_null() {
+            row["ms"] = ask["ms"].clone();
+            if let Some(heard) = heard {
+                row["takes"] = json!([{ "file": heard, "ms": ask["ms"] }]);
+            }
+        }
+        // How big a video is and a small picture of it, so it can be asked about before it goes anywhere.
+        for name in ["bytes", "still"] {
+            if kind == "video" && !ask[name].is_null() {
+                row[name] = ask[name].clone();
+            }
+        }
         // One they forgot is there again.
         row["inside"] = json!(false);
         self.put_piece(&table, &id, &row)?;

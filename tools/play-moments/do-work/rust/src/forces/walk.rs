@@ -5,6 +5,9 @@ use super::{Ground, Happened, Mode, Piece, Window, World, DT};
 
 /// Left side, right side and floor of where it walks. With no ground at all it walks along its place.
 fn room(world: &World, p: &Piece) -> [f32; 3] {
+    if let Some([l, _, r, b]) = p.body.keep {
+        return [l, r, b];
+    }
     let [x, y, w, h] = p.body.place;
     if p.body.ground == Ground::None && w > p.body.size[0] && h > 0.0 {
         [x, x + w, y + h]

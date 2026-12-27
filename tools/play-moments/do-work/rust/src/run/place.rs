@@ -27,6 +27,8 @@ pub(super) struct Put {
     pub goal: Option<Goal>,
     pub leader: Option<u32>,
     pub along: Option<Along>,
+    /// Safe playable area `[left, top, right, bottom]` for things a player must reach.
+    pub keep: Option<[f32; 4]>,
 }
 
 /// A place of `places.json`, in points.
@@ -96,10 +98,12 @@ impl Stage {
         let with = step.get("with").unwrap_or(&Value::Null);
         let force = with["force"].as_str().and_then(|force| self.data.row("forces", force)).unwrap_or(&Value::Null);
         let still = !moves(force);
+        let reachable = self.is_reachable(id, step, force);
+        let playable = reachable.then(|| self.playable());
         let word = if with["place"].is_null() { &force["place"] } else { &with["place"] };
         let [x, y, wide, tall] = room.place;
         let middle = [x + wide / 2.0, y + tall / 2.0];
-        let mut put = Put { at: middle, place: room.place, ground: room.ground, goal: None, leader: before, along: None };
+        let mut put = Put { at: middle, place: room.place, ground: room.ground, goal: None, leader: before, along: None, keep: playable };
         match word {
             Value::Array(ends) => {
                 let share = |at: usize| ends.get(at).and_then(number).unwrap_or(0.5) as f32;
@@ -113,10 +117,33 @@ impl Stage {
                     put.goal = Some(Goal::Pointer(who));
                 }
                 "anywhere" => {
-                    let mut share = || self.runs.get_mut(&id).map_or(0.5, |run| run.dice.share()) as f32;
-                    let (across, down) = (share(), share());
-                    let free = [(wide - size[0]).max(0.0), (tall - size[1]).max(0.0)];
-                    put.at = [middle[0] + (across - 0.5) * free[0], middle[1] + (down - 0.5) * free[1]];
+                    let [bx, by, br, bb] = match playable {
+                        Some([pl, pt, pr, pb]) => [x.max(pl), y.max(pt), (x + wide).min(pr), (y + tall).min(pb)],
+                        None => [x, y, x + wide, y + tall],
+                    };
+                    let (bw, bh) = ((br - bx).max(0.0), (bb - by).max(0.0));
+                    let (mx, my) = (bx + bw / 2.0, by + bh / 2.0);
+                    let free = [(bw - size[0]).max(0.0), (bh - size[1]).max(0.0)];
+                    let mut chosen = [mx, my];
+                    let windows: Vec<[f32; 4]> = if reachable && room.ground == Ground::Windows { self.world.window_rects().collect() } else { Vec::new() };
+                    let tries = if !windows.is_empty() { 12 } else { 1 };
+                    for _ in 0..tries {
+                        let (across, down) = (
+                            self.runs.get_mut(&id).map_or(0.5, |run| run.dice.share()) as f32,
+                            self.runs.get_mut(&id).map_or(0.5, |run| run.dice.share()) as f32,
+                        );
+                        chosen = [mx + (across - 0.5) * free[0], my + (down - 0.5) * free[1]];
+                        let in_window = windows.iter().any(|w| {
+                            chosen[0] + size[0] / 2.0 > w[0]
+                                && chosen[0] - size[0] / 2.0 < w[0] + w[2]
+                                && chosen[1] + size[1] / 2.0 > w[1]
+                                && chosen[1] - size[1] / 2.0 < w[1] + w[3]
+                        });
+                        if !in_window {
+                            break;
+                        }
+                    }
+                    put.at = chosen;
                 }
                 word if self.somebodys(word).1.is_some() => {
                     let who = self.somebodys(word).1.unwrap_or_default().to_string();
@@ -162,8 +189,11 @@ impl Stage {
                 *by = [by[0] + right, by[1] + down];
             }
         }
-        // What stands still is never cut off by the edge of the screen.
-        if still {
+        // What a player has to reach stays clear of the menu bar, the Dock and the edges.
+        // Anything else that stands still is never cut off by the edge of the screen.
+        if let Some(area) = playable {
+            put.at = self.keep_in(put.at, size, area);
+        } else if still {
             put.at = self.inside(put.at, size);
         }
         if let Some(who) = room.pointer.filter(|_| still && put.along.is_none()) {
@@ -229,6 +259,72 @@ impl Stage {
         } else {
             with.insert("beside".into(), json!(beside));
         }
+    }
+
+    /// The part of the screen a player can reach on any Mac, clear of the menu bar, the Dock and the edges.
+    pub(super) fn playable(&self) -> [f32; 4] {
+        let side = (self.wide * 0.02).max(20.0).min(self.wide * 0.10);
+        let top = (self.tall * 0.05).max(38.0).min(self.tall * 0.16);
+        let bottom = (self.tall * 0.085).max(76.0).min(self.tall * 0.22);
+        [side, top, (self.wide - side).max(side + 1.0), (self.tall - bottom).max(top + 1.0)]
+    }
+
+    /// Keeps the whole thing inside `[left, top, right, bottom]`.
+    pub(super) fn keep_in(&self, at: [f32; 2], size: [f32; 2], area: [f32; 4]) -> [f32; 2] {
+        let keep = |v: f32, own: f32, lo: f32, hi: f32| {
+            let span = (hi - lo).max(0.0);
+            if own >= span { lo + span / 2.0 } else { v.clamp(lo + own / 2.0, hi - own / 2.0) }
+        };
+        [keep(at[0], size[0], area[0], area[2]), keep(at[1], size[1], area[1], area[3])]
+    }
+
+    /// True when this step's thing is something a player must reach (tap, touch, or steer) in its moment.
+    fn is_reachable(&self, id: u32, step: &Row, force: &Value) -> bool {
+        let play = step.get("play").and_then(Value::as_str);
+        if let Some(play) = play {
+            let kind = play.split_once(':').map_or(play, |(k, _)| k);
+            if !matches!(kind, "picture" | "face" | "video" | "live") {
+                return false;
+            }
+        } else if step.contains_key("text") && !step.contains_key("change") {
+            return false;
+        }
+        if needs_a_hand(force) {
+            return true;
+        }
+        let name = step
+            .get("as")
+            .or_else(|| step.get("change"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let matches_name = |val: &Value| -> bool {
+            let check = |s: &str| {
+                !name.is_empty()
+                    && (s == name
+                        || (s.contains("{name}") && name.ends_with(s.trim_start_matches("{name}")))
+                        || (name.contains("{name}") && s.ends_with(name.trim_start_matches("{name}"))))
+            };
+            match val {
+                Value::String(s) => check(s),
+                Value::Array(arr) => arr.iter().any(|v| v.as_str().is_some_and(check)),
+                _ => false,
+            }
+        };
+        self.family(id).iter().any(|run| {
+            let row = &self.runs[run].row;
+            let listens = row["while"].as_array().into_iter().flatten().flat_map(|w| w["when"].as_array().into_iter().flatten());
+            listens.chain(row["ends"].as_array().into_iter().flatten()).any(|trigger| {
+                let on = trigger["on"].as_str().unwrap_or_default();
+                let cond = &trigger["if"];
+                if self.data.is_one_of("taps", on) && on != "close" {
+                    cond["thing"].is_null() || matches_name(&cond["thing"])
+                } else if on == "touch" {
+                    matches_name(&cond["thing"]) || matches_name(&cond["with"])
+                } else {
+                    false
+                }
+            })
+        })
     }
 
     /// The whole thing stays on the screen.

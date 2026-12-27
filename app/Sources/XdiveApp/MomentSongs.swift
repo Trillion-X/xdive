@@ -81,7 +81,7 @@ struct MomentSong: Identifiable, Equatable {
     @discardableResult
     func play(_ song: MomentSong) -> Bool {
         levelSounds()
-        guard sounds.hold(Self.pieceID, file: song.file, from: song.startsMs, loud: loudness, speed: 1, loops: true, round: song.ms) else {
+        guard sounds.hold(Self.pieceID, file: song.file, from: song.startsMs, to: nil, back: 0, loud: loudness, speed: 1, loops: true, round: song.ms) else {
             return false
         }
         current = song

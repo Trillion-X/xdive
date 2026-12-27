@@ -44,7 +44,9 @@ pub fn length(data: &Data, step: &Row) -> Option<f64> {
     let usual = data.start("for").as_f64().unwrap_or(4000.0);
     let play = step.get("play").and_then(Value::as_str).unwrap_or_default();
     let Some((kind, name)) = play.split_once(':') else { return Some(usual) };
-    match own_length(data, kind, name) {
+    let own = own_length(data, kind, name);
+    let own = if crate::part::KINDS.contains(&kind) { crate::part::length(step.get("with"), own) } else { own };
+    match own {
         Some(ms) => {
             let speed = step.get("with").and_then(|with| with["speed"].as_f64()).filter(|speed| *speed > 0.0).unwrap_or(1.0);
             Some(ms / speed)

@@ -31,6 +31,21 @@
    "how": {"loud": 0.6, "gather": 3000, "quiet": "play"},
    "from": {"by": "xDive", "licence": "ours"}
   },
+  "clip-the-last": {
+   "name": "Keep the last 30 seconds",
+   "icon": "symbol:scissors",
+   "colour": "#E5484D",
+   "words": "Say “clip that”, and what just happened is yours to keep.",
+   "when": [{"on": "said", "if": {"words": "clip that"}}, {"on": "typed", "if": {"words": "clip that"}}],
+   "do": [
+    {"tell": "clip.wanted"},
+    {"play": "sound:camera-shutter", "with": {"loud": 0.5}},
+    {"play": "picture:film-frame", "move": "pop", "leave": "shrink", "for": 1200, "with": {"place": [0.92, 0.12], "size": 0.06}}
+   ],
+   "how": {"again": "ignore", "rest": 2000, "quiet": "play"},
+   "still": "picture:film-frame",
+   "from": {"by": "xDive", "licence": "ours"}
+  },
   "coin-pile": {
    "name": "Coin pile",
    "icon": "picture:gold-coin",

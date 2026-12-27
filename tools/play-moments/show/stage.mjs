@@ -4,6 +4,7 @@ import { openTakes } from '../do-work/takes.mjs';
 import { ACROSS, isRed, openGrid, redShare } from './guard.mjs';
 import { chance, flap } from './motion.mjs';
 import { openThings, placed, turned } from './things.mjs';
+import { needsPart, openPart, READY_MS } from './part.mjs';
 
 const FRAME = 1000 / 60;
 const SECOND = 1000;
@@ -71,6 +72,8 @@ export function trial(row, events) {
 export async function openStage({ root, core, data, pieces = () => null, host = {}, clock = 'screen', seed = 1, me = 'me', calm = false, scale = 1, fonts, parts = {}, late = LATE }) {
   const page = root.ownerDocument;
   const view = page.defaultView ?? globalThis;
+  // No video is ready-made, so the table for their own is made here, for the rows that are learned later.
+  if (data) data.videos ??= {};
   const rows = Object.fromEntries(Object.entries(data ?? {}).map(([name, table]) => [name, rowsOf(table)]));
   const make = {};
   for (const [name, load] of Object.entries(PARTS)) make[name] = parts[name] ?? (await load());
@@ -115,6 +118,8 @@ export async function openStage({ root, core, data, pieces = () => null, host = 
   const sounding = new Map();        // piece -> run
   const sentences = new Map();       // run -> { words, until, look }
   const films = new Set();           // things that show a video whose end the core hasn't heard of
+  const voices = new Map();          // piece of a video -> the command for its sound, until the picture is there too
+  const spoken = new Map();          // piece of that sound -> the video's part, which follows it
 
   /** The answer, or nothing when it fails or doesn't come. Nothing on the screen waits for one piece for ever. */
   const inTime = (job) => new Promise((done) => {
@@ -358,16 +363,49 @@ export async function openStage({ root, core, data, pieces = () => null, host = 
       wake();
     };
     it.addEventListener?.('error', broke);
+    const voice = voices.get(thing.piece);
+    if (needsPart(thing, voice)) (thing.part ??= openPart(thing, { time: handTime, hand: clock !== 'screen' })).take(it);
     later(inTime(Promise.resolve().then(() => pieces('video', thing.name))).then((found) => {
       if (typeof found !== 'string') return broke();
       it.src = found;
-      if (clock === 'screen') it.play()?.catch(() => {});
+      if (!it.momentPart) return clock === 'screen' && it.play()?.catch(() => {});
+      return clock === 'screen' && together(thing, it);
     }));
     return it;
   }
 
+  /** The picture and its sound start in the same instant. The moment waits for both, so no part of either is missed. */
+  function together(thing, it) {
+    const voice = voices.get(thing.piece);
+    const both = Promise.all([it.momentPart.ready(), voice && host.ready?.(voice)]);
+    const coming = new Promise((done) => {
+      const late = view.setTimeout(done, READY_MS);
+      both.then(done, done).finally(() => view.clearTimeout(late));
+    }).then(() => {
+      if (holds.delete(coming)) last = null;
+      if (it.momentPart.video !== it || things.get(thing.piece) !== thing) return;
+      it.momentPart.waits = false;
+      if (voice && voices.delete(thing.piece) && sounding.has(voice.piece)) {
+        it.momentPart.began = handTime();
+        spoken.set(voice.piece, it.momentPart);
+        // A host that knows how long its sound is on the way says so.
+        Promise.resolve(host.sound?.(voice)).then((ms) => sounded(voice.piece, ms), () => {});
+      }
+      it.momentPart.follow(now - thing.born);
+      wake();
+    });
+    holds.set(coming, thing.run);
+    return coming;
+  }
+
+  /** The sound of a video is heard from `ms` from now on, so that is when its picture starts to move. */
+  function sounded(piece, ms) {
+    const part = spoken.get(piece);
+    if (part && ms >= 0) part.began = handTime() + ms;
+  }
+
   /** When a video is over: at the end of its own length. One that never plays doesn't stay for ever either. */
-  const overAt = ({ born, film }) => born + (film.broken ? SHOWN : film.el.duration > 0 ? film.el.duration * 1000 : late);
+  const overAt = ({ born, film, part }) => born + (film.broken ? SHOWN : film.el.duration > 0 ? part?.long ?? film.el.duration * 1000 : late);
 
   /** Only the player knows when a video is over, so it tells the core: once, however often the clip goes round. */
   function watching() {
@@ -1031,6 +1069,7 @@ export async function openStage({ root, core, data, pieces = () => null, host = 
   const hush = (piece) => {
     const run = sounding.get(piece);
     sounding.delete(piece);
+    spoken.delete(piece);
     host.hush?.(keyed({ c: 'hush', piece, ...(run !== undefined && { run }) }));
   };
 
@@ -1059,7 +1098,13 @@ export async function openStage({ root, core, data, pieces = () => null, host = 
       things.clear(c.run);
       for (const [piece, run] of sounding) if (run === c.run) hush(piece);
     },
-    sound: (c) => { sounding.set(c.piece, c.run); host.sound?.(keyed({ ...c, ...take(c) })); },
+    sound: (c) => {
+      sounding.set(c.piece, c.run);
+      const command = keyed({ ...c, ...take(c) });
+      // The sound of a video waits for its picture. In a film both are put where they belong.
+      if (c.of === undefined || clock !== 'screen') host.sound?.(command);
+      else voices.set(c.of, command);
+    },
     hush: (c) => { if (sounding.has(c.piece)) hush(c.piece); },
     say: (c) => host.say?.(keyed(c)),
     tap: (c) => host.tap?.(keyed(c)),
@@ -1280,6 +1325,7 @@ export async function openStage({ root, core, data, pieces = () => null, host = 
       return run;
     },
     hear,
+    sounded,
     fill: (which, blanks) => { for (const run of runsOf(which)) tell({ do: 'fill', run, blanks }); },
     /** Switched off, not stopped: what stays leaves and the goodbye plays. */
     end: (which) => { for (const run of runsOf(which)) tell({ do: 'end', run }); },

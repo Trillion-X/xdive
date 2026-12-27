@@ -18,9 +18,16 @@ struct ChangeCard: View {
     var body: some View {
         let rows = look.rows(MomentMakerLook.self)
         VStack(alignment: .leading, spacing: CGFloat(rows.panel.gap)) {
-            Button(action: card.tryIt) {
-                LittleDesktop {
-                    card.host.view(MomentPicture(kind: "moment", value: card.shown, alive: true, size: .desktop))
+            Button(action: { if let strip = seen { strip.toggle() } else { card.tryIt() } }) {
+                Group {
+                    // While a part is picked, the big picture is the video itself.
+                    if let strip = seen {
+                        ClipPicture(model: strip)
+                    } else {
+                        LittleDesktop {
+                            card.host.view(MomentPicture(kind: "moment", value: card.shown, alive: true, size: .desktop))
+                        }
+                    }
                 }
                 .contentShape(Rectangle())
             }
@@ -37,11 +44,13 @@ struct ChangeCard: View {
                     MomentHead(card: card).layoutPriority(2)
                     if card.opensHead { picker }
                 }
-                sentence(rows)
-                if !card.sentence.isEmpty, !isTight || card.open == MomentCardModel.after { steps(rows) }
+                // A clip says it all itself: it plays, and its part is under it.
+                if !card.isClip { sentence(rows) }
+                if !card.isClip, !card.sentence.isEmpty, !isTight || card.open == MomentCardModel.after { steps(rows) }
                 if !card.opensHead { picker }
                 Spacer(minLength: 0)
                 if card.wrong { Hint(rows.words.changeWrong) }
+                if let own = card.ownVideo, case .wrong(let why)? = card.films[own.id] { Hint(why) }
                 if !isTight {
                     MakerField(
                         text: $card.said, prompt: rows.words.changePrompt, goName: rows.words.change,
@@ -56,6 +65,8 @@ struct ChangeCard: View {
         .animation(look.partAnimation(rows.grow, reduceMotion: reduceMotion), value: card.open)
         .animation(look.partAnimation(rows.grow, reduceMotion: reduceMotion), value: card.sending)
     }
+
+    private var seen: ClipStripModel? { card.strip.flatMap { $0.isSeen ? $0 : nil } }
 
     /// What the open word can be changed to, right under the line it stands in.
     @ViewBuilder
@@ -118,12 +129,24 @@ struct ChangeCard: View {
             if isTight, card.openWord?.mayGo == true {
                 IconButton(name: rows.words.takeOut, symbol: "trash", variant: .subtle, tooltip: rows.words.takeOut) { card.takeOut() }
             }
-            if !card.sending, card.open == nil, let leaves = card.stands?.leaves {
+            // A clip's strip is open by itself, and it can be thrown away all the same.
+            if !card.sending, card.open == nil || card.row.oneVideo != nil, let leaves = card.stands?.leaves {
                 let (name, symbol) = leaves == .nothing ? (rows.words.throwAway, "trash") : (rows.words.reset, "arrow.counterclockwise")
                 IconButton(name: name, symbol: symbol, variant: .subtle, tooltip: name) { model.throwAway() }
             }
             Spacer(minLength: 0)
-            IconButton(name: rows.words.tryIt, symbol: "play.fill", title: rows.words.tryIt, variant: .subtle) { card.tryIt() }
+            // A clip has Save and Share at hand, so Try it there is its picture alone, to make room.
+            IconButton(name: rows.words.tryIt, symbol: "play.fill", title: card.ownVideo == nil ? rows.words.tryIt : nil, variant: .subtle, tooltip: rows.words.tryIt) { card.tryIt() }
+            if let own = card.ownVideo {
+                let making = if case .making? = card.films[own.id] { true } else { false }
+                IconButton(name: rows.words.save, symbol: "square.and.arrow.down", variant: .subtle, isBusy: making && !card.wantsShare, tooltip: rows.words.save) {
+                    card.saveOut(share: false)
+                }
+                IconButton(name: rows.words.share, symbol: "square.and.arrow.up", variant: .subtle, isBusy: making && card.wantsShare, tooltip: rows.words.share) {
+                    card.saveOut(share: true)
+                }
+                .background(ViewSpot { [card] in card.spots.setObject($0, forKey: "share") })
+            }
             if card.host.sends {
                 IconButton(name: rows.words.send, symbol: "paperplane.fill", title: rows.words.send, variant: .subtle, isOpen: card.sending) {
                     card.sending ? card.stopSending() : card.startSending()

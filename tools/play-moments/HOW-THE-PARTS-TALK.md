@@ -77,7 +77,7 @@ Every answer about a stage may carry `out`, and says `next`: ms until something 
 | `change` | `piece`, `ms`, and only what is new: `with`, `size`, `at`, `words`, `name`, `kind`, `moves`, `into` (another picture at the next pose), `goes` (it is on its way for `ms`, the frame says where) | Change it, smoothly |
 | `leave` | `piece`, `leave` | Do this motion, then it is gone. null: gone at once, it is past the edge already |
 | `clear` | `run` | Gone at once, no motion |
-| `sound` | `piece`, `run`, `kind` (`sound`, `song`), `name`, `loud`, `loop`, `speed` | Play it |
+| `sound` | `piece`, `run`, `kind` (`sound`, `song`, `video`), `name`, `loud`, `loop`, `speed`, `cut` (only a part), `of` (a video's: the piece of its picture) | Play it |
 | `hush` | `piece` | Stop it within 30 ms |
 | `say` | `words`, `voice`, `loud` | Speak |
 | `tap` | `name` | A trackpad tap |
@@ -276,6 +276,19 @@ What the guard sees: effects are read from their pixels. Painted things are pict
 **Nothing waits for a piece for ever.** A picture that is missing, broken or more than 8 s on its way is shown by its name. Only the player knows when a video is over: it says `hear` `{on: 'finished', piece, run, thing}` once, at the end of the video's own length, for a video without a number `for`. A video that never comes shows its name for 4 s and is then over. `rest` comes even while something is still on its way.
 
 **Words that come from a row are set as text, never as markup.** The player fetches nothing by itself: `pieces(kind, name)` gives a picture's bytes or address, and the host decides from where.
+
+## A video is heard
+
+1. A video's row names the file with its sound (`takes`), written beside it when it came in. The core asks for both in one step: `show`, and `sound` with `of`, with one `cut`, `speed` and `loud`.
+2. The player holds the sound back until the picture can draw the first frame of its part, and the moment's clock waits with it, at most 2 seconds.
+3. Then both start in one go. A host that knows how long its sound is on the way says so (`sounded`), and the picture counts from then.
+4. The sound leads. The app plays it like every sound, so level, mute and stop hold; a part goes round without a gap inside the sound player.
+5. The picture follows the clock the sound started on: more than 120 ms off it is put there, under that it plays up to 8 % faster or slower.
+6. Both clocks are the computer's own, so over ten seconds they drift by well under a millisecond.
+7. What ends the picture ends the sound: the core says `hush` with every `leave`, and a stop clears both in the same frame.
+8. A speed, loudness or part changed while it plays stops the sound, because it would be out of step.
+9. No sound file, no `loud`, or `speed` 0: the picture plays silently and waits for nothing.
+10. In a film nothing waits: each picture is put where the sound is at that instant, and the sound is laid from the same `cut`.
 
 ## Two computers, one moment
 

@@ -41,6 +41,14 @@ fn everything() -> (Data, Vec<(String, Value)>) {
 }
 
 #[test]
+fn a_wish_that_stays_inside_is_not_told_to_everybody() {
+    let (data, _) = everything();
+    let say = |event: &str| shown(&read(&data, &json!({"id": "one", "words": "One.", "do": [{"tell": event}]}), "en")["parts"]);
+    assert!(say("clip.wanted").ends_with("say that [a clip is wanted]."), "{}", say("clip.wanted"));
+    assert!(say("goal.hit").contains("tell everybody that ["), "{}", say("goal.hit"));
+}
+
+#[test]
 fn what_is_set_for_one_of_them_says_whose() {
     let (data, _) = everything();
     let say = |set: Value, start: &str| shown(&read(&data, &json!({"id": "one", "words": "One.", "do": [{"set": set}], "blanks": {"one": {"label": "Who?", "kind": "person", "start": start}}}), "en")["parts"]);

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { openCore } from '../do-work/moments.mjs';
 import { openGrid, redShare } from '../show/guard.mjs';
 import { at, calmed, EASES, outline, pieces, REST } from '../show/motion.mjs';
+import { openPart, placeAt } from '../show/part.mjs';
 import { openSound } from '../show/sound-in-a-page.mjs';
 import { openStage, trial } from '../show/stage.mjs';
 import { openThings, WHO } from '../show/things.mjs';
@@ -13,6 +14,29 @@ import { openThings, WHO } from '../show/things.mjs';
 const read = (name) => JSON.parse(readFileSync(new URL(`../read-data/${name}.json`, import.meta.url))).rows;
 const motions = read('motions');
 const rows = Object.entries(motions);
+
+// ---- A part of a video ----
+
+test('a part of a video begins at its first handle, ends at its last, and goes round between them', () => {
+  const once = { cut: [8000, 21000], long: 30 };
+  assert.deepEqual([0, 5000, 13000, 60000].map((ms) => placeAt(ms, once)), [8, 13, 21, 21]);
+  assert.equal(placeAt(14000, { ...once, round: true }), 9);
+  assert.equal(placeAt(2000, { ...once, speed: 2 }), 12);
+  assert.equal(placeAt(60000, { cut: [8000, null], long: 30 }), 30, 'with no end, the end of the file');
+});
+
+test('at the end of its part the picture stands still, on the last one', () => {
+  const video = { duration: 30, currentTime: 21.03, paused: false, playbackRate: 1, seeking: false, addEventListener() {},
+    pause() { this.paused = true; }, async play() { this.paused = false; } };
+  const part = openPart({ with: { cut: [8000, 21000] }, for: 13000 }, { time: () => 0 });
+  part.take(video);
+  part.waits = false;
+  part.follow(6000);
+  assert.ok(!video.paused && Math.abs(video.currentTime - 14) < 0.01, `in the middle it plays, at ${video.currentTime}`);
+  video.currentTime = 21.03;
+  part.follow(13010);
+  assert.ok(video.paused && Math.abs(video.currentTime - 21) < 0.01, `it stands at ${video.currentTime}`);
+});
 
 // ---- Motions ----
 

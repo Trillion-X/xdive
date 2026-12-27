@@ -8,6 +8,7 @@ mod keep;
 mod place;
 mod steps;
 mod things;
+mod voice;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -538,8 +539,8 @@ impl Stage {
         }
         let own: Vec<u32> = self.things.values().filter(|thing| thing.run == id).map(|thing| thing.piece).collect();
         for piece in own {
-            if self.things.remove(&piece).is_some_and(|thing| thing.is_heard()) {
-                self.out.push(json!({"c": "hush", "piece": piece}));
+            if let Some(thing) = self.things.remove(&piece) {
+                self.hush_voice(thing.voice.or(thing.is_heard().then_some(piece)));
             }
             self.world.remove(piece);
         }

@@ -53,14 +53,18 @@ private let nothing: [Any] = []
     }
     func heard(_ message: [String: Any], from: String) { heard.append((message, from)) }
     func left(id: String, name: String) { left.append(name) }
+    func sounded(_ piece: Int, after ms: Double) { asked.append("sounded \(piece) after \(ms)") }
 }
 
 @MainActor final class MadeUpSounds: MomentSounds {
     var level = 1.0
     var held: [Int: (file: String, from: Double, loud: Double, speed: Double, loops: Bool, round: Double?)] = [:]
+    var parts: [Int: (to: Double?, back: Double)] = [:]
+    var latency = 12.0
     var letGoAt: Double?
-    func hold(_ id: Int, file: URL, from: Double, loud: Double, speed: Double, loops: Bool, round: Double?) -> Bool {
+    func hold(_ id: Int, file: URL, from: Double, to: Double?, back: Double, loud: Double, speed: Double, loops: Bool, round: Double?) -> Bool {
         held[id] = (file.lastPathComponent, from, loud, speed, loops, round)
+        parts[id] = (to, back)
         return true
     }
     func letGo(_ id: Int) { held[id] = nil }
@@ -87,6 +91,7 @@ private let nothing: [Any] = []
     var notes: [String] = []
     var yours: [Bool] = []
     var listed: [String] = []
+    var failed: [String] = []
     var askedForFaces: Set<String> = []
     var stagesMade = 0
     var begins = 0
@@ -136,6 +141,7 @@ private let nothing: [Any] = []
             realCursors?.yours = $0 ? Moments.you : nil
         }
         app.list = { [unowned self] in listed.append("\($0) | \($1) | \($2 ?? "-")") }
+        app.failed = { [unowned self] in failed.append("\($0) | \($1 ?? "-") | \($2 ?? "-")") }
         app.begin = { [unowned self] _ in begins += 1 }
         app.shake = .fields(["step": .number(3), "far": .number(30), "turns": .number(4), "within": .number(700), "rest": .number(1000)])
         let moments = Moments(app: app)
@@ -369,6 +375,36 @@ private let nothing: [Any] = []
         #expect(app.sounds.held.keys.sorted() == [3])
         host.hush(nil)
         #expect(app.sounds.held.isEmpty)
+    }
+
+    @Test func aPartOfAVideoIsHeardAndItsPictureHearsWhen() throws {
+        let app = MadeUpApp()
+        defer { app.forget() }
+        app.play("a")
+        let host = try #require(app.stage.host)
+        func sound(_ piece: Int, _ kind: String) -> MomentSound {
+            MomentSound(name: "clip", kind: kind, file: URL(fileURLWithPath: "/tmp/clip.wav"), startsMs: 8_000, ms: 13_000, loud: 1, loop: true,
+                        speed: 1, piece: piece, run: 1, key: "a", to: 21_000, back: 8_000)
+        }
+        host.sound(sound(1, "video"))
+        host.sound(sound(2, "song"))
+        #expect(app.sounds.held[1]?.from == 8_000 && app.sounds.held[1]?.round == 13_000)
+        #expect(app.sounds.parts[1]?.to == 21_000 && app.sounds.parts[1]?.back == 8_000)
+        #expect(app.stage.asked.filter { $0.hasPrefix("sounded") } == ["sounded 1 after 12.0"], "only a video waits for its sound")
+    }
+
+    /// What sends, saves and shares asks this first. A click of an AI carries xDive's own mark.
+    @Test func aPressAnAIMadeIsNotTheirs() throws {
+        let app = MadeUpApp()
+        defer { app.forget() }
+        let host = app.moments.host
+        for (mark, isTheirs) in [(Xdive.eventTag, false), (0, true)] {
+            let press = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left))
+            press.setIntegerValueField(.eventSourceUserData, value: mark)
+            NSApplication.shared.postEvent(try #require(NSEvent(cgEvent: press)), atStart: true)
+            _ = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true)
+            #expect(host.isTheirs() == isTheirs)
+        }
     }
 
     @Test func cursorsAreDressedForAsLongAsAMomentWants() throws {
@@ -1010,6 +1046,27 @@ private let nothing: [Any] = []
         #expect(await becomes([]))
         #expect(changes == 4)
         busy.watch(BusyMac.Show(file: "/nowhere/at/all.json", list: "claims", open: "ended", by: "by", show: "show"))
+    }
+
+    @Test func aClipOpensItsCardAndOneAnAIMadeOnlyWaits() async throws {
+        let app = MadeUpApp()
+        let file = Moments.ownFiles.appendingPathComponent("moments-files/c1.mp4").path
+        app.answer = { question in
+            guard question["op"] as? String == "moments_read" || question["id"] != nil else { return ["ok": true, "groups": []] }
+            return ["ok": true, "id": "clip", "row": ["id": "clip", "name": "Clip, 12:52 PM", "do": [["play": "video:clip"]]]]
+        }
+        let data: [String: Any] = ["videos": ["clip": ["words": "Clip", "file": "moments-files/c1.mp4", "takes": [["file": "moments-files/c1.wav"]]]]]
+        app.moments.hear("moment:clipped", ["id": "clip", "row": ["name": "Clip, 12:52 PM"], "by_ai": true, "data": data])
+        #expect(app.listed == ["Clip, 12:52 PM | A clip is ready. | clip"])
+        #expect(!app.moments.makerOpen, "an AI takes nobody's screen")
+        #expect((app.moments.own["videos"]?["clip"] as? [String: Any])?["file"] as? String == "own/moments-files/c1.mp4", "\(file)")
+        app.moments.hear("moment:clipped", ["id": "clip", "row": ["name": "Clip, 12:52 PM"], "by_ai": false])
+        #expect(await app.until { app.moments.makerOpen && app.moments.maker.card != nil })
+        #expect(!app.asked.contains { $0["op"] as? String == "moments_send" }, "nothing is sent by itself")
+
+        app.moments.hear("moment:clip-failed", ["words": "xstage isn’t open.", "open": ["words": "Open xstage", "address": "http://127.0.0.1:8790"]])
+        app.moments.hear("moment:clip-failed", ["words": "That is no clip."])
+        #expect(app.failed == ["xstage isn’t open. | http://127.0.0.1:8790 | Open xstage", "That is no clip. | - | -"])
     }
 
     @Test func theShippedRowsCanBeRead() {

@@ -9,6 +9,7 @@ pub mod fit;
 pub mod friends;
 pub mod keeper;
 pub mod needs;
+pub mod part;
 mod people;
 pub mod say;
 pub mod shelf;

@@ -770,6 +770,20 @@
     "what": "100 sales"
    }
   },
+  "clip.wanted": {
+   "words": "A clip is wanted",
+   "also": "clip that last seconds keep highlight",
+   "say": "a clip is wanted",
+   "inside": true,
+   "facts": {
+    "seconds": {
+     "kind": "number"
+    }
+   },
+   "try": {
+    "seconds": 30
+   }
+  },
   "clip.ready": {
    "words": "A clip is ready",
    "also": "video recording",

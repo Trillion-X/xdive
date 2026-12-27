@@ -20,6 +20,12 @@ import XdiveCore
     func game(_ row: [String: Any], with: [String: Any]) -> Bool
     func heard(_ message: [String: Any], from: String)
     func left(id: String, name: String)
+    /// The sound of a video is heard from `ms` from now on.
+    func sounded(_ piece: Int, after ms: Double)
+}
+
+extension MomentPlayer {
+    func sounded(_ piece: Int, after ms: Double) {}
 }
 
 extension MomentStage: MomentPlayer {
@@ -29,13 +35,16 @@ extension MomentStage: MomentPlayer {
 /// The sounds of moments. The shared player's held sounds; a test writes them down.
 @MainActor protocol MomentSounds: AnyObject {
     var level: Double { get set }
-    func hold(_ id: Int, file: URL, from: Double, loud: Double, speed: Double, loops: Bool, round: Double?) -> Bool
+    /// How long until what is started now is heard, in ms.
+    var latency: Double { get }
+    func hold(_ id: Int, file: URL, from: Double, to: Double?, back: Double, loud: Double, speed: Double, loops: Bool, round: Double?) -> Bool
     func setLoud(_ id: Int, loud: Double)
     func letGo(_ id: Int)
     func letGo()
 }
 
 extension MomentSounds {
+    var latency: Double { 0 }
     func setLoud(_ id: Int, loud: Double) {}
 }
 
@@ -90,6 +99,10 @@ enum Surprises: String, CaseIterable {
         var note: (String) -> Void = { _ in }
         /// A quiet row in the list behind the bell, with the moment it opens.
         var list: (_ title: String, _ words: String, _ id: String?) -> Void = { _, _, _ in }
+        /// Where videos they save go.
+        var movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("xDive")
+        /// “Clip that” found no clip: why, and where a button leads that helps.
+        var failed: (_ words: String, _ address: String?, _ button: String?) -> Void = { _, _, _ in }
         var openMenu: () -> Void = {}
         /// Copies a link that gets somebody into the room.
         var invite: () async -> Void = {}
@@ -210,6 +223,7 @@ enum Surprises: String, CaseIterable {
             running.removeAll { $0.key == key }
             settle()
         case "moment:words": if let words = message["words"] as? String, !words.isEmpty { said(words, by: message["row"] as? String) }
+        case "moment:clipped", "moment:clip-failed": hearClip(type, message)
         case "moments:changed": changed()
         case "moments:awaited": senses.awaited = Set(message["words"] as? [String] ?? [])
         default: friends.hear(type, message)
@@ -228,7 +242,7 @@ enum Surprises: String, CaseIterable {
                 app.begin(self)
                 senses.begin(show: app.busy.words.contains("show"))
                 // The answers bring the person's own pictures and sounds, for the stills in the maker.
-                for kind in ["picture", "sound"] { Task { _ = try? await ask(["op": "moments_find", "choices": kind], 4) } }
+                for kind in ["picture", "sound", "video"] { Task { _ = try? await ask(["op": "moments_find", "choices": kind], 4) } }
             }
             begun = true
             changed()
@@ -379,7 +393,9 @@ enum Surprises: String, CaseIterable {
     private func sound(_ sound: MomentSound) {
         guard let file = sound.file else { return }
         levelSounds()
-        _ = app.sounds.hold(sound.piece, file: file, from: sound.startsMs, loud: sound.loud, speed: sound.speed, loops: sound.loop, round: sound.ms)
+        let held = app.sounds.hold(
+            sound.piece, file: file, from: sound.startsMs, to: sound.to, back: sound.back, loud: sound.loud, speed: sound.speed, loops: sound.loop, round: sound.ms)
+        if held, sound.kind == "video" { stage?.sounded(sound.piece, after: app.sounds.latency) }
     }
 
     private func hush(_ piece: Int?) {

@@ -304,6 +304,10 @@ impl<S: Store> Keeper<S> {
                     }
                     if row["own"] == true {
                         item["file"] = row["file"].clone();
+                        // A video's sound lies in a file of its own.
+                        if *table == "videos" && row["takes"].is_array() {
+                            item["takes"] = row["takes"].clone();
+                        }
                     }
                     if *table == "motions" {
                         item["for"] = row["for"].clone();

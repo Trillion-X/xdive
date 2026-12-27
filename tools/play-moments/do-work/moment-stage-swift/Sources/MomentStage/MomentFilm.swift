@@ -411,8 +411,9 @@ private enum Soundtrack {
             let wanted = (sound.until - sound.at) * sound.speed
             var laid = 0.0
             repeat {
-                let from = sound.loop ? 0 : sound.from
-                let round = sound.loop && sound.round > 0 ? min(sound.round, length) : length - from
+                // A sound that goes round a part of its file starts every round where the part does.
+                let from = min(sound.from, length)
+                let round = sound.loop && sound.round > 0 ? min(sound.round, length - from) : length - from
                 let take = min(round, wanted - laid)
                 if take < 1 { break }
                 try track.insertTimeRange(CMTimeRange(start: whole.start + time(from), duration: time(take)), of: source, at: time(sound.at + laid))

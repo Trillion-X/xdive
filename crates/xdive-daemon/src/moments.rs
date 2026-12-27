@@ -5,6 +5,7 @@
 //! The words between the app and here are in that tool's `HOW-THE-PARTS-TALK.md`. Two are xDive's own: `moment:made`
 //! (an AI wrote a row, with its `making`) and `moments_piece` (a file of the person's becomes a piece).
 
+mod clip;
 mod files;
 mod happens;
 mod store;
@@ -43,6 +44,8 @@ pub(crate) struct Moments {
     /// For what takes longer than one call.
     service: OnceLock<Weak<DaemonState>>,
     folder: PathBuf,
+    /// A clip is being made.
+    clipping: AtomicBool,
 }
 
 struct Inner {
@@ -75,7 +78,7 @@ impl Moments {
         let (mut keeper, troubles) = Keeper::open(known().clone(), Store::open(folder), now());
         troubles.iter().for_each(|words| eprintln!("xdive-daemon: moments: {words}"));
         let awaited = RwLock::new(keeper.settle().unwrap_or_default());
-        Moments { inner: Mutex::new(Inner { keeper, work: None, laid: files::FromFriends::open(folder) }), awaited, tell, told: Mutex::new(Some(told)), service: OnceLock::new(), folder: folder.to_path_buf() }
+        Moments { inner: Mutex::new(Inner { keeper, work: None, laid: files::FromFriends::open(folder) }), awaited, tell, told: Mutex::new(Some(told)), service: OnceLock::new(), folder: folder.to_path_buf(), clipping: AtomicBool::new(false) }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -233,6 +236,8 @@ pub fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client: Optio
     let (moments, ask, ai) = (state.moments(), Value::Object(req.clone()), asker(state, client));
     let answer = if write::is_in_words(op, &ask, ai.is_some()) {
         write::write(state, op, &ask, ai.as_ref())
+    } else if op == "moments_clip" {
+        clip::clip(state, &ask, ai.as_ref())
     } else if op == "moments_piece" {
         if ai.is_some() {
             return Err(DaemonError::Forbidden("Only the person brings their own pictures, sounds and videos.".into()));
@@ -259,6 +264,12 @@ pub fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client: Optio
         }
         answer
     });
+    // A moment that runs here may want the last seconds: "keep them when somebody tips" is such a row.
+    if op == "moment:told" && answer.is_ok() && req.get("event").is_some_and(|event| event["on"] == clip::WANTED) {
+        if let Some(event) = req["event"].as_object() {
+            clip::in_the_background(state, &clip::asked_by(event));
+        }
+    }
     // The one who called did something, so the thread looks again at when it has to wake up.
     let _ = moments.tell.try_send(Told::Look);
     answer.map(|answer| match &ai {

@@ -16,6 +16,7 @@ import { openFar, openShared } from './far.mjs';
 import { openStage, pagePieces, trial } from './stage.mjs';
 import { openSound } from './sound-in-a-page.mjs';
 import { openCore } from '../do-work/moments.mjs';
+import { heardAs } from '../do-work/takes.mjs';
 
 const query = new URLSearchParams(location.search);
 const hand = query.has('hand');
@@ -44,9 +45,11 @@ let wants = { pointer: false, ground: false, keys: false };
 const passed = (command) => say(command);
 const host = {
   sound: (command) => {
-    const file = handed[`${command.kind ?? 'sound'}:${command.name}`] ?? command.file;
+    const file = handed[heardAs(command)] ?? command.file;
     return own && !hand ? speaker().sound({ ...command, file }) : say({ ...command, file });
   },
+  // Where the app plays the sounds it opens a file in an instant. A page has to decode it first.
+  ready: (command) => (own && !hand ? speaker().ready({ ...command, file: handed[heardAs(command)] ?? command.file }) : undefined),
   hush: (command) => (own && !hand ? sound?.hush(command) : say(command)),
   say: (command) => (own && !hand ? speaker().say(command) : say(command)),
   tap: passed, app: passed, tell: passed, count: passed, words: passed, ended: passed,
@@ -182,6 +185,8 @@ window.moments = {
   front_window: (box) => stage.frontWindow(box),
   calm: (on) => { calmed = on; every('calm', on); },
   loud: (value) => speaker().loud(value),
+  // The app says when the sound of a video is heard: `piece` as it was told, `ms` from now.
+  sounded: (piece, ms) => every('sounded', piece % 1e8, ms),
   pointer: (at, place) => every('pointer', typeof at === 'string' ? { who: at, at: place } : Array.isArray(at) ? { at, down: pressed } : at),
   ground: (boxes) => stage.ground(boxes),
   key: (name, isDown = true) => key(name, isDown),

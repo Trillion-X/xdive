@@ -73,6 +73,11 @@ impl Stage {
 
     /// Changes the settings of one piece. "+0.05" adds, "-1" takes away.
     pub(super) fn change_with(&mut self, piece: u32, with: &Row, about: &Arc<About>, place: Option<&Value>, takes: Option<f64>) {
+        // Faster, slower or louder, the sound of a video would no longer be what the picture is.
+        if ["speed", "loud", "cut"].iter().any(|name| with.contains_key(*name)) {
+            let voice = self.things.get_mut(&piece).and_then(|thing| thing.voice.take());
+            self.hush_voice(voice);
+        }
         let Some(thing) = self.things.get(&piece) else { return };
         let (run, group, drawn, effect) = (thing.run, thing.group, thing.is_drawn(), thing.kind == "effect");
         if let Some(many) = with.get("many") {

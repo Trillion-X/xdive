@@ -295,6 +295,20 @@ import WebKit
         }
     }
 
+    func testAPartOfASoundSaysWhereItEndsAndGoesRound() throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        let sound = { (piece: Int, cut: [Any]) -> [String: Any] in
+            ["c": "sound", "piece": piece, "name": "pop", "kind": "sound", "file": "pop.wav", "starts_ms": 12, "ms": 30_000, "cut": cut]
+        }
+        rig.stage.play(row("s", ["send": [sound(1, [8_000, 21_000]), sound(2, [8_000, NSNull()]), ["c": "app", "thing": "cursor", "move": "shake"]]]))
+        XCTAssertTrue(rig.until { !rig.apps.isEmpty })
+        XCTAssertEqual(rig.sounds.map(\.startsMs), [8_000, 8_000])
+        XCTAssertEqual(rig.sounds.map(\.back), [8_000, 8_000])
+        XCTAssertEqual(rig.sounds.map(\.to), [21_000, nil])
+        XCTAssertEqual(rig.sounds.map(\.ms), [13_000, 22_000], "one round is what is left of the file")
+    }
+
     func testSoundsAndTheAppsThings() throws {
         let rig = try Rig()
         defer { rig.close() }

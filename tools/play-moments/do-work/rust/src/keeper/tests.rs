@@ -782,6 +782,40 @@ fn a_moment_is_sent_and_one_that_needs_more_of_mine_says_so() {
 }
 
 #[test]
+fn an_ai_never_sends_a_video_of_theirs() {
+    let mut app = App::ready();
+    app.ask("moment:people", json!({ "people": [{ "id": "r/juno", "name": "Juno", "key": null, "may": true }], "may_send": true }));
+    let clip = app.ask("moment:piece", json!({ "kind": "video", "name": "The save", "file": "own/ab12.mp4", "ms": 30000 }))["value"].clone();
+    let shows = |id: &str, play: Value| json!({ "id": id, "name": id, "words": "It plays.", "do": [{ "play": play, "for": 1000 }] });
+    app.ask("moments_make", json!({ "row": shows("clip", clip.clone()) }));
+    app.ask("moments_make", json!({ "row": shows("around", json!("moment:clip")) }));
+    let mut blank = shows("blank", json!("{what}"));
+    blank["blanks"] = json!({ "what": { "label": "Which?", "kind": "video", "start": "video:the-save" } });
+    app.ask("moments_make", json!({ "row": blank }));
+    app.ask("moments_make", json!({ "row": shows("coin", json!("picture:gold-coin")) }));
+    app.out.clear();
+    for ask in [json!({ "id": "clip" }), json!({ "id": "clip", "to": ["Juno"] }), json!({ "id": "around" }), json!({ "id": "blank" }), json!({ "id": "coin", "blanks": { "what": clip } })] {
+        let why = app.try_it("moments_send", ask.clone(), Some(&an_ai())).expect_err(&ask.to_string());
+        assert_eq!((why.kind(), why.words().contains("only the person sends it")), ("forbidden", true), "{ask}: {}", why.words());
+        assert!(app.keeper.goes_along(&ask, Some(&an_ai())).is_err_and(|why| why.kind() == "forbidden"), "{ask}: no file is read either");
+    }
+    assert!(app.sent("moment:tell").is_empty(), "nothing went out");
+    assert!(app.try_it("moments_send", json!({ "id": "coin" }), Some(&an_ai())).is_ok(), "what holds nothing of theirs goes, as before");
+}
+
+#[test]
+fn clip_that_is_said_and_a_clip_is_wanted_at_once() {
+    let mut app = App::ready();
+    app.said("Clip that.");
+    assert!(app.sent("moment:play").is_empty(), "it is off until the person switches it on");
+    app.ask("moments_change", json!({ "id": "clip-the-last", "on": true }));
+    app.said("Clip that!");
+    let played = app.sent("moment:play");
+    assert_eq!((played.len(), &played[0]["row"]["id"], &played[0]["row"]["how"]["quiet"]), (1, &json!("clip-the-last"), &json!("play")), "now, also in the middle of a show");
+    assert!(played[0]["row"]["do"].as_array().unwrap().iter().any(|step| step["tell"] == "clip.wanted"));
+}
+
+#[test]
 fn what_is_offered_to_send_back_can_go() {
     let app = App::ready();
     let rows = app.keeper.to_send_back();

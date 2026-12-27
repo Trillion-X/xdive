@@ -86,19 +86,26 @@ export function openSound({
     // Hushed, or replaced, while it was on its way.
     if (voices.get(key) !== voice) return;
     if (!voice.loop && context.currentTime - asked > LATE) { voices.delete(key); return rest(); }
+    // A part of the file (`cut`) says itself where it begins and ends. Else it is the take.
+    const part = command.cut;
     const source = context.createBufferSource();
     const gain = context.createGain();
     source.buffer = buffer;
     source.loop = voice.loop;
     // A round is as long as the take says, not as long as its file, which may end in silence.
-    if (voice.loop && command.ms) Object.assign(source, { loopStart: 0, loopEnd: command.ms / 1000 });
+    const begins = part ? Math.min(part[0] / 1000, buffer.duration) : 0;
+    const ends = part?.[1] > 0 ? Math.min(part[1] / 1000, buffer.duration) : command.ms ? command.ms / 1000 : buffer.duration;
+    if (voice.loop && (part || command.ms)) Object.assign(source, { loopStart: begins, loopEnd: ends });
     source.playbackRate.value = command.speed || 1;
     gain.gain.value = command.loud ?? 1;
     source.connect(gain).connect(master);
     source.onended = () => { if (voices.get(key) === voice) { voices.delete(key); rest(); } };
     Object.assign(voice, { source, gain });
     // A take is started at its hit, so the hit is heard when the thing is seen to hit.
-    source.start(0, voice.loop ? 0 : Math.max(0, (command.starts_ms ?? 0) - 10) / 1000);
+    if (part) source.start(0, begins, ...(voice.loop ? [] : [Math.max(0, ends - begins)]));
+    else source.start(0, voice.loop ? 0 : Math.max(0, (command.starts_ms ?? 0) - 10) / 1000);
+    // How long until it is heard, for a picture that goes along.
+    return (context.outputLatency || context.baseLatency || 0) * 1000;
   }
 
   function hush(command = {}) {
@@ -110,6 +117,8 @@ export function openSound({
   return {
     sound,
     hush,
+    /** The file is decoded, so the sound can start the moment it is asked for. */
+    ready: (command) => (command.file ? decoded(address(command)).then(() => context.resume?.()).catch(() => {}) : Promise.resolve()),
     say({ words, voice, loud = 1 }) {
       if (!speech) return;
       const said = new SpeechSynthesisUtterance(words);

@@ -585,6 +585,7 @@ impl<'a> Checker<'a> {
                 good.then(|| value.clone())
             }
             "spot" => self.spot(at, rule, value),
+            "part" => self.part(at, rule, value),
             "pair" => match value.as_array().map(Vec::as_slice) {
                 Some([right, down]) => {
                     let (least, most) = range(rule);
@@ -639,6 +640,22 @@ impl<'a> Checker<'a> {
             fitted = fitted.round();
         }
         Some(as_number(fitted))
+    }
+
+    /// `[from, to]`: a part of a file. `to` null is its end.
+    fn part(&mut self, at: &str, rule: &Value, value: &Value) -> Option<Value> {
+        if let Some([from, to]) = value.as_array().map(Vec::as_slice) {
+            let from = self.number(&format!("{at} from"), rule, from, false)?;
+            if to.is_null() {
+                return Some(json!([from, null]));
+            }
+            let to = self.number(&format!("{at} to"), rule, to, false)?;
+            if to.as_f64() > from.as_f64() {
+                return Some(json!([from, to]));
+            }
+        }
+        self.wrong(at, "[from, to] in milliseconds, with to after from or null, such as [8000, 21000]", value);
+        None
     }
 
     /// A place inside a place: a word, a thing, or `[across, down]`.

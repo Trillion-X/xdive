@@ -92,6 +92,7 @@ Every player reads the same ones, so any look fits any thing.
 | `depth` | 0 | -1 far to 1 near. Below 0 it is scenery: nothing bounces off it or touches it. Near things have wider shadows, drift more with the pointer and cover far ones |
 | `force` | `still` | a row of `forces.json` |
 | `speed` | 1 | 0 to 4 |
+| `cut`, for a `video`, a `sound` or a `song`: `[from, to]` in milliseconds, `to` null for its end. The step is then as long as that part. With a longer `for` it goes round inside the part | all of it | from 0, `to` after `from` |
 | `material` | the picture as it is | a row of `materials.json` |
 | `style` | `smooth` | a row of `styles.json` |
 | `colour` | the look's ink | #RRGGBB |

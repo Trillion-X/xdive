@@ -59,6 +59,19 @@ impl<'a> Words<'a> {
         band.and_then(|band| band[1].as_str()).unwrap_or_default()
     }
 
+    /// "from 0:08 to 0:21", "from 1:05.5".
+    pub fn part(&self, (from, to): (f64, Option<f64>)) -> String {
+        let clock = |ms: f64| {
+            let tenths = (ms / 100.0).round() as u64;
+            let tenth = if tenths % 10 == 0 { String::new() } else { format!(".{}", tenths % 10) };
+            format!("{}:{:02}{tenth}", tenths / 600, tenths / 10 % 60)
+        };
+        match to {
+            Some(to) => self.with("cut", &[("from", &clock(from)), ("to", &clock(to))]),
+            None => self.with("cut_from", &[("from", &clock(from))]),
+        }
+    }
+
     /// "half a second", "4 seconds", "2 and a half minutes".
     pub fn time(&self, ms: f64) -> String {
         if ms < 350.0 {
@@ -161,6 +174,10 @@ impl<'a> Words<'a> {
         if kind == "moment" {
             let called = self.data.row("moments", name).and_then(|row| row["name"].as_str());
             return self.with("noun/moment", &[("x", called.unwrap_or(&plain(name)))]);
+        }
+        // Every video is one of theirs, and is called what they call it.
+        if let Some(called) = Some(kind).filter(|kind| *kind == "video").and_then(|_| self.data.row("videos", name)?["words"].as_str()) {
+            return self.with("noun/video", &[("x", called)]);
         }
         if let Some(own) = self.own(&format!("{kind}s"), name) {
             let (one, several) = own.split_once('|').unwrap_or((own, own));

@@ -362,8 +362,27 @@ impl Phys {
             let body = &mut self.world.bodies[handle];
             let mut at = body.translation();
             let [w, h] = p.body.size;
-            // Whatever is pushed so hard that it sinks into the ground is put back on it.
-            if p.row.floor > 0.0 && p.body.ground != Ground::None && at.y > self.tall {
+            // Whatever a player has to reach stays clear of the menu bar, the Dock and the edges.
+            let mut rested_on_safe = false;
+            if let Some([l, t, r, b]) = p.body.keep {
+                let (lo_x, hi_x) = (l + w / 2.0, (r - w / 2.0).max(l + w / 2.0));
+                let (lo_y, hi_y) = (t + h / 2.0, (b - h / 2.0).max(t + h / 2.0));
+                let mut v = body.linvel();
+                let mut clamped = false;
+                if at.x < lo_x { at.x = lo_x; if v.x < 0.0 { v.x = 0.0; } clamped = true; }
+                else if at.x > hi_x { at.x = hi_x; if v.x > 0.0 { v.x = 0.0; } clamped = true; }
+                if at.y < lo_y { at.y = lo_y; if v.y < 0.0 { v.y = 0.0; } clamped = true; }
+                else if at.y > hi_y {
+                    at.y = hi_y;
+                    if v.y > 0.0 { v.y = 0.0; v.x *= 0.85; }
+                    clamped = true;
+                    rested_on_safe = true;
+                }
+                if clamped {
+                    body.set_translation(at, true);
+                    body.set_linvel(v, true);
+                }
+            } else if p.row.floor > 0.0 && p.body.ground != Ground::None && at.y > self.tall {
                 at = Vector::new(if p.row.walls > 0.0 { keep(at.x, w / 2.0, self.wide - w / 2.0) } else { at.x }, self.tall - h / 2.0);
                 body.set_translation(at, true);
                 body.set_linvel(Vector::new(body.linvel().x, 0.0), true);
@@ -386,7 +405,7 @@ impl Phys {
             p.awake = !asleep && p.body.speed > 0.0;
             if p.awake || was_awake {
                 let rest = stands.get(id);
-                p.standing = rest.is_some() || (asleep && p.standing);
+                p.standing = rest.is_some() || rested_on_safe || (asleep && p.standing);
                 p.on = rest.copied().flatten().or(if asleep { p.on } else { None });
             }
             let fast = (v.x * v.x + v.y * v.y).sqrt();

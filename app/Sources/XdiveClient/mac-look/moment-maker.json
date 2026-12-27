@@ -55,7 +55,8 @@
       "how-long": { "as": "slider", "across": 1, "low": "a blink", "high": "a long time" },
       "how-often": { "as": "slider", "across": 1, "low": "all the time", "high": "now and then" },
       "how-big": { "as": "slider", "across": 1, "low": "tiny", "high": "huge" },
-      "how-loud": { "as": "slider", "across": 1, "low": "a whisper", "high": "loud" }
+      "how-loud": { "as": "slider", "across": 1, "low": "a whisper", "high": "loud" },
+      "part": { "as": "part", "across": 1 }
     },
     "other": { "as": "tiles", "across": 6, "titles": true }
   },
@@ -71,7 +72,8 @@
       { "id": "video.wide", "name": "Video", "width": 1920, "height": 1080, "ground": "colour" },
       { "id": "video.tall", "name": "For stories", "width": 1080, "height": 1920, "ground": "colour" },
       { "id": "video.clear", "name": "See‑through", "width": 1920, "height": 1080, "ground": "clear" }
-    ]
+    ],
+    "own": { "id": "video.own", "name": "Video", "width": 0, "height": 0, "ground": "colour" }
   },
   "wheel": {
     "reach": 112, "tile": 72, "middle": 34, "stir": 8, "most": 8, "grows": 1.28, "rim": "#FFFFFF@0.85", "rimWidth": 2, "pointedRim": "canopy",
@@ -91,6 +93,7 @@
     "emoji": "Emoji", "symbols": "Symbols", "then": "And then…", "search": "Find", "own": "Your own…", "paste": "The one you copied", "takeOut": "Take it out", "changeWrong": "That didn’t work. Nothing was changed.",
     "typeHere": "Type here", "sendTo": "Who gets it?", "nobody": "Nobody is here yet. Invite a friend, and they show up here.",
     "invite": "Copy an invite link", "sending": "On its way",
-    "filmSays": "Makes a video and saves it in Movies", "filmReady": "Saved in Movies, ready to share", "filmed": "Saved", "filmIs": "“{name}” is in Movies", "filmWrong": "Try again", "inFinder": "Show in Finder"
+    "filmSays": "Makes a video and saves it in Movies", "filmReady": "Saved in Movies, ready to share", "filmed": "Saved", "filmIs": "“{name}” is in Movies", "filmWrong": "Try again", "inFinder": "Show in Finder", "save": "Save in Movies", "share": "Share",
+    "notAnAI": "An AI can’t send, save or share. Press it yourself."
   }
 }

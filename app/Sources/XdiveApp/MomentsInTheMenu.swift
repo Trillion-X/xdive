@@ -66,6 +66,10 @@ extension Moments {
         app.redraw = { [weak state] in state?.objectWillChange.send() }
         app.note = { [weak state] in state?.showOpenInToast($0) }
         app.list = { NoticeFeed.shared.momentSaid($0, $1, about: $2) }
+        app.failed = { [weak state] words, address, button in
+            NoticeFeed.shared.clipFailed(words, address: address, button: button)
+            state?.showOpenInToast(words)
+        }
         app.openMenu = { [weak state] in state?.onOpenMenu?() }
         app.invite = { [weak state] in
             guard let share = state?.surfaceShare else { return }
@@ -159,6 +163,8 @@ extension Moments {
 
     /// One they saw somewhere else, to look at and change.
     func open(_ id: String) {
+        // A notice's button may lead to another app's page.
+        if let link = URL(string: id), link.scheme == "http" { return _ = NSWorkspace.shared.open(link) }
         Task {
             do {
                 let item = try await keeper.moment(id)
@@ -207,7 +213,10 @@ extension Moments {
         host.listen = { [weak self] in await self?.listen() }
         host.film = Self.player.map { player in
             { [weak self] row, video, far in
-                guard let self, let row = row.any as? [String: Any] else { throw CancellationError() }
+                guard let self else { throw CancellationError() }
+                // One video and nothing else is saved as it is.
+                if let saved = try await saveItsVideo(row, progress: far) { return saved }
+                guard let row = row.any as? [String: Any] else { throw CancellationError() }
                 let film = MomentFilm(files: player, own: Self.ownFiles)
                 film.learn(own)
                 return try await film.save(
@@ -217,6 +226,8 @@ extension Moments {
         host.friends = { [weak self] in await self?.friends.faces() ?? [] }
         host.send = { [weak self] in await self?.friends.send($0, to: $1) ?? false }
         host.invite = app.invite
+        host.part = { [weak self] in self?.part($0) }
+        host.isTheirs = { !InjectedInput.isOurs(NSApplication.shared.currentEvent?.cgEvent) }
         return host
     }
 
@@ -242,7 +253,7 @@ extension Moments {
         for item in items {
             guard let file = item["file"] as? String, let id = item["id"] as? String, let word = item["value"] as? String,
                   let kind = word.split(separator: ":").first else { continue }
-            learn(["\(kind)s": [id: item["row"] ?? ["words": item["name"] ?? id, "file": file, "takes": [["file": file]]]]])
+            learn(["\(kind)s": [id: item["row"] ?? ["words": item["name"] ?? id, "file": file, "takes": item["takes"] ?? [["file": file]]]]])
         }
     }
 
@@ -251,7 +262,7 @@ extension Moments {
         guard let word else { return app.sounds.letGo(-1) }
         guard let sound = app.tables?.sound(word) else { return }
         levelSounds()
-        _ = app.sounds.hold(-1, file: sound.file, from: sound.startsMs, loud: 1 / 3, speed: 1, loops: false, round: nil)
+        _ = app.sounds.hold(-1, file: sound.file, from: sound.startsMs, to: nil, back: 0, loud: 1 / 3, speed: 1, loops: false, round: nil)
     }
 
     /// What they say, until they pause. The microphone never stays open longer than the maker, or half a minute.

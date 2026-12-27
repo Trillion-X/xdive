@@ -64,6 +64,7 @@ fn body(world: &World, v: &Value) -> Body {
             "bottom" => Some(Edge::Bottom),
             _ => None,
         }).collect(),
+        keep: None,
     }
 }
 

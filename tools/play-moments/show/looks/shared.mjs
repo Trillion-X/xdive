@@ -431,6 +431,8 @@ export function media(parent, { picture, video }, after) {
     moves: node.tagName === 'VIDEO',
     play(age) {
       if (node.tagName !== 'VIDEO' || !node.duration) return;
+      // One with a part of its own, or with a sound, knows better where it belongs (../part.mjs).
+      if (node.follow) return node.follow(age);
       const at = (age / 1000) % node.duration;
       if (Math.abs(node.currentTime - at) > 0.3) node.currentTime = at;
       if (node.paused) node.play().catch(() => {});

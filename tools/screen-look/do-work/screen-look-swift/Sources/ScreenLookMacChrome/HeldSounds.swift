@@ -31,13 +31,13 @@ public final class HeldSounds {
         let from: AVAudioFramePosition
         var loud: Double
         let loops: Bool
-        /// How far it plays before it is done, or goes round.
-        let end: AVAudioFramePosition
+        /// Where it is done or goes round, and where a round starts again.
+        let end, back: AVAudioFramePosition
         let nth: Int
         let began = ProcessInfo.processInfo.systemUptime
 
-        init(file: AVAudioFile, from: AVAudioFramePosition, loud: Double, speed: Double, loops: Bool, end: AVAudioFramePosition, nth: Int) {
-            (self.file, self.from, self.loud, self.loops, self.end, self.nth) = (file, from, loud, loops, end, nth)
+        init(file: AVAudioFile, from: AVAudioFramePosition, loud: Double, speed: Double, loops: Bool, end: AVAudioFramePosition, back: AVAudioFramePosition, nth: Int) {
+            (self.file, self.from, self.loud, self.loops, self.end, self.back, self.nth) = (file, from, loud, loops, end, back, nth)
             self.speed.rate = Float(min(4, max(0.25, speed)))
         }
 
@@ -45,7 +45,7 @@ public final class HeldSounds {
         var at: AVAudioFramePosition {
             let gone = (ProcessInfo.processInfo.systemUptime - began) * Double(speed.rate) * file.processingFormat.sampleRate
             let place = from + AVAudioFramePosition(gone)
-            return loops ? place % end : place
+            return loops && place >= end ? back + (place - end) % (end - back) : place
         }
     }
 
@@ -68,11 +68,17 @@ public final class HeldSounds {
         (self.engine, self.ready, self.wait) = (engine, ready, wait)
     }
 
+    /// How long from now until what is started now is heard, in ms. Somebody who shows a picture along with it waits so long.
+    public var latency: Double { engine.outputNode.presentationLatency * 1000 }
+
     /// Plays a file until it ends or is let go. The same id again starts anew. False when it can't be read or heard.
-    /// `round`: how long one round is, in ms. A packed song may end in silence that isn't part of it. Without it, the whole file.
+    /// `from`, `to`, `back`: places in the file, in ms: where it begins, where it ends (nil: with the file), and where each
+    /// round after the first begins. `round`: how long one round is, in ms. A packed song may end in silence that isn't part
+    /// of it. Without it, a round goes to the end.
     @discardableResult
     public func hold(
-        _ id: Int, file url: URL, from ms: Double = 0, loud: Double = 1, speed: Double = 1, loops: Bool = false, round: Double? = nil
+        _ id: Int, file url: URL, from ms: Double = 0, to: Double? = nil, back: Double = 0, loud: Double = 1, speed: Double = 1,
+        loops: Bool = false, round: Double? = nil
     ) -> Bool {
         letGo(id)
         guard let file = try? AVAudioFile(forReading: url), file.length > 0, ready() else { return false }
@@ -80,13 +86,14 @@ public final class HeldSounds {
             letGo(first.key)
         }
         let rate = file.processingFormat.sampleRate
-        let from = AVAudioFramePosition(max(0, ms) / 1000 * rate)
+        func frame(_ ms: Double) -> AVAudioFramePosition { AVAudioFramePosition(min(Double(file.length), (max(0, ms) / 1000 * rate).rounded())) }
+        let (from, back) = (frame(ms), frame(back))
+        var end = to.map(frame) ?? file.length
         // Under 50 ms is no round: it would only keep the Mac busy.
-        let asked = round.flatMap { loops && $0 >= 50 ? AVAudioFramePosition(min(Double(file.length), ($0 / 1000 * rate).rounded())) : nil }
-        let end = asked ?? file.length
-        guard from < end else { return false }
+        if loops, let round, round >= 50 { end = min(end, back + frame(round)) }
+        guard from < end, !loops || back < end else { return false }
         made += 1
-        start(Sound(file: file, from: from, loud: min(1, max(0, loud)), speed: speed, loops: loops, end: end, nth: made), as: id)
+        start(Sound(file: file, from: from, loud: min(1, max(0, loud)), speed: speed, loops: loops, end: end, back: back, nth: made), as: id)
         return true
     }
 
@@ -117,7 +124,7 @@ public final class HeldSounds {
             old.node.stop()
             forget(old)
             guard old.at < old.end, let file = try? AVAudioFile(forReading: old.file.url), ready() else { continue }
-            start(Sound(file: file, from: old.at, loud: old.loud, speed: Double(old.speed.rate), loops: old.loops, end: old.end, nth: old.nth), as: id)
+            start(Sound(file: file, from: old.at, loud: old.loud, speed: Double(old.speed.rate), loops: old.loops, end: old.end, back: old.back, nth: old.nth), as: id)
         }
     }
 
@@ -135,7 +142,7 @@ public final class HeldSounds {
         playing[id] = sound
         schedule(sound, from: sound.from, as: id)
         // One round is always waiting behind the one that plays, so there is no gap.
-        if sound.loops { schedule(sound, from: 0, as: id) }
+        if sound.loops { schedule(sound, from: sound.back, as: id) }
         sound.node.play()
     }
 
@@ -149,7 +156,7 @@ public final class HeldSounds {
                 // One that was let go, or started anew, is somebody else by now.
                 guard let self, let sound, self.playing[id] === sound else { return }
                 if sound.loops {
-                    self.schedule(sound, from: 0, as: id)
+                    self.schedule(sound, from: sound.back, as: id)
                 } else {
                     self.playing[id] = nil
                     self.forget(sound)

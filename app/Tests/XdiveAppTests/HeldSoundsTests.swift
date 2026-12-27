@@ -172,4 +172,58 @@ import XCTest
         XCTAssertFalse(sounds.hold(3, file: folder.appendingPathComponent("none.wav")))
         XCTAssertEqual(sounds.ids, [1])
     }
+
+    /// Five seconds, each as loud as its number says, so that what is heard says where in the file it is from.
+    private func steps() throws -> URL {
+        let url = folder.appendingPathComponent("steps.wav")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(5 * rate)))
+        buffer.frameLength = AVAudioFrameCount(5 * rate)
+        for frame in 0..<Int(5 * rate) { buffer.floatChannelData![0][frame] = Float(frame / Int(rate) + 1) * 0.1 }
+        try file.write(from: buffer)
+        return url
+    }
+
+    /// Which second of the file each 100 ms of what was heard is from, from the first that was heard.
+    private func seconds(_ heard: [Float]) -> [Int] {
+        let first = heard.firstIndex { $0 > 0.05 } ?? heard.count
+        // A sound of one channel comes out of both ears at this much of its level.
+        let ear = Float(0.5).squareRoot()
+        return stride(from: first + 2_400, to: heard.count, by: 4_800).map { Int((heard[$0] / ear * 10).rounded()) - 1 }
+    }
+
+    func testAPartOfAFileEndsAndGoesRoundInsideIt() async throws {
+        let file = try steps()
+        XCTAssertTrue(sounds.hold(1, file: file, from: 1_000, to: 3_000, back: 1_000, loops: true))
+        var heard: [Float] = []
+        for _ in 0..<100 {
+            heard += try hear(0.05)
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let round = [Int](repeating: 1, count: 10) + [Int](repeating: 2, count: 10)
+        XCTAssertEqual(Array(seconds(heard).prefix(45)), Array((round + round + round).prefix(45)), "seconds 1 and 2, again and again")
+        sounds.letGo()
+        _ = try hear(0.05)
+
+        // A part of a song that goes to its end: the row says how long that is, whatever silence the file ends in.
+        XCTAssertTrue(sounds.hold(4, file: file, from: 1_000, back: 1_000, loops: true, round: 2_000))
+        var song: [Float] = []
+        for _ in 0..<100 {
+            song += try hear(0.05)
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertEqual(Array(seconds(song).prefix(45)), Array((round + round + round).prefix(45)), "the same, said by its length")
+        sounds.letGo()
+        _ = try hear(0.05)
+
+        XCTAssertTrue(sounds.hold(2, file: file, from: 3_000, to: 4_000))
+        var once: [Float] = []
+        for _ in 0..<30 {
+            once += try hear(0.05)
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
+        XCTAssertEqual(seconds(once).filter { $0 >= 0 }, [Int](repeating: 3, count: 10), "one second, the fourth, and nothing after it")
+        XCTAssertFalse(sounds.hold(3, file: file, from: 2_000, to: 2_000), "an empty part")
+    }
 }

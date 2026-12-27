@@ -1,7 +1,7 @@
 // A moment as a film: the same player on a clock that only goes when it is told to, with its sounds written down
 // instead of played. Whoever films it (the Mac's MomentFilm, test/film.mjs) takes a picture after each `at` and lays
 // the sounds of `end` under the pictures. See HOW-THE-PARTS-TALK.md.
-import { openTakes } from '../do-work/takes.mjs';
+import { heardAs, openTakes } from '../do-work/takes.mjs';
 import { openStage, trial } from './stage.mjs';
 
 const SLICE = 1000 / 60;
@@ -28,12 +28,15 @@ function openList(most) {
       end(key, at);
       while (on.size >= most) end([...on].sort(([, a], [, b]) => a.loop - b.loop)[0][0], at);
       const loop = !!command.loop;
-      const from = loop ? 0 : Math.max(0, (command.starts_ms ?? 0) - BEFORE_THE_HIT);
+      // A part of the file (`cut`) says itself where it begins and ends. Else it is the take.
+      const part = command.cut;
+      const from = part ? part[0] : loop ? 0 : Math.max(0, (command.starts_ms ?? 0) - BEFORE_THE_HIT);
+      const to = part?.[1] ?? command.ms;
       const speed = command.speed || 1;
       const one = {
         name: command.name, kind: command.kind ?? 'sound', file, from, at, speed, loud: (command.loud ?? 1) * loud,
-        // A round is as long as the take says, not as long as its file, which may end in silence. 0: the whole file.
-        loop, round: loop ? command.ms ?? 0 : 0, until: !loop && command.ms ? at + (command.ms - from) / speed : Infinity, fade: 0,
+        // A round is as long as the take says, not as long as its file, which may end in silence. 0: up to the file's end.
+        loop, round: loop && to ? Math.max(0, to - from) : 0, until: !loop && to ? at + Math.max(0, to - from) / speed : Infinity, fade: 0,
       };
       on.set(key, one);
       all.push(one);
@@ -244,6 +247,7 @@ function lengthOf({ core, rows, order, open, longest, most }) {
  * and `end(ms)` with the sounds of a film that long.
  */
 export async function openFilm({ core, data, pieces, handed = {}, row, given = {} }) {
+  data.videos ??= {};
   const rows = Object.fromEntries(Object.entries(data).map(([name, table]) => [name, table?.rows ?? table]));
   const set = (name) => rows.film[name].value;
   const whole = typeof row === 'string' ? rows.moments[row] : row;
@@ -280,7 +284,7 @@ export async function openFilm({ core, data, pieces, handed = {}, row, given = {
   // A sound is heard at the step of the core that asks for it, not at the next picture.
   const timed = { call: (asked) => { if (asked.do === 'step') now += asked.ms; return seen.call(asked); }, frame: (stage) => seen.frame(stage) };
   const host = {
-    sound: (command) => list.sound(command, now, handed[`${command.kind ?? 'sound'}:${command.name}`] ?? command.file, loud),
+    sound: (command) => list.sound(command, now, handed[heardAs(command)] ?? command.file, loud),
     hush: (command) => list.hush(command, now),
     say: (command) => said.push({ words: command.words, voice: command.voice, at: now, loud: command.loud ?? 1 }),
     set: (command) => { if (command.name === 'loud') loud = command.value; },
@@ -305,7 +309,7 @@ export async function openFilm({ core, data, pieces, handed = {}, row, given = {
       if (!born.has(video)) born.set(video, time);
       if (!(video.duration > 0)) continue;
       const age = (time - born.get(video)) / 1000;
-      const there = video.loop ? age % video.duration : Math.min(age, video.duration - 0.01);
+      const there = video.momentPart ? video.momentPart.at(time - video.born) : video.loop ? age % video.duration : Math.min(age, video.duration - 0.01);
       if (Math.abs(video.currentTime - there) < 0.001) continue;
       await new Promise((done) => {
         video.addEventListener('seeked', done, { once: true });

@@ -233,6 +233,10 @@ impl Teller<'_> {
                     }
                     _ => continue,
                 },
+                "cut" => match crate::part::cut(step.get("with")) {
+                    Some(part) => (self.w.part(part), Tap::new(here(name), "part", value.clone()).and("of", step.get("play").cloned().unwrap_or_default())),
+                    None => continue,
+                },
                 "loud" => match value.as_f64().filter(|loud| *loud < 1.0) {
                     Some(loud) => (self.w.band("loud", loud).to_string(), self.number(here(name), "how-loud", value.clone(), "with.loud")),
                     None => continue,
@@ -542,7 +546,10 @@ impl Teller<'_> {
     fn tell(&self, at: &str, word: &str) -> Text {
         let tap = Tap::new(at, "words", word);
         let known = self.w.own("events", word).filter(|clause| !clause.contains('{'));
+        // What only happens inside goes to nobody else, so it isn't told to everybody.
+        let inside = self.w.data.row("events", word).is_some_and(|event| event["inside"] == true);
         let (template, x) = match known {
+            Some(clause) if inside => ("tell/inside", clause.to_string()),
             Some(clause) => ("tell/event", clause.to_string()),
             None => ("tell/word", self.slots(&plain(word))),
         };

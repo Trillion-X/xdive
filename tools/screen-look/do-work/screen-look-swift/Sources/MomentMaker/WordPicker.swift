@@ -48,6 +48,7 @@ struct WordPicker: View {
         case .colours:
             ColourPicker(chosen: card.here ?? word.value.words, onRest: { value in card.rest(on: value.map { MomentItem(id: $0, name: $0, value: .words($0)) }) }) { card.take(.words($0)) }
         case .words: WordTyper(card: card, word: word)
+        case .part: if let strip = card.strip { ClipStrip(model: strip).id(ObjectIdentifier(strip)) }
         }
     }
 

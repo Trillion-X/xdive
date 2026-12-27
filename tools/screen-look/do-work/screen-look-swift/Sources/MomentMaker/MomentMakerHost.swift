@@ -91,10 +91,12 @@ public struct MomentWord: Equatable, Sendable {
     public var choices: [MomentChoice]
     /// Whether it may be taken out altogether.
     public var mayGo: Bool
+    /// For a part of a video or a sound: which one, as `video:name`.
+    public var of: String?
 
     public init(
         _ words: String, at: String? = nil, kind: String? = nil, value: MomentValue = .none, shows: String? = nil,
-        least: Double? = nil, most: Double? = nil, choices: [MomentChoice] = [], mayGo: Bool = false
+        least: Double? = nil, most: Double? = nil, choices: [MomentChoice] = [], mayGo: Bool = false, of: String? = nil
     ) {
         self.words = words
         self.at = at
@@ -105,6 +107,7 @@ public struct MomentWord: Equatable, Sendable {
         self.most = most
         self.choices = choices
         self.mayGo = mayGo
+        self.of = of
     }
 
     /// From one piece of what the core's `read` gives.
@@ -117,7 +120,7 @@ public struct MomentWord: Equatable, Sendable {
         self.init(
             piece["words"].words ?? "", at: piece["at"].words, kind: piece["kind"].words, value: piece["value"], shows: piece["shows"].words,
             least: piece["least"].number, most: piece["most"].number, choices: choices,
-            mayGo: piece["may_go"] == .yes(true)
+            mayGo: piece["may_go"] == .yes(true), of: piece["of"].words
         )
     }
 }
@@ -269,6 +272,11 @@ public struct MomentMakerHost {
     public var film: ((MomentValue, MomentVideo, @escaping (Double) -> Void) async throws -> URL)?
     /// One quiet line, for what gets done while nobody looks at the maker.
     public var note: ((String) -> Void)?
+    /// The file behind `video:name` or `sound:name`, for the strip that picks a part of it. Nil: no strip.
+    public var part: ((String) async -> MomentPart?)?
+
+    /// Whether the press that is handled now is the person's own, and not one an AI made. Only theirs sends, saves or shares.
+    public var isTheirs: () -> Bool = { true }
 
     /// Whether there is anything behind Send.
     var sends: Bool { friends != nil || film != nil }
@@ -290,7 +298,8 @@ public struct MomentMakerHost {
         stands: ((MomentValue) async -> MomentStanding?)? = nil,
         forget: ((MomentValue, Bool) async throws -> Void)? = nil,
         film: ((MomentValue, MomentVideo, @escaping (Double) -> Void) async throws -> URL)? = nil,
-        note: ((String) -> Void)? = nil
+        note: ((String) -> Void)? = nil,
+        part: ((String) async -> MomentPart?)? = nil
     ) {
         self.find = find
         self.read = read
@@ -309,5 +318,6 @@ public struct MomentMakerHost {
         self.forget = forget
         self.film = film
         self.note = note
+        self.part = part
     }
 }

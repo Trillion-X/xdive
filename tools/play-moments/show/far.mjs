@@ -30,7 +30,7 @@ const lists = (row) => [row?.do, row?.goodbye, ...(row?.while ?? []).map((one) =
 const triggers = (row) => [...(row?.while ?? []).flatMap((one) => one.when ?? []), ...(row?.ends ?? [])];
 /** Is it played by typing? Only then do letters leave a computer. */
 const isTyped = (row) => triggers(row).some((when) => when.on === 'typed');
-const mayPress = (key, row) => typeof key === 'string' && (KEYS.includes(key) || (isTyped(row) && LETTER.test(key)));
+const mayPress = (key, row, typed = false) => typeof key === 'string' && (KEYS.includes(key) || ((typed || isTyped(row)) && LETTER.test(key)));
 
 // ---- Shares of a screen: 1440 × 900 and 2560 × 1440 play the same table ----
 
@@ -1036,7 +1036,8 @@ export function openFar({ core, say, me, from, people, id, clock, pieces = [] })
     step: (asked) => step(asked.ms),
     pointer({ at, down, keys = [] }) {
       const now = [within(at[0] / wide, 0, 1), within(at[1] / tall, 0, 1)];
-      const held = keys.filter((key) => mayPress(key, row)).slice(0, 8);
+      const typed = [...table.things.values()].some((thing) => thing.keys);
+      const held = keys.filter((key) => mayPress(key, row, typed)).slice(0, 8);
       const other = held.join() !== hand.keys.join();
       hand.new ||= now.join() !== hand.at?.join();
       hand.at = now;
@@ -1050,7 +1051,8 @@ export function openFar({ core, say, me, from, people, id, clock, pieces = [] })
     hear({ event = {} }) {
       const { on, way, held, key } = event;
       if (!started || over || on === 'tap' || !DID.includes(on)) return { ok: true, out: [] };
-      if (on !== 'key' || mayPress(key, row)) did(on, { ...(way && { way: [round(way[0] / wide), round(way[1] / tall)] }), ...(held !== undefined && { held }), ...(key && { key }) });
+      const typed = [...table.things.values()].some((thing) => thing.keys);
+      if (on !== 'key' || mayPress(key, row, typed)) did(on, { ...(way && { way: [round(way[0] / wide), round(way[1] / tall)] }), ...(held !== undefined && { held }), ...(key && { key }) });
       return { ok: true, out: [] };
     },
     size(asked) {

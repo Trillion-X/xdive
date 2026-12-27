@@ -36,6 +36,8 @@ pub(super) struct Thing {
     pub stays: bool,
     /// Nobody said how long, and only the player knows when a video is over.
     pub open_end: bool,
+    /// The sound of a video, which stops with it (voice.rs).
+    pub voice: Option<u32>,
     pub over: Option<(Us, u64)>,
     /// On its way to another place.
     pub way: Option<Way>,
@@ -160,6 +162,7 @@ impl Stage {
                 group: *first.get_or_insert(piece),
                 stays: new.lasts.is_none(),
                 open_end: new.lasts.is_none() && !filled.contains_key("for"),
+                voice: None,
                 over: None,
                 way: None,
                 past: false,
@@ -179,6 +182,11 @@ impl Stage {
                 thing.at = at;
             }
             self.tell_show(new, piece, at, moving || put.along.is_some(), &put);
+            // Ten of the same video are heard once.
+            let voice = if nth == 0 { self.voice(new, piece) } else { None };
+            if let Some(thing) = self.things.get_mut(&piece) {
+                thing.voice = voice;
+            }
             before = Some(piece);
         }
         self.unsettled = true;
@@ -275,6 +283,7 @@ impl Stage {
             weight: number("weight", 1.0),
             bounce: number("bounce", 0.3),
             open: self.open_edges(thing),
+            keep: put.keep,
         };
         self.world.add(body);
         let looks = self.looks_of(&thing.kind, what).to_string();
@@ -384,6 +393,7 @@ impl Stage {
         let said = [thing.filled.get("leave"), material.map(|row| &row["leave"]), row.map(|row| &row["leave"])];
         let own = said.into_iter().flatten().find_map(Value::as_str);
         let motion = motion.or(own).or(self.data.start("leave").as_str()).unwrap_or("fade").to_string();
+        self.hush_voice(thing.voice);
         self.out.push(json!({"c": "leave", "piece": piece, "leave": motion}));
         self.world.remove(piece);
         self.stir = true;
@@ -395,6 +405,7 @@ impl Stage {
         if let Some(key) = thing.over {
             self.later.remove(&key);
         }
+        self.hush_voice(thing.voice);
         self.out.push(json!({"c": "leave", "piece": piece, "leave": null}));
         self.world.remove(piece);
         self.unsettled = true;

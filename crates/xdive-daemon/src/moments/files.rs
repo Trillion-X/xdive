@@ -30,6 +30,13 @@ fn most(kind: &str) -> u64 {
 
 /// Copies `{file, name?}` in, and gives what the keeper takes. What is wrong is said for the person.
 pub fn take(folder: &Path, ask: &Value) -> Result<Value, String> {
+    take_within(folder, ask, None)
+}
+
+/// `bytes`, `ms`: the most of a file that xDive made itself, such as a clip, in place of the most they may bring.
+pub fn take_within(folder: &Path, ask: &Value, own: Option<(u64, u64)>) -> Result<Value, String> {
+    let most = |kind: &str| own.map_or_else(|| most(kind), |own| own.0);
+    let most_ms = own.map_or(MOST_MS, |own| own.1);
     let from = Path::new(ask["file"].as_str().unwrap_or_default());
     let Some(size) = from.metadata().ok().filter(|_| from.is_absolute()).filter(|file| file.is_file()).map(|file| file.len()) else {
         return Err("There is no such file.".into());
@@ -56,7 +63,7 @@ pub fn take(folder: &Path, ask: &Value) -> Result<Value, String> {
         let long = length(&to).ok_or_else(|| format!("This Mac can’t play that {kind}.")).and_then(|(long, has_pictures)| {
             // An mp4 with no pictures in it is a sound.
             kind = if has_pictures { "video" } else { "sound" };
-            if long > MOST_MS { Err(format!("That is {} seconds long. A {kind} may be {} at most.", long / 1000, MOST_MS / 1000)) } else { Ok(long) }
+            if long > most_ms { Err(format!("That is {} seconds long. A {kind} may be {} at most.", long / 1000, most_ms / 1000)) } else { Ok(long) }
         });
         if long.is_err() && is_new {
             let _ = std::fs::remove_file(&to);
@@ -64,7 +71,61 @@ pub fn take(folder: &Path, ask: &Value) -> Result<Value, String> {
         ms = json!(long?);
     }
     let name = ask["name"].as_str().map(str::trim).filter(|name| !name.is_empty()).map_or_else(|| in_words(from), str::to_string);
-    Ok(json!({ "kind": kind, "name": name, "file": kept, "ms": ms }))
+    let mut piece = json!({ "kind": kind, "name": name, "file": kept, "ms": ms });
+    if kind == "video" {
+        // Both at once: somebody waits for this.
+        let (heard, still) = std::thread::scope(|both| {
+            let still = both.spawn(|| still_beside(&to));
+            (heard_beside(&to), still.join().unwrap_or(false))
+        });
+        if heard {
+            piece["heard"] = json!(Path::new(&kept).with_extension("wav"));
+        }
+        // How big it is and what it looks like, so it can be asked about before it goes anywhere.
+        piece["bytes"] = json!(size);
+        if still {
+            piece["still"] = json!(Path::new(&kept).with_extension("still.png"));
+        }
+    }
+    Ok(piece)
+}
+
+/// A video is heard: its sound is written beside it, as a WAV, which every player starts on the instant. False: it has none.
+pub fn heard_beside(video: &Path) -> bool {
+    let sound = video.with_extension("wav");
+    if sound.exists() {
+        return true;
+    }
+    // Written whole or not at all.
+    let half = video.with_extension("half.wav");
+    let said = Command::new("/usr/bin/afconvert").args(["-f", "WAVE", "-d", "LEI16@48000"]).arg(video).arg(&half)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let whole = said.is_ok_and(|status| status.success()) && std::fs::rename(&half, &sound).is_ok();
+    if !whole {
+        let _ = std::fs::remove_file(&half);
+    }
+    whole
+}
+
+/// One small picture of a video, written beside it. False: the Mac made none.
+fn still_beside(video: &Path) -> bool {
+    let still = video.with_extension("still.png");
+    let Some((folder, name)) = video.parent().zip(video.file_name()) else { return false };
+    if still.exists() {
+        return true;
+    }
+    let made = folder.join(format!("{}.png", name.to_string_lossy()));
+    let asked = Command::new("/usr/bin/qlmanage").args(["-t", "-s", "320", "-o"]).arg(folder).arg(video)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = asked else { return false };
+    // It can wait for ever on a file it doesn't know.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    std::fs::rename(&made, &still).is_ok()
 }
 
 /// How long it is, and whether there is something to see. The Mac itself reads it, so what it can't play is found out here.
@@ -99,6 +160,10 @@ pub fn hand_over<'a, S: Store>(folder: &Path, keeper: &Keeper<S>, plays: impl It
                 let word = format!("{}:{id}", table.trim_end_matches('s'));
                 if words.contains(&format!("\"{word}\"")) {
                     pieces[word] = json!(folder.join(row["file"].as_str().unwrap_or_default()));
+                    // The sound of a video is a file of its own, which the player asks for as `heard:`.
+                    if let Some(heard) = row["takes"][0]["file"].as_str().filter(|_| table == "videos") {
+                        pieces[format!("heard:{id}")] = json!(folder.join(heard));
+                    }
                     data[table][id] = row.clone();
                 }
             }

@@ -18,6 +18,9 @@ public struct MomentSound: Equatable, Sendable {
     public var run: Int
     /// The moment's key, when whoever started it gave one.
     public var key: String?
+    /// A part of the file (`with.cut`): where it ends, and where each round after the first begins. Nil and 0: the file as it is.
+    public var to: Double? = nil
+    public var back: Double = 0
 }
 
 @MainActor public final class MomentStage {
@@ -606,13 +609,19 @@ public struct MomentSound: Equatable, Sendable {
         let kind = message["kind"] as? String ?? "sound"
         let key = message["key"] as? String
         page.sounds[piece] = (run, loop, key)
-        return MomentSound(
+        var sound = MomentSound(
             name: name, kind: kind,
             file: (message["file"] as? String).flatMap { files.sound($0, kind: kind) },
             startsMs: (message["starts_ms"] as? NSNumber)?.doubleValue ?? 0, ms: (message["ms"] as? NSNumber)?.doubleValue,
             loud: (message["loud"] as? NSNumber)?.doubleValue ?? 1, loop: loop,
             speed: (message["speed"] as? NSNumber)?.doubleValue ?? 1,
             piece: page.global(piece), run: page.global(run), key: key)
+        if let cut = message["cut"] as? [Any], let from = (cut.first as? NSNumber)?.doubleValue {
+            (sound.startsMs, sound.back, sound.to) = (from, from, (cut.last as? NSNumber)?.doubleValue)
+            // One round is then what is left of the file's own.
+            sound.ms = sound.ms.map { max(0, min($0, sound.to ?? $0) - from) }
+        }
+        return sound
     }
 
     private func register(_ page: Page, _ run: Int) {

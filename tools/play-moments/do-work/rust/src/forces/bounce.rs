@@ -7,6 +7,11 @@ use super::{Edge, Ground, Happened, Piece, Shape, World, DT, EDGE, WINDOW};
 
 /// Left, top, right, bottom.
 pub(super) fn bounds(world: &World, p: &Piece) -> [f32; 4] {
+    if p.row.how != super::How::Steer {
+        if let Some(area) = p.body.keep {
+            return area;
+        }
+    }
     let [x, y, w, h] = p.body.place;
     if p.body.ground == Ground::None && w > p.body.size[0] && h > p.body.size[1] && (w < world.wide || h < world.tall) {
         [x, y, x + w, y + h]

@@ -95,6 +95,8 @@ pub struct Body {
     pub bounce: f32,
     /// Edges a bouncing thing flies out through.
     pub open: Vec<Edge>,
+    /// Safe playable area `[left, top, right, bottom]` for things a player must reach.
+    pub keep: Option<[f32; 4]>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -239,6 +241,10 @@ impl World {
         }
     }
 
+    pub fn window_rects(&self) -> impl Iterator<Item = [f32; 4]> + '_ {
+        self.windows.iter().map(|w| w.rect)
+    }
+
     pub fn add(&mut self, piece: Body) {
         let body = tidy(piece, [self.wide / 2.0, self.tall / 2.0]);
         let id = body.piece;
@@ -319,11 +325,16 @@ impl World {
                     let (sum, n) = self.pieces.values().filter(|o| o.handle.is_some() && !o.gone).fold((p.at[0], 1.0), |(s, n), o| (s + o.at[0], n + 1.0));
                     self.tip = if sum / n > self.wide / 2.0 { 1.0 } else { -1.0 };
                 }
-                if p.row.walls > 0.0 {
-                    p.at[0] = keep(p.at[0], p.body.size[0] / 2.0, self.wide - p.body.size[0] / 2.0);
-                }
-                if p.row.floor > 0.0 && p.body.ground != Ground::None {
-                    p.at[1] = p.at[1].min(self.tall - p.body.size[1] / 2.0);
+                if let Some([l, t, r, b]) = p.body.keep {
+                    p.at[0] = keep(p.at[0], l + p.body.size[0] / 2.0, (r - p.body.size[0] / 2.0).max(l + p.body.size[0] / 2.0));
+                    p.at[1] = keep(p.at[1], t + p.body.size[1] / 2.0, (b - p.body.size[1] / 2.0).max(t + p.body.size[1] / 2.0));
+                } else {
+                    if p.row.walls > 0.0 {
+                        p.at[0] = keep(p.at[0], p.body.size[0] / 2.0, self.wide - p.body.size[0] / 2.0);
+                    }
+                    if p.row.floor > 0.0 && p.body.ground != Ground::None {
+                        p.at[1] = p.at[1].min(self.tall - p.body.size[1] / 2.0);
+                    }
                 }
                 let kick = p.row.kick * p.body.speed;
                 if p.row.start == Start::Burst {

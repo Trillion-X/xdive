@@ -35,6 +35,7 @@ fn thing(piece: u32, force: &str, at: [f32; 2]) -> Body {
         weight: 1.0,
         bounce: 0.3,
         open: Vec::new(),
+        keep: None,
     }
 }
 

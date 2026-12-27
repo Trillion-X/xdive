@@ -71,6 +71,8 @@
    "merged": [{"events": ["said", "typed"], "say": "I say or type {words=words I pick}"}],
    "quoted_or": "” or “",
    "paused": "paused",
+   "cut": "from {from} to {to}",
+   "cut_from": "from {from}",
    "arriving": "{x}",
    "leaving": "then {x}",
    "at_thing": "on {x}",
@@ -174,7 +176,7 @@
 
    "change": {"move": "make {thing} {x}", "enter": "bring {thing} in, {x}", "more": "add {n} more to {thing}", "fewer": "take {n} away from {thing}", "many": "make {thing} {n} strong", "size": "make {thing} {x}", "faster": "speed {thing} up a little", "slower": "slow {thing} down a little", "speed": "play {thing} at normal speed", "speed_word": "make {thing} go {x}", "place": "move {thing} {x}", "material": "turn {thing} into {x}", "colour": "color {thing} {x}", "style": "draw {thing} {x}", "louder": "turn {thing} up", "quieter": "turn {thing} down", "look": "show {thing} {x}", "text": "change {thing} to “{x}”", "stays": "keep {thing} there", "other": "change {thing}"},
    "remove": "take {thing} away",
-   "tell": {"event": "tell everybody that {x}", "word": "tell everybody “{x}”"},
+   "tell": {"inside": "say that {x}", "event": "tell everybody that {x}", "word": "tell everybody “{x}”"},
 
    "set": {
     "light": "turn the light to {x}",

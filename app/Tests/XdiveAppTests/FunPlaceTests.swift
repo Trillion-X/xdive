@@ -15,7 +15,7 @@ import Testing
         var setLoudCalls: [(Int, Double)] = []
         var letGoCalls: [Int] = []
 
-        func hold(_ id: Int, file: URL, from: Double, loud: Double, speed: Double, loops: Bool, round: Double?) -> Bool {
+        func hold(_ id: Int, file: URL, from: Double, to: Double?, back: Double, loud: Double, speed: Double, loops: Bool, round: Double?) -> Bool {
             heldCalls += 1
             active[id] = (file, loud, loops)
             return true
