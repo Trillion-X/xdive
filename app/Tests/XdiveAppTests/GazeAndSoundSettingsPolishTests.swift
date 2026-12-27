@@ -30,8 +30,8 @@ import XdiveClient
             GazeCalibrationReceipt(pointCount: 5, meanErrorPx: px, correction: GazeCorrection(x: [1, 0, 0], y: [0, 1, 0]),
                                    calibratedAtISO: "2026-12-21T00:00:00Z")
         }
-        #expect(MultimodalGazeLabels.calibrationSummary(for: measured(41.6)) == "Calibrated · off by about 42 px")
-        #expect(MultimodalGazeLabels.calibrationSummary(for: measured(210)) == "Calibrated · off by about 210 px, too far to click with your eyes")
+        #expect(MultimodalGazeLabels.calibrationSummary(for: measured(41.6)) == "Done · off by about 42 dots of your screen")
+        #expect(MultimodalGazeLabels.calibrationSummary(for: measured(210)) == "Done · off by about 210 dots of your screen, too far to click with your eyes")
     }
 
     @MainActor
@@ -148,13 +148,14 @@ import XdiveClient
         // Eye tracking section uses canonical Screen Look controls (zero raw switches / raw buttons / custom camera popover)
         #expect(!gazeSrc.contains(".toggleStyle(.switch)"))
         #expect(!gazeSrc.contains("cameraPickerPopover"))
-        #expect(gazeSrc.contains("SettingsSection(title: \"Eye tracking & blinks\")"))
-        #expect(gazeSrc.contains("SettingsSection(title: \"Blink & face actions\")"))
+        #expect(gazeSrc.contains("SettingsSection(title: \"Eyes and hands\")"))
+        #expect(gazeSrc.contains("SettingsSection(title: \"What a blink does\")"))
         #expect(gazeSrc.contains("SettingsToggleRow("))
         #expect(gazeSrc.contains("ScreenLookSegmentedControl("))
         #expect(gazeSrc.contains("ScreenLookDropdown("))
         #expect(gazeSrc.contains("ScreenLookTactileButton("))
-        #expect(gazeSrc.contains("title: \"Calibrate\""))
+        #expect(gazeSrc.contains("title: \"Practice with 5 dots\""))
+        #expect(gazeSrc.contains("title: \"Start\""))
         #expect(gazeSrc.contains("Add blink"))
 
         // Zero raw developer jargon and ZERO user-facing OBS/Sony/bus hardcoding in MultimodalGazeGesturesSection UI
@@ -204,7 +205,7 @@ import XdiveClient
         }
 
         // SettingsView shortcuts
-        #expect(settingsSrc.contains("title: \"Push-to-talk shortcut\""))
+        #expect(settingsSrc.contains("title: \"Keys to hold while you talk\""))
         #expect(!settingsSrc.contains("Default talk shortcut"))
         #expect(!settingsSrc.contains("label: \"Default\""))
         #expect(!settingsSrc.contains("Default (Local Kokoro)"))

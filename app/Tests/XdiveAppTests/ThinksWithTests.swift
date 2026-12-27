@@ -34,7 +34,7 @@ import Testing
         #expect(try Self.list().trouble == nil)
         #expect(try Self.list(picking: "").trouble == nil)
         #expect(try Self.list(picking: "openai:gpt-6").trouble == "OpenAI doesn't accept the key.")
-        #expect(try Self.list(picking: "anthropic:claude-haiku-3").trouble == "Claude Haiku 3 isn't there any more. Anthropic has 2 others.")
+        #expect(try Self.list(picking: "anthropic:claude-haiku-3").trouble == "Claude Haiku 3 isn't there any more. Pick another one.")
         #expect(try Self.list(picking: "own-gone:a").trouble == "Its server is gone. Pick another one.")
         var nothingHere = try Self.list(picking: "")
         nothingHere.this_mac.missing = "Isn't on this Mac yet"
@@ -173,7 +173,7 @@ import Testing
         }
         let store = VoiceStackStore(daemonBaseURL: service.url)
         let problem = await store.addServer(name: "Studio Mac", address: "https://one.example.com/v1", key: "k", keep: { _, _ in false })
-        #expect(problem == "Your Keychain didn't take the key of Studio Mac. Remove it below, then add it again.")
+        #expect(problem == "Your Mac didn't save the key of Studio Mac. Remove it below, then add it again.")
     }
 
     /// One from an earlier version says what keeps xdive from asking it. One that was turned off can be turned on.
@@ -208,9 +208,9 @@ import Testing
         store.set("Local", forKey: "provider")
         #expect(EarlierSetup.provider(in: store) == "Ollama", "the list above calls it that")
         var now = try Self.list(picking: "")
-        #expect(EarlierSetup.whatBecame(of: "ChatGPT plan", now: now) == "xdive can't think with it. Gemma 4 E2B on this Mac answers you. Your saved keys are still here.")
+        #expect(EarlierSetup.whatBecame(of: "ChatGPT plan", now: now) == "xdive can't use it. Gemma 4 E2B on this Mac answers you. Your saved keys are still here.")
         now.this_mac.missing = "Isn't on this Mac yet"
-        #expect(EarlierSetup.whatBecame(of: "Anthropic", now: now) == "Nobody answers you until you pick a model. To use Anthropic, pick one of its models above. Your saved keys are still here.")
+        #expect(EarlierSetup.whatBecame(of: "Anthropic", now: now) == "Nobody answers you until you pick somebody. To use Anthropic, pick it above. Your saved keys are still here.")
         store.set(true, forKey: "providerPickedForMe")
         #expect(EarlierSetup.provider(in: store) == nil, "xdive had picked that one")
         store.set(false, forKey: "providerPickedForMe")

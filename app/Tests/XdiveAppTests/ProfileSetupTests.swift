@@ -181,7 +181,7 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
                 }
             }
         }
-        #expect(controller.activeProfile?.activeStatusLine == "Active profile · 3 of 4 ready")
+        #expect(controller.activeProfile?.activeStatusLine == "Used now · 3 of 4 set up")
         #expect(SettingsView.Pane.allCases.contains(.profiles))
     }
 
@@ -474,7 +474,7 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
         controller.ingestEnrollmentPCMForTesting(Data(repeating: 0, count: 4000), level: 0.3)
         await controller.finishVoiceEnrollment()
         if case .failed(let msg) = controller.enrollmentPhase {
-            #expect(msg.contains("1 second"))
+            #expect(msg == "Speak for at least one second, so xdive can learn your voice.")
         } else {
             Issue.record("Expected short recording to fail cleanly")
         }

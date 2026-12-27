@@ -159,7 +159,7 @@ import Testing
     }
 
     @Test func explainsCommonFailuresInPlainWords() {
-        #expect(BrainLaunch.notInstalledMessage.contains("xdive-daemon"))
+        #expect(BrainLaunch.notInstalledMessage == "A part of xdive is missing. Download xdive again.")
         #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765) == BrainLaunch.foreignListenerNote())
         #expect(BrainLaunch.explain(logTail: "PermissionError: ~/.xdive must be private (0700)", port: 1).contains("chmod 700"))
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "xdive's service stopped: ValueError: bad provider")

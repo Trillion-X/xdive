@@ -175,12 +175,12 @@ private func floating(_ size: CGSize, on visible: CGRect) -> CGRect {
     #expect(CommandBox.openShortcutProblem(open: open, talk: talk, stop: open, systemHeld: false)?
         .contains("is your stop shortcut") == true)
     #expect(CommandBox.openShortcutProblem(open: open, talk: talk, stop: nil, systemHeld: true)?
-        .contains("switches the keyboard input source") == true)
+        .contains("changes your keyboard's language") == true)
     #expect(CommandBox.openShortcutProblem(open: open, talk: talk, stop: nil, systemHeld: false, registered: false)?
         .contains("already used by another app") == true)
     // Every note says where to fix it.
     #expect(CommandBox.openShortcutProblem(open: open, talk: open, stop: nil, systemHeld: false)?
-        .contains("Settings > Shortcuts") == true)
+        .contains("Settings > Shortcuts > Open the box to type in") == true)
 }
 
 @Test func everyFreefallShortcutNeedsItsOwnKeys() {
