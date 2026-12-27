@@ -2403,6 +2403,24 @@ pub fn run_subprocess_once(
     run_for(argv, stdin_text, timeout, extra_path, folder, None, None)
 }
 
+/// The app names the keys it supplied. A service started from a shell may have other keys.
+pub fn app_key_names() -> Vec<String> {
+    env::var("XDIVE_APP_KEYS").or_else(|_| env::var("FREEFALL_APP_KEYS")).unwrap_or_default()
+        .split(',').map(str::trim).filter(|name| !name.is_empty()).map(String::from).collect()
+}
+
+pub(crate) fn harness_command(argv: &[String], allowed: Option<&str>) -> Command {
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]);
+    for name in app_key_names() {
+        if name.to_ascii_uppercase().ends_with("_API_KEY") && Some(name.as_str()) != allowed {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd
+}
+
 pub(crate) fn run_for(
     argv: &[String], mut stdin_text: Option<&str>, timeout: Duration, extra_path: Option<&str>,
     folder: Option<&Path>, who: Option<Whose>, own: Option<&Value>,
@@ -2416,23 +2434,12 @@ pub(crate) fn run_for(
             spawn_error: Some("empty argv".to_string()),
         };
     }
-    let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..]);
-    if let Some(own) = own {
-        // A command of the person's own gets only the key they chose for it.
-        for (name, _) in env::vars_os() {
-            let shown = name.to_string_lossy();
-            if shown.ends_with("_API_KEY") && Some(shown.as_ref()) != own["api_key_env"].as_str() {
-                cmd.env_remove(name);
-            }
-        }
-        if !argv.iter().any(|word| word == "-") {
-            cmd.arg(stdin_text.take().unwrap_or_default());
-        }
+    let mut cmd = harness_command(argv, own.and_then(|adapter| adapter["api_key_env"].as_str()));
+    if own.is_some() && !argv.iter().any(|word| word == "-") {
+        cmd.arg(stdin_text.take().unwrap_or_default());
     }
-    cmd.stdin(if stdin_text.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    if stdin_text.is_some() { cmd.stdin(Stdio::piped()); }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(p) = extra_path.filter(|s| !s.is_empty()) {
         cmd.env("PATH", p);
     }

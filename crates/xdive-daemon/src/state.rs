@@ -10465,12 +10465,28 @@ mod unit_tests {
         let (dir, state) = make_isolated_peer_state("own-command");
         let script = dir.join("my harness.sh");
         let out = dir.join("out");
-        fs::write(&script, format!("#!/bin/sh\nprintf '%s|' \"$@\" \"$XDIVE_T1_API_KEY\" \"$XDIVE_T2_API_KEY\" \"$BYO_API_KEY_XDIVE_T3\" > '{0}.part'\nmv '{0}.part' '{0}'\n", out.display())).unwrap();
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s|' \"$@\" \"$XDIVE_T1_API_KEY\" \"$XDIVE_T2_API_KEY\" \"$BYO_API_KEY_XDIVE_T3\" \"$XDIVE_SHELL_API_KEY\" > '{0}.part'\nmv '{0}.part' '{0}'\n", out.display())).unwrap();
         fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::env::set_var("XDIVE_APP_KEYS", "XDIVE_T1_API_KEY,XDIVE_T2_API_KEY");
+        std::env::set_var("XDIVE_SHELL_API_KEY", "shell");
         std::env::set_var("XDIVE_T1_API_KEY", "mine");
         std::env::set_var("XDIVE_T2_API_KEY", "someone-elses");
         std::env::set_var("BYO_API_KEY_XDIVE_T3", "for-a-server-of-the-persons-own");
         crate::voice::thinks_with::take_the_keys_of_servers();
+        let script_env = r#"printf '%s|' "$XDIVE_T1_API_KEY" "$XDIVE_T2_API_KEY" "$XDIVE_SHELL_API_KEY""#;
+        let ran = crate::wake::run_subprocess_once(&["/bin/sh", "-c", script_env].map(String::from), None, std::time::Duration::from_secs(3), None, None);
+        assert_eq!(ran.stdout, "||shell|");
+
+        // Opening an existing chat can also start the program directly.
+        let catalog = dir.join("catalog.json");
+        let opened = dir.join("opened");
+        let step = json!({ "kind": "cli_exec", "argv": ["/bin/sh", "-c", format!(r#"{script_env} > "$0""#), opened] });
+        let harness = json!({ "id": "test-cli", "open_session": { "steps": [step] } });
+        fs::write(&catalog, json!({ "harnesses": [harness] }).to_string()).unwrap();
+        let answer = crate::harness_attach::open_actor_in_harness(&Map::new(), "test-cli", Some(&[harness]), Some(&[]), None, Some(&dir), Some(&catalog), false, true, &[]).unwrap();
+        assert_eq!(answer["step_kind"], "cli_exec");
+        assert_eq!(fs::read_to_string(opened).unwrap(), "||shell|");
+
         let command = format!("'{}' --say \"two words\"", script.display());
         state
             .add_custom_adapter(&json!({ "id": "custom-mine", "name": "Mine", "harness_kind": "turn", "command": command, "api_key_env": "XDIVE_T1_API_KEY" }))
@@ -10487,7 +10503,8 @@ mod unit_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        assert_eq!(fs::read_to_string(&out).unwrap(), "--say|two words|hi there|mine|||");
+        assert_eq!(fs::read_to_string(&out).unwrap(), "--say|two words|hi there|mine|||shell|");
+        for name in ["XDIVE_APP_KEYS", "XDIVE_T1_API_KEY", "XDIVE_T2_API_KEY", "XDIVE_SHELL_API_KEY"] { std::env::remove_var(name); }
 
         // One with nothing to run can't be reached, and a pack from the internet can't bring a command.
         state.import_catalog_pack(&json!({ "pack_id": "p", "adapters": [{ "id": "from-pack", "harness_kind": "turn", "command": command }] })).unwrap();

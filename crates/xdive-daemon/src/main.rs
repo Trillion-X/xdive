@@ -415,13 +415,9 @@ fn main() {
         }
     };
 
-    if let Ok(app_keys) = std::env::var("XDIVE_APP_KEYS")
-        .or_else(|_| std::env::var("FREEFALL_APP_KEYS"))
-    {
-        for key_name in app_keys.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if std::env::var_os(key_name).is_some() {
-                eprintln!("xdive-daemon uses {key_name}, from xdive.app (Keychain)");
-            }
+    for key_name in xdive_daemon::wake::app_key_names() {
+        if std::env::var_os(&key_name).is_some() {
+            eprintln!("xdive-daemon uses {key_name}, from xdive.app (Keychain)");
         }
     }
 

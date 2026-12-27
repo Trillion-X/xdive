@@ -13,7 +13,7 @@ use std::io::Write;
 use std::ops::Range;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const BUNDLED_APP_DAEMON: &str = "/Applications/xdive.app/Contents/MacOS/xdive-daemon";
@@ -2434,12 +2434,7 @@ pub fn open_actor_in_harness(
                         };
                         let argv = vec!["open".to_string(), url.clone()];
                         if !dry_run && launch {
-                            let _ = Command::new(&argv[0])
-                                .args(&argv[1..])
-                                .stdin(Stdio::null())
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .spawn();
+                            let _ = crate::wake::harness_command(&argv, None).spawn();
                         }
                         return Ok(json!({
                             "ok": true,
@@ -2482,11 +2477,7 @@ pub fn open_actor_in_harness(
                             continue;
                         }
                         if !dry_run && launch {
-                            let mut cmd = Command::new(&argv[0]);
-                            cmd.args(&argv[1..])
-                                .stdin(Stdio::null())
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null());
+                            let mut cmd = crate::wake::harness_command(&argv, None);
                             if !valid_cwd.is_empty() {
                                 cmd.current_dir(valid_cwd);
                             }
@@ -2558,12 +2549,7 @@ pub fn open_actor_in_harness(
                             valid_cwd,
                         )?;
                         if !dry_run && launch && !argv.is_empty() {
-                            let _ = Command::new(&argv[0])
-                                .args(&argv[1..])
-                                .stdin(Stdio::null())
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .spawn();
+                            let _ = crate::wake::harness_command(&argv, None).spawn();
                         }
                         return Ok(json!({
                             "ok": true,
@@ -2649,12 +2635,7 @@ pub fn open_actor_in_harness(
                             continue;
                         };
                         if !dry_run && launch {
-                            let _ = Command::new(&argv[0])
-                                .args(&argv[1..])
-                                .stdin(Stdio::null())
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .spawn();
+                            let _ = crate::wake::harness_command(&argv, None).spawn();
                         }
                         let fb = if copy_fb { clipboard_fallback_val.clone() } else { None };
                         let toast = if let Some(ref f) = fb {
@@ -2742,12 +2723,7 @@ pub fn open_actor_in_harness(
     };
 
     if !dry_run && launch && !argv.is_empty() {
-        let _ = Command::new(&argv[0])
-            .args(&argv[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        let _ = crate::wake::harness_command(&argv, None).spawn();
     }
 
     let step_kind = if is_terminal || launch_kind == "terminal" {
