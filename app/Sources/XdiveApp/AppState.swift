@@ -980,8 +980,11 @@ final class AppState: ObservableObject {
     /// The stickers you picked yourself: they make no sound, you know that they are there.
     var pickedStickers: Set<String> = []
 
+    /// ethös OAuth sign-in and short-lived room passes (credentials live in the Mac Keychain only).
+    @MainActor lazy var ethosAuth: EthosAuthController = EthosAuthController(defaults: defaults)
+
     /// Live Screen Sharing (V80-22) and Phase S2 Isolated Actor Surface Streaming Hub.
-    @MainActor lazy var surfaceShare: LiveSurfaceShareController = LiveSurfaceShareController(appState: self)
+    @MainActor lazy var surfaceShare: LiveSurfaceShareController = LiveSurfaceShareController(appState: self, ethosAuth: ethosAuth)
     @MainActor lazy var actorSurfaceHub: ActorSurfaceStreamHub = .shared
 
     /// Plan 2 thin open-DATA controllers (Party presence, Profile triggers, Chimes & schedules, Tool rules, Spatial chrome placement).

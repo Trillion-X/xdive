@@ -318,7 +318,7 @@ struct SettingsView: View {
             case .screen:
                 return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
-                return ["sharing", "display", "main screen", "pick a screen", "one window", "app", "share screen", "screen share", "viewer link", "join", "collaborate", "spoken replies", "preferred device", "phone", "watch", "cross-device continuity"]
+                return ["sharing", "ethos", "ethös", "member", "sign in", "rooms", "display", "main screen", "pick a screen", "one window", "app", "share screen", "screen share", "viewer link", "join", "collaborate", "spoken replies", "preferred device", "phone", "watch", "cross-device continuity"]
             case .history:
                 return ["history", "tasks", "runs", "log", "logs", "recent", "timing", "conversations"]
             case .profiles:
