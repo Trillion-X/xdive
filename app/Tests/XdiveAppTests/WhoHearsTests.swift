@@ -96,6 +96,66 @@ import XdiveCore
         #expect(list.helpersHere == 1)
     }
 
+    @Test func whoeverWasPickedAndIsNotHereIsToldByTheKeyThatStays() async throws {
+        var ais = people("Ada", "Boris")
+        ais[0].canonicalKey = "cursor:ada"
+        let list = try await list(ais)
+        func told(_ ids: [String]) -> [String] { list.told(ids)["targeted_actor_ids"] as? [String] ?? [] }
+        list.press(ai: "ai:cursor:ada")
+        #expect(told(["Ada"]) == ["Ada"])
+        list.know([ais[1]])
+        #expect(told([]) == ["cursor:ada"] && list.told([])["nobody"] as? Bool == false, "when it comes back it hears them")
+        list.press(ai: "ai:Boris", adding: true)
+        #expect(told(["Boris"]) == ["Boris", "cursor:ada"])
+        list.letGo()
+        #expect(told([]) == [] && list.told([])["nobody"] as? Bool == false)
+    }
+
+    @Test func aGroupIsWhoeverIsAwakeInIt() async throws {
+        var ais = people("Ada", "Boris", "Cleo")
+        let list = try await list(ais)
+        list.group(["ai:Ada", "ai:Boris"])
+        await list.settled()
+        list.press(group: try #require(firstGroup(list)).id)
+        #expect(list.told(["Ada", "Boris"])["group"] as? Bool == true)
+        ais[0].rests = true
+        #expect(list.ids(among: ais) == ["Boris"], "also before the list was drawn again")
+        list.know(ais)
+        #expect(list.hearers == ["ai:Boris"])
+        ais[1].rests = true
+        list.know(ais)
+        #expect(list.hearers.isEmpty && list.told([])["nobody"] as? Bool == true)
+        list.press(ai: "ai:Ada")
+        #expect(list.hearers == ["ai:Ada"] && list.told(["Ada"])["group"] as? Bool == false, "picked herself she hears them")
+    }
+
+    @Test func onlyWhoIsAwakeIsCountedAndWrittenTo() async throws {
+        var ais = people("Ada", "Boris", "Cleo")
+        (ais[1].rests, ais[2].rests, ais[2].parent) = (true, true, "Ada")
+        let list = try await list(ais)
+        #expect(list.howManyHere(ais) == 1, "a helper that sleeps isn't taken off twice")
+        #expect(StatusIcon.whoIsConnected(ais) == "1 peer connected" && StatusIcon.whoIsConnected([ais[1]]) == nil)
+        #expect(PopoverView.idsToWrite(to: [], inAllRooms: true, visible: ais) == ["Ada"])
+        #expect(PopoverView.idsToWrite(to: ["Boris"], inAllRooms: true, visible: ais) == ["Boris"], "who is named is woken")
+    }
+
+    @Test func theFirstLookInAnotherRoomLetsNobodyGo() throws {
+        let list = AIList(store: try #require(UserDefaults(suiteName: "ai.xdive.who-hears-tests.\(UUID().uuidString)"))) { [service] in try await service.send($0) }
+        list.hears(["ai:t3:drew"])
+        list.go(to: .room("design"))
+        #expect(list.picked == ["ai:t3:drew"] && list.place == .room("design"))
+        list.go(to: .room("main"))
+        #expect(list.whoHears == .everybody)
+    }
+
+    @Test func whoeverSleepsHasTheSameWayOut() {
+        var ada = people("Ada")[0]
+        ada.on_call = false
+        #expect(!AIInList(key: "ai:Ada", actor: ada, face: "Ada").canBeTakenOut)
+        ada.rests = true
+        #expect(AIInList(key: "ai:Ada", actor: ada, face: "Ada").canBeTakenOut)
+    }
+
     @Test func twoWithTheSameShortNameAreToldApart() {
         let ais = people("Ada · one", "Ada · two", "Boris")
         #expect(TeammatesSelection.resolveMentionedActorIDs(in: "@Ada · two please", actors: ais) == ["Ada · two"])

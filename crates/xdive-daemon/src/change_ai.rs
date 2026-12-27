@@ -180,7 +180,9 @@ fn change(state: &DaemonState, req: &Map<String, Value>, client: Option<&str>, s
         if name.chars().count() > 40 || name.chars().any(char::is_control) {
             return Err("A name is at most 40 characters, on one line.".to_string());
         }
-        if who_is(rows, name).is_some_and(|other| other["id"] != id.as_str()) {
+        // An AI that names itself can have the name of one that rests: it goes on where that one left off.
+        let others: Vec<Value> = rows.iter().filter(|row| !itself || row["rests"] != true).cloned().collect();
+        if who_is(&others, name).is_some_and(|other| other["id"] != id.as_str()) {
             return Err(format!("Somebody here is called {name} already. Pick another name."));
         }
     }

@@ -111,6 +111,9 @@ public enum ActiveActors {
         return actor.is_idle_zombie == true
     }
 
+    /// Without those whose program is closed: they stand there because they were picked or pinned, and hear only what is said to them.
+    public static func awake(_ actors: [ActorSeen]) -> [ActorSeen] { actors.filter { $0.rests != true } }
+
     /// True when an agent is actively connected to the live xdive call (`present` / MCP / socket)
     /// rather than merely discovered passively on disk.
     public static func isOnCall(_ actor: ActorSeen, connectedNames: Set<String> = []) -> Bool {

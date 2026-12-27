@@ -2159,6 +2159,9 @@ const ONLY_NOW: [&str; 14] =
 struct CountedOn {
     key: String,
     row: Value,
+    /// Only because a group is open. A group is whoever is here in it, so nobody waits for one that is gone.
+    #[serde(default)]
+    in_a_group: bool,
 }
 
 impl CountedOn {
@@ -2167,12 +2170,23 @@ impl CountedOn {
         if let Some(row) = row.as_object_mut() {
             row.retain(|field, _| !ONLY_NOW.contains(&field.as_str()));
         }
-        Self { key: row["canonical_key"].as_str().or(row["id"].as_str()).unwrap_or("").to_string(), row }
+        Self { key: row["canonical_key"].as_str().or(row["id"].as_str()).unwrap_or("").to_string(), row, in_a_group: false }
+    }
+
+    /// The same one with the row it has now.
+    fn now(&self, row: &Value) -> Self {
+        Self { in_a_group: self.in_a_group, ..Self::of(row) }
+    }
+
+    /// The least a row needs for a chat of T3 that was pinned before anybody kept its last one.
+    fn row_of_t3(names: &[String]) -> Option<Value> {
+        let thread = names.iter().find_map(|name| name.strip_prefix("t3:"))?;
+        Some(json!({ "harness_kind": "turn", "room_id": "main", "thread_id": thread, "where": { "T3CODE_THREAD_ID": thread } }))
     }
 
     /// The row they are shown with while they have none of their own.
-    fn row_without_one(&self, who: Option<crate::identities::PeerIdentity>) -> Option<Value> {
-        let mut row = self.row.is_object().then(|| self.row.clone())?;
+    fn row_without_one(&self, who: Option<crate::identities::PeerIdentity>, names: impl FnOnce() -> Vec<String>) -> Option<Value> {
+        let mut row = if self.row.is_object() { self.row.clone() } else { who.as_ref().and_then(|_| Self::row_of_t3(&names()))? };
         if let Some(who) = who {
             crate::chats::is_who(&mut row, who);
         }
@@ -3499,7 +3513,7 @@ impl DaemonState {
             guard.picked.iter().chain(guard.chosen_before.iter().flat_map(|(_, chosen)| chosen)).cloned().collect()
         };
         let changed: Vec<(CountedOn, CountedOn)> =
-            known.into_iter().filter_map(|one| Some((self.row_of(&one, actors).map(CountedOn::of)?, one))).filter(|(is, was)| is != was).collect();
+            known.into_iter().filter_map(|one| Some((self.row_of(&one, actors).map(|row| one.now(row))?, one))).filter(|(is, was)| is != was).collect();
         if !changed.is_empty() {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             let InnerState { picked, chosen_before, .. } = &mut *guard;
@@ -3513,10 +3527,10 @@ impl DaemonState {
                 Self::each_once(chosen);
             }
             if *picked != before {
-                self.identities.save_counted_on("picked", picked);
+                self.save_picked(picked);
             }
             // The app shows whom they picked, and nobody pressed anything there.
-            let news = (Self::keys_of(picked) != Self::keys_of(&before)).then(|| json!({ "type": "picked:changed", "picked": Self::keys_of(picked) }));
+            let news = (Self::keys_of(picked) != Self::keys_of(&before)).then(|| json!({ "type": "picked:changed", "picked": Self::keys_they_count_on(picked) }));
             drop(guard);
             changed.iter().filter(|(is, was)| is.key != was.key).for_each(|(is, was)| self.lists_follow(&was.key, &is.key));
             news.map(|news| self.broadcast_ws(&news));
@@ -3524,13 +3538,13 @@ impl DaemonState {
         self.keep_the_pinned(actors);
         let (counted_on, kicked) = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            (guard.picked.iter().chain(&guard.pinned).cloned().collect::<Vec<_>>(), guard.kicked_actors.clone())
+            (guard.picked.iter().filter(|one| !one.in_a_group).chain(&guard.pinned).cloned().collect::<Vec<_>>(), guard.kicked_actors.clone())
         };
         for one in counted_on {
             if actors.iter().any(|row| row["canonical_key"] == one.key.as_str()) {
                 continue;
             }
-            let Some(mut row) = one.row_without_one(self.identities.get_identity(&one.key)) else { continue };
+            let Some(mut row) = one.row_without_one(self.identities.get_identity(&one.key), || self.identities.names_of(&one.key)) else { continue };
             // Its app says that it works again a moment before its program is here.
             let is_woken = self.title_resolver().at_work(&one.key) == Some(true);
             (row["at_work"], row["rests"]) = (json!(is_woken), json!(!is_woken));
@@ -3549,7 +3563,7 @@ impl DaemonState {
         };
         let mut pinned: Vec<CountedOn> = Vec::new();
         for key in keys {
-            let was = before.iter().chain(&picked).find(|one| one.key == key).cloned().unwrap_or(CountedOn { key, row: Value::Null });
+            let was = before.iter().chain(&picked).find(|one| one.key == key).map(|one| CountedOn { in_a_group: false, ..one.clone() }).unwrap_or(CountedOn { key, row: Value::Null, in_a_group: false });
             let is = self.row_of(&was, rows).map_or_else(|| was.clone(), CountedOn::of);
             if is.key != was.key {
                 self.lists_follow(&was.key, &is.key);
@@ -3578,7 +3592,7 @@ impl DaemonState {
         // Who only had a seat gets a lasting key later, on the same connection, and somebody else sits there next.
         let same = if key.starts_with("seat:") { by_connection().or_else(by_key) } else { by_key().or_else(|| by_connection().filter(|_| one.row.is_null())) };
         same.or_else(|| {
-            let who = who.as_ref().filter(|who| !who.call_name.is_empty())?;
+            let who = who.as_ref().filter(|who| !one.in_a_group && !who.call_name.is_empty())?;
             let has_the_name = |row: &&Value| row["only_seen"] != true && row["parent"].is_null() && row["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&who.call_name));
             let began = |row: &Value| self.identities.get_identity(row["canonical_key"].as_str()?).filter(|new| matches!(new.name_source.as_str(), "agent_claimed" | "user_renamed")).map(|new| new.created_at_ms);
             let later = rows.iter().filter(has_the_name).filter_map(|row| Some((began(row)?, row))).filter(|(at_ms, _)| *at_ms > who.created_at_ms);
@@ -3588,6 +3602,15 @@ impl DaemonState {
 
     fn keys_of(chosen: &[CountedOn]) -> Vec<&str> {
         chosen.iter().map(|one| one.key.as_str()).collect()
+    }
+
+    /// Without those that are only in the open group.
+    fn keys_they_count_on(chosen: &[CountedOn]) -> Vec<&str> {
+        chosen.iter().filter(|one| !one.in_a_group).map(|one| one.key.as_str()).collect()
+    }
+
+    fn save_picked(&self, picked: &[CountedOn]) {
+        self.identities.save_counted_on("picked", &picked.iter().filter(|one| !one.in_a_group).collect::<Vec<_>>());
     }
 
     fn each_once(chosen: &mut Vec<CountedOn>) {
@@ -4892,9 +4915,10 @@ impl DaemonState {
         guard.spawned_peers.values().find(is_it).cloned()
     }
 
-    /// The ids of all who stay. That of a chat is its lasting key.
+    /// The lasting keys of all whose names nobody else gets, however long they rest: who stays, and whom the person counts on.
     pub(crate) fn all_who_stay(&self) -> Vec<String> {
-        self.inner.read().unwrap_or_else(|e| e.into_inner()).spawned_peers.keys().cloned().collect()
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.spawned_peers.keys().chain(guard.picked.iter().chain(&guard.pinned).map(|one| &one.key)).cloned().collect()
     }
 
     pub fn stop_peer(&self, peer_id: &str) -> Result<Value, DaemonError> {
@@ -4904,6 +4928,9 @@ impl DaemonState {
         }
         let stays = self.who_stays(trimmed_id);
         let chat = self.chats.key_of(trimmed_id).or_else(|| stays.as_ref().map(|peer| peer.id.clone()));
+        let out = chat.as_deref().unwrap_or(trimmed_id);
+        let out = self.identities.resolve_alias(out).unwrap_or_else(|| out.to_string());
+        let was_pinned = self.unpin(|key| key == out);
         let (spawned_removed, listener_removed) = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.actor_roles.remove(trimmed_id);
@@ -4914,8 +4941,8 @@ impl DaemonState {
             // All connections of its chat go, not only this one.
             let before = guard.listeners.len();
             guard.listeners.retain(|client, _| client != trimmed_id && (chat.is_none() || self.chats.key_of(client) != chat));
-            self.unpick(&mut guard, |one| chat.as_ref() == Some(&one.key) || one.key == trimmed_id || one.row["id"] == trimmed_id);
-            (sr, guard.listeners.len() < before)
+            let counted_on = self.unpick(&mut guard, |one| chat.as_ref() == Some(&one.key) || one.key == trimmed_id || one.row["id"] == trimmed_id);
+            (sr || counted_on || was_pinned, guard.listeners.len() < before)
         };
         if let Some(peer) = stays {
             if let Some(wake) = &self.engines.wake_hearing {
@@ -4942,8 +4969,9 @@ impl DaemonState {
         }))
     }
 
-    /// Takes them out of the pick for good.
+    /// Takes them out of the pick for good. Their pins go with `unpin`, before anybody holds `inner`.
     fn unpick(&self, guard: &mut InnerState, is_gone: impl Fn(&CountedOn) -> bool) -> bool {
+        guard.pinned.retain(|one| !is_gone(one));
         let before = guard.picked.len();
         guard.picked.retain(|one| !is_gone(one));
         if guard.picked.len() == before {
@@ -4951,9 +4979,9 @@ impl DaemonState {
         }
         // The last one chosen went. What is said next was meant for them, not for everybody.
         if guard.picked.is_empty() {
-            guard.picked.push(CountedOn { key: crate::hub_ops::NOBODY.to_string(), row: Value::Null });
+            guard.picked.push(CountedOn { key: crate::hub_ops::NOBODY.to_string(), row: Value::Null, in_a_group: false });
         }
-        self.identities.save_counted_on("picked", &guard.picked);
+        self.save_picked(&guard.picked);
         true
     }
 
@@ -5151,7 +5179,7 @@ impl DaemonState {
         let mut evicted_listeners: Vec<String> = Vec::new();
         let mut evicted_handles: Vec<ActivePresentHandle> = Vec::new();
         let mut removed = false;
-        let (sorted_keys, persisted_snapshot) = {
+        let (sorted_keys, persisted_snapshot, out) = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             // Expand match set across all live listeners matching any target key.
             let mut changed = true;
@@ -5231,6 +5259,7 @@ impl DaemonState {
                     retained_entries.push(existing);
                 }
             }
+            let out = all_keys.clone();
             let is_chat = |key: &String| !key.starts_with("seat:");
             let mut sorted_keys: Vec<String> = all_keys.into_iter().filter(is_chat).collect();
             sorted_keys.sort();
@@ -5240,8 +5269,9 @@ impl DaemonState {
                 "kicked_at": now_iso_utc(),
             }));
             guard.kicked_actors = retained_entries;
-            (sorted_keys, guard.kicked_actors.clone())
+            (sorted_keys, guard.kicked_actors.clone(), out)
         };
+        removed |= self.unpin(|key| crate::hub_ops::normalize_kick_key(key).iter().any(|key| out.contains(key)));
 
         let disconnected_sockets = evicted_handles.len();
         #[cfg(unix)]
@@ -5645,6 +5675,7 @@ impl DaemonState {
                     .map(|sid| format!("session:{sid}"))
                     .or_else(|| r.get("id").and_then(|v| v.as_str()).map(String::from))
             })
+            .chain(self.all_who_stay())
             .collect();
 
         let mut seen_ids: HashSet<String> = HashSet::new();
@@ -8828,7 +8859,7 @@ impl DaemonState {
     /// By the ids they have now, and by their lasting keys, which the app's list knows them by.
     fn whom_they_picked(&self, guard: &InnerState) -> Value {
         let mut told = crate::hub_ops::targeted_actors_payload(&self.ids_now(guard, &guard.picked));
-        told["picked"] = json!(Self::keys_of(&guard.picked));
+        told["picked"] = json!(Self::keys_they_count_on(&guard.picked));
         told
     }
 
@@ -8847,20 +8878,23 @@ impl DaemonState {
             let has_row = |id: &&str| guard.listeners.get(*id).is_some_and(is_here) || guard.spawned_peers.contains_key(*id) || is_seen(id);
             let last = one.row["id"].as_str().filter(|id| is_its(id)).filter(has_row);
             let other = || guard.listeners.values().filter(|l| self.chats.key_of(&l.client).as_ref() == Some(&one.key) && is_here(l)).max_by(|a, b| (a.present > 0).cmp(&(b.present > 0)).then(a.active_s.total_cmp(&b.active_s)));
-            last.or_else(|| other().map(|l| l.client.as_str())).unwrap_or(&one.key).to_string()
+            last.or_else(|| other().map(|l| l.client.as_str())).or((!one.in_a_group).then_some(&one.key)).map(str::to_string)
         };
-        chosen.iter().map(id_now).collect()
+        let ids: Vec<String> = chosen.iter().filter_map(id_now).collect();
+        // The last one in the group went. No word for it is for everybody.
+        if ids.is_empty() && !chosen.is_empty() { vec![crate::hub_ops::NOBODY.to_string()] } else { ids }
     }
 
     /// These, as they are kept.
-    fn picked(&self, who: &[String]) -> Vec<CountedOn> {
+    fn picked(&self, who: &[String], in_a_group: bool) -> Vec<CountedOn> {
         let listed = if crate::hub_ops::is_somebody(who) { self.list_actors(None) } else { Value::Null };
         let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let pick = |id: &String| {
             let is = crate::chats::who_is(rows, id).map(CountedOn::of);
             let key = is.as_ref().map(|is| is.key.clone()).or_else(|| self.chats.key_of(id)).or_else(|| self.identities.resolve_alias(id)).unwrap_or_else(|| id.clone());
-            guard.picked.iter().find(|one| one.key == key).cloned().or(is).unwrap_or(CountedOn { key, row: Value::Null })
+            let one = guard.picked.iter().find(|one| one.key == key).cloned().or(is).unwrap_or(CountedOn { key, row: Value::Null, in_a_group });
+            CountedOn { in_a_group: in_a_group && one.key != crate::hub_ops::NOBODY, ..one }
         };
         let mut picked = who.iter().map(pick).collect();
         Self::each_once(&mut picked);
@@ -8876,10 +8910,11 @@ impl DaemonState {
         if allowed.is_empty() && (is_for_nobody || !cleaned.is_empty()) {
             allowed.push(crate::hub_ops::NOBODY.to_string());
         }
-        let picked = self.picked(&allowed);
+        let picked = self.picked(&allowed, req.get("group") == Some(&Value::Bool(true)));
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if Self::keys_of(&guard.picked) != Self::keys_of(&picked) {
-            self.identities.save_counted_on("picked", &picked);
+        let whom = |chosen: &[CountedOn]| chosen.iter().map(|one| (one.key.clone(), one.in_a_group)).collect::<Vec<_>>();
+        if whom(&guard.picked) != whom(&picked) {
+            self.save_picked(&picked);
             let before = std::mem::replace(&mut guard.picked, picked);
             guard.chosen_before.retain(|(until, _)| until.elapsed() < std::time::Duration::from_secs(600));
             guard.chosen_before.push((Instant::now(), before));
@@ -8889,10 +8924,10 @@ impl DaemonState {
 
     /// From `then` on they talk with these. Whatever they have clicked since counts more.
     pub(crate) fn talks_with(&self, who: &[String], then: Instant) -> bool {
-        let picked = self.picked(who);
+        let picked = self.picked(who, false);
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if guard.chosen_before.last().is_some_and(|(until, _)| *until > then) { return false; }
-        self.identities.save_counted_on("picked", &picked);
+        self.save_picked(&picked);
         let before = std::mem::replace(&mut guard.picked, picked);
         guard.chosen_before.push((then, before));
         true

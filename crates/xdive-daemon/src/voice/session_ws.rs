@@ -689,6 +689,13 @@ fn rollback_active_speculative_epochs(
     out
 }
 
+/// What the app is told anew for: who is there, what they are called, and how they are right now. Not what they work on, which
+/// changes every two seconds, so that a face under the pointer never flickers.
+fn what_counts_as_a_change(actors: &Value) -> Value {
+    let of = |row: &Value| ["id", "name", "status", "speaking", "rests", "at_work"].map(|field| row[field].clone());
+    actors.as_array().into_iter().flatten().map(|row| json!(of(row))).collect()
+}
+
 fn build_agents_payload(actors: &Value) -> Value {
     let arr = actors
         .as_array()
@@ -1330,33 +1337,16 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     let actors_poll_handle = thread::Builder::new()
         .name("xdive-session-actors-poll".to_string())
         .spawn(move || {
-            let mut last_json = String::new();
+            let mut last_shown = Value::Null;
             while !stop_actors_poll_bg.load(Ordering::Acquire) {
                 thread::park_timeout(Duration::from_millis(2500)); // the end of the session wakes it
                 if stop_actors_poll_bg.load(Ordering::Acquire) {
                     return;
                 }
                 let actors = state_actors_poll.list_actors(None)["actors"].clone();
-                // Compare structural identity (id, name, status, speaking) only so hovering an
-                // agent chip in SwiftUI never flickers when `working_on` ticks every 2 seconds!
-                let fingerprint: Vec<(String, String, String, bool)> = actors
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|a| {
-                                (
-                                    a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                                    a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                                    a.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                                    a.get("speaking").and_then(|v| v.as_bool()).unwrap_or(false),
-                                )
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let serialized = serde_json::to_string(&fingerprint).unwrap_or_default();
-                if serialized != last_json {
-                    last_json = serialized;
+                let shown = what_counts_as_a_change(&actors);
+                if shown != last_shown {
+                    last_shown = shown;
                     send_envelope(
                         &tx_actors_poll,
                         "actors.updated",
@@ -6742,5 +6732,13 @@ mod tests {
             assert_eq!(says, Some(json!({ "label": "Listening", "detail": why })));
             assert!(told.is_empty(), "{told:?}");
         }
+    }
+
+    #[test]
+    fn falling_asleep_and_waking_up_is_told_and_what_somebody_works_on_is_not() {
+        let row = |rests: bool, at_work: bool, on: &str| what_counts_as_a_change(&json!([{ "id": "t3:drew", "name": "Drew", "status": "idle", "speaking": false, "rests": rests, "at_work": at_work, "working_on": on }]));
+        assert_ne!(row(true, false, ""), row(false, true, ""));
+        assert_ne!(row(false, false, ""), row(false, true, ""));
+        assert_eq!(row(false, true, "a"), row(false, true, "b"));
     }
 }

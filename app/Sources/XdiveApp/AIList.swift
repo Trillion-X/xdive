@@ -315,6 +315,10 @@ enum WhoHears: Equatable {
     /// What each AI is called, also those that have gone.
     private var called: [String: String] = [:]
     @Published private var present: [String] = []
+    /// Those of them whose program is closed.
+    @Published private var resting: Set<String> = []
+    /// The first `go(to:)` only says where they are.
+    private var hasPlace = false
     /// The service's ids of groups made here, by the id they had until it answered.
     private var realIDs: [String: String] = [:]
     private var line: Task<Void, Never>?
@@ -383,6 +387,8 @@ enum WhoHears: Equatable {
         let started = Dictionary(ais.compactMap { one in
             one.actor.parent.map { (one.key, "ai:" + $0) }
         }.filter { $0.0 != $0.1 && here.contains($0.1) }, uniquingKeysWith: { first, _ in first })
+        let asleep = Self.resting(ais)
+        if resting != asleep { resting = asleep }
         let isOtherwise = started != starters
         starters = started
         guard next != present else {
@@ -396,10 +402,12 @@ enum WhoHears: Equatable {
     }
 
     func go(to next: Place) {
+        let isFirst = !hasPlace
+        hasPlace = true
         guard place != next else { return }
         place = next
         endAll()
-        letGo()
+        if !isFirst { letGo() }
         draw()
         ask()
     }
@@ -889,24 +897,45 @@ enum WhoHears: Equatable {
     /// By their keys. Nobody, when everybody hears you, and when nobody who was chosen is here.
     var hearers: [String] { hearers(among: Set(present)) }
 
-    func hearers(among here: Set<String>) -> [String] {
+    /// A group is whoever is awake in it. One that sleeps hears only when it was picked itself.
+    func hearers(among here: Set<String>, resting: Set<String>? = nil) -> [String] {
         guard picked.isEmpty else { return picked.filter(here.contains) }
-        return inside.map { self.here(in: $0, among: here) } ?? []
+        return inside.map { self.here(in: $0, among: here.subtracting(resting ?? self.resting)) } ?? []
     }
+
+    private static func resting(_ ais: [(key: String, actor: ActorSeen)]) -> Set<String> { Set(ais.filter { $0.actor.rests == true }.map(\.key)) }
+
+    /// What the service is told. `ids` are those who are here. Whoever was picked and isn't goes by the key that stays, so that it hears them
+    /// as soon as it's back.
+    func told(_ ids: [String]) -> [String: Any] {
+        let away = picked.filter { !present.contains($0) }.map(Self.lastingKey)
+        let all = ids + away.filter { !ids.contains($0) }
+        var isGroup = false
+        if case .group = whoHears { isGroup = true }
+        return PopoverView.syncTargetedActorsPayload(all, nobody: all.isEmpty && whoHears != .everybody, group: isGroup)
+    }
+
+    /// The same without a list on the screen that knows their ids.
+    var told: [String: Any] { told(hearers.map(Self.lastingKey)) }
+
+    private static func lastingKey(_ key: String) -> String { String(key.dropFirst("ai:".count)) }
 
     /// The same by the ids of those who are here at this very moment. Nil when it is for somebody and none of them is.
     func ids(among actors: [ActorSeen]) -> [String]? {
         guard whoHears != .everybody else { return [] }
         let ais = Self.keyed(actors)
-        let hear = Set(hearers(among: Set(ais.map(\.key))))
+        let hear = Set(hearers(among: Set(ais.map(\.key)), resting: Self.resting(ais)))
         let ids = ais.filter { hear.contains($0.key) }.map(\.actor.id)
         return ids.isEmpty ? nil : ids
     }
 
+    /// As many as one sees awake.
+    func howManyHere(_ visible: [ActorSeen]) -> Int { max(0, ActiveActors.awake(visible).count - helpersHere) }
+
     /// Helpers that stand with the AI that started them, so nobody sees them as one more.
     var helpersHere: Int {
         let alone = Set(arrangement.rows.filter(standsAlone).map(\.key))
-        return present.filter { starters[$0] != nil && !alone.contains($0) }.count
+        return present.filter { starters[$0] != nil && !alone.contains($0) && !resting.contains($0) }.count
     }
 
     /// An AI, and not a helper beside the one that started it, however far down.
@@ -973,7 +1002,7 @@ enum WhoHears: Equatable {
         if keys.isEmpty { return letGo() }
         // Somebody who isn't in the open group stands outside of it.
         if let group = inside, !Set(keys).isSubset(of: arrangement.inside(group).map(\.key)) { inside = nil }
-        picked = inside.map { Set(here(in: $0)) == Set(keys) } == true ? [] : keys
+        picked = inside.map { Set(here(in: $0, among: Set(present).subtracting(resting))) == Set(keys) } == true ? [] : keys
     }
 
     /// While you still talk: whoever you called out loud listens already, and you see it before the sentence is over.

@@ -400,7 +400,8 @@ import Testing
         }
         #expect(try await starts(keeping: ["t3:ada"]).list.picked == ["ai:t3:ada"], "she may still be asleep, or not here yet")
         #expect(try await starts(keeping: []).list.whoHears == .everybody)
-        #expect(try await starts(keeping: ["t3:ada"], pressing: "ai:kai").list.picked == ["ai:kai"], "what they press counts more")
+        let pressed = try await starts(keeping: ["t3:ada"], pressing: "ai:kai")
+        #expect(pressed.list.picked == ["ai:kai"] && pressed.told.last == ["kai"], "what they press counts more, and the service hears of it")
         let gone = try await starts(keeping: ["nobody"])
         #expect(gone.list.whoHears == .everybody && Set(gone.told) == [[]], "the list says everybody, and so does the service")
     }

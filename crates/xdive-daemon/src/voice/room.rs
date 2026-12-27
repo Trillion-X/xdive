@@ -77,8 +77,9 @@ impl Room {
     }
 }
 
-fn last_at_work_first(rows: &[Value]) -> Vec<String> {
-    let mut rows: Vec<&Value> = rows.iter().collect();
+/// Everybody, for words that name nobody. One that rests is only among them when it is one of `chosen`.
+fn last_at_work_first(rows: &[Value], chosen: &[String]) -> Vec<String> {
+    let mut rows: Vec<&Value> = rows.iter().filter(|row| row["rests"] != true || chosen.iter().any(|one| row["id"] == one.as_str())).collect();
     rows.sort_by(|a, b| a["idle_s"].as_f64().unwrap_or(f64::MAX).total_cmp(&b["idle_s"].as_f64().unwrap_or(f64::MAX)));
     rows.iter().filter_map(|row| row["id"].as_str().map(String::from)).collect()
 }
@@ -130,7 +131,7 @@ impl DaemonState {
         if here.iter().any(|who| who == crate::hub_ops::NOBODY) { return Takers { who: here.clone(), room: here, ..Default::default() }; }
         // "Everybody, stop" is for more than the one they talk with, or for more than nobody. "Everybody knows that" is not.
         let all = is("broadcast") && (here.len() > 1 || route["reason"] == "everybody_called_out_loud");
-        let mut who = self.newest_first(if here.is_empty() || (all && here.len() == 1) { last_at_work_first(rows) } else { here.clone() });
+        let mut who = self.newest_first(if here.is_empty() || (all && here.len() == 1) { last_at_work_first(rows, &here) } else { here.clone() });
         if all {
             who.truncate(3);
         } else if !here.is_empty() {
@@ -194,7 +195,7 @@ impl DaemonState {
         let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
         let mut takers = self.takers(rows, room, self.spoken_route(rows, words, None).as_ref());
         if !crate::hub_ops::is_somebody(&takers.who) {
-            takers.who = self.newest_first(if room.is_empty() { last_at_work_first(rows) } else { room.to_vec() });
+            takers.who = self.newest_first(if room.is_empty() { last_at_work_first(rows, room) } else { room.to_vec() });
             takers.who.truncate(1);
         }
         takers
@@ -301,6 +302,23 @@ mod tests {
             assert_eq!(state.takers(&one, &[], None).who, [one[0]["id"].as_str().unwrap()], "the only AI there is");
             assert_eq!(state.who_takes(&[], "Any news?").who.len(), 1, "but what they dictated and sent is for somebody");
             assert_eq!(takes(ids), ids[4..], "without a name whoever they talked with last goes on listening");
+        });
+    }
+
+    #[test]
+    fn whoever_rests_hears_only_when_picked_or_called() {
+        with_five(|state, ids| {
+            let mut rows = state.list_actors(None)["actors"].as_array().unwrap().clone();
+            rows.retain(|row| ids[..2].iter().any(|id| row["id"] == id.as_str()));
+            let sleeps = |who: &[String]| rows.iter().cloned().map(|mut row| { if who.iter().any(|id| row["id"] == id.as_str()) { row["rests"] = json!(true); } row }).collect::<Vec<_>>();
+            let (one, both) = (sleeps(&ids[1..2]), sleeps(ids));
+            assert_eq!(state.takers(&one, &[], None).who, ids[..1], "the only one awake has it");
+            assert!(state.takers(&both, &[], None).who.is_empty(), "a sentence for somebody in the room wakes nobody");
+            let all = json!({ "kind": "broadcast", "reason": "everybody_called_out_loud" });
+            assert_eq!(state.takers(&one, &[], Some(&all)).who, ids[..1], "everybody is who is awake");
+            assert_eq!(state.takers(&both, &ids[1..2], None).who, ids[1..2], "picked");
+            assert_eq!(state.takers(&both, &ids[1..2], Some(&all)).who, ids[1..2], "picked, and nobody else is woken");
+            assert_eq!(state.takers(&both, &[], Some(&json!({ "kind": "addressed", "targets": [{ "id": ids[1] }] }))).who, ids[1..2], "called");
         });
     }
 

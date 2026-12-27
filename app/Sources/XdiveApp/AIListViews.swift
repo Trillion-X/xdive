@@ -59,8 +59,8 @@ struct AIMenu: View {
         if let view = hands.viewSurface { Button { view(ai.actor) } label: { Label("View live surface", systemImage: "rectangle.inset.filled.on.rectangle") } }
         if let viewAll = hands.viewAllSurfaces { Button(action: viewAll) { Label("View all surfaces", systemImage: "square.grid.2x2") } }
         if let drop = hands.dropNote { Button { drop(ai.actor) } label: { Label("Drop note…", systemImage: "tray.and.arrow.down") } }
-        if !ai.isOnCall, let invite = hands.invite { Button { invite(ai.actor) } label: { Label("Invite to call", systemImage: "person.badge.plus") } }
-        if ai.isOnCall, let leave = hands.leave { Button(role: .destructive) { leave(ai.actor) } label: { Label("Kick from call", systemImage: "phone.down") } }
+        if !ai.canBeTakenOut, let invite = hands.invite { Button { invite(ai.actor) } label: { Label("Invite to call", systemImage: "person.badge.plus") } }
+        if ai.canBeTakenOut, let leave = hands.leave { Button(role: .destructive) { leave(ai.actor) } label: { Label("Kick from call", systemImage: "phone.down") } }
     }
 
     @ViewBuilder private var itself: some View {

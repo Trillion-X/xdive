@@ -57,6 +57,9 @@ struct AIInList: Identifiable, Equatable {
         return rows.label == nil ? nil : rows.title
     }
 
+    /// One that sleeps has the same way out as one on the call.
+    var canBeTakenOut: Bool { isOnCall || actor.rests == true }
+
     /// Nothing goes on there, as far as anybody can tell. One whose program is closed sleeps when it is picked, too, and opens its eyes as soon
     /// as it hears them.
     var rests: Bool { !actor.speaking && !needs && (actor.rests == true ? !hears : actor.atWork == false && !isPicked) }

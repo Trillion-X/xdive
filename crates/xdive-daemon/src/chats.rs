@@ -1596,6 +1596,112 @@ mod tests {
         assert_eq!(state.targeted_actor_ids_snapshot(), ["t3:thread-5"], "also while that one is away");
     }
 
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("xdive-chats-{name}-{}-{}", std::process::id(), now_epoch_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn row_of_key(state: &DaemonState, key: &str) -> Option<Value> {
+        list(state).into_iter().find(|row| row["canonical_key"] == key)
+    }
+
+    #[test]
+    fn a_new_chat_that_calls_itself_like_one_that_rests_is_picked_and_pinned() {
+        t3_is_installed();
+        let state = state_in(&folder("goes-on"));
+        let [drew, new] = ["mcp_rust_1a_900851", "mcp_rust_1b_900852"];
+        let names_itself = |client: &str| crate::socket::dispatch_op(&state, "change_ai", json!({ "name": "Drew" }).as_object().unwrap(), Some(client), None);
+        connect(&state, drew, t3("thread-1", "s1"));
+        names_itself(drew).unwrap();
+        connect(&state, new, t3("thread-2", "s2"));
+        state.identities().began("t3:thread-1", 1_000);
+        pick(&state, &[drew]);
+        organize(&state, "lists_pin", json!({ "row": "ai:t3:thread-1" }));
+        assert!(names_itself(new).is_err(), "Drew is here");
+        state.leave_the_list(drew);
+        assert_eq!(row_of_key(&state, "t3:thread-1").unwrap()["rests"], true);
+        names_itself(new).unwrap();
+        let rows = list(&state);
+        assert_eq!((rows.len(), &rows[0]["name"], state.targeted_actor_ids_snapshot()), (1, &json!("Drew"), vec![new.to_string()]), "{rows:?}");
+        assert_eq!(state.pinned_in_lists().unwrap(), ["t3:thread-2"]);
+    }
+
+    #[test]
+    fn a_pinned_chat_that_was_never_seen_here_rests_there() {
+        t3_is_installed();
+        let state = state_in(&folder("never-seen"));
+        state.identities().resolve_or_assign(ResolveIdentityReq { canonical_key: "session:s1".into(), explicit_name: Some("Isla".into()), ..Default::default() }).unwrap();
+        state.identities().register_alias("session:s1", "t3:thread-1", "chat").unwrap();
+        organize(&state, "lists_pin", json!({ "row": "ai:session:s1", "present": ["ai:session:s1"] }));
+        let rows = list(&state);
+        assert_eq!((rows.len(), &rows[0]["name"], &rows[0]["rests"]), (1, &json!("Isla"), &json!(true)), "{rows:?}");
+        assert_eq!(state.resolve_actor_where("session:s1").2["T3CODE_THREAD_ID"], "thread-1", "it can be woken");
+    }
+
+    #[test]
+    fn nobody_else_gets_the_name_of_one_they_count_on() {
+        t3_is_installed();
+        let state = state_in(&folder("name-stays"));
+        let [picked, pinned, other] = ["mcp_rust_1a_900861", "mcp_rust_1b_900862", "mcp_rust_1c_900863"];
+        for (client, thread) in [(picked, "thread-1"), (pinned, "thread-2"), (other, "thread-3")] { connect(&state, client, t3(thread, thread)); }
+        pick(&state, &[picked]);
+        organize(&state, "lists_pin", json!({ "row": "ai:t3:thread-2" }));
+        list(&state);
+        for client in [picked, pinned, other] { state.leave_the_list(client); }
+        let stays = state.all_who_stay();
+        assert!(["t3:thread-1", "t3:thread-2"].iter().all(|key| stays.contains(&key.to_string())) && !stays.contains(&"t3:thread-3".to_string()), "{stays:?}");
+        // Two weeks later a name is free again, and the one they like is hers.
+        let isla = row_of_key(&state, "t3:thread-2").unwrap()["name"].clone();
+        state.identities().was_seen("t3:thread-2", now_epoch_ms() - 15 * 86_400_000);
+        let new = |live_keys: Vec<String>, key: &str| state.identities().resolve_or_assign(ResolveIdentityReq { canonical_key: key.into(), favorites: vec![serde_json::from_value(json!({ "name": isla })).unwrap()], live_keys, ..Default::default() }).unwrap().call_name;
+        assert_ne!(json!(new(stays, "t3:thread-4")), isla);
+        assert_eq!(json!(new(Vec::new(), "t3:thread-5")), isla, "that is what kept it");
+    }
+
+    #[test]
+    fn a_pinned_chat_that_was_taken_out_is_gone() {
+        t3_is_installed();
+        let dir = folder("taken-out");
+        for (way, rests) in [("stop", true), ("stop", false), ("kick", true), ("kick", false)] {
+            let dir = dir.join(format!("{way}-{rests}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let state = state_in(&dir);
+            connect(&state, "mcp_rust_1a_900871", t3("thread-1", "s1"));
+            organize(&state, "lists_pin", json!({ "row": "ai:t3:thread-1" }));
+            list(&state);
+            if rests { state.leave_the_list("mcp_rust_1a_900871"); }
+            let id = list(&state)[0]["id"].as_str().unwrap().to_string();
+            // In another room it was pinned under the name it had before, and nobody has looked there since.
+            state.identities().register_alias("t3:thread-1", "session:before", "chat").unwrap();
+            organize(&state, "lists_pin", json!({ "room": "design", "row": "ai:session:before", "present": ["ai:session:before"] }));
+            let done = if way == "stop" { state.stop_peer(&id).unwrap() } else { state.kick_actor(json!({ "actor_id": id }).as_object().unwrap()) };
+            assert_eq!((&done["removed"], list(&state).len(), state.pinned_in_lists()), (&json!(true), 0, Some(Vec::new())), "{way}, rests: {rests}");
+        }
+    }
+
+    #[test]
+    fn a_chat_that_ends_in_an_open_group_is_gone_and_not_woken() {
+        t3_is_installed();
+        let dir = folder("group");
+        let state = state_in(&dir);
+        let three = ["mcp_rust_1a_900881", "mcp_rust_1b_900882", "mcp_rust_1c_900883"];
+        for (client, thread) in three.iter().zip(["thread-1", "thread-2", "thread-3"]) { connect(&state, client, t3(thread, thread)); }
+        organize(&state, "lists_pin", json!({ "row": "ai:t3:thread-3" }));
+        let told = organize(&state, "set_targeted_actors", json!({ "targeted_actor_ids": three, "group": true }));
+        assert_eq!((&told["targeted_actor_ids"], &told["picked"]), (&json!(three), &json!([])));
+        list(&state);
+        state.leave_the_list(three[0]);
+        assert_eq!((list(&state).len(), state.targeted_actor_ids_snapshot()), (2, vec![three[1].to_string(), three[2].to_string()]));
+        state.leave_the_list(three[2]);
+        assert_eq!(row_of_key(&state, "t3:thread-3").unwrap()["rests"], true, "who is pinned stays");
+        assert_eq!(state.targeted_actor_ids_snapshot(), [three[1]], "but a line to the group doesn't wake it");
+        state.leave_the_list(three[1]);
+        list(&state);
+        assert_eq!(state.targeted_actor_ids_snapshot(), ["nobody"], "never everybody");
+        assert!(state_in(&dir).targeted_actor_ids_snapshot().is_empty(), "a group isn't kept");
+    }
+
     #[test]
     fn a_picked_chat_that_was_kicked_is_gone_for_good() {
         t3_is_installed();

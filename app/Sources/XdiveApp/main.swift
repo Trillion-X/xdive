@@ -1391,9 +1391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }()
             b.toolTip = "xdive · \(liveStatus)\(speakerSuffix)"
             b.setAccessibilityLabel("xdive\(word). \(liveStatus)\(speakerSuffix)")
-        } else if !state.actors.isEmpty {
-            let count = state.actors.count
-            let actorSummary = count == 1 ? "1 peer connected" : "\(count) peers connected"
+        } else if let actorSummary = StatusIcon.whoIsConnected(state.actors) {
             b.toolTip = "xdive · \(actorSummary)\(speakerSuffix)"
             b.setAccessibilityLabel("xdive\(word). \(actorSummary)\(speakerSuffix)")
         } else {
@@ -1757,6 +1755,12 @@ enum StatusIcon {
     static func hasPendingIndicator(pendingDecisionsCount: Int) -> Bool {
         _ = pendingDecisionsCount
         return false
+    }
+
+    /// Nil while nobody is awake.
+    static func whoIsConnected(_ actors: [ActorSeen]) -> String? {
+        let count = ActiveActors.awake(actors).count
+        return count == 0 ? nil : count == 1 ? "1 peer connected" : "\(count) peers connected"
     }
 
     static func pendingTooltip(peerName: String, pendingCount: Int) -> String {

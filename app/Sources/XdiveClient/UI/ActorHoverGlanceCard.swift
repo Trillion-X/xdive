@@ -1762,7 +1762,7 @@ public struct ActorHoverGlanceCard: View {
                     }
                 )
 
-                if onCall {
+                if onCall || actor.rests == true {
                     if let onLeave {
                         ScreenLookTactileButton(
                             title: "Kick",

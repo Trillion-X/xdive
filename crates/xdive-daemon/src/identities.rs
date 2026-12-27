@@ -852,6 +852,20 @@ impl IdentityStore {
         Self::read_identity_locked(&conn, &ck).ok().flatten()
     }
 
+    /// Every name a chat goes by, its lasting key first.
+    pub fn names_of(&self, key: &str) -> Vec<String> {
+        let mut names = vec![key.to_string()];
+        let Ok(conn) = self.conn.lock() else { return names };
+        let _ = conn.prepare("SELECT alias_key FROM peer_identity_aliases WHERE canonical_key = ?1 ORDER BY alias_key").and_then(|stmt| {
+            stmt.bind_text(1, key)?;
+            while stmt.step()? {
+                names.push(stmt.col_text(0));
+            }
+            Ok(())
+        });
+        names
+    }
+
     /// All of it or nothing.
     fn together<T>(conn: &SqliteConn, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         conn.exec_batch("BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON;")?;
@@ -1619,6 +1633,12 @@ impl IdentityStore {
     #[cfg(test)]
     pub(crate) fn began(&self, key: &str, at_ms: i64) {
         self.conn.lock().unwrap().exec_batch(&format!("UPDATE peer_identities SET created_at_ms = {at_ms} WHERE canonical_key = '{key}'")).unwrap();
+    }
+
+    /// Says when a chat was last there, for a test that can't wait for the clock.
+    #[cfg(test)]
+    pub(crate) fn was_seen(&self, key: &str, at_ms: i64) {
+        self.conn.lock().unwrap().exec_batch(&format!("UPDATE peer_identities SET last_seen_at_ms = {at_ms} WHERE canonical_key = '{key}'")).unwrap();
     }
 
     /// Whom the person counts on, in their order. `how`: "picked" or "pinned".

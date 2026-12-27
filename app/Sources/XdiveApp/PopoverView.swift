@@ -616,18 +616,25 @@ struct PopoverView: View {
     }
 
     /// An empty list is everybody. `nobody` is a group nobody is in, so that no word for it goes to everybody.
-    static func syncTargetedActorsPayload(_ ids: [String], nobody: Bool = false) -> [String: Any] {
+    /// `group` is whoever is here in an open group, so nobody waits for one that goes.
+    static func syncTargetedActorsPayload(_ ids: [String], nobody: Bool = false, group: Bool = false) -> [String: Any] {
         [
             "op": "set_targeted_actors",
             "targeted_actor_ids": ids,
             "nobody": nobody,
+            "group": group,
         ]
+    }
+
+    /// "All rooms" is everybody who is awake in them. A line for nobody in particular wakes nobody.
+    static func idsToWrite(to named: [String], inAllRooms: Bool, visible: [ActorSeen]) -> [String] {
+        named.isEmpty && inAllRooms ? ActiveActors.awake(visible).map(\.id) : named
     }
 
     private func syncTargetedActorsToBrain(_ ids: [String]) {
         let socketPath = state.controlSocketPath
         let send = state.controlSocketSend
-        let payload = Self.syncTargetedActorsPayload(ids, nobody: ids.isEmpty && aiList.whoHears != .everybody)
+        let payload = aiList.told(ids)
         Task {
             _ = try? await send(socketPath, payload, 4.0)
         }
@@ -765,7 +772,8 @@ struct PopoverView: View {
         withAnimation(Theme.Motion.snappy) { aiList.letGo(of: AIList.key(of: actor)) }
         Task { @MainActor in
             let removed = await state.stopPeer(peerID: actor.id)
-            if !removed {
+            // Who sleeps is on no call. The service would keep it out for good.
+            if !removed, actor.rests != true {
                 state.leaveCall(for: actor)
             }
         }
@@ -1495,7 +1503,7 @@ struct PopoverView: View {
     @ViewBuilder
     private var roomHeaderTitle: some View {
         // As many as one sees: helpers stand with the AI that started them.
-        let visibleCount = max(0, liveAgents.visible.count - aiList.helpersHere)
+        let visibleCount = aiList.howManyHere(liveAgents.visible)
         let room = state.showsAllRooms ? "All rooms" : state.activeRoomDisplayName
         let titleText = visibleCount == 0 ? room : "\(room) · \(visibleCount) here"
         ScreenLookTactileButton(title: titleText, variant: .subtle, isOpen: showRoomSwitcherCard, opensMenu: true, truncates: true) {
@@ -1514,7 +1522,7 @@ struct PopoverView: View {
     @ViewBuilder
     var roomSwitcherCard: some View {
         let roomsList = state.rooms.isEmpty
-            ? [RoomSummary(id: "main", name: "Main", peerCount: liveAgents.visible.count, shared: state.surfaceShare.isLive)]
+            ? [RoomSummary(id: "main", name: "Main", peerCount: ActiveActors.awake(liveAgents.visible).count, shared: state.surfaceShare.isLive)]
             : state.rooms
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -2101,7 +2109,7 @@ struct PopoverView: View {
             visibleActors: visible
         )
         // Without a name the service means the room it is in.
-        let targetIDs = named.isEmpty && state.showsAllRooms ? visible.map(\.id) : named
+        let targetIDs = Self.idsToWrite(to: named, inAllRooms: state.showsAllRooms, visible: visible)
         if !targetIDs.isEmpty {
             let visibleByID = Set(visible.map(\.id))
             if let missingID = targetIDs.first(where: { !visibleByID.contains($0) }) {

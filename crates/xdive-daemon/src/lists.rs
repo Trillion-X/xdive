@@ -139,6 +139,35 @@ impl DaemonState {
         Some(keys.map(|key| self.identities().resolve_alias(key).unwrap_or_else(|| key.to_string())).collect())
     }
 
+    /// Whoever the person takes out is no longer pinned in any list. Says whether anybody was. Nobody who holds `inner` may ask.
+    pub(crate) fn unpin(&self, is_out: impl Fn(&str) -> bool) -> bool {
+        let mut held = self.lists.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_none() && !self.data_dir_resolved().join(FILE).exists() {
+            return false;
+        }
+        let Ok(open) = opened(self, &mut held) else { return false };
+        let same = same_ai(self);
+        let (by, whose) = (who(self, None, &Value::Null), whose(self, None));
+        let mut was_pinned = false;
+        for list in open.lists.lists() {
+            let id = list["id"].as_str().unwrap_or_default();
+            // A list nobody opened since may still have the name the chat had before.
+            let is_gone = |key: &str| is_out(key) || self.identities().resolve_alias(key).is_some_and(|now| is_out(&now));
+            let is_its = |row: &Value| row["pinned"] == true && row["key"].as_str().and_then(|key| key.strip_prefix("ai:")).is_some_and(is_gone);
+            let rows: Vec<Value> = open.lists.show(id, &[], &same).into_iter().filter(is_its).map(|row| row["id"].clone()).collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let ask = Ask { list: id, by: &by, whose: &whose, present: &[], same: &same, label: "AIs", room: list["room"].as_str() };
+            match open.lists.change("pin", &json!({ "rows": rows, "pinned": false }), &ask) {
+                Ok(changed) => tell(self, &changed),
+                Err(problem) => eprintln!("xdive-daemon: somebody who was taken out stays pinned: {problem}"),
+            }
+            was_pinned = true;
+        }
+        was_pinned
+    }
+
     /// A chat that had only a seat told its name, or somebody took the place of one that rests: their places go along. No alias says so, so
     /// the key they had does.
     pub(crate) fn lists_follow(&self, before: &str, key: &str) {

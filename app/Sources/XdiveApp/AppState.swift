@@ -2917,11 +2917,15 @@ final class AppState: ObservableObject {
     /// Whoever was picked when xdive closed is still picked: the service keeps them. What they have pressed since counts more.
     @MainActor private func bringBackWhomTheyPicked() async {
         func isUntouched() -> Bool { aiList.whoHears == .everybody && !aiList.wasPressed(within: .infinity) }
-        guard isUntouched(), let kept = try? await controlSocketSend(controlSocketPath, ["op": "get_targeted_actors"], 4.0), isUntouched() else { return }
-        let keys = Self.inList(kept["picked"])
-        guard keys == ["ai:nobody"] else { return keys.isEmpty ? () : aiList.hears(keys) }
-        // Whoever they had picked is gone for good. The list begins with everybody, so that is who hears them.
-        _ = try? await controlSocketSend(controlSocketPath, PopoverView.syncTargetedActorsPayload([]), 4.0)
+        func tellsOurs() async { _ = try? await controlSocketSend(controlSocketPath, aiList.told, 4.0) }
+        // It may have been away when they pressed.
+        guard isUntouched() else { return await tellsOurs() }
+        guard let kept = try? await controlSocketSend(controlSocketPath, ["op": "get_targeted_actors"], 4.0) else { return }
+        guard isUntouched() else { return await tellsOurs() }
+        let keys = Self.inList(kept["picked"]), isGroup = keys.isEmpty && (kept["targeted_actor_ids"] as? [String])?.isEmpty == false
+        guard keys == ["ai:nobody"] || isGroup else { return keys.isEmpty ? () : aiList.hears(keys) }
+        // Whoever they had picked is gone for good, or it was a group. The list begins with everybody, so that is who hears them.
+        await tellsOurs()
     }
 
     /// Those whom the service names, the way the list of AIs knows them.
