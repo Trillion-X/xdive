@@ -2864,6 +2864,21 @@ impl DaemonState {
         })
     }
 
+    /// The app checks this even when a writer has stopped answering.
+    pub(crate) fn listener_count_within(&self, limit: std::time::Duration) -> Option<usize> {
+        let start = Instant::now();
+        loop {
+            match self.inner.try_read() {
+                Ok(state) => return Some(state.listeners.len()),
+                Err(std::sync::TryLockError::Poisoned(_)) => return None,
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            let left = limit.saturating_sub(start.elapsed());
+            if left.is_zero() { return None; }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
+        }
+    }
+
     pub fn health_payload(&self) -> Value {
         json!({
             "ok": true,
@@ -10302,6 +10317,36 @@ mod unit_tests {
             ..Default::default()
         };
         (dir, DaemonState::new(cfg))
+    }
+
+    #[test]
+    fn probe_reads_the_state_and_gives_up_when_it_is_stuck() {
+        use crate::ws::{handle_websocket, read_ws_frame_ex, WsFrameEx};
+        use std::io::{BufRead, BufReader};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+        let (dir, state) = make_isolated_peer_state("probe");
+        let state = Arc::new(state);
+        let probe = || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let server = listener.accept().unwrap().0;
+            let state = Arc::clone(&state);
+            let task = std::thread::spawn(move || handle_websocket(server, state, "/v1/xdive-probe", "test"));
+            let mut response = BufReader::with_capacity(1, client);
+            let mut line = String::new();
+            while response.read_line(&mut line).unwrap() > 2 { line.clear(); }
+            let mut stream = response.into_inner();
+            let frame = read_ws_frame_ex(&mut stream).unwrap();
+            task.join().unwrap();
+            matches!(frame, Some(WsFrameEx::Close(1008, why)) if why == "expected /v1/session")
+        };
+        let busy = state.inner.write().unwrap();
+        assert!(!probe());
+        drop(busy);
+        assert!(probe());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

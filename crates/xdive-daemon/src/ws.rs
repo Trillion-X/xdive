@@ -7,9 +7,8 @@
 //!                            `turn.route`, `actors.list`, `placed.list`).
 //! - `WS /ws`               — Screen-layer-host state & decision stream (`state` snapshot,
 //!                            `item:put`, `item:remove`, `ping`).
-//! - Any other WS path (including `/v1/xdive-probe`) upgrades cleanly and immediately closes
-//!   with RFC 6455 status `1008` ("expected /v1/session") so `BrainProcess.probe()` recognizes
-//!   `xdive-daemon` as a genuine xdive brain.
+//! - `/v1/xdive-probe` checks that state is readable before returning the usual 1008 close.
+//!   When the service stalls it returns 1013 instead.
 
 use crate::state::DaemonState;
 use crate::voice::session_ws::realtime::base64_encode;
@@ -299,6 +298,9 @@ pub fn handle_websocket(
     match path {
         "/v1/session" => crate::voice::session_ws::run_native_session_ws(stream, state),
         "/ws" => run_screen_layer_ws(stream, state),
+        "/v1/xdive-probe" if state.listener_count_within(Duration::from_millis(750)).is_none() => {
+            let _ = send_ws_close(&mut stream, 1013, "state unavailable");
+        }
         _ => {
             // Exact BrainProcess.probe() contract: Close 1008 with "expected /v1/session"
             let _ = send_ws_close(&mut stream, 1008, "expected /v1/session");
