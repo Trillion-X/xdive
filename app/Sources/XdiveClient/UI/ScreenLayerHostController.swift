@@ -304,7 +304,14 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     /// True when the Screen Layer is accepting mouse/keyboard input for drawing, panning, zooming,
     /// managing layers, and interacting with placed items & A2UI widgets. False while the pen is away.
-    public private(set) var isInteractive: Bool = false { didSet { if !isInteractive { places = [:] } } }
+    public private(set) var isInteractive: Bool = false {
+        didSet {
+            if !isInteractive { places = [:] }
+            if isInteractive != oldValue { onPen?(isInteractive) }
+        }
+    }
+    /// In the same moment, however short the pen was out: the microphone that opened with it closes with it.
+    var onPen: ((Bool) -> Void)?
     private var places: [String: CGRect] = [:]
     /// Nobody but the person draws: they turned it off for the AIs in Settings. What is there already stays.
     public var isPaused = false

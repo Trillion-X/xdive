@@ -1067,10 +1067,12 @@ struct HandsFree {
     looked: Instant,
     /// When the open thought was said, once they've clicked somebody else before it was over.
     said: Option<Instant>,
-    /// Since when nobody says anything, and whether anything has been said at all.
+    /// Since when the microphone is open.
+    opened: Instant,
+    /// Since when they and we haven't said anything to each other, and whether anybody has said anything at all.
     quiet: Instant,
     spoken: bool,
-    /// After how much quiet it closes: before the first thought, and later. Never, where the row of the mode has no number.
+    /// After how much quiet it closes: before anybody of us had a word from them, and later. Never, where the row of the mode has no number.
     closes: [Option<Duration>; 2],
     /// They have switched it off in the middle of a thought, and its end is still on its way.
     lets_go: bool,
@@ -1538,7 +1540,7 @@ fn follow_the_person(
         if audio_cap.is_active() && crate::hub_ops::is_somebody(&hands.chosen) && !is_with_the_click {
             hands.said.get_or_insert(hands.looked);
         }
-        hands.chosen = chosen;
+        (hands.chosen, hands.quiet) = (chosen, Instant::now());
         let over = if hands.said.is_some() && audio_cap.is_in_a_pause() { audio_cap.flush() } else { None };
         if let Some(thought) = over {
             thought_is_over(state, sess, audio_cap, turn_queue, tx, started, thought, false);
@@ -1556,9 +1558,13 @@ fn follow_the_person(
         audio_cap.tells_speech_by(state.voice_runtime().silero_model());
         send_envelope(tx, "audio.mode.updated", Some(&sess.session_id), started, json!({ "mode": audio_cap.capture_mode(), "ready": true }));
     }
-    if was_away || audio_cap.is_active() || state.tts_echo().is_playing_or_grace() {
+    if was_away || state.tts_echo().is_playing_or_grace() {
         hands.quiet = hands.looked;
-    } else if hands.closes[usize::from(hands.spoken)].is_some_and(|after| hands.quiet.elapsed() >= after) {
+    }
+    // Only talking with one of us keeps it open. Other people in the room don't, and neither does a film.
+    let last = state.last_talked().filter(|at| *at > hands.opened);
+    hands.quiet = last.map_or(hands.quiet, |at| at.max(hands.quiet));
+    if !audio_cap.is_active() && hands.closes[usize::from(last.is_some())].is_some_and(|after| hands.quiet.elapsed() >= after) {
         hands.quiet = hands.looked;
         audio_cap.reset();
         send_envelope(tx, "live.state", Some(&sess.session_id), started, json!({ "on": false, "reason": "quiet" }));
@@ -2613,6 +2619,7 @@ fn handle_text_frame(
                 chosen: state.targeted_actor_ids_snapshot(),
                 looked: now,
                 said: None,
+                opened: now,
                 quiet: now,
                 spoken: false,
                 closes: [None; 2],
@@ -6493,7 +6500,9 @@ mod tests {
         talk.chooses(&[&emma]);
         talk.wants("live");
         let quiet_for = |talk: &mut Talk, seconds: u64| {
-            talk.sess.hands_free.as_mut().unwrap().quiet -= Duration::from_secs(seconds);
+            let (hands, ago) = (talk.sess.hands_free.as_mut().unwrap(), Duration::from_secs(seconds));
+            (hands.quiet, hands.opened) = (hands.quiet - ago, hands.opened - ago);
+            talk.state.room().was_all_earlier(ago);
             talk.hears(20, 0.0);
             talk.sent("live.state")
         };
@@ -6503,11 +6512,20 @@ mod tests {
         talk.wants("live");
         talk.hears(1_000, LOUD);
         talk.hears(3_000, 0.0);
+        talk.hands_on(talk.is_over().pop().unwrap());
         assert!(quiet_for(&mut talk, 290).is_empty(), "somebody who has talked may wait for an answer");
         talk.state.tts_echo().mark_tts_started("It is done.", 60_000);
         assert!(quiet_for(&mut talk, 20).is_empty(), "an AI talks");
         talk.state.tts_echo().mark_tts_stopped();
         assert!(quiet_for(&mut talk, 290).is_empty(), "the quiet begins after that");
+        // A film is on, or they talk to each other. None of it is for an AI, so none of it keeps the microphone open.
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        assert_eq!(quiet_for(&mut talk, 20), [json!({ "on": false, "reason": "quiet" })]);
+        talk.wants("live");
+        assert!(quiet_for(&mut talk, 50).is_empty());
+        talk.chooses(&[]);
+        assert!(quiet_for(&mut talk, 50).is_empty(), "they are pressing somebody");
         talk.wants("live_duplex");
         talk.hears(20, 0.0);
         assert!(talk.sent("live.state").is_empty());

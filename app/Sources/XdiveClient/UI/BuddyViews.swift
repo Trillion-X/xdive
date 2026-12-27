@@ -259,9 +259,9 @@ private struct HearersFaces: View {
 
     var body: some View {
         if !hears.isOpen {
-            Image(systemName: "mic.slash.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.Palette.ink).accessibilityHidden(true)
+            Image(systemName: "mic.slash.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.Palette.ink).frame(width: 24, height: 24).accessibilityHidden(true)
         } else if hears.who.isEmpty {
-            PillFace(id: nil)
+            PillFace(id: nil).frame(width: 24, height: 24)
         } else {
             HStack(spacing: -7) { ForEach(hears.who.prefix(3), id: \.self) { LivingActorAvatar(actorId: $0, size: 24) } }
         }
@@ -344,12 +344,7 @@ public struct LabelPill: View {
                 Text(verbatim: hears.words).font(Theme.Typography.headline).foregroundStyle(Theme.Palette.ink).lineLimit(1).contentTransition(.interpolate)
             } else { PillFace(id: actor?.id) }
             if hears?.isOpen == false {
-                Button(action: { (onResume ?? onStop)() }) {
-                    Text("Talk").font(Theme.Typography.label).foregroundStyle(Theme.Palette.canopy)
-                        .padding(.horizontal, 10).frame(height: 22).background(Capsule().fill(Theme.Palette.canopySoft)).contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Talk")
+                Button("Talk") { (onResume ?? onStop)() }.buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
             } else if state == .listening {
                 if speakerVerified {
                     Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.Palette.landed)
@@ -392,14 +387,15 @@ public struct LabelPill: View {
                             .fill(Theme.Palette.ink.opacity(0.85))
                             .frame(width: 6.5, height: 6.5)
                     }
-                    .frame(width: 18, height: 18)
+                    .frame(width: hears == nil ? 18 : 24, height: hears == nil ? 18 : 24)
+                    .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(hears == nil ? "Stop task" : "Stop listening")
             }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, state == .done || state == .error ? 10 : 5)
+        .padding(.leading, hears == nil ? 10 : 6)
+        .padding(.trailing, hears != nil ? 6 : state == .done || state == .error ? 10 : 5)
         .frame(height: hears != nil ? 36 : state == .listening ? 30 : 28)
         .modifier(LiquidOverlaySurface(shape: Capsule(), material: .ultraThinMaterial, radius: hears != nil ? 18 : state == .listening ? 15 : 14))
         .contentShape(Capsule())

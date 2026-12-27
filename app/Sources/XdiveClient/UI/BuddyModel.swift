@@ -171,7 +171,12 @@ public final class BuddyModel: ObservableObject {
         public init(who: [String] = [], words: String, isOpen: Bool = true) { (self.who, self.words, self.isOpen) = (who, words, isOpen) }
     }
     /// Stands on the screen for as long as the microphone is open, whatever else of xDive's is hidden, and while they draw with it closed.
-    @Published public var hears: Hears? { didSet { if hears != oldValue, let hears { Announcer.shared.announce(hears.words) } } }
+    @Published public var hears: Hears? {
+        willSet { if hears == nil, newValue != nil { hearsDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID() } }
+        didSet { if hears != oldValue, let hears { Announcer.shared.announce(hears.words) } }
+    }
+    /// The screen the person was on when it came.
+    var hearsDisplay = CGMainDisplayID()
     /// Their own press on the pill opens the microphone, or closes it.
     public var onTalk: (() -> Void)?
     public var onHangUp: (() -> Void)?
@@ -193,9 +198,10 @@ public final class BuddyModel: ObservableObject {
     /// where (global): it takes clicks there.
     @Published var cardDisplay = CGMainDisplayID()
     var cardRect: CGRect?
-    /// The screens changed: a card whose screen is gone moves to the main one. Where it stood takes no clicks any more.
+    /// The screens changed: a card or a pill whose screen is gone moves to the main one. Where the card stood takes no clicks any more.
     func keepCard(on screens: [CGDirectDisplayID]) {
         if !screens.contains(cardDisplay) { cardDisplay = CGMainDisplayID() }
+        if !screens.contains(hearsDisplay) { hearsDisplay = CGMainDisplayID() }
         cardRect = nil
     }
     /// Dedicated isolated audio meter observed directly by voice waveform leaf views.

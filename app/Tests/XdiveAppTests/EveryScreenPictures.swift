@@ -423,6 +423,24 @@ struct EveryScreenPictures {
                 .frame(width: 560, height: 220).background(desk)
             }
         }
+        // Who hears you while the microphone is open, and that nobody does while you draw with it closed.
+        for (name, who, words, isOpen) in [("one", [Self.ada], "Ada hears you", true), ("two", [Self.ada, Self.theo], "Ada and Theo hear you", true), ("many", Self.eight, "8 AIs hear you", true),
+                                           ("nobody-chosen", [], "Say a name", true), ("nobody", [], "Nobody hears you", false)] as [(String, [ActorSeen], String, Bool)] {
+            let model = BuddyModel()
+            (model.hears, model.micLevel) = (BuddyModel.Hears(who: who.map(\.id), words: words, isOpen: isOpen), 0.5)
+            try await draw("screen-overlay--hears-\(name)", .none, size: CGSize(width: 560, height: 220)) {
+                PillContent(model: model, time: BuddyModel.now).frame(width: 560, height: 220).background(desk)
+            }
+        }
+        for (name, happens) in [("asks", { $0.requestConfirm(id: "c1", summary: "Send \"See you at six\" to Rosa", countdown: 20, who: "Theo") }), ("error", { $0.showError("The speaker is gone") })] as [(String, (BuddyModel) -> Void)] {
+            let model = BuddyModel()
+            (model.hears, model.micLevel) = (BuddyModel.Hears(who: [Self.ada.id], words: "Ada hears you"), 0.5)
+            happens(model)
+            let size = CGSize(width: 560, height: 220)
+            try await draw("screen-overlay--hears-and-\(name)", .none, size: size) {
+                OverlayRootView(model: model, displayID: model.hearsDisplay, origin: .zero, size: size).background(desk)
+            }
+        }
         // The two cards that wait for the person's press, above the pill.
         let asks = BuddyModel(), tells = BuddyModel()
         asks.confirm = BuddyModel.Confirm(id: "send", summary: "Press \"Send\" in Mail", total: 20, start: BuddyModel.now - 7, who: "Claude Code")

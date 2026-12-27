@@ -69,7 +69,7 @@ impl DaemonState {
 
     fn why_nobody_got_it(&self) -> String {
         let somebody_is_here = self.list_actors(None)["actors"].as_array().is_some_and(|rows| !rows.is_empty());
-        format!("Nobody got that. {}", if somebody_is_here { "Click who you want to talk to." } else { "No AI is here yet." })
+        format!("Nobody got that. {}", if somebody_is_here { "Say a name, or click somebody." } else { "No AI is here yet." })
     }
 
     /// Hands a line to these AIs. Back comes who got it, and why somebody didn't. An AI's kind decides when it gets the words, never whether.
@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(reaches(&[], "turn_talk"), nobody("No AI is here yet."));
         comes("bot-one", "One");
         comes("bot-two", "Two");
-        assert_eq!(reaches(&[], "turn_talk"), nobody("Click who you want to talk to."), "it wakes nobody who takes turns");
+        assert_eq!(reaches(&[], "turn_talk"), nobody("Say a name, or click somebody."), "it wakes nobody who takes turns");
         assert_eq!(reaches(&[], "turn_dictate"), ("bot-one bot-two".to_string(), false, String::new()), "they pressed for it");
         assert_eq!(reaches(&["bot-two"], "turn_talk"), ("bot-two".to_string(), true, String::new()));
         state.set_targeted_actors(json!({ "actor_ids": ["bot-one"] }).as_object().unwrap()).unwrap();
@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(reaches(&["bot-one"], "live_duplex").0, "", "that way is only for AIs that listen all the time");
         // Whoever was chosen and goes, whoever is gone already, and a group nobody is in, never become everybody.
         let choose = |ask: Value| state.set_targeted_actors(ask.as_object().unwrap()).unwrap()["targeted_actor_ids"].clone();
-        let reaches_nobody = || ["turn_talk", "turn_dictate"].map(|mode| reaches(&[], mode)) == [(); 2].map(|_| (String::new(), true, nobody("Click who you want to talk to.").2));
+        let reaches_nobody = || ["turn_talk", "turn_dictate"].map(|mode| reaches(&[], mode)) == [(); 2].map(|_| (String::new(), true, nobody("Say a name, or click somebody.").2));
         state.kick_actor(json!({ "actor_id": "bot-one" }).as_object().unwrap());
         assert!(reaches_nobody(), "the only one chosen went");
         assert_eq!(choose(json!({ "actor_ids": [] })), json!([]));

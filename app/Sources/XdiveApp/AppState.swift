@@ -912,8 +912,11 @@ final class AppState: ObservableObject {
         get { defaults.bool(forKey: "staysClosedAtThePen") }
         set { defaults.set(newValue, forKey: "staysClosedAtThePen") }
     }
-    /// Another program hears them. Only asked while xdive doesn't. A test says it itself.
-    lazy var microphoneIsTaken: () -> Bool = { [weak self] in self?.microphones.inputDevices().contains { MicrophoneUse.isOpen($0.id) } ?? true }
+    /// Another program hears them, or nobody can say whether one does. Only asked while xdive doesn't. A test says it itself.
+    lazy var microphoneIsTaken: () -> Bool = { [weak self] in
+        let all = self?.microphones.inputDevices() ?? []
+        return all.isEmpty || all.contains { MicrophoneUse.isOpen($0.id) != false }
+    }
     @Published var activeRoomID: String = "main"
     private var silentAckResetTask: Task<Void, Never>?
     private var turnEmittedAssistantOutput: Bool = false
@@ -1525,14 +1528,11 @@ final class AppState: ObservableObject {
         }
         overlay.model.onTalk = { [weak self] in
             guard let self, !pressedByAnAI() else { return }
+            let talked = live
             turnMicrophoneOn()
-            if overlay.model.isPenOut { (staysClosedAtThePen, talksWithThePen) = (false, live) }
+            if overlay.model.isPenOut, !talked { talksWithThePen = live || wantsLive }
         }
-        overlay.model.onHangUp = { [weak self] in
-            guard let self else { return }
-            if overlay.model.isPenOut { staysClosedAtThePen = true }
-            setLive(false)
-        }
+        overlay.model.onHangUp = { [weak self] in self?.setLive(false) }
         whoHearsWatch.append(overlay.model.$isPenOut.removeDuplicates().sink { [weak self] in if !$0 { self?.putThePenAway() } })
         whoHearsWatch.append(Publishers.Merge(objectWillChange.map { _ in }, overlay.model.$isPenOut.removeDuplicates().map { _ in })
             .receive(on: DispatchQueue.main)
@@ -2258,8 +2258,9 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.message ?? l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             guard !l.on, self.live || self.voiceCaptureMode.isLive else { return }
-            self.endLive(notify: l.reason == "quiet", keepsLastWords: false)  // nobody has said anything, so what else is on for Live stops, too
-            if l.reason == "quiet" || l.error != nil { self.sayLiveStopped(l.message ?? l.error) }
+            guard l.reason != "quiet" else { return self.nobodyTalkedForAWhile() }
+            self.endLive(notify: false, keepsLastWords: false)
+            if l.error != nil { self.sayLiveStopped(l.message ?? l.error) }
         }
         s.events.liveTranscript = { [weak self, weak s] t in
             guard let self, let s, self.session === s else { return }
@@ -2776,8 +2777,10 @@ final class AppState: ObservableObject {
     }
 
     /// Those whom the service names, the way the list of AIs knows them.
+    @MainActor private var hereByKey: [(key: String, actor: ActorSeen)] { AIList.keyed(ActiveActors.strip(from: actors, connectedNames: connectedActorNames).visible) }
+
     @MainActor private func keysInList(_ ids: [String]) -> [(id: String, key: String)] {
-        let here = AIList.keyed(ActiveActors.strip(from: actors, connectedNames: connectedActorNames).visible)
+        let here = hereByKey
         return ids.compactMap { id in (here.first { $0.actor.id == id } ?? here.first { $0.actor.goes(by: id) }).map { (id, $0.key) } }
     }
 
@@ -3897,7 +3900,10 @@ final class AppState: ObservableObject {
     func talk(with ids: [String], pressedAFace: Bool = true) {
         whoGotIt = nil
         guard voiceCaptureMode != .turnDictate else { return }  // a message being dictated goes on
-        if ids.isEmpty, voiceCaptureMode == .turnTalk { return stopTalking(keepsLastWords: true) }
+        if ids.isEmpty, voiceCaptureMode == .turnTalk {
+            closedByHand()
+            return stopTalking(keepsLastWords: true)
+        }
         guard ids.count == 1, pressedAFace else { return }
         // Whoever turned it off turns it on again. A click on an AI doesn't.
         guard !isMicMuted, !listeningOff else { return peerDispatchError = Self.turnedOff }
@@ -3909,7 +3915,9 @@ final class AppState: ObservableObject {
     }
 
     /// The microphone is open, and whoever they mean hears what they say.
-    var isHeard: Bool { (live || listening) && !isMicMuted && voiceCaptureMode != .turnDictate && !getsReadyToHear && hearsSoon == nil }
+    var isHeard: Bool { (live || listening) && !isClosed && voiceCaptureMode != .turnDictate && !getsReadyToHear && hearsSoon == nil }
+    /// Muted, or listening is paused: nothing they say leaves the app.
+    private var isClosed: Bool { isMicMuted || session?.micPaused == true }
 
     /// Who hears them stands on the screen for as long as the microphone is open, whatever else they have hidden. While they draw with it closed,
     /// it says that nobody does, before they have said a whole sentence to somebody.
@@ -3921,14 +3929,15 @@ final class AppState: ObservableObject {
     @MainActor private var whoHearsNow: BuddyModel.Hears? {
         guard voiceCaptureMode != .turnDictate else { return nil }
         let isOpen = live || listening
-        guard isOpen, !isMicMuted else { return isOpen || overlay.model.isPenOut ? .init(words: "Nobody hears you", isOpen: false) : nil }
-        guard isHeard else { return .init(words: hearsSoon ?? "One moment…") }
-        let keys = aiList.listening.isEmpty ? aiList.hearers : aiList.listening
-        let who = AIList.keyed(actors).filter { keys.contains($0.key) }.map(\.actor)
+        // Whoever has it listen all day doesn't want it on the screen all day, only when somebody hears them or while they draw.
+        let isAsked = overlay.model.isPenOut || closedByItself || live || isOpen && !handsFree
+        guard isOpen, !isClosed else { return isAsked ? .init(words: "Nobody hears you", isOpen: false) : nil }
+        guard isHeard else { return isAsked ? .init(words: hearsSoon ?? "One moment…") : nil }
+        // Whoever is here now, and not whom the menu showed last: it may never have been open.
+        let here = hereByKey, keys = aiList.listening.isEmpty ? aiList.hearers(among: Set(here.map(\.key))) : aiList.listening
+        let who = here.filter { keys.contains($0.key) }.map(\.actor)
         if let words = ActiveActors.hearYou(who.map(\.name)) { return .init(who: who.map(\.id), words: words) }
-        // Whoever has it listen all day doesn't want it on the screen all day.
-        guard live || !handsFree else { return nil }
-        return .init(words: voiceCaptureMode == .liveDuplex ? "Everybody hears you" : "Say a name")
+        return isAsked ? .init(words: voiceCaptureMode == .liveDuplex ? "Everybody hears you" : "Say a name") : nil
     }
 
     /// The person took the pen out. Showing and saying is one thing: they can talk while they draw, and the screen says who hears them. Not when
@@ -3942,8 +3951,14 @@ final class AppState: ObservableObject {
 
     private func putThePenAway() {
         guard talksWithThePen else { return }
-        talksWithThePen = false
+        // Who may get their words can still be a question on the screen: whoever says yes to it later isn't drawing any more.
+        (talksWithThePen, wantsLive) = (false, false)
         if live { stopTalking(keepsLastWords: true) }
+    }
+
+    /// They closed it themselves, with whichever button. While they draw, that holds for the next time they draw, too.
+    private func closedByHand() {
+        if overlay.model.isPenOut { (staysClosedAtThePen, talksWithThePen) = (true, false) }
     }
 
     /// "Turn it on", beside the line that says it is off: whoever is chosen hears them now.
@@ -3990,6 +4005,18 @@ final class AppState: ObservableObject {
     }
 
     /// Live stopped by itself or never started: that sounds, and one sentence says why in the panel, where they're looking.
+    /// They and their AIs haven't said anything to each other for a while, whatever else is heard in the room. While they draw it goes on: it closes with
+    /// the pen.
+    private func nobodyTalkedForAWhile() {
+        guard !overlay.model.isPenOut else { return }
+        endLive(notify: true, keepsLastWords: false)
+        triggerSoundCue(.agentError)
+        closedByItself = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.closedByItself = false }
+    }
+    /// For whoever was about to go on: the screen says that nobody hears them any more, and has the button.
+    @Published private var closedByItself = false
+
     private func sayLiveStopped(_ why: String?, sounds: Bool = true) {
         if let why { peerDispatchError = why }
         if sounds { triggerSoundCue(.agentError) }
@@ -4012,6 +4039,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if !on {
+            closedByHand()
             wantsLive = false
             endLive(notify: true)
             if handsFree {
@@ -4025,6 +4053,7 @@ final class AppState: ObservableObject {
         if voiceCaptureMode == .turnDictate {
             cancelTurnDictation()
         }
+        if overlay.model.isPenOut { staysClosedAtThePen = false }
         if live {
             if !voiceCaptureMode.isLive { voiceCaptureMode = .turnTalk }
             return

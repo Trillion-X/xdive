@@ -34,6 +34,7 @@ pub(crate) struct Room {
     /// Whom the screen shows as listening to the sentence that is going on.
     listening: Vec<String>,
     talked: HashMap<String, Instant>,
+    spoke: HashMap<String, Instant>,
     told: HashMap<String, Instant>,
     /// Who may know what an AI says next, and whether it has said something since it was told anything.
     for_whom: HashMap<String, (Vec<String>, bool)>,
@@ -64,6 +65,11 @@ impl Room {
         *has_answered = false;
     }
 
+    #[cfg(test)]
+    pub(crate) fn was_all_earlier(&mut self, by: Duration) {
+        for at in self.talked.values_mut().chain(self.spoke.values_mut()) { *at -= by; }
+    }
+
     pub(crate) fn before(&self, key: &String) -> String {
         let unheard = |line: &&Line| line.who != *key && line.keys.contains(key) && line.when.elapsed() < REMEMBERED
             && self.told.get(key).is_none_or(|at| line.when > *at);
@@ -73,10 +79,19 @@ impl Room {
     }
 }
 
+fn last_at_work_first(rows: &[Value]) -> Vec<String> {
+    let mut rows: Vec<&Value> = rows.iter().collect();
+    rows.sort_by(|a, b| a["idle_s"].as_f64().unwrap_or(f64::MAX).total_cmp(&b["idle_s"].as_f64().unwrap_or(f64::MAX)));
+    rows.iter().filter_map(|row| row["id"].as_str().map(String::from)).collect()
+}
+
 impl DaemonState {
     pub(crate) fn room(&self) -> MutexGuard<'_, Room> {
         self.room.lock().unwrap_or_else(|held| held.into_inner())
     }
+
+    /// When the person and one of us last said something to each other.
+    pub(crate) fn last_talked(&self) -> Option<Instant> { self.room().talked.values().max().copied() }
 
     /// Whose name is in it, among everybody who is here, also when the ears write it a little wrong.
     pub(super) fn spoken_route(&self, rows: &[Value], words: &str, policy: Option<&str>) -> Option<Value> {
@@ -102,7 +117,8 @@ impl DaemonState {
     }
 
     /// A name decides, whoever they were talking with. Without one whoever they are talking with goes on listening, in a room the last one who talked.
-    /// Nobody yet: the one who was at work last.
+    /// With nobody chosen that is whoever talked with them a moment ago, or the only AI there is. Anything else they say to other people in the room, and
+    /// it is for nobody.
     pub(super) fn takers(&self, rows: &[Value], chosen: &[String], route: Option<&Value>) -> Takers {
         let route = route.unwrap_or(&Value::Null);
         let id_of = |who: &str| who_is(rows, who).and_then(|row| row["id"].as_str()).unwrap_or(who).to_string();
@@ -116,14 +132,7 @@ impl DaemonState {
         if here.iter().any(|who| who == crate::hub_ops::NOBODY) { return Takers { who: here.clone(), room: here, ..Default::default() }; }
         // "Everybody, stop" is for more than the one they talk with. "Everybody knows that" is not.
         let all = is("broadcast") && (here.len() != 1 || route["reason"] == "everybody_called_out_loud");
-        let mut who = here.clone();
-        if here.is_empty() || (all && here.len() == 1) {
-            let mut rows: Vec<&Value> = rows.iter().collect();
-            rows.sort_by(|a, b| a["idle_s"].as_f64().unwrap_or(f64::MAX).total_cmp(&b["idle_s"].as_f64().unwrap_or(f64::MAX)));
-            who = rows.iter().filter_map(|row| row["id"].as_str().map(String::from)).collect();
-        }
-        let at_work_last = who.first().cloned();
-        who = self.newest_first(who);
+        let mut who = self.newest_first(if here.is_empty() || (all && here.len() == 1) { last_at_work_first(rows) } else { here.clone() });
         if all {
             who.truncate(3);
         } else if !here.is_empty() {
@@ -131,8 +140,11 @@ impl DaemonState {
         } else if let Some(last) = who.first() {
             let key = self.line_key(last, &mut None);
             let is_talking = self.room().talked.get(&key).is_some_and(|at| at.elapsed() < RECENT);
-            let or_else = if named.is_empty() { at_work_last.into_iter().collect() } else { named.clone() };
-            if is_talking { who.truncate(1); } else { who = or_else; }
+            if !is_talking {
+                let chats: Vec<String> = who.iter().filter(|one| !self.peer_supports_live_stream(one)).cloned().collect();
+                who = if !named.is_empty() { named.clone() } else if chats.len() > 1 { vec![crate::hub_ops::NOBODY.into()] } else if chats.is_empty() { who } else { chats };
+            }
+            if named.is_empty() { who.truncate(1); }
         }
         // "Emma can you see it" or "Emma can see it": she knows at once, so she gets it too.
         if is("unclear") { who.extend(named); }
@@ -187,7 +199,7 @@ impl DaemonState {
         let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
         let mut takers = self.takers(rows, room, self.spoken_route(rows, words, None).as_ref());
         if !crate::hub_ops::is_somebody(&takers.who) {
-            takers.who = self.newest_first(room.to_vec());
+            takers.who = self.newest_first(if room.is_empty() { last_at_work_first(rows) } else { room.to_vec() });
             takers.who.truncate(1);
         }
         takers
@@ -211,6 +223,7 @@ impl DaemonState {
         let (key, when) = (self.line_key(who, &mut None), Instant::now());
         let mut room = self.room();
         room.talked.insert(key.clone(), when);
+        room.spoke.insert(key.clone(), when);
         let may_know = room.for_whom.get_mut(&key).map(|(may_know, has_answered)| { *has_answered = true; may_know.clone() });
         if words.trim().is_empty() { return; }
         let keys = may_know.unwrap_or_else(|| vec![key.clone()]);
@@ -222,6 +235,8 @@ impl DaemonState {
         let key = self.line_key(who, &mut None);
         let mut room = self.room();
         if let Some((_, has_answered)) = room.for_whom.get_mut(&key) { *has_answered = true; }
+        // Nor were they talking with it: that ended with the last thing it said itself.
+        match room.spoke.get(&key).copied() { Some(at) => room.talked.insert(key.clone(), at), None => room.talked.remove(&key) };
         let Some(at) = room.told.get(&key).copied() else { return };
         if room.told.values().filter(|when| **when == at).count() == 1 { room.lines.retain(|line| line.when != at); }
     }
@@ -279,7 +294,10 @@ mod tests {
             assert!(!picked && got.len() == 3 && got[0] == ids[4]);
             let key = state.line_key(&ids[4], &mut None);
             state.room().talked.insert(key, Instant::now() - RECENT);
-            assert_eq!(takes(&[]).len(), 1, "nobody yet: the one who was at work last");
+            assert_eq!(takes(&[]), ["nobody"], "that long ago, they talk to somebody else in the room");
+            let one = listed["actors"].as_array().unwrap()[..1].to_vec();
+            assert_eq!(state.takers(&one, &[], None).who, [one[0]["id"].as_str().unwrap()], "the only AI there is");
+            assert_eq!(state.who_takes(&[], "Any news?").who.len(), 1, "but what they dictated and sent is for somebody");
             assert_eq!(takes(ids), ids[4..], "without a name whoever they talked with last goes on listening");
         });
     }

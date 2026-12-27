@@ -383,9 +383,8 @@ import Testing
     @Test func whoHearsYouStandsOnTheScreenForAsLongAsTheMicrophoneIsOpen() async throws {
         let desk = desk()
         let state = desk.state, list = state.aiList, pill = state.overlay.model
-        list.know(state.actors)
-        list.hears(["ai:ada"])
-        #expect(!state.showFloatingVoiceOrb, "everything else of xDive's is hidden")
+        desk.tells("room:talks_with", ["ada"])
+        #expect(!state.showFloatingVoiceOrb && list.hearers.isEmpty, "everything else of xDive's is hidden, and the menu was never open")
         func says(_ hears: BuddyModel.Hears?, _ why: Comment? = nil, at: SourceLocation = #_sourceLocation) async throws {
             for _ in 0 ..< 100 where pill.hears != hears { try await Task.sleep(for: .milliseconds(10)) }
             #expect(pill.hears == hears && pill.showsPill == (hears != nil), why, sourceLocation: at)
@@ -395,6 +394,10 @@ import Testing
         try await says(.init(who: ["kai", "juno"], words: "Kai and Juno hear you"), "they called two others, and are still talking")
         desk.tells("room:listens", [])
         list.letGo()
+        try await says(.init(words: "Say a name"))
+        state.session?.setMicPaused(true)
+        try await says(.init(words: "Nobody hears you", isOpen: false), "paused, nothing leaves the app")
+        pill.onTalk?()
         try await says(.init(words: "Say a name"))
         pill.isPenOut = true
         try await says(.init(words: "Say a name"), "drawing changes nothing while somebody hears them")
@@ -415,34 +418,36 @@ import Testing
 
     @Test func whoeverDrawsCanTalkUnlessTheyAreOnACall() {
         let desk = desk(clicked: [])
-        let state = desk.state, pill = state.overlay.model
-        func takesThePen() { pill.isPenOut = true; state.tookThePenOut() }
+        let state = desk.state, pill = state.overlay.model, pen = state.overlay.screenLayer
+        func takesThePen() { pen.setInteractive(true); state.tookThePenOut() }
+        func putsItAway() { pen.setInteractive(false) }
         state.microphoneIsTaken = { true }
         takesThePen()
         #expect(!desk.isListening, "they may be on a call")
-        pill.isPenOut = false
+        putsItAway()
         state.microphoneIsTaken = { false }
         state.pressedByAnAI = { true }
         takesThePen()
         #expect(!desk.isListening, "an AI never opens it")
-        pill.isPenOut = false
+        putsItAway()
         state.pressedByAnAI = { false }
         takesThePen()
         #expect(desk.isListening)
-        pill.isPenOut = false
-        #expect(!desk.isListening, "it goes with the pen")
-        takesThePen()
-        pill.onHangUp?()
-        #expect(!desk.isListening)
-        pill.isPenOut = false
-        takesThePen()
-        #expect(!desk.isListening, "whoever closed it while drawing has it closed the next time, too")
-        pill.onTalk?()
-        #expect(desk.isListening)
-        pill.isPenOut = false
-        takesThePen()
-        #expect(desk.isListening)
-        pill.isPenOut = false
+        putsItAway()
+        #expect(!desk.isListening, "it goes with the pen, however short that was out")
+        for closes in [{ pill.onHangUp?() }, { state.setLive(false) }, { state.talk(with: []) }] as [() -> Void] {
+            takesThePen()
+            #expect(desk.isListening)
+            closes()
+            #expect(!desk.isListening)
+            putsItAway()
+            takesThePen()
+            #expect(!desk.isListening, "whoever closed it while drawing has it closed the next time, too")
+            pill.onTalk?()
+            #expect(desk.isListening)
+            putsItAway()
+            #expect(!desk.isListening)
+        }
         state.setMicMuted(true)
         takesThePen()
         #expect(!desk.isListening, "off stays off")
@@ -450,17 +455,48 @@ import Testing
 
     @Test func whoeverTalkedAlreadyGoesOnWhenThePenIsPutAway() {
         let desk = desk()
-        desk.state.overlay.model.isPenOut = true
+        desk.state.overlay.screenLayer.setInteractive(true)
         desk.state.tookThePenOut()
-        desk.state.overlay.model.isPenOut = false
+        desk.state.setMicMuted(true)
+        desk.state.overlay.model.onTalk?()
+        desk.state.overlay.screenLayer.setInteractive(false)
         #expect(desk.isListening)
+    }
+
+    @Test func aYesThatComesAfterTheDrawingOpensNothing() {
+        let desk = desk(clicked: [])
+        let state = desk.state
+        state.showDisclosure = {}
+        state.consent = Disclosure.Consent()
+        state.overlay.screenLayer.setInteractive(true)
+        state.tookThePenOut()
+        #expect(!state.needsDisclosure, "drawing asks nobody anything")
+        state.overlay.model.onTalk?()
+        #expect(state.needsDisclosure && !desk.isListening, "who may get their words is asked first")
+        state.overlay.screenLayer.setInteractive(false)
+        state.needsDisclosure = false
+        state.acceptDisclosure()
+        #expect(!state.live && !desk.mic.isOpen)
+    }
+
+    @Test func aMicrophoneNobodyCanAskAboutCountsAsTaken() {
+        #expect(MicrophoneUse.isOpen(0) == nil)
+        struct None: AudioInputListing { func inputDevices() -> [AudioInputDevice] { [] } }
+        struct Strange: AudioInputListing { func inputDevices() -> [AudioInputDevice] { [AudioInputDevice(id: 0, uid: "gone", name: "Gone")] } }
+        for inputs in [None(), Strange()] as [AudioInputListing] {
+            let state = AppState(store: UserDefaults(suiteName: "ai.xdive.test.taken.\(UUID().uuidString)")!, microphones: inputs, mic: StillMic())
+            #expect(state.microphoneIsTaken())
+        }
     }
 
     @Test func whoeverHasItListenAllDayDoesNotHaveItOnTheScreenAllDay() async throws {
         let desk = desk(Self.always, clicked: [])
         for _ in 0 ..< 20 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(desk.state.listening && desk.state.overlay.model.hears == nil)
-        desk.state.aiList.know(desk.state.actors)
+        desk.state.setMicMuted(true)
+        for _ in 0 ..< 20 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(desk.state.overlay.model.hears == nil, "and not that it's off, either")
+        desk.state.setMicMuted(false)
         desk.tells("room:listens", ["kai"])
         for _ in 0 ..< 100 where desk.state.overlay.model.hears == nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(desk.state.overlay.model.hears == .init(who: ["kai"], words: "Kai hears you"))
@@ -560,6 +596,22 @@ import Testing
         yourself.state.setLive(false)
         yourself.stops(["on": false])
         #expect(yourself.cues.isEmpty, "you closed it, so you know")
+    }
+
+    /// With other people in the room or a film on, it closes as well. Whoever wanted to go on sees it, and draws on without losing it.
+    @Test func whenItClosesByItselfTheScreenSaysSo() async throws {
+        let desk = desk(), pill = desk.state.overlay.model, nobody = BuddyModel.Hears(words: "Nobody hears you", isOpen: false)
+        desk.state.overlay.screenLayer.setInteractive(true)
+        desk.stops(["on": false, "reason": "quiet"])
+        #expect(desk.isListening, "they are drawing: it closes with the pen")
+        desk.state.overlay.screenLayer.setInteractive(false)
+        #expect(desk.isListening, "they talked before they drew")
+        desk.stops(["on": false, "reason": "quiet"])
+        #expect(!desk.isListening)
+        for _ in 0 ..< 100 where pill.hears != nobody { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(pill.hears == nobody)
+        pill.onTalk?()
+        #expect(desk.isListening)
     }
 
     @Test func theLastWordsAreStillSent() {

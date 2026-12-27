@@ -77,11 +77,12 @@ public final class CoreAudioInputs: AudioInputListing {
 
 /// Whether some program hears through this microphone at this moment.
 public enum MicrophoneUse {
-    public static func isOpen(_ device: AudioDeviceID) -> Bool {
+    /// Nil when the Mac doesn't say.
+    public static func isOpen(_ device: AudioDeviceID) -> Bool? {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere, mScope: kAudioObjectPropertyScopeInput,
                                               mElement: kAudioObjectPropertyElementMain)
         var isRunning: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
-        return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &isRunning) == noErr && isRunning != 0
+        return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &isRunning) == noErr ? isRunning != 0 : nil
     }
 }
 

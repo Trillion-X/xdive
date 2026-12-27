@@ -453,6 +453,7 @@ struct OverlayRootView: View {
     private var visibleFrame: CGRect { freeFrame.divided(atDistance: model.isPenOut ? BuddyModel.drawingBarHeight : 0, from: .maxYEdge).remainder }
 
     @ViewState private var measuredPillSize: CGSize = CGSize(width: 124, height: 30)
+    @ViewState private var cardHeight: CGFloat = 36
     @ViewState private var dragStartOffset: CGSize?
     @ViewState private var liveDragDelta: CGSize = .zero
     @ViewState private var hoveringListeningPill = false
@@ -569,8 +570,9 @@ struct OverlayRootView: View {
         let showOrb = model.hears == nil && Self.showsBuddyOrb(state: model.state, hasConfirm: model.confirm != nil)
         let isDraggablePill = model.hears != nil || Self.isPillDraggable(state: model.state, hasConfirm: model.confirm != nil)
 
+        let hasPill = model.hears == nil ? onThisScreen : displayID == model.hearsDisplay
         let pillAnchor: CGPoint = !showOrb
-            ? (model.followPointer ? center : BuddyModel.defaultFloatingPillAnchor(in: visibleFrame))
+            ? (model.followPointer && model.hears == nil ? center : BuddyModel.defaultFloatingPillAnchor(in: visibleFrame))
             : CGPoint(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
         let pillPos: CGPoint = isDraggablePill
             ? BuddyModel.clampedFloatingPillPosition(
@@ -590,7 +592,7 @@ struct OverlayRootView: View {
             Color.clear
             CursorTouch(cursors: cursors)
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
-            if model.showsPill && onThisScreen {
+            if model.showsPill && hasPill {
                 ZStack(alignment: .topLeading) {
                     Color.clear
                     if showOrb {
@@ -642,7 +644,7 @@ struct OverlayRootView: View {
             if displayID == model.cardDisplay, model.confirm != nil && !model.isAskedOnStage || model.notice != nil {
                 card(time: pose.time)
                     .background(GeometryReader { Color.clear.preference(key: CardFrameKey.self, value: $0.frame(in: .named("overlay"))) })
-                    .position(x: visibleFrame.midX, y: visibleFrame.maxY - BuddyModel.floatingPillDefaultBottomInset * 2)  // above the pill
+                    .position(x: visibleFrame.midX, y: visibleFrame.maxY - BuddyModel.floatingPillDefaultBottomInset - 26 - cardHeight / 2)  // 8 above the pill, however high it is
             }
 
             // The companion's own pointing arm. Everybody else's comes with their cursor.
@@ -666,7 +668,7 @@ struct OverlayRootView: View {
         .onPreferenceChange(PillFrameKey.self) { r in
             // Skip hit-rect & size churn while actively dragging — `isDraggingPill` already holds mouse capture.
             guard !model.isDraggingPill else { return }
-            if !r.isNull && !r.isEmpty && model.showsPill && onThisScreen {
+            if !r.isNull && !r.isEmpty && model.showsPill && hasPill {
                 if abs(measuredPillSize.width - r.size.width) > 0.5 || abs(measuredPillSize.height - r.size.height) > 0.5 {
                     measuredPillSize = r.size
                 }
@@ -677,6 +679,7 @@ struct OverlayRootView: View {
         }
         .onPreferenceChange(CardFrameKey.self) { frame in
             guard displayID == model.cardDisplay else { return }
+            if !frame.isNull, abs(cardHeight - frame.height) > 0.5 { cardHeight = frame.height }
             model.cardRect = frame.isNull ? nil : frame.offsetBy(dx: origin.x, dy: origin.y)
         }
         .onChange(of: model.showsPill) { _, visible in
@@ -694,7 +697,7 @@ struct OverlayRootView: View {
             model.setPillRect(nil, for: displayID)
             releasePillInteraction()
         }
-        .accessibilityHidden(model.confirm == nil && model.notice == nil && cursors.shown.isEmpty)
+        .accessibilityHidden(model.confirm == nil && model.notice == nil && model.hears == nil && cursors.shown.isEmpty)
     }
 
     /// A question comes before a notice.
@@ -878,7 +881,8 @@ struct PillContent: View {
 
     var body: some View {
         Group {
-            if let hears = model.hears, model.confirm == nil, model.state != .error {
+            // Who hears you stays, whatever else there is to say: as long as the microphone is open, you see it and can close it.
+            if let hears = model.hears {
                 LabelPill(
                     state: hears.isOpen ? .listening : .paused,
                     text: hears.words,
@@ -890,6 +894,11 @@ struct PillContent: View {
                     onStop: { model.onHangUp?() },
                     onResume: { model.onTalk?() }
                 )
+                .overlay(alignment: .top) {
+                    if model.state == .error, model.confirm == nil {
+                        LabelPill(state: .error, text: model.labelText, time: time, actor: model.labelActor, onStop: {}).offset(y: -36)  // 8 above it
+                    }
+                }
             } else if model.state != .idle && model.confirm == nil {
                 LabelPill(
                     state: model.state,
@@ -984,6 +993,7 @@ public final class OverlayController {
         lookHere = LookHere(cursors: cursors, hand: hand)
         called = CalledOver(cursors: cursors)
         things = WhoseThings(cursors: cursors, marks: marks, panel: screenLayer, stickers: .shared)
+        screenLayer.onPen = { [weak model] in model?.isPenOut = $0 }
         screenLayer.onGive = { [weak self] drawing in
             self?.hand.give(drawing)
             self?.askAboutCircled(about: drawing)
@@ -1301,7 +1311,6 @@ public final class OverlayController {
         let pointer = Displays.pointer
         // While the pen is out your sheet lies over all of this, so all of this goes on top of it, and the card on top of that.
         let isPenOut = screenLayer.isInteractive
-        if model.isPenOut != isPenOut { model.isPenOut = isPenOut }
         let level = isPenOut ? ScreenLayerPanel.onTheSheet : .screenSaver
         for p in panels where p.level != level { p.level = level }
         model.advance(pointer: pointer)

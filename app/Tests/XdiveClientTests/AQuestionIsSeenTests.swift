@@ -64,7 +64,7 @@ import Testing
         let end = Date() + 30
         while true {
             RunLoop.main.run(until: Date() + 0.1)
-            let places = OverlayController.interactiveHitRects(visible: model.visible, pillRect: model.pillRect, card: model.cardRect)
+            let places = OverlayController.interactiveHitRects(visible: model.showsPill, pillRect: model.pillRect, card: model.cardRect)
             if places.count >= atLeast || Date() > end { return places }
         }
     }
@@ -92,6 +92,24 @@ import Testing
         let places = taken(model)
         let card = try #require(model.cardRect)
         #expect(places == [card] && !card.intersects(bar) && card.minY > 0, "\(places)")
+    }
+
+    /// The microphone is open while somebody asks: who hears you stays, and the question stands above it, however long it is.
+    @Test func aQuestionStandsAboveWhoHearsYou() throws {
+        for (draws, summary) in [(false, "Press \"Send\""), (true, String(repeating: "Send this long letter to everybody in the club. ", count: 6))] {
+            let (model, _) = model()
+            (model.visible, model.isPenOut) = (false, draws)
+            model.hears = .init(who: ["ada"], words: "Ada hears you")
+            model.requestConfirm(id: "c1", summary: summary, countdown: 20, who: "Kai")
+            let end = Date() + 30
+            var gap: CGFloat = -1
+            while gap < 7 || gap > 9, Date() < end {
+                _ = taken(model, atLeast: 2)
+                gap = try #require(model.pillRect).minY - (try #require(model.cardRect)).maxY
+            }
+            #expect(gap >= 7 && gap <= 9, "\(gap) between them")
+            #expect(try #require(model.pillRect).maxY <= 900 - (draws ? 58 : 0))
+        }
     }
 
     @Test func twoAtOnceAreBothAnswered() {

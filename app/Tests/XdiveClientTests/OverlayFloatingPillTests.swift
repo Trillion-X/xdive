@@ -260,6 +260,11 @@ import XdiveCore
             let size = NSHostingController(rootView: PillContent(model: model, time: 0)).sizeThatFits(in: CGSize(width: 800, height: 80))
             #expect(size.height == 36 && size.width > 150 && size.width < 360, "\(hears.words) takes \(size)")
         }
+        // Whatever else there is to say, it stays: the microphone is open.
+        model.showError("The speaker is gone")
+        #expect(NSHostingController(rootView: PillContent(model: model, time: 0)).sizeThatFits(in: CGSize(width: 800, height: 80)).height == 36)
+        model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20)
+        #expect(NSHostingController(rootView: PillContent(model: model, time: 0)).sizeThatFits(in: CGSize(width: 800, height: 80)).height == 36)
     }
 
     @MainActor

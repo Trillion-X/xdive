@@ -268,7 +268,7 @@
   },
   "include_metadata": false,
   "message": "[voice] {text}",
-  "message_answered_aloud": "[voice, answer with xdive_say before your next step] {text}",
+  "message_answered_aloud": "[voice, answer with xdive_say before your next step, unless they were talking to somebody else in the room] {text}",
   "in_a_room": "{words}\n\n(Said to a room: {others} and you. {called}{asked}{before}{ending})",
   "called_by_name": "They called you by name, so answer. ",
   "called_over": "{words}\n\n({called}{before})",
