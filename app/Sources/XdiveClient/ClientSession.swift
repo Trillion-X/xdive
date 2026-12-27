@@ -805,7 +805,14 @@ public final class ClientSession {
             config.captureMode = parsed
             captureNeedsRestart = true
         }
-        keepHandsInTheApp()
+        work.sync {
+            if c.clear_target_app == true || c.target_app?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                executor.releaseAll()
+                executor.forgetWindows()
+                executor.targetOwner = c.clear_target_app == true ? nil : c.actor_session
+            }
+            keepHandsInTheApp()
+        }
         if captureNeedsRestart, config.captureEnabled {
             lastCaptureFailure = nil
             appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
@@ -1777,6 +1784,10 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
+        if cmd.window_element != nil, command.point != nil, backend.mode == .background, backend.desktop == nil {
+            runElement(cmd, command, backend: backend, ticket: ticket)
+            return
+        }
         if let desktop = config.desktopID, case .open(let name) = command {
             openThere(cmd, name, on: desktop, ticket: ticket)
             return
@@ -1899,7 +1910,8 @@ public final class ClientSession {
     }
 
     func runElement(_ cmd: WireCommand, _ command: Command, backend: Executor, ticket: UUID) {
-        guard let ref = cmd.element, ref.n == command.element, let entry = tables.lookup(table: ref.table, n: ref.n) else {
+        let reference = command.element == nil ? cmd.window_element : cmd.element
+        guard let ref = reference, command.element == nil || ref.n == command.element, let entry = tables.lookup(table: ref.table, n: ref.n) else {
             // An unknown or dropped table: the brain replans on a newer one.
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
@@ -1945,7 +1957,7 @@ public final class ClientSession {
                 }
             }
             defer { backend.dragged = nil; backend.delivered = nil }
-            let out = backend.inItsWindow(command, at: entry?.ref, mapping: mapping, judged: judged) {
+            let out = backend.inItsWindow(command, at: entry?.ref, mapping: mapping, judged: judged, by: cmd.by) {
                 let result = entry.map {
                     backend.executeElement(command, node: $0.ref, expected: $0.snapshot, mapping: mapping, axOnly: cmd.ax_only == true)
                 } ?? backend.execute(command, mapping: mapping)
@@ -2129,6 +2141,7 @@ public final class ClientSession {
         generation = UUID()
         let released = work.sync {
             simulation.releaseAll()
+            executor.forgetWindows()
             return executor.releaseAll()
         }
         guard let scope else { return }

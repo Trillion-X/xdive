@@ -49,6 +49,8 @@ struct Aim {
     wire: String,
     /// The app's own list and number of the thing. The app does it only while the thing is still what that list says.
     handle: Option<(String, u32)>,
+    /// A named control whose window receives a coordinate action, such as a scroll.
+    window_element: Option<(String, u32)>,
     /// The read that named the target, also when it was found by position.
     read: Option<String>,
     /// `el_press` and the like for a thing, empty for a place.
@@ -264,8 +266,8 @@ impl ComputerRpcHub {
         if g.mode == "drive" && !g.drive_consent && !is_harmless {
             return Err(DaemonError::Forbidden(ONLY_THE_PERSON_ALLOWS_DRIVE.to_string()));
         }
-        // It works in the app it is set to, else in the one in front. Drive types into the one in front all the same.
-        let apps = g.target_app.iter().chain(&g.frontmost_app).take(if g.mode == "drive" { 2 } else { 1 });
+        // Only Drive can send unnamed keys to the app in front.
+        let apps = g.target_app.iter().chain(g.frontmost_app.iter().filter(|_| g.mode == "drive"));
         Ok(Call {
             hub: self,
             state,
@@ -371,7 +373,9 @@ impl Call<'_> {
             };
             let found = self.hub.meant(Asking { state: self.state, who: &self.who, policy: &self.policy }, what, want, None)?;
             read = found.table_id.clone();
-            handle = found.handle();
+            if at == 0 {
+                handle = found.handle();
+            }
             is_alone &= found.is_alone;
             self.attempts.extend(found.attempts);
             self.via = found.via;
@@ -427,12 +431,12 @@ impl Call<'_> {
             _ => presses && (lies_over_another || on.first().is_none_or(|el| is_nameless(el, &self.policy))),
         };
         let place = places.first().copied();
-        let handle = handle.filter(|_| line.takes_a_thing());
+        let window_element = if line.takes_a_thing() { None } else { handle.take() };
         let (wire, action) = match &handle {
             Some((_, n)) => line.for_thing(*n),
             None => (line.for_places(&places), ""),
         };
-        Ok(Aim { wire, handle, read, action, on, is_alone, key, window, is_unknown, lies_over_another, place })
+        Ok(Aim { wire, handle, window_element, read, action, on, is_alone, key, window, is_unknown, lies_over_another, place })
     }
 
     /// What xDive's own check says about something that is done to these things.
@@ -610,6 +614,9 @@ impl Call<'_> {
         if let Some((list, n)) = &aim.handle {
             command["element"] = json!({ "table": list, "n": n });
             command["action"] = json!(aim.action);
+        }
+        if let Some((list, n)) = &aim.window_element {
+            command["window_element"] = json!({ "table": list, "n": n });
         }
         if let Some(held) = &self.held_back {
             command["judged"] = json!(held.id);

@@ -81,7 +81,7 @@ enum Probe {
         let mapping = Displays.mapping(for: display)
         let pointerBefore = Displays.pointer
         let frontBefore = Apps.frontmost?.localizedName ?? "?"
-        print("mode=\(mode.rawValue) target=\(name ?? "app under point") frame=\(mapping.shotW)x\(mapping.shotH) display=\(display.id)")
+        print("mode=\(mode.rawValue) target=\(name ?? "none") frame=\(mapping.shotW)x\(mapping.shotH) display=\(display.id)")
         print("before: frontmost=\(frontBefore) pointer=\(fmt(pointerBefore))")
         var parser = LineParser(width: mapping.shotW, height: mapping.shotH)
         var parsed: [ParsedLine] = []
