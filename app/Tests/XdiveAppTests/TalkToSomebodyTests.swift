@@ -705,6 +705,23 @@ import Testing
         #expect(lit == [false, true, false])
     }
 
+    /// Muted or paused, nobody hears them, so the Mac may turn dark and lock as always.
+    @Test func theDisplayMayTurnDarkWhileNobodyHearsThem() {
+        let desk = desk(clicked: []), state = desk.state
+        var lit: [Bool] = []
+        state.staysLit = { lit.append($0) }
+        state.closesTheMicrophoneWhileLocked(workspace: NotificationCenter(), mac: NotificationCenter(), macIsLocked: { false })
+        state.setLive(true)
+        #expect(lit.last == true)
+        state.setMicMuted(true)
+        #expect(state.live && lit.last == false)
+        state.setMicMuted(false)
+        #expect(lit.last == true)
+        state.setMicMuted(true)
+        state.isHeardInRoom = true
+        #expect(lit.last == true, "a friend's room has a microphone of its own")
+    }
+
     /// They didn't close it by hand, so next time the pen opens it as always.
     @Test func aLockWhileTheyDrawDoesNotCountAsClosing() {
         let desk = desk(clicked: []), state = desk.state
