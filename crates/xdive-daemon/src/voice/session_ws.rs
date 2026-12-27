@@ -6456,6 +6456,7 @@ mod tests {
         talk.gets("input.text.append", json!({ "text": "Emma, how far are you?" }));
         assert!(talk.hands_on(talk.is_over().pop().unwrap()).is_empty());
         talk.gets("input.audio.cancel", json!({}));
+        talk.gets("audience.set", json!({ "targeted_actor_ids": [emma] }));
         talk.gets("audio.mode.set", json!({ "mode": "idle" }));
         assert_eq!(talk.sent("error").iter().map(|said| said["code"].clone()).collect::<Vec<_>>(), ["not_the_person"]);
         assert!(talk.state.targeted_actor_ids_snapshot().is_empty() && talk.state.is_listened_to(&[]) && !talk.state.tts_echo().somebody_talks());
@@ -6480,6 +6481,17 @@ mod tests {
         assert_eq!(told[0]["targets"], json!([kero]));
         assert_eq!(talk.state.targeted_actor_ids_snapshot(), [kero]);
         assert!(talk.got(1)[0].contains("Kero, how far are you?"));
+    }
+
+    /// The service was away while they picked somebody else. The app says so first, on the line their words come on.
+    #[test]
+    fn whoever_the_app_names_first_gets_what_comes_after_it() {
+        let mut talk = Talk::new("Is it done?");
+        let (emma, max) = (talk.comes("Emma", "turn"), talk.comes("Max", "turn"));
+        talk.chooses(&[&emma]);
+        talk.gets("audience.set", json!({ "targeted_actor_ids": [max] }));
+        talk.gets("input.text.append", json!({ "text": "Is it done?" }));
+        assert_eq!(talk.hands_on(talk.is_over().pop().unwrap())[0]["targets"], json!([max]));
     }
 
     #[test]

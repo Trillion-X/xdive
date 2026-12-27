@@ -383,7 +383,7 @@ import Testing
 
     /// Once picked, always there: the service keeps whom they picked, and the app asks for it when it starts.
     @Test func whoeverWasPickedIsStillPickedWhenXdiveStartsAgain() async throws {
-        func starts(keeping picked: [String], pressing key: String? = nil) async throws -> (list: AIList, told: [[String]]) {
+        func starts(keeping picked: [String], pressing key: String? = nil) async throws -> (list: AIList, told: [[String]], sent: [Envelope]) {
             let desk = desk(), list = desk.state.aiList
             var told: [[String]] = [], isAsked = false
             desk.state.controlSocketSend = { _, request, _ in
@@ -393,17 +393,20 @@ import Testing
                 return ["ok": true, "picked": picked]
             }
             if let key { list.press(ai: key) }
+            desk.sent = []
             desk.connects()
+            for one in desk.sent where one.type == "audience.set" { told.append((one.data["targeted_actor_ids"]?.array ?? []).compactMap(\.string)) }
             // On a busy Mac it takes a while until the app has asked and has done something with the answer.
             func isThere() -> Bool { key != nil || picked == ["nobody"] ? !told.isEmpty : isAsked && (picked.isEmpty || !list.picked.isEmpty) }
             for _ in 0 ..< 1000 where !isThere() { try await Task.sleep(for: .milliseconds(10)) }
             try await Task.sleep(for: .milliseconds(50))
-            return (list, told)
+            return (list, told, desk.sent)
         }
         #expect(try await starts(keeping: ["t3:ada"]).list.picked == ["ai:t3:ada"], "she may still be asleep, or not here yet")
         #expect(try await starts(keeping: []).list.whoHears == .everybody)
         let pressed = try await starts(keeping: ["t3:ada"], pressing: "ai:kai")
         #expect(pressed.list.picked == ["ai:kai"] && pressed.told.last == ["kai"], "what they press counts more, and the service hears of it")
+        #expect(pressed.sent.first?.type == "audience.set", "before any word or sound, so nothing they say in that moment goes to Ada")
         let gone = try await starts(keeping: ["nobody"])
         #expect(gone.list.whoHears == .everybody && Set(gone.told) == [[]], "the list says everybody, and so does the service")
     }
