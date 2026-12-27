@@ -716,7 +716,7 @@ fn build_agents_payload(actors: &Value) -> Value {
     Value::Array(arr)
 }
 
-const DEFAULT_RESUME_PHRASES: &[&str] = &["xdive listen", "unmute", "wake up"];
+pub(super) const DEFAULT_RESUME_PHRASES: &[&str] = &["xdive listen", "unmute", "wake up"];
 const SESSION_CONTROL_QUEUE_CAP: usize = 256;
 const SESSION_AUDIO_RING_CAP: usize = 64;
 const SESSION_TOOL_WORKERS: usize = 8;

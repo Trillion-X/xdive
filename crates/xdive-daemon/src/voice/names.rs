@@ -81,7 +81,7 @@ impl DaemonState {
     /// nobody, they are asked how likely the names are that are here. If one is about as likely as what they wrote, it was that.
     pub(super) fn or_a_name(&self, heard: &str, pcm_16k: &[i16]) -> String {
         let heard = heard.trim();
-        if !(1..=2).contains(&heard.split_whitespace().count()) { return heard.into(); }
+        if !(1..=2).contains(&heard.split_whitespace().count()) || self.voice_runtime().turn_profile().is_command(heard) { return heard.into(); }
         let listed = self.list_actors(None);
         let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
         if self.spoken_route(rows, heard, None).is_none_or(|route| route["kind"] == "addressed" || route["kind"] == "broadcast") { return heard.into(); }
@@ -197,6 +197,9 @@ mod tests {
         state.register_present("bot-drew", json!({ "name": "Drew" }).as_object().unwrap()).unwrap();
         assert_eq!(["True?", "True.", "True", "Hey, true!"].map(hears), ["Drew?", "Drew.", "Drew", "Drew!"]);
         let before = asked.load(Ordering::Relaxed);
+        for words in ["Stop.", "No.", "Mute", "CANCEL!", "Stop listening.", "Hang up.", "Unmute", "Click it", "Wait!"] {
+            assert_eq!(hears(words), words, "a command must never call somebody");
+        }
         for words in ["Emma?", "Hey Emma.", "Drew!", "Everybody!", "That is true.", ""] {
             assert_eq!(hears(words), words, "it calls somebody already, or it is a whole sentence");
         }

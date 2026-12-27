@@ -519,6 +519,14 @@ impl TurnReleaseProfile {
         }
     }
 
+    pub(super) fn is_command(&self, text: &str) -> bool {
+        let said = normalize_command_phrase(text);
+        is_stop_imperative(&said) || starts_with_imperative(&said) || is_mic_mute_command(&said)
+            || self.is_end_call_command(&said) || super::session_ws::DEFAULT_RESUME_PHRASES.contains(&said.as_str())
+            || default_correction_phrases().contains(&said) || self.speculative_correction.correction_phrases.contains(&said)
+            || INTERRUPT_PHRASES.contains(&said.as_str())
+    }
+
     /// Whether somebody ends the call: the whole sentence is one of the phrases of `end_call_policy` in `turn-routing.json`.
     /// Only xdive's name, "please" or a filler like "okay" may stand around it, so "leave the call open" ends nothing.
     pub fn is_end_call_command(&self, text: &str) -> bool {
