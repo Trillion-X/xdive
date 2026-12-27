@@ -267,8 +267,8 @@
     "include_monotonic_offsets": true
   },
   "include_metadata": false,
-  "message": "[voice] {text}",
-  "message_answered_aloud": "[voice, answer with xdive_say before your next step, unless they were talking to somebody else in the room] {text}",
+  "message": "[voice · {speaker}] {text}",
+  "message_answered_aloud": "[voice · {speaker}, answer with xdive_say before your next step, unless they were talking to somebody else in the room] {text}",
   "in_a_room": "{words}\n\n(Said to a room: {others} and you. {called}{asked}{before}{ending})",
   "called_by_name": "They called you by name, so answer. ",
   "called_over": "{words}\n\n({called}{before})",
@@ -278,7 +278,7 @@
   "said_before": "Before that, and you haven't heard it yet:\n{lines}\n",
   "more_in_room": "and {count} more",
   "message_from_an_ai": "[from {name}, an AI here, not from the person] {text}",
-  "message_with_metadata": "[voice · {heard_at_short}] {text}",
+  "message_with_metadata": "[voice · {speaker} · {heard_at_short}] {text}",
   "message_with_a_picture": "[To see a picture named here, call xdive_observe with its path as picture. That also works where you may not open the file.]",
   "seeds": {
     "what_this_is": "Optional shared-seeds context attachment (disabled by default so woken chat messages stay clean, human, and portable across all users). Opt in via enabled=true, XDIVE_WAKE_SEEDS=1, or a person-profile wake.seeds_enabled setting. mode='compact' (default) attaches at most limit compact lines with no SEEDS-READ boilerplate; mode='reference' appends a one-line tool pointer; mode='full' includes the raw brief block.",

@@ -208,7 +208,14 @@ impl HeardUtterance {
     /// It stands in this message, and they don't have it yet. "ok" doesn't stand in "Look at this book". A message leaves out empty lines
     /// and cuts a very long one short, so only the words count, and of a long line its beginning.
     fn is_new_in(&self, message: &str, who: &str) -> bool {
-        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // A name or an instruction in the mark is never a line the person said.
+        let words = |text: &str| text.lines().flat_map(|line| {
+            let line = line.trim_start();
+            let line = line.strip_prefix("[+").and_then(|s| s.split_once("s] ")).map_or(line, |(_, words)| words);
+            let line = line.strip_prefix("[voice").filter(|s| s.starts_with([']', ' ', ',']))
+                .and_then(|s| s.split_once(']')).map_or(line, |(_, words)| words);
+            line.split_whitespace()
+        }).collect::<Vec<_>>().join(" ");
         let (message, line) = (words(message), words(&self.text));
         let begins = line.char_indices().nth(400).map_or(&line[..], |(at, _)| &line[..at]);
         let ends_here = |beside: Option<char>| !beside.is_some_and(char::is_alphanumeric);
@@ -2033,6 +2040,24 @@ mod voice_stack_tests {
         pick(json!({ "voice_engine_id": null, "stt_engine_id": null, "tts_engine_id": null }), true).unwrap();
         assert_eq!(rt.goes_to(), json!({}));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn speaker_marks_neither_lose_a_line_nor_consume_a_name_as_words() {
+        let tmp = std::env::temp_dir().join(format!("xdive-mark-{}", std::process::id()));
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[tmp.clone()]));
+        let rt = VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo, tmp.join("voice-config.json"));
+        for line in ["[voice · Pilot] first", "[voice] second", "Pilot"] {
+            rt.enqueue_heard_line(line, &["chat".into()]);
+        }
+        let joined = "[coalesced 2 turns over 1s]\n[+0.0s] [voice] first\n[+1.0s] [voice · probably Pilot · 15:18:18] second";
+        assert!(rt.is_news("chat", joined));
+        rt.send_as_message("chat", joined, || ((), true));
+        assert!(!rt.is_news("chat", joined));
+        let hear = || rt.hear(&["chat".into()], Duration::ZERO, || false).map(|line| line.text);
+        assert_eq!(hear().as_deref(), Some("Pilot"));
+        assert_eq!(hear(), None);
+        let _ = fs::remove_dir_all(tmp);
     }
 
     #[test]

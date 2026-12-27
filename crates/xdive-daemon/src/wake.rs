@@ -1407,24 +1407,23 @@ pub fn format_wake_message(
         .trim();
     let heard_at_short = short_heard_at(heard_at);
     let with_meta = include_metadata(env_include_metadata, profile, rules);
-    let template = if heard["modality"] == FROM_AN_AI {
-        // It says already who it is from (`words_of_an_ai`), and nobody spoke it.
+    let template = if heard["modality"] != "voice" {
         "{text}"
     } else if heard["answers_aloud"] == true {
         // In the middle of its work an AI writes for nobody's ears: only what it says itself is heard at once.
-        rules["message_answered_aloud"].as_str().filter(|s| !s.is_empty()).unwrap_or("[voice] {text}")
+        rules["message_answered_aloud"].as_str().filter(|s| !s.is_empty()).unwrap_or("[voice · {speaker}] {text}")
     } else if with_meta && !heard_at_short.is_empty() {
         rules
             .get("message_with_metadata")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("[voice · {heard_at_short}] {text}")
+            .unwrap_or("[voice · {speaker} · {heard_at_short}] {text}")
     } else {
         rules
             .get("message")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("[voice] {text}")
+            .unwrap_or("[voice · {speaker}] {text}")
     };
 
     let want_seeds = seeds_enabled(include_seeds, env_wake_seeds, profile, rules);
@@ -1473,6 +1472,7 @@ pub fn format_wake_message(
 
     let mut vals = HashMap::new();
     vals.insert("text".to_string(), text.to_string());
+    vals.insert("speaker".into(), crate::voice::speaker_gate::Speaker::label(&heard["speaker"]));
     vals.insert("heard_at".to_string(), heard_at.to_string());
     vals.insert("heard_at_short".to_string(), heard_at_short);
     vals.insert("name".to_string(), name.to_string());
@@ -2635,8 +2635,8 @@ mod tests {
             ],
             "search_path": ["/opt/homebrew/bin", "/usr/local/bin"],
             "include_metadata": false,
-            "message": "[voice] {text}",
-            "message_with_metadata": "[voice · {heard_at_short}] {text}",
+            "message": "[voice · {speaker}] {text}",
+            "message_with_metadata": "[voice · {speaker} · {heard_at_short}] {text}",
             "seeds": {
                 "enabled": false,
                 "mode": "compact",
@@ -2744,22 +2744,60 @@ mod tests {
     }
 
     #[test]
+    fn speaker_mark_in_every_message_form() {
+        let rules = load_default_rules();
+        let render = |modality, speaker: Value, time, aloud| {
+            let heard = json!({"text":"Check this", "modality":modality, "speaker":speaker,
+                "answers_aloud":aloud, "heard_at":"2026-12-19T15:18:18-06:00"});
+            format_wake_message(&heard, "Receiver", None, None, None, time, &rules, None)["message"].as_str().unwrap().to_string()
+        };
+        let verified = json!({"name":"Pilot", "checked":true, "sure":true});
+        assert_eq!(render("voice", verified.clone(), None, false), "[voice · Pilot] Check this");
+        assert_eq!(render("voice", verified.clone(), Some("1"), false), "[voice · Pilot · 15:18:18] Check this");
+        assert_eq!(render("text", verified.clone(), Some("1"), true), "Check this");
+        let aloud = render("voice", verified, None, true);
+        assert!(aloud.starts_with("[voice · Pilot,") && aloud.contains("xdive_say") && aloud.ends_with("] Check this"));
+        assert_eq!(render("voice", Value::Null, None, false), "[voice · not checked] Check this");
+        for name in [json!("Primary Profile"), Value::Null] {
+            assert_eq!(render("voice", json!({"name":name, "checked":true, "sure":false}), None, false),
+                "[voice · probably the owner of this Mac] Check this");
+        }
+        let name = format!("[]\n\r{}]", "ø".repeat(45));
+        assert_eq!(render("voice", json!({"name":name, "checked":true, "sure":true}), None, false),
+            format!("[voice · {}] Check this", "ø".repeat(40)));
+    }
+
+    #[test]
+    fn speaker_mark_crosses_web_and_trigger_envelopes() {
+        let speaker = json!({"name":"Pilot","checked":true,"sure":false});
+        let envelope = json!({"text":"Check this","modality":"voice","speaker":speaker});
+        let data = envelope.as_object().unwrap();
+        let web = crate::hub_ops::prepare_non_socket_dispatch(&Map::new(), data, None, "chat", "");
+        let trigger = crate::hub_ops::prepare_trigger_action_heard(&Map::new(), data, "");
+        for heard in [&web["heard"], &trigger["heard"]] {
+            assert_eq!(heard["speaker"], speaker);
+            assert_eq!(format_wake_message(heard, "", None, None, None, None, &load_default_rules(), None)["message"],
+                "[voice · probably Pilot] Check this");
+        }
+    }
+
+    #[test]
     fn message_formatting_metadata_and_compact_seeds_match_python_parity() {
         let rules = sample_rules();
         let heard = json!({
-            "text": "Check the tests",
+            "text": "Check the tests", "modality": "voice",
             "heard_at": "2026-12-19T15:18:18-06:00"
         });
         let m_default = format_wake_message(&heard, "Neon", None, None, None, None, &rules, None);
         assert_eq!(m_default["needs_seeds_block"], false);
-        assert_eq!(m_default["message"], "[voice] Check the tests");
+        assert_eq!(m_default["message"], "[voice · not checked] Check the tests");
         let (own, _) = load_runtime_rules_and_catalog(None);
         let aloud = format_wake_message(&json!({ "text": "Check the tests", "modality": "voice", "answers_aloud": true }), "Neon", None, None, None, None, &own, None);
         let aloud = aloud["message"].as_str().unwrap();
         assert!(aloud.starts_with("[voice") && aloud.contains("xdive_say") && aloud.ends_with("] Check the tests"), "{aloud}");
 
         let m_meta = format_wake_message(&heard, "Neon", None, None, None, Some("1"), &rules, None);
-        assert_eq!(m_meta["message"], "[voice · 15:18:18] Check the tests");
+        assert_eq!(m_meta["message"], "[voice · not checked · 15:18:18] Check the tests");
 
         let profile = json!({"wake": {"seeds_enabled": true}});
         let plan = format_wake_message(&heard, "Neon", None, Some(&profile), None, None, &rules, None);
@@ -2778,7 +2816,7 @@ mod tests {
             Some(fake_block),
         );
         let msg = rendered["message"].as_str().unwrap();
-        assert!(msg.starts_with("[voice] Check the tests\n\nHeader:\n"));
+        assert!(msg.starts_with("[voice · not checked] Check the tests\n\nHeader:\n"));
         assert!(!msg.contains("SEEDS-READ:"));
         assert!(!msg.contains("seed:6"));
     }

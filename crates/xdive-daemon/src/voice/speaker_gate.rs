@@ -56,7 +56,44 @@ pub struct SpeakerGateDecision {
     pub engine: String,
 }
 
+/// Only what can go with a line of speech. Never a guest's name or a voice print.
+#[derive(Debug, Default, Serialize)]
+pub struct Speaker {
+    name: Option<String>,
+    sure: bool,
+    checked: bool,
+}
+
+impl Speaker {
+    pub(crate) fn from_gate(gate: Option<&SpeakerGateDecision>, name: Option<&str>) -> Self {
+        let Some(g) = gate else { return Self::default() };
+        let checked = g.score.is_some() || g.engine == "short_bypass" || g.decision == "rejected_tts_overlap_too_short";
+        if !checked { return Self::default(); }
+        Self { name: Self::clean_name(name), sure: g.decision == "me" && g.is_me && g.admitted, checked }
+    }
+
+    fn clean_name(name: Option<&str>) -> Option<String> {
+        let cleaned = name?.replace(['[', ']'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        let cleaned: String = cleaned.chars().filter(|c| !c.is_control()).take(40).collect();
+        let name = cleaned.trim();
+        (!name.is_empty() && name != "Primary Profile").then(|| name.to_string())
+    }
+
+    pub(crate) fn label(speaker: &Value) -> String {
+        if speaker["checked"] != true { return "not checked".into(); }
+        let name = Self::clean_name(speaker["name"].as_str()).unwrap_or_else(|| "the owner of this Mac".into());
+        if speaker["sure"] == true { name } else { format!("probably {name}") }
+    }
+}
+
 impl SpeakerGateDecision {
+    pub(super) fn pressed_to_talk(&mut self) {
+        if !self.admitted {
+            self.admitted = true;
+            self.reason = "pressed_to_talk".into();
+        }
+    }
+
     pub fn allow_open(reason: &str, latency_ms: f64, engine: &str) -> Self {
         Self {
             admitted: true,
@@ -486,7 +523,7 @@ impl SpeakerGateEngine {
 
         // Outside TTS playback: only allow short_bypass below 0.5s (8000 samples);
         // run WeSpeaker down to 0.5s whenever an owner voiceprint + ONNX model are loaded!
-        if duration_s < 0.5 {
+        if duration_s < 0.5 && has_enrolled_and_model {
             return SpeakerGateDecision::allow_open(
                 "utterance_under_500ms_short_bypass",
                 t0.elapsed().as_secs_f64() * 1000.0,
@@ -509,15 +546,8 @@ impl SpeakerGateEngine {
         }
         match self.embed_16k(state, pcm_16k) {
             Ok(vec) => {
-                let mut dec = self.attribute_vector(state, &vec, "owner_only", None);
-                // A new microphone or room lowers the score. Strangers stay under 0.36, so a voice this close to
-                // the owner's, and clearly closer to it than to anyone else's, is the owner's.
-                if !dec.admitted && self.is_the_owners(&vec, theirs_at.unwrap_or(0.44)) {
-                    dec.admitted = true;
-                    dec.is_me = true;
-                    dec.reason = "matched_owner_on_a_new_microphone".to_string();
-                }
-                dec
+                let dec = self.attribute_vector(state, &vec, "owner_only", None);
+                self.on_this_microphone(dec, &vec, theirs_at)
             }
             Err(err) => SpeakerGateDecision::allow_open(
                 &format!("embed_skipped: {err}"),
@@ -525,6 +555,16 @@ impl SpeakerGateEngine {
                 "gate_unavailable",
             ),
         }
+    }
+
+    // A new microphone can lower the score. Keep the original decision for the speaker mark.
+    fn on_this_microphone(&self, mut dec: SpeakerGateDecision, voice: &[f64], theirs_at: Option<f64>) -> SpeakerGateDecision {
+        if !dec.admitted && self.is_the_owners(voice, theirs_at.unwrap_or(0.44)) {
+            dec.admitted = true;
+            dec.is_me = true;
+            dec.reason = "matched_owner_on_a_new_microphone".to_string();
+        }
+        dec
     }
 
     /// Whether it is that close to the owner's, and clearly closer to it than to anyone else's.
@@ -1061,6 +1101,33 @@ mod tests {
         assert_eq!([0.35, 0.361, 0.44].map(|mine| is_the_owners(mine, 0.1)), [false, true, true], "a stranger was never closer than 0.352");
         assert!(!is_the_owners(0.4, 0.8), "the guest");
         assert!(!is_the_owners(0.4, 0.38), "either of them");
+        let check = |score: f64| {
+            let sample = [score, 0.0, (1.0 - score * score).sqrt()];
+            let mut result = SpeakerGateDecision::reject("other", "test", Some(score), 0.0, "test");
+            if score >= 0.54 {
+                result.admitted = true;
+                result.is_me = true;
+                result.decision = "me".into();
+            }
+            engine.on_this_microphone(result, &sample, theirs_at("turn_talk"))
+        };
+        for score in [0.82, 0.43, 0.40] {
+            let gate = check(score);
+            assert!(gate.admitted);
+            assert_eq!(json!(Speaker::from_gate(Some(&gate), Some("Pilot"))),
+                json!({"name":"Pilot", "sure":score == 0.82, "checked":true}));
+        }
+        let mut guest = check(0.24);
+        assert!(!guest.admitted);
+        guest.pressed_to_talk();
+        assert!(guest.admitted);
+        assert_eq!(json!(Speaker::from_gate(Some(&guest), None)), json!({"name":null,"sure":false,"checked":true}));
+        for engine in ["short_bypass", "open_no_prints", "gate_unavailable", "fallback", "bypass"] {
+            let open = SpeakerGateDecision::allow_open("test", 0.0, engine);
+            let speaker = Speaker::from_gate(Some(&open), Some("Primary Profile"));
+            assert_eq!(json!(speaker), json!({"name":null, "sure":false, "checked":engine == "short_bypass"}));
+        }
+        assert_eq!(json!(Speaker::from_gate(None, Some("Pilot"))), json!({"name":null, "sure":false, "checked":false}));
         assert_eq!(theirs_at("live_duplex"), None, "what listens all the time stays as strict as it was");
     }
 

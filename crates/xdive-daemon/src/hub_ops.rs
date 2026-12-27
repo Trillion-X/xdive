@@ -1717,7 +1717,9 @@ pub fn prepare_trigger_action_heard(
             "heard_at": now_iso,
             "addressed": Value::Null,
             "to": actor,
-            "modality": act.get("modality").cloned().unwrap_or(Value::Null),
+            "modality": act.get("modality").or_else(|| trigger.get("modality")),
+            "speaker": act.get("speaker").or_else(|| trigger.get("speaker")),
+            "answers_aloud": act.get("answers_aloud").or_else(|| trigger.get("answers_aloud")),
         },
     })
 }
@@ -1913,6 +1915,8 @@ pub fn prepare_non_socket_dispatch(
             "addressed": name,
             "to": name,
             "modality": modality,
+            "speaker": envelope.get("speaker"),
+            "answers_aloud": envelope.get("answers_aloud"),
             "from_actor": from_actor,
         },
     })
