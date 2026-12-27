@@ -58,6 +58,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
     let policyRegistry: SharingPolicyRegistry
     let videoSender: RoomVideoSender
+    let ethosAuth: EthosAuthController
 
     @Published var isSharing: Bool = false
     /// The room's link is ready and nobody has it yet, so nothing is sent.
@@ -179,6 +180,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
     init(
         appState: AppState? = nil,
+        ethosAuth: EthosAuthController? = nil,
         policyRegistry: SharingPolicyRegistry = .shared,
         videoSender: RoomVideoSender? = nil,
         guestRoom: RoomVideoSender? = nil,
@@ -191,6 +193,7 @@ final class LiveSurfaceShareController: ObservableObject {
     ) {
         self.appState = appState
         self.defaults = defaults
+        self.ethosAuth = ethosAuth ?? appState?.ethosAuth ?? EthosAuthController(defaults: defaults)
         self.ownServer = defaults.string(forKey: Self.ownServerKey) ?? ""
         self.policyRegistry = policyRegistry
         self.guestRoom = guestRoom ?? RoomVideoSender(
@@ -227,6 +230,9 @@ final class LiveSurfaceShareController: ObservableObject {
         ClientSession.roomCursorForget = { [weak self] room, whose in
             guard let self, room == self.roomID else { return }
             self.cursorPort?.forgetFriend(whose)
+        }
+        self.ethosAuth.onSignedIn = { [weak self] in
+            await self?.openRoomAfterEthosSignIn()
         }
     }
 
@@ -395,6 +401,17 @@ final class LiveSurfaceShareController: ObservableObject {
             .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         return slug.isEmpty ? "host" : slug
+    }
+
+    /// The sanitized host actor id sent to both ethös (`/api/room-pass`) and the room server (`POST /rooms`).
+    var ethosHostActorID: String {
+        EthosMemberAuth.validHostActor(hostActorID)
+    }
+
+    /// After ethös browser sign-in finishes, confirm membership with a pass and open the room on ethös's server.
+    @discardableResult
+    func openRoomAfterEthosSignIn() async -> Bool {
+        await startSharing(forceProbe: true, linkOnly: !isLive)
     }
 
     private func send(_ payload: [String: Any]) async throws -> [String: Any] {
@@ -629,9 +646,10 @@ final class LiveSurfaceShareController: ObservableObject {
         activeSurfaceID = (surfaceSpec["surface_id"] as? String) ?? "surf-main-display"
         activeSurfaceSpec = surfaceSpec
 
+        let actor = ethosHostActorID
         var payload: [String: Any] = [
             "op": "surface_share",
-            "host_actor": hostActorID,
+            "host_actor": actor,
             "peer_actor": "link",
             "peer_acl": aclMode,
             "surfaces": [surfaceSpec],
@@ -640,7 +658,18 @@ final class LiveSurfaceShareController: ObservableObject {
         if forceProbe {
             payload["force_probe"] = true
         }
-        if let ownAddress { payload["custom_origin"] = ownAddress }
+        if let ownAddress {
+            payload["custom_origin"] = ownAddress
+        } else if ethosAuth.hasSavedCredentials {
+            if let roomPass = await ethosAuth.requestRoomPass(hostActor: actor) {
+                payload["signal_url"] = roomPass.server
+                payload["room_pass"] = roomPass.pass
+            } else if ethosAuth.prefersLocalFallback {
+                payload["preferred_route_id"] = "loopback_this_mac_only"
+            }
+        } else if ethosAuth.prefersLocalFallback {
+            payload["preferred_route_id"] = "loopback_this_mac_only"
+        }
         do {
             let reply = try await send(payload)
             isOffline = false
@@ -1079,17 +1108,13 @@ final class LiveSurfaceShareController: ObservableObject {
         }
     }
 
-    private func applyShareReply(_ reply: [String: Any]) {
+    @discardableResult
+    private func applyActiveRoomFields(from reply: [String: Any]) -> [String: Any] {
         roomID = reply["room_id"] as? String
         hostURL = reply["host_url"] as? String
         activeSignalOrigin = (reply["signal_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         activeHostToken = reply["host_token"] as? String
         activeE2EEKey = reply["e2ee_key"] as? String
-        if let surfaces = reply["surfaces"] as? [[String: Any]],
-           let firstID = surfaces.first?["surface_id"] as? String, !firstID.isEmpty {
-            activeSurfaceID = firstID
-        }
-
         let rawInvites = reply["invites"] as? [String: Any] ?? [:]
         let resolvedLink: String?
         if let pubURL = reply["public_url"] as? String, !pubURL.isEmpty {
@@ -1105,6 +1130,15 @@ final class LiveSurfaceShareController: ObservableObject {
         }
         shareLink = resolvedLink
         applyReachabilityFields(from: reply, resolvedLink: resolvedLink)
+        return rawInvites
+    }
+
+    private func applyShareReply(_ reply: [String: Any]) {
+        if let surfaces = reply["surfaces"] as? [[String: Any]],
+           let firstID = surfaces.first?["surface_id"] as? String, !firstID.isEmpty {
+            activeSurfaceID = firstID
+        }
+        _ = applyActiveRoomFields(from: reply)
         isSharing = (roomID != nil && !(roomID?.isEmpty ?? true))
         stopWhenItEnds(reply)
     }
@@ -1115,26 +1149,7 @@ final class LiveSurfaceShareController: ObservableObject {
         if !active || reply["room_id"] as? String != roomID { isLinkOnly = false }
         stopWhenItEnds(reply)
         if active {
-            roomID = reply["room_id"] as? String
-            hostURL = reply["host_url"] as? String
-            activeSignalOrigin = (reply["signal_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            activeHostToken = reply["host_token"] as? String
-            activeE2EEKey = reply["e2ee_key"] as? String
-            let rawInvites = reply["invites"] as? [String: Any] ?? [:]
-            let resolvedLink: String?
-            if let pubURL = reply["public_url"] as? String, !pubURL.isEmpty {
-                resolvedLink = pubURL
-            } else if let linkEntry = rawInvites["link"] as? [String: Any],
-                      let url = linkEntry["join_url"] as? String, !url.isEmpty {
-                resolvedLink = url
-            } else if let first = rawInvites.values.compactMap({ ($0 as? [String: Any])?["join_url"] as? String }).first,
-                      !first.isEmpty {
-                resolvedLink = first
-            } else {
-                resolvedLink = hostURL
-            }
-            shareLink = resolvedLink
-            applyReachabilityFields(from: reply, resolvedLink: resolvedLink)
+            let rawInvites = applyActiveRoomFields(from: reply)
             for (principal, raw) in rawInvites where principal != "link" {
                 guard let entry = raw as? [String: Any],
                       let url = entry["join_url"] as? String else { continue }
@@ -1347,10 +1362,21 @@ struct LiveSurfaceShareView: View {
     @ViewBuilder
     private var sectionsContent: some View {
         shareSection
+        ethosSection
         whoCanJoinSection
         joinSharedScreenSection
         spokenRepliesSection
         advancedSection
+    }
+
+    private var ethosSection: some View {
+        SettingsSection(title: "ethös") {
+            EthosMembershipRow(
+                auth: controller.ethosAuth,
+                hostActor: controller.ethosHostActorID,
+                staticSnapshot: staticSnapshot
+            )
+        }
     }
 
     // MARK: - Share

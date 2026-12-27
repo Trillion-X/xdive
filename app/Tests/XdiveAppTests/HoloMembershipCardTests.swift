@@ -260,7 +260,7 @@ private func averageLuminance(of bitmap: NSBitmapImageRep) -> Double {
         let savedURL = try #require(
             HoloMembershipCardExporter.saveToDesktop(model: model, colorScheme: .dark, directory: tempDir)
         )
-        #expect(savedURL.lastPathComponent == "xdive-member-0001.png")
+        #expect(savedURL.lastPathComponent == "xdive-member.png")
         let diskBytes = try Data(contentsOf: savedURL)
         #expect(pngSignatureMatches(diskBytes))
         #expect(diskBytes.count > 10_000)

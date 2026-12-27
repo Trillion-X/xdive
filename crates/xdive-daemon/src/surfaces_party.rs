@@ -1547,6 +1547,13 @@ impl SurfacesPartyStore {
             .and_then(|v| v.as_str())
             .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty());
+        // Short-lived signed pass from ethös: forwarded only to POST /rooms, never logged, stored, or echoed back.
+        let room_pass = req
+            .get("room_pass")
+            .or_else(|| req.get("pass"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let force_probe = req
             .get("force_probe")
             .or_else(|| req.get("retry_connection"))
@@ -1661,9 +1668,10 @@ impl SurfacesPartyStore {
         let mut peer_join_url = String::new();
 
         // Mint room against the real resolved signaling server (HTTPS relay or spawned ephemeral signal_server.mjs)
+        let mut room_pass_needed = false;
         if !signal_origin.is_empty() {
             let create_url = format!("{}/rooms", signal_origin.trim_end_matches('/'));
-            let create_body = json!({
+            let mut create_body = json!({
                 "room_id": room_id,
                 "host_actor": host_actor,
                 "host_actor_kind": "person",
@@ -1674,6 +1682,11 @@ impl SurfacesPartyStore {
                     "ttl_seconds": ttl_seconds,
                 }],
             });
+            if let Some(pass) = room_pass {
+                if let Some(obj) = create_body.as_object_mut() {
+                    obj.insert("pass".to_string(), Value::String(pass.to_string()));
+                }
+            }
             if let Ok((status, resp)) = http_json_request("POST", &create_url, None, Some(&create_body), 4_000) {
                 if (200..300).contains(&status) {
                     remote_backed = true;
@@ -1718,6 +1731,9 @@ impl SurfacesPartyStore {
                     host_url = server_host_url;
                     peer_join_url = naming_the_host(server_peer_url, host_proof.as_deref());
                 } else {
+                    if status == 403 && resp.get("code").and_then(|v| v.as_str()) == Some("ROOM_PASS_NEEDED") {
+                        room_pass_needed = true;
+                    }
                     // Fail-closed: if configured global relay failed to mint, refuse global status (H1)
                     signal_origin.clear();
                     transport_id = "loopback_this_mac_only".to_string();
@@ -1888,6 +1904,7 @@ impl SurfacesPartyStore {
             "reach_scope": reach_scope,
             "allow_default_copy_link": allow_default_copy_link,
             "plain_status": plain_status,
+            "room_pass_needed": room_pass_needed,
             "revoked": false,
             "ends_at_ms": ends_at_ms,
             "remote_backed": remote_backed,
@@ -5591,6 +5608,125 @@ mod tests {
         let g = store.inner.lock().unwrap();
         assert_eq!(has_valid_party_or_share_grant_locked(&g, "friend", "owner", None).1.as_deref(), Some("pgrant:owner<-friend"));
         assert!(!has_valid_party_or_share_grant_locked(&g, "friend", "someone-else", None).0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `surface_share` forwards a short-lived ethös room pass to `POST /rooms` with the matching `host_actor`,
+    /// never echoes or stores the pass, and reports `room_pass_needed` when the server refuses with 403.
+    #[test]
+    fn surface_share_forwards_room_pass_without_leaking_it() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = format!("http://127.0.0.1:{port}");
+        let seen_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = seen_bodies.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_clone = stop.clone();
+        let handle = std::thread::spawn(move || {
+            while !stop_clone.load(Ordering::Relaxed) {
+                let mut stream = match listener.accept() {
+                    Ok((s, _)) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end: Option<usize> = None;
+                let mut content_len: usize = 0;
+                loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 { break; }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let h = String::from_utf8_lossy(&raw[..pos]);
+                            for line in h.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_len { break; }
+                    }
+                }
+                let end = header_end.unwrap_or(raw.len());
+                let header_text = String::from_utf8_lossy(&raw[..end]);
+                let body_str = String::from_utf8_lossy(&raw[end..]);
+                let parsed: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
+                let first_line = header_text.lines().next().unwrap_or("");
+                let (status, resp_body) = if first_line.starts_with("POST /rooms ") {
+                    seen_clone.lock().unwrap().push(parsed.clone());
+                    if parsed.get("pass").and_then(|v| v.as_str()).is_some() {
+                        ("201 Created", json!({
+                            "room_id": "room-ethos-1",
+                            "host_token": "htok-1",
+                            "invites": { "link": { "token": "ptok-1", "join_url": "https://join.example.test/r/room-ethos-1#t=ptok-1" } }
+                        }).to_string())
+                    } else {
+                        ("403 Forbidden", json!({ "error": "members only", "code": "ROOM_PASS_NEEDED" }).to_string())
+                    }
+                } else {
+                    ("200 OK", json!({ "ok": true, "token": "htok-long" }).to_string())
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+
+        let dir = temp_test_dir("ethos-pass-forward");
+        let state = DaemonState::new(DaemonConfig { enable_native_engines: false, ..Default::default() });
+        let probe: ProbeFn = Arc::new(|_, _, _| ProbeOutcome { ok: false, status: 0, latency_ms: 1, reason: "offline".into() });
+        let store = SurfacesPartyStore::with_test_transports_and_probe(&dir, &[], default_share_transports(), probe);
+        let secret_pass = "eyJhbGciOiJFUzI1NiJ9.c2VjcmV0LXBhc3M.c2lnbmF0dXJl";
+
+        let req_with_pass: Map<String, Value> = serde_json::from_value(json!({
+            "host_actor": "ana-mac",
+            "peer_actor": "link",
+            "signal_url": origin,
+            "room_pass": secret_pass,
+        })).unwrap();
+        let share_reply = store.dispatch_surface_op(&state, "surface_share", &req_with_pass, None).unwrap();
+        assert_eq!(share_reply["ok"], true, "{share_reply}");
+        assert_eq!(share_reply["remote_backed"], true, "first share did not hit test server: {share_reply}");
+        assert_eq!(share_reply["room_pass_needed"], false, "{share_reply}");
+        assert!(!share_reply.to_string().contains(secret_pass), "pass must never be echoed in surface_share reply");
+
+        let list_reply = store.dispatch_surface_op(&state, "surface_list", &Map::new(), None).unwrap();
+        assert!(!list_reply.to_string().contains(secret_pass), "pass must never be stored or exposed in surface_list");
+
+        let req_without_pass: Map<String, Value> = serde_json::from_value(json!({
+            "host_actor": "ana-mac",
+            "peer_actor": "link",
+            "signal_url": origin,
+        })).unwrap();
+        let refused_reply = store.dispatch_surface_op(&state, "surface_share", &req_without_pass, None).unwrap();
+        assert_eq!(refused_reply["room_pass_needed"], true, "refused reply: {refused_reply}");
+        assert_eq!(refused_reply["reach_scope"], "loopback");
+
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        let bodies = seen_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["pass"], secret_pass);
+        assert_eq!(bodies[0]["host_actor"], "ana-mac");
+        assert!(bodies[1].get("pass").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 }

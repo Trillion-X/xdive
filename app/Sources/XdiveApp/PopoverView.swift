@@ -2913,6 +2913,7 @@ struct InviteHoverPopoverView: View {
     @Binding var inviteCopied: Bool
     @Binding var showShareQRPopover: Bool
     var onShareListOpenChanged: (Bool) -> Void = { _ in }
+    var staticSnapshot: Bool = false
     @ViewState private var shareListOpen = false
     @ViewState private var shareListAnchor = NSView()
 
@@ -2926,6 +2927,11 @@ struct InviteHoverPopoverView: View {
                         copy(GroupCallInvite.line(port: controlSocketPort))
                     }
                 }
+                EthosInviteLine(
+                    auth: surfaceShare.ethosAuth,
+                    hostActor: surfaceShare.ethosHostActorID,
+                    staticSnapshot: staticSnapshot
+                )
             }
         } else {
             MenuCard("Invite to \(roomDisplayName)", isNarrow: true) {
@@ -2950,6 +2956,11 @@ struct InviteHoverPopoverView: View {
                     }
                 }
                 .disabled(link.isEmpty)
+                EthosInviteLine(
+                    auth: surfaceShare.ethosAuth,
+                    hostActor: surfaceShare.ethosHostActorID,
+                    staticSnapshot: staticSnapshot
+                )
             }
         }
     }

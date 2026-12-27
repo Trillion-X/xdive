@@ -177,8 +177,12 @@
       "part_of": "screen:xdive/pane-voice"
     },
     {
-      "symbol": "CollectibleMedallionTile",
-      "part_of": "screen:xdive/membership-card"
+      "symbol": "EthosInviteLine",
+      "part_of": "screen:xdive/invite-popover"
+    },
+    {
+      "symbol": "EthosMembershipRow",
+      "part_of": "screen:xdive/pane-sharing"
     },
     {
       "symbol": "ConfirmPill",

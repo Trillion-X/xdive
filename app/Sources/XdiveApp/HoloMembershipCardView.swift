@@ -259,12 +259,18 @@ enum HoloTiltPhysics {
 
 struct HoloMembershipCardModel: Equatable, Sendable {
     var memberName: String
-    var memberNumber: Int
+    var memberNumber: Int?
     var profile: PersonProfileSummary?
     var unlockedBadges: Set<CollectibleBadge>
+    /// Only ethös confirms membership; never invented locally on this Mac.
+    var ethosState: EthosMemberState = .signedOut
 
-    var formattedMemberNumber: String {
-        Self.formatMemberNumber(memberNumber)
+    var isConfirmedMember: Bool {
+        ethosState.isConfirmedMember
+    }
+
+    var formattedMemberNumber: String? {
+        memberNumber.map(Self.formatMemberNumber)
     }
 
     var unlockedCount: Int {
@@ -277,7 +283,7 @@ struct HoloMembershipCardModel: Equatable, Sendable {
         return String(format: "#%04d", normalized)
     }
 
-    /// Builds a live model from `AppState`, optional `PersonProfileSummary`, and local defaults store.
+    /// Builds a live model from `AppState`, reflecting only what ethös has actually confirmed.
     @MainActor
     static func build(
         from state: AppState,
@@ -286,29 +292,29 @@ struct HoloMembershipCardModel: Equatable, Sendable {
     ) -> HoloMembershipCardModel {
         let signals = CollectibleBadgeEngine.signals(from: state, profile: profile)
         let unlocked = CollectibleBadgeEngine.sync(signals: signals, in: store)
-        let candidateName = (profile?.name ?? state.activeProfileName)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallbackName = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = !candidateName.isEmpty ? candidateName : (!fallbackName.isEmpty ? fallbackName : "Member")
+        let ethosState = state.ethosAuth.state
         return HoloMembershipCardModel(
-            memberName: resolvedName,
-            memberNumber: CollectibleBadgeEngine.memberNumber(in: store),
+            memberName: ethosState.isConfirmedMember ? "ethös member" : "",
+            memberNumber: nil,
             profile: profile,
-            unlockedBadges: unlocked
+            unlockedBadges: unlocked,
+            ethosState: ethosState
         )
     }
 
     /// Deterministic sample model used by `--shot holo-card` and PNG export tests.
     @MainActor
     static func previewSample(
-        unlocked: Set<CollectibleBadge> = [.firstVoice, .zeroMouseFlow, .voiceSignature]
+        unlocked: Set<CollectibleBadge> = [.firstVoice, .zeroMouseFlow, .voiceSignature],
+        ethosState: EthosMemberState = .member(confirmedAt: nil)
     ) -> HoloMembershipCardModel {
         let sampleProfile = ProfileSetupController.previewSample().activeProfile
         return HoloMembershipCardModel(
-            memberName: sampleProfile?.name ?? "Alex Mercer",
-            memberNumber: 1,
+            memberName: ethosState.isConfirmedMember ? "ethös member" : "",
+            memberNumber: nil,
             profile: sampleProfile,
-            unlockedBadges: unlocked
+            unlockedBadges: unlocked,
+            ethosState: ethosState
         )
     }
 }
@@ -440,263 +446,9 @@ struct HoloMembershipCard: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-            "xdive membership card for \(model.memberName), member \(model.formattedMemberNumber)"
+            model.formattedMemberNumber.map { "ethös membership card, \($0)" }
+                ?? "ethös membership card"
         )
-    }
-}
-
-// MARK: - 3D Dimensional Collectible Trophy Medallion
-
-/// Sculpted smooth-cornered hexagonal/octagonal trophy coin silhouette inspired by
-/// Apple Fitness+ & Game Center collectible awards.
-private struct SculptedMedallionShape: InsettableShape {
-    var sides: Int = 8
-    var cornerRadiusRatio: CGFloat = 0.22
-    var insetAmount: CGFloat = 0
-
-    func inset(by amount: CGFloat) -> Self {
-        var copy = self
-        copy.insetAmount += amount
-        return copy
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let insetRect = rect.insetBy(dx: insetAmount, dy: insetAmount)
-        let count = max(3, sides)
-        let center = CGPoint(x: insetRect.midX, y: insetRect.midY)
-        let radius = max(1, min(insetRect.width, insetRect.height) * 0.5)
-        let startAngle = -Double.pi / 2.0 + Double.pi / Double(count)
-
-        var vertices: [CGPoint] = []
-        vertices.reserveCapacity(count)
-        for i in 0..<count {
-            let angle = startAngle + (Double(i) / Double(count)) * (2.0 * Double.pi)
-            vertices.append(CGPoint(
-                x: center.x + CGFloat(cos(angle)) * radius,
-                y: center.y + CGFloat(sin(angle)) * radius
-            ))
-        }
-
-        var path = Path()
-        for i in 0..<count {
-            let prev = vertices[(i + count - 1) % count]
-            let curr = vertices[i]
-            let next = vertices[(i + 1) % count]
-
-            let v1 = CGPoint(x: prev.x - curr.x, y: prev.y - curr.y)
-            let v2 = CGPoint(x: next.x - curr.x, y: next.y - curr.y)
-            let len1 = hypot(v1.x, v1.y)
-            let len2 = hypot(v2.x, v2.y)
-            let trim = min(len1, len2) * cornerRadiusRatio
-
-            let pStart = CGPoint(x: curr.x + v1.x / len1 * trim, y: curr.y + v1.y / len1 * trim)
-            let pEnd = CGPoint(x: curr.x + v2.x / len2 * trim, y: curr.y + v2.y / len2 * trim)
-
-            if i == 0 {
-                path.move(to: pStart)
-            } else {
-                path.addLine(to: pStart)
-            }
-            path.addQuadCurve(to: pEnd, control: curr)
-        }
-        path.closeSubpath()
-        return path
-    }
-}
-
-/// Interactive 3D dimensional sculpted collectible coin:
-/// - Unlocked: gleaming multi-layer embossed metallic jewel coin with iridescent bevel rim,
-///   diagonal specular glare, recessed enamel core, and lifted metallic glyph
-/// - Locked: mysterious dark frosted/etched matte silhouette awaiting discovery
-private struct CollectibleMedallionTile: View {
-    let badge: CollectibleBadge
-    let unlocked: Bool
-    let selected: Bool
-    let isDark: Bool
-    let onHoverChanged: (Bool) -> Void
-    let onTap: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewState private var hovered: Bool = false
-
-    var body: some View {
-        let coin = SculptedMedallionShape(sides: 8, cornerRadiusRatio: 0.24)
-        let palette = badge.medallionColors
-        let activeLift = hovered || selected
-
-        VStack(spacing: 8) {
-            ZStack {
-                if unlocked {
-                    // 1. Subtle jewel ambient glow beneath the coin
-                    coin
-                        .fill(palette.glow.opacity(isDark ? (activeLift ? 0.34 : 0.20) : (activeLift ? 0.24 : 0.14)))
-                        .frame(width: 58, height: 58)
-                        .blur(radius: activeLift ? 10 : 7)
-                        .offset(y: 4)
-
-                    // 2. Sculpted outer metallic coin body + 3D extruded bottom lip
-                    coin
-                        .fill(palette.deep)
-                        .frame(width: 58, height: 58)
-                        .offset(y: 2.5)
-                        .shadow(color: Color.black.opacity(isDark ? 0.52 : 0.18), radius: activeLift ? 10 : 6, y: activeLift ? 6 : 4)
-
-                    // 3. Machined iridescent beveled metallic outer rim
-                    coin
-                        .fill(
-                            AngularGradient(
-                                colors: [
-                                    palette.highlight,
-                                    palette.core,
-                                    Color.white.opacity(0.92),
-                                    palette.deep,
-                                    palette.core,
-                                    palette.highlight,
-                                ],
-                                center: .center,
-                                angle: .degrees(-42)
-                            )
-                        )
-                        .frame(width: 58, height: 58)
-
-                    // 4. Recessed sculpted jewel enamel face
-                    coin
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    palette.highlight.opacity(0.95),
-                                    palette.core,
-                                    palette.deep,
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 49, height: 49)
-
-                    // 5. Diagonal liquid-glass specular sweep across the medallion face
-                    coin
-                        .fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: Color.white.opacity(0.42), location: 0.00),
-                                    .init(color: Color.white.opacity(0.14), location: 0.36),
-                                    .init(color: Color.clear, location: 0.54),
-                                    .init(color: palette.highlight.opacity(0.22), location: 1.00),
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 49, height: 49)
-
-                    // 6. Crisp inner chamfered specular ring
-                    coin
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.75),
-                                    Color.white.opacity(0.10),
-                                    palette.highlight.opacity(0.45),
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.0
-                        )
-                        .frame(width: 49, height: 49)
-
-                    // 7. Outer precision specular edge catchlight
-                    coin
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.78),
-                                    Color.white.opacity(0.12),
-                                    Color.black.opacity(0.22),
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.85
-                        )
-                        .frame(width: 58, height: 58)
-
-                    // 8. Embossed platinum icon glyph with sculpted depth shadow
-                    Image(systemName: badge.symbol)
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: [
-                                    Color.white,
-                                    Color.white.opacity(0.86),
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .shadow(color: palette.deep.opacity(0.70), radius: 2, y: 1.5)
-                } else {
-                    // Mysterious dark frosted / etched matte coin silhouette (locked)
-                    coin
-                        .fill(
-                            LinearGradient(
-                                colors: isDark
-                                    ? [Color.white.opacity(0.055), Color.white.opacity(0.020)]
-                                    : [Color.black.opacity(0.055), Color.black.opacity(0.025)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 58, height: 58)
-
-                    coin
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: isDark
-                                    ? [Color.white.opacity(0.14), Color.white.opacity(0.04)]
-                                    : [Color.black.opacity(0.12), Color.black.opacity(0.04)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.9
-                        )
-                        .frame(width: 58, height: 58)
-
-                    // Recessed etched inner track
-                    coin
-                        .stroke(
-                            isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.08),
-                            style: StrokeStyle(lineWidth: 0.75, dash: [2.5, 2.5])
-                        )
-                        .frame(width: 47, height: 47)
-
-                    Image(systemName: badge.symbol)
-                        .font(.system(size: 17, weight: .regular))
-                        .foregroundStyle(isDark ? Color.white.opacity(0.22) : Color.black.opacity(0.22))
-                }
-            }
-            .frame(width: 64, height: 64)
-            .scaleEffect(activeLift && !reduceMotion ? 1.07 : 1.0)
-            .offset(y: activeLift && !reduceMotion ? -2 : 0)
-            .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.72), value: activeLift)
-
-            Text(badge.shortTitle)
-                .font(.system(size: 11, weight: unlocked ? .semibold : .medium))
-                .foregroundStyle(unlocked ? P.ink : P.ink3.opacity(0.75))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-        }
-        .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
-        .onHover { isOver in
-            hovered = isOver
-            onHoverChanged(isOver)
-        }
-        .onTapGesture(perform: onTap)
-        .help("\(badge.title) — \(badge.milestoneDescription)")
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(badge.title): \(badge.milestoneDescription), \(unlocked ? "unlocked" : "locked")")
     }
 }
 
@@ -760,8 +512,7 @@ enum HoloMembershipCardExporter {
         let targetDir = directory
             ?? FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let safeNumber = String(format: "%04d", max(1, model.memberNumber))
-        let filename = "xdive-member-\(safeNumber).png"
+        let filename = model.memberNumber.map { String(format: "xdive-member-%04d.png", max(1, $0)) } ?? "xdive-member.png"
         let destination = targetDir.appendingPathComponent(filename)
         do {
             try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
@@ -782,6 +533,8 @@ enum HoloMembershipCardExporter {
 /// - Tactile 5-medal 3D Trophy Showcase underneath with hover/tap detail reveal
 struct MembershipCardSheet: View {
     let model: HoloMembershipCardModel
+    @ObservedObject private var liveAuth: EthosAuthController
+    private let readsLiveAuth: Bool
     var isStatic: Bool = false
     var showCloseButton: Bool = true
 
@@ -793,11 +546,12 @@ struct MembershipCardSheet: View {
     @ViewState private var feedbackIsError = false
     @ViewState private var copiedActive = false
     @ViewState private var feedbackToken: UUID = UUID()
-    @ViewState private var hoveredBadge: CollectibleBadge?
-    @ViewState private var selectedBadge: CollectibleBadge?
 
+    @MainActor
     init(model: HoloMembershipCardModel, isStatic: Bool = false, showCloseButton: Bool = true) {
         self.model = model
+        self._liveAuth = ObservedObject(wrappedValue: EthosAuthController.preview(state: model.ethosState))
+        self.readsLiveAuth = false
         self.isStatic = isStatic
         self.showCloseButton = showCloseButton
     }
@@ -805,12 +559,26 @@ struct MembershipCardSheet: View {
     @MainActor
     init(state: AppState, profile: PersonProfileSummary? = nil, store: UserDefaults = AppState.store) {
         self.model = HoloMembershipCardModel.build(from: state, profile: profile, store: store)
+        self._liveAuth = ObservedObject(wrappedValue: state.ethosAuth)
+        self.readsLiveAuth = true
         self.isStatic = false
         self.showCloseButton = true
     }
 
-    private var inspectedBadge: CollectibleBadge? {
-        hoveredBadge ?? selectedBadge
+    private var effectiveState: EthosMemberState {
+        readsLiveAuth ? liveAuth.state : model.ethosState
+    }
+
+    private var effectiveModel: HoloMembershipCardModel {
+        var copy = model
+        copy.ethosState = effectiveState
+        if effectiveState.isConfirmedMember && copy.memberName.isEmpty {
+            copy.memberName = "ethös member"
+        } else if !effectiveState.isConfirmedMember {
+            copy.memberName = ""
+            copy.memberNumber = nil
+        }
+        return copy
     }
 
     private func triggerFeedback(_ message: String, isError: Bool = false, copiedFlash: Bool = false) {
@@ -835,40 +603,74 @@ struct MembershipCardSheet: View {
     }
 
     var body: some View {
+        let active = effectiveModel
         ZStack(alignment: .topTrailing) {
             VStack(spacing: 20) {
-                HoloMembershipCard(model: model, isStatic: isStatic)
+                if active.isConfirmedMember {
+                    HoloMembershipCard(model: active, isStatic: isStatic)
 
-                HStack(spacing: ScreenLookControlMetrics.gap) {
-                    ScreenLookTactileButton(
-                        title: copiedActive ? "Copied" : "Copy",
-                        symbol: copiedActive ? "checkmark" : "doc.on.doc",
-                        variant: .primary,
-                        fillsWidth: true
-                    ) {
-                        let copied = HoloMembershipCardExporter.copyToPasteboard(model: model, colorScheme: colorScheme)
-                        triggerFeedback(
-                            copied ? "Copied to clipboard" : "Could not copy",
-                            isError: !copied,
-                            copiedFlash: copied
-                        )
-                    }
+                    HStack(spacing: ScreenLookControlMetrics.gap) {
+                        ScreenLookTactileButton(
+                            title: copiedActive ? "Copied" : "Copy",
+                            symbol: copiedActive ? "checkmark" : "doc.on.doc",
+                            variant: .primary,
+                            fillsWidth: true
+                        ) {
+                            let copied = HoloMembershipCardExporter.copyToPasteboard(model: active, colorScheme: colorScheme)
+                            triggerFeedback(
+                                copied ? "Copied to clipboard" : "Could not copy",
+                                isError: !copied,
+                                copiedFlash: copied
+                            )
+                        }
 
-                    ScreenLookTactileButton(
-                        title: "Share",
-                        symbol: "square.and.arrow.up",
-                        variant: .secondary,
-                        fillsWidth: true
-                    ) {
-                        if let url = HoloMembershipCardExporter.saveToDesktop(model: model, colorScheme: colorScheme) {
-                            triggerFeedback("Saved \(url.lastPathComponent) to Desktop", isError: false, copiedFlash: false)
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        } else {
-                            triggerFeedback("Could not save", isError: true, copiedFlash: false)
+                        ScreenLookTactileButton(
+                            title: "Share",
+                            symbol: "square.and.arrow.up",
+                            variant: .secondary,
+                            fillsWidth: true
+                        ) {
+                            if let url = HoloMembershipCardExporter.saveToDesktop(model: active, colorScheme: colorScheme) {
+                                triggerFeedback("Saved \(url.lastPathComponent) to Desktop", isError: false, copiedFlash: false)
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            } else {
+                                triggerFeedback("Could not save", isError: true, copiedFlash: false)
+                            }
                         }
                     }
+                    .frame(width: HoloTiltPhysics.cardSize.width)
+                } else {
+                    VStack(spacing: 14) {
+                        Image(systemName: effectiveState.symbol)
+                            .font(.system(size: 28, weight: .medium))
+                            .foregroundStyle(P.ink2)
+                        Text(effectiveState == .notAMember ? "No ethös membership" : "Sign in to ethös")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(P.ink)
+                        Text(effectiveState == .signedOut
+                            ? "Your card appears once ethös confirms your membership."
+                            : effectiveState.settingsSubtitle)
+                            .font(T.callout)
+                            .foregroundStyle(P.ink2)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if effectiveState == .waitingForBrowser {
+                            ScreenLookTactileButton(title: "Cancel", variant: .secondary, isBusy: !isStatic) {
+                                liveAuth.cancelSignIn()
+                            }
+                        } else if effectiveState != .notAMember && effectiveState != .tooMany {
+                            ScreenLookTactileButton(
+                                title: effectiveState.actionTitle ?? "Sign in",
+                                symbol: "globe",
+                                variant: .primary
+                            ) {
+                                Task { await liveAuth.signIn() }
+                            }
+                        }
+                    }
+                    .frame(width: HoloTiltPhysics.cardSize.width)
+                    .padding(.vertical, 24)
                 }
-                .frame(width: HoloTiltPhysics.cardSize.width)
             }
             .padding(34)
             .overlay(alignment: .bottom) {
