@@ -872,11 +872,24 @@ extension ParakeetAneEngine {
     /// So many ways are followed at each place.
     private static let ways = 10
 
+    /// Milliseconds of quiet put before and after a short word. The recognizer hears in steps of 80, and how well a name fits depends on where in a step
+    /// the word begins. So it is looked at four times, spread over one step.
+    private static let quietAround = [(before: 0, after: 0), (before: 20, after: 400), (before: 40, after: 400), (before: 60, after: 400)]
+
     /// Something short was said, and what was written names nobody. Which of these names is the likeliest at the same place in the sound, if it is at most
-    /// `within` behind what was written (natural logarithm of the likelihood)? At each step the recognizer has 64 guesses, and `transcribe` takes the first.
+    /// `within` behind what was written (natural logarithm of the likelihood)?
     public func likeliestName(samples: UnsafeBufferPointer<Float>, names: [String], within: Float) throws -> String? {
         lock.lock()
         defer { lock.unlock() }
+        let quiet = { (ms: Int) in [Float](repeating: 0, count: ms * 16) }
+        let looks = try Self.quietAround.compactMap { around in
+            try (quiet(around.before) + samples + quiet(around.after)).withUnsafeBufferPointer { try likeliestName(in: $0, names: names, within: within) }
+        }
+        return looks.min { $0.behind < $1.behind }?.name
+    }
+
+    /// One look. At each step the recognizer has 64 guesses, and `transcribe` takes the first.
+    private func likeliestName(in samples: UnsafeBufferPointer<Float>, names: [String], within: Float) throws -> (name: String, behind: Float)? {
         guard let start = samples.baseAddress, samples.count > 0, samples.count <= maxModelSamples, !names.isEmpty else { return nil }
         let (sound, frames) = try encode(samples: start, count: samples.count)
         guard frames > 1 else { return nil }
@@ -949,7 +962,8 @@ extension ParakeetAneEngine {
             }
             if score > likeliest?.score ?? -.infinity { likeliest = (way.letters, score) }
         }
-        return likeliest.flatMap { best in best.score >= written - within ? wanted.firstIndex(of: best.letters).map { names[$0] } : nil }
+        guard let likeliest, written - likeliest.score <= within, let which = wanted.firstIndex(of: likeliest.letters) else { return nil }
+        return (names[which], written - likeliest.score)
     }
 
     /// The 64 best guesses at one place after what stands in `decoderStepBuf`, each with the logarithm of its likelihood.
