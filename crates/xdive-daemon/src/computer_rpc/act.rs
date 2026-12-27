@@ -461,9 +461,12 @@ impl Call<'_> {
 
     /// Whether it may be done: xDive's own check first, then the person's rules, which nothing loosens. None: go ahead.
     fn judge(&mut self, line: &Line, aim: &Aim, id: &str) -> Result<Option<Did>, DaemonError> {
-        let place = aim.place.filter(|_| aim.handle.is_none());
-        let mut started = json!({ "cmd_id": id, "frame_seq": self.frame_seq });
-        if let Some((x, y)) = place {
+        // Preview only. A table reference names the same snapshot the app will recheck before acting.
+        let by = shown_as(self.state, &self.who);
+        let mut started = json!({ "cmd_id": id, "frame_seq": self.frame_seq, "by": by });
+        if let Some((table, n)) = &aim.handle {
+            started["element"] = json!({ "table": table, "n": n });
+        } else if let Some((x, y)) = aim.place {
             started["target"] = json!({ "x": x, "y": y, "display": 0 });
         }
         self.tell("computer.safety.started", started);
@@ -544,7 +547,7 @@ impl Call<'_> {
             reason = format!("your rule: {rule}");
         }
 
-        let finished = |outcome: &str, reason: &str| json!({ "by": shown_as(self.state, &self.who), "cmd_id": id, "outcome": outcome, "risk": risk, "reason": reason, "withdrawn": outcome == "block" && [DECLINED, NOBODY_ANSWERED].contains(&reason) });
+        let finished = |outcome: &str, reason: &str| json!({ "cmd_id": id, "by": by, "outcome": outcome, "risk": risk, "reason": reason, "withdrawn": outcome == "block" && [DECLINED, NOBODY_ANSWERED].contains(&reason) });
         if action == "deny" {
             self.tell("computer.safety.finished", finished("block", &reason));
             return Ok(Some(Did::not(format!("blocked: {reason}"))));

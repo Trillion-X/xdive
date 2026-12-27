@@ -70,6 +70,8 @@ public final class Executor {
     /// button went down (global points). A stop lets go there, not over
     /// whatever the pointer was dragged onto.
     var lastPoint: CGPoint?
+    /// Actual drag samples, only after the poster accepted each one.
+    var dragged: ((CGPoint) -> Void)?
     public private(set) var pressedAt: CGPoint?
     /// On an AI's own desktop: the windows there, front to back. Its hands reach those and nothing else.
     public var desktop: (() -> [PlacedWindow])?
@@ -743,6 +745,7 @@ public final class Executor {
                 try poster.post(e, to: Self.isKey(e) ? keysTo ?? target : target)
                 if e.kind != .sleep { postedCount += 1 }
                 let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
+                if e.kind == .mouseDrag, let at { dragged?(at) }
                 // Track only events actually posted, including partial chords and drags.
                 switch e.kind {
                 case .keyDown:

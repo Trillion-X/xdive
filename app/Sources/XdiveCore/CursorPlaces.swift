@@ -98,6 +98,8 @@ public enum CursorPlaces {
         /// When what they do last changed. Same clock as `now`.
         public var since: Double
         public var pointsAt: CGPoint?
+        /// A real input target cannot be shifted to make room for another cursor.
+        public var acting = false
         /// `pointsAt` is where a person's own hand is: drawn exactly there, and nobody makes room for it. Hands and AIs are counted apart.
         public var isHand: Bool
         /// Where you put it. It is always there, whoever else is. Those with the same place stand under each other.
@@ -309,7 +311,7 @@ public enum CursorPlaces {
         }
         func comes(_ one: Someone) -> Bool { one.needsYou && now - one.since < n.toYouSeconds }
         func find(_ one: Someone, held: [CGRect], others: ArraySlice<Someone>) -> Spot? {
-            if one.isHand { return one.pointsAt.flatMap { hand in nearest(hand).map { spot(hand, .target, in: $0, one.size) } } }
+            if one.isHand || one.acting && one.pointsAt != nil { return one.pointsAt.flatMap { hand in nearest(hand).map { spot(hand, .target, in: $0, one.size) } } }
             if comes(one), !somebodyCame { return toYou(one) }
             if let target = one.pointsAt, let home = nearest(target, one.size) {
                 // Exactly there, on the menu bar and the Dock too. A screen that is left alone it only comes near.
@@ -331,7 +333,7 @@ public enum CursorPlaces {
         /// One you hold or put somewhere is always there. Beside those, only so many stand somewhere by themselves.
         func hasRoom(_ one: Someone, _ rank: Int) -> Bool {
             let others = answer.order.count - hands - put
-            return one.isHand ? hands < n.most : one.isHeld || one.put != nil || others + (rank < 2 ? put : 0) < n.most
+            return one.isHand ? hands < n.most : one.acting || one.isHeld || one.put != nil || others + (rank < 2 ? put : 0) < n.most
         }
         let line = people.sorted { a, b in
             let (x, y) = (rank(a), rank(b))

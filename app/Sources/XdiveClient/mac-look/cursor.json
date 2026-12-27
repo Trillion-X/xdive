@@ -52,6 +52,7 @@
     "text": { "size": 13, "weight": "regular", "colour": "ink_2" },
     "note": { "size": 11, "weight": "regular", "colour": "ink_3" }
   },
+  "contact": { "approach": 0.045, "bounce": 0.22, "depth": 0.14, "down": 0.30 },
   "motion": {
     "open": { "spring": { "response": 0.34, "damping": 0.78 } },
     "close": { "spring": { "response": 0.3, "damping": 1 } },
@@ -89,6 +90,7 @@
     "note": 6
   },
   "moves": {
+    "refused": { "when": "When it can’t act", "of": "both", "move": "shake" },
     "clicks": { "when": "When it clicks", "says": "Clicking", "of": "arrow", "move": "press", "ring": true },
     "types": { "when": "When it types", "says": "Typing", "of": "arrow", "move": "strum", "much": 0.7 },
     "scrolls": { "when": "When it scrolls", "says": "Scrolling", "of": "arrow", "move": "bounce", "much": 0.5 },

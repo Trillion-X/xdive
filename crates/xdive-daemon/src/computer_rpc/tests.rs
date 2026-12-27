@@ -21,6 +21,7 @@ struct App {
 
 #[derive(Default)]
 struct Pretended {
+    preview: Value,
     /// Whose the last action was.
     by: String,
     things: Vec<Value>,
@@ -225,8 +226,13 @@ impl Pretended {
                     hub.resolve_confirm_reply(data["confirm_id"].as_str().unwrap(), self.allows);
                 }
             }
+            "computer.safety.started" => self.preview = data.clone(),
             "computer.commands" => {
                 let command = &data["cmds"][0];
+                if self.preview["cmd_id"] == command["cmd_id"] {
+                    assert_eq!(self.preview["by"], command["by"]);
+                    assert_eq!(self.preview["element"], command["element"]);
+                }
                 self.by = command["by"].as_str().unwrap().to_string();
                 self.judged = command["judged"].clone();
                 let list = command["element"]["table"].as_str().map(|list| format!(" of {list}")).unwrap_or_default();

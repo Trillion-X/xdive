@@ -35,8 +35,7 @@ public struct SessionConfig {
     /// Without an overlay (xdive-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
-    /// The companion flies to each pointer or element action. It flies
-    /// alongside the action: the action never waits for it to land.
+    /// Preview the target during safety checks and put the visible tip there before input.
     public var flyToTargets = true
     /// How long the screen gets to settle after an action before the next step (Settings > Action speed).
     public var settleMs = 0
@@ -288,13 +287,17 @@ public final class ClientSession {
         return (win, owner.map { SecureFields.rects(pid: $0) } ?? [])
     }
 
-    public init(config: SessionConfig, overlay: OverlayController? = nil) {
+    public convenience init(config: SessionConfig, overlay: OverlayController? = nil) {
+        self.init(config: config, overlay: overlay, poster: nil)
+    }
+
+    init(config: SessionConfig, overlay: OverlayController?, poster: EventPoster?) {
         self.config = config
         picked = config
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         self.overlay = overlay
-        executor = Executor(mode: config.mode, clock: clock)
+        executor = Executor(mode: config.mode, poster: poster, clock: clock)
         if config.desktopID != nil {
             let displayID = config.capture.displayID
             executor.desktop = { ScreenPlaces().windows(on: displayID) }
@@ -1421,10 +1424,10 @@ public final class ClientSession {
             if let s = try? env.payload(SafetyEvent.self) {
                 if env.type == EventType.safetyStarted { preview(s) }
                 events.safety(s, env.type == EventType.safetyFinished)
-                // Blocked, or allowed and then not sent after all (stale target,
-                // repeat guard): no click comes, so the Drop goes back now.
-                if s.outcome == "block" || s.withdrawn == true { overlay?.model.cancelPreview() }
-                if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety", actor: owner(of: s.by)) }  // showError fits it in 40
+                if s.outcome == "block" || s.withdrawn == true {
+                    if s.by == nil || s.cmd_id == companionPreview { overlay?.model.cancelPreview() }
+                    if s.outcome == "block" { refused(s.by, s.reason ?? "Blocked for safety") }
+                }
             }
         case EventType.confirmRequest:
             guard !takeoverPending else { return }
@@ -1488,15 +1491,15 @@ public final class ClientSession {
         }
     }
 
-    /// The gate is deciding a line that acts at a point: fly the Drop there
-    /// now, so the user sees where it will act before the decision lands.
-    /// Feedback only: nothing is posted until the line itself arrives, and
-    /// the preview lands with no click ripple. A block, a declined or timed
-    /// out confirmation, a withdrawn line or Stop takes it back
-    /// (`BuddyModel.cancelPreview`).
+    private var companionPreview: String?
+
     func preview(_ s: SafetyEvent) {
         guard !takeoverPending, !stopped, config.flyToTargets, let o = overlay,
-              let p = Self.previewPoint(s, mapping: mapping(of: s.frame_seq)) else { return }
+              inFlight == nil || inFlight?.by != s.by else { return }
+        let center = s.element.flatMap { tables.lookup(table: $0.table, n: $0.n)?.snapshot.center }
+        guard let p = center.map({ CGPoint(x: $0.x, y: $0.y) }) ?? Self.previewPoint(s, mapping: mapping(of: s.frame_seq)) else { return }
+        if let by = s.by, MainActor.assumeIsolated({ o.cursors.aim(by, at: p, touching: false) }) { return }
+        companionPreview = s.cmd_id
         o.model.preview(to: p)
     }
 
@@ -1802,19 +1805,8 @@ public final class ClientSession {
             finish(cmd, out)
             return
         }
-        let judged = judgedKey(for: cmd)
-        // The action runs now; the cursor goes to the target alongside it.
-        goes(cmd.by, to: (command.end ?? command.point).flatMap { pt in mapping?.toGlobal(Double(pt.x), Double(pt.y)) }.map { CGPoint(x: $0.x, y: $0.y) }, for: command)
-        let check = checkAfter(cmd)
-        let go = { [weak self] in
-            guard let self else { return }
-            self.work.async { [weak self] in
-                // Stopped while this waited on the queue: post nothing.
-                guard let self, self.generation == ticket else { return }
-                let out = backend.inItsWindow(command, mapping: mapping, judged: judged) { backend.execute(command, mapping: mapping) }
-                let verification = check(out)
-                DispatchQueue.main.async { self.finishWhenSettled(cmd, out, verification: verification, ticket: ticket) }
-            }
+        let go: () -> Void = { [weak self] in
+            self?.dispatch(cmd, command, backend, mapping, nil, ticket)
         }
         guard case .open = command else { return go() }
         Self.whenKnown(tries: 40, isComing: { [weak self] in
@@ -1831,10 +1823,41 @@ public final class ClientSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { whenKnown(tries: tries - 1, isComing: isComing, go) }
     }
 
-    /// Whoever does something is seen doing it: an AI by its own cursor, everybody else by the companion.
-    private func goes(_ by: String?, to point: CGPoint?, for command: Command) {
-        guard config.flyToTargets, !shows(by, command, at: point), let point else { return }
-        overlay?.model.fly(to: point)
+    /// Commit the last part of the approach now. An invisible cursor needs no layout or display.
+    @MainActor private func touch(_ by: String?, at point: CGPoint?) {
+        guard config.flyToTargets, let o = overlay else { return }
+        let named = by.map { o.cursors.aim($0, at: point, touching: true) } == true
+        guard let point else { return }
+        if named, let by {
+            guard o.cursors.away?.contains(point) != true,
+                  o.cursors.shown.contains(where: { $0.here && $0.place.tip == point && o.cursors.goes($0, by: by) }) else { return }
+        } else {
+            companionPreview = nil
+            o.model.arrive(at: point)
+            guard o.model.visible, !o.model.hideForCapture else { return }
+        }
+        guard let window = o.cursorWindow(point) else { return }
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.contentView?.displayIfNeeded()
+        CATransaction.flush()
+    }
+
+    private func refused(_ by: String?, _ words: String) {
+        guard config.flyToTargets, let o = overlay else { return }
+        if let by, MainActor.assumeIsolated({ o.cursors.receipt(by, move: nil, refusal: words) }) { return }
+        o.model.showError(words)
+    }
+
+    static func refusal(_ error: String?) -> String {
+        switch error?.components(separatedBy: ":").first {
+        case "covered", "off_target_window": return "Another window is in the way. Bring the target forward."
+        case "stale_target", "needs_a_look": return "The target changed. I’ll check again."
+        case "guide_mode": return "Guide only points. You can press it."
+        case "password_manager": return "Only you can use the password manager."
+        case "element_disabled": return "This control is disabled. Wait until it’s available."
+        case "no_target_app", "off_target_element": return "I can’t find the window. Open it again."
+        default: return "I couldn’t finish. Check the window before retrying."
+        }
     }
 
     /// False: nobody knows an AI by that name.
@@ -1843,29 +1866,56 @@ public final class ClientSession {
         return MainActor.assumeIsolated { overlay.cursors.act(command.asAMove, at: point, by: by) }
     }
 
-    /// What the brain gets for one command: `error` and `observed` only,
-    /// never `localNote`.
-    /// `press #N` and friends: resolve N in the table the brain named, then
-    /// re-read and act on the executor's queue (never on the main thread).
     func runElement(_ cmd: WireCommand, _ command: Command, backend: Executor, ticket: UUID) {
         guard let ref = cmd.element, ref.n == command.element, let entry = tables.lookup(table: ref.table, n: ref.n) else {
             // An unknown or dropped table: the brain replans on a newer one.
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
-        let mapping = latest ?? Displays.mapping(for: ownDisplay), judged = judgedKey(for: cmd)
-        if let c = entry.snapshot.center, !command.isShow { goes(cmd.by, to: CGPoint(x: c.x, y: c.y), for: command) }
-        let check = checkAfter(cmd)
+        dispatch(cmd, command, backend, latest ?? Displays.mapping(for: ownDisplay), entry, ticket)
+    }
+
+    /// Both pixel and accessibility actions take this path. The executor still rechecks the
+    /// target after contact. Never wait for verification or screen settling to show delivery.
+    private func dispatch(_ cmd: WireCommand, _ command: Command, _ backend: Executor, _ mapping: Mapping?,
+                          _ entry: ElementEntry<AXNode>?, _ ticket: UUID) {
+        let judged = judgedKey(for: cmd)
+        let point = entry?.snapshot.center.map { CGPoint(x: $0.x, y: $0.y) }
+            ?? command.point.flatMap { mapping?.toGlobal(Double($0.x), Double($0.y)) }.map { CGPoint(x: $0.x, y: $0.y) }
+        if !command.isShow && (point != nil || command.asAMove != nil) {
+            MainActor.assumeIsolated { touch(cmd.by, at: point) }
+        }
+        let check = checkAfter(cmd), follows = config.flyToTargets
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.inItsWindow(command, at: entry.ref, mapping: mapping, judged: judged) {
-                backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping, axOnly: cmd.ax_only == true)
+            if case .drag = command, follows {
+                backend.dragged = { [weak self] p in
+                    DispatchQueue.main.async {
+                        guard let self, self.generation == ticket, let o = self.overlay else { return }
+                        if let by = cmd.by, o.cursors.aim(by, at: p, touching: true) { return }
+                        o.model.arrive(at: p)
+                    }
+                }
+            }
+            defer { backend.dragged = nil }
+            let out = backend.inItsWindow(command, at: entry?.ref, mapping: mapping, judged: judged) {
+                let result = entry.map {
+                    backend.executeElement(command, node: $0.ref, expected: $0.snapshot, mapping: mapping, axOnly: cmd.ax_only == true)
+                } ?? backend.execute(command, mapping: mapping)
+                if result.ok, backend.mode.postsInput, result.via != "noop", !command.isShow, let move = command.asAMove {
+                    DispatchQueue.main.async {
+                        guard self.generation == ticket, self.config.flyToTargets, let o = self.overlay else { return }
+                        if let by = cmd.by, o.cursors.receipt(by, move: move, refusal: nil) { return }
+                        if move == "clicks" { o.model.triggerClickPress(at: o.model.pose.tip) }
+                    }
+                }
+                return result
             }
             let verification = check(out)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
-                if out.ok, case .screenLayer(let op) = command, let area = out.area {
+                if out.ok, case .screenLayer(let op) = command, let entry, let area = out.area {
                     self.runScreenLayer(cmd, op, mapping: mapping, element: (entry.ref, area), ticket: ticket)
                     return
                 }
@@ -1978,6 +2028,9 @@ public final class ClientSession {
         if let note = out.localNote {
             events.log("cmd \(cmd.cmd_id): \(note)")
             if let o = overlay { o.model.showError(o.visibleToCapture ? "Blocked by another app" : note) }
+        }
+        if !out.ok, let action = CommandParser.parse(cmd.line)?.command, action.asAMove != nil {
+            refused(cmd.by, Self.refusal(out.error))
         }
         events.commandDone(cmd, out)
         if !queue.isEmpty {

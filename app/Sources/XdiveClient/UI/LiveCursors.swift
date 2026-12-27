@@ -103,6 +103,12 @@ public final class LiveCursor: ObservableObject, Identifiable {
     @Published public fileprivate(set) var arrow: MotionCall?
     @Published public fileprivate(set) var face: MotionCall?
     @Published public fileprivate(set) var clicks = 0
+    @Published private(set) var gesture = 0
+    fileprivate func endPress() {
+        guard clicks > 0 else { return }
+        gesture += 1
+        arrow = nil
+    }
     /// The card as it was last drawn.
     public var cardSize = CGSize.zero
     /// How far it stands above its usual place: near the bottom of the screen, so that all of what somebody says can be read.
@@ -340,7 +346,7 @@ public final class LiveCursors: ObservableObject {
     private var programs: [Int32: Int32?] = [:]
     private var spots: [String: CursorPlaces.Spot] = [:]
     /// Where each AI last did something on the screen, and what its cursor still has to do there.
-    private struct Target { var point: CGPoint?, at: Double, still: [String], next = 0.0 }
+    private struct Target { var point: CGPoint?, at: Double, still: [String], next = 0.0, acting = false }
     private var targets: [String: Target] = [:]
     /// What each said, until you had time to read it. `stood`: how long it has been there to read.
     private typealias Said = (words: String, since: Double, stood: Double)
@@ -458,10 +464,49 @@ public final class LiveCursors: ObservableObject {
             target.point = point
         }
         target.at = now
+        target.acting = false
         target.still += [what].compactMap { $0 }
         targets[id] = target
         arrange(now: now)
         if let says { cursor(id)?.aside = (says, now + look.seconds.word) }
+        return true
+    }
+
+    /// Travel while the checks run. An input never joins the queue of gestures to play later.
+    func aim(_ by: String, at point: CGPoint?, touching: Bool, now: Double = BuddyModel.now) -> Bool {
+        guard let id = id(of: by, now: "screen", "")?.id else { return false }
+        let goal = point ?? targets[id]?.point
+        if targets[id]?.acting != true || targets[id]?.point != goal || cursor(id) == nil {
+            if targets[id]?.point != goal { cursor(id)?.endPress() }
+            targets[id] = Target(point: goal, at: now, still: [], acting: true)
+            arrange(now: now)
+        }
+        targets[id]?.at = now
+        guard let cursor = cursor(id), !held.contains(id), let goal, spots[id]?.tip == goal else { return true }
+        if touching {
+            cursor.place.glide = CursorGlideState(initialPoint: goal)
+            move(cursor, by: 0, now: now)
+            cursor.set(\.here, true)
+        } else {
+            cursor.place.glide.approach()
+        }
+        return true
+    }
+
+    /// A receipt is immediate, even for two successive actions at exactly the same point.
+    func receipt(_ by: String, move: String?, refusal: String?, now: Double = BuddyModel.now) -> Bool {
+        guard let id = id(of: by, now: "screen", "")?.id else { return false }
+        if let refusal { _ = say(refusal, by: by, now: now) }
+        guard let cursor = cursor(id), let what = refusal == nil ? move : "refused" else { return true }
+        if refusal == nil {
+            if let words = look.moves[what]?.says { cursor.aside = (words, now + look.seconds.word) }
+            cursor.place.spring.triggerPoke()
+        } else {
+            cursor.endPress()
+            cursor.aside = nil
+        }
+        cursor.does(newDid(what), now: now)
+        play(what, on: cursor)
         return true
     }
 
@@ -779,7 +824,7 @@ public final class LiveCursors: ObservableObject {
         let working = working(now: now), line = lineInHand ?? settings.value(\.place, for: [CursorSettings.everybody])
         let people = working.map { one in
             let target = targets[one.row.id], names = names(one.actor, app: one.row.windows?.first), own = names.prefix { !CursorSettings.isMany($0) }
-            return CursorPlaces.Someone(
+            var person = CursorPlaces.Someone(
                 id: one.row.id, needsYou: one.row.needsYou, speaks: says[one.row.id] != nil || one.row.id == kept || hearing.contains(one.row.id), since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
                 pointsAt: one.friend.map { visitor == one.row.id ? cursor(one.row.id)?.place.glide.target ?? $0.tip : $0.tip } ?? (held.contains(one.row.id) ? cursor(one.row.id)?.place.tip : goal(one.row.id)),
                 isHand: one.friend?.isPerson == true,
@@ -787,6 +832,8 @@ public final class LiveCursors: ObservableObject {
                 isHeld: held.contains(one.row.id), size: size(one.choice),
                 home: CursorPlaces.Home(pid: one.row.pid.flatMap(program), owners: one.row.windows ?? [])
             )
+            person.acting = target?.acting == true && !person.isHeld
+            return person
         }
         let open = desk.open(for: people.map(\.home))
         watched = desk.screens.filter { !open.contains($0) }.map(\.bounds)
@@ -1291,7 +1338,7 @@ extension Command {
     var asAMove: String? {
         switch self {
         case .click, .double, .pressElement, .holdMouse, .releaseMouse: "clicks"
-        case .type, .typeElement, .press, .hold: "types"
+        case .type, .typeElement, .press, .hold, .release: "types"
         case .scroll: "scrolls"
         case .drag: "drags"
         case .pointAt, .pointElement: "points"
