@@ -212,8 +212,11 @@ public final class BrainProcess {
             if running, let u = URL(string: brainURL), ownerToken(for: u) == nil { stopNow() }
             // Our brain for this URL, on its port or the one it moved to.
             if running, let port = listeningPort, Self.listening(host: ep.host, port: port) {
-                DispatchQueue.main.async { done(.started) }
-                return
+                if stillAnswers(ep.host, port) {
+                    DispatchQueue.main.async { done(.started) }
+                    return
+                }
+                stopNow()  // it hangs: a new line to it would lead nowhere
             }
             var port = ep.port
             if Self.listening(host: ep.host, port: ep.port) {
