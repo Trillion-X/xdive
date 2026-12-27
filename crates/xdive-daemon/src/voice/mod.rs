@@ -1780,7 +1780,7 @@ mod voice_stack_tests {
         *v3.is_here.lock().unwrap() = false;
         let now = &rt.voice_stack_status()["active"];
         assert_eq!((&now["stt_engine_id"], &now["hears"]), (&json!("parakeet-tdt-0.6b-v3"), &json!("parakeet-ultra")));
-        assert_eq!(now["hears_why"], "Parakeet v3 isn't on this Mac yet, so Parakeet Ultra writes down what you say.");
+        assert_eq!(now["hears_why"], "Basic hearing isn't on this Mac yet, so Quick hearing writes down what you say.");
         assert_eq!((heard().unwrap().as_str(), &rt.readiness_summary()["hears"]), ("ultra heard it all", &json!("parakeet-ultra")));
         *ultra.is_here.lock().unwrap() = false;
         assert_eq!(rt.readiness_summary()["hears"], Value::Null);
@@ -1792,7 +1792,7 @@ mod voice_stack_tests {
         for (patch, why) in [
             (json!({ "tts_engine_id": "does-not-exist" }), "Nobody who speaks is called does-not-exist."),
             (json!({ "tts_engine_id": "off" }), "off isn't running on this Mac."),
-            (json!({ "stt_engine_id": "parakeet-ultra" }), "Parakeet Ultra isn't on this Mac yet."),
+            (json!({ "stt_engine_id": "parakeet-ultra" }), "Quick hearing isn't on this Mac yet."),
             (json!({ "tts_voice": "x-cleo" }), "other has no voice called x-cleo."),
             (json!({ "tts_tone": "angry" }), "other has no tone called angry."),
         ] {

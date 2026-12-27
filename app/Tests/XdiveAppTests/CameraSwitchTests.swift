@@ -29,7 +29,7 @@ private final class TwoCameras: CameraCaptureBackend, @unchecked Sendable {
     func stopAndRelease() { lock.withLock { isOn = false } }
 }
 
-/// Settings > Profiles, "Eye tracking & blinks". No real camera opens here.
+/// Settings > Profiles, "Eyes and hands". No real camera opens here.
 @MainActor
 @Suite struct CameraSwitchTests {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("camera-\(UUID().uuidString)")

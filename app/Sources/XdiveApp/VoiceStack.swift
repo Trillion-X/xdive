@@ -43,7 +43,7 @@ struct VoiceEngine: Decodable, Equatable, Identifiable {
                 ScreenLookDropdownOption(
                     value: engine.id,
                     label: engine.label,
-                    subtitle: engine.lacks ?? (engine.billing_tier == "paid" ? "Cloud, paid" : nil),
+                    subtitle: engine.lacks ?? (engine.billing_tier == "paid" ? "On the internet, costs money" : nil),
                     isDividerBefore: place > 0 && row == 0,
                     isEnabled: kind.key == 0 || (kind.key == 1 && canDownload)
                 )
@@ -234,7 +234,7 @@ final class VoiceStackStore: ObservableObject {
         guard let id = await addServer("maker", name: name, address: address, ["has_key": !key.isEmpty]) else { return errorMessage }
         guard !key.isEmpty, !keep(key, BrainLaunch.keyAccount(ofServer: id)) else { return nil }
         let isGone = await removeServer("maker", id)
-        return isGone ? "Your Keychain didn't take the key. Try again." : "Your Keychain didn't take the key of \(name). Remove it below, then add it again."
+        return isGone ? "Your Mac didn't save the key. Try again." : "Your Mac didn't save the key of \(name). Remove it below, then add it again."
     }
 
     /// One that was turned off in an earlier version is asked again.
@@ -255,8 +255,8 @@ final class VoiceStackStore: ObservableObject {
 
     nonisolated static func friendlyVoiceLabel(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "Default" }
-        if trimmed == "default" { return "Default" }
+        guard !trimmed.isEmpty else { return "The usual one" }
+        if trimmed == "default" { return "The usual one" }
         // `record:voice:kokoro-af_heart` is a record address: people see only the voice, "Heart".
         let name = (trimmed.split(separator: ":").last.map(String.init) ?? trimmed)
             .replacingOccurrences(of: #"^kokoro-[a-z]{2}_"#, with: "", options: .regularExpression)

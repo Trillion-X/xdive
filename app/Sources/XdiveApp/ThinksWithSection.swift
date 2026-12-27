@@ -60,7 +60,7 @@ struct ThinksWith: Decodable, Equatable {
     var options: [ScreenLookDropdownOption<String>] {
         [ScreenLookDropdownOption(value: "", label: this_mac.name, subtitle: this_mac.missing, group: "On this Mac", isEnabled: this_mac.missing == nil)] + makers.flatMap { maker in
             maker.models.isEmpty
-                ? [ScreenLookDropdownOption(value: maker.id + ":", label: maker.missing ?? "No models", group: maker.name, isEnabled: false)]
+                ? [ScreenLookDropdownOption(value: maker.id + ":", label: maker.missing ?? "Has no AI ready", group: maker.name, isEnabled: false)]
                 : maker.models.map { ScreenLookDropdownOption(value: "\(maker.id):\($0.id)", label: $0.name, group: maker.name) }
         }
     }
@@ -78,7 +78,7 @@ struct ThinksWith: Decodable, Equatable {
         guard let maker = maker(of: pick) else { return "Its server is gone. Pick another one." }
         if let missing = maker.missing { return VoiceEngine.sentence(maker.name, missing) }
         guard !maker.models.contains(where: { "\(maker.id):\($0.id)" == pick }) else { return nil }
-        return "\(active.name ?? pick) isn't there any more. \(maker.name) has \(maker.models.count) others."
+        return "\(active.name ?? pick) isn't there any more. Pick another one."
     }
 }
 
@@ -106,10 +106,10 @@ enum EarlierSetup {
 
     /// What became of it, and who answers now.
     static func whatBecame(of provider: String, now: ThinksWith) -> String {
-        let answers = now.this_mac.missing == nil ? "\(now.this_mac.name) on this Mac answers you." : "Nobody answers you until you pick a model."
+        let answers = now.this_mac.missing == nil ? "\(now.this_mac.name) on this Mac answers you." : "Nobody answers you until you pick somebody."
         return provider == "ChatGPT plan"
-            ? "xdive can't think with it. \(answers) Your saved keys are still here."
-            : "\(answers) To use \(provider), pick one of its models above. Your saved keys are still here."
+            ? "xdive can't use it. \(answers) Your saved keys are still here."
+            : "\(answers) To use \(provider), pick it above. Your saved keys are still here."
     }
 }
 
@@ -125,7 +125,7 @@ struct ThinksWithSection: View {
     var body: some View {
         SettingsSection(title: "When you talk to xdive") {
             WhoDoesIt(
-                title: "Thinks with",
+                title: "Who answers you",
                 verb: "Think",
                 gives: .words,
                 state: state,
@@ -135,7 +135,7 @@ struct ThinksWithSection: View {
                 placeholder: active?.name ?? "",
                 trouble: store.thinkers == nil || store.errorMessage == AppState.noService ? store.errorMessage : store.thinkers?.trouble,
                 own: store.thinkers?.own ?? [],
-                extra: ("API key (optional)", true),
+                extra: ("Its key (optional)", true),
                 asksFor: { store.thinkers?.asksFor($0, state.consent) },
                 load: load,
                 pick: { pick in
@@ -199,7 +199,7 @@ struct APIKeysSection: View {
     @ViewState private var unchecked: String?
 
     var body: some View {
-        SettingsSection(title: "API keys") {
+        SettingsSection(title: "Keys from AI companies") {
             SettingsRow(title: "Company", help: SettingsHelpCatalog.apiKeys) {
                 ScreenLookDropdown(
                     selection: $account,
@@ -222,7 +222,7 @@ struct APIKeysSection: View {
             } else {
                 SettingsRow(title: "Key", subtitle: problem, subtitleColor: P.cutaway) {
                     HStack(spacing: 8) {
-                        ScreenLookTextField(placeholder: "Paste API key", text: $draft.value, isSecure: true) { save() }
+                        ScreenLookTextField(placeholder: "Paste the key", text: $draft.value, isSecure: true) { save() }
                             .frame(minWidth: 96, maxWidth: 190)
                             .accessibilityLabel("Key")
                         ScreenLookTactileButton(title: isChecking ? "Checking…" : unchecked == draft.value ? "Save anyway" : "Save", variant: .primary) { save() }
@@ -252,7 +252,7 @@ struct APIKeysSection: View {
                 if isStillHere { (draft, unchecked, problem) = (KeychainDraft(), nil, verdict == .limited ? verdict.message : nil) }
                 state.keySaved()
             } else if isStillHere {
-                problem = "Could not save to Keychain. Try again."
+                problem = "Your Mac didn't save the key. Try again."
             }
         }
     }

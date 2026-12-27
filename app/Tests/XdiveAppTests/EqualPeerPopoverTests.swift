@@ -442,7 +442,7 @@ struct EqualPeerPopoverTests {
         let keep: (String, String) -> Bool = { _, account in kept.append(account); return keyIsKept }
         #expect(await state.add(adapter, key: "k", keep: keep) != nil && kept.isEmpty, "no key for somebody who isn't there")
         code = 200
-        #expect(await state.add(adapter, key: "k", keep: keep) == "Your Keychain didn't take the key. Try again." && kept.count == 1)
+        #expect(await state.add(adapter, key: "k", keep: keep) == "Your Mac didn't save the key. Try again." && kept.count == 1)
         keyIsKept = true
         #expect(await state.add(adapter, key: "k", keep: keep) == nil && kept == ["MINE_API_KEY", "MINE_API_KEY"])
         state.syncVoiceSettings(speakReplies: false)

@@ -20,7 +20,7 @@ struct WhoDoesIt<Beneath: View>: View {
     var coming: (words: String, stop: () -> Void)?
     let own: [ThinksWith.Own]
     /// What a server can have besides its name and address.
-    var extra = (name: "Model (optional)", isSecret: false)
+    var extra = (name: "Which AI on it (optional)", isSecret: false)
     /// Who has to be allowed before this one can be picked.
     let asksFor: (String) -> String?
     let load: () async -> Void

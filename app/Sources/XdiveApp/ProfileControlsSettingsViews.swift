@@ -111,7 +111,7 @@ struct ChimesAndSchedulesSettingsSection: View {
     ]
 
     private var outputOptions: [ScreenLookDropdownOption<String>] {
-        [ScreenLookDropdownOption(value: "", label: "System default", symbol: "speaker.wave.2")]
+        [ScreenLookDropdownOption(value: "", label: "The one your Mac uses", symbol: "speaker.wave.2")]
             + engine.player.outputDevices.map { device in
                 ScreenLookDropdownOption(
                     value: device.uid,
@@ -165,9 +165,9 @@ struct ChimesAndSchedulesSettingsSection: View {
     @ViewState private var schedPostureDraft = "dnd"
 
     private let soundModeOptions: [(String, String)] = [
-        ("preconfigured", "Chime"),
-        ("custom_file", "File"),
-        ("silent", "Silent"),
+        ("preconfigured", "From the list"),
+        ("custom_file", "My own file"),
+        ("silent", "No sound"),
     ]
 
     private var packOptions: [ScreenLookDropdownOption<String>] {
@@ -229,7 +229,7 @@ struct ChimesAndSchedulesSettingsSection: View {
     }
 
     private func displayAssetLabel(for rule: ChimeRuleItem) -> String {
-        if rule.sound_mode == "silent" { return "Silent" }
+        if rule.sound_mode == "silent" { return "No sound" }
         let canonical = engine.chimeURI(forSavedName: rule.sound_asset) ?? rule.sound_asset
         if let preset = presets.first(where: { $0.id == canonical }) {
             return preset.label
@@ -259,15 +259,15 @@ struct ChimesAndSchedulesSettingsSection: View {
 
     var body: some View {
         let isMuted = !engine.enabled || engine.packID == SoundFeedbackEngine.silentPackID
-        SettingsSection(title: "Sound Effects") {
+        SettingsSection(title: "Sounds") {
             SettingsToggleRow(
-                title: "Enable sound effects",
+                title: "Play sounds",
                 help: SettingsHelpCatalog.soundEffects,
                 isOn: $engine.enabled
             )
 
             SettingsRow(
-                title: "Sound pack"
+                title: "Which sounds"
             ) {
                 ScreenLookDropdown(
                     selection: Binding(
@@ -281,7 +281,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                     minWidth: 168,
                     maxWidth: 236,
                     popoverMinWidth: 264,
-                    accessibilityLabel: "Sound pack"
+                    accessibilityLabel: "Which sounds"
                 )
             }
             .disabled(!engine.enabled)
@@ -294,7 +294,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                     maxLabel: "100%",
                     valueText: "\(Int((engine.volume * 100).rounded()))%",
                     sliderWidth: 132,
-                    accessibilityLabel: "Sound effects volume"
+                    accessibilityLabel: "How loud sounds are"
                 )
             }
             .disabled(isMuted)
@@ -310,24 +310,24 @@ struct ChimesAndSchedulesSettingsSection: View {
                     minWidth: 176,
                     maxWidth: 236,
                     popoverMinWidth: 264,
-                    accessibilityLabel: "When sound effects play"
+                    accessibilityLabel: "When sounds play"
                 )
             }
             .disabled(isMuted)
             .opacity(isMuted ? 0.52 : 1.0)
 
-            SettingsRow(title: "Speaker") {
+            SettingsRow(title: "Where they play") {
                 ScreenLookDropdown(
                     selection: Binding(
                         get: { engine.outputDeviceUID },
                         set: { engine.selectOutput(uid: $0) }
                     ),
                     options: outputOptions,
-                    placeholder: "System default",
+                    placeholder: "The one your Mac uses",
                     minWidth: 168,
                     maxWidth: 236,
                     popoverMinWidth: 264,
-                    accessibilityLabel: "Speaker for sound effects"
+                    accessibilityLabel: "Where sounds play"
                 )
             }
             .disabled(isMuted)
@@ -337,7 +337,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                 .disabled(isMuted)
                 .opacity(isMuted ? 0.52 : 1.0)
 
-            SettingsRow(title: "Snooze") {
+            SettingsRow(title: "No sounds for a while") {
                 ScreenLookDropdown(
                     selection: Binding(
                         get: { snoozeValue },
@@ -348,7 +348,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                     minWidth: 168,
                     maxWidth: 236,
                     popoverMinWidth: 264,
-                    accessibilityLabel: "Snooze sound effects"
+                    accessibilityLabel: "No sounds for a while"
                 )
             }
             .disabled(isMuted)
@@ -359,14 +359,14 @@ struct ChimesAndSchedulesSettingsSection: View {
             }
 
             SettingsRow(
-                title: "Custom sounds folder"
+                title: "Your own sounds"
             ) {
                 HStack(spacing: ScreenLookControlMetrics.gap) {
                     ScreenLookTactileButton(
-                        title: "Rescan",
+                        title: "Look again",
                         symbol: "arrow.clockwise",
                         variant: .secondary,
-                        tooltip: "Reload custom packs and audio files"
+                        tooltip: "Look for new sounds in your folder"
                     ) {
                         engine.refreshAvailablePacks()
                         localSoundFiles = engine.localSoundFiles
@@ -375,7 +375,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                         title: "Open folder",
                         symbol: "folder",
                         variant: .secondary,
-                        tooltip: "Open your custom sounds folder in Finder"
+                        tooltip: "Open the folder for your own sounds"
                     ) {
                         engine.openUserSoundsFolder()
                     }
@@ -387,7 +387,7 @@ struct ChimesAndSchedulesSettingsSection: View {
             localSoundFiles = engine.localSoundFiles
         }
 
-        SettingsSection(title: "Actor & custom event chimes") {
+        SettingsSection(title: "Sound for one AI") {
             SettingsRow(title: "Sound for one AI") {
                 ScreenLookDropdown(
                     selection: Binding(
@@ -409,7 +409,7 @@ struct ChimesAndSchedulesSettingsSection: View {
             ForEach(store.chimes) { rule in
                 let isSilent = rule.sound_mode == "silent"
                 let isPlaying = previewingRuleID == rule.id
-                let scopeLabel = rule.actor_scope == "*" ? "All actors" : rule.actor_scope
+                let scopeLabel = rule.actor_scope == "*" ? "All AIs" : rule.actor_scope
                 let assetLabel = displayAssetLabel(for: rule)
 
                 SettingsRow(
@@ -421,8 +421,8 @@ struct ChimesAndSchedulesSettingsSection: View {
                             symbol: isPlaying ? "speaker.wave.2.fill" : "play.fill",
                             variant: .subtle,
                             isActive: isPlaying,
-                            tooltip: isSilent ? "Muted — switch to Chime or File to preview" : "Play \(assetLabel)",
-                            accessibilityLabelText: "Preview \(rule.event_kind) chime"
+                            tooltip: isSilent ? "No sound is picked" : "Play \(assetLabel)",
+                            accessibilityLabelText: "Play the sound for \(rule.event_kind)"
                         ) {
                             previewChime(rule)
                         }
@@ -443,7 +443,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                 }
                             ),
                             options: soundModeOptions,
-                            accessibilityLabel: "Chime mode for \(rule.event_kind)"
+                            accessibilityLabel: "Kind of sound for \(rule.event_kind)"
                         )
                         .frame(width: 168)
 
@@ -452,7 +452,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                 symbol: rule.sound_mode == "custom_file" ? "folder" : "music.note.list",
                                 variant: .secondary,
                                 isActive: soundPickerRuleID == rule.id,
-                                tooltip: "Choose a chime or a sound file",
+                                tooltip: "Choose a sound",
                                 accessibilityLabelText: "Choose sound for \(rule.event_kind)"
                             ) {
                                 localSoundFiles = engine.localSoundFiles
@@ -478,7 +478,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                     store.updateChime(updated)
                                 }
                             ),
-                            accessibilityLabel: "Enable \(rule.event_kind) chime"
+                            accessibilityLabel: "Play a sound for \(rule.event_kind)"
                         )
                     }
                 }
@@ -487,8 +487,8 @@ struct ChimesAndSchedulesSettingsSection: View {
             if showingAddChime {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        ScreenLookTextField(placeholder: "Event (e.g. Build failed)", text: $chimeEventDraft)
-                        ScreenLookTextField(placeholder: "Actor scope (* = all)", text: $chimeScopeDraft)
+                        ScreenLookTextField(placeholder: "What happens (e.g. Work is done)", text: $chimeEventDraft)
+                        ScreenLookTextField(placeholder: "Name of the AI (* is all of them)", text: $chimeScopeDraft)
                             .frame(width: 136)
                     }
                     HStack(spacing: 8) {
@@ -497,12 +497,12 @@ struct ChimesAndSchedulesSettingsSection: View {
                             options: presets.map {
                                 ScreenLookDropdownOption(value: $0.id, label: $0.label, subtitle: $0.description, symbol: "bell")
                             },
-                            placeholder: "Select chime",
+                            placeholder: "Choose a sound",
                             minWidth: 160,
                             maxWidth: 220,
-                            accessibilityLabel: "Chime preset"
+                            accessibilityLabel: "Sound"
                         )
-                        ScreenLookTactileButton(title: "File…", symbol: "folder", variant: .secondary, tooltip: "Pick a local audio file") {
+                        ScreenLookTactileButton(title: "File…", symbol: "folder", variant: .secondary, tooltip: "Choose a sound file from this Mac") {
                             pickAudioFile { path in
                                 chimeModeDraft = "custom_file"
                                 chimeAssetDraft = path
@@ -529,13 +529,13 @@ struct ChimesAndSchedulesSettingsSection: View {
                 .padding(.vertical, 10)
             } else {
                 SettingsRow(
-                    title: "Custom event chime"
+                    title: "Sound for something else"
                 ) {
                     ScreenLookTactileButton(
-                        title: "Add chime",
+                        title: "Add sound",
                         symbol: "plus",
                         variant: .secondary,
-                        tooltip: "Add a new event chime rule"
+                        tooltip: "Add a sound for something that happens"
                     ) {
                         chimeEventDraft = ""
                         chimeScopeDraft = "*"
@@ -547,7 +547,7 @@ struct ChimesAndSchedulesSettingsSection: View {
             }
         }
 
-        SettingsSection(title: "Quiet schedules") {
+        SettingsSection(title: "Quiet hours") {
             ForEach(store.schedules) { sched in
                 SettingsRow(
                     title: sched.label,
@@ -557,7 +557,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                         ScreenLookTactileButton(
                             symbol: "trash",
                             variant: .destructive,
-                            tooltip: "Remove schedule window",
+                            tooltip: "Remove these quiet hours",
                             accessibilityLabelText: "Remove \(sched.label)"
                         ) {
                             store.removeSchedule(id: sched.id)
@@ -572,7 +572,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                     store.updateSchedule(updated)
                                 }
                             ),
-                            accessibilityLabel: "Enable \(sched.label)"
+                            accessibilityLabel: "Use \(sched.label)"
                         )
                     }
                 }
@@ -581,8 +581,8 @@ struct ChimesAndSchedulesSettingsSection: View {
             if showingAddSchedule {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        ScreenLookTextField(placeholder: "Window name (e.g. Out of office)", text: $schedLabelDraft)
-                        ScreenLookTextField(placeholder: "Mode (Do Not Disturb)", text: $schedPostureDraft)
+                        ScreenLookTextField(placeholder: "Name (e.g. Evening)", text: $schedLabelDraft)
+                        ScreenLookTextField(placeholder: "What happens then (Do Not Disturb)", text: $schedPostureDraft)
                             .frame(width: 132)
                     }
                     HStack(spacing: 8) {
@@ -622,10 +622,10 @@ struct ChimesAndSchedulesSettingsSection: View {
                     title: "Quiet hours"
                 ) {
                     ScreenLookTactileButton(
-                        title: "Add schedule",
+                        title: "Add quiet hours",
                         symbol: "plus",
                         variant: .secondary,
-                        tooltip: "Add a quiet hours or out-of-office schedule"
+                        tooltip: "Add a time when xdive stays quiet"
                     ) {
                         schedLabelDraft = ""
                         schedStartDraft = "22:00"
@@ -685,15 +685,15 @@ struct ChimesAndSchedulesSettingsSection: View {
                     minWidth: 144,
                     maxWidth: 176,
                     popoverMinWidth: 264,
-                    accessibilityLabel: "\(eventDesc.label) play rule"
+                    accessibilityLabel: "When to play the sound for \(eventDesc.label)"
                 )
                 .disabled(muted)
 
                 ScreenLookTactileButton(
                     symbol: "play.fill",
                     variant: .secondary,
-                    tooltip: "Preview \(eventDesc.label.lowercased())",
-                    accessibilityLabelText: "Test \(eventDesc.label)"
+                    tooltip: "Play the sound for \(eventDesc.label.lowercased())",
+                    accessibilityLabelText: "Play the sound for \(eventDesc.label)"
                 ) {
                     _ = engine.preview(event)
                 }
@@ -702,7 +702,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                 ScreenLookTactileButton(
                     title: "Choose file",
                     variant: .secondary,
-                    tooltip: "Pick an audio file for \(eventDesc.label.lowercased())"
+                    tooltip: "Choose a sound file for \(eventDesc.label.lowercased())"
                 ) {
                     chooseCustomAudioFile(for: eventDesc)
                 }
@@ -711,7 +711,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                     ScreenLookTactileButton(
                         title: "Reset",
                         variant: .secondary,
-                        tooltip: "Reset to pack sound and global play rule for \(eventDesc.label.lowercased())"
+                        tooltip: "Use the usual sound for \(eventDesc.label.lowercased()) again"
                     ) {
                         engine.resetEvent(event)
                     }
@@ -723,8 +723,8 @@ struct ChimesAndSchedulesSettingsSection: View {
 
     private func chooseCustomAudioFile(for eventDesc: SoundCueEventDescriptor) {
         let panel = NSOpenPanel()
-        panel.title = "Choose Sound for \(eventDesc.label)"
-        panel.prompt = "Choose Sound"
+        panel.title = "Choose a sound for \(eventDesc.label)"
+        panel.prompt = "Choose a sound"
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
@@ -765,7 +765,7 @@ struct ToolRulesSettingsSection: View {
     @ViewState private var ruleDecisionDraft = ToolGateRuleItem.decisionAsk
 
     private let decisionOptions: [(String, String)] = [
-        (ToolGateRuleItem.decisionAuto, "Auto"),
+        (ToolGateRuleItem.decisionAuto, "Allow"),
         (ToolGateRuleItem.decisionAsk, "Ask"),
         (ToolGateRuleItem.decisionOff, "Off"),
     ]
@@ -787,14 +787,14 @@ struct ToolRulesSettingsSection: View {
                                     set: { store.setDecision(ruleID: rule.id, decision: $0) }
                                 ),
                                 options: decisionOptions,
-                                accessibilityLabel: "\(rule.label) permission"
+                                accessibilityLabel: "May they: \(rule.label)"
                             )
                             .frame(width: 180)
 
                             ScreenLookTactileButton(
                                 symbol: "trash",
                                 variant: .destructive,
-                                tooltip: "Remove permission rule",
+                                tooltip: "Remove this rule",
                                 accessibilityLabelText: "Remove \(rule.label)"
                             ) {
                                 store.removeRule(id: rule.id)
@@ -806,16 +806,16 @@ struct ToolRulesSettingsSection: View {
                 if showingAddRule {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            ScreenLookTextField(placeholder: "AI (* = all)", text: $ruleActorDraft)
+                            ScreenLookTextField(placeholder: "Name of the AI (* is all of them)", text: $ruleActorDraft)
                                 .frame(width: 120)
                             ScreenLookTextField(placeholder: "App (e.g. Terminal)", text: $ruleToolDraft)
-                            ScreenLookTextField(placeholder: "Label", text: $ruleLabelDraft)
+                            ScreenLookTextField(placeholder: "What it's about", text: $ruleLabelDraft)
                         }
                         HStack(spacing: 8) {
                             ScreenLookSegmentedControl(
                                 selection: $ruleDecisionDraft,
                                 options: decisionOptions,
-                                accessibilityLabel: "Permission for new rule"
+                                accessibilityLabel: "What the new rule says"
                             )
                             .frame(width: 180)
                             Spacer()
@@ -840,7 +840,7 @@ struct ToolRulesSettingsSection: View {
                     .padding(.vertical, 10)
                 } else {
                     SettingsRow(
-                        title: "Custom rule"
+                        title: "Your own rule"
                     ) {
                         ScreenLookTactileButton(
                             title: "Add rule",

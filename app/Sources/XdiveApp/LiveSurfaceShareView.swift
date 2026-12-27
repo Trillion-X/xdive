@@ -326,7 +326,7 @@ final class LiveSurfaceShareController: ObservableObject {
     var activeEndRuleDefinition: SharingEndRuleDefinition {
         availableEndRules.first(where: { $0.id == selectedEndRuleID })
             ?? availableEndRules.first
-            ?? SharingEndRuleDefinition(id: "never", label: "Until stopped", shortLabel: "No end")
+            ?? SharingEndRuleDefinition(id: "never", label: "Until I stop", shortLabel: "No end")
     }
 
     var defaultACLMode: String {
@@ -367,7 +367,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
     var availableDisplayNames: [String] {
         let names = NSScreen.screens.map(\.localizedName).filter { !$0.isEmpty }
-        return names.isEmpty ? ["Main Display"] : names
+        return names.isEmpty ? ["Main screen"] : names
     }
 
     /// How long somebody's own link works, if it ends by itself.
@@ -924,7 +924,7 @@ final class LiveSurfaceShareController: ObservableObject {
             return false
         }
         guard let url = Self.validatedShareURL(from: trimmed) else {
-            joinError = "That doesn't look like a valid share link."
+            joinError = "That isn't a link to a shared screen."
             return false
         }
         joinError = nil
@@ -937,7 +937,7 @@ final class LiveSurfaceShareController: ObservableObject {
         if opened {
             joinNote = "It's open in your browser."
         } else {
-            joinError = "Could not open that link."
+            joinError = "That link didn't open. Try again."
         }
         return opened
     }
@@ -1172,7 +1172,7 @@ final class LiveSurfaceShareController: ObservableObject {
         let widthPt = Int(frame.width.rounded())
         let heightPt = Int(frame.height.rounded())
         // Friends see the title: a window's app name, never its id. A window's surface id is fixed, so no id reaches friends.
-        let title = titleOverride ?? target ?? screen?.localizedName ?? "Main Display"
+        let title = titleOverride ?? target ?? screen?.localizedName ?? "Main screen"
         let surfaceID = scope.id == "window"
             ? "surf-window"
             : target.map { "surf-\($0.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression))" } ?? "surf-main-display"
@@ -1461,7 +1461,7 @@ struct LiveSurfaceShareView: View {
             }
         return SettingsRow(title: scope.label) {
             ScreenLookDropdown(
-                selection: $controller.selectedScopeTarget, options: options, placeholder: isDisplay ? "Pick a display" : "Pick a window",
+                selection: $controller.selectedScopeTarget, options: options, placeholder: isDisplay ? "Pick a screen" : "Pick a window",
                 minWidth: 160, maxWidth: 224, accessibilityLabel: scope.label
             )
             // Reloads when the scope changes too, since the row itself stays in place when going from display to window.
@@ -1557,7 +1557,7 @@ struct LiveSurfaceShareView: View {
     // MARK: - Join a shared screen
 
     private var spokenRepliesSection: some View {
-        SettingsSection(title: "Spoken replies") {
+        SettingsSection(title: "Answers out loud") {
             SettingsRow(
                 title: "Preferred device"
             ) {

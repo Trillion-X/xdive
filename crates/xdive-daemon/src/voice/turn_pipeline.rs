@@ -54,8 +54,8 @@ impl AiInterruptionModePolicy {
     pub fn polite_fallback() -> Self {
         Self {
             id: "polite".to_string(),
-            label: "Polite (wait till I finish)".to_string(),
-            description: "Never talks over you; waits until you stop speaking.".to_string(),
+            label: "They wait until I finish".to_string(),
+            description: "Nobody talks over you.".to_string(),
             allow_mid_sentence_interjection: false,
             min_pause_ms: 0,
             max_interjection_words: 0,
@@ -66,8 +66,8 @@ impl AiInterruptionModePolicy {
     pub fn watchful_fallback() -> Self {
         Self {
             id: "watchful".to_string(),
-            label: "Watchful (warn me if needed)".to_string(),
-            description: "Only jumps in mid-sentence if you're about to make a mistake or ask something urgent.".to_string(),
+            label: "Only to warn me".to_string(),
+            description: "They cut in only when you're about to make a mistake, or when something is urgent.".to_string(),
             allow_mid_sentence_interjection: true,
             min_pause_ms: 350,
             max_interjection_words: 12,
@@ -82,8 +82,8 @@ impl AiInterruptionModePolicy {
     pub fn banter_fallback() -> Self {
         Self {
             id: "banter".to_string(),
-            label: "Banter (natural back-and-forth)".to_string(),
-            description: "Real human back-and-forth — can playfully jump in mid-sentence while keeping your mic live so you can cut back too.".to_string(),
+            label: "Whenever they like".to_string(),
+            description: "Like friends talking: they may cut in, and so may you.".to_string(),
             allow_mid_sentence_interjection: true,
             min_pause_ms: 200,
             max_interjection_words: 10,

@@ -4983,7 +4983,7 @@ final class AppState: ObservableObject {
             "modality": spoken ? "voice" : "text",
         ]
         guard let reply = try? await controlSocketSend(socketPath, payload, 5.0) else {
-            return PeerSteerResult(ok: false, delivered: false, targets: [], dispatchedCount: 0, error: "Could not reach daemon.")
+            return PeerSteerResult(ok: false, delivered: false, targets: [], dispatchedCount: 0, error: "xdive isn't answering. Try again.")
         }
         let inner = Self.unwrapSocketPayload(reply)
         let ok = (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false

@@ -36,8 +36,8 @@ enum ProfileSetupKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .voiceSignature: return "Voice"
         case .faceRecognition: return "Face"
-        case .silentSpeech: return "Silent speech"
-        case .customGestures: return "Custom gestures"
+        case .silentSpeech: return "Speak without sound"
+        case .customGestures: return "Your own gestures"
         }
     }
 
@@ -84,8 +84,12 @@ struct ProfileGestureItem: Identifiable, Equatable, Sendable {
 }
 
 struct PersonProfileSummary: Identifiable, Equatable, Sendable {
+    /// The service's name for a profile nobody has named yet. On the screen it says "You".
+    static let unnamed = "Primary Profile"
+
     var id: String
     var name: String
+    var shownName: String { name == Self.unnamed ? "You" : name }
     var actorKind: String
     var active: Bool
     var voiceSamplesCount: Int
@@ -112,7 +116,7 @@ struct PersonProfileSummary: Identifiable, Equatable, Sendable {
     }
 
     var activeStatusLine: String {
-        "Active profile · \(readyPillarCount) of \(ProfileSetupKind.allCases.count) ready"
+        "Used now · \(readyPillarCount) of \(ProfileSetupKind.allCases.count) set up"
     }
 
     func status(for kind: ProfileSetupKind) -> ProfileSetupStatus {
@@ -126,10 +130,10 @@ struct PersonProfileSummary: Identifiable, Equatable, Sendable {
 
     static func defaultGestures() -> [ProfileGestureItem] {
         [
-            ProfileGestureItem(id: "pinch-confirm", label: "Pinch to confirm", action: "approve_active_suggestion", triggerModality: "hand_gesture", enabled: true, custom: false),
-            ProfileGestureItem(id: "open-palm-stop", label: "Open palm to pause mic", action: "pause_mic", triggerModality: "hand_gesture", enabled: true, custom: false),
-            ProfileGestureItem(id: "point-and-hold-select", label: "Point and hold to pin target", action: "put_pointed_item", triggerModality: "hand_gesture", enabled: true, custom: false),
-            ProfileGestureItem(id: "wrist-flick-dismiss", label: "Wrist flick to dismiss", action: "dismiss_active_suggestion", triggerModality: "hand_gesture", enabled: true, custom: false),
+            ProfileGestureItem(id: "pinch-confirm", label: "Pinch to say yes", action: "approve_active_suggestion", triggerModality: "hand_gesture", enabled: true, custom: false),
+            ProfileGestureItem(id: "open-palm-stop", label: "Open your hand to pause the microphone", action: "pause_mic", triggerModality: "hand_gesture", enabled: true, custom: false),
+            ProfileGestureItem(id: "point-and-hold-select", label: "Point and hold to keep something in place", action: "put_pointed_item", triggerModality: "hand_gesture", enabled: true, custom: false),
+            ProfileGestureItem(id: "wrist-flick-dismiss", label: "Flick your wrist to close something", action: "dismiss_active_suggestion", triggerModality: "hand_gesture", enabled: true, custom: false),
         ]
     }
 }
@@ -455,7 +459,7 @@ final class ProfileSetupController: ObservableObject {
             applyProfilesListReply(reply)
         } catch {
             if profiles.isEmpty {
-                let fallbackName = appState?.activeProfileName.isEmpty == false ? appState!.activeProfileName : "Primary Profile"
+                let fallbackName = appState?.activeProfileName.isEmpty == false ? appState!.activeProfileName : PersonProfileSummary.unnamed
                 let fallback = PersonProfileSummary(
                     id: "human:primary-profile",
                     name: fallbackName,
@@ -701,14 +705,14 @@ final class ProfileSetupController: ObservableObject {
 
         let capturedSeconds = Double(capturedPCM.count) / Double(VoiceSignatureAudio.sampleRate * 2)
         guard capturedSeconds >= 1.0 else {
-            enrollmentPhase = .failed("Speak for at least 1 second so your voice signature can be measured.")
+            enrollmentPhase = .failed("Speak for at least one second, so xdive can learn your voice.")
             return
         }
 
         enrollmentPhase = .saving
         let wav = VoiceSignatureAudio.wavData(fromPCM16: capturedPCM, sampleRate: VoiceSignatureAudio.sampleRate)
         let wavB64 = wav.base64EncodedString()
-        let name = activeProfile?.name ?? "Primary Profile"
+        let name = activeProfile?.name ?? PersonProfileSummary.unnamed
         let harmonicBands: [Double]
         if accumulatedBandFrames > 0 {
             harmonicBands = accumulatedBands.prefix(7).map { ($0 / Double(accumulatedBandFrames)) * 12.0 - 6.0 }
@@ -1357,7 +1361,7 @@ struct ProfileSetupView: View {
 
     private var profilesHeaderRow: some View {
         HStack(alignment: .center, spacing: Theme.Space.s8) {
-            Text("Active profile")
+            Text("Used now")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(P.ink3)
 
@@ -1375,11 +1379,11 @@ struct ProfileSetupView: View {
                 options: controller.profiles.map { profile in
                     ScreenLookDropdownOption(
                         value: profile.id,
-                        label: profile.name,
-                        subtitle: "\(profile.readyPillarCount) of \(ProfileSetupKind.allCases.count) ready"
+                        label: profile.shownName,
+                        subtitle: "\(profile.readyPillarCount) of \(ProfileSetupKind.allCases.count) set up"
                     )
                 },
-                placeholder: activeProfile?.name ?? "Switch profile",
+                placeholder: activeProfile?.shownName ?? "Switch profile",
                 minWidth: 132,
                 maxWidth: 196,
                 popoverMinWidth: 216,
@@ -1445,7 +1449,7 @@ struct ProfileSetupView: View {
                     )
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(activeProfile?.name ?? "Primary Profile")
+                        Text(activeProfile?.shownName ?? "You")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(P.ink)
                             .lineLimit(1)
@@ -1527,7 +1531,7 @@ struct ProfileSetupView: View {
     // MARK: 3. Unified Equal-Prominence Personalization List (ZERO dividers — canonical SettingsSection + SettingsGroupCard)
 
     private var returnableSetupsSection: some View {
-        SettingsSection(title: "Personalization") {
+        SettingsSection(title: "What xdive knows you by") {
             ForEach(ProfileSetupKind.allCases) { kind in
                 returnableSetupRow(kind)
             }
@@ -1538,7 +1542,7 @@ struct ProfileSetupView: View {
 
     private var liveListeningSection: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s8) {
-            Text("Live listening")
+            Text("Who xdive listens to")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(P.ink3)
                 .padding(.horizontal, Theme.Space.s4)
@@ -1802,7 +1806,7 @@ struct VoiceSignatureEnrollmentSheet: View {
         case .recording(let elapsed, _):
             return String(format: "Listening… %.0f s", elapsed)
         case .saving:
-            return "Saving your voice signature…"
+            return "Saving your voice…"
         case .enrolled:
             return "Your voice is saved"
         case .failed(let message):
@@ -2107,10 +2111,10 @@ final class FaceCalibrationSession: ObservableObject {
             case .deviceUnavailable:
                 fail("Selected camera is unavailable right now. Check that it is connected and try again.")
             case .configurationFailed(let reason):
-                fail("Could not start camera capture (\(reason)).")
+                fail("The camera didn't start. Try again. (\(reason))")
             }
         } catch {
-            fail("Could not start camera capture: \(error.localizedDescription)")
+            fail("The camera didn't start. \(error.localizedDescription)")
         }
     }
 
@@ -2151,7 +2155,7 @@ final class FaceCalibrationSession: ObservableObject {
 
         if poseElapsedSeconds >= noFrameTimeoutSeconds && currentPoseFrameCount < pose.minFramesRequired {
             releaseCamera()
-            fail("Camera did not deliver live video frames. Make sure your built-in camera isn't covered or busy.")
+            fail("The camera gave no picture. Check that nothing covers it and that no other app is using it.")
             return
         }
 
@@ -2186,7 +2190,7 @@ final class FaceCalibrationSession: ObservableObject {
     func commitVerifiedCapture() async {
         guard hasVerifiedAllPoses else {
             releaseCamera()
-            fail("Face calibration requires all \(poses.count) guided poses with live camera frames.")
+            fail("xdive needs to see your face from all \(poses.count) sides. Try again.")
             return
         }
 
@@ -2556,7 +2560,7 @@ struct SilentSpeechSetupSheet: View {
 
     var body: some View {
         VStack(spacing: Theme.Space.s16) {
-            SetupSheetHeading(title: "Silent speech") { dismiss() }
+            SetupSheetHeading(title: "Speak without sound") { dismiss() }
 
             Image(systemName: "airpodspro")
                 .font(.system(size: 88, weight: .light))
@@ -2650,7 +2654,7 @@ struct CustomGesturesSetupSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s16) {
-            SetupSheetHeading(title: "Custom gestures", button: "Done") { dismiss() }
+            SetupSheetHeading(title: "Your own gestures", button: "Done") { dismiss() }
 
             SettingsGroupCard {
                 SettingsToggleRow(title: "Hand gestures", isOn: Binding(get: { camera.handGesturesEnabled }, set: { camera.setHandGesturesEnabled($0) }))

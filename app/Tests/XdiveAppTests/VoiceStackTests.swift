@@ -165,7 +165,7 @@ import Testing
         try await withAScreenReader {
             try await settle(window, 12)
             let words = labels(in: window.contentView)
-            for title in ["Microphone", "How xdive hears you", "Speak replies", "How your AIs sound", "Voice", "Speed", "When you talk live", "When AI can interrupt you", "Stay quiet while I talk to a camera"] {
+            for title in ["Microphone", "How xdive hears you", "Read answers out loud", "How your AIs sound", "Voice", "Speed", "When you talk live", "When they may interrupt you", "Stay quiet while I talk to a camera"] {
                 #expect(words.contains(title), "\(title) in \(words)")
             }
             for gone in ["Audio format", "Language", "Test voice", "Speech recognition", "Your own engine", "Voice stays on this computer", "Live voice engine"] {

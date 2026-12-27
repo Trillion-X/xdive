@@ -784,7 +784,7 @@ enum Shots {
                         }
 
                         SettingsSection(title: "Behavior") {
-                            SettingsRow(title: "Input mode") {
+                            SettingsRow(title: "How they click and type") {
                                 ModeSegments(mode: .constant(.background), driveAllowed: true)
                             }
                             SettingsToggleRow(title: "Show the buddy", isOn: .constant(true))

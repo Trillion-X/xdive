@@ -12,7 +12,7 @@ struct TriggerAction {
 
     init(_ name: String, _ ids: String...) { (self.name, self.ids) = (name, ids) }
 
-    private static let everybody = TriggerAction("Open all actor surfaces", "show_everyone")
+    private static let everybody = TriggerAction("Open everything your AIs show", "show_everyone")
     static let groups = [
         [TriggerAction("Start or stop Live", "toggle_live", "talk.toggle"),
          TriggerAction("Mute your mic", "pause_mic"),
@@ -20,16 +20,16 @@ struct TriggerAction {
          TriggerAction("Stop everything", "control.emergency_stop")],
         [TriggerAction("Press “Allow”", "approve_pending", "decision.approve", "decision.confirm"),
          TriggerAction("Decline the request", "dismiss_pending", "decision.dismiss")],
-        [TriggerAction("Open command box", "coordinator.focus"),
+        [TriggerAction("Open the box to type in", "coordinator.focus"),
          TriggerAction("Keep xdive on the screen", "undock"),
          TriggerAction("Put xdive back in the menu bar", "dock")] + (AIDesktops.areOn ? [everybody] : []),
         [TriggerAction("Lock the room", "party_set_mode:lock"),
          TriggerAction("Ask before joining", "party_set_mode:knock"),
-         TriggerAction("Open screen access", "party_set_mode:open")],
+         TriggerAction("Choose what AIs see", "party_set_mode:open")],
         [TriggerAction("Click where you look", "pointer.click_at_gaze"),
          TriggerAction("Double-click where you look", "pointer.double_click_at_gaze"),
          TriggerAction("Right-click where you look", "pointer.secondary_click_at_gaze"),
-         TriggerAction("Show or hide the eye cursor", "gaze_cursor.toggle_visibility")],
+         TriggerAction("Show or hide where you look", "gaze_cursor.toggle_visibility")],
     ]
 
     /// An action from somebody's own file keeps its own words: "workspace.open_daily_notes" is "Workspace · Open daily notes".
@@ -39,7 +39,7 @@ struct TriggerAction {
         if let known = groups.joined().first(where: { $0.ids.contains(id.lowercased()) }) { return known.name }
         var parts = id.split { ".:".contains($0) }.map { $0.split { "_- ".contains($0) }.joined(separator: " ") }.filter { !$0.isEmpty }
         if parts.count > 1, ["custom", "action"].contains(parts[0].lowercased()) { parts.removeFirst() }
-        return parts.isEmpty ? "Custom action" : parts.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " · ")
+        return parts.isEmpty ? "Your own" : parts.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " · ")
     }
 
     /// The choices for what happens, with the one that's chosen now among them, whatever it is.
@@ -112,7 +112,7 @@ struct TriggersSection: View {
     @ObservedObject private var camera = MultimodalGazeGesturesStore.shared
 
     var body: some View {
-        SettingsSection(title: "Triggers") {
+        SettingsSection(title: "Shortcuts by voice, hand and sound") {
             if let problem = store.problem {
                 NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true, close: { store.problem = nil })
             }
@@ -133,8 +133,8 @@ struct TriggersSection: View {
             if let open, !rows.contains(where: { $0.id == open.id }) {
                 form(open, isNew: true)
             } else {
-                SettingsRow(title: "Custom trigger") {
-                    ScreenLookTactileButton(title: "Add", variant: .secondary, accessibilityLabelText: "Add a trigger") {
+                SettingsRow(title: "Your own") {
+                    ScreenLookTactileButton(title: "Add", variant: .secondary, accessibilityLabelText: "Add your own shortcut") {
                         edit(ProfileTriggerBinding(label: "", match_key: "", operation: ""))
                     }
                 }

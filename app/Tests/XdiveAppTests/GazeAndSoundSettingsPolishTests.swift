@@ -83,7 +83,7 @@ import XdiveClient
             let slider = ScreenLookTactileSlider(
                 value: .constant(0.65),
                 in: 0...1,
-                accessibilityLabel: "Sound effects volume"
+                accessibilityLabel: "How loud sounds are"
             )
             .frame(width: 140)
             .padding(8)

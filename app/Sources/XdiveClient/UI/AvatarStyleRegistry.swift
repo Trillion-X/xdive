@@ -801,7 +801,7 @@ public final class AvatarStyleRegistry: @unchecked Sendable {
             appendIfNew(AvatarStyleDefinition(
                 id: "vrm",
                 kind: .vrm,
-                title: "3D VRM",
+                title: "3D people",
                 subtitle: subtitleText,
                 creditLine: vrmRows.compactMap { $0.licence?.creditLine }.joined(separator: " · ").isEmpty
                     ? previewNames

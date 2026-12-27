@@ -658,7 +658,7 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
            !envVar.isEmpty {
             inferred.append(PeerSetupMethod(
                 kind: "api_key",
-                label: "\(name) API key",
+                label: "Key from \(name)",
                 envVar: envVar,
                 keychainAccount: envVar,
                 provider: provider
@@ -668,7 +668,7 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
            !cmd.isEmpty {
             inferred.append(PeerSetupMethod(
                 kind: "local_cli",
-                label: "Install CLI",
+                label: "Install it",
                 installCommand: cmd,
                 docsURL: setup?.docsURL
             ))
@@ -678,7 +678,7 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
            HarnessMCPInstaller.loadCatalog().contains(where: { $0.id == id || ($0.aliases?.contains(id) ?? false) }) {
             inferred.append(PeerSetupMethod(
                 kind: "mcp_attach",
-                label: "Connect MCP",
+                label: "Connect",
                 mcpHarnessID: id,
                 mcpConnected: HarnessMCPInstaller.isConnected(harnessID: id)
             ))
@@ -688,7 +688,7 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
         if (ep != nil && !ep!.isEmpty) || (epEnv != nil && !epEnv!.isEmpty) {
             inferred.append(PeerSetupMethod(
                 kind: "local_endpoint",
-                label: "Endpoint",
+                label: "Its address",
                 endpoint: ep,
                 endpointEnv: epEnv
             ))
@@ -696,12 +696,12 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
         if inferred.isEmpty {
             let hint = setup?.connectHint ?? connectHint
             if let hint, !hint.isEmpty {
-                inferred.append(PeerSetupMethod(kind: "custom_hint", label: "Setup", connectHint: hint))
+                inferred.append(PeerSetupMethod(kind: "custom_hint", label: "Set up", connectHint: hint))
             } else if billingTier == "paid" {
                 let derivedEnv = ((provider ?? id).uppercased().replacingOccurrences(of: "-", with: "_")) + "_API_KEY"
                 inferred.append(PeerSetupMethod(
                     kind: "api_key",
-                    label: "\(name) API key",
+                    label: "Key from \(name)",
                     envVar: derivedEnv,
                     keychainAccount: derivedEnv,
                     provider: provider
@@ -709,7 +709,7 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
             } else {
                 inferred.append(PeerSetupMethod(
                     kind: "local_endpoint",
-                    label: "Endpoint",
+                    label: "Its address",
                     endpoint: ep ?? "http://127.0.0.1:8765"
                 ))
             }
@@ -723,10 +723,9 @@ extension PeerCatalogItem {
     var displayName: String {
         switch id {
         case "custom-a2a": return "An AI on another server"
-        case "custom-mcp": return "An AI that uses MCP"
-        case "custom-acp": return "An AI that uses ACP"
-        case "harnessrouter-uhp": return "HarnessRouter"
-        default: return name
+        case "custom-mcp": return "Another AI app"
+        case "custom-acp": return "An AI in the Terminal"
+        default: return name.components(separatedBy: " (")[0]
         }
     }
 
@@ -1298,7 +1297,7 @@ extension AppState {
         let added = await registerCustomAdapter(adapter)
         guard added.ok else { return added.message }
         guard !key.isEmpty, let account = adapter.apiKeyEnv else { return nil }
-        guard keep(key, account) else { return "Your Keychain didn't take the key. Try again." }
+        guard keep(key, account) else { return "Your Mac didn't save the key. Try again." }
         keySaved()
         return nil
     }
@@ -1311,10 +1310,10 @@ extension AppState {
         let trimmedName = adapter.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedKind = adapter.harnessKind.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
-            return (false, "Enter a name for the harness or engine.")
+            return (false, "Type a name for it.")
         }
         guard !trimmedKind.isEmpty else {
-            return (false, "Enter a kind (for example stream, turn, or any custom kind).")
+            return (false, "Choose what kind it is.")
         }
 
         var normalized = adapter
@@ -1333,7 +1332,7 @@ extension AppState {
         }
 
         guard let encoded = try? JSONEncoder().encode(normalized) else {
-            return (false, "Could not encode adapter definition.")
+            return (false, "That didn't work. Check what you typed.")
         }
         if let problem = await addToCatalog(path: "api/custom-adapters", body: encoded) { return (false, problem) }
         if let account = normalized.apiKeyEnv { useKeyForHarness(account) }
@@ -1367,41 +1366,41 @@ extension AppState {
         let trimmedJSON = jsonText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedURL = url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmedJSON.isEmpty || !trimmedURL.isEmpty else {
-            return (false, "Paste catalog pack JSON or enter a pack URL.")
+            return (false, "Paste a link to the file, or what's in it.")
         }
 
         var packData = Data(trimmedJSON.utf8)
         if trimmedJSON.isEmpty {
             guard let packURL = URL(string: trimmedURL),
                   ["https", "http", "file"].contains(packURL.scheme?.lowercased() ?? "") else {
-                return (false, "Enter a valid https://, http://, or file:// catalog pack URL.")
+                return (false, "That isn't a link xdive can open.")
             }
             guard let (data, response) = try? await URLSession.shared.data(from: packURL),
                   (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                   data.count <= 1_000_000 else {
-                return (false, "Could not read a catalog pack from that address.")
+                return (false, "There is no list of AIs at that link.")
             }
             packData = data
         }
         guard let parsed = try? JSONSerialization.jsonObject(with: packData) else {
-            return (false, "Invalid JSON. Check syntax and try again.")
+            return (false, "xdive can't read that. Copy the whole file and paste it again.")
         }
         if let secretKey = Self.containsForbiddenSecretKey(parsed) {
-            return (false, "Catalog packs must not contain raw secret field '\(secretKey)'. Use env var names only.")
+            return (false, "There is a key in that file (\(secretKey)). Take it out first, so nobody gets it by accident.")
         }
         // The service reads a pack's agents from one of these lists.
         var pack = parsed as? [String: Any] ?? ["adapters": parsed]
         guard ["adapters", "harnesses", "items"].contains(where: { (pack[$0] as? [[String: Any]])?.isEmpty == false }) else {
-            return (false, "That catalog pack lists no agents.")
+            return (false, "There are no AIs in that file.")
         }
         // Without a name of its own, a pack would replace the last unnamed one.
         if pack["pack_id"] == nil, pack["id"] == nil { pack["pack_id"] = "pack-\(UUID().uuidString.prefix(8))" }
 
         guard let body = try? JSONSerialization.data(withJSONObject: pack) else {
-            return (false, "Could not encode import request.")
+            return (false, "That didn't work. Try again.")
         }
         if let problem = await addToCatalog(path: "api/peer-catalog/import", body: body) { return (false, problem) }
-        return (true, "Catalog pack imported.")
+        return (true, "Added.")
     }
 
     /// Builds a clean offline fallback catalog from local disk detection when daemon is not running.
@@ -1420,7 +1419,7 @@ extension AppState {
             if status.definition.protocols.contains("mcp") {
                 methods.append(PeerSetupMethod(
                     kind: "mcp_attach",
-                    label: "Connect MCP",
+                    label: "Connect",
                     mcpHarnessID: status.id,
                     mcpConnected: mcpConnected
                 ))
@@ -1571,7 +1570,7 @@ struct InlineHarnessSetupDrawer: View {
 
             HStack(spacing: 6) {
                 ScreenLookTextField(
-                    placeholder: "Paste \(envVar)",
+                    placeholder: "Paste the key",
                     text: $apiKeyDraft,
                     monospaced: true,
                     isSecure: true,
@@ -1581,7 +1580,7 @@ struct InlineHarnessSetupDrawer: View {
                 .accessibilityLabel("\(item.displayName) \(envVar)")
 
                 ScreenLookTactileButton(
-                    title: apiKeyBusy ? "Saving…" : "Save & Verify",
+                    title: apiKeyBusy ? "Saving…" : "Save",
                     variant: .primary
                 ) {
                     saveAndVerifyAPIKey(method: method, account: envVar, skipVerify: false)
@@ -1616,13 +1615,13 @@ struct InlineHarnessSetupDrawer: View {
 
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Text(method.label ?? (binary.isEmpty ? "Local CLI" : "CLI: \(binary)"))
+                Text(method.label ?? (binary.isEmpty ? "On this Mac" : "On this Mac: \(binary)"))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(P.ink)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let urlStr = method.docsURL ?? item.setup?.docsURL, let url = URL(string: urlStr) {
-                    Button("Docs ↗") {
+                    Button("How to ↗") {
                         NSWorkspace.shared.open(url)
                     }
                     .buttonStyle(.plain)
@@ -1662,7 +1661,7 @@ struct InlineHarnessSetupDrawer: View {
                 Spacer(minLength: 2)
 
                 ScreenLookTactileButton(
-                    title: cliBusy ? "Checking…" : "Recheck",
+                    title: cliBusy ? "Checking…" : "Check again",
                     variant: .subtle
                 ) {
                     recheckLocalCLI(binary: binary)
@@ -1686,7 +1685,7 @@ struct InlineHarnessSetupDrawer: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(method.label ?? "MCP integration")
+                    Text(method.label ?? "Connect it to xdive")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(P.ink)
                         .lineLimit(1)
@@ -1704,14 +1703,14 @@ struct InlineHarnessSetupDrawer: View {
                         .foregroundStyle(P.landed)
                 } else {
                     ScreenLookTactileButton(
-                        title: mcpBusy ? "Connecting…" : "Connect MCP",
+                        title: mcpBusy ? "Connecting…" : "Connect",
                         variant: .primary
                     ) {
                         connectMCP(harnessID: harnessID)
                     }
                     .disabledWhen(mcpBusy)
                 }
-                ScreenLookTactileButton(title: "Recheck", variant: .subtle) {
+                ScreenLookTactileButton(title: "Check again", variant: .subtle) {
                     recheckMCP(harnessID: harnessID)
                 }
                 .disabled(mcpBusy)
@@ -1730,7 +1729,7 @@ struct InlineHarnessSetupDrawer: View {
     private func localEndpointSection(_ method: PeerSetupMethod) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Text(method.label ?? "Endpoint URL")
+                Text(method.label ?? "Its address")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(P.ink)
                     .lineLimit(1)
@@ -1754,7 +1753,7 @@ struct InlineHarnessSetupDrawer: View {
 
             HStack(spacing: 6) {
                 ScreenLookTactileButton(
-                    title: endpointBusy ? "Testing…" : "Test endpoint",
+                    title: endpointBusy ? "Testing…" : "Try it",
                     variant: .subtle
                 ) {
                     testEndpoint()
@@ -1784,7 +1783,7 @@ struct InlineHarnessSetupDrawer: View {
         if !repo.isEmpty {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(method.label ?? "Model weights")
+                    Text(method.label ?? "What it needs to run here")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(P.ink)
                     Text(repo)
@@ -1794,7 +1793,7 @@ struct InlineHarnessSetupDrawer: View {
                 }
                 Spacer(minLength: 4)
                 ScreenLookTactileButton(
-                    title: copiedRepoID ? "Copied" : "Copy ID",
+                    title: copiedRepoID ? "Copied" : "Copy its name",
                     variant: .subtle
                 ) {
                     let pb = NSPasteboard.general
@@ -1839,7 +1838,7 @@ struct InlineHarnessSetupDrawer: View {
             let saved = KeychainStore.save(trimmed, account: account)
             guard saved else {
                 apiKeyBusy = false
-                apiKeyStatus = "Could not save key to Keychain."
+                apiKeyStatus = "Your Mac didn't save the key. Try again."
                 apiKeyStatusIsError = true
                 return
             }
@@ -1850,7 +1849,7 @@ struct InlineHarnessSetupDrawer: View {
             state?.keySaved()
             await triggerCatalogRefresh()
             apiKeyBusy = false
-            apiKeyStatus = "Ready — saved in Keychain."
+            apiKeyStatus = "Ready. Your Mac keeps the key safe."
             apiKeyStatusIsError = false
             onBecameReady?()
         }
@@ -1878,10 +1877,10 @@ struct InlineHarnessSetupDrawer: View {
             await triggerCatalogRefresh()
             cliBusy = false
             if found {
-                cliStatus = "Ready — \(binary) detected."
+                cliStatus = "Ready. It's on this Mac."
                 onBecameReady?()
             } else {
-                cliStatus = binary.isEmpty ? "Rechecked catalog." : "\(binary) not found on PATH yet."
+                cliStatus = binary.isEmpty ? "Checked again." : "It isn't on this Mac yet."
             }
         }
     }
@@ -1917,10 +1916,10 @@ struct InlineHarnessSetupDrawer: View {
             mcpBusy = false
             mcpConnectedLocal = outcome.connected || HarnessMCPInstaller.isConnected(harnessID: harnessID)
             if mcpConnectedLocal {
-                mcpStatus = "MCP connected."
+                mcpStatus = "Connected."
                 onBecameReady?()
             } else {
-                mcpStatus = outcome.note ?? "Could not attach MCP config."
+                mcpStatus = outcome.note ?? "That didn't connect. Try again."
             }
         }
     }
@@ -1933,7 +1932,7 @@ struct InlineHarnessSetupDrawer: View {
             await triggerCatalogRefresh()
             mcpBusy = false
             mcpConnectedLocal = connected
-            mcpStatus = connected ? "MCP connected." : "MCP not connected yet."
+            mcpStatus = connected ? "Connected." : "Not connected yet."
             if connected {
                 onBecameReady?()
             }
@@ -1956,7 +1955,7 @@ struct InlineHarnessSetupDrawer: View {
         let raw = endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, !endpointBusy else { return }
         guard let url = Self.probeURL(from: raw) else {
-            endpointStatus = "Enter a valid http://, https://, ws://, or wss:// URL."
+            endpointStatus = "That isn't an address xdive can open."
             endpointStatusIsError = true
             return
         }
@@ -1976,15 +1975,15 @@ struct InlineHarnessSetupDrawer: View {
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
                 endpointBusy = false
                 if (200..<500).contains(code) {
-                    endpointStatus = "Reachable (HTTP \(code))."
+                    endpointStatus = "It answers."
                     endpointStatusIsError = false
                 } else {
-                    endpointStatus = "Endpoint returned HTTP \(code)."
+                    endpointStatus = "It answers, but not the way xdive needs. (\(code))"
                     endpointStatusIsError = true
                 }
             } catch {
                 endpointBusy = false
-                endpointStatus = "Endpoint unreachable right now."
+                endpointStatus = "It doesn't answer right now."
                 endpointStatusIsError = true
             }
         }
@@ -1994,7 +1993,7 @@ struct InlineHarnessSetupDrawer: View {
         let raw = endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, !endpointBusy else { return }
         guard Self.probeURL(from: raw) != nil else {
-            endpointStatus = "Enter a valid endpoint URL."
+            endpointStatus = "That isn't an address xdive can open."
             endpointStatusIsError = true
             return
         }
@@ -2006,7 +2005,7 @@ struct InlineHarnessSetupDrawer: View {
         Task { @MainActor in
             await triggerCatalogRefresh()
             endpointBusy = false
-            endpointStatus = "Saved endpoint."
+            endpointStatus = "Saved."
             endpointStatusIsError = false
             onBecameReady?()
         }
@@ -2189,7 +2188,7 @@ struct AddPeerLauncherView: View {
                         }
                     } else {
                         HStack(spacing: 3) {
-                            Text(item.billingTier == "paid" ? "Key" : "Setup")
+                            Text(item.billingTier == "paid" ? "Key" : "Set up")
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(isExpanded ? P.canopy : P.ink3)
                                 .lineLimit(1)

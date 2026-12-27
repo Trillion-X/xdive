@@ -160,7 +160,7 @@ import Testing
         let service = try MadeUpService { $0.line.hasPrefix("GET") ? (200, Self.everybody) : (200, Self.snapshot("null")) }
         let store = VoiceStackStore(daemonBaseURL: service.url)
         func add(_ isKept: Bool) async -> String? { await store.addServer(name: "Mine", address: "https://one.example.com/v1", key: "k", keep: { _, _ in isKept }) }
-        #expect(await add(false) == "Your Keychain didn't take the key. Try again.")
+        #expect(await add(false) == "Your Mac didn't save the key. Try again.")
         #expect(await add(true) == nil)
         let asked = service.questions.filter { $0.line == "POST /api/voice-stack/register" }.map(\.body)
         #expect(asked.count == 3 && asked[1]["remove"] as? Bool == true && asked[1]["id"] as? String == asked[0]["id"] as? String)

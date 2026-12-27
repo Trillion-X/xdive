@@ -11,8 +11,8 @@ import UniformTypeIdentifiers
 enum SettingsHelpCatalog {
     static let screenLook = SettingHelpContent(
         id: "settings.screen-look",
-        title: "Screen Look",
-        summary: "Changes the color palette in the menu bar popover, in Settings and on your screen right away."
+        title: "Colors",
+        summary: "The colors of everything xdive shows you. They change right away."
     )
 
     static let agentAvatars = SettingHelpContent(
@@ -23,7 +23,7 @@ enum SettingsHelpCatalog {
 
     static let inputMode = SettingHelpContent(
         id: "settings.input-mode",
-        title: "Input mode",
+        title: "How they click and type",
         items: [
             SettingHelpItem(symbol: InputMode.background.symbol, label: InputMode.background.plainLabel, detail: "Your AIs work in the background."),
             SettingHelpItem(symbol: InputMode.guide.symbol, label: InputMode.guide.plainLabel, detail: "They point, and you click."),
@@ -33,14 +33,14 @@ enum SettingsHelpCatalog {
 
     static let actionSpeed = SettingHelpContent(
         id: "settings.action-speed",
-        title: "Action speed",
-        summary: "Careful waits for your screen to settle after every step. Fast moves straight into the next action."
+        title: "How fast they work",
+        summary: "Careful: they wait after every step until your screen stands still. Fast: they go straight on to the next step."
     )
 
     static let floatingVoiceOrb = SettingHelpContent(
         id: "settings.floating-voice-orb",
-        title: "Floating voice orb",
-        summary: "Shows the floating voice orb and status pill on your screen so you can see when xdive is listening, paused, or working. Off by default."
+        title: "Keep the listening bar on screen",
+        summary: "A small bar stays on your screen and shows whether xdive hears you, is paused or is busy. When this is off, the bar only comes while you talk."
     )
 
     static let showBuddy = floatingVoiceOrb
@@ -48,13 +48,13 @@ enum SettingsHelpCatalog {
     static let showWhoJoins = SettingHelpContent(
         id: "settings.show-who-joins",
         title: "Show who joins",
-        summary: "A small card shows each AI that joins, with its chat and its app. Many at once are one card. The bell lists them either way."
+        summary: "When an AI joins, a small card shows its name, its chat and its app. The bell lists them either way."
     )
 
     static let followCursor = SettingHelpContent(
         id: "settings.follow-cursor",
-        title: "Follow my cursor when idle",
-        summary: "Keeps the companion near your pointer while idle so you don't have to look across the screen."
+        title: "Stay near my mouse when they have nothing to do",
+        summary: "AIs with nothing to do wait next to your mouse, so you don't have to look for them."
     )
 
     static let drawingOn = SettingHelpContent(
@@ -65,26 +65,26 @@ enum SettingsHelpCatalog {
 
     static let modelSeesDrawings = SettingHelpContent(
         id: "settings.model-sees-drawings",
-        title: "Let the model see its drawings",
-        summary: "Includes xdive's arrows and boxes in screenshots so the agent can check where it pointed. Always off in Private mode."
+        title: "Let AIs see their own drawings",
+        summary: "The pictures AIs get of your screen also show what they drew, so they can check that it's in the right place. Always off in Private mode."
     )
 
     static let pointerSpeed = SettingHelpContent(
         id: "settings.pointer-speed",
-        title: "Pointer speed",
-        summary: "Sets how quickly the on-screen companion glides between targets when guiding or pointing."
+        title: "How fast their cursors move",
+        summary: "How quickly an AI's cursor moves across your screen when it shows you something."
     )
 
     static let pointerStyle = SettingHelpContent(
         id: "settings.pointer-style",
-        title: "Pointer style",
-        summary: "Switch between the standard cursor and the elastic 3-part Stretchy Arm pointer that stretches from the screen edge and bounces on clicks — for both humans and AI teammates."
+        title: "How their cursors look",
+        summary: "A normal cursor, or a long arm that reaches in from the edge of the screen."
     )
 
     static let dailyUpdates = SettingHelpContent(
         id: "settings.daily-updates",
-        title: "Check for updates daily",
-        summary: "Asks GitHub once a day whether a newer xdive is out, and tells you. Nothing downloads or installs until you do it."
+        title: "Look for a new version every day",
+        summary: "Once a day xdive looks whether there is a newer version, and tells you. Nothing is downloaded or installed until you do it."
     )
 
     static let confirmRisky = SettingHelpContent(
@@ -95,8 +95,8 @@ enum SettingsHelpCatalog {
 
     static let countdown = SettingHelpContent(
         id: "settings.countdown",
-        title: "Confirmation countdown",
-        summary: "How many seconds xdive waits for your OK before canceling a risky step. Nothing happens unless you approve it."
+        title: "Time to answer",
+        summary: "How many seconds you have to say yes to a risky step. If you don't answer, it doesn't happen."
     )
 
     static let allowDrive = SettingHelpContent(
@@ -108,49 +108,49 @@ enum SettingsHelpCatalog {
     static let pointerTolerance = SettingHelpContent(
         id: "settings.pointer-tolerance",
         title: "Take back the mouse",
-        summary: "Move your mouse to pause the AI. Sensitive lets a small movement stop it. Assistive ignores small movements."
+        summary: "Move your mouse and the AI stops. Choose how far you have to move it. Big move is for you if your hand shakes or bumps the mouse."
     )
 
     static let brainConnection = SettingHelpContent(
         id: "settings.brain-connection",
-        title: "Address",
-        summary: "Where xdive's service runs. It runs on this computer unless you give it another place."
+        title: "Where it runs",
+        summary: "xdive has a part that works in the background. It runs on this computer unless you type the address of another one here."
     )
 
     static let autoStartBrain = SettingHelpContent(
         id: "settings.auto-start-brain",
-        title: "Start xdive's service by itself",
-        summary: "Starts the service on this computer, with your saved keys, when nothing answers at its address."
+        title: "Start it when it isn't running",
+        summary: "When xdive's background part doesn't answer, xdive starts it again on this computer."
     )
 
     static let apiKeys = SettingHelpContent(
         id: "settings.api-keys",
-        title: "API keys",
-        summary: "Keys stay in your Mac's Keychain. xdive's service on this Mac uses each one only to ask the company it's from."
+        title: "Keys from AI companies",
+        summary: "A key is a long password you get from an AI company, so xdive may use its AI. Your Mac keeps it safe in your Keychain. Each key goes only to the company it came from."
     )
 
     static let microphone = SettingHelpContent(
         id: "settings.microphone",
         title: "Microphone",
-        summary: "Opens while you hold the push-to-talk shortcut, or stays open while Live is on. Unplugged devices fall back to the system default."
+        summary: "The microphone xdive hears you with. It's only on while you hold the keys to talk or while Live is on. If you unplug it, xdive uses the one your Mac uses."
     )
 
     static let speakReplies = SettingHelpContent(
         id: "settings.speak-replies",
-        title: "Speak replies",
-        summary: "Answers are always written on screen. Turn this on to read replies out loud too."
+        title: "Read answers out loud",
+        summary: "You always get answers in writing. When this is on, you hear them too."
     )
 
     static let soundEffects = SettingHelpContent(
         id: "settings.sound-effects",
-        title: "Sound effects",
-        summary: "Short audio cues when replies, decisions, peer updates, or stickers arrive. Pick a built-in pack, add your own audio files, and choose when cues play."
+        title: "Sounds",
+        summary: "A short sound when an answer, a question or a sticker comes in. Pick which sounds, add your own, and choose when they play."
     )
 
     static let shortcuts = SettingHelpContent(
         id: "settings.shortcuts",
         title: "Keyboard shortcuts",
-        summary: "Press Esc twice anytime to stop everything — that emergency stop cannot be changed. Shortcuts macOS reserves (Spotlight, screenshots, app switching) are automatically refused."
+        summary: "Press Esc twice at any time to stop everything. That one always stays. Keys your Mac needs itself, such as those for screenshots, can't be used here."
     )
 
     static let shareScope = SettingHelpContent(
@@ -163,18 +163,18 @@ enum SettingsHelpCatalog {
     static let modelSeesXdive = SettingHelpContent(
         id: "settings.model-sees-xdive",
         title: "They also see xdive",
-        summary: "When this is off, xdive's own cursors, pills and panel are left out of the pictures AIs get."
+        summary: "When this is off, the pictures AIs get don't show xdive itself: no cursors, no bar and no window of xdive."
     )
 
     static let appNotes = SettingHelpContent(
         id: "settings.app-notes",
         title: "Notes for one app",
-        summary: "Instructions the model follows in one app only (such as how to sign emails). Sent only while that app is active, and never disables safety confirmations."
+        summary: "Something your AIs should know in one app, such as how you sign your emails. They get it only while that app is in front. They still ask before anything risky."
     )
 
     static let diagnosticReport = SettingHelpContent(
         id: "settings.diagnostic-report",
-        title: "Diagnostic report",
+        title: "Report for support",
         summary: DiagnosticReport.contents
     )
 
@@ -314,7 +314,7 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "faces", "agent avatars", "vibrant critters", "cool flat animals", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
+                return ["general", "appearance", "colors", "how your ais work", "how they click and type", "how fast they work", "action speed", "listening bar", "floating voice orb", "listening pill position", "idle", "stay near my mouse", "how fast their cursors move", "pointer speed", "getting to know xdive", "new version", "turn on my mac", "behavior", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "faces", "agent avatars", "vibrant critters", "cool flat animals", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
             case .screen:
                 return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
@@ -322,21 +322,21 @@ struct SettingsView: View {
             case .history:
                 return ["history", "tasks", "runs", "log", "logs", "recent", "timing", "conversations"]
             case .profiles:
-                return ["lock party & mute chimes", "lock the room", "dismiss pending", "decline the request", "not enrolled", "your voice isn't set up", "float popover", "dock popover to menu bar", "keep xdive on the screen", "put xdive back in the menu bar", "reticle", "crosshairs", "profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
+                return ["lock party & mute chimes", "lock the room", "dismiss pending", "decline the request", "not enrolled", "your voice isn't set up", "float popover", "dock popover to menu bar", "keep xdive on the screen", "put xdive back in the menu bar", "reticle", "crosshairs", "profiles", "profile", "nickname", "what xdive knows you by", "personalization", "who xdive listens to", "live listening", "speak without sound", "your own gestures", "custom gestures", "shortcuts by voice, hand and sound", "eyes and hands", "eye tracking & blinks", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
-                return ["agent names", "favorite call-names", "what you call your ais", "names to use first", "voice & ears stack", "ears (speech recognition)", "voice (speech engine)", "live voice engine", "audio format: live mic stream", "how xdive hears you", "how your ais sound", "when you talk live", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime", "voice", "hears with", "hearing", "transcription", "speaks with", "speaking", "speed", "download", "own server", "live", "interrupt"]
+                return ["read answers out loud", "speak replies", "interrupt me", "sounds", "sound effects & chimes", "quiet hours", "kokoro", "parakeet", "caramel", "ming", "agent names", "favorite call-names", "what you call your ais", "names to use first", "voice & ears stack", "ears (speech recognition)", "voice (speech engine)", "live voice engine", "audio format: live mic stream", "how xdive hears you", "how your ais sound", "when you talk live", "microphone", "speech", "whisper", "language", "tts", "spoken", "replies", "rate", "local", "transport", "adapter", "cascaded", "duplex", "nuance", "scorer", "livestream", "obs", "camera", "quiet", "sound effects", "sound cues", "sound pack", "crisp glass", "soft tactile", "retro synth", "audio cue", "chime", "voice", "hears with", "hearing", "transcription", "speaks with", "speaking", "speed", "download", "own server", "live", "interrupt"]
             case .harnesses:
-                return ["another ai", "custom a2a peer", "custom mcp", "custom acp", "harnessrouter (uhp)", "harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
+                return ["another ai app", "another ai", "terminal", "several ais from one file", "custom a2a peer", "custom mcp", "custom acp", "harnessrouter (uhp)", "harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
             case .models:
-                return ["models", "model", "thinks with", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "own server", "api key", "keychain", "brain"]
+                return ["models", "model", "who answers you", "keys from ai companies", "can't connect", "background part", "connection & local engine", "advanced", "thinks with", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "own server", "api key", "keychain", "brain"]
             case .safety:
-                return ["safety", "confirm", "risky", "countdown", "allow drive mode", "let them take over the mouse", "esc", "stop", "pointer tolerance", "take back the mouse", "auto-approve & tool rules", "what your ais can do", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
+                return ["safety", "before something risky", "confirmations", "time to answer", "direct control", "stop everything", "emergency stop", "small move", "big move", "your own rule", "custom rule", "confirm", "risky", "countdown", "allow drive mode", "let them take over the mouse", "esc", "stop", "pointer tolerance", "take back the mouse", "auto-approve & tool rules", "what your ais can do", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
             case .shortcuts:
-                return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
+                return ["shortcuts", "hold to talk", "box to type in", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
                 return ["system & app protection override", "click and type for you", "privacy", "private mode", "see your screen", "screen", "memory", "notes", "permissions", "accessibility", "recording", "camera", "camera permission"]
             case .about:
-                return ["model-agnostic", "works with every ai", "about", "version", "diagnostic", "report", "support", "membership"]
+                return ["something goes wrong", "diagnostics", "model-agnostic", "works with every ai", "about", "version", "diagnostic", "report", "support", "membership"]
             }
         }
 
@@ -396,7 +396,7 @@ struct SettingsView: View {
             return live
         }
         let saved = state.activeProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = saved.isEmpty ? "Primary Profile" : saved
+        let name = saved.isEmpty ? PersonProfileSummary.unnamed : saved
         return PersonProfileSummary(
             id: "human:\(name.lowercased().replacingOccurrences(of: " ", with: "-"))",
             name: name,
@@ -585,9 +585,9 @@ struct SettingsGeneralPane: View {
                 AvatarStylePickerRow()
             }
 
-            SettingsSection(title: "Behavior") {
+            SettingsSection(title: "How your AIs work") {
                 SettingsRow(
-                    title: "Input mode",
+                    title: "How they click and type",
                     subtitle: Self.whyNothingIsClicked(in: state.mode),
                     subtitleColor: P.ink2,
                     help: SettingsHelpCatalog.inputMode
@@ -596,7 +596,7 @@ struct SettingsGeneralPane: View {
                 }
 
                 SettingsRow(
-                    title: "Action speed",
+                    title: "How fast they work",
                     help: SettingsHelpCatalog.actionSpeed
                 ) {
                     ScreenLookSegmentedControl(
@@ -609,13 +609,13 @@ struct SettingsGeneralPane: View {
                             (.normal, "Normal"),
                             (.fast, "Fast"),
                         ],
-                        accessibilityLabel: "Action speed"
+                        accessibilityLabel: "How fast they work"
                     )
                     .frame(width: 216)
                 }
 
                 SettingsToggleRow(
-                    title: "Floating voice orb",
+                    title: "Keep the listening bar on screen",
                     help: SettingsHelpCatalog.floatingVoiceOrb,
                     isOn: $state.showFloatingVoiceOrb
                 )
@@ -627,19 +627,19 @@ struct SettingsGeneralPane: View {
                 )
 
                 SettingsToggleRow(
-                    title: "Follow my cursor when idle",
+                    title: "Stay near my mouse when they have nothing to do",
                     help: SettingsHelpCatalog.followCursor,
                     isOn: $state.followCursor
                 )
 
-                SettingsRow(title: "Listening pill position") {
-                    ScreenLookTactileButton(title: "Reset to default", variant: .secondary) { state.resetFloatingPillPosition() }
+                SettingsRow(title: "Where the listening bar sits") {
+                    ScreenLookTactileButton(title: "Put it back", variant: .secondary) { state.resetFloatingPillPosition() }
                         .disabled(!state.hasCustomFloatingPillOffset)
-                        .accessibilityHint("Moves the floating listening pill back to its default screen position.")
+                        .accessibilityHint("Puts the listening bar back where it was at first.")
                 }
 
                 SettingsRow(
-                    title: "Pointer speed",
+                    title: "How fast their cursors move",
                     help: SettingsHelpCatalog.pointerSpeed
                 ) {
                     ScreenLookSegmentedControl(
@@ -649,7 +649,7 @@ struct SettingsGeneralPane: View {
                             (Theme.Buddy.Speed.normal, "Normal"),
                             (Theme.Buddy.Speed.fast, "Fast"),
                         ],
-                        accessibilityLabel: "Pointer speed"
+                        accessibilityLabel: "How fast their cursors move"
                     )
                     .frame(width: 216)
                 }
@@ -657,7 +657,7 @@ struct SettingsGeneralPane: View {
 
             startupSection
 
-            SettingsSection(title: "Setup") {
+            SettingsSection(title: "Getting to know xdive") {
                 SettingsRow(title: "Show me round again") {
                     ScreenLookTactileButton(title: "Start", variant: .secondary) { state.showMeRound() }
                         .accessibilityHint("xdive comes out of its icon and shows you round. Your settings stay.")
@@ -673,7 +673,7 @@ struct SettingsGeneralPane: View {
         SettingsSection(title: "Startup") {
             if state.loginItem.isAvailable {
                 SettingsToggleRow(
-                    title: "Open xdive at login",
+                    title: "Open xdive when I turn on my Mac",
                     subtitle: state.launchAtLoginNote,
                     isOn: Binding(
                         get: { state.launchAtLoginEnabled },
@@ -682,7 +682,7 @@ struct SettingsGeneralPane: View {
                 )
             }
             SettingsToggleRow(
-                title: "Check for updates daily",
+                title: "Look for a new version every day",
                 help: SettingsHelpCatalog.dailyUpdates,
                 isOn: $state.updateDaily
             )
@@ -699,7 +699,7 @@ struct SettingsSafetyPane: View {
 
     var body: some View {
         SettingsPaneScroll(pane: .safety, onCompactTitleChange: onCompactTitleChange) {
-            SettingsSection(title: "Confirmations") {
+            SettingsSection(title: "Before something risky") {
                 SettingsToggleRow(
                     title: "Ask before risky actions",
                     help: SettingsHelpCatalog.confirmRisky,
@@ -707,26 +707,26 @@ struct SettingsSafetyPane: View {
                 )
 
                 SettingsRow(
-                    title: "Countdown",
+                    title: "Time to answer",
                     help: SettingsHelpCatalog.countdown
                 ) {
                     SettingsStepperControl(
                         value: $state.countdown,
                         range: AppState.countdownRange,
                         valueText: "\(state.countdown) s",
-                        accessibilityLabel: "Confirmation countdown"
+                        accessibilityLabel: "Time to answer"
                     )
                 }
             }
 
-            SettingsSection(title: "Direct control") {
+            SettingsSection(title: "When they use your mouse") {
                 SettingsToggleRow(
                     title: SettingsHelpCatalog.allowDrive.title,
                     help: SettingsHelpCatalog.allowDrive,
                     isOn: Binding(get: { state.driveConsent }, set: { if !state.pressedByAnAI() { state.driveConsent = $0 } })
                 )
 
-                SettingsRow(title: "Emergency stop") {
+                SettingsRow(title: "Stop everything") {
                     ShortcutKeys(["Esc", "Esc"])
                 }
 
@@ -766,9 +766,9 @@ struct SettingsModelsPane: View {
     }
 
     private var advancedBrainSection: some View {
-        SettingsSection(title: "Advanced") {
+        SettingsSection(title: "If xdive can't connect") {
             SettingsRow(
-                title: "Connection & local engine",
+                title: "xdive's background part",
                 help: SettingsHelpCatalog.brainConnection
             ) {
                 HStack(spacing: 8) {
@@ -786,17 +786,17 @@ struct SettingsModelsPane: View {
 
             if showingAdvancedBrain {
                 SettingsRow(
-                    title: "Address",
+                    title: "Where it runs",
                     subtitle: state.brainNote,
                     help: SettingsHelpCatalog.brainConnection
                 ) {
                     ScreenLookTextField(placeholder: "http://127.0.0.1:8765", text: $state.brainURL, monospaced: true)
                         .frame(width: 220)
-                        .accessibilityLabel("Address")
+                        .accessibilityLabel("Where it runs")
                 }
 
                 SettingsToggleRow(
-                    title: "Start xdive's service by itself",
+                    title: "Start it when it isn't running",
                     help: SettingsHelpCatalog.autoStartBrain,
                     isOn: $state.autoStartBrain
                 )
@@ -978,8 +978,8 @@ struct SettingsPrivacyPane: View {
                 }
             }
             if showingMemoryItems {
-                let lines = memoryContents.preferences.map { "Preference: \($0.text)" }
-                    + memoryContents.tasks.map { "Task: \($0.text)" } + [memoryContents.memory].compactMap { $0 }
+                let lines = memoryContents.preferences.map { "You like: \($0.text)" }
+                    + memoryContents.tasks.map { "You asked for: \($0.text)" } + [memoryContents.memory].compactMap { $0 }
                 Text(lines.joined(separator: "\n"))
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
@@ -1001,10 +1001,10 @@ struct SettingsPrivacyPane: View {
             ) {
                 ScreenLookDropdown(
                     selection: $noteApp,
-                    options: [ScreenLookDropdownOption(value: "", label: "Choose a running app")] + apps.keeping(noteApp).map {
+                    options: [ScreenLookDropdownOption(value: "", label: "Choose an open app")] + apps.keeping(noteApp).map {
                         ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
                     },
-                    placeholder: "Choose a running app",
+                    placeholder: "Choose an open app",
                     minWidth: 168,
                     maxWidth: 224,
                     accessibilityLabel: "App"
@@ -1070,11 +1070,11 @@ struct SettingsShortcutsPane: View {
         SettingsPaneScroll(pane: .shortcuts, onCompactTitleChange: onCompactTitleChange) {
             SettingsSection(title: "Keyboard shortcuts") {
                 SettingsRow(
-                    title: "Push to talk (hold)",
+                    title: "Hold to talk",
                     help: SettingsHelpCatalog.shortcuts
                 ) {
                     ShortcutRecorder(
-                        spokenName: "Push to talk",
+                        spokenName: "Hold to talk",
                         current: state.companion.talk,
                         others: [state.companion.stop, state.companion.open],
                         clearable: false
@@ -1084,12 +1084,12 @@ struct SettingsShortcutsPane: View {
                 }
 
                 SettingsRow(
-                    title: "Open command box",
+                    title: "Open the box to type in",
                     subtitle: state.openShortcutNote,
                     subtitleColor: P.cutaway
                 ) {
                     ShortcutRecorder(
-                        spokenName: "Open command box",
+                        spokenName: "Open the box to type in",
                         current: state.companion.open,
                         others: [state.companion.talk, state.companion.stop],
                         clearable: true
@@ -1103,12 +1103,12 @@ struct SettingsShortcutsPane: View {
                 }
 
                 SettingsRow(
-                    title: "Extra stop shortcut",
+                    title: "Another way to stop everything",
                     subtitle: state.shortcutNote,
                     subtitleColor: P.cutaway
                 ) {
                     ShortcutRecorder(
-                        spokenName: "Extra stop shortcut",
+                        spokenName: "Another way to stop everything",
                         current: state.companion.stop,
                         others: [state.companion.talk, state.companion.open],
                         clearable: true
@@ -1117,12 +1117,12 @@ struct SettingsShortcutsPane: View {
                     }
                 }
 
-                SettingsRow(title: "Confirm or cancel") {
+                SettingsRow(title: "Say yes or no to a question") {
                     ShortcutKeys(["Return", "Esc"])
                 }
 
                 if state.companion.talk != .defaultTalk {
-                    SettingsRow(title: "Push-to-talk shortcut") {
+                    SettingsRow(title: "Keys to hold while you talk") {
                         ScreenLookTactileButton(title: "Restore ⌃⌥", variant: .secondary) { state.companion.talk = .defaultTalk }
                     }
                 }
@@ -1148,7 +1148,7 @@ struct SettingsVoicePane: View {
 
     var body: some View {
         SettingsPaneScroll(pane: .voice, onCompactTitleChange: onCompactTitleChange) {
-            SettingsSection(title: "Hearing") {
+            SettingsSection(title: "Listening to you") {
                 SettingsRow(title: "Microphone", help: SettingsHelpCatalog.microphone) {
                     ScreenLookDropdown(
                         selection: Binding(
@@ -1156,7 +1156,7 @@ struct SettingsVoicePane: View {
                             set: { state.companion.microphoneUID = $0.isEmpty ? nil : $0 }
                         ),
                         options: microphones,
-                        placeholder: "System default",
+                        placeholder: "The one your Mac uses",
                         minWidth: SettingsMetrics.listWidth,
                         maxWidth: SettingsMetrics.listWidth,
                         accessibilityLabel: "Microphone"
@@ -1168,9 +1168,9 @@ struct SettingsVoicePane: View {
             if let problem = state.voiceProblem ?? capabilities.problem {
                 NoticeLine(problem, symbol: "exclamationmark.triangle", isProblem: true, close: { (state.voiceProblem, capabilities.problem) = (nil, nil) })
             }
-            SettingsSection(title: "Speaking") {
+            SettingsSection(title: "Talking to you") {
                 SettingsToggleRow(
-                    title: "Speak replies",
+                    title: "Read answers out loud",
                     help: SettingsHelpCatalog.speakReplies,
                     isOn: Binding(
                         get: { state.voiceOn },
@@ -1223,7 +1223,7 @@ struct SettingsVoicePane: View {
                     }
                     if let modes = now.ai_interruption_modes, !modes.isEmpty {
                         let picked = modes.first { $0.id == now.active.ai_interruption_mode } ?? modes[0]
-                        VoiceChoiceRow(title: "When AI can interrupt you", subtitle: picked.description, key: "ai_interruption_mode", picked: picked.id, options: modes.map {
+                        VoiceChoiceRow(title: "When they may interrupt you", subtitle: picked.description, key: "ai_interruption_mode", picked: picked.id, options: modes.map {
                             ScreenLookDropdownOption(value: $0.id, label: $0.label, subtitle: $0.description,
                                                      symbol: $0.allow_mid_sentence_interjection == true ? "bubble.left.and.bubble.right" : "hand.raised")
                         }, store: store, pressedByAnAI: state.pressedByAnAI) {}
@@ -1238,15 +1238,15 @@ struct SettingsVoicePane: View {
                 )
             }
 
-            SettingsSection(title: "Sound effects & chimes") {
+            SettingsSection(title: "Sounds") {
                 SettingsRow(
-                    title: "Sound packs, cues & quiet hours"
+                    title: "Sounds and quiet hours"
                 ) {
                     ScreenLookTactileButton(
-                        title: "Configure…",
+                        title: "Change…",
                         symbol: "speaker.wave.2",
                         variant: .secondary,
-                        tooltip: "Open the unified Sound Effects, Chimes & Schedules settings panel"
+                        tooltip: "Choose sounds and quiet hours"
                     ) {
                         navigation.open(.profiles)
                     }
@@ -1267,10 +1267,10 @@ struct SettingsVoicePane: View {
     }
 
     private var microphones: [ScreenLookDropdownOption<String>] {
-        var list = [ScreenLookDropdownOption(value: "", label: "System default", symbol: "mic")]
+        var list = [ScreenLookDropdownOption(value: "", label: "The one your Mac uses", symbol: "mic")]
         list += microphoneList.map { ScreenLookDropdownOption(value: $0.uid, label: $0.name, symbol: "mic") }
         if let uid = state.companion.microphoneUID, MicrophoneChoice.resolve(uid: uid, in: microphoneList) == nil {
-            list.append(ScreenLookDropdownOption(value: uid, label: "Not connected (system default)", symbol: "mic.slash"))
+            list.append(ScreenLookDropdownOption(value: uid, label: "Not connected, so the one your Mac uses", symbol: "mic.slash"))
         }
         return list
     }
@@ -1299,7 +1299,7 @@ struct SettingsAboutPane: View {
                             .foregroundStyle(P.ink2)
                     }
                     Spacer(minLength: 12)
-                    ScreenLookTactileButton(title: "Membership Card", variant: .secondary) { showingMembershipCard = true }
+                    ScreenLookTactileButton(title: "Membership card", variant: .secondary) { showingMembershipCard = true }
                 }
                 .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
                 .padding(.vertical, 12)
@@ -1308,9 +1308,9 @@ struct SettingsAboutPane: View {
                 ScreenOpener.open("screen:xdive/membership-card") { MembershipCardSheet(state: state) }
             }
 
-            SettingsSection(title: "Diagnostics") {
+            SettingsSection(title: "If something goes wrong") {
                 SettingsRow(
-                    title: "Diagnostic report",
+                    title: "Report for support",
                     help: SettingsHelpCatalog.diagnosticReport
                 ) {
                     HStack(spacing: 8) {
@@ -1732,7 +1732,7 @@ struct SettingsSidebarProfileRow: View {
                 PersonalSignatureOrb(profile: profile, size: 30)
                     .padding(2)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(profile.name)
+                    Text(profile.shownName)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(P.ink)
                         .lineLimit(1)
@@ -1749,7 +1749,7 @@ struct SettingsSidebarProfileRow: View {
                     .foregroundStyle(P.ink3)
             }
         }
-        .accessibilityLabel("\(profile.active ? "Active profile" : "Profile"): \(profile.name). \(voiceStatus). Open Profiles settings.")
+        .accessibilityLabel("\(profile.shownName). \(voiceStatus). Opens Settings, Profiles.")
     }
 }
 
@@ -1953,7 +1953,7 @@ struct ScreenLookPickerRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s8) {
             HStack(spacing: 5) {
-                Text("Screen Look")
+                Text("Colors")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(P.ink3)
                 SettingHelpButton(SettingsHelpCatalog.screenLook)
@@ -2708,24 +2708,24 @@ struct SettingsHarnessesPane: View {
                         ScreenLookTextField(placeholder: "Name", text: $customName)
                         ScreenLookDropdown(selection: $customKind, simpleOptions: catalogGroups.map { ($0.kind, $0.label) }, placeholder: "Kind", minWidth: 168, maxWidth: 200, accessibilityLabel: "Kind")
                     }
-                    ScreenLookTextField(placeholder: "Command, or https:// or ws:// address", text: $customEndpointOrCommand, monospaced: true)
+                    ScreenLookTextField(placeholder: "What starts it, or its web address", text: $customEndpointOrCommand, monospaced: true)
                     HStack(spacing: Theme.Space.s8) {
-                        ScreenLookTextField(placeholder: "Protocol, such as mcp or acp", text: $customDialect, monospaced: true)
-                        ScreenLookTextField(placeholder: "Model", text: $customDefaultModel, monospaced: true)
+                        ScreenLookTextField(placeholder: "How it talks to other apps (mcp or acp)", text: $customDialect, monospaced: true)
+                        ScreenLookTextField(placeholder: "Which AI it uses (optional)", text: $customDefaultModel, monospaced: true)
                     }
                     HStack(spacing: Theme.Space.s8) {
-                        ScreenLookTextField(placeholder: "Name of its key", text: $customAPIKeyEnv, monospaced: true)
-                        ScreenLookTextField(placeholder: "Key, kept in your Keychain", text: $customAPIKeySecret, monospaced: true, isSecure: true)
+                        ScreenLookTextField(placeholder: "What its key is called (optional)", text: $customAPIKeyEnv, monospaced: true)
+                        ScreenLookTextField(placeholder: "Its key (optional). It stays in your Keychain.", text: $customAPIKeySecret, monospaced: true, isSecure: true)
                     }
                 }
             }
-            SettingsRow(title: "A pack of AIs") {
+            SettingsRow(title: "Several AIs from one file") {
                 if adding != .pack { ScreenLookTactileButton(title: "Add", variant: .secondary) { adding = .pack } }
             }
             if adding == .pack {
                 SettingsAddForm(canAdd: !importSubmitting && !blank(packDraft), problem: importProblem, cancel: { adding = nil }, add: submitCatalogPackImport) {
                     HStack(spacing: Theme.Space.s8) {
-                        ScreenLookTextField(placeholder: "Link to the pack, or its JSON", text: $packDraft, monospaced: true)
+                        ScreenLookTextField(placeholder: "Link to the file, or paste what's in it", text: $packDraft, monospaced: true)
                         ScreenLookTactileButton(title: "Choose file…", variant: .secondary, action: chooseCatalogPackFile)
                     }
                 }

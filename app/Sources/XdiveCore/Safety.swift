@@ -182,9 +182,9 @@ public enum PointerTolerance: String, CaseIterable, Codable, Sendable {
 
     public var title: String {
         switch self {
-        case .sensitive: return "Sensitive"
-        case .standard: return "Standard"
-        case .assistive: return "Assistive"
+        case .sensitive: return "Small move"
+        case .standard: return "Normal"
+        case .assistive: return "Big move"
         }
     }
 

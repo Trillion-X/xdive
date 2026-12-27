@@ -77,7 +77,7 @@ public enum DiagnosticReport {
         out.append("macOS: \(f.macOS)")
         out.append("Mac: \(f.macModel)")
         out.append("Mode: \(f.mode), capture: \(f.captureMode)")
-        out.append("Thinks with: \(clean(f.thinksWith))")
+        out.append("Who answers: \(clean(f.thinksWith))")
         out.append("Brain: \(clean(f.brain))")
         let p = f.permissions
         out.append("Screen Recording: preflight \(onOff(p.screenRecording)), frames seen \(yesNo(p.screenFramesSeen))")

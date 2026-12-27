@@ -22,8 +22,8 @@ enum CollectibleBadge: String, CaseIterable, Identifiable, Codable, Sendable {
         case .firstVoice: return "First Voice"
         case .zeroMouseFlow: return "Zero-Mouse Flow"
         case .multiAgentConductor: return "Multi-Agent Conductor"
-        case .voiceSignature: return "Voice Signature"
-        case .liveSurfaceHost: return "Live Surface Host"
+        case .voiceSignature: return "Your voice"
+        case .liveSurfaceHost: return "Shared a screen"
         }
     }
 
@@ -31,20 +31,20 @@ enum CollectibleBadge: String, CaseIterable, Identifiable, Codable, Sendable {
     var shortTitle: String {
         switch self {
         case .firstVoice: return "First Voice"
-        case .zeroMouseFlow: return "Zero-Mouse"
+        case .zeroMouseFlow: return "No mouse"
         case .multiAgentConductor: return "Conductor"
-        case .voiceSignature: return "Voiceprint"
-        case .liveSurfaceHost: return "Live Host"
+        case .voiceSignature: return "Your voice"
+        case .liveSurfaceHost: return "Shared"
         }
     }
 
     var milestoneDescription: String {
         switch self {
-        case .firstVoice: return "Spoke your first live command"
-        case .zeroMouseFlow: return "Completed a background action without moving the cursor"
-        case .multiAgentConductor: return "Worked with 3+ live agents simultaneously"
-        case .voiceSignature: return "Enrolled personal voice signature"
-        case .liveSurfaceHost: return "Shared a live screen surface with another computer"
+        case .firstVoice: return "You talked to an AI for the first time"
+        case .zeroMouseFlow: return "An AI did something for you without touching your mouse"
+        case .multiAgentConductor: return "You worked with three AIs at once"
+        case .voiceSignature: return "xdive learned your voice"
+        case .liveSurfaceHost: return "You showed your screen to somebody on another computer"
         }
     }
 

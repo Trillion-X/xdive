@@ -35,15 +35,15 @@ use std::time::{Duration, Instant};
 use strikes::{load_escalation_policy, EscalationPolicy, FailedStep};
 
 pub(crate) const ONLY_THE_PERSON_ALLOWS_DRIVE: &str =
-    "Only the person can allow Drive mode, in xDive's Settings under Direct control. Ask them, or use background mode.";
+    "Only the person can let you use their mouse, in xDive's Settings, Safety, Let them take over the mouse. Ask them, or work in the background.";
 /// Preview and Guide are the person's word that nothing is clicked. Their name, while the person has one of them picked.
 fn held_by_the_person(picked: &str) -> Option<&'static str> {
     match picked { "dry-run" => Some("Preview"), "guide" => Some("Guide"), _ => None }
 }
 const HOW_THE_PERSON_ENDS_IT: &str =
-    "Only the person can change this, in xDive's Settings, General, Input mode, by choosing \"In the background\". Ask them.";
+    "Only the person can change this, in xDive's Settings, General, How they click and type, by choosing \"In the background\". Ask them.";
 const HOW_THE_PERSON_SHOWS_MORE: &str =
-    "Only the person can change this, in xDive's Settings, Privacy, Share. Ask them.";
+    "Only the person can change this, in xDive's Settings, Privacy, What they see. Ask them.";
 /// The app opens no session while it is closed, and none before the person agreed that their AIs see this screen.
 const MAY_NOT_LOOK: &str = "xDive may not look at this screen or do anything on it yet: it isn't open here, or the person hasn't allowed it. If it's open, it asks them for you right now, so don't explain how to switch it on. End your turn, or call xdive_listen: you hear there how they answered, and then you go on. xdive_say still reaches them.";
 thread_local! {

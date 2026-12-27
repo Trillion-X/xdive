@@ -122,7 +122,7 @@ public enum BrainLaunch {
     }
 
     /// The switch and the place in Settings that the sentences below send a person to.
-    public static let startsByItself = "\"Start xdive's service by itself\"", advanced = "Settings > Models > Advanced"
+    public static let startsByItself = "\"Start it when it isn't running\"", advanced = "Settings > Models > If xdive can't connect"
 
     /// What the app says when another program holds the port of the brain it
     /// would start. That program gets no session.
@@ -346,7 +346,7 @@ public enum BrainLaunch {
     }
 
     public static let notInstalledMessage =
-        "xdive could not find its service (xdive-daemon). Download xdive again or build crates/xdive-daemon."
+        "A part of xdive is missing. Download xdive again."
 
     /// Turn the tail of the brain's log into one plain sentence. `bundled`:
     /// the brain shipped inside the app, so the fix is a fresh download.

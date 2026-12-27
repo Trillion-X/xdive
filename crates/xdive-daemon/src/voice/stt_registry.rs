@@ -1774,7 +1774,7 @@ mod tests {
         assert!(reg.blocked_entries().is_empty(), "{:?}", reg.blocked_entries());
         assert_eq!(ids(&reg), ["parakeet-ultra", "parakeet-tdt-0.6b-v3"]);
         let engines = reg.engines();
-        assert_eq!((engines[0].name.as_str(), engines[1].name.as_str()), ("Parakeet Ultra", "Parakeet v3"));
+        assert_eq!((engines[0].name.as_str(), engines[1].name.as_str()), ("Quick hearing", "Basic hearing"));
         assert_eq!((engines[0].ears.backend(), engines[1].ears.backend()), ("fluidaudio_coreml", "onnx_asr"));
         assert_eq!(engines[0].ears.compute_unit(), "cpu_and_neural_engine");
         assert_eq!(engines[1].ears.variant_id(), "onnx_int8");

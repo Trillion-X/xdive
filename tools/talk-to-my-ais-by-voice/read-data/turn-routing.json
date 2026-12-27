@@ -8,8 +8,8 @@
   "ai_interruption_modes": [
     {
       "id": "polite",
-      "label": "Polite (wait till I finish)",
-      "description": "Never talks over you; waits until you stop speaking.",
+      "label": "They wait until I finish",
+      "description": "Nobody talks over you.",
       "allow_mid_sentence_interjection": false,
       "min_pause_ms": 0,
       "max_interjection_words": 0,
@@ -17,8 +17,8 @@
     },
     {
       "id": "watchful",
-      "label": "Watchful (warn me if needed)",
-      "description": "Only jumps in mid-sentence if you're about to make a mistake or ask something urgent.",
+      "label": "Only to warn me",
+      "description": "They cut in only when you're about to make a mistake, or when something is urgent.",
       "allow_mid_sentence_interjection": true,
       "min_pause_ms": 350,
       "max_interjection_words": 12,
@@ -30,8 +30,8 @@
     },
     {
       "id": "banter",
-      "label": "Banter (natural back-and-forth)",
-      "description": "Real human back-and-forth — can playfully jump in mid-sentence while keeping your mic live so you can cut back too.",
+      "label": "Whenever they like",
+      "description": "Like friends talking: they may cut in, and so may you.",
       "allow_mid_sentence_interjection": true,
       "min_pause_ms": 200,
       "max_interjection_words": 10,

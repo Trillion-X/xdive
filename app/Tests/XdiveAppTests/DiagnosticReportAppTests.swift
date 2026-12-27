@@ -48,7 +48,7 @@ private func reportState(logDir: URL) -> (AppState, CapturePasteboard) {
     s.copyReport()
     let text = try #require(board.text)
     #expect(s.answerNote == "Report copied")
-    #expect(text.contains("Thinks with: this Mac"))
+    #expect(text.contains("Who answers: this Mac"))
     #expect(text.contains("Last task: done, background mode, 0 steps"))
     #expect(text.contains("--- brain.log: 1 lines kept, 0 left out ---"))
     #expect(text.contains("--- brain.1.log: 2 lines kept, 0 left out ---"))

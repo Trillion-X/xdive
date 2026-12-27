@@ -11,7 +11,7 @@ import XdiveCore
 @Suite(.serialized) struct ScreenLookOverhaulTests {
     @MainActor
     @Test func screenLookLabelsEliminateRawMachineSlugs() {
-        #expect(TriggerAction.name(of: "show_everyone") == "Open all actor surfaces")
+        #expect(TriggerAction.name(of: "show_everyone") == "Open everything your AIs show")
         #expect(TriggerAction.name(of: "party_set_mode:lock") == "Lock the room")
         #expect(ScreenLookLabels.cleanVoiceLabel("Clive (Ming)") == "Clive")
         #expect(ScreenLookLabels.schedulePosture("dnd") == "Do Not Disturb")

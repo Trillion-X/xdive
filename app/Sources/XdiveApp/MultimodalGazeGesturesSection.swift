@@ -35,7 +35,7 @@ enum MultimodalGazeLabels {
     }
 
     static func calibrationSummary(for receipt: GazeCalibrationReceipt) -> String {
-        let off = "Calibrated · off by about \(Int(receipt.meanErrorPx.rounded())) px"
+        let off = "Done · off by about \(Int(receipt.meanErrorPx.rounded())) dots of your screen"
         return receipt.canClick ? off : off + ", too far to click with your eyes"
     }
 }
@@ -438,7 +438,7 @@ struct MultimodalGazeGesturesSection: View {
                 ScreenLookDropdownOption(
                     value: entry.device.uniqueID,
                     label: entry.device.localizedName,
-                    subtitle: entry.excluded ? "Skipped automatically" : nil,
+                    subtitle: entry.excluded ? "Left out by itself" : nil,
                     symbol: "video",
                     isDividerBefore: idx == 0
                 )
@@ -461,9 +461,9 @@ struct MultimodalGazeGesturesSection: View {
     }
 
     var body: some View {
-        SettingsSection(title: "Eye tracking & blinks") {
+        SettingsSection(title: "Eyes and hands") {
             SettingsToggleRow(
-                title: "Eye gaze & blink gestures",
+                title: "Control with your eyes",
                 isOn: Binding(
                     get: { gaze.gazeEnabled },
                     set: { store.setGazeEnabled($0) }
@@ -479,7 +479,7 @@ struct MultimodalGazeGesturesSection: View {
             )
 
             SettingsToggleRow(
-                title: "Show live eye cursor",
+                title: "Show where I look",
                 isOn: Binding(
                     get: { gaze.showGazeCursor },
                     set: { store.setShowGazeCursor($0) }
@@ -489,24 +489,24 @@ struct MultimodalGazeGesturesSection: View {
             .grayscale(gaze.gazeEnabled ? 0 : 1)
 
             SettingsRow(
-                title: "Eye cursor look"
+                title: "How it looks"
             ) {
                 if cursorSkinOptions.count <= 3 {
                     ScreenLookSegmentedControl(
                         selection: activeSkinSelection,
                         options: cursorSkinOptions,
-                        accessibilityLabel: "Eye cursor look"
+                        accessibilityLabel: "How it looks"
                     )
                     .frame(width: 248)
                 } else {
                     ScreenLookDropdown(
                         selection: activeSkinSelection,
                         simpleOptions: cursorSkinOptions,
-                        placeholder: "Select skin",
+                        placeholder: "Choose how it looks",
                         minWidth: 168,
                         maxWidth: 236,
                         popoverMinWidth: 248,
-                        accessibilityLabel: "Eye cursor look"
+                        accessibilityLabel: "How it looks"
                     )
                 }
             }
@@ -515,7 +515,7 @@ struct MultimodalGazeGesturesSection: View {
             SettingsRow(
                 title: "Camera",
                 subtitle: store.cameraAuthStatus == .denied || store.cameraAuthStatus == .restricted
-                    ? "Camera access is off — allow xdive in System Settings"
+                    ? "xdive can't use your camera. Allow it in System Settings."
                     : store.selectedCameraName
             ) {
                 HStack(spacing: 8) {
@@ -546,22 +546,22 @@ struct MultimodalGazeGesturesSection: View {
             }
 
             SettingsRow(
-                title: "Calibration",
+                title: "Practice with 5 dots",
                 subtitle: calibrationSubtitle
             ) {
                 if gaze.calibrationActive {
                     ScreenLookTactileButton(
                         title: "Cancel",
                         variant: .secondary,
-                        tooltip: "Cancel eye tracking calibration"
+                        tooltip: "Stop practicing"
                     ) {
                         gaze.cancelCalibration()
                     }
                 } else {
                     ScreenLookTactileButton(
-                        title: "Calibrate",
+                        title: "Start",
                         variant: .secondary,
-                        tooltip: "Look at 5 dots on screen to calibrate eye tracking"
+                        tooltip: "Look at 5 dots on your screen, so xdive learns where you look"
                     ) {
                         store.startQuickCalibration()
                     }
@@ -570,7 +570,7 @@ struct MultimodalGazeGesturesSection: View {
         }
         .refreshesWhenSeen(store.refresh)
 
-        SettingsSection(title: "Blink & face actions") {
+        SettingsSection(title: "What a blink does") {
             ForEach(store.detectors) { det in
                 SettingsToggleRow(
                     title: det.label,
@@ -589,7 +589,7 @@ struct MultimodalGazeGesturesSection: View {
                             value: $store.customBlinkCount,
                             range: 2...9,
                             valueText: "\(store.customBlinkCount)×",
-                            accessibilityLabel: "Blink count"
+                            accessibilityLabel: "How many blinks"
                         )
                         ScreenLookDropdown(
                             selection: $store.customBlinkAction,
@@ -614,13 +614,13 @@ struct MultimodalGazeGesturesSection: View {
                 .padding(.vertical, 10)
             } else {
                 SettingsRow(
-                    title: "Custom blink"
+                    title: "Your own"
                 ) {
                     ScreenLookTactileButton(
                         title: "Add blink",
                         symbol: "plus",
                         variant: .secondary,
-                        tooltip: "Add a custom multi-blink action"
+                        tooltip: "Choose what several blinks do"
                     ) {
                         withAnimation(Theme.Motion.snappy) {
                             showingAddBlinkForm = true

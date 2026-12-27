@@ -134,7 +134,7 @@ import XdiveCore
         )
         controller.joinLinkDraft = "not-a-valid-link"
         #expect(controller.joinSharedScreen() == false)
-        #expect(controller.joinError == "That doesn't look like a valid share link.")
+        #expect(controller.joinError == "That isn't a link to a shared screen.")
 
         // Editing clears immediately.
         controller.joinLinkDraft = "https://join.goxdive.com"

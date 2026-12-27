@@ -1623,7 +1623,7 @@ fn an_ai_cannot_end_the_persons_preview_or_guide() {
         for wanted in ["background", "drive"] {
             let ask = json!({ "mode": wanted, "drive_consent": true }).as_object().unwrap().clone();
             let Err(DaemonError::Forbidden(why)) = hub.op_mode(&ask) else { panic!("{picked} became {wanted}") };
-            assert!(why.contains(name) && why.contains("General, Input mode") && why.contains("\"In the background\""), "{why}");
+            assert!(why.contains(name) && why.contains("General, How they click and type") && why.contains("\"In the background\""), "{why}");
         }
         assert_eq!(hub.op_mode(&Map::new()).unwrap()["mode"], picked);
         assert_eq!(hub.op_mode(&json!({ "mode": picked }).as_object().unwrap().clone()).unwrap()["mode"], picked);
@@ -1648,7 +1648,7 @@ fn in_preview_an_ai_hears_that_nothing_was_done() {
     hub.sync_session_config(Some("dry-run"), None, None);
     for line in ["click Next", "press cmd+n", "type \"hello\" into Notes", "open \"Notes\""] {
         let said = app.act(line);
-        assert!(said.starts_with("(only planned: ") && said.contains("General, Input mode"), "{said}");
+        assert!(said.starts_with("(only planned: ") && said.contains("General, How they click and type"), "{said}");
     }
     let all = app.call(json!({ "lines": ["click Next"], "detailed": true }));
     assert_eq!((&all["ok"], &all["landed"]), (&json!(false), &json!(false)), "{all}");

@@ -182,7 +182,7 @@ import XdiveCore
     @MainActor
     @Test func everyHelpCardSaysSomethingAndInputModeShowsItsThreeChoices() {
         let inputHelp = SettingsHelpCatalog.inputMode
-        #expect(inputHelp.title == "Input mode")
+        #expect(inputHelp.title == "How they click and type")
         #expect(inputHelp.items.count == 3)
         #expect(inputHelp.items.map(\.label) == ["In the background", "Guide", "Take over"])
         #expect(inputHelp.items[0].detail.localizedCaseInsensitiveContains("background"))
@@ -243,8 +243,8 @@ import XdiveCore
         // Verify canonical ScreenLookSegmentedControl and SettingsStepperControl render crisply in Light & Dark mode
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let group = SettingsSection(title: "Drawing on screen") {
-                SettingsToggleRow(title: "Let the model see its drawings", isOn: .constant(true))
-                SettingsRow(title: "Pointer speed") {
+                SettingsToggleRow(title: "Let AIs see their own drawings", isOn: .constant(true))
+                SettingsRow(title: "How fast their cursors move") {
                     ScreenLookSegmentedControl(
                         selection: .constant(Theme.Buddy.Speed.normal),
                         options: [
@@ -252,16 +252,16 @@ import XdiveCore
                             (Theme.Buddy.Speed.normal, "Normal"),
                             (Theme.Buddy.Speed.fast, "Fast"),
                         ],
-                        accessibilityLabel: "Pointer speed"
+                        accessibilityLabel: "How fast their cursors move"
                     )
                     .frame(width: 216)
                 }
-                SettingsRow(title: "Countdown") {
+                SettingsRow(title: "Time to answer") {
                     SettingsStepperControl(
                         value: .constant(3),
                         range: 1...10,
                         valueText: "3 s",
-                        accessibilityLabel: "Countdown"
+                        accessibilityLabel: "Time to answer"
                     )
                 }
             }
@@ -620,21 +620,21 @@ private struct SettingsRaycastWindowProof: View {
                 // Appearance cards travel upward right underneath the top toolbar band so the
                 // progressive 86pt fade scrim cleanly dissolves them before they touch `< > General`.
                 AvatarStylePickerRow(overrideSelection: .agentShape)
-                SettingsSection(title: "Behavior") {
-                    SettingsRow(title: "Input mode", help: SettingsHelpCatalog.inputMode) {
+                SettingsSection(title: "How your AIs work") {
+                    SettingsRow(title: "How they click and type", help: SettingsHelpCatalog.inputMode) {
                         ModeSegments(mode: .constant(.background), driveAllowed: true)
                             .frame(width: 296)
                     }
-                    SettingsRow(title: "Action speed", help: SettingsHelpCatalog.actionSpeed) {
+                    SettingsRow(title: "How fast they work", help: SettingsHelpCatalog.actionSpeed) {
                         ScreenLookSegmentedControl(
                             selection: .constant(1),
                             options: [(0, "Careful"), (1, "Normal"), (2, "Fast")],
-                            accessibilityLabel: "Action speed"
+                            accessibilityLabel: "How fast they work"
                         )
                         .frame(width: 216)
                     }
                     SettingsToggleRow(title: "Show the buddy", help: SettingsHelpCatalog.showBuddy, isOn: .constant(true))
-                    SettingsToggleRow(title: "Follow my cursor when idle", help: SettingsHelpCatalog.followCursor, isOn: .constant(false))
+                    SettingsToggleRow(title: "Stay near my mouse when they have nothing to do", help: SettingsHelpCatalog.followCursor, isOn: .constant(false))
                 }
             } else {
                 VStack(alignment: .leading, spacing: Theme.Space.s8) {
@@ -654,8 +654,8 @@ private struct SettingsRaycastWindowProof: View {
                     }
                     AvatarStylePickerRow(overrideSelection: .agentShape)
                 }
-                SettingsSection(title: "Behavior") {
-                    SettingsRow(title: "Input mode", help: SettingsHelpCatalog.inputMode) {
+                SettingsSection(title: "How your AIs work") {
+                    SettingsRow(title: "How they click and type", help: SettingsHelpCatalog.inputMode) {
                         ModeSegments(mode: .constant(.background), driveAllowed: true)
                             .frame(width: 296)
                     }
@@ -664,15 +664,15 @@ private struct SettingsRaycastWindowProof: View {
         case .profiles:
             ProfileSetupView(state: state, controller: profileController)
         case .safety:
-            SettingsSection(title: "Confirmations") {
+            SettingsSection(title: "Before something risky") {
                 SettingsToggleRow(title: "Ask before risky actions", help: SettingsHelpCatalog.confirmRisky, isOn: .constant(true))
-                SettingsRow(title: "Countdown", help: SettingsHelpCatalog.countdown) {
-                    SettingsStepperControl(value: .constant(3), range: 1...10, valueText: "3 s", accessibilityLabel: "Confirmation countdown")
+                SettingsRow(title: "Time to answer", help: SettingsHelpCatalog.countdown) {
+                    SettingsStepperControl(value: .constant(3), range: 1...10, valueText: "3 s", accessibilityLabel: "Time to answer")
                 }
             }
-            SettingsSection(title: "Direct control") {
+            SettingsSection(title: "When they use your mouse") {
                 SettingsToggleRow(title: "Let them take over the mouse", help: SettingsHelpCatalog.allowDrive, isOn: .constant(false))
-                SettingsRow(title: "Emergency stop") {
+                SettingsRow(title: "Stop everything") {
                     HStack(spacing: 8) {
                         Text("Always on").font(T.caption).foregroundStyle(P.ink3)
                         Keycap(text: "Esc Esc")
@@ -696,13 +696,13 @@ private struct SettingsRaycastWindowProof: View {
                         Text("Version \(Xdive.version) · Open source · Works with every AI").font(T.callout).foregroundStyle(P.ink2)
                     }
                     Spacer(minLength: 12)
-                    ScreenLookTactileButton(title: "Membership Card", variant: .secondary) {}
+                    ScreenLookTactileButton(title: "Membership card", variant: .secondary) {}
                 }
                 .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
                 .padding(.vertical, 12)
             }
-            SettingsSection(title: "Diagnostics") {
-                SettingsRow(title: "Diagnostic report", help: SettingsHelpCatalog.diagnosticReport) {
+            SettingsSection(title: "If something goes wrong") {
+                SettingsRow(title: "Report for support", help: SettingsHelpCatalog.diagnosticReport) {
                     ScreenLookTactileButton(title: "Copy report", variant: .secondary) {}
                 }
             }
@@ -769,7 +769,7 @@ private struct SettingsHelpAndStylesProofSheet: View {
             (.illustratedCharacter, "Characters"),
             (.globs, "Globs"),
             (.agentShape, "Geometric"),
-            (.vrm, "3D VRM"),
+            (.vrm, "3D people"),
         ]
 
         ZStack {
@@ -801,9 +801,9 @@ private struct SettingsHelpAndStylesProofSheet: View {
                                 AvatarStylePickerRow(overrideSelection: .agentShape)
                             }
 
-                            SettingsSection(title: "Behavior") {
+                            SettingsSection(title: "How your AIs work") {
                                 SettingsRow(
-                                    title: "Input mode",
+                                    title: "How they click and type",
                                     help: SettingsHelpCatalog.inputMode
                                 ) {
                                     ModeSegments(mode: .constant(.background), driveAllowed: true)
@@ -817,7 +817,7 @@ private struct SettingsHelpAndStylesProofSheet: View {
                                 )
 
                                 SettingsToggleRow(
-                                    title: "Follow my cursor when idle",
+                                    title: "Stay near my mouse when they have nothing to do",
                                     help: SettingsHelpCatalog.followCursor,
                                     isOn: .constant(true)
                                 )

@@ -109,7 +109,7 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
                     "custom_gestures": ["completed": true, "summary": "Ready", "count": 5],
                 ],
                 "gestures": [
-                    ["id": "pinch-confirm", "label": "Pinch to confirm", "action": "approve_active_suggestion", "trigger_modality": "hand_gesture", "enabled": true, "custom": false],
+                    ["id": "pinch-confirm", "label": "Pinch to say yes", "action": "approve_active_suggestion", "trigger_modality": "hand_gesture", "enabled": true, "custom": false],
                 ],
             ],
             [
@@ -301,7 +301,7 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
                 #expect(!status.summary.localizedCaseInsensitiveContains("mic"))
             }
         }
-        #expect(ProfileSetupKind.allCases.map(\.title) == ["Voice", "Face", "Silent speech", "Custom gestures"])
+        #expect(ProfileSetupKind.allCases.map(\.title) == ["Voice", "Face", "Speak without sound", "Your own gestures"])
         #expect(!ProfileSetupController.enrollmentPromptSentence.localizedCaseInsensitiveContains("this mic"))
 
         // Even if an older backend sends raw sample counts in summary, parse sanitizes to Ready / Not set up

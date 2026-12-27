@@ -108,7 +108,7 @@ import Testing
         #expect(TriggerAction.name(of: "workspace.open_daily_notes") == "Workspace · Open daily notes")
         #expect(TriggerAction.name(of: "custom.toggle_studio_lamp") == "Toggle studio lamp")
         #expect(TriggerAction.name(of: "jump-to-inbox_now") == "Jump to inbox now")
-        #expect(TriggerAction.name(of: "   ") == "Custom action")
+        #expect(TriggerAction.name(of: "   ") == "Your own")
         let options = TriggerAction.options(now: "workspace.open_daily_notes")
         #expect(options.last?.label == "Workspace · Open daily notes" && options.count == TriggerAction.options(now: "").count + 1)
         #expect(TriggerAction.options(now: "talk.toggle").filter { $0.value == "talk.toggle" }.map(\.label) == ["Start or stop Live"])

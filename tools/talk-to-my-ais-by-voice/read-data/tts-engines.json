@@ -26,7 +26,7 @@
   "engines": [
     {
       "id": "caramel-2",
-      "label": "Caramel 2 (Conversational)",
+      "label": "Lively speech",
       "display_name": "Caramel-2 (1.1B Apache-2.0 Expressive Local MLX)",
       "family": "local_tts_mlx_flow",
       "hf_repo_id": "naklecha/caramel-2",
@@ -85,7 +85,7 @@
     },
     {
       "id": "kokoro-82m",
-      "label": "Kokoro (Fast)",
+      "label": "Quick speech",
       "display_name": "Kokoro-82M (Apache-2.0 Fast Multi-Language Local)",
       "family": "local_tts_lightweight",
       "hf_repo_id": "mlx-community/Kokoro-82M-bf16",
@@ -148,7 +148,7 @@
     },
     {
       "id": "ming-3.0-tts-tiny",
-      "label": "Ming Tiny",
+      "label": "Speech from a recording",
       "display_name": "Ming-3.0-TTS-Tiny BF16 (Apache-2.0 Local MLX Voice Clone)",
       "family": "local_tts_mlx_clone",
       "hf_repo_id": "mlx-community/Ming-3.0-tts-tiny-bf16",

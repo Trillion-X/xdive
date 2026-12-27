@@ -81,7 +81,7 @@ import XdiveCore
             appBundles: [],
             protocols: ["mcp"],
             statusArgs: [],
-            connectHint: "Install CLI",
+            connectHint: "Install it",
             defaultSocketEnv: nil
         )
         let uninstalledCLI = HarnessStatus(definition: cliDef, installed: false, connectMode: "mcp", socketConfigured: false)
