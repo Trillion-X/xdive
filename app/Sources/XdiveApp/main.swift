@@ -401,13 +401,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return start.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
     }
 
-    /// Whoever opens xdive wants to see it. macOS brings an app to the front then, and not when a program opens it in the back.
+    /// Whoever opens xdive wants to see it. Not whoever only puts a new version in place while somebody works: `XDIVE_STARTS_QUIETLY`.
     @MainActor private func opensWhenTheyOpenedIt() {
+        guard ProcessInfo.processInfo.environment["XDIVE_STARTS_QUIETLY"] == nil else { return }
         Task { [weak self] in
-            for _ in 0 ..< 20 {
-                try? await Task.sleep(for: .milliseconds(150))  // the icon has its place in the menu bar by then
-                if NSApp.isActive { self?.openCommandBoxAction(); return }
-            }
+            try? await Task.sleep(for: .milliseconds(400))  // the icon has its place in the menu bar by then
+            self?.openCommandBoxAction()
         }
     }
 

@@ -328,7 +328,12 @@ final class VoiceStackStore: ObservableObject {
         return await pick.value
     }
 
-    func registerCustomEngine(kind: String, id: String, label: String, baseURL: String, model: String) async -> Bool {
+    private static func ownID(_ name: String) -> String {
+        "own-" + name.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined() + "-" + UUID().uuidString.prefix(8).lowercased()
+    }
+
+    func registerCustomEngine(kind: String, label: String, baseURL: String, model: String) async -> Bool {
+        let id = Self.ownID(label)
         let said = ["base_url": baseURL, "model": model].mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.value.isEmpty }
         return await register(["kind": kind, "id": id, "label": label, "select": true].merging(said) { $1 })
     }
@@ -336,8 +341,7 @@ final class VoiceStackStore: ObservableObject {
     /// Its id, or nil when the service or the Keychain doesn't take it, and `errorMessage` says which.
     func addServer(name: String, address: String, key: String = "", keep: (String, String) -> Bool = { KeychainStore.save($0, account: $1) }) async -> String? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines), address = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Its key goes by the id, so no two servers ever have the same one, also when they share a name.
-        let id = "own-" + name.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined() + "-" + UUID().uuidString.prefix(8).lowercased()
+        let id = Self.ownID(name)
         guard await register(["kind": "maker", "id": id, "label": name, "base_url": address, "has_key": !key.isEmpty]) else { return nil }
         // Without its key it would never answer, so it goes again. When it can't, it stands in the list, and there it can be removed.
         guard key.isEmpty || keep(key, BrainLaunch.keyAccount(ofServer: id)) else {
@@ -654,9 +658,8 @@ struct VoiceStackSettingsSection: View {
     private func addEngine() {
         guard canAdd else { return }
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let id = "own-" + label.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
         Task {
-            guard await store.registerCustomEngine(kind: kind, id: id, label: label, baseURL: address, model: model) else { return }
+            guard await store.registerCustomEngine(kind: kind, label: label, baseURL: address, model: model) else { return }
             (isAdding, name, address, model) = (false, "", "", "")
         }
     }

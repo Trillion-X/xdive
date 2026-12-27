@@ -10,7 +10,7 @@ import Testing
     private final class Heard { var answers: [String] = []; var now = 100.0 }
 
     private func model() -> (BuddyModel, Heard) {
-        let model = BuddyModel(), heard = Heard()
+        let model = BuddyModel(pointer: CGPoint(x: 700, y: 400)), heard = Heard()  // on the screen of these tests, wherever the real one is
         model.clock = { heard.now }
         model.injectedReason = { nil }
         model.onConfirm = { heard.answers.append("\($0) \($1.map { $0 ? "yes" : "no" } ?? "nobody")") }

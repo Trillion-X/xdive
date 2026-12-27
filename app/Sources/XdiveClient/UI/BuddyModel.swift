@@ -275,13 +275,12 @@ public final class BuddyModel: ObservableObject {
     private var updatingAudioMeter = false
     private var companionArmState = StretchyArmSpringState()
 
-    public init(defaults: UserDefaults = .standard, cursorSettings: CursorSettings? = nil) {
+    public init(defaults: UserDefaults = .standard, cursorSettings: CursorSettings? = nil, pointer: CGPoint = Displays.pointer) {
         self.defaults = defaults
         self.cursorSettings = cursorSettings ?? (defaults === UserDefaults.standard ? .shared : CursorSettings(defaults: defaults))
         self.floatingPillOffset = Self.loadFloatingPillOffset(from: defaults)
         self.pointerStyle = PointerStyle.load(from: defaults)
-        let p = Displays.pointer
-        pose.tip = CGPoint(x: p.x + Theme.Buddy.restOffset.width, y: p.y + Theme.Buddy.restOffset.height)
+        pose.tip = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
     }
 
     // MARK: - Floating pill layout, clamping & persistence

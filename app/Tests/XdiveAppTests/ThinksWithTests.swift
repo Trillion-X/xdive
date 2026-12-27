@@ -118,6 +118,33 @@ import Testing
         #expect(try BrainLaunch.keyAccount(ofServer: #require(first)) != BrainLaunch.keyAccount(ofServer: #require(second)))
     }
 
+    @Test func removingAServerOnlyDeletesItsOwnUnsharedKey() throws {
+        var server = try #require(try Self.list().own.first)
+        #expect(server.keyToDelete(remaining: []) == nil)
+        server.has_key = false
+        #expect(server.keyToDelete(remaining: []) == nil)
+        server.has_key = true
+        var other = server
+        other.id = "OWN_STUDIO_MAC"
+        #expect(server.keyToDelete(remaining: [other]) == nil)
+        other.has_key = false
+        #expect(server.keyToDelete(remaining: [other]) == nil)
+        other.id = "own-other"
+        #expect(server.keyToDelete(remaining: [other]) == "BYO_API_KEY_OWN_STUDIO_MAC")
+        #expect(server.keyToDelete(remaining: [server, other]) == "BYO_API_KEY_OWN_STUDIO_MAC", "a list from before the removal")
+    }
+
+    @Test func addingAnEngineNeverReplacesOneWithASimilarName() async throws {
+        let service = try MadeUpService { _ in (200, Self.snapshot("null")) }
+        let store = VoiceStackStore(daemonBaseURL: service.url)
+        for label in ["Studio Voice", "Studio-Voice", "Studio Voice"] {
+            #expect(await store.registerCustomEngine(kind: "tts", label: label, baseURL: "http://127.0.0.1:9/v1", model: "a"))
+        }
+        let ids = service.questions.compactMap { $0.body["id"] as? String }
+        #expect(Set(ids).count == 3)
+        #expect(!ids.contains("own-studio-voice"), "the id of an engine saved before the update")
+    }
+
     @Test func aServerWhoseKeyCannotBeKeptGoesAgain() async throws {
         var goes = true
         let service = try MadeUpService { question in
@@ -171,8 +198,16 @@ import Testing
         store.set(true, forKey: "providerPickedForMe")
         #expect(EarlierSetup.provider(in: store) == nil, "xdive had picked that one")
         store.set(false, forKey: "providerPickedForMe")
+        store.set("typed by hand", forKey: "model")
+        store.set("Anthropic", forKey: "providerBeforeChatGPT")
+        store.set("another model", forKey: "modelBeforeChatGPT")
         EarlierSetup.forget(in: store)
         #expect(EarlierSetup.provider(in: store) == nil)
+        #expect(store.string(forKey: "provider") == "Local")
+        #expect(store.string(forKey: "model") == "typed by hand")
+        #expect(store.object(forKey: "providerPickedForMe") as? Bool == false)
+        #expect(store.string(forKey: "providerBeforeChatGPT") == "Anthropic")
+        #expect(store.string(forKey: "modelBeforeChatGPT") == "another model")
     }
 
     /// The page goes on saying what was picked before until another pick counts.
@@ -180,6 +215,7 @@ import Testing
         let store = try #require(UserDefaults(suiteName: "ai.xdive.tests.a-pick-that-fails"))
         defer { store.removePersistentDomain(forName: "ai.xdive.tests.a-pick-that-fails") }
         store.set("Anthropic", forKey: "provider")
+        store.set("typed by hand", forKey: "model")
         let refuses = try MadeUpService { _ in (400, #"{"error": "OpenAI didn't accept your key."}"#) }
         let refused = VoiceStackStore(daemonBaseURL: refuses.url)
         await EarlierSetup.replace(with: "openai:a", in: refused, store)
@@ -187,6 +223,7 @@ import Testing
         let takes = try MadeUpService { _ in (200, Self.snapshot(#"{"pick": "openai:a", "name": "A", "company": "OpenAI"}"#)) }
         await EarlierSetup.replace(with: "openai:a", in: VoiceStackStore(daemonBaseURL: takes.url), store)
         #expect(EarlierSetup.provider(in: store) == nil)
+        #expect(store.string(forKey: "model") == "typed by hand")
     }
 }
 

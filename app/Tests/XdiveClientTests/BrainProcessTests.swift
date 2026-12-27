@@ -113,6 +113,21 @@ import Testing
         #expect(!b.running)
     }
 
+    @Test(arguments: [false, true]) func aStuckListenerLookupEndsAfterThreeSeconds(closesOutput: Bool) {
+        let lookup = Process()
+        lookup.executableURL = URL(fileURLWithPath: "/bin/sh")
+        let sleep = closesOutput ? "exec /bin/sleep 6 >&-" : "exec /bin/sleep 6"
+        lookup.arguments = ["-c", "echo cUnfinished; " + sleep]
+        let start = ProcessInfo.processInfo.systemUptime
+        let name = BrainProcess.listenerName(from: lookup)
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        #expect(name == nil)
+        #expect(elapsed >= 2.9 && elapsed < 5)
+        let until = Date().addingTimeInterval(1)
+        while lookup.isRunning && Date() < until { Thread.sleep(forTimeInterval: 0.01) }
+        #expect(!lookup.isRunning)
+    }
+
     @Test func userRunBrainGetsNoKeys() {
         let b = BrainProcess()
         b.isXdiveBrain = { _, _ in true }  // a xdive brain someone else started

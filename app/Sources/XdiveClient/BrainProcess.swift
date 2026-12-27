@@ -145,15 +145,40 @@ public final class BrainProcess {
 
     /// Only for an occupied local endpoint, on the launch queue. With more than one possible owner, name none.
     static func listenerName(port: Int) -> String? {
-        let process = Process(), output = Pipe()
+        let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
         process.arguments = ["-nP", "+c", "0", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fc"]
+        return listenerName(from: process)
+    }
+
+    static func listenerName(from process: Process) -> String? {
+        let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.environment = [:]
+        // Both the pipe and the process can keep us waiting, even after the other has closed.
+        let fd = output.fileHandleForReading.fileDescriptor
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return nil }
+        let deadline = DispatchTime.now() + 3
         do { try process.run() } catch { return nil }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        defer {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            try? output.fileHandleForReading.close()
+        }
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            guard DispatchTime.now() < deadline else { return nil }
+            let n = Darwin.read(fd, &buffer, buffer.count)
+            if n > 0 {
+                data.append(contentsOf: buffer.prefix(n))
+            } else if n == 0 && !process.isRunning {
+                break
+            } else if n < 0 && errno != EAGAIN && errno != EINTR {
+                return nil
+            } else {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
         guard process.terminationStatus == 0 else { return nil }
         let names = Set(String(decoding: data, as: UTF8.self).split(separator: "\n").filter { $0.first == "c" }.map { String($0.dropFirst()) })
         return names.count == 1 ? names.first : nil

@@ -10,8 +10,12 @@
 use crate::endpoint_cfg::{is_loopback_host, parse_http_or_https_url, simple_json_request, your_server_elsewhere, NoAnswer};
 use crate::litert_coreai::LiteRtHandle;
 use crate::state::DaemonState;
-use crate::voice::{custom_voice_engines_path_for, read_custom_voice_engines_overlay, write_custom_voice_engines_overlay};
-use crate::voice::fast_reply::{merge_coordinator_config_at, read_coordinator_config_at, sanitize_spoken_reply};
+use crate::voice::fast_reply::{
+    read_coordinator_config_at, sanitize_spoken_reply, save_coordinator_config, CONFIG_WRITE_LOCK,
+};
+use crate::voice::{
+    custom_voice_engines_path_for, read_custom_voice_engines_overlay, save_overlay,
+};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::path::Path;
@@ -446,11 +450,28 @@ fn free_id(servers: &[Value]) -> String {
     (1..).map(|n| format!("own-earlier-{n}")).find(|id| servers.iter().all(|other| other["id"] != *id)).unwrap_or_default()
 }
 
+fn keep_originals(paths: &[&Path]) -> Result<(), String> {
+    let mut copies = Vec::new();
+    let result = paths.iter().try_for_each(|path| {
+        if let Some(bytes) = super::voice_file_bytes(path)? {
+            copies.push(super::keep_copy(path, &bytes, ".before")?);
+        }
+        Ok(())
+    });
+    if result.is_err() {
+        for copy in copies {
+            let _ = std::fs::remove_file(copy);
+        }
+    }
+    result
+}
+
 /// Servers the person had in an earlier version come over, once: those of the Models page (`byo-models.json`), those of the Voice
 /// page, which stood among its engines, and the one that could be set in voice-config.json. Whoever answered until now still does.
 /// One that can't be used comes too, so that Settings says why.
 pub fn bring_earlier_servers(config: &Path) {
     let _guard = super::CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let _config = CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let own = custom_voice_engines_path_for(config);
     let file = own.with_file_name("byo-models.json");
     let listed = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
@@ -509,19 +530,31 @@ pub fn bring_earlier_servers(config: &Path) {
         news.insert("voice_engine_id".to_string(), Value::Null);
     }
 
+    let mut originals = vec![own.as_path(), config];
+    if listed.is_some() {
+        originals.push(&file);
+    }
+    if keep_originals(&originals).is_err() {
+        return;
+    }
     settings["makers"] = Value::Array(servers);
     // Keep the source rows until the new servers and the choice pointing to them are both on disk.
-    if write_custom_voice_engines_overlay(&own, &settings).is_err() || merge_coordinator_config_at(config, &news).is_err() {
+    let Value::Object(current) = voice else {
+        return;
+    };
+    if save_overlay(&own, &settings).is_err()
+        || save_coordinator_config(config, current, &news).is_err()
+    {
         return;
     }
     if settings["voice_engines"].as_array().is_some_and(|rows| rows.len() != talking.len()) {
         settings["voice_engines"] = Value::Array(talking);
-        if write_custom_voice_engines_overlay(&own, &settings).is_err() {
+        if save_overlay(&own, &settings).is_err() {
             return;
         }
     }
     if listed.is_some() {
-        let _ = std::fs::rename(&file, file.with_extension("json.before"));
+        let _ = std::fs::remove_file(&file);
     }
 }
 
@@ -766,6 +799,60 @@ mod tests {
         assert_eq!(who("gemini").company.as_deref(), Some("Google"));
         assert!(all[0].company.is_none(), "who runs on this Mac comes first");
         assert!(on_this_mac()["label"].is_string());
+    }
+
+    #[test]
+    fn bringing_servers_keeps_every_original_without_replacing_earlier_copies() {
+        let config = settings(&format!("originals-{}", crate::state::now_epoch_ms()), &[]);
+        let own = custom_voice_engines_path_for(&config);
+        let listed = own.with_file_name("byo-models.json");
+        let address = "http://127.0.0.1:9/v1";
+        let engines = json!({ "voice_engines": [
+            { "id": "old", "wire_dialect": "local_cascade_inproc", "base_url": address, "model": "not picked" }
+        ] });
+        let models = json!([
+            { "id": "one", "base_url": address, "model_id": "a" },
+            { "id": "two", "base_url": address, "model_id": "b" }
+        ]);
+        let originals = [
+            (&own, engines.to_string()),
+            (&config, " { \"tts_voice\": \"v\" }\n".to_string()),
+            (&listed, models.to_string()),
+        ];
+        for (path, text) in &originals {
+            std::fs::write(path, text).unwrap();
+            std::fs::write(path.with_extension("json.before"), "earlier").unwrap();
+        }
+        bring_earlier_servers(&config);
+        bring_earlier_servers(&config);
+        assert!(!listed.exists());
+        let now = read_custom_voice_engines_overlay(&own);
+        assert_eq!(now["makers"].as_array().unwrap().len(), 1);
+        assert_eq!(now["voice_engines"], json!([]));
+        for (path, text) in originals {
+            let copy = |ext| std::fs::read_to_string(path.with_extension(ext)).unwrap();
+            assert_eq!(copy("json.before"), "earlier");
+            assert_eq!(copy("json.before-2"), text);
+            assert!(!path.with_extension("json.before-3").exists());
+        }
+    }
+
+    #[test]
+    fn no_server_moves_if_one_original_cannot_be_copied() {
+        // The name fits, but adding ".before" would take it past the limit of 255.
+        let name = format!("voice.{}", "x".repeat(245));
+        let config = settings("cannot-copy", &[]).with_file_name(name);
+        let own = custom_voice_engines_path_for(&config);
+        let listed = own.with_file_name("byo-models.json");
+        let before = std::fs::read(&own).unwrap();
+        let voice = r#"{"base_url":"http://127.0.0.1:9/v1","model":"a"}"#;
+        std::fs::write(&config, voice).unwrap();
+        std::fs::write(&listed, "[]").unwrap();
+        bring_earlier_servers(&config);
+        assert_eq!(std::fs::read(&own).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), voice);
+        assert_eq!(std::fs::read_to_string(&listed).unwrap(), "[]");
+        assert!(!own.with_extension("json.before").exists());
     }
 
     #[test]
