@@ -321,7 +321,7 @@ mod tests {
         let state = start(&folder);
         let ann = peer(&state, "Ann", "main");
         state.surfaces_party().shares_in("room_d44e634ed3ee");
-        assert_eq!(state.surfaces_party().active_room_id(), "room_d44e634ed3ee");
+        assert_eq!(state.surfaces_party().active_room_id(), "main", "a share is not the room the person is in");
         call(&state, "lists_group", None, json!({ "rows": [ann], "name": "Writers" }));
         assert_eq!(reads(&state, json!({ "room": "main" }), &[&ann]), ["Writers", "  Ann"]);
         let words = organize(&state, &Map::new(), Some("mcp_0")).unwrap();
