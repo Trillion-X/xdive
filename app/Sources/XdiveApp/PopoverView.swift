@@ -3276,6 +3276,7 @@ struct PopoverPanelHostView: View {
             .padding(.top, PopoverPlacement.shadowTop)
             .padding(.bottom, PopoverPlacement.shadowBottom)
             .padding(.horizontal, PopoverPlacement.shadowHorizontal)
+            .hangsInItsWindow()
     }
 }
 

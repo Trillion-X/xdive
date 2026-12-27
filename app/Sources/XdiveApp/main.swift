@@ -41,12 +41,7 @@ final class PopoverPanel: ScreenLookTopPinnedPanel {
     }
     private var movedDuringCurrentDrag = false
 
-    /// macOS takes the shadow and its thin line from what is drawn in the panel. Asked only right after opening or changing the
-    /// size, it takes them from the empty window, and a square stands around the round corners. So it is asked again once it's drawn.
-    func drawsItsEdgeAnew() {
-        invalidateShadow()
-        DispatchQueue.main.async { [weak self] in self?.invalidateShadow() }
-    }
+    private(set) lazy var follow = WindowFit(self)
 
     func beginUserResize() {
         isUserResizing = true
@@ -577,7 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         host.view.layer?.backgroundColor = NSColor.clear.cgColor
         popoverHostController = host
 
-        let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: maxCeiling))
+        let fitted = host.sizeThatFits(in: CGSize(width: initialWidth, height: 0))
         let initialBubbleSize = PopoverView.panelSize(fitted, ceiling: maxCeiling)
         let minimum = PopoverView.panelMinimum(for: initialBubbleSize)
         popoverLastBubbleSize = initialBubbleSize
@@ -668,7 +663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.setPopoverOpen(true)
         installPopoverDismissMonitors(panel: panel)
         panel.orderFrontRegardless()
-        panel.drawsItsEdgeAnew()
+        MainActor.assumeIsolated { panel.follow.redrawShadow() }
         panel.makeKey()
         if !startFloating {
             keepPopoverOnScreen()
@@ -758,7 +753,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.setFrame(frame, display: true, animate: true)
         }
         state.surfacePlacementStore.undock(at: frame)
-        panel.drawsItsEdgeAnew()
+        MainActor.assumeIsolated { panel.follow.redrawShadow() }
     }
 
     func dockPopover() {
@@ -768,7 +763,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let panel = popoverPanel else { return }
         panel.applyFloatingMode(false)
         keepPopoverOnScreen()
-        panel.drawsItsEdgeAnew()
+        MainActor.assumeIsolated { panel.follow.redrawShadow() }
     }
 
     private func handlePopoverHeaderDragChanged(mouseLocation: CGPoint) {
@@ -878,7 +873,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 nextFrame = CommandBox.clamped(nextFrame, to: visible)
             }
             panel.setFrame(nextFrame, display: true)
-            panel.drawsItsEdgeAnew()
+            MainActor.assumeIsolated { panel.follow.redrawShadow() }
         } else {
             keepPopoverOnScreen()
         }
@@ -940,7 +935,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.setFrame(frame, display: true)
         }
         state.surfacePlacementStore.undock(at: panel.frame)
-        panel.drawsItsEdgeAnew()
+        MainActor.assumeIsolated { panel.follow.redrawShadow() }
     }
 
     private func updateRedockZoneState(for panelFrame: CGRect, mouseLocation: CGPoint) {
@@ -973,7 +968,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             primaryDisplayID: primaryID
         )
         panel.setFrame(resolved.frame, display: true)
-        panel.drawsItsEdgeAnew()
+        MainActor.assumeIsolated { panel.follow.redrawShadow() }
     }
 
     @MainActor private var surfaceViewer: SurfaceViewerWindowController {
@@ -1162,8 +1157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 minSize: panel.minSize,
                 maxWidth: PopoverView.maxWidth
             )
-            panel.setFrame(pinned.frame, display: true)
-            panel.drawsItsEdgeAnew()
+            MainActor.assumeIsolated { panel.follow.fit(pinned.frame) }
             return
         }
         keepPopoverOnScreen()
@@ -1190,13 +1184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 popoverAnchor.arrowOffsetX = clampedArrow
             }
         }
-        if abs(panel.frame.minX - pinned.frame.minX) > 0.5
-            || abs(panel.frame.minY - pinned.frame.minY) > 0.5
-            || abs(panel.frame.width - pinned.frame.width) > 0.5
-            || abs(panel.frame.height - pinned.frame.height) > 0.5 {
-            panel.setFrame(pinned.frame, display: true)
-            panel.drawsItsEdgeAnew()
-        }
+        MainActor.assumeIsolated { panel.follow.fit(pinned.frame, atOnce: resizeStartMouse != nil) }
         if CommandBox.fits(pinned.frame, in: screen.visibleFrame, tolerance: 16) { return }
         closePopover()
         showCommandPanel(on: screen)

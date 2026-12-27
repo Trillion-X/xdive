@@ -731,6 +731,68 @@ extension ActorListScrollTests {
         #expect(stage.targets == [[Made.ai(0).id], []])
     }
 
+    /// A window grows at once and gets smaller when what is in it has arrived. Pulled at its edge, it comes along at once.
+    @Test func aWindowFollowsWhatIsInIt() async throws {
+        try await Theme.Motion.$reduceInTest.withValue(false) {
+            let window = UnseenWindow(contentRect: CGRect(x: -30000, y: -30000, width: 300, height: 100), styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let follow = WindowFit(window), small = window.frame, tall = CGRect(x: small.minX, y: small.maxY - 400, width: 300, height: 400)
+            follow.fit(tall)
+            #expect(window.frame == tall)
+            follow.fit(small)
+            #expect(window.frame == tall, "still drawn large")
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(window.frame == small)
+            follow.fit(tall)
+            follow.fit(small, atOnce: true)
+            #expect(window.frame == small)
+            follow.fit(tall)
+            follow.fit(small)
+            follow.fit(tall)
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(window.frame == tall, "it grew again on the way")
+            follow.fit(small)
+            let moved = tall.offsetBy(dx: 45, dy: 0)
+            window.setFrame(moved, display: true)
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(window.frame == moved, "a drag takes precedence")
+        }
+        await Theme.Motion.$reduceInTest.withValue(true) {
+            let window = UnseenWindow(contentRect: CGRect(x: -30000, y: -30000, width: 300, height: 400), styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let small = CGRect(x: -30000, y: -29700, width: 300, height: 100)
+            WindowFit(window).fit(small)
+            #expect(window.frame == small, "with Reduce Motion nothing is on its way")
+        }
+    }
+
+    /// During a size change the menu and its window may disagree for one frame. The first row stays put.
+    @Test func theMenuStaysAtTheTopEvenWhileItsWindowIsTooSmall() async throws {
+        let stage = try await Stage(Made.ais(12))
+        defer { stage.close() }
+        let menu = PopoverView(state: stage.state, maximumHeight: 937)
+        let probe = DrawProbe()
+        let host = NSHostingController(rootView: PopoverPanelHostView(
+            anchor: PopoverAnchorState(), buildContent: { _, _, _, _, _ in menu }, onSizeChange: { _ in }
+        ).environment(\.drawProbe, probe).environment(\.livingAvatarStatic, true))
+        host.sizingOptions = []
+        let window = UnseenWindow(contentViewController: host)
+        defer { window.contentViewController = nil }
+        window.styleMask = [.borderless]
+        func firstRow(_ height: CGFloat) async throws -> CGFloat {
+            window.setFrame(CGRect(x: -30000, y: -30000 - height, width: PopoverView.fixedWidth, height: height), display: true)
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(300))
+            window.layoutIfNeeded()
+            CATransaction.flush()
+            return try #require(probe.places[Made.ai(0).id]?()).minY
+        }
+        let tall = try await firstRow(700)
+        let short = try await firstRow(400)
+        let back = try await firstRow(700)
+        #expect(abs(tall - short) <= 1 && abs(tall - back) <= 1)
+    }
+
     /// The list scrolls and nothing around it does, so the search above it and a notice below it can always be seen.
     @Test func theListGivesWayToANotice() async throws {
         let stage = try await Stage(Made.ais(42))
