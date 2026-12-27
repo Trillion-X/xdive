@@ -294,15 +294,17 @@ import Testing
         window.isReleasedWhenClosed = false
         window.contentView = host
         try await withAScreenReader {
-            func said() async throws -> String {
+            @MainActor func said() async throws -> String {
                 try await Task.sleep(for: .milliseconds(200))
                 host.layoutSubtreeIfNeeded()
                 return labels(in: host).joined(separator: " | ")
             }
-            #expect(try await said().contains("Hears you"))
+            let open = try await said()
+            #expect(open.contains("Hears you"), "\(open)")
             stage.state.setMicMuted(true)
             stage.state.showWhoHears()
-            #expect(try await !said().contains("Hears you"))
+            let closed = try await said()
+            #expect(!closed.contains("Hears you"), "\(closed)")
         }
     }
 
