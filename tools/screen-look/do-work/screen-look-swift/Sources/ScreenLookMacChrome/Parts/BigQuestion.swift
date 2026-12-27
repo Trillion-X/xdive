@@ -276,7 +276,9 @@ import AppKit
             already.makeKeyAndOrderFront(nil)
             return (.later, text)
         }
-        let panel = Asking(contentRect: .zero, floatingLevel: .modalPanel, resizable: false), thing = thing()
+        // In front of whatever it is asked from, also a menu.
+        let front = NSWindow.Level(max(NSWindow.Level.modalPanel.rawValue, (NSApp.keyWindow?.level.rawValue ?? 0) + 1))
+        let panel = Asking(contentRect: .zero, floatingLevel: front, resizable: false), thing = thing()
         (panel.isOpaque, panel.backgroundColor, panel.hasShadow, panel.isMovableByWindowBackground) = (false, .clear, true, true)
         panel.setAccessibilityLabel(words.title)
         open[words.title] = panel
