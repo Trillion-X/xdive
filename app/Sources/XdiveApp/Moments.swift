@@ -438,6 +438,7 @@ enum Surprises: String, CaseIterable {
     }
 
     private func mayStartSong() -> Bool {
+        guard !InjectedInput.pressed() else { return false }
         app.busy.sample()
         let allowed = allows(press())
         if !allowed { settle() }
@@ -447,7 +448,7 @@ enum Surprises: String, CaseIterable {
     func preview(_ strip: ClipStripModel) {
         if strip.isPlaying {
             app.busy.sample()
-            previewOrigin = press()
+            previewOrigin = InjectedInput.pressed() ? Origin() : press()
             preview = strip
             levelSounds()
         } else if preview === strip {

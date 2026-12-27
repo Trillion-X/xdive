@@ -218,7 +218,8 @@ extension Moments {
         }
         let basePlay = host.play
         host.play = { [weak self] row, kind in
-            let injected = InjectedInput.isOurs(NSApplication.shared.currentEvent?.cgEvent)
+            let injected = InjectedInput.pressed()
+            if injected, row["id"].words == "clip-the-last" || kind == .softly { return }
             basePlay(row, injected ? .automatic : kind)
             guard let self else { return }
             if Self.companyNote(for: row, hasCompany: app.hasCompany()) != nil {
@@ -250,7 +251,7 @@ extension Moments {
         host.invite = app.invite
         host.part = { [weak self] in self?.part($0) }
         host.preview = { [weak self] in self?.preview($0) }
-        host.isTheirs = { !InjectedInput.isOurs(NSApplication.shared.currentEvent?.cgEvent) }
+        host.isTheirs = { !InjectedInput.pressed() }
         return host
     }
 
