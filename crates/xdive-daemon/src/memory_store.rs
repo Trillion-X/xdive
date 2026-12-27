@@ -1382,7 +1382,7 @@ mod tests {
                 "s1",
                 "Safari",
                 "Federer match notes",
-                "Roger Federer backhand timing analysis for Ethös launch film",
+                "Roger Federer backhand timing analysis for ethös launch film",
                 "frame-bbb",
                 2_000,
                 3,

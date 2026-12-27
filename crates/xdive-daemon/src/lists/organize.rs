@@ -830,23 +830,23 @@ mod tests {
         let state = start(&folder);
         four(&state);
         let ask = |args| say(&state, "mcp_0", args).unwrap();
-        let groups = json!({"groups":[{"name":"Media","of":["Ann","Colin"]},{"name":"Ethös","of":["Vupas","Ann"]}]});
+        let groups = json!({"groups":[{"name":"Media","of":["Ann","Colin"]},{"name":"ethös","of":["Vupas","Ann"]}]});
         let first = ask(groups.clone());
-        assert_eq!(list(&first), ["Group “Media”:","  Ann","  Colin","Group “Ethös”:","  Vupas","  Ann (also here)","Juno (you)"]);
+        assert_eq!(list(&first), ["Group “Media”:","  Ann","  Colin","Group “ethös”:","  Vupas","  Ann (also here)","Juno (you)"]);
         assert!(ask(groups).starts_with("Nothing changed"));
         let more = ask(json!({"groups":[{"name":"Media","also":["Juno"]}]}));
         assert!(list(&more).contains(&"  Juno (you) (also here)"));
         let back = ask(json!({"groups":[{"name":"Media","of":["Ann","Colin","Juno (you) (also here)"]},
-                                          {"name":"Ethös","of":["Vupas","Ann (also here)"]}]}));
+                                          {"name":"ethös","of":["Vupas","Ann (also here)"]}]}));
         assert!(back.starts_with("Nothing changed"), "{back}");
         assert_eq!(steps(&state), 2);
         let less = ask(json!({"groups":[{"name":"Media","remove":["Ann"]}]}));
-        assert_eq!(list(&less), ["Group “Media”:","  Colin","  Juno (you) (also here)","Group “Ethös”:","  Vupas","  Ann","Juno (you)"]);
+        assert_eq!(list(&less), ["Group “Media”:","  Colin","  Juno (you) (also here)","Group “ethös”:","  Vupas","  Ann","Juno (you)"]);
         let less = ask(json!({"groups":[{"name":"Media","remove":["Juno"]}]}));
-        assert_eq!(list(&less), ["Group “Media”:","  Colin","Group “Ethös”:","  Vupas","  Ann","Juno (you)"]);
+        assert_eq!(list(&less), ["Group “Media”:","  Colin","Group “ethös”:","  Vupas","  Ann","Juno (you)"]);
         ask(json!({"undo":true}));
         assert_eq!(list(&ask(json!({"undo":true}))), list(&more));
-        assert!(say(&state, "mcp_0", json!({"groups":[{"name":"Media","also":["Ethös"]}]})).is_err());
+        assert!(say(&state, "mcp_0", json!({"groups":[{"name":"Media","also":["ethös"]}]})).is_err());
         assert_eq!(steps(&state), 2);
         let _ = std::fs::remove_dir_all(folder);
     }

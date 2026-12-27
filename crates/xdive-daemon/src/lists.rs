@@ -251,11 +251,11 @@ mod tests {
         let made = call(&state, "lists_group", None, json!({"groups":[
             {"name":"Media","rows":[ann,bo]}, {"name":"Books","rows":[ann]}
         ]}));
-        let third = call(&state, "lists_add", None, json!({"name":"Ethös"}))["made"][0].clone();
+        let third = call(&state, "lists_add", None, json!({"name":"ethös"}))["made"][0].clone();
         let before = call(&state, "lists_show", None, json!({}))["rows"].clone();
         let done = call(&state, "lists_also", None, json!({"rows":[ann,bo],"into":third}));
-        assert_eq!(done["says"], "You put 2 AIs also into “Ethös”");
-        assert_eq!(reads(&state, json!({}), &[&ann,&bo]), ["Media","  Ann","  Bo","Books","  Ann","Ethös","  Ann","  Bo"]);
+        assert_eq!(done["says"], "You put 2 AIs also into “ethös”");
+        assert_eq!(reads(&state, json!({}), &[&ann,&bo]), ["Media","  Ann","  Bo","Books","  Ann","ethös","  Ann","  Bo"]);
         let shown = call(&state, "lists_show", None, json!({}));
         let places: Vec<_> = shown["rows"].as_array().unwrap().iter().filter(|row| row["key"] == ann).collect();
         assert!(places[0].get("also").is_none());

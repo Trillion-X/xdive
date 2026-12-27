@@ -1240,7 +1240,7 @@ pub struct SttRegistry {
 /// Hot-reloaded personal vocabulary lexicon (`~/.xdive/personal-lexicon.json`).
 ///
 /// Supports either:
-/// - JSON array of strings: `["Ethös", "Trillion X", "xDive", "Federer"]`
+/// - JSON array of strings: `["ethös", "Trillion X", "xDive", "Federer"]`
 /// - JSON object: `{ "terms": [...], "replacements": { "wrong": "right" } }`
 ///
 /// Checks file `(exists, mtime, len)` on each access for near-zero hot-path overhead
@@ -2782,10 +2782,10 @@ mod tests {
         assert!(lex.vocabulary_hints().is_empty());
 
         // 2. JSON array format loads canonical spellings & folds diacritics
-        fs::write(&lex_path, r#"["Ethös", "Trillion X", "xDive", "Federer"]"#).unwrap();
+        fs::write(&lex_path, r#"["ethös", "Trillion X", "xDive", "Federer"]"#).unwrap();
         assert_eq!(
             lex.apply("building ethos with trillion x inside xdive like federer"),
-            "building Ethös with Trillion X inside xDive like Federer"
+            "building ethös with Trillion X inside xDive like Federer"
         );
         // Word-boundary safety: substrings must NOT be corrupted
         assert_eq!(lex.apply("ethosian xdiveapp"), "ethosian xdiveapp");
@@ -2796,7 +2796,7 @@ mod tests {
         fs::write(
             &lex_path,
             r#"{
-                "terms": ["Ethös", "Trillion X", "xDive", "Federer"],
+                "terms": ["ethös", "Trillion X", "xDive", "Federer"],
                 "replacements": {
                     "ex dive": "xDive",
                     "fedderer": "Federer",
@@ -2822,12 +2822,12 @@ mod tests {
         reg.set_lexicon_path(dir.join("updated-lexicon.json"));
         let updated = reg
             .lexicon_update(&json!({
-                "terms": ["Ethös", "xDive"],
+                "terms": ["ethös", "xDive"],
                 "replacements": { "ex dive": "xDive" }
             }))
             .unwrap();
         assert_eq!(updated["loaded"], json!(true));
-        assert_eq!(reg.apply_lexicon("Ship ethos on ex dive"), "Ship Ethös on xDive");
+        assert_eq!(reg.apply_lexicon("Ship ethos on ex dive"), "Ship ethös on xDive");
 
         // Decorator directly wraps authoritative_adapter_for_transcribe()
         struct StubRawStt;
@@ -2867,7 +2867,7 @@ mod tests {
             lexicon: Arc::clone(reg.lexicon()),
         };
         let hyp = decorated.feed_chunk(&[0; 160], 0, false, true).unwrap().unwrap();
-        assert_eq!(hyp.text, "hello Ethös and xDive");
+        assert_eq!(hyp.text, "hello ethös and xDive");
 
         let _ = fs::remove_dir_all(&dir);
     }

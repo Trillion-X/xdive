@@ -2698,7 +2698,7 @@ mod context_http_tests {
             "/api/voice/lexicon",
             &[],
             &json!({
-                "terms": ["Ethös", "Trillion X", "xDive", "Federer"],
+                "terms": ["ethös", "Trillion X", "xDive", "Federer"],
                 "replacements": { "ex dive": "xDive" }
             })
             .to_string(),
@@ -2713,7 +2713,7 @@ mod context_http_tests {
                 .voice_runtime()
                 .stt_registry()
                 .apply_lexicon("ethos and ex dive with federer"),
-            "Ethös and xDive with Federer"
+            "ethös and xDive with Federer"
         );
 
         handle.stop();
