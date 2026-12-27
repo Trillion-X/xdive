@@ -1,4 +1,4 @@
-//! “Clip that” against a made-up xstage that answers as the real one does, with a video made here by ffmpeg.
+//! “Clip that” against a made-up recorder that answers as the real one does, with a video made here by ffmpeg.
 
 use super::super::op;
 use crate::state::{DaemonConfig, DaemonState};
@@ -43,8 +43,8 @@ fn video_of(folder: &Path, ending: &str, size: &str, seconds: u32) -> Option<Pat
     Some(file)
 }
 
-/// A made-up xstage: each call gets `answer`, or nothing at all. Gives its address.
-fn xstage(answer: Option<String>) -> String {
+/// A made-up recorder: each call gets `answer`, or nothing at all. Gives its address.
+fn recorder(answer: Option<String>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/api/clip", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -86,7 +86,7 @@ fn only_the_app_after_opt_in_can_keep_a_clip() {
     set(&folder, json!({ "address": "http://127.0.0.1:0/api/clip" }));
     let find = |who| op(&state, "moments_find", json!({"words":"keep the last"}).as_object().unwrap(), who).unwrap().to_string();
     assert!(!find(APP).contains("clip-the-last"));
-    set(&folder, json!({ "address": xstage(Some("{}".into())) }));
+    set(&folder, json!({ "address": recorder(Some("{}".into())) }));
     assert!(find(APP).contains("clip-the-last"));
     for who in [APP, AN_AI, None, Some("other")] {
         assert!(call(&state, json!({}), who).is_err());
@@ -127,11 +127,11 @@ fn the_last_seconds_become_a_moment_of_theirs() {
     let Some(recording) = video(&folder, "mp4") else { return println!("skipped: no ffmpeg") };
     let state = service(&folder);
     let (_, heard) = state.subscribe_ws();
-    set(&folder, json!({ "address": xstage(wrote(&recording)) }));
+    set(&folder, json!({ "address": recorder(wrote(&recording)) }));
     enable(&state);
     let began = Instant::now();
     let made = call(&state, json!({ "seconds": 7, "wait": true }), APP).unwrap();
-    println!("MEASURED clip: card can open {} ms after xstage was asked (the file is there at once)", began.elapsed().as_millis());
+    println!("MEASURED clip: card can open {} ms after recorder was asked (the file is there at once)", began.elapsed().as_millis());
     assert!(began.elapsed() < Duration::from_secs(2));
     let step = &made["row"]["do"][0];
     assert!(step["play"].as_str().unwrap().starts_with("video:"), "{made}");
@@ -144,7 +144,7 @@ fn the_last_seconds_become_a_moment_of_theirs() {
     let card = sent(&heard, "moment:clipped").remove(0);
     assert_eq!((&card["id"], &card["by_ai"]), (&made["id"], &json!(false)));
     assert_eq!(kept_files(&folder), ["mp4", "png", "wav"], "the video, its small picture and its sound, and nothing left over");
-    assert!(recording.is_file(), "xstage's own file is left alone");
+    assert!(recording.is_file(), "recorder's own file is left alone");
     let _ = std::fs::remove_dir_all(&folder);
 }
 
@@ -154,7 +154,7 @@ fn thirty_seconds_of_a_whole_screen_are_there_in_two() {
     let folder = folder("whole");
     let Some(recording) = video_of(&folder, "mp4", "1920x1080", 40) else { return println!("skipped: no ffmpeg") };
     let state = service(&folder);
-    set(&folder, json!({ "address": xstage(wrote(&recording)) }));
+    set(&folder, json!({ "address": recorder(wrote(&recording)) }));
     enable(&state);
     let began = Instant::now();
     let made = call(&state, json!({ "wait": true }), APP).unwrap();
@@ -174,7 +174,7 @@ fn a_mac_without_ffmpeg_cuts_it_too() {
     let rows: Value = serde_json::from_str(super::ROWS).unwrap();
     let own: Vec<&Value> = rows["tools"].as_array().unwrap().iter().filter(|tool| tool["program"] == "avconvert").collect();
     assert_eq!(own.len(), 1);
-    set(&folder, json!({ "address": xstage(wrote(&recording)), "tools": own }));
+    set(&folder, json!({ "address": recorder(wrote(&recording)), "tools": own }));
     enable(&state);
     let began = Instant::now();
     let made = call(&state, json!({ "seconds": 7, "wait": true }), APP).unwrap();
@@ -190,7 +190,7 @@ fn only_the_person_can_find_read_cut_and_delete_a_recording() {
     let folder = folder("ai");
     let Some(recording) = video(&folder, "mkv") else { return println!("skipped: no ffmpeg") };
     let state = service(&folder);
-    set(&folder, json!({ "address": xstage(wrote(&recording)) }));
+    set(&folder, json!({ "address": recorder(wrote(&recording)) }));
     enable(&state);
     let request = json!({ "seconds": 10, "name": "The save", "wait": true });
     assert!(call(&state, request.clone(), AN_AI).is_err());
@@ -226,18 +226,18 @@ fn what_goes_wrong_is_one_sentence_and_leaves_nothing() {
     let closed = format!("http://{}/api/clip", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
     let mut cases = vec![
         (closed, "isn’t open"),
-        (xstage(None), "didn’t answer"),
-        (xstage(Some("<html>no".into())), "no video that can be played"),
-        (xstage(Some(json!({ "ok": false }).to_string())), "no video that can be played"),
-        (xstage(Some(nothing)), "Nothing is on air"),
-        (xstage(wrote(&words)), "no video that can be played"),
-        (xstage(wrote(Path::new("/nowhere/at/all.mp4"))), "no video that can be played"),
+        (recorder(None), "didn’t answer"),
+        (recorder(Some("<html>no".into())), "no video that can be played"),
+        (recorder(Some(json!({ "ok": false }).to_string())), "no video that can be played"),
+        (recorder(Some(nothing)), "Nothing is on air"),
+        (recorder(wrote(&words)), "no video that can be played"),
+        (recorder(wrote(Path::new("/nowhere/at/all.mp4"))), "no video that can be played"),
     ];
     let long = video(&folder, "mp4");
     if let Some(long) = &long {
-        cases.push((xstage(wrote(long)), "which is no clip"));
+        cases.push((recorder(wrote(long)), "which is no clip"));
     }
-    set(&folder, json!({ "address": xstage(Some("{}".into())) }));
+    set(&folder, json!({ "address": recorder(Some("{}".into())) }));
     enable(&state);
     for (address, why) in cases {
         set(&folder, json!({ "address": address, "answers_in_s": 1, "most_source_s": if why.contains("clip") { 10 } else { 900 } }));
@@ -256,7 +256,7 @@ fn a_moment_that_tells_clip_wanted_gets_one() {
     let Some(recording) = video(&folder, "mp4") else { return println!("skipped: no ffmpeg") };
     let state = service(&folder);
     let (_, heard) = state.subscribe_ws();
-    set(&folder, json!({ "address": xstage(wrote(&recording)) }));
+    set(&folder, json!({ "address": recorder(wrote(&recording)) }));
     enable(&state);
     let shutdown = Arc::new(AtomicBool::new(false));
     super::super::start(&state, Arc::clone(&shutdown)).unwrap();
@@ -271,7 +271,7 @@ fn a_moment_that_tells_clip_wanted_gets_one() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!((4_900..=5_200).contains(&card["data"]["videos"].as_object().unwrap().values().next().unwrap()["ms"].as_u64().unwrap()), "{card}");
-    // Nobody outside can say it: a program or an AI asks with moments_clip.
+    // Nobody outside can say it.
     let outside = op(&state, "moments_tell", told.as_object().unwrap(), AN_AI);
     assert!(outside.is_err(), "clip.wanted is not for telling");
     shutdown.store(true, std::sync::atomic::Ordering::Release);

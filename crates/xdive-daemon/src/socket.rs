@@ -238,6 +238,11 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         }
     }
 
+    let who = if op.starts_with("moment:") || op.starts_with("moments_") {
+        if crate::surfaces_party::is_an_ai(who.as_deref()) { who }
+        else if caller.is_some() && crate::programs::is_the_persons(caller) { Some(crate::moments::APP.into()) }
+        else { None }
+    } else { who };
     let answer = crate::computer_rpc::answering(&stream, || dispatch_op(&state, &op, &req, who.as_deref(), kind.as_deref()));
     let response = match answer {
         Ok(val) => json!({ "value": val }),

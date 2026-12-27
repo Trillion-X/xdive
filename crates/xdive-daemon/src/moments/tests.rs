@@ -700,7 +700,7 @@ fn an_ai_has_no_road_on_which_a_clip_leaves() {
         assert!(said.contains(why), "{op} {asked}: {said}");
         assert!(!two.maya.moments().clipping.load(Ordering::Acquire), "{op} {asked} made a clip");
     }
-    // It may change it and show it here. Neither leaves this computer.
+    // Even discovery must not expose the file.
     for (op, asked) in [("moments_change", json!({ "id": "clip", "put": { "at": "do.0.with.cut", "value": [2000, 5000] } })), ("moments_change", json!({ "id": "clip", "put": { "at": "who", "value": "room" } })), ("moments_play", json!({ "id": "clip" })), ("moments_read", json!({ "id": "clip" })), ("moments_find", json!({ "choices": "video" }))] {
         if let Ok(answer) = super::op(&two.maya, op, asked.as_object().unwrap(), AN_AI) {
             assert!(!answer.to_string().contains("ab12.mp4"), "{op} says where the file is: {answer}");

@@ -1,8 +1,8 @@
-//! “Clip that”: xstage writes its last seconds to a file, the end of that file is kept as a piece of theirs, and a row is
+//! “Clip that”: the recorder writes its last seconds to a file, the end of that file is kept as a piece of theirs, and a row is
 //! made that plays it. It only ever makes and keeps: sending, saving and sharing stay with the person's own press.
 //! Numbers and words: `read-data/clips.json`.
 
-use super::{files, now, refused, Asker, Moments};
+use super::{files, now, refused, Moments};
 use crate::state::{DaemonError, DaemonState};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use std::time::Duration;
 
 const ROWS: &str = include_str!("../../read-data/clips.json");
 /// What a moment tells when it wants a clip.
+pub const SWITCH: &str = "clip-the-last";
 pub const WANTED: &str = "clip.wanted";
 const MB: u64 = 1024 * 1024;
 
@@ -29,15 +30,40 @@ fn say(rows: &Value, why: &str) -> String {
     rows["say"][why].as_str().unwrap_or_default().to_string()
 }
 
-/// Why there is no clip, for the person. `open`: a button that opens xstage helps.
+/// Only the local recorder that accepts the save request can provide the last seconds.
+/// Connecting without sending a request never creates a recording.
+pub fn available(folder: &Path) -> bool {
+    let rows = rows(folder);
+    let address = rows["address"].as_str().and_then(|url| url.strip_prefix("http://"))
+        .and_then(|rest| rest.split('/').next()).and_then(|host| host.parse::<std::net::SocketAddr>().ok());
+    address.is_some_and(|addr| addr.ip().is_loopback() && std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok())
+}
+
+/// Only a generated file and its two derivatives, never the recorder's source.
+pub fn discard(folder: &Path, file: &Value) -> Result<(), String> {
+    let path = Path::new(file.as_str().unwrap_or_default());
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let root = folder.join("moments-files");
+    if path.parent() != Some(Path::new("moments-files")) || stem.len() != 24 || !stem.bytes().all(|b| b.is_ascii_hexdigit())
+        || path.extension().and_then(|s| s.to_str()) != Some("mp4") || root.is_symlink() {
+        return Err("This clip is outside the recordings folder.".into());
+    }
+    let video = folder.join(path);
+    for file in [video.with_extension("wav"), video.with_extension("still.png"), video] {
+        if let Err(why) = std::fs::remove_file(file) {
+            if why.kind() != std::io::ErrorKind::NotFound { return Err(format!("The clip could not be removed. {why}")); }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 struct Failed {
     words: String,
-    open: bool,
 }
 
 fn failed(rows: &Value, why: &str) -> Failed {
-    Failed { words: say(rows, why), open: ["no_xstage", "silent", "nothing"].contains(&why) }
+    Failed { words: say(rows, why) }
 }
 
 /// One at a time: a second “clip that” while the first is on its way is the same wish.
@@ -55,14 +81,14 @@ impl Drop for Making<'_> {
     }
 }
 
-/// `moments_clip {seconds?, name?}`. An AI and a command get the row right here; the app hears `moment:clipped`.
-pub fn clip(state: &DaemonState, ask: &Value, ai: Option<&Asker>) -> Result<Value, DaemonError> {
-    if ai.is_none() && ask["wait"] != true {
+/// The app may wait for its row or hear `moment:clipped`.
+pub fn clip(state: &DaemonState, ask: &Value) -> Result<Value, DaemonError> {
+    if ask["wait"] != true {
         return Ok(in_the_background(state, ask));
     }
     let moments = state.moments();
     let Some(_one) = Making::begin(moments) else { return Err(DaemonError::BadRequest(say(&rows(&moments.folder), "busy"))) };
-    make(state, ask, ai).map_err(|why| DaemonError::BadRequest(why.words))
+    make(state, ask).map_err(|why| DaemonError::BadRequest(why.words))
 }
 
 /// A moment said `clip.wanted`, or the app asked: nobody waits for the answer, the card or the reason comes when it is there.
@@ -78,23 +104,19 @@ pub fn in_the_background(state: &DaemonState, ask: &Value) -> Value {
 
 fn made_or_said(state: &DaemonState, ask: &Value) {
     let moments = state.moments();
-    let rows = rows(&moments.folder);
     let Some(_one) = Making::begin(moments) else { return };
-    if let Err(why) = make(state, ask, None) {
-        let mut said = json!({ "type": "moment:clip-failed", "words": why.words });
-        if why.open {
-            said["open"] = rows["open"].clone();
-        }
-        state.broadcast_ws(&said);
+    if let Err(why) = make(state, ask) {
+        state.broadcast_ws(&json!({ "type": "moment:clip-failed", "words": why.words }));
     }
 }
 
-fn make(state: &DaemonState, ask: &Value, ai: Option<&Asker>) -> Result<Value, Failed> {
+fn make(state: &DaemonState, ask: &Value) -> Result<Value, Failed> {
     let moments = state.moments();
     let rows = rows(&moments.folder);
     let most = rows["most_seconds"].as_f64().unwrap_or(90.0);
     let seconds = ask["seconds"].as_f64().or(rows["seconds"].as_f64()).unwrap_or(30.0).clamp(1.0, most);
-    let written = written_by_xstage(&rows)?;
+    if !moments.lock().keeper.explicitly_on(SWITCH) { return Err(failed(&rows, "off")); }
+    let written = written_by_recorder(&rows)?;
     let at = now();
     let folder = moments.folder.join("moments-files");
     std::fs::create_dir_all(&folder).map_err(|_| failed(&rows, "rubbish"))?;
@@ -105,21 +127,22 @@ fn make(state: &DaemonState, ask: &Value, ai: Option<&Asker>) -> Result<Value, F
     }, str::to_string);
     let most_bytes = rows["most_mb"].as_u64().unwrap_or(700) * MB;
     // A cut begins on a whole frame, so it may be a little longer than asked.
-    let piece = files::take_within(&moments.folder, &json!({ "file": cut.0, "name": name }), Some((most_bytes, (most as u64 + 5) * 1000)))
+    let mut piece = files::take_within(&moments.folder, &json!({ "file": cut.0, "name": name }), Some((most_bytes, (most as u64 + 5) * 1000)))
         .ok()
         .filter(|piece| piece["kind"] == "video")
         .ok_or_else(|| failed(&rows, "rubbish"))?;
-    let broken = |why: DaemonError| Failed { words: why.message().to_string(), open: false };
+    piece["recording"] = json!(true);
+    let broken = |why: DaemonError| Failed { words: why.message().to_string() };
     let kept = moments.work(state, |keeper, now, out| keeper.op("moment:piece", &piece, None, now, out)).map_err(|why| broken(refused(why)))?;
 
     let mut row = rows["row"].clone();
     row["name"] = json!(name);
     row["do"][0]["play"] = kept["value"].clone();
-    let mut made = moments.work(state, |keeper, now, out| keeper.op("moments_make", &json!({ "row": row }), ai, now, out)).map_err(|why| broken(refused(why)))?;
+    let mut made = moments.work(state, |keeper, now, out| keeper.op("moments_make", &json!({ "row": row }), None, now, out)).map_err(|why| broken(refused(why)))?;
     // With the piece itself, so the app knows the file before anything plays it.
     let mut theirs = json!({ "videos": {} });
     theirs["videos"][kept["id"].as_str().unwrap_or_default()] = kept["row"].clone();
-    state.broadcast_ws(&json!({ "type": "moment:clipped", "id": made["id"], "row": made["row"], "by_ai": ai.is_some(), "data": theirs }));
+    state.broadcast_ws(&json!({ "type": "moment:clipped", "id": made["id"], "row": made["row"], "by_ai": false, "data": theirs }));
     made["video"] = kept["value"].clone();
     Ok(made)
 }
@@ -133,19 +156,19 @@ impl Drop for Scrap {
     }
 }
 
-/// Asks xstage for its last seconds, and gives the file it wrote.
-fn written_by_xstage(rows: &Value) -> Result<PathBuf, Failed> {
+/// Asks the recorder for its last seconds, and gives the file it wrote.
+fn written_by_recorder(rows: &Value) -> Result<PathBuf, Failed> {
     let wait = rows["answers_in_s"].as_u64().unwrap_or(20).max(1);
     let answer = Command::new("curl")
         .args(["-sS", "--noproxy", "*", "--max-filesize", "1000000", "--max-time"]).arg(wait.to_string())
         .args(["-H", "Content-Type: application/json", "--data-binary"]).arg(rows["request"].to_string())
         .arg(rows["address"].as_str().unwrap_or_default())
         .stdin(Stdio::null()).stderr(Stdio::null()).output()
-        .map_err(|_| failed(rows, "no_xstage"))?;
+        .map_err(|_| failed(rows, "absent"))?;
     match answer.status.code() {
         Some(0) => {}
         // 6 and 7: nobody is there. 28: it never answered.
-        Some(6 | 7) => return Err(failed(rows, "no_xstage")),
+        Some(6 | 7) => return Err(failed(rows, "absent")),
         Some(28) => return Err(failed(rows, "silent")),
         _ => return Err(failed(rows, "rubbish")),
     }
@@ -207,12 +230,12 @@ fn cut_the_end(rows: &Value, from: &Path, to: &Path, seconds: f64) -> Result<(),
     let long = seconds_long(rows, from);
     if let Some(long) = long.filter(|long| *long > rows["most_source_s"].as_f64().unwrap_or(900.0)) {
         let words = say(rows, "too_long").replace("{minutes}", &((long / 60.0).round() as u64).to_string());
-        return Err(Failed { words, open: false });
+        return Err(Failed { words });
     }
     let reads = |tool: &&Value| tool["reads"].as_array().is_some_and(|reads| reads.iter().any(|read| read.as_str() == Some(ending.as_str())));
     let mut tools = rows["tools"].as_array().into_iter().flatten().filter(reads).filter_map(|tool| Some((tool, program(tool)?))).peekable();
     if tools.peek().is_none() {
-        return Err(Failed { words: say(rows, "cannot_cut").replace("{ending}", &ending), open: false });
+        return Err(Failed { words: say(rows, "cannot_cut").replace("{ending}", &ending) });
     }
     let fill = [
         ("from", from.to_string_lossy().into_owned()),

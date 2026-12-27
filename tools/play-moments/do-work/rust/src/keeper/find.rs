@@ -181,7 +181,7 @@ impl<S: Store> Keeper<S> {
 
     /// The few that come close to a wish. One that only shares a word many of them have doesn't.
     pub(super) fn closest(&self, words: &str, most: usize) -> Vec<String> {
-        self.fitting(words).into_iter().take_while(|(worth, _)| *worth >= CLOSE).take(most).map(|(_, id)| id.clone()).collect()
+        self.fitting(words).into_iter().filter(|(_, id)| !self.private_id(id)).take_while(|(worth, _)| *worth >= CLOSE).take(most).map(|(_, id)| id.clone()).collect()
     }
 
     /// The events a moment starts or ends with that nothing sends yet.
@@ -224,7 +224,7 @@ impl<S: Store> Keeper<S> {
             ids.sort_by_key(|id| self.loved(id));
         }
         let fits = |id: &&String| {
-            ask["on"].as_bool().is_none_or(|on| self.is_on(id) == on)
+            (!for_ai || !self.private_id(id)) && ask["on"].as_bool().is_none_or(|on| self.is_on(id) == on)
                 && ask["loved"].as_bool().is_none_or(|loved| self.loved(id).is_some() == loved)
                 && ask["waits"].as_bool().is_none_or(|waits| self.waits(id).is_empty() != waits)
                 && ask["pack"].as_str().is_none_or(|pack| self.pack_of(id).is_some_and(|(key, _)| key == pack))
@@ -253,13 +253,13 @@ impl<S: Store> Keeper<S> {
         } else {
             vec![json!({ "id": "found", "name": "Found", "items": shown.iter().map(item).collect::<Vec<_>>() })]
         };
-        let running: Vec<Value> = self.running.iter().map(|(run_key, run)| json!({ "run_key": run_key, "id": run.id(), "name": run.row["name"], "icon": run.row["icon"], "stays": run.stays })).collect();
+        let running: Vec<Value> = self.running.iter().filter(|(_, run)| !for_ai || !self.private_id(run.id())).map(|(run_key, run)| json!({ "run_key": run_key, "id": run.id(), "name": run.row["name"], "icon": run.row["icon"], "stays": run.stays })).collect();
         json!({ "ok": true, "found": found, "groups": groups, "running": running, "problem": self.store.problem() })
     }
 
     /// What a word of a kind can be changed to, with the names people say. `value` is what `moments_change` puts there.
     /// `at`: where the word stands in the row. While a moment plays, what happens to its own things counts too, and first.
-    pub(super) fn choices(&self, kind: &str, words: &str, at: &str) -> Option<Value> {
+    pub(super) fn choices(&self, kind: &str, words: &str, at: &str, for_ai: bool) -> Option<Value> {
         let own_things = kind == "event" && (at.starts_with("ends") || at.starts_with("while"));
         let said = |table: &str, id: &str| {
             let own = self.data.row("sentences", "en").and_then(|english| english["words"][table][id].as_str());
@@ -316,6 +316,15 @@ impl<S: Store> Keeper<S> {
                 }).collect()
             }
         };
+        items.retain(|item| {
+            let id = item["id"].as_str().unwrap_or_default();
+            match kind {
+                "moment" => self.row(id).is_some() && (!for_ai || !self.private_id(id)),
+                "video" => !for_ai || !self.private(&item["value"]),
+                "event" => id != "clip.wanted",
+                _ => true,
+            }
+        });
         if !words.trim().is_empty() {
             let wanted = self.telling(words);
             let text = |row: &Value, field: &str| row[field].as_str().unwrap_or_default().to_string();
@@ -347,7 +356,7 @@ impl<S: Store> Keeper<S> {
     pub(super) fn known_words(&self) -> String {
         let mut said = String::new();
         for table in KINDS.iter().map(|(_, table, _)| *table).filter(|table| !matches!(*table, "moments" | "events")) {
-            let ids: Vec<&str> = self.data.table(table).into_iter().flatten().filter(|(_, row)| row["waits"].is_null()).map(|(id, _)| id.as_str()).collect();
+            let ids: Vec<&str> = self.data.table(table).into_iter().flatten().filter(|(_, row)| row["waits"].is_null() && (table != "videos" || row["own"] != true)).map(|(id, _)| id.as_str()).collect();
             said.push_str(&format!("{table}: {}\n", ids.join(", ")));
         }
         for (id, setting) in self.data.table("settings").into_iter().flatten() {
@@ -358,12 +367,12 @@ impl<S: Store> Keeper<S> {
             };
             said.push_str(&format!("setting {id}: {} ({can_be})\n", setting["words"].as_str().unwrap_or_default()));
         }
-        for (id, event) in self.data.table("events").into_iter().flatten().filter(|(_, event)| happens(event)) {
+        for (id, event) in self.data.table("events").into_iter().flatten().filter(|(id, event)| id.as_str() != "clip.wanted" && happens(event)) {
             let facts: BTreeSet<&str> = event["facts"].as_object().into_iter().flatten().map(|(name, _)| name.as_str()).collect();
             let told = if event["told"] == true { ", when somebody tells it with moments_tell" } else { "" };
             said.push_str(&format!("event {id}: {}{told} ({})\n", event["words"].as_str().unwrap_or_default(), facts.into_iter().collect::<Vec<_>>().join(", ")));
         }
-        for (id, event) in self.data.table("events").into_iter().flatten().filter(|(_, event)| event["inside"] == true && event["waits"].is_null()) {
+        for (id, event) in self.data.table("events").into_iter().flatten().filter(|(id, event)| id.as_str() != "clip.wanted" && event["inside"] == true && event["waits"].is_null()) {
             said.push_str(&format!("event {id}, only in while and ends: {}\n", event["words"].as_str().unwrap_or_default()));
         }
         said

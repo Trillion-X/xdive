@@ -36,7 +36,10 @@ const ROWS: &str = include_str!("../../../tools/play-moments/built-stored-bytes/
 const MOST_WAITING: usize = 4096;
 
 pub(crate) struct Moments {
-    inner: Mutex<Inner>,
+    inner: OnceLock<Mutex<Inner>>,
+    // Until there is something to play, only the last room and app state matter.
+    initial: Mutex<Map<String, Value>>,
+    has_saved_work: OnceLock<bool>,
     /// The words somebody waits for now, so a message that nobody waits for costs a look into a table.
     awaited: RwLock<HashSet<String>>,
     tell: SyncSender<Told>,
@@ -75,14 +78,44 @@ fn now() -> Now {
 impl Moments {
     pub fn open(folder: &Path) -> Moments {
         let (tell, told) = sync_channel(MOST_WAITING);
-        let (mut keeper, troubles) = Keeper::open(known().clone(), Store::open(folder), now());
-        troubles.iter().for_each(|words| eprintln!("xdive-daemon: moments: {words}"));
-        let awaited = RwLock::new(keeper.settle().unwrap_or_default());
-        Moments { inner: Mutex::new(Inner { keeper, work: None, laid: files::FromFriends::open(folder) }), awaited, tell, told: Mutex::new(Some(told)), service: OnceLock::new(), folder: folder.to_path_buf(), clipping: AtomicBool::new(false) }
+        Moments {
+            inner: OnceLock::new(), initial: Mutex::default(), has_saved_work: OnceLock::new(), awaited: RwLock::default(),
+            tell, told: Mutex::new(Some(told)), service: OnceLock::new(), folder: folder.to_path_buf(), clipping: AtomicBool::new(false),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.get_or_init(|| {
+            let (mut keeper, troubles) = Keeper::open(known().clone(), Store::open(&self.folder), now());
+            troubles.iter().for_each(|words| eprintln!("xdive-daemon: moments: {words}"));
+            let mut initial = self.initial.lock().unwrap_or_else(|e| e.into_inner());
+            for op in ["moment:state", "moment:people", "moment:ready"] {
+                if let Some(ask) = initial.remove(op) {
+                    let _ = keeper.op(op, &ask, None, now(), &mut Out::new());
+                }
+            }
+            initial.insert("started".into(), json!(true));
+            *self.awaited.write().unwrap_or_else(|e| e.into_inner()) = keeper.settle().unwrap_or_default();
+            Mutex::new(Inner { keeper, work: None, laid: files::FromFriends::open(&self.folder) })
+        }).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn idle(&self) -> bool {
+        self.inner.get().is_none() && !*self.has_saved_work.get_or_init(|| Store::has_work(&self.folder))
+    }
+
+    fn initial(&self, op: &str, ask: &Value) -> Option<Value> {
+        if !self.idle() { return None; }
+        let mut initial = self.initial.lock().unwrap_or_else(|e| e.into_inner());
+        if initial.contains_key("started") { return None; }
+        match op {
+            "moment:state" | "moment:people" | "moment:ready" => {
+                initial.insert(op.into(), ask.clone());
+                Some(json!({"ok":true, "play":[], "awaited":[], "idle":true}))
+            }
+            "moment:told" if ask["event"]["on"] != clip::WANTED => Some(json!({"ok":true, "answers":[]})),
+            _ => None,
+        }
     }
 
     /// Every message of the service comes through here. It locks nothing of the service and never waits.
@@ -103,6 +136,7 @@ impl Moments {
 
     /// Is this a phrase or a shortcut that starts or ends a moment? Then it isn't a question for an AI.
     pub fn takes(&self, modality: &str, key: &str) -> Option<String> {
+        if self.idle() { return None; }
         let message = json!({ "type": "sound_gesture:operation", "params": { "modality": modality, "key": key } });
         let inner = self.lock();
         let taken = happens::read(&message).into_iter().any(|brought| match brought {
@@ -180,6 +214,7 @@ impl Moments {
 
     /// Everything whose time has come. Says how long there is nothing to do.
     fn turn(&self, state: &DaemonState) -> Duration {
+        if self.idle() { return Duration::from_secs(86400); }
         let (left, next_to_leave) = if self.waits_for(LEFT) { state.chats().who_left() } else { (Vec::new(), None) };
         for who in left.iter().filter(|who| !state.is_actor_kicked(who)) {
             state.broadcast_ws(&json!({ "type": LEFT, "actor_id": who }));
@@ -197,6 +232,7 @@ impl Moments {
 
     /// Writes what is not written yet, before the service ends.
     pub fn save(&self) {
+        if self.inner.get().is_none() { return; }
         if let Err(why) = self.lock().keeper.save() {
             eprintln!("xdive-daemon: {}: {why}", store::FILE);
         }
@@ -234,10 +270,22 @@ pub fn start(state: &Arc<DaemonState>, shutdown: Arc<AtomicBool>) -> std::io::Re
 /// The messages and calls of moments, from the app, the command line or an AI.
 pub fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client: Option<&str>) -> Result<Value, DaemonError> {
     let (moments, ask, ai) = (state.moments(), Value::Object(req.clone()), asker(state, client));
+    if ai.is_none() {
+        if let Some(answer) = moments.initial(op, &ask) { return Ok(answer); }
+    }
+    let wanted = op == "moment:told" && ask["event"]["on"] == clip::WANTED;
+    if wanted || op == "moments_clip" {
+        if ai.is_some() || !moments.lock().keeper.explicitly_on(clip::SWITCH) {
+            return Err(DaemonError::Forbidden("Only the app can keep a clip after you turn on Keep the last 30 seconds.".into()));
+        }
+        if !clip::available(&moments.folder) {
+            return Err(DaemonError::BadRequest("Your recorder isn’t open.".into()));
+        }
+    }
     let answer = if write::is_in_words(op, &ask, ai.is_some()) {
         write::write(state, op, &ask, ai.as_ref())
     } else if op == "moments_clip" {
-        clip::clip(state, &ask, ai.as_ref())
+        clip::clip(state, &ask)
     } else if op == "moments_piece" {
         if ai.is_some() {
             return Err(DaemonError::Forbidden("Only the person brings their own pictures, sounds and videos.".into()));
@@ -250,10 +298,22 @@ pub fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client: Optio
     } else {
         moments.work(state, |keeper, now, out| {
             let mut ask = ask;
+            if ai.is_none() && (op == "moments_find" || ask["id"] == clip::SWITCH) {
+                keeper.available(clip::SWITCH, clip::available(&moments.folder));
+            }
             if op == "moments_send" {
                 ask["pieces"] = files::along(&moments.folder, keeper.goes_along(&ask, ai.as_ref())?);
             }
+            let before = out.len();
             let mut answer = keeper.op(op, &ask, ai.as_ref(), now, out)?;
+            if op == "moments_play" && ai.is_none() {
+                for message in out[before..].iter_mut().filter(|m| m["type"] == "moment:play") {
+                    message["pressed"] = json!(true);
+                }
+            }
+            if let Some(file) = answer.as_object_mut().and_then(|fields| fields.remove("discard_recording")) {
+                clip::discard(&moments.folder, &file).map_err(Wrong::Broken)?;
+            }
             files::hand_over(&moments.folder, keeper, answer.get_mut("play").and_then(Value::as_array_mut).into_iter().flatten());
             Ok(answer)
         }).map_err(refused)
@@ -265,7 +325,7 @@ pub fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client: Optio
         answer
     });
     // A moment that runs here may want the last seconds: "keep them when somebody tips" is such a row.
-    if op == "moment:told" && answer.is_ok() && req.get("event").is_some_and(|event| event["on"] == clip::WANTED) {
+    if wanted && answer.is_ok() {
         if let Some(event) = req["event"].as_object() {
             clip::in_the_background(state, &clip::asked_by(event));
         }
@@ -287,9 +347,13 @@ fn refused(why: Wrong) -> DaemonError {
     }
 }
 
+/// Assigned by the socket only after macOS identifies the peer.
+pub(crate) const APP: &str = "xdive-app";
+
 /// An AI that asks is known by the lasting key of its chat, and its rows carry its name.
 fn asker(state: &DaemonState, client: Option<&str>) -> Option<Asker> {
-    let client = client.filter(|_| is_an_ai(client))?;
+    if client == Some(APP) { return None; }
+    let client = client.filter(|_| is_an_ai(client)).unwrap_or("mcp_unknown");
     let key = state.chats().key_of(client).unwrap_or_else(|| client.split('#').next().unwrap_or(client).to_string());
     let name = state.chats().name_of(client).and_then(|name| happens::name_for_friends(&name)).unwrap_or_else(|| "An AI".to_string());
     Some(Asker { key, name })

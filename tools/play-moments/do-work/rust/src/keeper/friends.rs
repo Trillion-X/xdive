@@ -66,18 +66,35 @@ impl<S: Store> Keeper<S> {
         Ok(json!({ "ok": true }))
     }
 
+    /// A recording can include everything on the screen, even inside another moment.
+    pub(super) fn private(&self, value: &Value) -> bool {
+        let mut words = Vec::new();
+        strings(value, &mut words);
+        let mut seen = std::collections::HashSet::new();
+        while let Some(word) = words.pop() {
+            if matches!(word, "clip.wanted" | "clip-the-last" | "moment:clip-the-last") { return true; }
+            if let Some(id) = word.strip_prefix("video:") {
+                if self.data.row("videos", id).is_some_and(|row| row["own"] == true) { return true; }
+            }
+            if let Some(id) = word.strip_prefix("moment:").filter(|id| seen.insert(id.to_string())) {
+                if let Some(row) = self.row(id) { strings(row, &mut words); }
+                if let Some(mine) = self.mine.get(id) { mine.blanks.values().for_each(|v| strings(v, &mut words)); }
+            }
+        }
+        false
+    }
+
+    pub(super) fn private_id(&self, id: &str) -> bool {
+        self.private(&Value::String(format!("moment:{id}")))
+    }
+
     /// What `moments_send` would send: only an app's own screen may give a whole row, and only the person sends a video of
     /// theirs, because it can show everything that was on their screen.
     fn letter_to_a_friend(&self, ask: &Value, ai: Option<&Asker>) -> Result<(Value, Map<String, Value>), Wrong> {
         let row = if ai.is_none() { self.meant(ask)? } else { self.wanted(ask)?.1 };
         let blanks = ask["blanks"].as_object().cloned().unwrap_or_default();
-        if ai.is_some() {
-            let (mut words, own, inside) = (Vec::new(), self.store.kept(PIECES), self.inside(&row, &blanks));
-            strings(&row, &mut words);
-            blanks.values().chain(inside.values()).for_each(|value| strings(value, &mut words));
-            if words.iter().filter_map(|word| word.strip_prefix("video:")).any(|id| !own["videos"][id].is_null()) {
-                return Err(Wrong::Forbidden("A video of theirs can show everything that was on their screen, so only the person sends it.".into()));
-            }
+        if ai.is_some() && (self.private(&row) || self.private(ask)) {
+            return Err(Wrong::Forbidden("A video of theirs can show everything that was on their screen, so only the person sends it.".into()));
         }
         Ok((row, blanks))
     }

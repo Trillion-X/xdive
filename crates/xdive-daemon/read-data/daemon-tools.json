@@ -1255,18 +1255,9 @@
               "forget",
               "tell",
               "people",
-              "send",
-              "clip"
+              "send"
             ],
-            "description": "play shows one, stop ends one or, without `id`, all. forget hides yours. tell: what xDive can't see. clip: keep xstage's last seconds."
-          },
-          "seconds": {
-            "type": "number",
-            "description": "clip: how many of the last seconds to keep, 30 unless said. You get the row, and can cut it, never send it."
-          },
-          "name": {
-            "type": "string",
-            "description": "clip: what it is called, in a few words. Left out: the time of day."
+            "description": "play shows one, stop ends one or, without `id`, all. forget hides yours. tell: what xDive can't see."
           },
           "id": {
             "type": "string",
