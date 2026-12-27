@@ -29,7 +29,8 @@ import XdiveCore
     }
 
     private static let away: Set<String> = ["idle", "back"]
-    private var shaken: Shaken?
+    private let shake: () -> MomentValue
+    private lazy var shaken = Shaken(shake())
     /// The full minutes nobody touched anything, as far as they were told.
     private var minutes = 0
     private var clock: Timer?
@@ -40,7 +41,7 @@ import XdiveCore
     private var show: (isOn: Bool, since: TimeInterval?)?
 
     /// - Parameter shake: What counts as a shake: the row of `events.json`, the same as in the player.
-    init(shake: MomentValue) { shaken = Shaken(shake) }
+    init(shake: @autoclosure @escaping () -> MomentValue) { self.shake = shake }
 
     var isListening: (clock: Bool, pointer: Bool, keys: Bool) { (clock != nil, !pointer.isEmpty, keys != nil) }
 

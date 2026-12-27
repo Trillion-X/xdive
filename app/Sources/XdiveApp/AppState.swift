@@ -1040,6 +1040,7 @@ final class AppState: ObservableObject {
     func talk(_ event: TalkMode.Event) {
         var event = event
         if event == .keyDown {
+            talkKeyHeld = true
             question = Question(number: question.number + 1, wasListening: listening, wasOff: listeningOff)
             MainActor.assumeIsolated { overlay.hand.hold() }
             if question.isRecorded { return }  // something is still circled, and you say it now
@@ -1047,6 +1048,7 @@ final class AppState: ObservableObject {
             question.closes = listening && talkMode.stops.contains(.keyDown)
             if question.closes { return }
         } else if event == .keyUp {
+            talkKeyHeld = false
             if MainActor.assumeIsolated({ overlay.hand.letGo() }) { return askAboutCircled() }
             if question.closes { event = .keyDown }
             question.closes = false
@@ -1061,7 +1063,7 @@ final class AppState: ObservableObject {
     }
 
     /// The talk key was the beginning of a longer one, like the one that steps back. Then letting go of it switches nothing.
-    func talkKeyWasForMore() { question.closes = false }
+    func talkKeyWasForMore() { talkKeyHeld = false; question.closes = false }
 
     /// What you say while you circle something, and how you were heard before the key went down.
     private struct Question {
@@ -1345,6 +1347,7 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    @Published private(set) var talkKeyHeld = false
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -1403,7 +1406,7 @@ final class AppState: ObservableObject {
     }
     /// `--self-test` sessions: no screen capture (plain gray frames instead), no input tap, no Drop flight and no voice, so they
     /// ask for no permission, record nothing, draw nothing on screen and stay silent.
-    var quietSessions = false
+    @Published var quietSessions = false
     var pendingText: [PendingText] = []
     var session: ClientSession?
     let mic: any MicrophoneStreaming
@@ -4651,6 +4654,7 @@ final class AppState: ObservableObject {
     /// Aborts push-to-talk without sending audio (for example when a modifier
     /// chord like ⌃⌥ immediately turns into a window-snapping shortcut such as ⌃⌥←).
     func cancelListening() {
+        talkKeyHeld = false
         MainActor.assumeIsolated { overlay.hand.drop() }
         if question.isRecorded {
             cancelTurnDictation()

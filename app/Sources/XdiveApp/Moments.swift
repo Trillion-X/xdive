@@ -39,6 +39,7 @@ extension MomentStage: MomentPlayer {
     var latency: Double { get }
     func hold(_ id: Int, file: URL, from: Double, to: Double?, back: Double, loud: Double, speed: Double, loops: Bool, round: Double?) -> Bool
     func setLoud(_ id: Int, loud: Double)
+    func pause(_ id: Int, _ paused: Bool)
     func letGo(_ id: Int)
     func letGo()
 }
@@ -46,6 +47,7 @@ extension MomentStage: MomentPlayer {
 extension MomentSounds {
     var latency: Double { 0 }
     func setLoud(_ id: Int, loud: Double) {}
+    func pause(_ id: Int, _ paused: Bool) {}
 }
 
 extension HeldSounds: MomentSounds {}
@@ -54,7 +56,7 @@ extension HeldSounds: MomentSounds {}
 enum Surprises: String, CaseIterable {
     case play, later, words, skip
 
-    var name: String { self == .skip ? "Never" : rawValue.capitalized }
+    var name: String { self == .skip ? "Never" : self == .words ? "Text only" : rawValue.capitalized }
 
     static func stricter(_ one: Surprises, _ other: Surprises) -> Surprises {
         allCases.firstIndex(of: one)! < allCases.firstIndex(of: other)! ? other : one
@@ -75,6 +77,8 @@ enum Surprises: String, CaseIterable {
         var sounds: any MomentSounds
         /// The app's level for sound effects, 0 while they are muted.
         var level: () -> Double = { 1 }
+        var quiet: () -> Bool = { false }
+        var talking: () -> Bool = { false }
         var speak: (String) -> Void = { _ in }
         var hushWords: () -> Void = {}
         /// Somebody's cursor makes a motion once.
@@ -91,7 +95,7 @@ enum Surprises: String, CaseIterable {
         var still: (CGDirectDisplayID) async -> Data? = { _ in nil }
         var busy = BusyMac()
         /// What counts as a shaken pointer, a row of the player.
-        var shake: MomentValue = .none
+        var shake: MomentValue?
         var remember: UserDefaults
         /// The menu draws itself anew.
         var redraw: () -> Void = {}
@@ -101,8 +105,7 @@ enum Surprises: String, CaseIterable {
         var list: (_ title: String, _ words: String, _ id: String?) -> Void = { _, _, _ in }
         /// Where videos they save go.
         var movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("xDive")
-        /// “Clip that” found no clip: why, and where a button leads that helps.
-        var failed: (_ words: String, _ address: String?, _ button: String?) -> Void = { _, _, _ in }
+        var failed: (String) -> Void = { _ in }
         var openMenu: () -> Void = {}
         /// Copies a link that gets somebody into the room.
         var invite: () async -> Void = {}
@@ -119,6 +122,7 @@ enum Surprises: String, CaseIterable {
         var row: MomentValue
         /// It is there again after a restart. A test never is.
         var stays: Bool
+        var pressed = false
     }
 
     let app: App
@@ -138,7 +142,7 @@ enum Surprises: String, CaseIterable {
     var makerOpen = false {
         didSet {
             guard makerOpen != oldValue else { return }
-            if !makerOpen { companyNeeded = nil }
+            if makerOpen { app.tables?.prepare() } else { companyNeeded = nil }
             settle()
             app.redraw()
         }
@@ -149,9 +153,10 @@ enum Surprises: String, CaseIterable {
     // The maker, songs and the wheel (MomentsInTheMenu.swift, MomentSongs.swift).
     var madeMaker: MomentMakerModel?
     lazy var keeper = makeKeeper()
-    lazy var songs = MomentSongPlayer(
+    lazy var songs: MomentSongPlayer = MomentSongPlayer(
         sounds: app.sounds,
         levelSounds: { [weak self] in self?.levelSounds() },
+        mayPlay: { [weak self] in self?.allows(.press) == true },
         onChanged: { [weak self] in
             self?.settle()
             self?.app.redraw()
@@ -159,6 +164,7 @@ enum Surprises: String, CaseIterable {
         loadSongs: { [weak self] in MomentSongPlayer.catalog(rows: Self.rows, tables: self?.app.tables) }
     )
     var loved: [MomentItem] = []
+    var needsFavorites = false
     var changing: Task<Void, Never>?
     var follows: Set<AnyCancellable> = []
     let wheel = WheelPanel()
@@ -166,7 +172,10 @@ enum Surprises: String, CaseIterable {
 
     private(set) var stage: (any MomentPlayer)?
     private var begun = false
-    private var spoke = false
+    private var speech: Origin?
+    private var held: [Int: Origin] = [:]
+    private var sampling: Timer?
+    var dictating = false { didSet { levelSounds() } }
     /// The person's own pictures and sounds, which the player doesn't have.
     private(set) var own: [String: [String: Any]] = [:]
     /// Which of the running ones move the person's own cursor.
@@ -186,7 +195,7 @@ enum Surprises: String, CaseIterable {
 
     init(app: App) {
         self.app = app
-        senses = MomentSenses(shake: app.shake)
+        senses = MomentSenses(shake: app.shake ?? MomentValue(any: Self.rows["events"] ?? [:])["shake"]["counts"])
         surprises = app.remember.string(forKey: "moments.surprises").flatMap(Surprises.init) ?? .play
         super.init()
         app.busy.changed = { [weak self] in self?.busyChanged() }
@@ -246,11 +255,11 @@ enum Surprises: String, CaseIterable {
             if !begun {
                 app.begin(self)
                 senses.begin(show: app.busy.words.contains("show"))
-                // The answers bring the person's own pictures and sounds, for the stills in the maker.
-                for kind in ["picture", "sound", "video"] { Task { _ = try? await ask(["op": "moments_find", "choices": kind], 4) } }
+
             }
             begun = true
-            changed()
+            needsFavorites = ready["idle"] as? Bool == true
+            if !needsFavorites { changed() }
             for message in play where !running.contains(where: { $0.key == message["run_key"] as? String }) { self.play(message) }
         }
     }
@@ -282,13 +291,15 @@ enum Surprises: String, CaseIterable {
             with["pieces"] = (with["pieces"] as? [String: Any] ?? [:]).merging(still) { own, _ in own }
         }
         if !rows.isEmpty, !isFriends { learn(rows) }
+        app.busy.sample()
         let stage = makeStage()
         // What came along from a friend is for this stage only, never one of the person's own.
         if !rows.isEmpty, isFriends { stage?.learn(rows) }
         guard stage?.play(row, with: with) == true else { return over(key) }
         if !running.contains(where: { $0.key == key }) {
             let value = MomentValue(any: row)
-            running.append(Running(key: key, row: value, stays: value["how"]["keep"] == .yes(true) && message["test"] as? Bool != true))
+            running.append(Running(key: key, row: value, stays: value["how"]["keep"] == .yes(true) && message["test"] as? Bool != true,
+                                   pressed: message["pressed"] as? Bool == true && !isFriends))
         }
         friends.began(key, message["from"] as? [String: Any])
         settle()
@@ -365,7 +376,13 @@ enum Surprises: String, CaseIterable {
         stage = app.stage(MomentStage.Host(
             sound: { [weak self] in self?.sound($0) },
             hush: { [weak self] in self?.hush($0) },
-            say: { [weak self] words, _, _ in self?.spoke = true; self?.app.speak(words) },
+            say: { [weak self] words, _, loud, key in
+                guard let self, loud > 0 else { return }
+                let origin = self.origin(of: key)
+                guard allows(origin), app.level() > 0 else { return }
+                speech = origin
+                app.speak(words)
+            },
             app: { [weak self] in
                 guard let self, $0["thing"] as? String == "cursor", let motion = $0["move"] as? String, let who = $0["who"] as? String else { return }
                 if who == Self.you { isAboutYou($0) }
@@ -395,20 +412,76 @@ enum Surprises: String, CaseIterable {
     /// The living pictures of the maker need the real one.
     var pictures: MomentStage? { makeStage() as? MomentStage }
 
+    enum Origin {
+        case press, automatic, duringRecording
+    }
+
+    private func origin(of key: String?) -> Origin {
+        guard let key, let run = running.first(where: { $0.key == key }) else { return .automatic }
+        if run.pressed { return .press }
+        return run.row["how"]["quiet"].words == "play" ? .duringRecording : .automatic
+    }
+
+    func allows(_ origin: Origin) -> Bool {
+        let busy = app.busy.words
+        if app.talking() || dictating || busy.contains("call") { return false }
+        if origin == .press { return true }
+        if app.quiet() { return false }
+        return origin == .duringRecording || busy.isDisjoint(with: ["recording", "show"])
+    }
+
     private func sound(_ sound: MomentSound) {
-        guard let file = sound.file else { return }
+        let origin = self.origin(of: sound.key)
+        guard let file = sound.file, allows(origin) else {
+            if sound.kind == "video" { stage?.sounded(sound.piece, after: 0) }
+            return
+        }
         levelSounds()
-        let held = app.sounds.hold(
+        let started = app.sounds.hold(
             sound.piece, file: file, from: sound.startsMs, to: sound.to, back: sound.back, loud: sound.loud, speed: sound.speed, loops: sound.loop, round: sound.ms)
-        if held, sound.kind == "video" { stage?.sounded(sound.piece, after: app.sounds.latency) }
+        if started { held[sound.piece] = origin }
+        if sound.kind == "video" { stage?.sounded(sound.piece, after: started ? app.sounds.latency : 0) }
     }
 
     private func hush(_ piece: Int?) {
-        if let piece { app.sounds.letGo(piece) } else { app.sounds.letGo() }
+        if let piece {
+            held[piece] = nil
+            app.sounds.letGo(piece)
+        } else {
+            held.removeAll()
+            app.sounds.letGo()
+        }
     }
 
-    /// The app's own level and mute, and what a running moment made of it.
-    func levelSounds() { app.sounds.level = app.level() * ((asked["loud"] as? NSNumber)?.doubleValue ?? 1) }
+    func levelSounds() {
+        app.sounds.level = app.level() * ((asked["loud"] as? NSNumber)?.doubleValue ?? 1)
+        for (piece, origin) in held { app.sounds.pause(piece, !allows(origin)) }
+        if songs.isPlaying { app.sounds.pause(MomentSongPlayer.pieceID, !allows(.press)) }
+        if let speech, !allows(speech) || app.sounds.level <= 0 {
+            self.speech = nil
+            app.hushWords()
+        }
+    }
+
+    private func watchSound(_ active: Bool) {
+        if !active {
+            sampling?.invalidate()
+            sampling = nil
+            app.busy.stopSampling()
+        } else if sampling == nil {
+            app.busy.sample()
+            levelSounds()
+            let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { return timer.invalidate() }
+                    app.busy.sample()
+                    levelSounds()
+                }
+            }
+            sampling = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
 
     private func told(_ word: String, _ body: [String: Any]) {
         switch word {
@@ -420,6 +493,10 @@ enum Surprises: String, CaseIterable {
         case "count": tell("moment:count", body.filter { ["row", "boxes", "who", "keep", "test"].contains($0.key) })
         case "tell":
             guard let on = body["word"] as? String else { return }
+            if on == "clip.wanted" {
+                guard let key = body["key"] as? String,
+                      running.contains(where: { $0.key == key && $0.row["id"].words == "clip-the-last" }) else { return }
+            }
             var event = body["facts"] as? [String: Any] ?? [:]
             event["on"] = on
             if body["test"] as? Bool == true { event["test"] = true }
@@ -450,6 +527,7 @@ enum Surprises: String, CaseIterable {
 
     /// What starts a show is heard before the show makes everything quiet, and what ends it after that.
     private func busyChanged() {
+        levelSounds()
         let isOnAir = app.busy.words.contains("show")
         if isOnAir { senses.show(true) }
         tellState()
@@ -530,9 +608,9 @@ enum Surprises: String, CaseIterable {
         companyNeeded = nil
         wheel.close()
         // A stage that hangs may forget one, so the sounds are not left to it.
-        app.sounds.letGo()
-        if spoke { app.hushWords() }
-        spoke = false
+        hush(nil)
+        if speech != nil { app.hushWords() }
+        speech = nil
         waiting = []
         running = []
         asked = [:]
@@ -556,6 +634,7 @@ enum Surprises: String, CaseIterable {
     func settle() {
         friends.runs(running.map(\.key))
         senses.watchEscape(isOn)
+        watchSound(!running.isEmpty || songs.isPlaying)
         let listens = isOn || makerOpen || wheel.friend != nil
         if listens, monitors.isEmpty {
             // Other apps' keys come to the first one, which can only listen, so the app in front gets its Escape too.

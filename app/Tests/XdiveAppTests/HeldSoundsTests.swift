@@ -193,6 +193,16 @@ import XCTest
         return stride(from: first + 2_400, to: heard.count, by: 4_800).map { Int((heard[$0] / ear * 10).rounded()) - 1 }
     }
 
+    func testPausedMusicContinuesAtTheSameFrame() throws {
+        XCTAssertTrue(sounds.hold(1, file: try steps(), from: 1200, loops: true))
+        _ = try hear(0.15)
+        sounds.pause(1, true)
+        _ = try hear(0.1)
+        XCTAssertLessThan(loudest(try hear(1.1)), 0.001)
+        sounds.pause(1, false)
+        XCTAssertEqual(seconds(try hear(0.3)).first, 1)
+    }
+
     func testAPartOfAFileEndsAndGoesRoundInsideIt() async throws {
         let file = try steps()
         XCTAssertTrue(sounds.hold(1, file: file, from: 1_000, to: 3_000, back: 1_000, loops: true))

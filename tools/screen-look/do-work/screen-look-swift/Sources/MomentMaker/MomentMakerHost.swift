@@ -266,7 +266,7 @@ public struct MomentMakerHost {
     /// How a row stands. Nil: the card always offers Keep, and has no switch and nothing to throw away.
     public var stands: ((MomentValue) async -> MomentStanding?)?
     /// Throws away what is theirs of a moment. With true it brings back what was thrown away.
-    public var forget: ((MomentValue, Bool) async throws -> Void)?
+    public var forget: ((MomentValue, Bool) async throws -> Bool)?
     /// Films a moment into a file of the person's, best in their Movies, and says how far it is, from 0 to 1. It ends when its
     /// task is cancelled. Nil: no video is offered.
     public var film: ((MomentValue, MomentVideo, @escaping (Double) -> Void) async throws -> URL)?
@@ -296,7 +296,7 @@ public struct MomentMakerHost {
         listen: (() async -> String?)? = nil,
         head: ((MomentValue) async -> [MomentWord])? = nil,
         stands: ((MomentValue) async -> MomentStanding?)? = nil,
-        forget: ((MomentValue, Bool) async throws -> Void)? = nil,
+        forget: ((MomentValue, Bool) async throws -> Bool)? = nil,
         film: ((MomentValue, MomentVideo, @escaping (Double) -> Void) async throws -> URL)? = nil,
         note: ((String) -> Void)? = nil,
         part: ((String) async -> MomentPart?)? = nil

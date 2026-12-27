@@ -3,8 +3,7 @@ import Carbon
 import CoreAudio
 import XdiveCore
 
-/// What this Mac is busy with, in the words the shelf of moments knows (`state.busy`). It is told by macOS when something
-/// changes and never looks by itself.
+/// What this Mac is busy with, in the words the shelf of moments knows (`state.busy`). Audio activity is sampled only during playback.
 @MainActor final class BusyMac {
     /// What counts as what: `Resources/moments-on-a-mac.json`.
     struct Rows: Decodable {
@@ -12,19 +11,8 @@ import XdiveCore
         var calls: [String] = []
         /// A program in front that asks for a password.
         var passwords: [String] = []
-        /// Files that say a show or a recording is on.
-        var shows: [Show] = []
         /// What a person says to end everything.
         var stop: [String] = []
-    }
-
-    /// `list` holds its stretches. One without an end (`open`) is going on: a show when `by` is `show`, else a recording.
-    struct Show: Decodable {
-        var file: String
-        var list: String
-        var open: String
-        var by: String
-        var show: String
     }
 
     let rows: Rows
@@ -39,9 +27,8 @@ import XdiveCore
 
     private var started = false
     private var asleep: Set<String> = []  // The screen, the lock and the session each have their own say.
-    private var watchedPrograms: Set<AudioObjectID> = []
-    private var folders: [DispatchSourceFileSystemObject] = []
-    private var going: [URL: Set<String>] = [:]
+    typealias Activity = (inputs: [(pid: Int32, bundle: String)], display: Bool)
+    var activity: (() -> Activity)?
 
     init(rows: Rows = Rows()) { self.rows = rows }
 
@@ -72,8 +59,7 @@ import XdiveCore
             $0.calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             $0.changed()
         }
-        watchPrograms()
-        rows.shows.forEach(watch)
+        activity = Self.currentActivity
     }
 
     private func hear(_ center: NotificationCenter, _ name: Notification.Name, _ then: @escaping @MainActor (BusyMac) -> Void) {
@@ -99,33 +85,34 @@ import XdiveCore
 
     // MARK: - A call: another program takes sound in
 
-    private func watchPrograms() {
-        listen(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList) { $0.programsChanged() }
-        programsChanged()
+    func sample() {
+        guard let activity else { return }
+        let (inputs, display) = activity()
+        let others = inputs.filter { $0.pid != ProcessInfo.processInfo.processIdentifier }
+        let call = { (id: String) in self.rows.calls.contains { id.hasPrefix($0) } }
+        set("call", others.contains { call($0.bundle) })
+        set("recording", display || others.contains { !call($0.bundle) })
     }
 
-    private func programsChanged() {
-        let programs = Set(Self.read(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList))
-        for program in programs.subtracting(watchedPrograms) {
-            listen(program, kAudioProcessPropertyIsRunningInput) { $0.lookForACall() }
+    private static func currentActivity() -> Activity {
+        let processes = read(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList)
+        let inputs = processes.compactMap { program -> (Int32, String)? in
+            guard read(program, kAudioProcessPropertyIsRunningInput).first == 1,
+                  let pid = read(program, kAudioProcessPropertyPID).first else { return nil }
+            return (Int32(bitPattern: pid), bundle(of: program))
         }
-        watchedPrograms = programs
-        lookForACall()
-    }
-
-    private func lookForACall() {
-        set("call", watchedPrograms.contains { program in
-            guard Self.read(program, kAudioProcessPropertyIsRunningInput).first ?? 0 != 0 else { return false }
-            let id = Self.bundle(of: program)
-            return rows.calls.contains { id.hasPrefix($0) }
-        })
-    }
-
-    private func listen(_ object: AudioObjectID, _ property: AudioObjectPropertySelector, _ then: @escaping @MainActor (BusyMac) -> Void) {
-        var address = Self.address(property)
-        AudioObjectAddPropertyListenerBlock(object, &address, .main) { [weak self] _, _ in
-            MainActor.assumeIsolated { if let self { then(self) } }
+        // Exclusive display capture is separate from this app's nonexclusive ScreenCaptureKit streams.
+        let display = NSScreen.screens.contains { screen in
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+            return CGDisplayIsCaptured(id.uint32Value) != 0
         }
+        return (inputs, display)
+    }
+
+    func stopSampling() {
+        guard activity != nil else { return }
+        set("call", false)
+        set("recording", false)
     }
 
     private static func address(_ property: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
@@ -148,27 +135,5 @@ import XdiveCore
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         guard AudioObjectGetPropertyData(program, &address, 0, nil, &size, &name) == noErr else { return "" }
         return name?.takeRetainedValue() as String? ?? ""
-    }
-
-    // MARK: - A show, or a recording somebody asked for
-
-    /// Looks when something in the file's folder changes. No folder: this Mac has no such program, and nothing is guessed.
-    func watch(_ show: Show) {
-        let file = URL(fileURLWithPath: (show.file as NSString).expandingTildeInPath)
-        let folder = Darwin.open(file.deletingLastPathComponent().path, O_EVTONLY)
-        guard folder >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: .write, queue: .main)
-        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.look(at: file, show) } }
-        source.setCancelHandler { Darwin.close(folder) }
-        source.resume()
-        folders.append(source)
-        look(at: file, show)
-    }
-
-    private func look(at file: URL, _ show: Show) {
-        let all = (try? JSONSerialization.jsonObject(with: Data(contentsOf: file))) as? [String: Any]
-        let open = (all?[show.list] as? [[String: Any]] ?? []).filter { $0[show.open] is NSNull }
-        going[file] = Set(open.map { $0[show.by] as? String == show.show ? "show" : "recording" })
-        for word in ["show", "recording"] { set(word, going.values.contains { $0.contains(word) }) }
     }
 }

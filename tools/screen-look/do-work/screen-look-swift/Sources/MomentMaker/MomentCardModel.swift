@@ -85,8 +85,8 @@ public final class MomentCardModel: ObservableObject {
         share = { [inFinder = maker.words.inFinder] in ShareList.open([$0], from: $1, inFinder: inFinder) != nil }
         queue { card in
             await card.read()
-            // One video and nothing else: it plays, with its sound, and what there is to do with it is to pick the part.
-            if card.open == nil, card.host.part != nil, card.row.oneVideo != nil { card.show(Self.cutAt, playing: true) }
+            // A clip opens on its first frame. Sound waits for a press.
+            if card.open == nil, card.host.part != nil, card.row.oneVideo != nil { card.show(Self.cutAt) }
         }
     }
 
@@ -158,12 +158,12 @@ public final class MomentCardModel: ObservableObject {
         }
     }
 
-    private func show(_ at: String, playing: Bool = false) {
+    private func show(_ at: String) {
         close()
         open = at
         word = at
         if search.isEmpty { find() } else { search = "" }
-        if openKind?.as == .part { openStrip(playsAtOnce: playing) }
+        if openKind?.as == .part { openStrip() }
     }
 
     private func find() {
@@ -213,12 +213,7 @@ public final class MomentCardModel: ObservableObject {
     public func rest(on item: MomentItem?) {
         leave()
         guard let item else { return }
-        if openKind?.softly == true {
-            soft = item
-            host.play(item.value, .softly)
-        } else {
-            tryOn(item.value)
-        }
+        if openKind?.softly != true { tryOn(item.value) }
     }
 
     private var soft: MomentItem?
@@ -241,7 +236,13 @@ public final class MomentCardModel: ObservableObject {
         }
     }
 
-    public func take(_ item: MomentItem) { take(item.value) }
+    public func take(_ item: MomentItem) {
+        if openKind?.softly == true, host.isTheirs() {
+            soft = item
+            host.play(item.value, .softly)
+        }
+        take(item.value)
+    }
 
     /// Puts this value in the open place, for good. The picker stays, so a person can go on trying.
     public func take(_ value: MomentValue) {
@@ -364,6 +365,7 @@ public final class MomentCardModel: ObservableObject {
     }
 
     private func switchIt(_ on: Bool) {
+        guard !on || row["id"].words != "clip-the-last" || isTheirs() else { return }
         wrong = false
         if !on || stands?.asks == nil { stands?.on = on }
         queue { card in

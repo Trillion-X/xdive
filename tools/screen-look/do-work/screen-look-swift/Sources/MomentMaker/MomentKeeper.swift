@@ -176,7 +176,7 @@ public final class MomentKeeper {
         )
     }
 
-    private func forget(_ row: MomentValue, isBack: Bool) async throws {
+    private func forget(_ row: MomentValue, isBack: Bool) async throws -> Bool {
         let id = row["id"]
         let answer = try await asks("moments_forget", isBack ? ["id": id, "undo": .yes(true)] : ["id": id])
         if isBack {
@@ -185,6 +185,7 @@ public final class MomentKeeper {
             kept[id] = nil
             theirs.remove(id)
         }
+        return answer["undo"] != .yes(false)
     }
 
     /// An AI writes it, which takes 10 to 60 seconds.

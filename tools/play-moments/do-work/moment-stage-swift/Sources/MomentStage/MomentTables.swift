@@ -6,9 +6,52 @@ import AppKit
     private let files: OwnFiles
     private let brought: OwnFiles?
     private let images = NSCache<NSString, NSImage>()
+    // The web view and native pickers share one read of the same immutable file.
+    private final class Catalog: @unchecked Sendable {
+        let ready = DispatchGroup()
+        var bytes: Data?
+        var rows: [String: Any] = [:]
+
+        init(_ file: URL) {
+            ready.enter()
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                defer { ready.leave() }
+                guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return }
+                bytes = data
+                rows = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            }
+        }
+    }
+
+    private static var catalogs: [URL: Catalog] = [:]
+
+    private static func catalog(_ file: URL) -> Catalog {
+        if let found = catalogs[file] { return found }
+        let made = Catalog(file)
+        catalogs[file] = made
+        return made
+    }
+
+    public func prepare() {
+        if let file = files.inside("built-stored-bytes/data.json") { _ = Self.catalog(file) }
+    }
+
+    static func bytes(_ file: URL) -> Data? {
+        let found = catalog(file)
+        found.ready.wait()
+        return found.bytes
+    }
+
+    public static func shipped(in folder: URL) -> [String: Any] {
+        let file = folder.appendingPathComponent("built-stored-bytes/data.json").resolvingSymlinksInPath().standardizedFileURL
+        let found = catalog(file)
+        found.ready.wait()
+        return found.rows
+    }
+
     /// Of the joined rows only what is asked for here.
     private lazy var rows: [String: [String: Any]] = {
-        let all = files.inside("built-stored-bytes/data.json").flatMap { try? JSONSerialization.jsonObject(with: Data(contentsOf: $0)) } as? [String: Any] ?? [:]
+        let all = files.shipped
         return ["moments", "pictures", "sounds", "songs"].reduce(into: [:]) { $0[$1] = all[$1] as? [String: Any] }
     }()
 

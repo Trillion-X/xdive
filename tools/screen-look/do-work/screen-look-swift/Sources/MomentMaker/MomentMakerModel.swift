@@ -212,6 +212,7 @@ public final class MomentMakerModel: ObservableObject {
         case .make: make()
         case .making: break
         case .made(let item), .moment(_, let item):
+            if item.id == "clip-the-last" { return change(tile) }
             guard let asks = item.asks else { return host.play(item.value, .now) }
             change(tile)
             card?.ask(asks)
@@ -311,6 +312,7 @@ public final class MomentMakerModel: ObservableObject {
     /// From now on it comes by itself, or no longer.
     func turn(_ tile: Tile, _ on: Bool) {
         guard let item = tile.item else { return }
+        if item.id == "clip-the-last" { return change(tile) }
         turned[item.id] = on
         turning = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -333,10 +335,10 @@ public final class MomentMakerModel: ObservableObject {
         let row = card.row
         let says = (leaves == .nothing ? rows.words.gone : rows.words.isReset).replacingOccurrences(of: "{name}", with: row["name"].words ?? "")
         turning = Task { @MainActor [weak self] in
-            guard (try? await forget(row, false)) != nil, let self else { return }
+            guard let canUndo = try? await forget(row, false), let self else { return }
             if self.card === card { closeCard() }
             drafts = drafts.filter { $0.value !== card }
-            thrown = Thrown(row: row, says: says)
+            thrown = canUndo ? Thrown(row: row, says: says) : nil
             if case .made(let item) = making, item.id == row["id"].words { making = .nothing }
             look()
         }
@@ -346,7 +348,7 @@ public final class MomentMakerModel: ObservableObject {
         guard let thrown, let forget = host.forget else { return }
         self.thrown = nil
         turning = Task { @MainActor [weak self] in
-            try? await forget(thrown.row, true)
+            _ = try? await forget(thrown.row, true)
             self?.look()
         }
     }

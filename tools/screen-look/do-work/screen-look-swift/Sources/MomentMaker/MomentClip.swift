@@ -52,12 +52,12 @@ extension MomentCardModel {
     }
 
     /// Opens the strip of the word that is open, once the app has found its file.
-    func openStrip(playsAtOnce: Bool) {
+    func openStrip() {
         guard let word = openWord, let of = word.of, let find = host.part else { return }
         let (from, to) = Self.cut(word.value)
         Task { @MainActor [weak self] in
             guard let part = await find(of), let self, open == word.at, strip == nil else { return }
-            strip = ClipStripModel(file: part.file, from: from, to: to, loud: part.loud, playsAtOnce: playsAtOnce) { [weak self] from, to in
+            strip = ClipStripModel(file: part.file, from: from, to: to, loud: part.loud) { [weak self] from, to in
                 // All of it is said by saying nothing.
                 self?.take(from == nil ? .none : .list([.number(Double(from ?? 0)), to.map { .number(Double($0)) } ?? .none]))
             }

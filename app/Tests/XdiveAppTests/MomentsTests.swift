@@ -60,6 +60,10 @@ private let nothing: [Any] = []
     var level = 1.0
     var held: [Int: (file: String, from: Double, loud: Double, speed: Double, loops: Bool, round: Double?)] = [:]
     var parts: [Int: (to: Double?, back: Double)] = [:]
+    var paused = Set<Int>()
+    func pause(_ id: Int, _ paused: Bool) {
+        if paused { self.paused.insert(id) } else { self.paused.remove(id) }
+    }
     var latency = 12.0
     var letGoAt: Double?
     func hold(_ id: Int, file: URL, from: Double, to: Double?, back: Double, loud: Double, speed: Double, loops: Bool, round: Double?) -> Bool {
@@ -141,7 +145,7 @@ private let nothing: [Any] = []
             realCursors?.yours = $0 ? Moments.you : nil
         }
         app.list = { [unowned self] in listed.append("\($0) | \($1) | \($2 ?? "-")") }
-        app.failed = { [unowned self] in failed.append("\($0) | \($1 ?? "-") | \($2 ?? "-")") }
+        app.failed = { [unowned self] in failed.append($0) }
         app.begin = { [unowned self] _ in begins += 1 }
         app.shake = .fields(["step": .number(3), "far": .number(30), "turns": .number(4), "within": .number(700), "rest": .number(1000)])
         let moments = Moments(app: app)
@@ -1022,33 +1026,34 @@ private let nothing: [Any] = []
 
     // MARK: What this Mac is busy with
 
-    @Test func aShowIsKnownFromItsFile() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("moments-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appendingPathComponent("claims.json")
-        let show = BusyMac.Show(file: file.path, list: "claims", open: "ended", by: "by", show: "show")
-        let busy = BusyMac()
+    @Test func recordingComesFromTheMacAndIgnoresOurOwnInput() {
+        let busy = BusyMac(rows: .init(calls: ["phone."]))
         var changes = 0
         busy.changed = { changes += 1 }
-        busy.watch(show)
-        #expect(busy.words.isEmpty, "no file: nothing is guessed")
-        func write(_ claims: String) throws { try Data(#"{"claims":[\#(claims)]}"#.utf8).write(to: file, options: .atomic) }
-        func becomes(_ words: Set<String>) async -> Bool {
-            for _ in 0..<500 where busy.words != words { try? await Task.sleep(for: .milliseconds(4)) }
-            return busy.words == words
-        }
-        try write(#"{"by":"show","ended":null}"#)
-        #expect(await becomes(["show"]))
-        try write(#"{"by":"show","ended":5},{"by":"me","ended":null}"#)
-        #expect(await becomes(["recording"]))
-        try write(#"{"by":"me","ended":9}"#)
-        #expect(await becomes([]))
-        #expect(changes == 4)
-        busy.watch(BusyMac.Show(file: "/nowhere/at/all.json", list: "claims", open: "ended", by: "by", show: "show"))
+        var inputs: [(pid: Int32, bundle: String)] = []
+        var display = false
+        var looks = 0
+        busy.activity = { looks += 1; return (inputs, display) }
+        #expect(looks == 0 && busy.words.isEmpty)
+        inputs = [(ProcessInfo.processInfo.processIdentifier, "phone.own")]
+        busy.sample()
+        #expect(busy.words.isEmpty)
+        inputs.append((345, "unlisted.recorder"))
+        busy.sample()
+        #expect(busy.words == ["recording"])
+        inputs.append((346, "phone.call"))
+        busy.sample()
+        #expect(busy.words == ["call", "recording"])
+        inputs = []
+        display = true
+        busy.sample()
+        #expect(busy.words == ["recording"])
+        display = false
+        busy.sample()
+        #expect(busy.words.isEmpty && changes == 4)
     }
 
-    @Test func aClipOpensItsCardAndOneAnAIMadeOnlyWaits() async throws {
+    @Test func onlyThePersonsClipOpensItsCard() async throws {
         let app = MadeUpApp()
         let file = Moments.ownFiles.appendingPathComponent("moments-files/c1.mp4").path
         app.answer = { question in
@@ -1057,21 +1062,21 @@ private let nothing: [Any] = []
         }
         let data: [String: Any] = ["videos": ["clip": ["words": "Clip", "file": "moments-files/c1.mp4", "takes": [["file": "moments-files/c1.wav"]]]]]
         app.moments.hear("moment:clipped", ["id": "clip", "row": ["name": "Clip, 12:52 PM"], "by_ai": true, "data": data])
-        #expect(app.listed == ["Clip, 12:52 PM | A clip is ready. | clip"])
+        #expect(app.listed.isEmpty && app.moments.own["videos"] == nil)
         #expect(!app.moments.makerOpen, "an AI takes nobody's screen")
+        app.moments.hear("moment:clipped", ["id": "clip", "row": ["name": "Clip, 12:52 PM"], "by_ai": false, "data": data])
         #expect((app.moments.own["videos"]?["clip"] as? [String: Any])?["file"] as? String == "own/moments-files/c1.mp4", "\(file)")
-        app.moments.hear("moment:clipped", ["id": "clip", "row": ["name": "Clip, 12:52 PM"], "by_ai": false])
         #expect(await app.until { app.moments.makerOpen && app.moments.maker.card != nil })
         #expect(!app.asked.contains { $0["op"] as? String == "moments_send" }, "nothing is sent by itself")
 
-        app.moments.hear("moment:clip-failed", ["words": "xstage isn’t open.", "open": ["words": "Open xstage", "address": "http://127.0.0.1:8790"]])
+        app.moments.hear("moment:clip-failed", ["words": "Your recorder isn’t open.", "open": ["words": "Open recorder", "address": "http://127.0.0.1:8790"]])
         app.moments.hear("moment:clip-failed", ["words": "That is no clip."])
-        #expect(app.failed == ["xstage isn’t open. | http://127.0.0.1:8790 | Open xstage", "That is no clip. | - | -"])
+        #expect(app.failed == ["Your recorder isn’t open.", "That is no clip."])
     }
 
     @Test func theShippedRowsCanBeRead() {
         let rows = BusyMac.shippedRows()
-        #expect(!rows.calls.isEmpty && !rows.passwords.isEmpty && rows.shows.count == 1 && rows.stop.contains("stop"))
+        #expect(!rows.calls.isEmpty && !rows.passwords.isEmpty && rows.stop.contains("stop"))
     }
 
     private func sample() throws -> AppState {
@@ -1158,6 +1163,45 @@ private let nothing: [Any] = []
             #expect(!panel.mayBeKey)
             panel.onKey = nil
         }
+    }
+
+    @Test func alreadyPlayingSoundsPauseAndComeBackAtTheSamePlace() throws {
+        let app = MadeUpApp()
+        defer { app.forget() }
+        var around = app.moments.app
+        var talking = false
+        var quiet = false
+        around.talking = { talking }
+        around.quiet = { quiet }
+        let moments = Moments(app: around)
+        moments.hear("moment:play", ["run_key": "game", "row": ["id": "game"]])
+        let host = try #require(app.stage.host)
+        let file = URL(fileURLWithPath: "/one.m4a")
+        let song = MomentSong(id: "one", name: "One", words: "", file: file, startsMs: 200, ms: 20_000)
+        #expect(moments.songs.play(song))
+        let sound = MomentSound(name: "one", kind: "song", file: file, startsMs: 0, ms: 2500, loud: 1, loop: true, speed: 1, piece: 8, run: 1, key: "game")
+        host.sound(sound)
+        talking = true
+        moments.levelSounds()
+        #expect(app.sounds.paused == [-2, 8])
+        app.busy.set("call", true)
+        talking = false
+        moments.levelSounds()
+        #expect(app.sounds.paused == [-2, 8])
+        app.busy.set("call", false)
+        #expect(app.sounds.paused.isEmpty && app.sounds.held.count == 2)
+        quiet = true
+        moments.levelSounds()
+        #expect(app.sounds.paused.contains(8))
+        host.say("No", nil, 1)
+        #expect(app.spoken.isEmpty)
+        moments.hear("moment:play", ["run_key": "press", "row": ["id": "press"], "pressed": true])
+        var tapped = sound
+        tapped.key = "press"
+        tapped.piece = 9
+        host.sound(tapped)
+        #expect(app.sounds.held[9] != nil && !app.sounds.paused.contains(9))
+        moments.hear("moment:stop", [:])
     }
 
     @Test func namesDescribeTheResult() {

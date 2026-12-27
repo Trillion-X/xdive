@@ -9,20 +9,15 @@ extension Moments {
     func hearClip(_ type: String, _ message: [String: Any]) {
         guard type == "moment:clipped" else {
             guard let words = message["words"] as? String else { return }
-            let link = (message["open"] as? [String: Any])
-            app.failed(words, link?["address"] as? String, link?["words"] as? String)
+            app.failed(words)
             return
         }
+        guard message["by_ai"] as? Bool != true else { return }
         guard let id = message["id"] as? String else { return }
         // So its picture and its file are known before the card asks for them.
         if let data = message["data"] as? [String: [String: Any]] { learn(data) }
-        // One an AI made takes nobody's screen: it waits in the list behind the bell.
-        if message["by_ai"] as? Bool == true {
-            app.list((message["row"] as? [String: Any])?["name"] as? String ?? "Clip", "A clip is ready.", id)
-        } else {
-            app.openMenu()
-            open(id)
-        }
+        app.openMenu()
+        open(id)
     }
 
     /// The one place that decides how a moment is saved: one video and nothing else is that video's part, in Movies, as it is.

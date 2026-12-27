@@ -28,8 +28,11 @@ public struct MomentSound: Equatable, Sendable {
         public var sound: (MomentSound) -> Void
         /// One piece, or everything.
         public var hush: (Int?) -> Void
-        /// Words, voice, loud.
-        public var say: (String, String?, Double) -> Void
+        /// The key lets the app apply the same sound rule to speech and music.
+        private let speech: (String, String?, Double, String?) -> Void
+        public func say(_ words: String, _ voice: String?, _ loud: Double, key: String? = nil) {
+            speech(words, voice, loud, key)
+        }
         /// The app's own things: cursor, view, icon, stickers.
         public var app: ([String: Any]) -> Void
         /// tell, count, words, ended, set, unset.
@@ -38,10 +41,10 @@ public struct MomentSound: Equatable, Sendable {
         public var send: ([String: Any], String, String?) -> Void
 
         public init(sound: @escaping (MomentSound) -> Void, hush: @escaping (Int?) -> Void,
-                    say: @escaping (String, String?, Double) -> Void, app: @escaping ([String: Any]) -> Void,
+                    say: @escaping (String, String?, Double, String?) -> Void, app: @escaping ([String: Any]) -> Void,
                     told: @escaping (String, [String: Any]) -> Void,
                     send: @escaping ([String: Any], String, String?) -> Void = { _, _, _ in }) {
-            (self.sound, self.hush, self.say, self.app, self.told, self.send) = (sound, hush, say, app, told, send)
+            (self.sound, self.hush, self.speech, self.app, self.told, self.send) = (sound, hush, say, app, told, send)
         }
     }
 
@@ -556,7 +559,7 @@ public struct MomentSound: Equatable, Sendable {
             host.hush(page.global(piece))
         case "say":
             guard shown, let words = message["words"] as? String else { return }
-            host.say(words, message["voice"] as? String, (message["loud"] as? NSNumber)?.doubleValue ?? 1)
+            host.say(words, message["voice"] as? String, (message["loud"] as? NSNumber)?.doubleValue ?? 1, key: key)
         case "tap":
             if shown { mac.tap(message["name"] as? String ?? "") }
         case "app":
@@ -847,11 +850,16 @@ public struct MomentSound: Equatable, Sendable {
 
     private func key(_ page: Page, _ event: NSEvent) {
         let down = event.type == .keyDown
-        // Escape gives the keys back, and so does a shortcut: it was meant for the app underneath.
-        if down, event.keyCode == 53 || !event.modifierFlags.isDisjoint(with: [.command, .control]) {
+        if !event.modifierFlags.isDisjoint(with: [.command, .control]) {
+            page.clicked = -1000
             giveKeysBack(page)
-            // And it takes this person out of a game, at once. A game has the pointer.
-            if event.keyCode == 53, !page.games.isEmpty { leaveGames(page) }
+            // The modifier may already have been held when the game took focus.
+            if down { event.cgEvent?.copy()?.post(tap: .cgSessionEventTap) }
+            return
+        }
+        if down, event.keyCode == 53 {
+            giveKeysBack(page)
+            if !page.games.isEmpty { leaveGames(page) }
             return
         }
         guard event.keyCode != 53, let name = Keys.name(event) else { return }

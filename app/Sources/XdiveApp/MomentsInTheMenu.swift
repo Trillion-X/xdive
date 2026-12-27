@@ -23,12 +23,19 @@ extension Moments {
             tables: player.map { MomentTables(files: $0, own: ownFiles) },
             sounds: engine.player.held,
             busy: BusyMac(rows: BusyMac.shippedRows()),
-            shake: MomentValue(any: rows["events"] ?? [:])["shake"]["counts"],
             remember: state.defaults)
         app.level = {
             let isQuiet = !engine.enabled || engine.packID == SoundFeedbackEngine.silentPackID || engine.player.panicMuted
                 || engine.snoozedUntil.map { $0 > Date() } == true || (engine.headphonesOnly && !engine.player.routeIsHeadphones)
             return isQuiet ? 0 : engine.volume
+        }
+        app.quiet = { [weak state] in
+            guard let state else { return true }
+            return state.quietSessions || state.chimesAndSchedules.isQuiet()
+        }
+        app.talking = { [weak state] in
+            guard let state else { return false }
+            return state.talkKeyHeld || state.listening || (state.live && !state.listeningOff && !state.isMicMuted)
         }
         app.speak = { [weak state] words in
             guard let state, !state.voiceMuted, state.voiceVolume > 0.001 else { return }
@@ -66,8 +73,8 @@ extension Moments {
         app.redraw = { [weak state] in state?.objectWillChange.send() }
         app.note = { [weak state] in state?.showOpenInToast($0) }
         app.list = { NoticeFeed.shared.momentSaid($0, $1, about: $2) }
-        app.failed = { [weak state] words, address, button in
-            NoticeFeed.shared.clipFailed(words, address: address, button: button)
+        app.failed = { [weak state] words in
+            NoticeFeed.shared.clipFailed(words)
             state?.showOpenInToast(words)
         }
         app.openMenu = { [weak state] in state?.onOpenMenu?() }
@@ -95,6 +102,10 @@ extension Moments {
             moments.app.busy.set("own-room", share.isLive)
             moments.friends.meet(share.engines)
             moments.follows = [
+                Publishers.MergeMany([state.$talkKeyHeld.eraseToAnyPublisher(), state.$listening.eraseToAnyPublisher(),
+                                      state.$live.eraseToAnyPublisher(), state.$quietSessions.eraseToAnyPublisher(),
+                                      state.$listeningOff.eraseToAnyPublisher(), state.$isMicMuted.eraseToAnyPublisher()])
+                    .receive(on: DispatchQueue.main).sink { [weak moments] _ in moments?.levelSounds() },
                 // Both tell before they change, so the look comes one turn later.
                 engine.objectWillChange.receive(on: DispatchQueue.main).sink { [weak moments] _ in moments?.levelSounds() },
                 share.objectWillChange.receive(on: DispatchQueue.main).sink { [weak moments, weak share] _ in
@@ -122,15 +133,17 @@ extension Moments {
     /// Where the service keeps the person's own pictures and sounds.
     static let ownFiles = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive")
     /// Every row the player ships with.
-    static let rows: [String: Any] = {
-        let file = player?.appendingPathComponent("built-stored-bytes/data.json")
-        return (file.flatMap { try? JSONSerialization.jsonObject(with: Data(contentsOf: $0)) } as? [String: Any]) ?? [:]
-    }()
+    static let rows: [String: Any] = player.map { MomentTables.shipped(in: $0) } ?? [:]
 
     // MARK: - The maker
 
     var maker: MomentMakerModel {
         if let madeMaker { return madeMaker }
+        // A new connection need not load any pictures or sounds until their menu opens.
+        for kind in ["picture", "sound", "video"] {
+            Task { [weak self] in _ = try? await self?.ask(["op": "moments_find", "choices": kind], 4) }
+        }
+        if needsFavorites { changed() }
         let made = MomentMakerModel(host: host, remember: app.remember)
         madeMaker = made
         showRunning()
@@ -162,6 +175,7 @@ extension Moments {
         changing = Task {
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled, let found = try? await keeper.groups(["loved": .yes(true)]) else { return }
+            needsFavorites = false
             loved = found.flatMap(\.items)
             if makerOpen { madeMaker?.look() }
         }
@@ -169,8 +183,6 @@ extension Moments {
 
     /// One they saw somewhere else, to look at and change.
     func open(_ id: String) {
-        // A notice's button may lead to another app's page.
-        if let link = URL(string: id), link.scheme == "http" { return _ = NSWorkspace.shared.open(link) }
         Task {
             do {
                 let item = try await keeper.moment(id)
@@ -266,16 +278,18 @@ extension Moments {
         }
     }
 
-    /// A sound the pointer rests on, at a third. A minus number, so it is no piece of a moment.
+    /// A preview on a press, at a third. A minus number, so it is no piece of a moment.
     private func playSoftly(_ word: String?) {
         guard let word else { return app.sounds.letGo(-1) }
-        guard let sound = app.tables?.sound(word) else { return }
+        guard allows(.press), let sound = app.tables?.sound(word) else { return }
         levelSounds()
         _ = app.sounds.hold(-1, file: sound.file, from: sound.startsMs, to: nil, back: 0, loud: 1 / 3, speed: 1, loops: false, round: nil)
     }
 
     /// What they say, until they pause. The microphone never stays open longer than the maker, or half a minute.
     private func listen() async -> String? {
+        dictating = true
+        defer { dictating = false }
         let ears = LosslessVoiceDictationController()
         ears.start()
         let began = Date()
@@ -297,6 +311,16 @@ extension Moments {
 
     /// The shortcut went down. Nobody has a favourite: nothing opens.
     func openWheel() {
+        if needsFavorites {
+            wheel.loading?.cancel()
+            wheel.loading = Task { [weak self] in
+                guard let self, let groups = try? await keeper.groups(["loved": .yes(true)]), !Task.isCancelled else { return }
+                needsFavorites = false
+                loved = groups.flatMap(\.items)
+                openWheel()
+            }
+            return
+        }
         guard !loved.isEmpty else { return }
         wheel.open(loved, host: host, held: CompanionSettings.load(from: app.remember).wheel?.modifiers ?? []) { [weak self] in self?.friends.send($0) }
     }
@@ -314,6 +338,7 @@ extension AppState {
 
 /// The wheel in a clear panel round the pointer, further in near the edge of a screen, there while its shortcut is held. It takes no clicks and no keys.
 @MainActor final class WheelPanel {
+    var loading: Task<Void, Never>?
     private(set) var panel: NSPanel?
     private(set) var model: MomentWheelModel?
     /// Whom the next one goes to. Then nothing is held down, and a click takes it.
@@ -413,6 +438,8 @@ extension AppState {
     }
 
     func close() {
+        loading?.cancel()
+        loading = nil
         monitors.forEach(NSEvent.removeMonitor)
         (monitors, numbers) = ([], [])
         if let panel { OwnWindows.set(panel.windowNumber, ignoresMouseEvents: false) }
@@ -499,7 +526,7 @@ struct SurprisesRow: View {
     @ObservedObject var moments: Moments
 
     var body: some View {
-        SettingsRow(title: "Surprises") {
+        SettingsRow(title: "Surprises", help: SettingsHelpCatalog.surprises) {
             ScreenLookSegmentedControl(
                 selection: $moments.surprises, options: Surprises.allCases.map { ($0, $0.name) }, accessibilityLabel: "Surprises"
             )
