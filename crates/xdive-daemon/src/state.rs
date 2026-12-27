@@ -2149,6 +2149,52 @@ fn is_question(item: &Value) -> bool {
         || item["payload"]["choices"].is_array()
 }
 
+/// What a row says only about this moment. The rest of it stays true while the AI rests.
+const ONLY_NOW: [&str; 14] =
+    ["at_work", "can_hear", "connections", "has_stream_slot", "held", "idle_s", "lifecycle", "on_call", "only_seen", "present", "rests", "speaking", "status", "working_on"];
+
+/// Somebody the person picked: the lasting key of their chat, and the last row they had, because it says how to wake them when they
+/// rest. An id that nobody knows, and `NOBODY`, is its own key and has no row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Picked {
+    key: String,
+    row: Value,
+}
+
+impl Picked {
+    fn of(row: &Value) -> Self {
+        let mut row = row.clone();
+        if let Some(row) = row.as_object_mut() {
+            row.retain(|field, _| !ONLY_NOW.contains(&field.as_str()));
+        }
+        Self { key: row["canonical_key"].as_str().or(row["id"].as_str()).unwrap_or("").to_string(), row }
+    }
+
+    /// The row they are shown with while they have none of their own.
+    fn resting(&self, who: Option<crate::identities::PeerIdentity>) -> Option<Value> {
+        let mut row = self.row.is_object().then(|| self.row.clone())?;
+        if let Some(who) = who {
+            crate::chats::is_who(&mut row, who);
+        }
+        for field in ["id", "client", "canonical_key"] {
+            row[field] = json!(self.key);
+        }
+        for flag in ["can_hear", "has_stream_slot", "held", "on_call", "speaking"] {
+            row[flag] = json!(false);
+        }
+        row["rests"] = json!(true);
+        row["connections"] = json!([]);
+        row["present"] = json!(0);
+        row["status"] = json!("idle");
+        row["lifecycle"] = json!("idle_ready");
+        Some(row)
+    }
+
+    fn is_one_of(&self, kicked: &HashSet<String>) -> bool {
+        kicked.contains(&self.key) || crate::hub_ops::normalize_kick_key(&self.key).iter().chain(&DaemonState::row_kick_keys(&self.row)).any(|key| kicked.contains(key))
+    }
+}
+
 struct InnerState {
     listeners: BTreeMap<String, Listener>,
     spawned_peers: BTreeMap<String, SpawnedPeer>,
@@ -2170,9 +2216,9 @@ struct InnerState {
     clutter_budget: Value,
     speech_focus: Value,
     lead_mode: Value,
-    targeted_actor_ids: Vec<String>,
+    picked: Vec<Picked>,
     /// Whom the person had chosen before, each until when.
-    chosen_before: Vec<(Instant, Vec<String>)>,
+    chosen_before: Vec<(Instant, Vec<Picked>)>,
     actor_filter: Option<Value>,
     profiles: Map<String, Value>,
     active_profile_id: Option<String>,
@@ -2357,7 +2403,7 @@ impl DaemonState {
                     "leader_actor_id": Value::Null,
                     "active_focus_target": Value::Null,
                 }),
-                targeted_actor_ids: Vec::new(),
+                picked: identities.load_picked().into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect(),
                 chosen_before: Vec::new(),
                 actor_filter: None,
                 profiles: init_profiles,
@@ -3426,6 +3472,7 @@ impl DaemonState {
         }
 
         let mut actors = self.one_row_for_each_chat(actors);
+        self.keep_the_picked(&mut actors);
         let provider = |row: &Value| row["provider"].as_str().unwrap_or("mcp").to_string();
         actors.retain(|row| {
             provider_filter.as_ref().is_none_or(|wanted| provider(row).to_lowercase() == *wanted)
@@ -3440,6 +3487,73 @@ impl DaemonState {
             "providers": actors.iter().map(provider).collect::<BTreeSet<_>>(),
             "actors": actors,
         })
+    }
+
+    /// Whoever was picked stays picked: with the row their chat has now, and with their last one while they rest, when they can be woken.
+    fn keep_the_picked(&self, actors: &mut Vec<Value>) {
+        let known: Vec<Picked> = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            guard.picked.iter().chain(guard.chosen_before.iter().flat_map(|(_, chosen)| chosen)).cloned().collect()
+        };
+        let changed: Vec<(Picked, Picked)> =
+            known.into_iter().filter_map(|one| Some((self.row_of(&one, actors).map(Picked::of)?, one))).filter(|(is, was)| is != was).collect();
+        if !changed.is_empty() {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let InnerState { picked, chosen_before, .. } = &mut *guard;
+            let before = picked.clone();
+            for chosen in chosen_before.iter_mut().map(|(_, chosen)| chosen).chain([&mut *picked]) {
+                for one in chosen.iter_mut() {
+                    if let Some((is, _)) = changed.iter().find(|(_, was)| was == one) {
+                        *one = is.clone();
+                    }
+                }
+                Self::each_once(chosen);
+            }
+            if *picked != before {
+                self.identities.save_picked(picked);
+            }
+        }
+        let (picked, kicked) = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            (guard.picked.clone(), guard.kicked_actors.clone())
+        };
+        for one in picked {
+            if actors.iter().any(|row| row["canonical_key"] == one.key.as_str()) {
+                continue;
+            }
+            let Some(row) = one.resting(self.identities.get_identity(&one.key)) else { continue };
+            if !crate::hub_ops::is_kicked_by_keys(&kicked, &Self::row_kick_keys(&row)) && self.can_be_woken(&row) {
+                actors.push(row);
+            }
+        }
+    }
+
+    /// The row that somebody who was picked has now. While they rest it is that of the newest chat that took their name or was given it.
+    /// A name that was only handed out says nothing about who it is, nor does that of a chat that began before theirs, or of a helper,
+    /// which reads the same instructions as the chat that started it.
+    fn row_of<'a>(&self, one: &Picked, rows: &'a [Value]) -> Option<&'a Value> {
+        if one.key == crate::hub_ops::NOBODY {
+            return None;
+        }
+        let who = self.identities.get_identity(&one.key);
+        let key = who.as_ref().map_or(one.key.as_str(), |who| who.canonical_key.as_str());
+        let by_key = || rows.iter().find(|row| row["canonical_key"] == key);
+        let id = one.row["id"].as_str().unwrap_or(&one.key);
+        let by_connection = || rows.iter().find(|row| row["id"] == id || row["connections"].as_array().is_some_and(|all| all.iter().any(|one| one == id)));
+        // Who only had a seat gets a lasting key later, on the same connection, and somebody else sits there next.
+        let same = if key.starts_with("seat:") { by_connection().or_else(by_key) } else { by_key().or_else(|| by_connection().filter(|_| one.row.is_null())) };
+        same.or_else(|| {
+            let who = who.as_ref().filter(|who| !who.call_name.is_empty())?;
+            let has_the_name = |row: &&Value| row["only_seen"] != true && row["parent"].is_null() && row["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&who.call_name));
+            let began = |row: &Value| self.identities.get_identity(row["canonical_key"].as_str()?).filter(|new| matches!(new.name_source.as_str(), "agent_claimed" | "user_renamed")).map(|new| new.created_at_ms);
+            let later = rows.iter().filter(has_the_name).filter_map(|row| Some((began(row)?, row))).filter(|(at_ms, _)| *at_ms > who.created_at_ms);
+            later.max_by_key(|(at_ms, _)| *at_ms).map(|(_, row)| row)
+        })
+    }
+
+    fn each_once(chosen: &mut Vec<Picked>) {
+        let mut once = HashSet::new();
+        chosen.retain(|one| once.insert(one.key.clone()));
     }
 
     /// Who hears words that name nobody: the AIs that connected to xdive, and the ones it started. One that was only seen
@@ -4761,6 +4875,7 @@ impl DaemonState {
             // All connections of its chat go, not only this one.
             let before = guard.listeners.len();
             guard.listeners.retain(|client, _| client != trimmed_id && (chat.is_none() || self.chats.key_of(client) != chat));
+            self.unpick(&mut guard, |one| chat.as_ref() == Some(&one.key) || one.key == trimmed_id || one.row["id"] == trimmed_id);
             (sr, guard.listeners.len() < before)
         };
         if let Some(peer) = stays {
@@ -4786,6 +4901,21 @@ impl DaemonState {
             "id": trimmed_id,
             "removed": removed,
         }))
+    }
+
+    /// Takes them out of the pick for good.
+    fn unpick(&self, guard: &mut InnerState, is_gone: impl Fn(&Picked) -> bool) -> bool {
+        let before = guard.picked.len();
+        guard.picked.retain(|one| !is_gone(one));
+        if guard.picked.len() == before {
+            return false;
+        }
+        // The last one chosen went. What is said next was meant for them, not for everybody.
+        if guard.picked.is_empty() {
+            guard.picked.push(Picked { key: crate::hub_ops::NOBODY.to_string(), row: Value::Null });
+        }
+        self.identities.save_picked(&guard.picked);
+        true
     }
 
     pub fn list_rooms_payload(&self) -> Value {
@@ -5026,18 +5156,8 @@ impl DaemonState {
                 removed = true;
             }
 
-            let before_targets = guard.targeted_actor_ids.len();
-            guard.targeted_actor_ids.retain(|id| {
-                !crate::hub_ops::normalize_kick_key(id)
-                    .iter()
-                    .any(|k| all_keys.contains(k))
-            });
-            if guard.targeted_actor_ids.len() != before_targets {
+            if self.unpick(&mut guard, |one| one.is_one_of(&all_keys)) {
                 removed = true;
-                // The last one chosen went. What is said next was meant for them, not for everybody.
-                if guard.targeted_actor_ids.is_empty() {
-                    guard.targeted_actor_ids.push(crate::hub_ops::NOBODY.to_string());
-                }
             }
 
             // Collect and mark active present socket handles for immediate disconnect.
@@ -5652,18 +5772,12 @@ impl DaemonState {
 impl DaemonState {
 
     fn pure_active_listener_ids(&self, listeners: &BTreeMap<String, Listener>, now_s: f64) -> HashSet<String> {
-        let mut out = HashSet::new();
-        for l in listeners.values() {
-            let held = listeners
-                .get(l.base_client())
-                .map(|base| base.present > 0)
-                .unwrap_or(false);
-            let alive = (now_s - l.active_s) <= self.config.listener_ttl_s || l.waiting > 0 || held;
-            if alive {
-                out.insert(l.client.clone());
-            }
-        }
-        out
+        listeners.values().filter(|l| self.is_active_listener(listeners, l, now_s)).map(|l| l.client.clone()).collect()
+    }
+
+    fn is_active_listener(&self, listeners: &BTreeMap<String, Listener>, l: &Listener, now_s: f64) -> bool {
+        let held = listeners.get(l.base_client()).is_some_and(|base| base.present > 0);
+        (now_s - l.active_s) <= self.config.listener_ttl_s || l.waiting > 0 || held
     }
 
     // ---------------------------------------------------------------- WorkerMailbox / Wake Status
@@ -5872,6 +5986,28 @@ impl DaemonState {
         }
     }
 
+    /// The names by which the program of this row finds its chat again.
+    fn where_of(&self, row: &Value, rules: &Value, catalog: &[Value]) -> Map<String, Value> {
+        let sid = row.get("session_id").and_then(|v| v.as_str());
+        let mut where_map = crate::wake::where_for_actor(
+            row.get("where"),
+            sid,
+            row.get("harness_id")
+                .or_else(|| row.get("kind"))
+                .and_then(|v| v.as_str()),
+            row.get("provider").and_then(|v| v.as_str()),
+            rules,
+            catalog,
+        );
+        self.enrich_where_with_t3_thread(&mut where_map, row["id"].as_str().unwrap_or(""), sid);
+        where_map
+    }
+
+    fn can_be_woken(&self, row: &Value) -> bool {
+        let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+        crate::wake::resolve_command(&self.where_of(row, &rules, &catalog), &rules, &catalog, true, None, None).is_some()
+    }
+
     /// Resolve a target actor ID (or name) to `(actor_id, display_name, where_map, the folder it works in)` across
     /// connected MCP listeners AND discovered local CLI/IDE actors.
     pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>, Option<PathBuf>) {
@@ -5882,18 +6018,7 @@ impl DaemonState {
             if let Some(row) = crate::chats::who_is(arr, wanted) {
                 let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let name = row.get("name").and_then(|v| v.as_str()).unwrap_or(id);
-                let sid = row.get("session_id").and_then(|v| v.as_str());
-                let mut where_map = crate::wake::where_for_actor(
-                    row.get("where"),
-                    sid,
-                    row.get("harness_id")
-                        .or_else(|| row.get("kind"))
-                        .and_then(|v| v.as_str()),
-                    row.get("provider").and_then(|v| v.as_str()),
-                    &rules,
-                    &catalog,
-                );
-                self.enrich_where_with_t3_thread(&mut where_map, id, sid);
+                let where_map = self.where_of(row, &rules, &catalog);
                 return (id.to_string(), name.to_string(), where_map, row["cwd"].as_str().map(PathBuf::from));
             }
         }
@@ -8658,13 +8783,42 @@ impl DaemonState {
     }
 
     pub fn get_targeted_actors(&self) -> Value {
-        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        crate::hub_ops::targeted_actors_payload(&guard.targeted_actor_ids)
+        crate::hub_ops::targeted_actors_payload(&self.targeted_actor_ids_snapshot())
     }
 
     pub fn targeted_actor_ids_snapshot(&self) -> Vec<String> {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        guard.targeted_actor_ids.clone()
+        self.ids_now(&guard, &guard.picked)
+    }
+
+    /// The ids these have now: that of their row, or else their lasting key. It is asked with every piece of sound, so nobody is listed for it.
+    fn ids_now(&self, guard: &InnerState, chosen: &[Picked]) -> Vec<String> {
+        let now_s = self.monotonic_s();
+        let is_here = |l: &Listener| l.present > 0 || self.is_active_listener(&guard.listeners, l, now_s) || self.chats.is_here_between_turns(&l.client);
+        let is_seen = |id: &str| self.discovered_actors_cache.lock().unwrap_or_else(|e| e.into_inner()).1.iter().any(|row| row["id"] == id);
+        let id_now = |one: &Picked| {
+            let is_its = |id: &str| self.chats.key_of(id).is_none_or(|key| key == one.key || one.key.starts_with("seat:"));
+            let has_row = |id: &&str| guard.listeners.get(*id).is_some_and(is_here) || guard.spawned_peers.contains_key(*id) || is_seen(id);
+            let last = one.row["id"].as_str().filter(|id| is_its(id)).filter(has_row);
+            let other = || guard.listeners.values().filter(|l| self.chats.key_of(&l.client).as_ref() == Some(&one.key) && is_here(l)).max_by(|a, b| (a.present > 0).cmp(&(b.present > 0)).then(a.active_s.total_cmp(&b.active_s)));
+            last.or_else(|| other().map(|l| l.client.as_str())).unwrap_or(&one.key).to_string()
+        };
+        chosen.iter().map(id_now).collect()
+    }
+
+    /// These, as they are kept.
+    fn picked(&self, who: &[String]) -> Vec<Picked> {
+        let listed = if crate::hub_ops::is_somebody(who) { self.list_actors(None) } else { Value::Null };
+        let rows = listed["actors"].as_array().map_or(&[][..], Vec::as_slice);
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let pick = |id: &String| {
+            let is = crate::chats::who_is(rows, id).map(Picked::of);
+            let key = is.as_ref().map(|is| is.key.clone()).or_else(|| self.chats.key_of(id)).or_else(|| self.identities.resolve_alias(id)).unwrap_or_else(|| id.clone());
+            guard.picked.iter().find(|one| one.key == key).cloned().or(is).unwrap_or(Picked { key, row: Value::Null })
+        };
+        let mut picked = who.iter().map(pick).collect();
+        Self::each_once(&mut picked);
+        picked
     }
 
     pub fn set_targeted_actors(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
@@ -8676,20 +8830,24 @@ impl DaemonState {
         if allowed.is_empty() && (is_for_nobody || !cleaned.is_empty()) {
             allowed.push(crate::hub_ops::NOBODY.to_string());
         }
+        let picked = self.picked(&allowed);
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if guard.targeted_actor_ids != allowed {
-            let before = std::mem::replace(&mut guard.targeted_actor_ids, allowed.clone());
+        if !guard.picked.iter().map(|one| &one.key).eq(picked.iter().map(|one| &one.key)) {
+            self.identities.save_picked(&picked);
+            let before = std::mem::replace(&mut guard.picked, picked);
             guard.chosen_before.retain(|(until, _)| until.elapsed() < std::time::Duration::from_secs(600));
             guard.chosen_before.push((Instant::now(), before));
         }
-        Ok(crate::hub_ops::targeted_actors_payload(&allowed))
+        Ok(crate::hub_ops::targeted_actors_payload(&self.ids_now(&guard, &guard.picked)))
     }
 
     /// From `then` on they talk with these. Whatever they have clicked since counts more.
     pub(crate) fn talks_with(&self, who: &[String], then: Instant) -> bool {
+        let picked = self.picked(who);
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if guard.chosen_before.last().is_some_and(|(until, _)| *until > then) { return false; }
-        let before = std::mem::replace(&mut guard.targeted_actor_ids, who.to_vec());
+        self.identities.save_picked(&picked);
+        let before = std::mem::replace(&mut guard.picked, picked);
         guard.chosen_before.push((then, before));
         true
     }
@@ -8698,7 +8856,7 @@ impl DaemonState {
     pub fn chosen_at(&self, then: Instant) -> Vec<String> {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let before = guard.chosen_before.iter().find(|(until, _)| then < *until);
-        before.map_or(&guard.targeted_actor_ids, |(_, chosen)| chosen).clone()
+        self.ids_now(&guard, before.map_or(&guard.picked, |(_, chosen)| chosen))
     }
 
     pub fn get_actor_filter(&self) -> Value {

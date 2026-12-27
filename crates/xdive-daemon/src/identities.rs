@@ -595,6 +595,11 @@ CREATE TABLE IF NOT EXISTS spawned_peers_store (
     updated_at_ms      INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS picked_store (
+    place              INTEGER PRIMARY KEY,
+    payload_json       TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_peer_identities_active_name
     ON peer_identities(LOWER(call_name), last_seen_at_ms);
 CREATE INDEX IF NOT EXISTS idx_peer_aliases_canonical
@@ -1604,6 +1609,40 @@ impl IdentityStore {
                 }
                 out.push(v);
             }
+        }
+        out
+    }
+
+    /// Says when a chat began, for a test that can't wait for the clock.
+    #[cfg(test)]
+    pub(crate) fn began(&self, key: &str, at_ms: i64) {
+        self.conn.lock().unwrap().exec_batch(&format!("UPDATE peer_identities SET created_at_ms = {at_ms} WHERE canonical_key = '{key}'")).unwrap();
+    }
+
+    /// Whom the person talks with, in the order they were picked.
+    pub fn save_picked(&self, picked: &[impl serde::Serialize]) {
+        let Ok(conn) = self.conn.lock() else { return };
+        let saved = Self::together(&conn, || {
+            conn.exec_batch("DELETE FROM picked_store;")?;
+            for (place, one) in picked.iter().enumerate() {
+                let stmt = conn.prepare("INSERT INTO picked_store (place, payload_json) VALUES (?1, ?2)")?;
+                stmt.bind_i64(1, place as i64)?;
+                stmt.bind_text(2, &serde_json::to_string(one).map_err(|e| e.to_string())?)?;
+                stmt.step()?;
+            }
+            Ok(())
+        });
+        if let Err(problem) = saved {
+            eprintln!("xdive-daemon: whom the person picked isn't saved: {problem}");
+        }
+    }
+
+    pub fn load_picked(&self) -> Vec<Value> {
+        let Ok(conn) = self.conn.lock() else { return Vec::new() };
+        let Ok(stmt) = conn.prepare("SELECT payload_json FROM picked_store ORDER BY place") else { return Vec::new() };
+        let mut out = Vec::new();
+        while let Ok(true) = stmt.step() {
+            out.extend(serde_json::from_str::<Value>(&stmt.col_text(0)).ok());
         }
         out
     }

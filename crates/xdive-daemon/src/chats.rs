@@ -1415,8 +1415,171 @@ mod tests {
         for field in ["id", "canonical_key", "name", "avatar_seed", "voice"] {
             assert_eq!(rows[0][field], before[field], "{field}");
         }
+        pick(&state, &[client]);
         state.stop_peer(id).unwrap();
-        assert!(list(&state).is_empty());
+        assert!(list(&state).is_empty(), "taken out, it doesn't come back as one that rests");
+        assert_eq!(state.targeted_actor_ids_snapshot(), ["nobody"]);
+    }
+
+    fn pick(state: &DaemonState, who: &[&str]) -> Value {
+        state.set_targeted_actors(json!({ "actor_ids": who }).as_object().unwrap()).unwrap()["targeted_actor_ids"].take()
+    }
+
+    /// The program that wakes the chats of T3, also on a computer without it. Nothing here runs it.
+    fn t3_is_installed() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir().join(format!("xdive-chats-t3-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("t3"), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(dir.join("t3"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::env::set_var("PATH", format!("{}:{}", std::env::var("PATH").unwrap_or_default(), dir.display()));
+        });
+    }
+
+    #[test]
+    fn a_picked_chat_is_still_picked_over_a_new_connection() {
+        let state = state("picked-again");
+        let [before, now, other] = ["mcp_rust_1a_900801", "mcp_rust_1b_900802", "mcp_rust_1c_900803"];
+        connect(&state, before, t3("thread-1", "s1"));
+        connect(&state, other, t3("thread-2", "s2"));
+        assert_eq!(pick(&state, &[before]), json!([before]));
+        let then = Instant::now();
+        state.leave_the_list(before);
+        // It has a new memory too.
+        connect(&state, now, t3("thread-1", "s3"));
+        assert_eq!(state.targeted_actor_ids_snapshot(), [now], "also before anybody looked at the list");
+        assert_eq!(list(&state).len(), 2);
+        assert_eq!((state.targeted_actor_ids_snapshot(), state.chosen_at(then)), (vec![now.to_string()], vec![now.to_string()]));
+        state.enqueue_heard_line("How far are you?", &state.targeted_actor_ids_snapshot());
+        let reads = |who: &str| state.voice_runtime().hear(&state.room_keys(&[who.to_string()]), Duration::ZERO, || false).map(|heard| heard.text);
+        assert_eq!((reads(other), reads(now).as_deref()), (None, Some("How far are you?")));
+    }
+
+    #[test]
+    fn a_picked_chat_that_rests_stays_in_the_list_and_is_woken() {
+        t3_is_installed();
+        let dir = std::env::temp_dir().join(format!("xdive-chats-rests-{}-{}", std::process::id(), now_epoch_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = state_in(&dir);
+        let [picked, other, unknown] = ["mcp_rust_1a_900811", "mcp_rust_1b_900812", "mcp_rust_1c_900813"];
+        connect(&state, picked, t3("thread-1", "s1"));
+        connect(&state, other, t3("thread-2", "s2"));
+        // Nothing says how to wake this one.
+        connect(&state, unknown, json!({ "kind": "claude-code" }));
+        let name = list(&state).iter().find(|row| row["id"] == picked).unwrap()["name"].clone();
+        pick(&state, &[picked, unknown]);
+        for client in [picked, other, unknown] {
+            state.leave_the_list(client);
+        }
+        let rests = |state: &DaemonState| {
+            let listed = state.list_actors(None);
+            let rows = listed["actors"].as_array().unwrap();
+            assert_eq!((rows.len(), &listed["on_call_count"]), (1, &json!(0)), "{rows:?}");
+            for (field, is) in [("id", json!("t3:thread-1")), ("canonical_key", json!("t3:thread-1")), ("name", name.clone()), ("rests", json!(true)), ("can_hear", json!(false)), ("speaking", json!(false)), ("connections", json!([]))] {
+                assert_eq!(rows[0][field], is, "{field}");
+            }
+            assert!(state.listening_actors(None).is_empty(), "what is said to everybody isn't for it");
+            assert_eq!(state.targeted_actor_ids_snapshot()[0], "t3:thread-1");
+        };
+        rests(&state);
+        let received = dir.join("received");
+        let rules = json!({ "message": "{text}", "message_with_metadata": "{text}", "routes": [{ "id": "local", "needs": ["T3CODE_THREAD_ID"], "run": ["/bin/sh", "-c", "cat >> \"$0\"; echo \" $1\" >> \"$0\"", received, "{T3CODE_THREAD_ID}"] }] });
+        let told = state.dispatch_with_rules(&state.targeted_actor_ids_snapshot()[..1], "the words", "voice", rules, vec![]);
+        let until = Instant::now() + Duration::from_secs(20);
+        let words = || std::fs::read_to_string(&received).unwrap_or_default();
+        while !words().ends_with('\n') && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(words(), "the words thread-1\n", "{told:?}");
+        // xdive starts again, and then the chat comes back.
+        drop(state);
+        let state = state_in(&dir);
+        rests(&state);
+        let again = "mcp_rust_1d_900814";
+        connect(&state, again, t3("thread-1", "s1"));
+        assert_eq!(state.targeted_actor_ids_snapshot()[0], again);
+        let rows = list(&state);
+        assert_eq!((rows.len(), &rows[0]["id"], &rows[0]["rests"]), (1, &json!(again), &Value::Null), "{rows:?}");
+        state.leave_the_list(again);
+        rests(&state);
+        pick(&state, &[]);
+        assert!(list(&state).is_empty(), "nobody picked it any more");
+    }
+
+    #[test]
+    fn a_chat_that_took_the_name_of_a_picked_one_that_rests_is_picked() {
+        let state = state("took-the-name");
+        let [handed, picked, older, helper, claims] = ["mcp_rust_1a_900821", "mcp_rust_1b_900822", "mcp_rust_1c_900823", "mcp_rust_1d_900824", "mcp_rust_1e_900825"];
+        connect(&state, handed, t3("thread-1", "s1"));
+        let name = list(&state)[0]["name"].clone();
+        let called = |thread: &str, session: &str| {
+            let mut chat = t3(thread, session);
+            chat["name"] = name.clone();
+            chat
+        };
+        // One that says its name is there with it and without it.
+        let leaves = |client: &str| [client.to_string(), format!("{client}#{}", name.as_str().unwrap().to_lowercase())].iter().for_each(|id| state.leave_the_list(id));
+        connect(&state, picked, called("thread-2", "s2"));
+        connect(&state, older, called("thread-3", "s3"));
+        for (key, at_ms) in [("t3:thread-3", 1_000), ("t3:thread-2", 2_000), ("t3:thread-1", 3_000)] {
+            state.identities().began(key, at_ms);
+        }
+        pick(&state, &[picked]);
+        leaves(picked);
+        let is_here = |id: &str| list(&state).into_iter().find(|row| row["id"] == id && row["name"] == name).unwrap();
+        is_here(handed);
+        is_here(older);
+        assert_eq!(state.targeted_actor_ids_snapshot(), ["t3:thread-2"], "one name was only handed out, and the other chat is older");
+        held(&TOLD).insert(helper.to_string(), (None, place(json!({}), "claude-code", &[DAEMON_NAME, "claude", "zsh", "claude", T3]).inside));
+        connect(&state, helper, called("thread-2", "s4"));
+        assert_eq!(is_here(helper)["parent"], "t3:thread-2");
+        assert_eq!(state.targeted_actor_ids_snapshot(), ["t3:thread-2"], "a helper is somebody else");
+        connect(&state, claims, called("thread-5", "s5"));
+        is_here(claims);
+        assert_eq!(state.targeted_actor_ids_snapshot(), [claims]);
+        connect(&state, picked, called("thread-2", "s2"));
+        is_here(picked);
+        assert_eq!(state.targeted_actor_ids_snapshot(), [claims], "it stays with that one");
+        leaves(claims);
+        is_here(picked);
+        assert_eq!(state.targeted_actor_ids_snapshot(), ["t3:thread-5"], "also while that one is away");
+    }
+
+    #[test]
+    fn a_picked_chat_that_was_kicked_is_gone_for_good() {
+        t3_is_installed();
+        let dir = std::env::temp_dir().join(format!("xdive-chats-kicked-{}-{}", std::process::id(), now_epoch_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = state_in(&dir);
+        let [rests, here] = ["mcp_rust_1a_900831", "mcp_rust_1b_900832"];
+        connect(&state, rests, t3("thread-1", "s1"));
+        connect(&state, here, t3("thread-2", "s2"));
+        pick(&state, &[rests, here]);
+        state.leave_the_list(rests);
+        assert_eq!(list(&state).len(), 2);
+        let kick = |who: &str| state.kick_actor(json!({ "actor_id": who }).as_object().unwrap());
+        assert_eq!(kick("t3:thread-1")["removed"], true);
+        assert_eq!((list(&state).len(), state.targeted_actor_ids_snapshot()), (1, vec![here.to_string()]));
+        kick(here);
+        assert_eq!((list(&state).len(), state.targeted_actor_ids_snapshot()), (0, vec!["nobody".to_string()]), "never everybody");
+        let state = state_in(&dir);
+        assert_eq!((list(&state).len(), state.targeted_actor_ids_snapshot()), (0, vec!["nobody".to_string()]));
+    }
+
+    #[test]
+    fn nobody_everybody_and_a_name_that_nobody_knows_stay_as_they_were_said() {
+        let dir = std::env::temp_dir().join(format!("xdive-chats-as-said-{}-{}", std::process::id(), now_epoch_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (said, mode) in [(json!(["bot-one", "bot-two"]), "subset"), (json!(["nobody"]), "subset"), (json!([]), "all")] {
+            let ids: Vec<&str> = texts(&said).collect();
+            assert_eq!(pick(&state_in(&dir), &ids), said);
+            let state = state_in(&dir);
+            assert!(list(&state).is_empty());
+            let is = state.get_targeted_actors();
+            assert_eq!((&is["targeted_actor_ids"], &is["mode"]), (&said, &json!(mode)));
+        }
     }
 
     #[test]
