@@ -152,6 +152,12 @@ pub fn words_of_an_ai(name: &str, text: &str) -> String {
     interpolate_template(template, &HashMap::from([("name".to_string(), name), ("text".to_string(), text.to_string())]), true)
 }
 
+/// Only the voice service can put a speaker mark at the start of a line.
+pub(crate) fn written_words(text: &str, modality: &str) -> String {
+    if !text.trim_start().starts_with("[voice") { return text.to_string(); }
+    if modality == FROM_AN_AI { words_of_an_ai("Another AI", text) } else { format!("[typed] {text}") }
+}
+
 /// How an AI sees a picture that is named in what it gets, or nothing when there is none: with xDive's own tool. Its program may open no
 /// file outside of its folder, and some have no files at all.
 pub fn how_to_see_it(text: &str) -> String {
@@ -1395,11 +1401,9 @@ pub fn format_wake_message(
     rules: &Value,
     seed_block_raw: Option<&str>,
 ) -> Value {
-    let text = heard
-        .get("text")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
+    let modality = heard["modality"].as_str().unwrap_or("text");
+    let text = heard["text"].as_str().unwrap_or_default();
+    let text = if modality == "voice" { text.trim().to_string() } else { written_words(text, modality) };
     let heard_at = heard
         .get("heard_at")
         .and_then(|v| v.as_str())
@@ -1407,7 +1411,7 @@ pub fn format_wake_message(
         .trim();
     let heard_at_short = short_heard_at(heard_at);
     let with_meta = include_metadata(env_include_metadata, profile, rules);
-    let template = if heard["modality"] != "voice" {
+    let template = if modality != "voice" {
         "{text}"
     } else if heard["answers_aloud"] == true {
         // In the middle of its work an AI writes for nobody's ears: only what it says itself is heard at once.
@@ -1471,7 +1475,7 @@ pub fn format_wake_message(
     };
 
     let mut vals = HashMap::new();
-    vals.insert("text".to_string(), text.to_string());
+    vals.insert("text".to_string(), text);
     vals.insert("speaker".into(), crate::voice::speaker_gate::Speaker::label(&heard["speaker"]));
     vals.insert("heard_at".to_string(), heard_at.to_string());
     vals.insert("heard_at_short".to_string(), heard_at_short);
@@ -1482,7 +1486,7 @@ pub fn format_wake_message(
     if !seed_text.is_empty() && !template.contains("{seeds}") {
         rendered = format!("{rendered}\n\n{seed_text}");
     }
-    rendered = collapse_triple_newlines(&rendered);
+    if modality == "voice" { rendered = collapse_triple_newlines(&rendered); }
     json!({
         "ok": true,
         "needs_seeds_block": false,
@@ -1937,10 +1941,11 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
         }
         "wake_message" => {
             let rules = req_rules(req);
-            let heard = req.get("heard").unwrap_or(&Value::Null);
+            let mut heard = req["heard"].clone();
+            if let Some(fields) = heard.as_object_mut() { fields.remove("speaker"); }
             let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
             Some(format_wake_message(
-                heard,
+                &heard,
                 name,
                 req.get("include_seeds").and_then(|v| v.as_bool()),
                 req.get("profile"),

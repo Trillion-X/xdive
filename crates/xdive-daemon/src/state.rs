@@ -6141,9 +6141,10 @@ impl DaemonState {
     }
 
     pub(crate) fn words_for_ai(&self, text: &str, modality: &str, speaker: Option<&crate::voice::speaker_gate::Speaker>, aloud: bool) -> String {
-        if modality != "voice" { return text.to_string(); }
+        if modality != "voice" { return crate::wake::written_words(text, modality); }
         let heard = json!({ "text": text, "modality": modality, "speaker": speaker, "answers_aloud": aloud, "heard_at": now_iso_utc() });
-        let message = crate::wake::format_wake_message(&heard, "", Some(false), None, None, None, &crate::wake::load_default_rules(), None);
+        let (rules, _) = crate::wake::load_runtime_rules_and_catalog(None);
+        let message = crate::wake::format_wake_message(&heard, "", Some(false), None, None, None, &rules, None);
         message["message"].as_str().unwrap_or(text).to_string()
     }
 
