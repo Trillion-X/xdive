@@ -166,8 +166,11 @@ extension SharedVideoEncoder {
                 pending = nil
                 accepting = true
                 all.queue.async {
+                    self.table?.leave(self)
+                    self.table = nil
                     self.isOpen = true
                     (self.kbit, self.size, self.needsKey) = (kbit, size, true)
+                    (self.screen, self.clock, self.asked, self.keyIsThere, self.shrink) = (nil, nil, 0, 0, 1)
                 }
             }
             return 0
