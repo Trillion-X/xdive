@@ -866,7 +866,7 @@ struct PopoverView: View {
                 if !connectionAlone { header }
 
                 if state.moments.makerOpen {
-                    ScreenOpener.open("screen:xdive/moment-maker") { MakerInMenu(maker: state.moments.maker, songs: state.moments.songs, width: width ?? activeWidth, most: effectiveMaxHeight) }
+                    ScreenOpener.open("screen:xdive/moment-maker") { MakerInMenu(maker: state.moments.maker, moments: state.moments, songs: state.moments.songs, width: width ?? activeWidth, most: effectiveMaxHeight) }
                 } else {
                     if !isCutOff { roomToolbarRow }
 
@@ -987,6 +987,12 @@ struct PopoverView: View {
         .animation(.easeOut(duration: 0.18), value: stepsExpanded)
         .animation(Theme.Motion.snappy, value: coordinatorChatExpanded)
         .animation(Theme.Motion.snappy, value: focusedActorID)
+        .onChange(of: state.addPeerLauncherOpen) { _, open in
+            if open && !showAddPeerLauncher {
+                showAddPeerLauncher = true
+                Task { await state.refreshPeerCatalog() }
+            }
+        }
         .onAppear {
             registerDismissMentionPicker? {
                 dismissMentionPicker()

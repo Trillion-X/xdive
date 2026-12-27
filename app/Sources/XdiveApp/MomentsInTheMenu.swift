@@ -77,6 +77,12 @@ extension Moments {
             let isCopied = await share.ensureShareLink() && share.copyLink(share.shareLink)
             state?.showOpenInToast(isCopied ? "Link copied. Send it to a friend." : share.statusNote ?? "There is no link right now")
         }
+        app.addAI = { [weak state] in
+            guard let state else { return }
+            state.moments.companyNeeded = nil
+            state.moments.makerOpen = false
+            state.addPeerLauncherOpen = true
+        }
         app.hasCompany = { [weak state] in
             guard let state else { return false }
             if !state.visibleRoomActors.isEmpty { return true }
@@ -201,8 +207,11 @@ extension Moments {
         let basePlay = host.play
         host.play = { [weak self] row, kind in
             basePlay(row, kind)
-            if let self, let note = Self.companyNote(for: row, hasCompany: app.hasCompany()) {
-                app.note(note)
+            guard let self else { return }
+            if Self.companyNote(for: row, hasCompany: app.hasCompany()) != nil {
+                companyNeeded = row["name"].words ?? row["id"].words ?? "This game"
+            } else {
+                companyNeeded = nil
             }
         }
         // What runs is stopped here, at once, and the service hears of it afterwards. The rest is a sound the pointer was on.
@@ -417,6 +426,7 @@ extension AppState {
 /// The place for fun under the menu's header: songs bar on top, games and moments right below.
 struct MakerInMenu: View {
     @ObservedObject var maker: MomentMakerModel
+    var moments: Moments? = nil
     var songs: MomentSongPlayer? = nil
     /// The menu, from edge to edge, and the most it may be tall here.
     let width: CGFloat
@@ -429,26 +439,58 @@ struct MakerInMenu: View {
 
     var body: some View {
         let total = min(most ?? Self.tall, Self.tall) - Self.above
-        let headerHeight: CGFloat = 22
-        let songsHeight: CGFloat = songs == nil ? 0 : (songsExpanded ? 230 : 54)
+        let songsHeight: CGFloat = songs == nil ? 0 : (songsExpanded ? 234 : 58)
+        let promptHeight: CGFloat = moments?.companyNeeded == nil ? 0 : 78
         VStack(alignment: .leading, spacing: 0) {
-            Text("Games, songs, sounds & effects over your desktop · Esc stops anything")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 2)
             if let songs {
                 MomentSongsBar(player: songs, listOpen: $songsExpanded)
                     .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 2)
+                    .padding(.top, 12)
+                    .padding(.bottom, 4)
             }
-            MomentMakerPanel(model: maker, size: CGSize(width: width, height: max(200, total - headerHeight - songsHeight)))
+            if let moments, let gameName = moments.companyNeeded {
+                CompanyPromptBar(
+                    gameName: gameName,
+                    onInvite: { Task { await moments.app.invite() } },
+                    onAddAI: { moments.app.addAI() },
+                    onDismiss: { moments.companyNeeded = nil }
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 4)
+            }
+            MomentMakerPanel(model: maker, size: CGSize(width: width, height: max(200, total - songsHeight - promptHeight)))
         }
         .padding(.top, -10)
         .padding([.horizontal, .bottom], -16)
+    }
+}
+
+/// Actionable prompt when someone alone starts a game made for two or more.
+private struct CompanyPromptBar: View {
+    let gameName: String
+    let onInvite: () -> Void
+    let onAddAI: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Text("\(gameName) needs a friend or an AI to play along.")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                IconButton(name: "Dismiss", symbol: "xmark", variant: .subtle) { onDismiss() }
+            }
+            HStack(spacing: 8) {
+                ScreenLookTactileButton(title: "Invite a friend", symbol: "paperplane", variant: .subtle) { onInvite() }
+                ScreenLookTactileButton(title: "Play with an AI", symbol: "sparkles", variant: .subtle) { onAddAI() }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background { BorderlessTonalGlassWell(cornerRadius: 12) }
     }
 }
 

@@ -98,7 +98,7 @@
            "with": {"size": 0.016, "place": [0.5, 0.55], "force": "burst", "many": 60, "depth": 0.8, "material": "foil", "speed": 1.35}}
          ]},
         {"do": [
-          {"text": "The windows win. You got {length} long.", "for": 3500, "with": {"look": "arcade", "size": 0.34}},
+          {"text": "The windows win. Your snake was {length} long.", "for": 3500, "with": {"look": "arcade", "size": 0.34}},
           {"play": "sound:sad-trombone", "at": 200}
          ]}
        ],

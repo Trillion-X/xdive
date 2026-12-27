@@ -106,6 +106,8 @@ enum Surprises: String, CaseIterable {
         var openMenu: () -> Void = {}
         /// Copies a link that gets somebody into the room.
         var invite: () async -> Void = {}
+        /// Opens the Add AI sheet so someone alone can bring an AI into the room in one press.
+        var addAI: () -> Void = {}
         /// True when a friend is in the room or an AI is here to play along.
         var hasCompany: () -> Bool = { false }
         /// The service answered for the first time: from now on this Mac is listened to.
@@ -136,10 +138,13 @@ enum Surprises: String, CaseIterable {
     var makerOpen = false {
         didSet {
             guard makerOpen != oldValue else { return }
+            if !makerOpen { companyNeeded = nil }
             settle()
             app.redraw()
         }
     }
+    /// Name of a multiplayer game started while alone; shows one-press Invite / Play with an AI actions in the Fun view.
+    @Published var companyNeeded: String?
 
     // The maker, songs and the wheel (MomentsInTheMenu.swift, MomentSongs.swift).
     var madeMaker: MomentMakerModel?
@@ -522,6 +527,7 @@ enum Surprises: String, CaseIterable {
     private func halt() {
         stage?.stopNow()
         songs.stop()
+        companyNeeded = nil
         wheel.close()
         // A stage that hangs may forget one, so the sounds are not left to it.
         app.sounds.letGo()
@@ -622,7 +628,7 @@ enum Surprises: String, CaseIterable {
         let minPeople = row["people"].list.first?.number.map(Int.init) ?? 1
         guard minPeople >= 2 else { return nil }
         let name = row["name"].words ?? row["id"].words ?? "This game"
-        return "\(name) is made for a friend or an AI to play along — invite a friend with Invite above, or add an AI with +."
+        return "\(name) needs a friend or an AI to play along."
     }
 
     /// One after the other, in the order they were said.

@@ -666,8 +666,22 @@ struct EveryScreenPictures {
         defer { SoundFeedbackEngine.shared.player.panicMuted = wasMuted }
 
         let momentsTable = Moments.rows["moments"] as? [String: [String: Any]] ?? [:]
-        let gameIDs = ["window-snake", "sea-pong", "desk-golf", "inbox-breaker", "whack-a-mole", "cursor-tag", "keep-it-up", "skipping-stone"]
-        let winIDs = ["cha-ching", "coin-pile", "stop-press", "confetti-cannon"]
+        func packIDs(_ pack: String) -> [String] {
+            guard let player = Moments.player,
+                  let data = try? Data(contentsOf: player.appendingPathComponent("read-data/packs/\(pack).json")),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rows = json["rows"] as? [String: Any] else { return [] }
+            let keys = rows.keys.sorted()
+            if pack == "games", let idx = keys.firstIndex(of: "window-snake") {
+                var reordered = keys
+                reordered.remove(at: idx)
+                reordered.insert("window-snake", at: 0)
+                return reordered
+            }
+            return keys
+        }
+        let gameIDs = packIDs("games")
+        let winIDs = packIDs("wins")
         func itemRow(_ id: String) -> [String: Any]? {
             guard var row = momentsTable[id] else { return nil }
             row["id"] = id
@@ -708,7 +722,7 @@ struct EveryScreenPictures {
         let closed = try funState(open: false)
         try await shot("fun-panel-closed", closed)
 
-        // 2. Place for fun open (Games first, Window snake tile #1, Songs bar on top)
+        // 2. Place for fun open (all 23 Games first, scrolling panel, Songs bar on top)
         let open = try funState(open: true)
         try await shot("fun-place-open", open)
 
@@ -729,16 +743,14 @@ struct EveryScreenPictures {
         }
         try await shot("fun-game-running", runningState)
 
-        // 5. A game that needs a friend (Sea pong started while alone)
+        // 5. A game that needs a friend (Sea pong started while alone — actionable Invite / Play with an AI bar)
         let friendState = try funState(people: [], open: true)
         if let pongRow = momentsTable["sea-pong"] {
             var full = pongRow
             full["id"] = "sea-pong"
             let val = MomentValue(any: full)
             friendState.moments.maker.running = [MomentItem(moment: val)]
-            if let note = Moments.companyNote(for: val, hasCompany: false) {
-                friendState.showOpenInToast(note)
-            }
+            friendState.moments.companyNeeded = "Sea pong"
         }
         try await shot("fun-game-needs-friend", friendState)
     }

@@ -50,10 +50,13 @@ import Testing
         try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16]).write(from: buffer)
     }
 
-    /// The number a picture says.
+    /// The number a picture says (sampling inside the card's video rect, clear of the card frame border).
     static func number(_ image: CGImage) throws -> Int {
         var row = [UInt8](repeating: 0, count: 48)
-        let strip = try #require(image.cropping(to: CGRect(x: 0, y: image.height * 17 / 18, width: image.width, height: 1)))
+        let left = Int(Double(image.width) * 0.062)
+        let wide = max(12, image.width - left * 2)
+        let down = Int(Double(image.height) * 0.87)
+        let strip = try #require(image.cropping(to: CGRect(x: left, y: down, width: wide, height: 1)))
         try row.withUnsafeMutableBytes { bytes in
             let context = try #require(CGContext(data: bytes.baseAddress, width: 12, height: 1, bitsPerComponent: 8, bytesPerRow: 48,
                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -119,5 +122,40 @@ import Testing
         #expect(shown == [255, 256, 435, 628, 629], "each just as far in as the film is after 8.0, up to the last one before 21.0")
         #expect(starts.count == 13)
         for (second, start) in starts.enumerated() { #expect(abs(start - Double(second)) < 0.02) }
+    }
+
+    /// Saves one real clip of a running Snake recording via MomentFilm and extracts 5 frames when XDIVE_SNAKE_CLIP_SRC & XDIVE_SNAKE_CLIP_OUT are set.
+    @Test func realSnakeClipFiveFrames() async throws {
+        guard let srcPath = ProcessInfo.processInfo.environment["XDIVE_SNAKE_CLIP_SRC"], !srcPath.isEmpty,
+              let outPath = ProcessInfo.processInfo.environment["XDIVE_SNAKE_CLIP_OUT"], !outPath.isEmpty else { return }
+        NSApplication.shared.setActivationPolicy(.accessory)
+        let outDir = URL(fileURLWithPath: outPath)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("snake-clip-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let srcURL = URL(fileURLWithPath: srcPath)
+        let localMP4 = folder.appendingPathComponent("snake.mp4")
+        try FileManager.default.copyItem(at: srcURL, to: localMP4)
+
+        let film = MomentFilm(files: try #require(Moments.player), own: folder)
+        film.learn(["videos": ["snake": ["words": "Window snake clip", "file": "own/snake.mp4", "ms": 23_000]]])
+        let row: [String: Any] = [
+            "id": "snake-clip", "name": "Snake clip", "words": "Window snake clip.", "how": ["loud": 1],
+            "do": [["play": "video:snake", "move": "appear", "with": ["cut": [2_000, 12_000], "size": 1, "place": [0.5, 0.5]]]],
+        ]
+        let made = outDir.appendingPathComponent("snake-clip.mp4")
+        try? FileManager.default.removeItem(at: made)
+        try await film.save(row, as: .video(width: 960, height: 600, fps: 15), to: made)
+
+        let asset = AVURLAsset(url: made)
+        let gen = AVAssetImageGenerator(asset: asset)
+        (gen.requestedTimeToleranceBefore, gen.requestedTimeToleranceAfter) = (.zero, .zero)
+        let dur = try await asset.load(.duration).seconds
+        for (i, frac) in [0.1, 0.3, 0.5, 0.7, 0.9].enumerated() {
+            let img = try await gen.image(at: CMTime(seconds: dur * frac, preferredTimescale: 600)).image
+            let png = try #require(NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]))
+            try png.write(to: outDir.appendingPathComponent("snake-clip-frame-\(i + 1).png"))
+        }
     }
 }

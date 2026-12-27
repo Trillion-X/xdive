@@ -62,7 +62,7 @@ import Testing
                 multiplayerCount += 1
                 let note = try #require(aloneNote, "\(id) needs a one-sentence company note when alone")
                 #expect(note.contains("friend") && note.contains("AI"), "\(id) note must mention friend or AI: \(note)")
-                #expect(note.contains("Invite") || note.contains("+"), "\(id) note must say how to bring one in: \(note)")
+                #expect(!note.contains("—"), "\(id) note must not use a long dash: \(note)")
                 #expect(!note.contains("\n"), "\(id) note must be one plain sentence")
             } else {
                 soloCount += 1
