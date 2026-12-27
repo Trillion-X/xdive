@@ -966,7 +966,7 @@ final class AppState: ObservableObject {
     var hearsAnswerTimeout: Duration = .seconds(5)
     private var deliveryWatchdog: Task<Void, Never>?
     private var pendingVoiceTurn: (words: String, speaker: LiveTranscript.Speaker?, face: String?, listenerID: String?)?
-    private var hearsTrouble: (actorID: String?, reach: BuddyModel.Hears.Reach)?
+    private var hearsTrouble: (actorID: String, reach: BuddyModel.Hears.Reach)?
 
     /// DND / quiet-hour diverted Locket Drops inbox (`drop_list` / `drop_ack`).
     @Published var dropsInbox: [LocketDropItem] = []
@@ -1422,7 +1422,7 @@ final class AppState: ObservableObject {
     private let audioWatchLock = NSLock()
     private var stopAudioWatch: (() -> Void)?
     private var audioGeneration = 0
-    private var audioWarningShowing = false
+    @Published private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
@@ -2756,6 +2756,10 @@ final class AppState: ObservableObject {
                 }
             }
 
+        // xDive took care of the sentence itself: it was a command, a stop or an um.
+        case "coordinator:done", "coordinator:silent_ack":
+            MainActor.assumeIsolated { cancelDeliveryWatchdog() }
+
         case "room:message_delivered":
             let delivered = (payload["delivered"] as? Bool) ?? false
             let targetCount = (payload["target_count"] as? Int)
@@ -2832,8 +2836,8 @@ final class AppState: ObservableObject {
             guard let words = payload["message"] as? String else { return }
             peerDispatchError = words
             MainActor.assumeIsolated {
-                if live || listening {
-                    hearsTrouble = (chosenHearers.count == 1 ? chosenHearers[0].id : nil, Self.isBusyMessage(words) ? .busy : .noAnswer)
+                if live || listening, chosenHearers.count == 1 {
+                    hearsTrouble = (chosenHearers[0].id, Self.isBusyMessage(words) ? .busy : .noAnswer)
                     showWhoHears()
                 }
                 NoticeFeed.shared.voiceProblem(words)
@@ -4057,7 +4061,7 @@ final class AppState: ObservableObject {
     /// it says that nobody does, before they have said a whole sentence to somebody.
     @MainActor func showWhoHears() {
         let next = whoHearsNow
-        if let id = hearsTrouble?.actorID, next?.who != [id] { hearsTrouble = nil }
+        if let id = hearsTrouble?.actorID, next?.isOpen != true || next?.who != [id] { hearsTrouble = nil }
         if next?.isOpen != true { cancelDeliveryWatchdog() }
         if overlay.model.hears != next {
             if next?.isOpen != true { clearSpeech() }
@@ -4096,7 +4100,7 @@ final class AppState: ObservableObject {
             let short = ActiveActors.shortName(for: one.name)
             let trouble: BuddyModel.Hears.Reach? = one.canHear == false && one.rests != true
                 ? (one.atWork == true || one.activity?.isWorking == true ? .busy : .noAnswer)
-                : hearsTrouble.flatMap { $0.actorID == nil || $0.actorID == one.id ? $0.reach : nil }
+                : hearsTrouble.flatMap { $0.actorID == one.id ? $0.reach : nil }
             if let trouble { return .init(who: [one.id], words: trouble == .busy ? "\(short) is busy" : "\(short) isn't answering", reach: trouble) }
         }
         if let words = ActiveActors.hearYou(who.map(\.name)) { return .init(who: who.map(\.id), words: words) }
@@ -4113,7 +4117,7 @@ final class AppState: ObservableObject {
 
     @MainActor private func expectDelivery(words: String, speaker: LiveTranscript.Speaker?) {
         cancelDeliveryWatchdog()
-        guard let hears = whoHearsHere, hears.isOpen else { return }
+        guard let hears = whoHearsHere, hears.isOpen, !hears.who.isEmpty else { return }  // xDive takes its time to think
         pendingVoiceTurn = (words, speaker, speakerFace(speaker?.name), hears.who.count == 1 ? hears.who[0] : nil)
         let timeout = hearsAnswerTimeout
         deliveryWatchdog = Task { @MainActor [weak self] in
@@ -4122,7 +4126,7 @@ final class AppState: ObservableObject {
             (self.pendingVoiceTurn, self.deliveryWatchdog) = (nil, nil)
             let target = turn.listenerID.flatMap { id in self.actors.first { $0.id == id } }
             let busy = target?.atWork == true || target?.activity?.isWorking == true
-            self.hearsTrouble = (turn.listenerID, busy ? .busy : .noAnswer)
+            self.hearsTrouble = turn.listenerID.map { ($0, busy ? .busy : .noAnswer) }
             let missed = target.map { ActiveActors.shortName(for: $0.name) }.map { busy ? "\($0) is busy and didn't get it." : "\($0) didn't answer." } ?? "Nobody got it."
             self.showSpeech(.init(words: turn.words, speaker: turn.speaker, face: turn.face, missed: missed))
             self.showWhoHears()
@@ -4131,7 +4135,7 @@ final class AppState: ObservableObject {
 
     @MainActor private func recordMissedDelivery(problem: String, fallbackWords: String?) {
         let listenerID = chosenHearers.count == 1 ? chosenHearers[0].id : pendingVoiceTurn?.listenerID
-        if listenerID != nil { hearsTrouble = (listenerID, Self.isBusyMessage(problem) ? .busy : .noAnswer) }
+        if let listenerID { hearsTrouble = (listenerID, Self.isBusyMessage(problem) ? .busy : .noAnswer) }
         let words = pendingVoiceTurn?.words ?? overlay.model.spoken?.words ?? fallbackWords ?? ""
         let face = pendingVoiceTurn?.face ?? overlay.model.spoken?.face ?? speakerFace(activeSpeakerName)
         showSpeech(.init(words: words, speaker: pendingVoiceTurn?.speaker, face: face, missed: problem))

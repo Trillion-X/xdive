@@ -77,7 +77,8 @@ private struct LiveCursorView: View {
                 StretchyPointingArmView(geometry: arm.offset(dx: -screen.minX, dy: -screen.minY), accent: look.cursorColour(cursor.colour), actorLabel: cursor.name)
                     .frame(width: screen.width, height: screen.height)
             }
-            LiveCursorFigure(cursor: cursor, model: model, chosen: chosen)
+            let hears = cursor.id == model.hearsCursorID ? model.hears : nil
+            LiveCursorFigure(cursor: cursor, model: model, hears: hears, spoken: hears != nil ? model.spoken : nil, chosen: chosen)
                 .transformEffect(PointerShape.pulled(to: place.pull, size: cursor.size))
                 .offset(x: place.tip.x - screen.minX, y: place.tip.y - screen.minY)
                 .acknowledge(place.contact, at: place.tip, on: screen)
@@ -111,7 +112,10 @@ struct BesideMenus: Shape {
 /// What one cursor looks like. It draws around its own tip.
 struct LiveCursorFigure: View {
     @ObservedObject var cursor: LiveCursor
+    /// Only for what a press does and for the sound. What it shows comes as a value, or it would go on showing the old one.
     var model: BuddyModel? = nil
+    var hears: BuddyModel.Hears?
+    var spoken: BuddyModel.Speech?
     var chosen = false
 
     @Environment(\.macLook) private var look
@@ -119,8 +123,6 @@ struct LiveCursorFigure: View {
     var body: some View {
         let card = look.rows(CursorLook.self).sized(cursor.size).card
         let colour = look.cursorColour(cursor.colour)
-        let hears = (model?.hearsCursorID == cursor.id || cursor.isHearing) ? model?.hears : nil
-        let spoken = hears != nil ? model?.spoken : nil
         let open = cursor.open || chosen || hears != nil
         // Which program it lives in is said with its name. Closed there is only its face, on its own.
         let face = ActorIdentityStack(actorId: cursor.name, size: card.face, status: cursor.status,

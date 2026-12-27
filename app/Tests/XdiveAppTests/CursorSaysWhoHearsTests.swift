@@ -258,6 +258,54 @@ import Testing
         #expect(model.hears?.reach == .noAnswer && model.hears?.onCursor == "Not answering")
     }
 
+    @Test func whatXdiveTookCareOfItselfIsNoMissedSentence() async throws {
+        let stage = Stage()
+        let state = stage.state, model = state.overlay.model
+        state.hearsAnswerTimeout = .milliseconds(60)
+        for done in ["coordinator:done", "coordinator:silent_ack"] {
+            stage.userSays("Quiet mode")
+            state.handleCoordinatorActivityEvent(type: done, payload: [:])
+            try await Task.sleep(for: .milliseconds(120))
+            #expect(model.hears?.reach == .open && model.spoken?.missed == nil, "\(done)")
+        }
+    }
+
+    @Test func troubleEndsWithTheMicrophone() async throws {
+        let stage = Stage()
+        let state = stage.state, model = state.overlay.model
+        stage.userSays("Check the build")
+        stage.deliver(ok: false, error: "xDive can't wake it.")
+        #expect(model.hears?.reach == .busy)
+        state.setMicMuted(true)
+        state.showWhoHears()
+        state.setMicMuted(false)
+        state.showWhoHears()
+        #expect(model.hears?.reach == .open)
+    }
+
+    /// What stands on the cursor, read off the picture: it changes with the model although the cursor stays the same.
+    @Test func theCursorShowsWhatIsTrueNow() async throws {
+        let stage = Stage()
+        let model = stage.state.overlay.model, cursors = stage.state.overlay.cursors
+        let ada = try #require(cursors.all.first { $0.id == model.hearsCursorID }), screen = try #require(ada.screen)
+        let host = NSHostingView(rootView: LiveCursorsView(cursors: cursors, talk: ActorHoverGlanceState(), model: model, screen: screen))
+        host.frame = CGRect(origin: .zero, size: screen.size)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        try await withAScreenReader {
+            func said() async throws -> String {
+                try await Task.sleep(for: .milliseconds(200))
+                host.layoutSubtreeIfNeeded()
+                return labels(in: host).joined(separator: " | ")
+            }
+            #expect(try await said().contains("Hears you"))
+            stage.state.setMicMuted(true)
+            stage.state.showWhoHears()
+            #expect(try await !said().contains("Hears you"))
+        }
+    }
+
     /// Point 4: Name + activity + hearing status fit on one line, nothing jumps when words change, and all four edges stay on screen.
     @Test func point4_nameAndActivityFitOneLineWithoutJumpingAndStayReadableAtAllFourEdges() throws {
         let stage = Stage()
@@ -272,7 +320,7 @@ import Testing
             for reach in [BuddyModel.Hears.Reach.open, .busy, .noAnswer, .closed] {
                 model.hears = .init(who: ["ada"], words: "Ada", reach: reach)
                 state.overlay.syncHearsPlace()
-                let card = LiveCursorFigure(cursor: ada, model: model)
+                let card = LiveCursorFigure(cursor: ada, model: model, hears: model.hears, spoken: model.spoken)
                     .environment(\.macLook, MacLook.current)
                     .environment(\.livingAvatarStatic, true)
                 let host = NSHostingController(rootView: card)
