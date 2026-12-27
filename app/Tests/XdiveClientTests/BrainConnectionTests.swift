@@ -19,7 +19,8 @@ import Testing
         }
         listener.start(queue: .global())
         for _ in 0..<1000 where (listener.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(5)) }
-        return (listener, try #require(URL(string: "ws://127.0.0.1:\(try #require(listener.port).rawValue)/v1/session")))
+        let port = try #require(listener.port).rawValue
+        return (listener, try #require(URL(string: "ws://127.0.0.1:\(port)/v1/session")))
     }
 
     @Test(.timeLimit(.minutes(1))) func aServiceThatNoLongerAnswersCountsAsGone() async throws {
