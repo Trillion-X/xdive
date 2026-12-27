@@ -995,10 +995,11 @@ public final class SoundPlayer: ObservableObject {
     }
 
     /// Copies the samples into a buffer at their own rate, through the cache.
-    private func makeBuffer(_ samples: SoundSamples, cacheKey: String) -> AVAudioPCMBuffer? {
+    private func makeBuffer(_ makeSamples: @autoclosure () -> SoundSamples, cacheKey: String) -> AVAudioPCMBuffer? {
         if let cached = decodedBufferCache[cacheKey] {
             return cached
         }
+        let samples = makeSamples()
         guard samples.frameCount > 0,
               let format = AVAudioFormat(standardFormatWithSampleRate: Double(samples.sampleRate), channels: AVAudioChannelCount(samples.channels.count)),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.frameCount)),
