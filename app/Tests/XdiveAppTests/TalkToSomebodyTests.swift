@@ -394,7 +394,9 @@ import Testing
             }
             if let key { list.press(ai: key) }
             desk.connects()
-            for _ in 0 ..< 100 where !isAsked && key == nil { try await Task.sleep(for: .milliseconds(10)) }
+            // On a busy Mac it takes a while until the app has asked and has done something with the answer.
+            func isThere() -> Bool { key != nil || picked == ["nobody"] ? !told.isEmpty : isAsked && (picked.isEmpty || !list.picked.isEmpty) }
+            for _ in 0 ..< 1000 where !isThere() { try await Task.sleep(for: .milliseconds(10)) }
             try await Task.sleep(for: .milliseconds(50))
             return (list, told)
         }
