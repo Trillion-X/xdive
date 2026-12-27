@@ -996,6 +996,21 @@ extension ActorListScrollTests {
         #expect(order(stage) == after)
     }
 
+    @Test(arguments: [false, true]) func underALongListTheLineIsStillThere(_ dark: Bool) async throws {
+        let side = dark ? "dark" : "light"
+        let stage = try await Stage(Made.ais(40), dark: dark) { twoGroups($0) }
+        defer { stage.close() }
+        let height = stage.window.frame.height
+        let to = try await stage.carry("g100", to: "g101")
+        try await stage.wait(900)
+        try stage.picture("long-into-a-group-\(side)")
+        #expect(stage.list.landing != nil && stage.window.frame.height == height, "the list gives way, the menu stays as tall")
+        try await stage.letGo(to)
+        try await stage.wait(700)
+        try stage.picture("long-went-in-\(side)")
+        #expect(stage.list.lastStep != nil && stage.window.frame.height <= height)
+    }
+
     @Test func commandZIsForWhatIsNewest() throws {
         let panel = PopoverPanel(contentRect: CGRect(x: 0, y: 0, width: 200, height: 80), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
