@@ -21,6 +21,10 @@
       "part_of": "screen:xdive/pane-shortcuts"
     },
     {
+      "symbol": "CompanyPromptBar",
+      "part_of": "screen:xdive/moment-maker"
+    },
+    {
       "symbol": "MomentSongsBar",
       "part_of": "screen:xdive/moment-maker"
     },
@@ -269,7 +273,7 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
-      "symbol": "HearersFaces",
+      "symbol": "HearingBar",
       "part_of": "screen:xdive/screen-overlay"
     },
     {
