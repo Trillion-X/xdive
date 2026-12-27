@@ -328,7 +328,8 @@ final class VoiceStackStore: ObservableObject {
         return await pick.value
     }
 
-    func registerCustomEngine(kind: String, id: String, label: String, baseURL: String, model: String) async -> Bool {
+    func registerCustomEngine(kind: String, label: String, baseURL: String, model: String) async -> Bool {
+        let id = "own-" + label.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
         let said = ["base_url": baseURL, "model": model].mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.value.isEmpty }
         return await register(["kind": kind, "id": id, "label": label, "select": true].merging(said) { $1 })
     }
@@ -654,9 +655,8 @@ struct VoiceStackSettingsSection: View {
     private func addEngine() {
         guard canAdd else { return }
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let id = "own-" + label.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
         Task {
-            guard await store.registerCustomEngine(kind: kind, id: id, label: label, baseURL: address, model: model) else { return }
+            guard await store.registerCustomEngine(kind: kind, label: label, baseURL: address, model: model) else { return }
             (isAdding, name, address, model) = (false, "", "", "")
         }
     }

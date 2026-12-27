@@ -769,6 +769,60 @@ mod tests {
     }
 
     #[test]
+    fn bringing_servers_keeps_every_original_without_replacing_earlier_copies() {
+        let config = settings(&format!("originals-{}", crate::state::now_epoch_ms()), &[]);
+        let own = custom_voice_engines_path_for(&config);
+        let listed = own.with_file_name("byo-models.json");
+        let address = "http://127.0.0.1:9/v1";
+        let engines = json!({ "voice_engines": [
+            { "id": "old", "wire_dialect": "local_cascade_inproc", "base_url": address, "model": "not picked" }
+        ] });
+        let models = json!([
+            { "id": "one", "base_url": address, "model_id": "a" },
+            { "id": "two", "base_url": address, "model_id": "b" }
+        ]);
+        let originals = [
+            (&own, engines.to_string()),
+            (&config, " { \"tts_voice\": \"v\" }\n".to_string()),
+            (&listed, models.to_string()),
+        ];
+        for (path, text) in &originals {
+            std::fs::write(path, text).unwrap();
+            std::fs::write(path.with_extension("json.before"), "earlier").unwrap();
+        }
+        bring_earlier_servers(&config);
+        bring_earlier_servers(&config);
+        assert!(!listed.exists());
+        let now = read_custom_voice_engines_overlay(&own);
+        assert_eq!(now["makers"].as_array().unwrap().len(), 1);
+        assert_eq!(now["voice_engines"], json!([]));
+        for (path, text) in originals {
+            let copy = |ext| std::fs::read_to_string(path.with_extension(ext)).unwrap();
+            assert_eq!(copy("json.before"), "earlier");
+            assert_eq!(copy("json.before-2"), text);
+            assert!(!path.with_extension("json.before-3").exists());
+        }
+    }
+
+    #[test]
+    fn no_server_moves_if_one_original_cannot_be_copied() {
+        // The name fits, but adding ".before" would take it past the limit of 255.
+        let name = format!("voice.{}", "x".repeat(245));
+        let config = settings("cannot-copy", &[]).with_file_name(name);
+        let own = custom_voice_engines_path_for(&config);
+        let listed = own.with_file_name("byo-models.json");
+        let before = std::fs::read(&own).unwrap();
+        let voice = r#"{"base_url":"http://127.0.0.1:9/v1","model":"a"}"#;
+        std::fs::write(&config, voice).unwrap();
+        std::fs::write(&listed, "[]").unwrap();
+        bring_earlier_servers(&config);
+        assert_eq!(std::fs::read(&own).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), voice);
+        assert_eq!(std::fs::read_to_string(&listed).unwrap(), "[]");
+        assert!(!own.with_extension("json.before").exists());
+    }
+
+    #[test]
     fn interrupted_migration_keeps_the_original_engine_until_the_choice_is_saved() {
         let config = settings("interrupted", &[]);
         let own = custom_voice_engines_path_for(&config);

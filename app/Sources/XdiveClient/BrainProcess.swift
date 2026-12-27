@@ -145,9 +145,14 @@ public final class BrainProcess {
 
     /// Only for an occupied local endpoint, on the launch queue. With more than one possible owner, name none.
     static func listenerName(port: Int) -> String? {
-        let process = Process(), output = Pipe()
+        let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
         process.arguments = ["-nP", "+c", "0", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fc"]
+        return listenerName(from: process)
+    }
+
+    static func listenerName(from process: Process) -> String? {
+        let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.environment = [:]

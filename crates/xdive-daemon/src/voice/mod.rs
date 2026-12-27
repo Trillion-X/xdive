@@ -1622,6 +1622,43 @@ mod voice_stack_tests {
     }
 
     #[test]
+    fn both_writers_keep_unreadable_settings_before_replacing_them() {
+        let stamp = crate::state::now_epoch_ms();
+        let dir = std::env::temp_dir().join(format!("voice-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("voice-config.json");
+        let own = custom_voice_engines_path_for(&config);
+        for path in [&config, &own] {
+            let save = || {
+                let doc = json!({ "saved": true });
+                if path == &config {
+                    merge_coordinator_config_at(path, doc.as_object().unwrap()).map(|_| ())
+                } else {
+                    write_custom_voice_engines_overlay(path, &doc)
+                }
+            };
+            let first = path.with_extension("json.unreadable-1");
+            save().unwrap();
+            save().unwrap();
+            assert!(!first.exists(), "missing and valid settings need no copy");
+            fs::write(&first, "earlier").unwrap();
+            for (i, bytes) in [b"{".as_slice(), b"[1]", b"\xff"].into_iter().enumerate() {
+                fs::write(path, bytes).unwrap();
+                save().unwrap();
+                let copy = path.with_extension(format!("json.unreadable-{}", i + 2));
+                assert_eq!(fs::read(copy).unwrap(), bytes);
+                assert_eq!(read_coordinator_config_at(path)["saved"], true);
+            }
+            assert_eq!(fs::read_to_string(first).unwrap(), "earlier");
+            fs::remove_file(path).unwrap();
+            std::os::unix::fs::symlink("missing-target", path).unwrap();
+            assert!(save().is_err(), "an unreadable link is not an absent file");
+            assert!(path.is_symlink() && !path.exists());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn concurrent_server_edits_preserve_each_other_and_unrelated_files() {
         let rt = &test_runtime("edits");
         let own = custom_voice_engines_path_for(&rt.config_path);

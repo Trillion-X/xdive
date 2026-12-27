@@ -38,6 +38,10 @@ struct ThinksWith: Decodable, Equatable {
         var why: String?
         /// The person had turned it off in an earlier version.
         var is_off: Bool?
+
+        func keyToDelete(remaining: [Own]) -> String? {
+            BrainLaunch.keyAccount(ofServer: id)
+        }
     }
 
     var active: Picked
@@ -160,7 +164,9 @@ struct ThinksWithSection: View {
                                 let words = BigQuestionWords("Remove \(server.label)?", text: server.has_key == true ? "Its key goes from your Keychain, too." : nil, press: "Remove", later: "Keep it", takesAway: true)
                                 guard await BigQuestionWindow.ask(words, over: NSApp.keyWindow, thing: { BigQuestionThing.symbol("server.rack") }).answer == .press,
                                       await $0.removeServer(server.id) else { return }
-                                KeychainStore.delete(account: BrainLaunch.keyAccount(ofServer: server.id))
+                                if let account = server.keyToDelete(remaining: $0.thinkers?.own ?? []) {
+                                    KeychainStore.delete(account: account)
+                                }
                             }
                         }
                     }
