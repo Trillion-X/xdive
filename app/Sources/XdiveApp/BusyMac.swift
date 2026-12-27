@@ -27,7 +27,7 @@ import XdiveCore
 
     private var started = false
     private var asleep: Set<String> = []  // The screen, the lock and the session each have their own say.
-    typealias Activity = (inputs: [(pid: Int32, bundle: String)], display: Bool)
+    typealias Activity = (inputs: [(pid: Int32, bundle: String)], capturesAudio: Bool)
     var activity: (() -> Activity)?
 
     init(rows: Rows = Rows()) { self.rows = rows }
@@ -87,11 +87,11 @@ import XdiveCore
 
     func sample() {
         guard let activity else { return }
-        let (inputs, display) = activity()
+        let (inputs, capturesAudio) = activity()
         let others = inputs.filter { $0.pid != ProcessInfo.processInfo.processIdentifier }
         let call = { (id: String) in self.rows.calls.contains { id.hasPrefix($0) } }
         set("call", others.contains { call($0.bundle) })
-        set("recording", display || others.contains { !call($0.bundle) })
+        set("recording", capturesAudio || others.contains { !call($0.bundle) })
     }
 
     private static func currentActivity() -> Activity {
@@ -101,12 +101,15 @@ import XdiveCore
                   let pid = read(program, kAudioProcessPropertyPID).first else { return nil }
             return (Int32(bitPattern: pid), bundle(of: program))
         }
-        // Exclusive display capture is separate from this app's nonexclusive ScreenCaptureKit streams.
-        let display = NSScreen.screens.contains { screen in
-            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
-            return CGDisplayIsCaptured(id.uint32Value) != 0
+        // xDive uses ScreenCaptureKit without audio and creates no system audio taps.
+        // Core Audio exposes public taps. A video-only stream has no equivalent public list.
+        let capturesAudio: Bool
+        if #available(macOS 14.2, *) {
+            capturesAudio = !read(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyTapList).isEmpty
+        } else {
+            capturesAudio = false
         }
-        return (inputs, display)
+        return (inputs, capturesAudio)
     }
 
     func stopSampling() {

@@ -517,11 +517,11 @@ enum Surprises: String, CaseIterable {
             let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
                 MainActor.assumeIsolated {
                     guard let self else { return timer.invalidate() }
-                    let ids = app.sounds.ids
-                    held = held.filter { ids.contains($0.key) }
-                    guard needsSound else { return watchSound(false) }
-                    app.busy.sample()
-                    levelSounds()
+                    let ids = self.app.sounds.ids
+                    self.held = self.held.filter { ids.contains($0.key) }
+                    guard self.needsSound else { return self.watchSound(false) }
+                    self.app.busy.sample()
+                    self.levelSounds()
                 }
             }
             sampling = timer
