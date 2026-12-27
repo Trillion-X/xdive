@@ -17,16 +17,75 @@ public final class VideoDecoders: NSObject, RTCVideoDecoderFactory, @unchecked S
 /// WebRTC calls it from one thread at a time.
 private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable {
     private static let mostInWork = 4
-    private final class Slot: @unchecked Sendable { var active = true }
+
+    /// Decode backpressure and recovery bookkeeping; `lock` is never held across callbacks or VideoToolbox calls.
+    fileprivate final class Gate: @unchecked Sendable {
+        final class Ticket: @unchecked Sendable {
+            fileprivate let generation: UInt64
+            fileprivate let keyEpoch: UInt64
+            fileprivate var active = true
+            fileprivate init(generation: UInt64, keyEpoch: UInt64) {
+                self.generation = generation
+                self.keyEpoch = keyEpoch
+            }
+        }
+
+        private let limit: Int
+        fileprivate let lock = NSLock()
+        fileprivate var isBroken = false
+        fileprivate var inWork = 0
+        private var generation: UInt64 = 0
+        private var keyEpoch: UInt64 = 0
+
+        init(limit: Int = HEVCDecoder.mostInWork) { self.limit = limit }
+
+        func canAccept(isKey: Bool) -> Bool {
+            lock.withLock {
+                if inWork >= limit {
+                    isBroken = true
+                    return false
+                }
+                return !isBroken || isKey
+            }
+        }
+
+        func begin(isKey: Bool) -> Ticket {
+            lock.withLock {
+                inWork += 1
+                if isKey {
+                    isBroken = false
+                    keyEpoch &+= 1
+                }
+                return Ticket(generation: generation, keyEpoch: keyEpoch)
+            }
+        }
+
+        func finish(_ ticket: Ticket, failed: Bool) {
+            lock.withLock {
+                guard ticket.active else { return }
+                ticket.active = false
+                guard generation == ticket.generation else { return }
+                if inWork > 0 { inWork -= 1 }
+                if failed, keyEpoch == ticket.keyEpoch { isBroken = true }
+            }
+        }
+
+        func endSession() {
+            lock.withLock {
+                generation &+= 1
+                inWork = 0
+            }
+        }
+
+        func reset() {
+            lock.withLock { isBroken = false }
+        }
+    }
 
     /// Held while a picture is handed over, so none comes after `release`.
     private let handing = NSLock()
     private var callback: RTCVideoDecoderCallback?
-    /// Guards decode backpressure and recovery state; never held across `callback` or VideoToolbox calls.
-    private let state = NSLock()
-    private var isBroken = false
-    private var inWork = 0
-    private var generation: UInt64 = 0
+    fileprivate let gate = Gate()
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
     /// What a decoder has to know before the first picture, as it came.
@@ -39,7 +98,7 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
     func release() -> Int {
         handing.withLock { callback = nil }
         end()
-        state.withLock { isBroken = false }
+        gate.reset()
         known = []
         return 0
     }
@@ -48,24 +107,14 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
         guard let session else { return }
         VTDecompressionSessionWaitForAsynchronousFrames(session)
         VTDecompressionSessionInvalidate(session)
-        state.withLock {
-            generation &+= 1
-            inWork = 0
-        }
+        gate.endSession()
         (self.session, format) = (nil, nil)
     }
 
     /// Not 0: WebRTC asks for a key picture.
     func decode(_ image: RTCEncodedImage, missingFrames: Bool, codecSpecificInfo info: (any RTCCodecSpecificInfo)?, renderTimeMs: Int64) -> Int {
         let isKey = image.frameType == .videoFrameKey
-        let blocked = state.withLock { () -> Bool in
-            if inWork >= Self.mostInWork {
-                isBroken = true
-                return true
-            }
-            return isBroken && !isKey
-        }
-        if blocked { return -1 }
+        guard gate.canAccept(isKey: isKey) else { return -1 }
         let parts = Self.parts(of: image.buffer), news = parts.filter { (32...34).contains(Self.kind($0)) }
         if !news.isEmpty, news != known {
             end()
@@ -74,25 +123,11 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
         if session == nil, !start() { return -1 }
         guard let session, let format, let sample = Self.sample(parts.filter { !(32...34).contains(Self.kind($0)) }, format) else { return -1 }
         let (stamp, at, rotation) = (Int32(bitPattern: image.timeStamp), image.captureTimeMs * 1_000_000, image.rotation)
-        let slot = Slot()
-        let ticket = state.withLock { () -> UInt64 in
-            inWork += 1
-            if isKey { isBroken = false }
-            return generation
-        }
-        let finish: @Sendable (Bool) -> Void = { [weak self] failed in
-            guard let self else { return }
-            self.state.withLock {
-                if failed { self.isBroken = true }
-                guard slot.active else { return }
-                slot.active = false
-                if self.generation == ticket, self.inWork > 0 { self.inWork -= 1 }
-            }
-        }
+        let ticket = gate.begin(isKey: isKey)
         let error = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression, ._1xRealTimePlayback], infoFlagsOut: nil) { [weak self] error, _, picture, _, _ in
             guard let self else { return }
             var failed = false
-            defer { finish(failed) }
+            defer { self.gate.finish(ticket, failed: failed) }
             self.handing.withLock {
                 guard error == noErr, let picture else { failed = true; return }
                 let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: picture), rotation: rotation, timeStampNs: at)
@@ -101,7 +136,7 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
             }
         }
         if error != noErr {
-            finish(true)
+            gate.finish(ticket, failed: true)
             return -1
         }
         return 0
