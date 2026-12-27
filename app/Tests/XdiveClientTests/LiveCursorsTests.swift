@@ -68,7 +68,9 @@ extension Trait where Self == HeldMotion {
         @MainActor subscript(_ name: String) -> LiveCursor? { cursors.shown.first { $0.id == "chat-\(name)" } }
         /// That AI really does something on the screen.
         @MainActor func act(_ name: String, _ x: CGFloat, _ y: CGFloat, _ what: String = "clicks") {
-            cursors.act(what, at: CGPoint(x: x, y: y), by: "chat-\(name)", now: now)
+            let id = "chat-" + name
+            _ = cursors.aim(id, at: CGPoint(x: x, y: y), touching: true, now: now)
+            _ = cursors.receipt(id, move: what, refusal: nil, now: now)
         }
         /// Your pointer goes to the middle of its face and stays there until it takes your click.
         @MainActor func rest(on cursor: LiveCursor) {
@@ -230,8 +232,10 @@ extension Trait where Self == HeldMotion {
             #expect(ada.face?.run == run, "more of the same is no news")
         }
         #expect(ada.arrow == nil && ada.clicks == 0)
-        day.act("Ada", 400, 300)
+        #expect(day.cursors.aim(ada.id, at: CGPoint(x: 400, y: 300), touching: false, now: day.now))
+        day.pass(1)
         #expect(ada.clicks == 0, "it is on its way")
+        day.act("Ada", 400, 300)
         day.pass(1.5)
         #expect(ada.clicks == 1 && ada.arrow?.motion == "press" && ada.word == "Clicking")
         day.pass(9)
@@ -893,15 +897,17 @@ extension Trait where Self == HeldMotion {
         #expect(ada.place.tip == CGPoint(x: 400, y: 300) && ada.clicks == 1)
         #expect(day["Neon"]?.place.tip.x == 1008 && day["Neon"]?.clicks == 0)
         // It types there, without a place of its own to go to. Each thing is seen after the other.
-        for _ in 0 ..< 2 { day.cursors.act("types", at: nil, by: "present:Ada", now: day.now) }
+        #expect(day.cursors.receipt("present:Ada", move: "types", refusal: nil, now: day.now))
         day.pass(1.0 / 60)
         let first = try #require(ada.arrow)
-        #expect(first.motion == "strum" && ada.word == "Typing" && ada.place.tip == CGPoint(x: 400, y: 300))
-        day.pass(0.5)
+        #expect(first.motion == "strum")
+        #expect(ada.word == "Typing")
+        #expect(ada.place.tip == CGPoint(x: 400, y: 300))
+        #expect(day.cursors.receipt("present:Ada", move: "types", refusal: nil, now: day.now))
         #expect(ada.arrow?.motion == "strum" && ada.arrow?.run == first.run + 1)
         day.pass(9)
         #expect(ada.place.tip.x == 1008 && ada.clicks == 1, "and home again")
-        #expect(!day.cursors.act("clicks", at: CGPoint(x: 700, y: 700), by: "nobody", now: day.now))
+        #expect(!day.cursors.aim("nobody", at: CGPoint(x: 700, y: 700), touching: true, now: day.now))
         day.pass(4)
         #expect(day.cursors.shown.allSatisfy { $0.place.tip.x == 1008 })
     }
@@ -1502,9 +1508,13 @@ extension Trait where Self == HeldMotion {
         #expect(out == [SharedCursor(id: "chat-Ada", name: "Ada", colour: MacLook.current.cursorHexes[ada.colour], tip: CGPoint(x: 1008, y: 188), state: .working, say: "Using the screen")])
         day.pass(1)
         #expect(out.count == 1, "nothing changed")
+        #expect(day.cursors.aim(ada.id, at: CGPoint(x: 400, y: 300), touching: false, now: day.now))
+        day.pass(0.5)
+        #expect(out.count > 1 && out.last?.did == nil && out.last?.tip != CGPoint(x: 400, y: 300))
         day.act("Ada", 400, 300)
         day.pass(1.5)
-        #expect(out.count > 20 && out.count <= 92 && out.last?.tip == CGPoint(x: 400, y: 300) && out.last?.did == .init(what: "clicks", run: 1))
+        #expect(zip(out, out.dropFirst()).allSatisfy { $0 != $1 })
+        #expect(out.count <= 122 && out.last?.tip == CGPoint(x: 400, y: 300) && out.last?.did == .init(what: "clicks", run: 1))
         // On their screen it clicks too.
         let there = try Day([])
         for cursor in out {

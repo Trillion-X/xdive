@@ -66,6 +66,7 @@ private struct LiveCursorView: View {
             LiveCursorFigure(cursor: cursor, chosen: chosen)
                 .transformEffect(PointerShape.pulled(to: place.pull, size: cursor.size))
                 .offset(x: place.tip.x - screen.minX, y: place.tip.y - screen.minY)
+                .acknowledge(place.contact, at: place.tip, on: screen)
             if let button = cursor.quietFrame {
                 IconButtonDrawing(symbol: cursor.quiet ? "speaker.slash.fill" : "speaker.wave.2.fill",
                                   size: .large, isActive: cursor.quiet, tint: cursor.quiet ? Theme.Palette.cutaway : nil)

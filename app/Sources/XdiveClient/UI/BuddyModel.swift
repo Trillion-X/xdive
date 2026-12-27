@@ -188,6 +188,7 @@ public final class BuddyModel: ObservableObject {
     @Published public var activeSpeakerVerified: Bool = false
     /// Which AIs' cursors you chose to see.
     public let cursorSettings: CursorSettings
+    @Published var contact: CursorContact?
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
     @Published public var confirm: Confirm?
@@ -625,8 +626,9 @@ public final class BuddyModel: ObservableObject {
     /// The previewed line will not run (blocked, declined, timed out, stopped,
     /// or dropped by the brain): end the flight and go back to the pointer,
     /// instead of staying parked on a target nothing acts on. No click press bounce.
-    public func cancelPreview(pointer: CGPoint = Displays.pointer) {
+    public func cancelPreview(pointer location: CGPoint? = nil) {
         guard previewing else { return }
+        let pointer = location ?? Displays.pointer
         previewing = false
         holdUntil = nil
         let home = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
