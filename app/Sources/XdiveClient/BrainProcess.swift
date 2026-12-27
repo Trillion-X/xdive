@@ -1,5 +1,7 @@
+import CryptoKit
 import Darwin
 import Foundation
+import Network
 import XdiveCore
 
 /// Starts the local brain when nothing listens on the brain port, and stops it
@@ -264,31 +266,41 @@ public final class BrainProcess {
     private enum Reply { case healthy, busy, other }
 
     private static func check(host: String, port: Int, timeout: TimeInterval) -> Reply {
-        let h = host.contains(":") ? "[\(host)]" : host
-        guard let url = URL(string: "ws://\(h):\(port)/v1/xdive-probe") else { return .other }
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = timeout
-        config.connectionProxyDictionary = [:]
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-        let task = session.webSocketTask(with: url)
+        guard let number = UInt16(exactly: port), let endpoint = NWEndpoint.Port(rawValue: number),
+              ["127.0.0.1", "localhost", "::1"].contains(host) else { return .other }
+        // URLSession can discard close code 1013. Read the single close frame xDive sends before disconnecting.
+        let line = NWConnection(host: NWEndpoint.Host(host), port: endpoint, using: .tcp)
+        defer { line.cancel() }
+        let key = Data((0..<16).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
+        let authority = host == "::1" ? "[::1]" : host
+        let request = "GET /v1/xdive-probe HTTP/1.1\r\nHost: \(authority):\(port)\r\n"
+            + "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: \(key)\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        let finished = DispatchSemaphore(value: 0)
         let lock = NSLock()
         var answer = Reply.other
-        let finished = DispatchSemaphore(value: 0)
-        task.receive { _ in
-            let reason = task.closeReason.map { String(decoding: $0, as: UTF8.self) }
+        line.start(queue: .global())
+        line.send(content: Data(request.utf8), completion: .idempotent)
+        line.receive(minimumIncompleteLength: 4096, maximumLength: 4096) { data, _, _, _ in
+            defer { finished.signal() }
+            guard let data, let split = data.range(of: Data("\r\n\r\n".utf8)) else { return }
+            let headers = String(decoding: data[..<split.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+            let challenge = Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8)
+            let accept = Data(Insecure.SHA1.hash(data: challenge)).base64EncodedString()
+            guard headers.first?.hasPrefix("HTTP/1.1 101 ") == true,
+                  headers.contains("Sec-WebSocket-Accept: " + accept) else { return }
+            let frame = data[split.upperBound...]
+            guard frame.count >= 4, frame.first == 0x88, frame.dropFirst().first.map(Int.init) == frame.count - 2 else { return }
+            let code = frame.dropFirst(2).prefix(2).reduce(0) { $0 * 256 + Int($1) }
+            let reason = String(decoding: frame.dropFirst(4), as: UTF8.self)
             lock.withLock {
-                switch (task.closeCode.rawValue, reason) {
+                switch (code, reason) {
                 case (1008, "expected /v1/session"): answer = .healthy
                 case (1013, "state unavailable"): answer = .busy
                 default: answer = .other
                 }
             }
-            finished.signal()
         }
-        task.resume()
-        _ = finished.wait(timeout: .now() + timeout)
-        task.cancel()
+        guard finished.wait(timeout: .now() + timeout) == .success else { return .other }
         return lock.withLock { answer }
     }
 
