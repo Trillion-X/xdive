@@ -29,7 +29,7 @@ public final class HeldSounds {
         let speed = AVAudioUnitVarispeed()
         let file: AVAudioFile
         let from: AVAudioFramePosition
-        let loud: Double
+        var loud: Double
         let loops: Bool
         /// How far it plays before it is done, or goes round.
         let end: AVAudioFramePosition
@@ -88,6 +88,13 @@ public final class HeldSounds {
         made += 1
         start(Sound(file: file, from: from, loud: min(1, max(0, loud)), speed: speed, loops: loops, end: end, nth: made), as: id)
         return true
+    }
+
+    /// Updates the loudness of a playing sound without restarting it.
+    public func setLoud(_ id: Int, loud: Double) {
+        guard let sound = playing[id] else { return }
+        sound.loud = min(1, max(0, loud))
+        sound.node.volume = volume(sound)
     }
 
     /// Lets one go: silent within 30 ms.

@@ -37,7 +37,9 @@ import { openSound } from './sound-in-a-page.mjs';
 import { openCore } from '../do-work/moments.mjs';
 
 const query = new URLSearchParams(location.search);
-const hand = navigator.webdriver || query.has('hand');
+// Only use the hand-stepped clock when asked (`?hand`) or when a filmer opens a single `?row=`/`?motions=` under webdriver.
+// Interactive browsing of `show/gallery.html` (even in headless Chromium) must run on the real screen clock.
+const hand = query.has('hand') || (navigator.webdriver && (query.has('row') || query.has('motions')));
 const seed = Number(query.get('seed') ?? 1);
 const desk = document.getElementById('desk');
 const root = document.getElementById('stage');

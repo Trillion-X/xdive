@@ -14,7 +14,6 @@ extension Moments {
     /// The ones of the app. Making them starts nothing: the first answer of the service does.
     static func of(_ state: AppState) -> Moments {
         let engine = SoundFeedbackEngine.shared
-        var voice: (settings: SpeechSettings, speaks: SpeechEngine?)?
         var app = App(
             ask: { [weak state] question, seconds in
                 guard let state else { throw CancellationError() }
@@ -32,13 +31,10 @@ extension Moments {
             return isQuiet ? 0 : engine.volume
         }
         app.speak = { [weak state] words in
-            guard let state else { return }
-            if voice?.settings != state.speechSettings {
-                voice = (state.speechSettings, Speech.make(state.speechSettings) { KeychainStore.read(account: "OPENAI_API_KEY") })
-            }
-            voice?.speaks?.speak(words)
+            guard let state, !state.voiceMuted, state.voiceVolume > 0.001 else { return }
+            Task { _ = try? await state.controlSocketSend(state.controlSocketPath, ["op": "say", "text": words, "speaker_name": "xdive"], 30) }
         }
-        app.hushWords = { voice?.speaks?.stop() }
+        app.hushWords = { [weak state] in state?.stopSpeakingNow() }
         app.cursorPlays = { [weak state] in state?.overlay.cursors.play($0, on: $1) }
         app.drawsYours = { [weak state] in state?.overlay.cursors.yours = $0 ? Self.you : nil }
         app.dressCursors = { [weak state] choices in
@@ -76,6 +72,11 @@ extension Moments {
             // Its own words say why, when there is no link.
             let isCopied = await share.ensureShareLink() && share.copyLink(share.shareLink)
             state?.showOpenInToast(isCopied ? "Link copied. Send it to a friend." : share.statusNote ?? "There is no link right now")
+        }
+        app.hasCompany = { [weak state] in
+            guard let state else { return false }
+            if !state.visibleRoomActors.isEmpty { return true }
+            return state.surfaceShare.engines.contains { !$0.friends.isEmpty }
         }
         app.begin = { [weak state] moments in
             guard let state else { return }
@@ -179,10 +180,29 @@ extension Moments {
     /// The shared host. What only this app has is set in it.
     var host: MomentMakerHost {
         var host = keeper.host
+        // Put Games (with Window snake first) at the top of the place for fun so Snake runs in two presses.
+        let baseFind = host.find
+        host.find = { search in
+            let groups = await baseFind(search)
+            guard case .moments(let words) = search, words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return groups }
+            guard let gamesIdx = groups.firstIndex(where: { $0.id == "games" }) else { return groups }
+            var ordered = groups
+            var games = ordered.remove(at: gamesIdx)
+            games.folded = false
+            ordered.insert(games, at: 0)
+            return ordered
+        }
+        let basePlay = host.play
+        host.play = { [weak self] row, kind in
+            basePlay(row, kind)
+            if let self, let note = Self.companyNote(for: row, hasCompany: app.hasCompany()) {
+                app.note(note)
+            }
+        }
         // What runs is stopped here, at once, and the service hears of it afterwards. The rest is a sound the pointer was on.
         host.stop = { [weak self, soft = host.stop] id in
             guard let self else { return }
-            if id == nil || running.contains(where: { MomentItem(moment: $0.row).id == id }) { stop() } else { soft(id) }
+            if id == nil || running.contains(where: { MomentItem(moment: $0.row).id == id }) || songs.isPlaying { stop() } else { soft(id) }
         }
         host.listen = { [weak self] in await self?.listen() }
         host.film = Self.player.map { player in
@@ -383,21 +403,41 @@ extension AppState {
 
 // MARK: - What is drawn
 
-/// The maker in place of what is under the menu's header. It brings its own distance to the edges.
+/// The place for fun under the menu's header: songs bar on top, games and moments right below.
 struct MakerInMenu: View {
     @ObservedObject var maker: MomentMakerModel
+    var songs: MomentSongPlayer? = nil
     /// The menu, from edge to edge, and the most it may be tall here.
     let width: CGFloat
     let most: CGFloat?
+    @State private var songsExpanded = false
 
     /// The arrow, the menu's upper edge and its header.
     static let above = PopoverView.arrowHeight + 16 + 28
     @MainActor static var tall: CGFloat { above + MacLook.current.rows(MomentMakerLook.self).panel.height }
 
     var body: some View {
-        MomentMakerPanel(model: maker, size: CGSize(width: width, height: min(most ?? Self.tall, Self.tall) - Self.above))
-            .padding(.top, -10)
-            .padding([.horizontal, .bottom], -16)
+        let total = min(most ?? Self.tall, Self.tall) - Self.above
+        let headerHeight: CGFloat = 22
+        let songsHeight: CGFloat = songs == nil ? 0 : (songsExpanded ? 230 : 54)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Games, songs, sounds & effects over your desktop · Esc stops anything")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+            if let songs {
+                MomentSongsBar(player: songs, listOpen: $songsExpanded)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 2)
+            }
+            MomentMakerPanel(model: maker, size: CGSize(width: width, height: max(200, total - headerHeight - songsHeight)))
+        }
+        .padding(.top, -10)
+        .padding([.horizontal, .bottom], -16)
     }
 }
 

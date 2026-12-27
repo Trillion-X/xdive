@@ -364,7 +364,7 @@ struct PopoverView: View {
         makerOpen: Bool = false,
         expandedSectionOpen: Bool,
         customHeight: CGFloat?,
-        listIsTall: Bool
+        listIsTall: Bool = false
     ) -> CGFloat {
         if makerOpen { return min(screenMaxHeight, MakerInMenu.tall) }
         if expandedSectionOpen, let customHeight {
@@ -866,7 +866,7 @@ struct PopoverView: View {
                 if !connectionAlone { header }
 
                 if state.moments.makerOpen {
-                    ScreenOpener.open("screen:xdive/moment-maker") { MakerInMenu(maker: state.moments.maker, width: width ?? activeWidth, most: effectiveMaxHeight) }
+                    ScreenOpener.open("screen:xdive/moment-maker") { MakerInMenu(maker: state.moments.maker, songs: state.moments.songs, width: width ?? activeWidth, most: effectiveMaxHeight) }
                 } else {
                     if !isCutOff { roomToolbarRow }
 
@@ -1323,8 +1323,14 @@ struct PopoverView: View {
                 }
                 .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
 
-                ScreenLookTactileButton(symbol: "party.popper", variant: .subtle, isOpen: state.moments.makerOpen) { state.moments.turnMaker() }
-                    .iconTooltip("Make something happen")
+                ScreenLookTactileButton(
+                    title: "Fun",
+                    symbol: "party.popper",
+                    variant: .subtle,
+                    isOpen: state.moments.makerOpen
+                ) { state.moments.turnMaker() }
+                    .iconTooltip("Fun — games, songs, sounds & effects")
+                    .accessibilityLabel("Fun — games, songs, sounds and effects")
 
                 // Hand / Screen access (unified hover + direct-click popover)
                 ScreenLookTactileButton(symbol: partyDesc.symbol, variant: .subtle, isOpen: handActive, tint: partyTint) {

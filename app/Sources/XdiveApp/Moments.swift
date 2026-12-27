@@ -30,8 +30,13 @@ extension MomentStage: MomentPlayer {
 @MainActor protocol MomentSounds: AnyObject {
     var level: Double { get set }
     func hold(_ id: Int, file: URL, from: Double, loud: Double, speed: Double, loops: Bool, round: Double?) -> Bool
+    func setLoud(_ id: Int, loud: Double)
     func letGo(_ id: Int)
     func letGo()
+}
+
+extension MomentSounds {
+    func setLoud(_ id: Int, loud: Double) {}
 }
 
 extension HeldSounds: MomentSounds {}
@@ -88,6 +93,8 @@ enum Surprises: String, CaseIterable {
         var openMenu: () -> Void = {}
         /// Copies a link that gets somebody into the room.
         var invite: () async -> Void = {}
+        /// True when a friend is in the room or an AI is here to play along.
+        var hasCompany: () -> Bool = { false }
         /// The service answered for the first time: from now on this Mac is listened to.
         var begin: (Moments) -> Void = { _ in }
     }
@@ -121,9 +128,18 @@ enum Surprises: String, CaseIterable {
         }
     }
 
-    // The maker and the wheel (MomentsInTheMenu.swift).
+    // The maker, songs and the wheel (MomentsInTheMenu.swift, MomentSongs.swift).
     var madeMaker: MomentMakerModel?
     lazy var keeper = makeKeeper()
+    lazy var songs = MomentSongPlayer(
+        sounds: app.sounds,
+        levelSounds: { [weak self] in self?.levelSounds() },
+        onChanged: { [weak self] in
+            self?.settle()
+            self?.app.redraw()
+        },
+        loadSongs: { [weak self] in MomentSongPlayer.catalog(rows: Self.rows, tables: self?.app.tables) }
+    )
     var loved: [MomentItem] = []
     var changing: Task<Void, Never>?
     var follows: Set<AnyCancellable> = []
@@ -477,7 +493,7 @@ enum Surprises: String, CaseIterable {
     /// Whether the maker can be in this window. A test has windows of its own.
     var isMenu: (NSWindow?) -> Bool = { $0 is PopoverPanel || $0 is CommandBoxPanel }
 
-    var isOn: Bool { stage?.playing == true || !running.isEmpty || !waiting.isEmpty }
+    var isOn: Bool { stage?.playing == true || !running.isEmpty || !waiting.isEmpty || songs.isPlaying }
 
     /// What came from one friend, at once.
     func take(away keys: [String]) {
@@ -489,6 +505,7 @@ enum Surprises: String, CaseIterable {
 
     private func halt() {
         stage?.stopNow()
+        songs.stop()
         wheel.close()
         // A stage that hangs may forget one, so the sounds are not left to it.
         app.sounds.letGo()
@@ -558,6 +575,7 @@ enum Surprises: String, CaseIterable {
     /// The app closes: once more, and not longer than a second. When a task quits the app nothing can answer meanwhile, and
     /// what was kept up to ten seconds ago counts.
     func appCloses() {
+        songs.stop()
         guard running.contains(where: \.stays) else { return }
         var done = false
         Task {
@@ -580,6 +598,15 @@ enum Surprises: String, CaseIterable {
         guard always || state != toldState else { return }
         toldState = state
         tell("moment:state", ["state": state])
+    }
+
+    /// One plain sentence when someone alone starts a game made for two or more; nil when solo play is supported or company is here.
+    static func companyNote(for row: MomentValue, hasCompany: Bool) -> String? {
+        guard !hasCompany, row["who"] == .words("together") else { return nil }
+        let minPeople = row["people"].list.first?.number.map(Int.init) ?? 1
+        guard minPeople >= 2 else { return nil }
+        let name = row["name"].words ?? row["id"].words ?? "This game"
+        return "\(name) is made for a friend or an AI to play along — invite a friend with Invite above, or add an AI with +."
     }
 
     /// One after the other, in the order they were said.

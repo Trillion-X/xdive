@@ -21,6 +21,10 @@
       "part_of": "screen:xdive/pane-shortcuts"
     },
     {
+      "symbol": "MomentSongsBar",
+      "part_of": "screen:xdive/moment-maker"
+    },
+    {
       "symbol": "FriendAsks",
       "part_of": "screen:xdive/moment-from-a-friend"
     },

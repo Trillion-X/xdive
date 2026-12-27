@@ -78,6 +78,16 @@ final class RoomMessageToastController {
 
     private init() {}
 
+    /// The Mac's own notifications take this much of the upper right corner, and stand above everything.
+    private static let corner: CGFloat = 376
+
+    /// Under the icon, so it is clear who speaks, and never where a notification of the Mac would hide it.
+    static func place(_ size: CGSize, icon: CGRect?, on visible: CGRect) -> CGRect {
+        let free = visible.maxX - corner - size.width
+        let under = icon.flatMap { visible.minX...visible.maxX ~= $0.midX ? $0.midX - size.width / 2 : nil } ?? free
+        return CGRect(x: max(visible.minX, min(under, free)), y: visible.maxY - size.height, width: size.width, height: size.height)
+    }
+
     /// In the upper right corner, where people look for it. The Mac's own notifications stand there too, and above everything: then right under them.
     static func place(_ size: CGSize, under notification: CGRect? = nil, on visible: CGRect) -> CGRect {
         CGRect(x: visible.maxX - size.width, y: min(visible.maxY, notification?.minY ?? visible.maxY) - size.height, width: size.width, height: size.height)
@@ -93,17 +103,6 @@ final class RoomMessageToastController {
             let place = CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height)
             return screen.frame.intersects(place) && place.maxX > screen.frame.midX ? place : nil
         }.min { $0.minY < $1.minY }
-    }
-
-    /// What is left of the screen below a card that hangs there already.
-    static func room(on visible: CGRect, below above: CGRect?) -> CGRect {
-        guard let above, visible.intersects(above) else { return visible }
-        return CGRect(x: visible.minX, y: visible.minY, width: visible.width, height: above.minY - visible.minY)
-    }
-
-    private func frame() -> CGRect {
-        let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        return Self.place(CGSize(width: 368, height: 128), icon: icon(), on: Self.room(on: visible, below: above))
     }
 
     /// Somebody came. Those that come while the card is up are in the same card. A message goes first: the bell lists them all.
