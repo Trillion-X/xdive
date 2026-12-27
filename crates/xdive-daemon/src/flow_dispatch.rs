@@ -882,7 +882,7 @@ pub fn build_trigger_request(req: &Value, default_by: &str) -> (Value, Value) {
         .get("modality")
         .filter(|v| !v.is_null() && v.as_str().map(|s| !s.is_empty()).unwrap_or(true))
         .cloned()
-        .unwrap_or_else(|| json!("voice"));
+        .unwrap_or_else(|| json!("typed"));
     let text = req
         .get("text")
         .filter(|v| !v.is_null())
