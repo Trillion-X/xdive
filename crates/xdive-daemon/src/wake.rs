@@ -2414,27 +2414,49 @@ pub fn app_key_names() -> Vec<String> {
         .split(',').map(str::trim).filter(|name| !name.is_empty()).map(String::from).collect()
 }
 
-/// The key an AI app that comes with xdive asks for on its page in Settings.
-fn key_of(program: &str) -> Option<&'static str> {
-    static KEYS: std::sync::LazyLock<Vec<(String, String)>> = std::sync::LazyLock::new(|| {
-        let list: Value = serde_json::from_str(include_str!("../../../tools/route-model-calls/read-data/agent-harnesses.json")).unwrap_or_default();
-        list["harnesses"].as_array().into_iter().flatten().flat_map(|app| {
-            let key = app["setup"]["methods"].as_array().into_iter().flatten().find_map(|way| way["env_var"].as_str()).unwrap_or_default();
-            app["binaries"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |name| (name.to_string(), key.to_string()))
-        }).filter(|(_, key)| !key.is_empty()).collect()
+fn declared_keys(app: &Value, companies: &[String]) -> HashSet<String> {
+    let companies = if app["all_company_keys"] == true { companies } else { &[] };
+    let methods = app["setup"]["methods"].as_array().into_iter().flatten().filter_map(|way| way["env_var"].as_str());
+    methods.chain(app["api_key_env"].as_str())
+        .chain(companies.iter().map(String::as_str))
+        .filter(|key| key.ends_with("_API_KEY")).map(String::from).collect()
+}
+
+/// Only the bundled catalog can grant access to saved keys.
+fn keys_of(program: &str) -> Option<&'static HashSet<String>> {
+    static KEYS: std::sync::LazyLock<HashMap<String, HashSet<String>>> = std::sync::LazyLock::new(|| {
+        let list: Value = serde_json::from_str(EMBEDDED_HARNESS_CATALOG_JSON).unwrap_or_default();
+        let companies = crate::voice::thinks_with::company_key_names();
+        let mut keys = HashMap::new();
+        for app in list["harnesses"].as_array().into_iter().flatten() {
+            for name in app["binaries"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                keys.insert(name.to_string(), declared_keys(app, &companies));
+            }
+        }
+        keys
     });
-    let name = Path::new(program).file_name()?.to_str()?;
-    KEYS.iter().find(|(binary, _)| binary == name).map(|(_, key)| key.as_str())
+    KEYS.get(Path::new(program).file_name()?.to_str()?)
 }
 
 /// `chosen`: the key the person chose for a command of their own, empty for none.
 pub(crate) fn harness_command(argv: &[String], chosen: Option<&str>) -> Command {
-    let allowed = chosen.or_else(|| key_of(&argv[0]));
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    for name in app_key_names() {
-        if name.to_ascii_uppercase().ends_with("_API_KEY") && Some(name.as_str()) != allowed {
-            cmd.env_remove(name);
+    let declared = keys_of(&argv[0]);
+    if chosen.is_some() || declared.is_some() {
+        for (name, _) in env::vars_os() {
+            let allowed = match chosen {
+                Some(key) => name.to_str() == Some(key),
+                None => name.to_str().is_some_and(|key| declared.is_some_and(|keys| keys.contains(key))),
+            };
+            if !allowed && name.as_encoded_bytes().to_ascii_uppercase().ends_with(b"_API_KEY") {
+                cmd.env_remove(name);
+            }
+        }
+    } else {
+        // Other subprocesses keep the shell environment, without keys supplied by the app.
+        for name in app_key_names() {
+            if name.to_ascii_uppercase().ends_with("_API_KEY") { cmd.env_remove(name); }
         }
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -2598,19 +2620,27 @@ mod tests {
 
     #[test]
     fn an_ai_app_gets_the_key_it_asks_for_and_no_other() {
-        assert_eq!(["/opt/homebrew/bin/codex", "claude", "/bin/sh"].map(key_of), [Some("OPENAI_API_KEY"), Some("ANTHROPIC_API_KEY"), None]);
+        assert_eq!(keys_of("/opt/homebrew/bin/codex").unwrap(), &HashSet::from(["OPENAI_API_KEY".to_string()]));
+        assert_eq!(keys_of("claude").unwrap(), &HashSet::from(["ANTHROPIC_API_KEY".to_string()]));
+        assert!(keys_of("/bin/sh").is_none());
     }
 
     #[test]
     fn the_address_is_not_a_key_and_gemini_has_a_key_too() {
-        assert_eq!(key_of("harnessrouter"), Some("HARNESSROUTER_API_KEY"));
-        assert_eq!(key_of("gemini"), Some("GEMINI_API_KEY"));
+        assert_eq!(keys_of("harnessrouter").unwrap(), &HashSet::from(["HARNESSROUTER_API_KEY".to_string()]));
+        assert_eq!(keys_of("gemini").unwrap(), &HashSet::from(["GEMINI_API_KEY".to_string()]));
+        let app = json!({"setup":{"methods":[{"env_var":"URL"}, {"env_var":"A_API_KEY"}, {"env_var":"B_API_KEY"}]}});
+        assert_eq!(declared_keys(&app, &[]), HashSet::from(["A_API_KEY".into(), "B_API_KEY".into()]));
     }
 
     #[test]
     fn an_app_that_works_with_many_companies_gets_their_keys() {
         for app in ["aider", "goose", "opencode", "pi", "hermes"] {
-            assert!(key_of(app).is_some(), "{app}");
+            let keys = keys_of(app).unwrap();
+            for key in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "MISTRAL_API_KEY"] {
+                assert!(keys.contains(key), "{app} needs {key}");
+            }
+            assert!(!keys.contains("DEEPGRAM_API_KEY") && !keys.contains("HARNESSROUTER_API_KEY"));
         }
     }
 

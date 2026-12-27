@@ -1222,6 +1222,7 @@
     },
     {
       "id": "opencode",
+      "all_company_keys": true,
       "name": "OpenCode",
       "provider": "opencode",
       "harness_kind": "turn",
@@ -1387,6 +1388,7 @@
     },
     {
       "id": "pi",
+      "all_company_keys": true,
       "name": "Pi",
       "provider": "pi",
       "harness_kind": "turn",
@@ -1482,6 +1484,7 @@
     },
     {
       "id": "hermes",
+      "all_company_keys": true,
       "name": "Hermes",
       "provider": "hermes",
       "harness_kind": "turn",
@@ -2241,6 +2244,7 @@
     },
     {
       "id": "aider",
+      "all_company_keys": true,
       "name": "Aider",
       "provider": "aider",
       "harness_kind": "turn",
@@ -2310,6 +2314,7 @@
     },
     {
       "id": "goose",
+      "all_company_keys": true,
       "name": "Goose",
       "provider": "goose",
       "harness_kind": "turn",
@@ -2657,6 +2662,12 @@
             "kind": "mcp_attach",
             "mcp_harness_id": "gemini-cli",
             "config_path": "~/.gemini/settings.json"
+          },
+          {
+            "kind": "api_key",
+            "env_var": "GEMINI_API_KEY",
+            "provider": "gemini",
+            "label": "Gemini API Key (optional)"
           }
         ]
       },

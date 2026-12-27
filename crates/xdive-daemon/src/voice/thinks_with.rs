@@ -396,6 +396,13 @@ fn offers(makers: Vec<Maker>, pick: Option<&str>) -> Vec<Value> {
         .collect()
 }
 
+pub(crate) fn company_key_names() -> Vec<String> {
+    let known: Value = serde_json::from_str(MAKERS).unwrap_or_default();
+    known["vendors"].as_object().into_iter().flatten()
+        .filter(|(_, row)| row["chat_path"].is_string())
+        .flat_map(|(_, row)| words(&row["key_env"])).collect()
+}
+
 /// What people call the company behind one of our makers. None for one we have no row of.
 pub fn company(id: &str) -> Option<String> {
     let known: Value = serde_json::from_str(MAKERS).unwrap_or_default();
