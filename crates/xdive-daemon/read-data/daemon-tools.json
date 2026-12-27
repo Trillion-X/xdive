@@ -514,42 +514,17 @@
       "id": "xdive_surface_share",
       "daemon_op": "surface_share",
       "mcp_exposed": true,
-      "description": "Opens a shared room for the screens or windows you name, and gives you a link for the one you invite.",
+      "description": "Only the person opens a room in Sharing in xDive. This returns instructions. Use xdive_surface_publish for your own work in an open room.",
       "inputSchema": {
         "type": "object",
-        "properties": {
-          "host_actor": {
-            "type": "string",
-            "description": "Who opens the room, by name."
-          },
-          "peer_actor": {
-            "type": "string",
-            "description": "Who is invited, by name."
-          },
-          "peer_acl": {
-            "type": "string",
-            "enum": [
-              "view",
-              "draw",
-              "control"
-            ],
-            "description": "What they may do: view, draw or control. draw without it."
-          },
-          "surfaces": {
-            "type": "array",
-            "items": {
-              "type": "object"
-            },
-            "description": "The screens or windows to share. Each has surface_id, title and surface_kind."
-          }
-        }
+        "properties": {}
       }
     },
     {
       "id": "xdive_surface_list",
       "daemon_op": "surface_list",
       "mcp_exposed": true,
-      "description": "Shows the shared room: whether it is open, its links, who is invited, what is shared in it and who may do what.",
+      "description": "Shows whether a room is open and which surfaces you can draw on.",
       "inputSchema": {
         "type": "object",
         "properties": {}
@@ -559,7 +534,7 @@
       "id": "xdive_surface_stop",
       "daemon_op": "surface_stop",
       "mcp_exposed": true,
-      "description": "Closes the shared room. Its links stop working and nothing in it is shared any more. stopped is false when none was open.",
+      "description": "Only the person can stop sharing. Ask them to click Stop in Sharing in xDive.",
       "inputSchema": {
         "type": "object",
         "properties": {}
@@ -569,7 +544,7 @@
       "id": "xdive_surface_publish",
       "daemon_op": "surface_publish",
       "mcp_exposed": true,
-      "description": "Adds a screen, a window, a virtual desktop or a camera to the shared room. Open the room first with xdive_surface_share.",
+      "description": "Adds a surface of your own for drawing in a room the person opened. Only the person can start sharing their screen.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -600,7 +575,7 @@
       "id": "xdive_surface_join",
       "daemon_op": "surface_join",
       "mcp_exposed": true,
-      "description": "Makes a link that lets one AI or person into the shared room. Open the room first with xdive_surface_share.",
+      "description": "Only the person can invite someone. Ask them to use Invite in xDive.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -668,7 +643,7 @@
         "properties": {
           "target_type": {
             "type": "string",
-            "description": "What it is for: screen, or surface-room for a shared room. screen without it."
+            "description": "What it is for. Only the person can change access to a shared room."
           },
           "target_id": {
             "type": "string",

@@ -1836,94 +1836,43 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             )
         }
         ("POST", "/v1/surfaces/share") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let Some(obj) = val.as_object() else {
-                return (400, json!({ "ok": false, "error": "body must be a JSON object" }));
-            };
-            match state
-                .surfaces_party()
-                .dispatch_surface_op(state, "surface_share", obj, None)
-            {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
+            (403, json!({"ok":false, "error":"Open a room in Sharing in xDive."}))
         }
         ("POST", "/v1/surfaces/revoke") => {
-            let obj = if req.body.is_empty() {
-                serde_json::Map::new()
-            } else {
-                let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                    return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-                };
-                let Some(m) = val.as_object().cloned() else {
-                    return (400, json!({ "ok": false, "error": "body must be a JSON object" }));
-                };
-                m
-            };
-            let mut resp = match state
-                .surfaces_party()
-                .dispatch_surface_op(state, "surface_revoke", &obj, None)
-            {
-                Ok(v) => v,
-                Err(e) => return (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            };
-            let room_id = resp
-                .get("room_id")
-                .and_then(|v| v.as_str())
-                .or_else(|| obj.get("room_id").and_then(|v| v.as_str()));
-            if let Some(rid) = room_id.filter(|s| !s.trim().is_empty()) {
-                let watch_revoked = state.device_sync().revoke_watch_room(rid);
-                if let Some(m) = resp.as_object_mut() {
-                    m.insert("watch_revoked".to_string(), watch_revoked);
+            // A Watch can disconnect. Only the app closes a shared room.
+            let body = serde_json::from_slice::<Value>(&req.body).unwrap_or(Value::Null);
+            let room = body.get("room_id").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty());
+            if let Some(id) = room {
+                let query = serde_json::Map::from_iter([("room_id".to_string(), json!(id))]);
+                if !state.surfaces_party().shared_surfaces(&query).is_ok_and(|r| r["active"] == false) {
+                    return (403, json!({"ok":false, "error":"Stop sharing in xDive."}));
+                }
+                let watch = state.device_sync().revoke_watch_room(id);
+                if watch["revoked_codes"].as_u64().unwrap_or(0) + watch["revoked_tokens"].as_u64().unwrap_or(0) > 0 {
+                    return (200, json!({"ok":true, "stopped":false, "watch_revoked":watch}));
                 }
             }
-            (200, resp)
+            (403, json!({"ok":false, "error":"Stop sharing in xDive."}))
         }
         ("GET", "/v1/surfaces/routes") => {
-            let mut m = serde_json::Map::new();
-            for (k, v) in &req.query {
-                if v == "true" {
-                    m.insert(k.clone(), Value::Bool(true));
-                } else if v == "false" {
-                    m.insert(k.clone(), Value::Bool(false));
-                } else {
-                    m.insert(k.clone(), Value::String(v.clone()));
+            let mut query = serde_json::Map::new();
+            if let Some(route) = req.query.get("preferred_route_id").or_else(|| req.query.get("route_id")) {
+                if route.trim() == "loopback_this_mac_only" {
+                    query.insert("preferred_route_id".into(), json!(route));
                 }
             }
-            match state
-                .surfaces_party()
-                .dispatch_surface_op(state, "surface_routes", &m, None)
-            {
+            match state.surfaces_party().dispatch_surface_op(state, "surface_routes", &query, None) {
                 Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
         ("GET", "/v1/surfaces/list") => {
-            let mut m = serde_json::Map::new();
-            for (k, v) in &req.query {
-                if v == "true" {
-                    m.insert(k.clone(), Value::Bool(true));
-                } else if v == "false" {
-                    m.insert(k.clone(), Value::Bool(false));
-                } else {
-                    m.insert(k.clone(), Value::String(v.clone()));
-                }
+            let mut query = serde_json::Map::new();
+            if let Some(id) = req.query.get("room_id") {
+                query.insert("room_id".into(), Value::String(id.clone()));
             }
-            match state
-                .surfaces_party()
-                .dispatch_surface_op(state, "surface_list", &m, None)
-            {
-                Ok(mut v) => {
-                    // The keys that open a shared room travel only over the private control socket.
-                    if let Some(room) = v.as_object_mut() {
-                        for key in ["host_token", "e2ee_key", "host_url", "invites"] {
-                            room.remove(key);
-                        }
-                    }
-                    (200, v)
-                }
+            match state.surfaces_party().shared_surfaces(&query) {
+                Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
@@ -2079,6 +2028,14 @@ mod context_http_tests {
             let req = make_req("POST", path, br#"{"custom_origin":"http://127.0.0.1:9","client":"person"}"#.to_vec());
             assert_eq!(route_http(&state, &req).0, 403, "{path}");
         }
+
+        let local = json!({"room_id":"kept", "preferred_route_id":"loopback_this_mac_only"});
+        state.surfaces_party().dispatch_surface_op(&state, "surface_share", local.as_object().unwrap(), None).unwrap();
+        let end = make_req("POST", "/v1/surfaces/revoke", local.to_string().into_bytes());
+        assert_eq!(route_http(&state, &end).0, 403);
+        let (_, listed) = route_http(&state, &make_req("GET", "/v1/surfaces/list", Vec::new()));
+        assert_eq!(listed["room_id"], "kept");
+        assert!(listed["host_token"].is_null() && listed["public_url"].is_null() && listed["e2ee_key"].is_null());
 
         // 2. Cursor handoff POST -> dedupe -> GET with after_seq
         let h1 = serde_json::to_vec(&json!({

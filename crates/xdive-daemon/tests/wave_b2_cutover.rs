@@ -1154,6 +1154,9 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         }
     }));
     assert_eq!(surf_call["result"]["isError"], false);
+    let reply: Value = serde_json::from_str(surf_call["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(reply["shared"], false);
+    assert!(reply["host_token"].is_null());
 
     drop(stdin);
     let status = child.wait().expect("wait mcp child");
