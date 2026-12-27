@@ -2450,7 +2450,7 @@ mod context_http_tests {
         let dir = std::env::temp_dir().join(format!("xvs-{}-{seq}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let voices = |_: &crate::endpoint_cfg::stand_in::Question| (200, br#"{ "voices": ["mine-ann", "mine-ben"] }"#.to_vec());
-        let mine = json!({ "id": "mine", "label": "Mine", "default_base_url": crate::endpoint_cfg::stand_in::server_at("127.0.0.1", voices).0 });
+        let mine = json!({ "id": "mine", "label": "Mine", "by_person": true, "default_base_url": crate::endpoint_cfg::stand_in::server_at("127.0.0.1", voices).0 });
         std::fs::write(dir.join("custom-voice-engines.json"), json!({ "tts_engines": [mine] }).to_string()).unwrap();
         let mut cfg = crate::state::DaemonConfig::default();
         cfg.enable_native_engines = false;
@@ -2513,6 +2513,19 @@ mod context_http_tests {
         let offered: Value = serde_json::from_str(&body).unwrap();
         assert_eq!((code, &offered["active"]["pick"], &offered["own"]), (200, &Value::Null, &json!([])));
         assert!(offered["this_mac"]["name"].is_string() && offered["makers"].is_array(), "{offered}");
+        let server = json!({ "kind": "voice_engine", "id": "near", "base_url": "ws://127.0.0.1:9/live", "wire_dialect": "openai_realtime_ws", "transport_adapter_id": "near-alias", "by_person": true });
+        assert_eq!(raw_http_call(addr, "POST", "/api/voice-stack/register", &[], &server.to_string()).0, 200);
+        let pick = json!({ "voice_engine_id": "near-alias" }).to_string();
+        assert_eq!(raw_http_call(addr, "POST", "/api/voice-stack", &[], &pick).0, 400);
+        assert_eq!(raw_http_call(addr, "POST", "/api/voice/settings", &[], &pick).0, 200);
+        assert_ne!(handle.state().voice_runtime().resolve_voice_engine_entry(None).unwrap()["id"], "near");
+        let owner = format!("Bearer {}", "o".repeat(64));
+        assert_eq!(raw_http_call(addr, "POST", "/api/voice-stack", &[("Authorization", &owner)], &pick).0, 200);
+        assert_eq!(handle.state().voice_runtime().resolve_voice_engine_entry(None).unwrap()["id"], "near");
+        let another = json!({ "kind": "voice_engine", "id": "near-alias", "base_url": "ws://127.0.0.1:10/live", "wire_dialect": "openai_realtime_ws" });
+        assert_eq!(raw_http_call(addr, "POST", "/api/voice-stack/register", &[], &another.to_string()).0, 400);
+        assert_eq!(handle.state().voice_runtime().resolve_voice_engine_entry(None).unwrap()["id"], "near", "a new id cannot take the place of a picked alias");
+
         let away = json!({ "kind": "maker", "id": "mine", "label": "Mine", "base_url": "https://models.example.com/v1" }).to_string();
         let add = |token: &str| raw_http_call(addr, "POST", "/api/voice-stack/register", &[("Authorization", &format!("Bearer {token}"))], &away).0;
         assert_eq!((add("somebody else"), add(&"o".repeat(64))), (400, 200));

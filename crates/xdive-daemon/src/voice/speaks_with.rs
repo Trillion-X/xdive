@@ -640,7 +640,7 @@ pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value, by_pe
     let row = row_of(all, &id).ok_or_else(nobody)?;
     let engine = Engine::of(row, &Value::Null).ok_or_else(nobody)?;
     let leaves = engine.company.is_some();
-    if is_new && !by_person && (leaves || row["requires_explicit_user_pick"] == true) {
+    if is_new && !by_person && (leaves || row["requires_explicit_user_pick"] == true || super::needs_person(row)) {
         let why = if leaves { ", because what xdive says then leaves this Mac" } else { "" };
         return Err(format!("Only the person can pick this one{why}. Ask them to pick it in Settings."));
     }

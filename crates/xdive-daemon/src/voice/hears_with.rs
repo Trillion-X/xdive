@@ -27,6 +27,7 @@ pub struct Engine {
     /// Whose server it is when it isn't on this Mac. It gets everything the person says.
     company: Option<String>,
     ears: Ears,
+    needs_person: bool,
 }
 
 #[derive(Clone)]
@@ -118,6 +119,7 @@ impl Engine {
             name: text(row, "label").unwrap_or_else(|| id.clone()),
             languages: serde_json::from_value(row["languages"].clone()).unwrap_or_default(),
             company: your_server_elsewhere(&address),
+            needs_person: row["by_person"] != true,
             ears: Ears::Server(Server { model: text(row, "model").or(text(usual, "model")), address }),
             id,
         })
@@ -160,7 +162,7 @@ impl Engine {
 /// which never stand in for one of those.
 pub fn everybody(registry: &SttRegistry, own: &Value) -> Vec<Engine> {
     let here = registry.engines().into_iter();
-    let mut all: Vec<Engine> = here.map(|it| Engine { id: it.id, name: it.name, languages: it.languages, company: None, ears: Ears::OnThisMac(it.ears) }).collect();
+    let mut all: Vec<Engine> = here.map(|it| Engine { id: it.id, name: it.name, languages: it.languages, company: None, needs_person: false, ears: Ears::OnThisMac(it.ears) }).collect();
     let usual = registry.own_server();
     for row in own["stt_engines"].as_array().into_iter().flatten().filter(|row| row["enabled"] != false) {
         all.extend(Engine::own(row, &usual).filter(|one| all.iter().all(|other| other.id != one.id)));
@@ -320,6 +322,7 @@ pub fn check(id: &str, all: &[Engine], now: &Now, by_person: bool) -> Result<(),
     if engine.company.is_some() && !by_person {
         return Err("Only the person can pick this one, because what they say then leaves this Mac. Ask them to pick it in Settings.".to_string());
     }
+    if !by_person && engine.needs_person { return Err(super::ONLY_PERSON_PICKS.into()); }
     if let Some(trouble) = engine.missing() {
         return Err(format!("{}.", trouble.words(engine)));
     }
@@ -599,7 +602,7 @@ mod tests {
     fn settings_see_who_can_hear_and_what_the_others_lack() {
         let (url, _) = server_at(HERE, |_| (200, Vec::new()));
         let own = json!([
-            { "id": "mine", "label": "Mine", "base_url": url },
+            { "id": "mine", "label": "Mine", "base_url": url, "by_person": true },
             { "id": "off", "base_url": nobody() },
             { "id": "first", "label": "Not me", "base_url": url },
             { "id": "away", "base_url": url, "enabled": false },
