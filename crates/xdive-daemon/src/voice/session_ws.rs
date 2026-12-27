@@ -1081,11 +1081,9 @@ struct HandsFree {
     said: Option<Instant>,
     /// Since when the microphone is open.
     opened: Instant,
-    /// Since when they and we haven't said anything to each other, when somebody was in the middle of a thought last, and whether anybody has
-    /// said anything at all.
+    /// Since when it has been quiet, and when somebody was last in the middle of a thought.
     quiet: Instant,
     heard: Instant,
-    spoken: bool,
     /// After how much quiet it closes: before anybody of us had a word from them, and later. Never, where the row of the mode has no number.
     closes: [Option<Duration>; 2],
     /// They have switched it off in the middle of a thought, and its end is still on its way.
@@ -1671,12 +1669,7 @@ fn thought_is_over(
         send_envelope(tx, "input.audio.ended", Some(&sess.session_id), started, json!({ "mode": audio_cap.capture_mode() }));
         send_envelope(tx, "live.activity", Some(&sess.session_id), started, json!({ "who": "user", "active": false }));
     }
-    // They opened the microphone themselves, so the first thing they say to an AI that takes turns counts as said with the key held.
-    let mut pressed_to_talk = sess.pressed_to_talk;
-    let said = sess.hands_free.as_mut().and_then(|hands| {
-        pressed_to_talk |= !std::mem::replace(&mut hands.spoken, true) && !audio_cap.is_heard_live();
-        hands.said.take()
-    });
+    let said = sess.hands_free.as_mut().and_then(|hands| hands.said.take());
     spawn_audio_turn_worker(
         Arc::clone(state),
         sess.session_id.clone(),
@@ -1693,7 +1686,7 @@ fn thought_is_over(
         clip_rms,
         words,
         told,
-        pressed_to_talk,
+        sess.pressed_to_talk,
         utt_epoch,
         Arc::clone(&sess.spec_ledger),
         if audio_cap.is_heard_live() { turn_queue.reserve() } else { turn_queue.reserve_to_stay() },
@@ -2640,7 +2633,6 @@ fn handle_text_frame(
                 opened: now,
                 quiet: now,
                 heard: now,
-                spoken: false,
                 closes: [None; 2],
                 lets_go: false,
                 ready: state.voice_runtime().stt_registry().is_ready(),

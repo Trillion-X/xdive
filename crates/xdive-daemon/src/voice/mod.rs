@@ -448,6 +448,11 @@ fn pick_of(list: &str) -> &'static str {
     }
 }
 
+fn picked_id<'a>(config: &'a Value, list: &str) -> Option<&'a str> {
+    let pick = config[pick_of(list)].as_str()?;
+    if list == "makers" { pick.split(':').next() } else { Some(pick) }
+}
+
 /// Where the row of a live engine says who hears the person.
 const LIVE_ADDRESSES: [&str; 4] = ["base_url", "default_endpoint", "endpoint", "url"];
 
@@ -901,9 +906,9 @@ impl VoiceRuntime {
                     list[pos] = entry_val;
                 } else {
                     // A saved id or live alias can pick a new server without a settings change.
-                    if !by_person && array_key != "makers" {
+                    if !by_person {
                         let saved = read_coordinator_config_at(&self.config_path);
-                        if let Some(pick) = saved[pick_of(array_key)].as_str() {
+                        if let Some(pick) = picked_id(&saved, array_key) {
                             if pick == id || entry_val["transport_adapter_id"] == pick {
                                 return Err(ONLY_PERSON_PICKS.into());
                             }
@@ -954,10 +959,7 @@ impl VoiceRuntime {
             is_gone = rows.len() < before;
         }
         let key = pick_of(list);
-        // Of a server that thinks, one of its models is picked: mine:its-model.
-        let is_picked = read_coordinator_config_at(&self.config_path)[key]
-            .as_str()
-            .is_some_and(|pick| pick == id || (list == "makers" && pick.split(':').next() == Some(id)));
+        let is_picked = picked_id(&read_coordinator_config_at(&self.config_path), list) == Some(id);
         // Stop the old speaker while its address is still known. A failed settings write must leave the server in place.
         if is_gone && is_picked {
             self.save_voice_stack(&Map::from_iter([(key.to_string(), Value::Null)]), by_person)?;

@@ -66,10 +66,8 @@ pub struct Speaker {
 
 impl Speaker {
     pub(crate) fn from_gate(gate: Option<&SpeakerGateDecision>, name: Option<&str>) -> Self {
-        let Some(g) = gate else { return Self::default() };
-        let checked = g.score.is_some() || g.engine == "short_bypass" || g.decision == "rejected_tts_overlap_too_short";
-        if !checked { return Self::default(); }
-        Self { name: Self::clean_name(name), sure: g.decision == "me" && g.is_me && g.admitted, checked }
+        let Some(g) = gate.filter(|g| g.score.is_some()) else { return Self::default() };
+        Self { name: Self::clean_name(name), sure: g.decision == "me" && g.is_me && g.admitted, checked: true }
     }
 
     fn clean_name(name: Option<&str>) -> Option<String> {
