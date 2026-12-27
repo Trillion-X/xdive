@@ -584,7 +584,8 @@ struct PopoverView: View {
     }
 
     /// No AI is here and none can come. Before the yes to being seen there is no session, and AIs can come all the same.
-    var showsBox: Bool { state.current == nil }
+    /// The box is what shows that they dictate, so it stays until that is over.
+    var showsBox: Bool { state.current == nil || state.voiceCaptureMode == .turnDictate }
     var isCutOff: Bool { !state.letsAIsIn && (state.servesOnly || !hasConnectedLiveAgents) }
 
     var connectionAlone: Bool {
@@ -864,9 +865,9 @@ struct PopoverView: View {
 
             VStack(spacing: 0) {
                 Group {
-                    if !liveAgents.visible.isEmpty && state.current == nil {
+                    if !liveAgents.visible.isEmpty && showsBox {
                         peerComposerSection
-                    } else if state.current == nil, !isCutOff {
+                    } else if showsBox, !isCutOff || state.voiceCaptureMode == .turnDictate {
                         askField
                     }
                 }
@@ -1004,7 +1005,7 @@ struct PopoverView: View {
             guard let event else { return }
             let clean = event.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty else { return }
-            _ = state.takeWhatWasLeft()  // it is open again already
+            state.boxShowsWhatWasSaid()
             inlineChatDraft = clean
             if event.autoSend {
                 sendInlineChatMessage(spoken: clean)
@@ -2253,6 +2254,7 @@ struct PopoverView: View {
         }
         .onChange(of: inlineChatDraft) { oldValue, newValue in
             if oldValue.isEmpty && !newValue.isEmpty && !state.pressedByAnAI() { state.startsToWrite() }
+            if newValue.isEmpty { state.boxShowsWhatWasSaid() }  // sent, or thrown away
             mentionPickerSuppressed = false
             mentionHighlightedIndex = 0
             if InlineMentionParser.activeQuery(in: newValue) == nil {

@@ -151,7 +151,7 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published private(set) var joinNote: String?
     private let guestRoom: RoomVideoSender
     /// The friend's room hears this Mac's microphone.
-    @Published private(set) var isTalking = false
+    @Published private(set) var isTalking = false { didSet { appState?.isHeardInRoom = isTalking } }
     /// This Mac's own screen in a friend's room, by surface id.
     @Published private(set) var sharedInRoom: String?
     private let mayHearMe: @MainActor () async -> Bool
@@ -1021,6 +1021,11 @@ final class LiveSurfaceShareController: ObservableObject {
         guestRoom.setTalking(wanted)
         isTalking = guestRoom.isTalking
         joinError = wanted && !isTalking ? "Your link only lets you watch and listen. Ask for one that lets you join in." : nil
+    }
+
+    func stopTalking() {
+        guestRoom.setTalking(false)
+        isTalking = false
     }
 
     /// Shares what is chosen above in the friend's room too, or stops it. The friend's screen stays.

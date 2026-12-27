@@ -2488,6 +2488,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     public var onViewSurface: ((ActorSeen) -> Void)?
 
     private var panel: ActorHoverGlancePanel?
+    private var unseenWatch: AnyCancellable?
     private weak var hostingViewRef: NSHostingView<AnyView>?
     private var anchorRect: CGRect?
     private var lastCardSize = CGSize(width: ActorHoverGlanceCard.minWidth, height: 100)
@@ -2540,6 +2541,14 @@ public final class ActorHoverGlanceController: ObservableObject {
         self.dismissGraceMs = dismissGraceMs ?? max(450, registry.dismissGraceMs)
         self.captureSnapshot = captureSnapshot ?? { actor, maxEdge in
             await ActorSurfaceGlanceCapturer.captureThumbnail(for: actor, maxEdgePx: maxEdge)
+        }
+        // The card is all that shows that it hears them. Hidden together with xdive, it closes.
+        unseenWatch = NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification).sink { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.panel, note.object as? NSWindow === panel, !panel.occlusionState.contains(.visible),
+                      let hearing = ActorHoverGlanceCard.hearing, hearing.id == self.state.actor?.id else { return }
+                self.dismissImmediately()
+            }
         }
     }
 

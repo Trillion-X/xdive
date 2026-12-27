@@ -912,6 +912,7 @@ final class AppState: ObservableObject {
     private var talkedBeforeThePen = false
     /// The panel was closed while they dictated.
     private var leftDictating = false
+    private var panelIsSeen: @MainActor () -> Bool = { true }
     private var staysClosedAtThePen: Bool {
         get { defaults.bool(forKey: "staysClosedAtThePen") }
         set { defaults.set(newValue, forKey: "staysClosedAtThePen") }
@@ -1539,6 +1540,7 @@ final class AppState: ObservableObject {
         }
         overlay.model.onHangUp = { [weak self] in
             guard let self else { return }
+            if isHeardInRoom { MainActor.assumeIsolated { self.surfaceShare.stopTalking() } }
             live ? setLive(false) : stopDeskVoice()
         }
         whoHearsWatch.append(overlay.model.$isPenOut.removeDuplicates().sink { [weak self] isOut in
@@ -2510,6 +2512,7 @@ final class AppState: ObservableObject {
     /// A panel that nobody can see is as good as closed: hidden together with xdive, left behind on another desktop, or behind a locked screen.
     @MainActor func endsDictating(whenNobodySees panels: @escaping @MainActor @Sendable () -> [NSWindow?],
                                   isSeen: @escaping @MainActor @Sendable (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }) {
+        panelIsSeen = { panels().contains { $0.map(isSeen) == true } }
         NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
                 let panels = panels().compactMap { $0 }
@@ -2519,7 +2522,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    func boxShowsWhatWasSaid() { _ = takeWhatWasLeft() }
+    /// The box has what they said. Out of sight it doesn't count: they may open a new one.
+    @MainActor func boxShowsWhatWasSaid() {
+        if panelIsSeen() { _ = takeWhatWasLeft() }
+    }
 
     /// What they had said when they closed the panel while dictating. Once.
     func takeWhatWasLeft() -> String? {
@@ -3972,7 +3978,9 @@ final class AppState: ObservableObject {
     }
 
     @MainActor private var whoHearsNow: BuddyModel.Hears? {
-        guard voiceCaptureMode != .turnDictate else { return nil }  // the panel shows that, and it ends with the panel
+        if isHeardInRoom { return .init(words: "The room hears you") }
+        // The panel shows that they dictate, and it ends with the panel. What they say about something circled has no panel.
+        guard voiceCaptureMode != .turnDictate else { return listening && question.isRecorded ? .init(words: "xDive hears you") : nil }
         guard live || listening, !isClosed else {
             // Only where they may think that somebody hears them.
             let mayThinkSo = overlay.model.isPenOut || closedByItself || live || listening && !handsFree
