@@ -218,7 +218,8 @@ extension Moments {
         }
         let basePlay = host.play
         host.play = { [weak self] row, kind in
-            basePlay(row, kind)
+            let injected = InjectedInput.isOurs(NSApplication.shared.currentEvent?.cgEvent)
+            basePlay(row, injected ? .automatic : kind)
             guard let self else { return }
             if Self.companyNote(for: row, hasCompany: app.hasCompany()) != nil {
                 companyNeeded = row["name"].words ?? row["id"].words ?? "This game"
@@ -226,10 +227,10 @@ extension Moments {
                 companyNeeded = nil
             }
         }
-        // What runs is stopped here, at once, and the service hears of it afterwards. The rest is a sound the pointer was on.
+        // What runs is stopped here, at once, and the service hears of it afterwards. The rest is a preview.
         host.stop = { [weak self, soft = host.stop] id in
             guard let self else { return }
-            if id == nil || running.contains(where: { MomentItem(moment: $0.row).id == id }) || songs.isPlaying { stop() } else { soft(id) }
+            if id == nil || running.contains(where: { MomentItem(moment: $0.row).id == id }) { stop() } else { soft(id) }
         }
         host.listen = { [weak self] in await self?.listen() }
         host.film = Self.player.map { player in
@@ -248,6 +249,7 @@ extension Moments {
         host.send = { [weak self] in await self?.friends.send($0, to: $1) ?? false }
         host.invite = app.invite
         host.part = { [weak self] in self?.part($0) }
+        host.preview = { [weak self] in self?.preview($0) }
         host.isTheirs = { !InjectedInput.isOurs(NSApplication.shared.currentEvent?.cgEvent) }
         return host
     }
@@ -276,14 +278,6 @@ extension Moments {
                   let kind = word.split(separator: ":").first else { continue }
             learn(["\(kind)s": [id: item["row"] ?? ["words": item["name"] ?? id, "file": file, "takes": item["takes"] ?? [["file": file]]]]])
         }
-    }
-
-    /// A preview on a press, at a third. A minus number, so it is no piece of a moment.
-    private func playSoftly(_ word: String?) {
-        guard let word else { return app.sounds.letGo(-1) }
-        guard allows(.press), let sound = app.tables?.sound(word) else { return }
-        levelSounds()
-        _ = app.sounds.hold(-1, file: sound.file, from: sound.startsMs, to: nil, back: 0, loud: 1 / 3, speed: 1, loops: false, round: nil)
     }
 
     /// What they say, until they pause. The microphone never stays open longer than the maker, or half a minute.

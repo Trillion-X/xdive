@@ -309,7 +309,7 @@ pub fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client: Optio
             }
             let before = out.len();
             let mut answer = keeper.op(op, &ask, ai.as_ref(), now, out)?;
-            if op == "moments_play" && ai.is_none() {
+            if op == "moments_play" && ai.is_none() && ask["pressed"] == true {
                 for message in out[before..].iter_mut().filter(|m| m["type"] == "moment:play") {
                     message["pressed"] = json!(true);
                 }

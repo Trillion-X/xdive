@@ -233,13 +233,14 @@ public final class MomentKeeper {
             return softly(row.words)
         }
         var question = named(row)
+        question["pressed"] = .yes(how != .automatic)
         if case .at(let point) = how, let screen = NSScreen.screens.first(where: { $0.frame.contains(point) })?.frame {
             question["event"] = .fields(["it": .list([.number((point.x - screen.minX) / screen.width), .number((screen.maxY - point.y) / screen.height)])])
         }
         say { [self] in try await asks("moments_play", question)["words"].words }
     }
 
-    /// The maker names what it wants stopped: the sound the pointer was on, or a moment that runs. Nil is everything.
+    /// The maker names what it wants stopped: a preview, or a moment that runs. Nil is everything.
     private func stop(_ id: String?) {
         if isSoft {
             isSoft = false

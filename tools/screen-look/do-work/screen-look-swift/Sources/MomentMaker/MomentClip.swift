@@ -61,6 +61,7 @@ extension MomentCardModel {
                 // All of it is said by saying nothing.
                 self?.take(from == nil ? .none : .list([.number(Double(from ?? 0)), to.map { .number(Double($0)) } ?? .none]))
             }
+            strip?.onPlayback = host.preview
         }
     }
 }

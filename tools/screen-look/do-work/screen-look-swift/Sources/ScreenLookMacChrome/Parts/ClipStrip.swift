@@ -298,6 +298,7 @@ public final class ClipStripModel: ObservableObject {
     // MARK: Playing
 
     public var isPlaying: Bool { playhead != nil }
+    public var onPlayback: ((ClipStripModel) -> Void)?
 
     public func toggle() { isPlaying ? stop() : play() }
 
@@ -310,6 +311,7 @@ public final class ClipStripModel: ObservableObject {
         let part = self.part
         player.currentItem?.forwardPlaybackEndTime = Self.time(part.to)
         playhead = part.from
+        onPlayback?(self)
         player.seek(to: Self.time(part.from), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] arrived in
             Task { @MainActor in
                 guard arrived, let self, self.isPlaying else { return }
@@ -328,8 +330,10 @@ public final class ClipStripModel: ObservableObject {
     public func stop() {
         if let ticking { player.removeTimeObserver(ticking) }
         ticking = nil
+        let wasPlaying = isPlaying
         playhead = nil
         player.pause()
+        if wasPlaying { onPlayback?(self) }
         player.currentItem?.forwardPlaybackEndTime = .invalid
     }
 }

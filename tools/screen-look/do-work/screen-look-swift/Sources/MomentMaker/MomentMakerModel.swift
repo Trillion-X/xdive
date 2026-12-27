@@ -231,7 +231,7 @@ public final class MomentMakerModel: ObservableObject {
                 madeFrom = words
                 making = .made(item)
                 // They asked for it to happen. If they went on to something else, it waits in its tile.
-                if self.words == words, card == nil { host.play(item.value, .now) }
+                if self.words == words, card == nil { host.play(item.value, .automatic) }
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.making = .wrong(words)

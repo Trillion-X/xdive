@@ -1,3 +1,4 @@
+import ScreenLookMacChrome
 import SwiftUI
 
 /// One thing to pick: a moment, a picture, a sound, a material, a place. `value` is what is put in: the whole row for a
@@ -136,7 +137,9 @@ public enum MomentPlay: Equatable, Sendable {
     case now
     /// From the wheel: where the pointer is, on the screen.
     case at(CGPoint)
-    /// A sound the pointer rests on.
+    /// A moment that finishes being made after the person pressed.
+    case automatic
+    /// A sound chosen in the picker.
     case softly
 }
 
@@ -275,6 +278,8 @@ public struct MomentMakerHost {
     /// The file behind `video:name` or `sound:name`, for the strip that picks a part of it. Nil: no strip.
     public var part: ((String) async -> MomentPart?)?
 
+    /// Allows the app to adjust sound as a clip plays.
+    public var preview: ((ClipStripModel) -> Void)?
     /// Whether the press that is handled now is the person's own, and not one an AI made. Only theirs sends, saves or shares.
     public var isTheirs: () -> Bool = { true }
 

@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import Combine
 import MomentMaker
@@ -35,6 +36,7 @@ extension MomentStage: MomentPlayer {
 /// The sounds of moments. The shared player's held sounds; a test writes them down.
 @MainActor protocol MomentSounds: AnyObject {
     var level: Double { get set }
+    var ids: Set<Int> { get }
     /// How long until what is started now is heard, in ms.
     var latency: Double { get }
     func hold(_ id: Int, file: URL, from: Double, to: Double?, back: Double, loud: Double, speed: Double, loops: Bool, round: Double?) -> Bool
@@ -122,7 +124,7 @@ enum Surprises: String, CaseIterable {
         var row: MomentValue
         /// It is there again after a restart. A test never is.
         var stays: Bool
-        var pressed = false
+        var origin = Origin()
     }
 
     let app: App
@@ -156,10 +158,12 @@ enum Surprises: String, CaseIterable {
     lazy var songs: MomentSongPlayer = MomentSongPlayer(
         sounds: app.sounds,
         levelSounds: { [weak self] in self?.levelSounds() },
-        mayPlay: { [weak self] in self?.allows(.press) == true },
+        mayPlay: { [weak self] in self?.mayStartSong() == true },
         onChanged: { [weak self] in
-            self?.settle()
-            self?.app.redraw()
+            guard let self else { return }
+            held[MomentSongPlayer.pieceID] = songs.isPlaying ? press() : nil
+            settle()
+            app.redraw()
         },
         loadSongs: { [weak self] in MomentSongPlayer.catalog(rows: Self.rows, tables: self?.app.tables) }
     )
@@ -174,6 +178,8 @@ enum Surprises: String, CaseIterable {
     private var begun = false
     private var speech: Origin?
     private var held: [Int: Origin] = [:]
+    private weak var preview: ClipStripModel?
+    private var previewOrigin = Origin()
     private var sampling: Timer?
     var dictating = false { didSet { levelSounds() } }
     /// The person's own pictures and sounds, which the player doesn't have.
@@ -255,7 +261,6 @@ enum Surprises: String, CaseIterable {
             if !begun {
                 app.begin(self)
                 senses.begin(show: app.busy.words.contains("show"))
-
             }
             begun = true
             needsFavorites = ready["idle"] as? Bool == true
@@ -298,8 +303,9 @@ enum Surprises: String, CaseIterable {
         guard stage?.play(row, with: with) == true else { return over(key) }
         if !running.contains(where: { $0.key == key }) {
             let value = MomentValue(any: row)
-            running.append(Running(key: key, row: value, stays: value["how"]["keep"] == .yes(true) && message["test"] as? Bool != true,
-                                   pressed: message["pressed"] as? Bool == true && !isFriends))
+            var origin = message["pressed"] as? Bool == true && !isFriends ? press() : Origin()
+            if !isFriends, value["how"]["quiet"].words == "play" { origin.recording = true }
+            running.append(Running(key: key, row: value, stays: value["how"]["keep"] == .yes(true) && message["test"] as? Bool != true, origin: origin))
         }
         friends.began(key, message["from"] as? [String: Any])
         settle()
@@ -412,22 +418,56 @@ enum Surprises: String, CaseIterable {
     /// The living pictures of the maker need the real one.
     var pictures: MomentStage? { makeStage() as? MomentStage }
 
-    enum Origin {
-        case press, automatic, duringRecording
+    // A press can override a restriction already in effect, never one that begins later.
+    struct Origin: Equatable {
+        var quiet = false
+        var recording = false
     }
+
+    private var recording: Bool { !app.busy.words.isDisjoint(with: ["recording", "show"]) }
+
+    private func press() -> Origin { Origin(quiet: app.quiet(), recording: recording) }
 
     private func origin(of key: String?) -> Origin {
-        guard let key, let run = running.first(where: { $0.key == key }) else { return .automatic }
-        if run.pressed { return .press }
-        return run.row["how"]["quiet"].words == "play" ? .duringRecording : .automatic
+        running.first { $0.key == key }?.origin ?? Origin()
     }
 
-    func allows(_ origin: Origin) -> Bool {
-        let busy = app.busy.words
-        if app.talking() || dictating || busy.contains("call") { return false }
-        if origin == .press { return true }
-        if app.quiet() { return false }
-        return origin == .duringRecording || busy.isDisjoint(with: ["recording", "show"])
+    private func allows(_ origin: Origin) -> Bool {
+        !app.talking() && !dictating && !app.busy.words.contains("call")
+            && (!app.quiet() || origin.quiet) && (!recording || origin.recording)
+    }
+
+    private func mayStartSong() -> Bool {
+        app.busy.sample()
+        let allowed = allows(press())
+        if !allowed { settle() }
+        return allowed
+    }
+
+    func preview(_ strip: ClipStripModel) {
+        if strip.isPlaying {
+            app.busy.sample()
+            previewOrigin = press()
+            preview = strip
+            levelSounds()
+        } else if preview === strip {
+            preview = nil
+        }
+        settle()
+    }
+
+    func playSoftly(_ word: String?) {
+        guard let word, let sound = app.tables?.sound(word) else {
+            hush(-1)
+            return settle()
+        }
+        app.busy.sample()
+        let origin = press()
+        levelSounds()
+        if allows(origin), app.sounds.hold(-1, file: sound.file, from: sound.startsMs, to: nil, back: 0, loud: 1 / 3, speed: 1, loops: false, round: nil) {
+            held[-1] = origin
+        }
+        settle()
     }
 
     private func sound(_ sound: MomentSound) {
@@ -456,12 +496,14 @@ enum Surprises: String, CaseIterable {
     func levelSounds() {
         app.sounds.level = app.level() * ((asked["loud"] as? NSNumber)?.doubleValue ?? 1)
         for (piece, origin) in held { app.sounds.pause(piece, !allows(origin)) }
-        if songs.isPlaying { app.sounds.pause(MomentSongPlayer.pieceID, !allows(.press)) }
+        if let preview { preview.player.volume = allows(previewOrigin) ? Float(app.sounds.level) : 0 }
         if let speech, !allows(speech) || app.sounds.level <= 0 {
             self.speech = nil
             app.hushWords()
         }
     }
+
+    private var needsSound: Bool { !running.isEmpty || songs.isPlaying || !held.isEmpty || preview != nil }
 
     private func watchSound(_ active: Bool) {
         if !active {
@@ -474,6 +516,9 @@ enum Surprises: String, CaseIterable {
             let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
                 MainActor.assumeIsolated {
                     guard let self else { return timer.invalidate() }
+                    let ids = app.sounds.ids
+                    held = held.filter { ids.contains($0.key) }
+                    guard needsSound else { return watchSound(false) }
                     app.busy.sample()
                     levelSounds()
                 }
@@ -604,6 +649,7 @@ enum Surprises: String, CaseIterable {
 
     private func halt() {
         stage?.stopNow()
+        preview?.stop()
         songs.stop()
         companyNeeded = nil
         wheel.close()
@@ -634,7 +680,7 @@ enum Surprises: String, CaseIterable {
     func settle() {
         friends.runs(running.map(\.key))
         senses.watchEscape(isOn)
-        watchSound(!running.isEmpty || songs.isPlaying)
+        watchSound(needsSound)
         let listens = isOn || makerOpen || wheel.friend != nil
         if listens, monitors.isEmpty {
             // Other apps' keys come to the first one, which can only listen, so the app in front gets its Escape too.
