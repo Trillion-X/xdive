@@ -1084,3 +1084,85 @@ private let nothing: [Any] = []
         return state
     }
 }
+
+@Suite(.serialized) @MainActor struct FunMendsTests {
+    @Test func anIdleConnectionDoesNotAskForTheCatalog() async {
+        let app = MadeUpApp()
+        defer { app.forget() }
+        app.answer = { _ in ["idle": true, "play": nothing] }
+        app.moments.hear("state", [:])
+        #expect(await app.until { app.begins == 1 })
+        try? await Task.sleep(for: .milliseconds(350))
+        #expect(!app.ops.contains("moments_find"))
+    }
+
+    @Test func aCallSilencesSoundsAndSpeechButNotThePicture() throws {
+        let app = MadeUpApp()
+        defer { app.forget() }
+        app.busy.set("call", true)
+        app.play("a", on: "sale")
+        let host = try #require(app.stage.host)
+        let sound = MomentSound(name: "chime", kind: "sound", file: URL(fileURLWithPath: "/chime.wav"), startsMs: 0,
+                                ms: 500, loud: 1, loop: false, speed: 1, piece: 1, run: 1, key: "a")
+        host.sound(sound)
+        host.say("Words", nil, 1)
+        #expect(app.stage.plays.count == 1)
+        #expect(app.sounds.held.isEmpty && app.spoken.isEmpty)
+        app.busy.set("call", false)
+        host.sound(sound)
+        #expect(app.sounds.held[1] != nil)
+    }
+
+    @Test func recordingOnlyAllowsAPressOrTheChosenMoment() throws {
+        let app = MadeUpApp()
+        defer { app.forget() }
+        app.busy.set("recording", true)
+        app.play("one", on: "sale")
+        app.play("two", on: "sale", ["row": ["id": "two", "how": ["quiet": "play"]] as [String: Any]])
+        app.play("three", ["pressed": true])
+        let host = try #require(app.stage.host)
+        for (piece, key) in ["one", "two", "three"].enumerated() {
+            host.sound(MomentSound(name: key, kind: "sound", file: URL(fileURLWithPath: "/chime.wav"), startsMs: 0,
+                                  ms: 500, loud: 1, loop: false, speed: 1, piece: piece, run: 1, key: key))
+        }
+        #expect(app.sounds.held.keys.sorted() == [1, 2])
+    }
+
+    @Test func aSoundChoiceWaitsForAPress() async {
+        let app = MadeUpApp()
+        defer { app.forget() }
+        var host = app.moments.host
+        var plays = 0
+        host.read = { _ in [MomentWord("Chime", at: "do.0.play", kind: "sound")] }
+        host.play = { _, how in if how == .softly { plays += 1 } }
+        let card = MomentCardModel(row: .fields([:]), host: host)
+        #expect(await app.until { !card.sentence.isEmpty })
+        card.toggle("do.0.play")
+        let item = MomentItem(id: "chime", name: "Chime", value: .words("sound:chime"))
+        card.rest(on: item)
+        #expect(plays == 0)
+        card.take(item)
+        #expect(plays == 1)
+        card.close()
+    }
+
+    @Test func givesKeysBackAsTheModifierGoesDown() throws {
+        for flag in [NSEvent.ModifierFlags.command, .control] {
+            let panel = MomentPanel(frame: .zero)
+            panel.mayBeKey = true
+            panel.onKey = { _ in panel.mayBeKey = false }
+            let event = try #require(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flag, timestamp: 1,
+                                                      windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                                      isARepeat: false, keyCode: flag == .command ? 55 : 59))
+            panel.sendEvent(event)
+            #expect(!panel.mayBeKey)
+            panel.onKey = nil
+        }
+    }
+
+    @Test func namesDescribeTheResult() {
+        let look: MomentMakerLook = MacLook.current.rows()
+        #expect(look.videos.kinds.map(\.name) == ["Video", "Upright film", "Film with a see-through background"])
+        #expect(Surprises.words.name == "Text only")
+    }
+}
