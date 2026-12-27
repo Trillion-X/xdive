@@ -14,6 +14,11 @@ pub fn in_words(op: &str, answer: Value, name: &str) -> Value {
             _ => "It doesn’t play now.".to_string(),
         },
         "moments_stop" => format!("Stopped {}.", answer["stopped"]),
+        "moments_send" => text(&answer["words"]).to_string(),
+        "moments_people" => match all(&answer["people"]).map(|one| text(&one["name"])).collect::<Vec<_>>().join(", ") {
+            nobody if nobody.is_empty() => "No friend is in the room now.".to_string(),
+            names => format!("In the room now: {names}."),
+        },
         "moments_forget" if answer["undo"] == true => format!("{} is out of sight. The same with undo: true brings it back.", text(&answer["name"])),
         _ if answer["gone"] == true => "That was its first step, so it is gone.".to_string(),
         _ => one(&answer, name),

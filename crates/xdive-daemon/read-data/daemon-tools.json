@@ -1253,13 +1253,15 @@
               "play",
               "stop",
               "forget",
-              "tell"
+              "tell",
+              "people",
+              "send"
             ],
-            "description": "play shows one now, stop ends one or, without `id`, all. forget hides one you made. tell: something happened xDive can't see, like a sale."
+            "description": "play shows one now, stop ends one or, without `id`, all. forget hides yours. tell: what xDive can't see, like a sale. people: who is here."
           },
           "id": {
             "type": "string",
-            "description": "Which moment, as find says it. For read, change, play, stop and forget."
+            "description": "Which moment, as find says it. For read, change, play, stop, forget and send."
           },
           "words": {
             "type": "string",
@@ -1300,7 +1302,14 @@
           },
           "blanks": {
             "type": "object",
-            "description": "change: what is filled in, by name. null makes one as it came."
+            "description": "change or send: what is filled in, by name. null makes one as it came."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "send: friends' names, as people says them. Left out: everybody here. Only when your person asked for it. The friend is asked first."
           },
           "undo": {
             "type": "boolean",

@@ -2,9 +2,10 @@
 //! file is is read in the file, never believed from its name. The keeper knows them by a word, such as `picture:my-dog`.
 
 use crate::state::sha256_hex;
+use crate::voice::session_ws::realtime::{base64_decode, base64_encode};
 use play_moments::keeper::{Keeper, Store};
-use serde_json::{json, Value};
-use std::path::Path;
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Beside `moments.sqlite`.
@@ -103,5 +104,47 @@ pub fn hand_over<'a, S: Store>(folder: &Path, keeper: &Keeper<S>, plays: impl It
             }
         }
         (play["pieces"], play["data"]) = (pieces, data);
+    }
+}
+
+/// The pictures of theirs that go to a friend, as bytes. Without its file one is left out, and then the row can't go.
+pub fn along(folder: &Path, pictures: Map<String, Value>) -> Value {
+    let read = |(word, row): (String, Value)| Some((word, json!(base64_encode(&std::fs::read(folder.join(row["file"].as_str()?)).ok()?))));
+    let read: Map<String, Value> = pictures.into_iter().filter_map(read).collect();
+    if read.is_empty() { Value::Null } else { Value::Object(read) }
+}
+
+/// Pictures that came with a friend's moment. They are files only while it plays: the app loads nothing but files.
+pub struct FromFriends {
+    folder: PathBuf,
+    /// Which run each one is for.
+    files: Vec<(String, PathBuf)>,
+}
+
+impl FromFriends {
+    /// What was left when the service ended goes first.
+    pub fn open(folder: &Path) -> FromFriends {
+        let folder = folder.join("moments-from-friends");
+        let _ = std::fs::remove_dir_all(&folder);
+        FromFriends { folder, files: Vec::new() }
+    }
+
+    /// Takes away those of runs that are over, and gives each of these its own as files (`pieces`) and as rows (`data`).
+    pub fn lay<S: Store>(&mut self, keeper: &Keeper<S>, plays: Vec<&mut Value>) {
+        self.files.retain(|(run_key, file)| keeper.plays(run_key) || std::fs::remove_file(file).is_err() && file.exists());
+        for play in plays {
+            let run_key = play["run_key"].as_str().unwrap_or_default().to_string();
+            let (mut pieces, mut pictures) = (json!({}), json!({}));
+            for (n, (word, bytes)) in play["pieces"].as_object().into_iter().flatten().enumerate() {
+                let Some(bytes) = bytes.as_str().and_then(|bytes| base64_decode(bytes).ok()) else { continue };
+                let file = self.folder.join(format!("{run_key}.{n}"));
+                if std::fs::create_dir_all(&self.folder).and_then(|_| std::fs::write(&file, bytes)).is_ok() {
+                    pieces[word] = json!(file);
+                    pictures[word.trim_start_matches("picture:")] = json!({ "words": "A picture of theirs", "wide_by_tall": 1, "own": true });
+                    self.files.push((run_key.clone(), file));
+                }
+            }
+            (play["pieces"], play["data"]) = (pieces, json!({ "pictures": pictures }));
+        }
     }
 }

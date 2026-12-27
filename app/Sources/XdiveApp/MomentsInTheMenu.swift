@@ -70,11 +70,19 @@ extension Moments {
         app.redraw = { [weak state] in state?.objectWillChange.send() }
         app.note = { [weak state] in state?.showOpenInToast($0) }
         app.list = { NoticeFeed.shared.momentSaid($0, $1, about: $2) }
+        app.openMenu = { [weak state] in state?.onOpenMenu?() }
+        app.invite = { [weak state] in
+            guard let share = state?.surfaceShare else { return }
+            // Its own words say why, when there is no link.
+            let isCopied = await share.ensureShareLink() && share.copyLink(share.shareLink)
+            state?.showOpenInToast(isCopied ? "Link copied. Send it to a friend." : share.statusNote ?? "There is no link right now")
+        }
         app.begin = { [weak state] moments in
             guard let state else { return }
             moments.app.busy.start()
             let share = state.surfaceShare
             moments.app.busy.set("sharing", share.isLive)
+            moments.friends.meet(share.engines)
             moments.follows = [
                 // Both tell before they change, so the look comes one turn later.
                 engine.objectWillChange.receive(on: DispatchQueue.main).sink { [weak moments] _ in moments?.levelSounds() },
@@ -186,6 +194,9 @@ extension Moments {
                     row, inMoviesOf: "xDive", width: video.width, height: video.height, ground: video.ground == .clear ? .clear : .colour, progress: far)
             }
         }
+        host.friends = { [weak self] in await self?.friends.faces() ?? [] }
+        host.send = { [weak self] in await self?.friends.send($0, to: $1) ?? false }
+        host.invite = app.invite
         return host
     }
 
@@ -247,7 +258,12 @@ extension Moments {
     /// The shortcut went down. Nobody has a favourite: nothing opens.
     func openWheel() {
         guard !loved.isEmpty else { return }
-        wheel.open(loved, host: host, held: CompanionSettings.load(from: app.remember).wheel?.modifiers ?? [])
+        wheel.open(loved, host: host, held: CompanionSettings.load(from: app.remember).wheel?.modifiers ?? []) { [weak self] in self?.friends.send($0) }
+    }
+
+    func closeWheel() {
+        wheel.close()
+        settle()
     }
 }
 
@@ -260,6 +276,8 @@ extension AppState {
 @MainActor final class WheelPanel {
     private(set) var panel: NSPanel?
     private(set) var model: MomentWheelModel?
+    /// Whom the next one goes to. Then nothing is held down, and a click takes it.
+    var friend: MomentFriend? { model?.friend }
     private var middle = NSPoint.zero
     private var monitors: [Any] = []
     private var numbers: [AnyObject] = []
@@ -268,21 +286,22 @@ extension AppState {
     /// A test leaves it where nobody sees it.
     var show: (NSPanel) -> Void = { $0.orderFrontRegardless() }
 
-    /// Real hot keys for 1 to 8, with what is held down for the wheel, so the app underneath doesn't get them. A test takes none.
+    /// Real hot keys for S (0) and for 1 to 8, with what is held down for the wheel, so the app underneath doesn't get them. A test takes none.
     var take: (_ many: Int, _ held: Set<Shortcut.Modifier>, _ press: @escaping @MainActor (Int) -> Void) -> [AnyObject] = { many, held, press in
-        let keys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28]  // The same place on every keyboard.
-        return keys.prefix(many).enumerated().map { index, key in
+        let keys: [UInt16] = [1, 18, 19, 20, 21, 23, 22, 26, 28]  // S, then 1 to 8. The same place on every keyboard.
+        return keys.prefix(many + 1).enumerated().map { index, key in
             Hotkey(id: 900 + UInt32(index), shortcut: Shortcut(keyCode: key, modifiers: held),
-                   down: { MainActor.assumeIsolated { press(index + 1) } }, up: {})
+                   down: { MainActor.assumeIsolated { press(index) } }, up: {})
         }
     }
 
-    func open(_ items: [MomentItem], host: MomentMakerHost, held: Set<Shortcut.Modifier> = []) {
+    func open(_ items: [MomentItem], host: MomentMakerHost, held: Set<Shortcut.Modifier> = [], to friend: MomentFriend? = nil,
+              closed: @escaping () -> Void = {}, send: @escaping (MomentItem) -> Void = { _ in }) {
         close()
         let start = pointer()
         let screen = NSScreen.screens.first { $0.frame.contains(start) }?.visibleFrame
         middle = screen.map { MomentWheel.middle(for: start, on: $0) } ?? start
-        let model = MomentWheelModel(items: items, host: host, start: CGSize(width: start.x - middle.x, height: middle.y - start.y))
+        let model = MomentWheelModel(items: items, host: host, start: CGSize(width: start.x - middle.x, height: middle.y - start.y), to: friend)
         let size = MomentWheel.size()
         let frame = NSRect(x: middle.x - size.width / 2, y: middle.y - size.height / 2, width: size.width, height: size.height)
         let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -290,14 +309,21 @@ extension AppState {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.level = .popUpMenu
-        panel.ignoresMouseEvents = true
+        panel.ignoresMouseEvents = friend == nil
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.contentView = NSHostingView(rootView: ScreenOpener.open("screen:xdive/moment-wheel") { pointerWheel(model, host) })
         (self.model, self.panel) = (model, panel)
         show(panel)
-        numbers = take(model.items.count, held) { [weak self] in self?.number($0) }
-        OwnWindows.set(panel.windowNumber, ignoresMouseEvents: true)
+        if friend == nil {
+            numbers = take(model.items.count, held) { [weak self] number in
+                guard number == 0 else { self?.number(number); return }
+                guard let item = self?.model?.item else { return }
+                self?.close()
+                send(item)
+            }
+        }
+        OwnWindows.set(panel.windowNumber, ignoresMouseEvents: friend == nil)
         let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
         monitors = [
             NSEvent.addGlobalMonitorForEvents(matching: moves) { [weak self] _ in MainActor.assumeIsolated { self?.follow() } },
@@ -306,9 +332,28 @@ extension AppState {
                 return event
             },
         ].compactMap { $0 }
+        guard friend != nil else { return }
+        // A click beside it means no.
+        let press: @MainActor (Bool) -> Void = { [weak self] isOurs in
+            if isOurs { self?.letGo() } else { self?.close() }
+            closed()
+        }
+        monitors += [
+            NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { _ in MainActor.assumeIsolated { press(false) } },
+            NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                MainActor.assumeIsolated {
+                    let isOurs = event.window === self?.panel
+                    press(isOurs)
+                    return isOurs
+                } ? nil : event
+            },
+        ].compactMap { $0 }
     }
 
-    private func pointerWheel(_ model: MomentWheelModel, _ host: MomentMakerHost) -> some View { MomentWheel(model: model, host: host) }
+    /// Something is drawn everywhere round the pointer, or a click between two tiles would go to the window below.
+    @ViewBuilder private func pointerWheel(_ model: MomentWheelModel, _ host: MomentMakerHost) -> some View {
+        MomentWheel(model: model, host: host).background { if model.friend != nil { Circle().fill(.black.opacity(0.02)) } }
+    }
 
     func follow() {
         let now = pointer()

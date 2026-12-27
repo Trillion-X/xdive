@@ -48,6 +48,7 @@ pub(crate) struct Moments {
 struct Inner {
     keeper: Keeper<Store>,
     work: Option<Work>,
+    laid: files::FromFriends,
 }
 
 enum Told {
@@ -74,7 +75,7 @@ impl Moments {
         let (mut keeper, troubles) = Keeper::open(known().clone(), Store::open(folder), now());
         troubles.iter().for_each(|words| eprintln!("xdive-daemon: moments: {words}"));
         let awaited = RwLock::new(keeper.settle().unwrap_or_default());
-        Moments { inner: Mutex::new(Inner { keeper, work: None }), awaited, tell, told: Mutex::new(Some(told)), service: OnceLock::new(), folder: folder.to_path_buf() }
+        Moments { inner: Mutex::new(Inner { keeper, work: None, laid: files::FromFriends::open(folder) }), awaited, tell, told: Mutex::new(Some(told)), service: OnceLock::new(), folder: folder.to_path_buf() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -112,12 +113,15 @@ impl Moments {
     fn work<T>(&self, state: &DaemonState, work: impl FnOnce(&mut Keeper<Store>, Now, &mut Out) -> T) -> T {
         let (mut out, now) = (Out::new(), now());
         let (answer, awaited) = {
-            let keeper = &mut self.lock().keeper;
+            let inner = &mut *self.lock();
+            let keeper = &mut inner.keeper;
             if state.ws_subscriber_count() == 0 {
                 keeper.app_left(now, &mut out);
             }
             let answer = work(keeper, now, &mut out);
-            files::hand_over(&self.folder, keeper, out.iter_mut().filter(|message| message["type"] == "moment:play"));
+            let (theirs, own): (Vec<&mut Value>, Vec<&mut Value>) = out.iter_mut().filter(|message| message["type"] == "moment:play").partition(|play| play["from"].is_object());
+            files::hand_over(&self.folder, keeper, own.into_iter());
+            inner.laid.lay(keeper, theirs);
             (answer, keeper.settle())
         };
         if let Some(awaited) = awaited {
@@ -238,6 +242,10 @@ pub fn op(state: &DaemonState, op: &str, req: &Map<String, Value>, client: Optio
         })
     } else {
         moments.work(state, |keeper, now, out| {
+            let mut ask = ask;
+            if op == "moments_send" {
+                ask["pieces"] = files::along(&moments.folder, keeper.goes_along(&ask, ai.as_ref())?);
+            }
             let mut answer = keeper.op(op, &ask, ai.as_ref(), now, out)?;
             files::hand_over(&moments.folder, keeper, answer.get_mut("play").and_then(Value::as_array_mut).into_iter().flatten());
             Ok(answer)

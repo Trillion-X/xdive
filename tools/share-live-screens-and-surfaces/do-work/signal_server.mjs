@@ -20,7 +20,7 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deserialize, serialize } from 'node:v8';
@@ -48,6 +48,14 @@ function readWithFallback(primaryUrl, fallbackUrl) {
   return readFileSync(existsSync(primaryUrl) ? primaryUrl : fallbackUrl, 'utf8');
 }
 
+// What a page needs to play a moment from a friend: folders of the tool that plays them, and nothing else of it.
+const MOMENTS = new URL('../../play-moments/', import.meta.url);
+const MOMENT_FILE = /^(?:show|pieces|built-stored-bytes|do-work\/(?:moments|takes)\.mjs$)(?:\/[a-z0-9_-][a-z0-9_.-]*)*$/i;
+const MOMENT_KINDS = {
+  mjs: 'application/javascript; charset=utf-8', json: 'application/json; charset=utf-8', wasm: 'application/wasm', glsl: 'text/plain; charset=utf-8',
+  webp: 'image/webp', svg: 'image/svg+xml', m4a: 'audio/mp4', woff2: 'font/woff2', bin: 'application/octet-stream',
+};
+
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 // A reload or a short loss of the network opens the stream again well within this. Longer is somebody who left.
@@ -56,7 +64,8 @@ const BACK_AFTER_RESTART_MS = 30_000;
 
 const STRICT_CSP = [
   "default-src 'self'",
-  "script-src 'self'",
+  // The part that plays moments is a WebAssembly file of our own. This allows that, and no code made from text.
+  "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "connect-src 'self' https: wss:",
   "img-src 'self' blob: data:",
@@ -223,6 +232,22 @@ function sendCss(res, cssText) {
     'cache-control': 'no-store',
   });
   res.end(cssText);
+}
+
+/** Kept by the browser and asked for again each visit, so a second moment is there at once and an update is never half old. */
+function sendMomentFile(req, res, name) {
+  const kind = MOMENT_KINDS[name.split('.').pop()];
+  const file = new URL(name, MOMENTS);
+  const found = kind && MOMENT_FILE.test(name) && statSync(file, { throwIfNoEntry: false });
+  if (!found || !found.isFile()) {
+    sendJson(res, 404, { error: 'not found', code: 'NOT_FOUND' });
+    return 404;
+  }
+  const etag = `"${found.size}-${Math.round(found.mtimeMs)}"`;
+  const status = req.headers['if-none-match'] === etag ? 304 : 200;
+  res.writeHead(status, { ...BASE_SECURITY_HEADERS, 'content-type': kind, 'cache-control': 'no-cache', etag });
+  res.end(status === 200 ? readFileSync(file) : undefined);
+  return status;
 }
 
 /**
@@ -591,6 +616,13 @@ export function createSignalServer({
       if (req.method === 'GET' && path === '/assets/sframe_worker.mjs') {
         sendJs(res, sframeWorkerProvider());
         logFinish(200);
+        return;
+      }
+
+      if (req.method === 'GET' && path.startsWith('/assets/moments/')) {
+        // Which picture or sound a page asks for tells what somebody sent in a sealed room. The log only knows that it asked.
+        loggedPath = '/assets/moments/';
+        logFinish(sendMomentFile(req, res, path.slice('/assets/moments/'.length)));
         return;
       }
 

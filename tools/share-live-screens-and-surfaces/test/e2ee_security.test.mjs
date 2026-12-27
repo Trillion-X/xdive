@@ -207,7 +207,10 @@ test('H4: fragment-only join URL, ?token= 400 TOKEN_QUERY_FORBIDDEN, strict head
     });
     assert.equal(joinRes.status, 200);
 
+    assert.equal((await fetch(`http://127.0.0.1:${port}/assets/moments/show/stage.mjs`)).status, 200);
+
     const logBlob = JSON.stringify(logs);
+    assert.equal(logBlob.includes('stage.mjs'), false, 'which piece of a moment a page asks for must NEVER appear in server logs');
     assert.equal(logBlob.includes(e2eeKey), false, 'E2EE root key must NEVER appear in server logs');
     assert.equal(logBlob.includes(guestToken), false, 'capability token must NEVER appear in server logs');
     assert.equal(logBlob.includes(host_token), false, 'host token must NEVER appear in server logs');
@@ -616,6 +619,30 @@ test('removing one person closes their stream; a new invite cannot bring them ba
     assert.equal(again.status, 403, 'a new invite cannot undo a removal');
     assert.equal((await call('/rooms/r-remove/snapshot', invites.maya.token)).status, 403, 'the old link stays dead');
     sam.abort();
+  } finally {
+    await signal.close();
+  }
+});
+
+test('a page gets every file it needs to play a moment, and nothing else of that tool', async () => {
+  const signal = createSignalServer({ port: 0, host: '127.0.0.1' });
+  const { url } = await signal.listen();
+  const at = `${url}/assets/moments/`;
+  try {
+    const [todo, seen] = [[`${at}show/friends.mjs`], new Set()];
+    while (todo.length) {
+      const one = todo.pop();
+      if (seen.has(one)) continue;
+      seen.add(one);
+      const res = await fetch(one);
+      assert.equal(res.status, 200, one);
+      for (const [, next] of (await res.text()).matchAll(/(?:from|import\()\s*'(\.[^']+)'/g)) todo.push(new URL(next, one).href);
+    }
+    assert.ok(seen.size > 10);
+    for (const name of ['built-stored-bytes/data.json', 'built-stored-bytes/play_moments.wasm']) assert.equal((await fetch(at + name)).status, 200, name);
+    for (const name of ['README.md', 'do-work/build.mjs', 'read-data/limits.json', 'show', 'show/%2e%2e/README.md', '..%2f..%2fREADME.md', 'show/.hidden']) {
+      assert.equal((await fetch(at + name)).status, 404, name);
+    }
   } finally {
     await signal.close();
   }

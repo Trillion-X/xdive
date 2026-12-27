@@ -349,6 +349,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.stepBack = stepBack
         }
+        state.onOpenMenu = { [weak self] in
+            guard let self, !isPopoverShown, commandPanel?.isVisible != true else { return }
+            showCommandBox()
+        }
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
         }

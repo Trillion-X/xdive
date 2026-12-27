@@ -867,7 +867,8 @@ private let nothing: [Any] = []
         #expect(app.stage.learned.count == 1 && app.stage.learned[0]["pictures"]?.keys.sorted() == ["dog"])
         #expect(try await host.keep(.file(URL(fileURLWithPath: "/tmp/bark.mp3"))).value == .words("sound:bark"))
         #expect((app.stage.learned.last?["sounds"]?["bark"] as? [String: Any])?["file"] as? String == "own/moments-files/bark.mp3")
-        #expect(host.friends == nil, "nobody is offered while nothing can be sent")
+        let faces = await host.friends?()
+        #expect(faces?.isEmpty == true && host.invite != nil, "nobody is here: it says how to invite somebody")
 
         // From the bell, or from anywhere else: its card.
         app.moments.open("coins")

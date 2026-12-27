@@ -143,6 +143,8 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published private(set) var sharedInRoom: String?
     /// The share that is starting there. It can take a few seconds: a second press starts nothing more, and leaving the room ends it.
     @Published private(set) var startingInRoom: UUID?
+    /// The room of this Mac, and the friend's room it is in.
+    var engines: [RoomVideoSender] { [videoSender, guestRoom] }
     private let mayHearMe: @MainActor () async -> Bool
     private let openWindows: @MainActor () async -> [ActorSurfaceWindowCandidate]
     private let openApps: @MainActor () async -> ScreenKeepOutSnapshot

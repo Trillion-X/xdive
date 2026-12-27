@@ -793,6 +793,8 @@ final class AppState: ObservableObject {
     /// Handles chrome/host trigger operations (`undock`, `dock`, `toggle_dock`, `show_everyone`, `view_surfaces`).
     var onChromeTrigger: ((String, [String: JSONValue]) -> Void)?
 
+    /// Shows the menu, wherever it is shown now.
+    var onOpenMenu: (() -> Void)?
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
     var onPeerMessageToast: ((String, String, String?, String?, String?, String?, String) -> Void)?

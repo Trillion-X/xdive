@@ -82,6 +82,9 @@ enum Surprises: String, CaseIterable {
         var note: (String) -> Void = { _ in }
         /// A quiet row in the list behind the bell, with the moment it opens.
         var list: (_ title: String, _ words: String, _ id: String?) -> Void = { _, _, _ in }
+        var openMenu: () -> Void = {}
+        /// Copies a link that gets somebody into the room.
+        var invite: () async -> Void = {}
         /// The service answered for the first time: from now on this Mac is listened to.
         var begin: (Moments) -> Void = { _ in }
     }
@@ -122,6 +125,7 @@ enum Surprises: String, CaseIterable {
     var changing: Task<Void, Never>?
     var follows: Set<AnyCancellable> = []
     let wheel = WheelPanel()
+    lazy var friends = MomentFriends(self)
 
     private(set) var stage: (any MomentPlayer)?
     private var begun = false
@@ -189,7 +193,7 @@ enum Surprises: String, CaseIterable {
         case "moment:words": if let words = message["words"] as? String, !words.isEmpty { said(words, by: message["row"] as? String) }
         case "moments:changed": changed()
         case "moments:awaited": senses.awaited = Set(message["words"] as? [String] ?? [])
-        default: break
+        default: friends.hear(type, message)
         }
     }
 
@@ -197,6 +201,7 @@ enum Surprises: String, CaseIterable {
     private func connected() {
         Task {
             tellState(always: true)
+            friends.tellWhoIsHere()
             await sent()
             guard let ready = try? await app.ask(["op": "moment:ready"], 4), let play = ready["play"] as? [[String: Any]] else { return }
             senses.awaited = Set(ready["awaited"] as? [String] ?? [])
@@ -215,8 +220,9 @@ enum Surprises: String, CaseIterable {
     private func play(_ message: [String: Any], since: Double? = nil) {
         guard !deaf, let key = message["run_key"] as? String, let row = message["row"] as? [String: Any] else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        // Hands on the keys, or a password: one look, now that a moment nobody tapped wants to start. A test was asked for.
-        if (message["event"] as? [String: Any])?["on"] as? String != "tap", message["test"] as? Bool != true, let patience = app.busy.hands() {
+        // Hands on the keys, or a password: one look, now that a moment nobody tapped wants to start. A test was asked for, and
+        // a friend's was said yes to.
+        if (message["event"] as? [String: Any])?["on"] as? String != "tap", message["test"] as? Bool != true, message["pressed"] as? Bool != true, let patience = app.busy.hands() {
             guard now - (since ?? now) < patience.drop else { return over(key) }
             if now - (since ?? now) < patience.wait {
                 waiting.append((message, since ?? now))
@@ -224,23 +230,29 @@ enum Surprises: String, CaseIterable {
                 return settle()
             }
         }
-        var with: [String: Any] = ["key": key, "facts": app.facts()]
-        for name in ["event", "blanks", "boxes", "kept", "test", "by", "pieces", "inside"] {
+        // How many AIs work here, or wait for an answer, is not for a friend's moment to show.
+        var with: [String: Any] = ["key": key, "facts": message["from"] is [String: Any] ? [:] : app.facts()]
+        for name in ["event", "blanks", "boxes", "kept", "test", "by", "pieces", "inside", "most_ms"] {
             if let value = message[name], !(value is NSNull) { with[name] = value }
         }
-        let shown = MomentFaces.names(in: message)
+        let rows = message["data"] as? [String: [String: Any]] ?? [:], isFriends = message["from"] is [String: Any]
+        let shown = isFriends ? [] : MomentFaces.names(in: message)
         if !shown.isEmpty { with["pieces"] = (with["pieces"] as? [String: Any] ?? [:]).merging(app.faces(shown)) { own, _ in own } }
         // Taken when the page asks for it, so a picture of the screen is only made for a moment that really shows one.
         if "\(message)".contains(Self.still) {
             let still = [Self.still: MomentPiece(type: "image/jpeg", make: app.still)]
             with["pieces"] = (with["pieces"] as? [String: Any] ?? [:]).merging(still) { own, _ in own }
         }
-        if let rows = message["data"] as? [String: [String: Any]] { learn(rows) }
-        guard makeStage()?.play(row, with: with) == true else { return over(key) }
+        if !rows.isEmpty, !isFriends { learn(rows) }
+        let stage = makeStage()
+        // What came along from a friend is for this stage only, never one of the person's own.
+        if !rows.isEmpty, isFriends { stage?.learn(rows) }
+        guard stage?.play(row, with: with) == true else { return over(key) }
         if !running.contains(where: { $0.key == key }) {
             let value = MomentValue(any: row)
             running.append(Running(key: key, row: value, stays: value["how"]["keep"] == .yes(true) && message["test"] as? Bool != true))
         }
+        friends.began(key, message["from"] as? [String: Any])
         settle()
     }
 
@@ -430,6 +442,8 @@ enum Surprises: String, CaseIterable {
         } else if abs(event.timestamp - escaped) < 0.15 {
             // The same press can come twice: from two windows, or seen by a look at the key. It doesn't close the maker too.
             return true
+        } else if wheel.friend != nil {
+            closeWheel()
         } else if !(isMenu(event.window) && leaveMaker()) {
             return false
         }
@@ -441,6 +455,14 @@ enum Surprises: String, CaseIterable {
     var isMenu: (NSWindow?) -> Bool = { $0 is PopoverPanel || $0 is CommandBoxPanel }
 
     var isOn: Bool { stage?.playing == true || !running.isEmpty || !waiting.isEmpty }
+
+    /// What came from one friend, at once.
+    func take(away keys: [String]) {
+        keys.forEach { stage?.stop(key: $0) }
+        waiting.removeAll { keys.contains($0.message["run_key"] as? String ?? "") }
+        running.removeAll { keys.contains($0.key) }
+        settle()
+    }
 
     private func halt() {
         stage?.stopNow()
@@ -469,16 +491,17 @@ enum Surprises: String, CaseIterable {
     // MARK: - Only while something is on
 
     /// Turns on what is needed while something plays or the maker is open, and off when not.
-    private func settle() {
+    func settle() {
+        friends.runs(running.map(\.key))
         senses.watchEscape(isOn)
-        let listens = isOn || makerOpen
+        let listens = isOn || makerOpen || wheel.friend != nil
         if listens, monitors.isEmpty {
             // Other apps' keys come to the first one, which can only listen, so the app in front gets its Escape too.
             monitors = [
                 NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
                     guard event.keyCode == Shortcut.escapeKeyCode,
                           event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Xdive.eventTag else { return }
-                    MainActor.assumeIsolated { if self?.isOn == true { self?.stop() } }
+                    MainActor.assumeIsolated { if self?.isOn == true { self?.stop() } else { self?.closeWheel() } }
                 },
                 NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                     MainActor.assumeIsolated { self?.stops(event) == true } ? nil : event
@@ -537,7 +560,7 @@ enum Surprises: String, CaseIterable {
     }
 
     /// One after the other, in the order they were said.
-    private func tell(_ op: String, _ fields: [String: Any] = [:]) {
+    func tell(_ op: String, _ fields: [String: Any] = [:]) {
         letters.append(fields.merging(["op": op]) { _, op in op })
         // Nobody answers for a long time: the oldest news is worth the least.
         if letters.count > 500 { letters.removeFirst() }

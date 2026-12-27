@@ -21,6 +21,18 @@
       "part_of": "screen:xdive/pane-shortcuts"
     },
     {
+      "symbol": "FriendAsks",
+      "part_of": "screen:xdive/moment-from-a-friend"
+    },
+    {
+      "symbol": "FriendBar",
+      "part_of": "screen:xdive/moment-from-a-friend"
+    },
+    {
+      "symbol": "FriendPlays",
+      "part_of": "screen:xdive/moment-from-a-friend"
+    },
+    {
       "symbol": "ActorHoverGlanceHostView",
       "part_of": "screen:xdive/actor-hover-card"
     },
@@ -755,6 +767,19 @@
         "mac"
       ],
       "opened_by": "Hold the wheel shortcut (Settings, Shortcuts)"
+    },
+    {
+      "address": "screen:xdive/moment-from-a-friend",
+      "title": "Moment from a friend",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/MomentsFromFriends.swift",
+        "symbol": "FriendCards"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "A friend in the room sends a moment"
     },
     {
       "address": "screen:xdive/menu-bar-popover",

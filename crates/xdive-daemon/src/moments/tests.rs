@@ -530,3 +530,165 @@ fn ten_thousand_messages_in_a_minute_cost_little() {
     assert!(costs[0] < 25.0 * 3.0 * costs[1], "{costs:?}");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+// ---- to a friend and back
+
+/// Two services, each with an app that carries: what one says for the other is handed over, with who brought it.
+struct Two {
+    maya: Arc<DaemonState>,
+    juno: Arc<DaemonState>,
+    of_maya: Receiver<String>,
+    of_juno: Receiver<String>,
+}
+
+impl Two {
+    fn new(tag: &str) -> Two {
+        let (one, other) = (folder(&format!("{tag}-maya")), folder(&format!("{tag}-juno")));
+        let (maya, juno) = (service(&one), service(&other));
+        let (of_maya, of_juno) = (maya.subscribe_ws().1, juno.subscribe_ws().1);
+        for (state, id, name) in [(&maya, "room/juno", "Juno"), (&juno, "room/maya", "Maya")] {
+            ask(state, "moment:ready", json!({}));
+            ask(state, "moment:people", json!({ "people": [{ "id": id, "name": name, "key": format!("key-of-{name}"), "may": true }], "may_send": true }));
+        }
+        Two { maya, juno, of_maya, of_juno }
+    }
+
+    /// Everything juno's app got, after maya's app carried what maya's service said.
+    fn to_juno(&self) -> Vec<Value> {
+        for letter in sent(&self.of_maya, "moment:tell") {
+            assert_eq!(letter["to"], "room/juno");
+            ask(&self.juno, "moment:heard", json!({ "from": "room/maya", "message": letter["message"] }));
+        }
+        self.of_juno.try_iter().map(|text| serde_json::from_str(&text).unwrap()).collect()
+    }
+
+    /// What maya reads in the place where she pressed Send.
+    fn said_to_maya(&self, from_juno: &[Value]) -> Vec<String> {
+        for letter in from_juno.iter().filter(|one| one["type"] == "moment:tell") {
+            ask(&self.maya, "moment:heard", json!({ "from": "room/juno", "message": letter["message"] }));
+        }
+        sent(&self.of_maya, "moment:answer").iter().map(|one| one["words"].as_str().unwrap().to_string()).collect()
+    }
+}
+
+fn of<'a>(all: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    all.iter().filter(|one| one["type"] == kind).collect()
+}
+
+#[test]
+fn a_moment_goes_to_a_friend_and_is_stopped() {
+    let two = Two::new("there");
+    ask(&two.maya, "moments_make", json!({ "row": hooray() }));
+    let answer = ask(&two.maya, "moments_send", json!({ "id": "hooray", "to": "juno" }));
+    assert_eq!(answer["words"], "“Hooray” is on its way to Juno. They are asked first.");
+    let got = two.to_juno();
+    assert!(of(&got, "moment:play").is_empty() && of(&got, "moment:words").is_empty(), "nothing before the yes: {got:?}");
+    let card = of(&got, "moment:card")[0].clone();
+    assert_eq!((&card["words"], &card["name"]), (&json!("Maya is done."), &json!("Maya")));
+
+    ask(&two.juno, "moment:answer", json!({ "from": card["from"], "shown": card["shown"], "choice": "once" }));
+    let got = two.to_juno();
+    let play = of(&got, "moment:play")[0].clone();
+    assert_eq!((&play["by"], &play["from"]["name"], &play["event"]["name"]), (&json!("Maya"), &json!("Maya"), &json!("Maya")));
+    assert_eq!(play["most_ms"], 20_000.0, "the stage gets the time of the yes");
+    assert_eq!(two.said_to_maya(&got), ["Playing for Juno"]);
+
+    // Escape.
+    ask(&two.juno, "moments_stop", json!({}));
+    let got = two.to_juno();
+    assert_eq!(of(&got, "moment:stop").len(), 1);
+    assert_eq!(two.said_to_maya(&got), ["Stopped"]);
+    ask(&two.juno, "moment:ended", json!({ "run_key": play["run_key"] }));
+    assert!(two.to_juno().is_empty(), "it was over already");
+}
+
+#[test]
+fn an_always_outlives_a_restart_and_stop_from_ends_it() {
+    let two = Two::new("always");
+    ask(&two.maya, "moments_make", json!({ "row": hooray() }));
+    let send = || ask(&two.maya, "moments_send", json!({ "id": "hooray" }));
+    send();
+    let got = two.to_juno();
+    let card = of(&got, "moment:card")[0].clone();
+    ask(&two.juno, "moment:answer", json!({ "from": card["from"], "shown": card["shown"], "choice": "always" }));
+    let got = two.to_juno();
+    let run_key = of(&got, "moment:play")[0]["run_key"].clone();
+    ask(&two.juno, "moment:ended", json!({ "run_key": run_key }));
+    let got = two.to_juno();
+    assert_eq!(of(&got, "moment:back")[0]["from"], "room/maya");
+
+    // Juno's xDive starts again.
+    let folder = std::env::temp_dir().join(format!("xdive-moments-always-juno-{}", std::process::id()));
+    let again = service(&folder);
+    let (_, heard) = again.subscribe_ws();
+    ask(&again, "moment:ready", json!({}));
+    ask(&again, "moment:people", json!({ "people": [{ "id": "other-room/maya-2", "name": "Maya", "key": "key-of-Maya", "may": true }], "may_send": true }));
+    send();
+    let letter = sent(&two.of_maya, "moment:tell").pop().unwrap();
+    ask(&again, "moment:heard", json!({ "from": "other-room/maya-2", "message": letter["message"] }));
+    assert_eq!(sent(&heard, "moment:play").len(), 1, "her key is known, whatever she is called in this room");
+    ask(&again, "moment:stop-from", json!({ "from": "other-room/maya-2" }));
+    assert_eq!(sent(&heard, "moment:stop").len(), 1);
+    send();
+    let letter = sent(&two.of_maya, "moment:tell").pop().unwrap();
+    ask(&again, "moment:heard", json!({ "from": "other-room/maya-2", "message": letter["message"] }));
+    assert_eq!(sent(&heard, "moment:card").len(), 1, "asked again");
+}
+
+#[test]
+fn a_friends_row_never_touches_the_persons_own() {
+    let two = Two::new("own");
+    ask(&two.juno, "moments_make", json!({ "row": coins() }));
+    ask(&two.juno, "moment:told", json!({ "event": { "on": "sale", "id": "s1", "name": "Pax", "amount": 25, "shown": "$25" } }));
+    let id = of(&two.to_juno(), "moment:play")[0]["run_key"].clone();
+    ask(&two.juno, "moment:count", json!({ "row": "coins", "boxes": { "coins": 25 }, "keep": true }));
+    ask(&two.juno, "moment:ended", json!({ "run_key": id }));
+    ask(&two.maya, "moments_make", json!({ "row": coins() }));
+    ask(&two.maya, "moments_send", json!({ "id": "coins" }));
+    let card = of(&two.to_juno(), "moment:card")[0].clone();
+    ask(&two.juno, "moment:answer", json!({ "from": card["from"], "shown": card["shown"], "choice": "once" }));
+    let play = of(&two.to_juno(), "moment:play")[0].clone();
+    assert!(play["boxes"].as_object().is_none_or(Map::is_empty), "hers never sees his numbers: {play}");
+    let row = play["row"]["id"].clone();
+    ask(&two.juno, "moment:count", json!({ "row": row, "boxes": { "coins": 400 }, "keep": true }));
+    assert_eq!(ask(&two.juno, "moments_read", json!({ "id": "coins" }))["boxes"], json!({ "coins": 25 }));
+}
+
+#[test]
+fn an_ai_sends_when_asked_and_never_answers() {
+    let two = Two::new("ai");
+    ask(&two.maya, "moments_make", json!({ "row": hooray() }));
+    let hears = |op: &str, ask: Value| super::op(&two.maya, op, ask.as_object().unwrap(), AN_AI).unwrap()["words"].clone();
+    assert_eq!(hears("moments_people", json!({})), "In the room now: Juno.");
+    assert_eq!(hears("moments_send", json!({ "id": "hooray", "to": ["Juno"] })), "“Hooray” is on its way to Juno. They are asked first.");
+    let card = of(&two.to_juno(), "moment:card")[0].clone();
+    assert!(card["by"].as_str().unwrap().starts_with("Maya’s "), "{card}");
+    for (op, ask) in [("moment:answer", json!({ "from": card["from"], "shown": card["shown"], "choice": "always" })), ("moment:people", json!({ "people": [] })), ("moment:heard", json!({}))] {
+        assert!(refused(&two.juno, op, ask, AN_AI).contains("Only the app"));
+    }
+    assert!(refused(&two.maya, "moments_send", json!({ "id": "hooray", "to": "Sam" }), AN_AI).contains("In the room now: Juno"));
+    ask(&two.maya, "moment:people", json!({ "people": [], "may_send": true }));
+    assert_eq!(hears("moments_people", json!({})), "No friend is in the room now.");
+    assert!(refused(&two.maya, "moments_send", json!({ "id": "hooray" }), None).starts_with("Nobody is here yet"));
+}
+
+#[test]
+fn a_picture_of_their_own_goes_along_and_leaves_no_file_behind() {
+    let two = Two::new("picture");
+    let png = std::env::temp_dir().join(format!("xdive-moments-dog-{}.png", std::process::id()));
+    std::fs::write(&png, [&b"\x89PNG\r\n\x1a\n"[..], &[7; 500]].concat()).unwrap();
+    let dog = ask(&two.maya, "moments_piece", json!({ "file": png, "name": "My dog" }))["value"].clone();
+    ask(&two.maya, "moments_make", json!({ "row": { "id": "dog", "name": "Dog", "words": "My dog comes by.", "do": [{ "play": dog, "for": 2000 }] } }));
+    ask(&two.maya, "moments_send", json!({ "id": "dog" }));
+    let card = of(&two.to_juno(), "moment:card")[0].clone();
+    ask(&two.juno, "moment:answer", json!({ "from": card["from"], "shown": card["shown"], "choice": "once" }));
+    let play = of(&two.to_juno(), "moment:play")[0].clone();
+    let (word, file) = play["pieces"].as_object().unwrap().iter().next().unwrap();
+    let file = PathBuf::from(file.as_str().unwrap());
+    assert_eq!(std::fs::read(&file).unwrap(), std::fs::read(&png).unwrap());
+    assert!(play["row"].to_string().contains(word.as_str()) && !play["row"].to_string().contains("\"picture:my-dog\""), "it can’t be taken for one of his own: {play}");
+    assert!(play["data"]["pictures"][word.trim_start_matches("picture:")].is_object());
+    ask(&two.juno, "moments_stop", json!({}));
+    assert!(!file.exists(), "gone with the moment");
+    let _ = std::fs::remove_file(png);
+}
