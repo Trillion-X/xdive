@@ -1477,7 +1477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func toggleScreenLayerInteractive() {
         closePopover()
-        commandPanel?.orderOut(nil)
+        commandPanel?.close()
         state.drawingOn = true
         if state.overlay.screenLayer.panelCount == 0 {
             state.overlay.show()
@@ -1491,7 +1491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The boxes that are open go, and the tour opens what it needs.
     @MainActor func startTour(_ tour: Tour) {
         closePopover()
-        commandPanel?.orderOut(nil)
+        commandPanel?.close()
         shownOn = Displays.containing(Displays.pointer)?.id
         Task { await state.tours.start(tour) { [weak self] in self?.isShown() } }
     }

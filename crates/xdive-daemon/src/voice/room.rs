@@ -25,8 +25,6 @@ pub(crate) struct Takers {
     pub who: Vec<String>,
     pub room: Vec<String>,
     pub called_by_name: bool,
-    /// Somebody's name is in it, and only they can tell whether they are meant.
-    pub unclear: bool,
 }
 
 #[derive(Default)]
@@ -127,7 +125,7 @@ impl DaemonState {
         let is = |kind: &str| route["kind"] == kind;
         if is("addressed") && !named.is_empty() {
             let room = if named.iter().all(|who| here.contains(who)) { here } else { named.clone() };
-            return Takers { who: named, room, called_by_name: true, unclear: false };
+            return Takers { who: named, room, called_by_name: true };
         }
         if here.iter().any(|who| who == crate::hub_ops::NOBODY) { return Takers { who: here.clone(), room: here, ..Default::default() }; }
         // "Everybody, stop" is for more than the one they talk with, or for more than nobody. "Everybody knows that" is not.
@@ -146,16 +144,11 @@ impl DaemonState {
             }
             who.truncate(1);
         }
-        // "Emma can you see it?": she knows at once whether she is meant, so she gets it too.
-        if is("unclear") {
-            who.retain(|one| one != crate::hub_ops::NOBODY);
-            who.extend(named);
-        }
         let mut room = here;
         room.extend(who.iter().filter(|one| *one != crate::hub_ops::NOBODY).cloned());
         let mut once = std::collections::HashSet::new();
         for list in [&mut who, &mut room] { once.clear(); list.retain(|one| once.insert(one.clone())); }
-        Takers { who, room, called_by_name: false, unclear: is("unclear") }
+        Takers { who, room, called_by_name: false }
     }
 
     /// Whoever they called is the one they are talking with from now on. The panel shows it. What they have clicked since then counts more, and
@@ -286,7 +279,7 @@ mod tests {
             assert_eq!(takes(&[]), ids[4..]);
             let with = |words: &str| route_what_was_said_to(state, None, &profile, words, &[]).target_actors;
             assert_eq!(with("What did Emma say about it?"), ids[4..], "she is only talked about, and never all who are here");
-            assert_eq!(with("Kero can you open the window?"), [ids[4].clone(), ids[2].clone()]);
+            assert_eq!(with("Kero can you open the window?"), ids[4..], "without a break behind the name it may as well be about him");
             assert_eq!(takes(&["nobody".into()]), ["nobody"]);
             let listed = state.list_actors(None);
             let rows = listed["actors"].as_array().unwrap();
@@ -300,10 +293,9 @@ mod tests {
             let key = state.line_key(&ids[4], &mut None);
             state.room().talked.insert(key, Instant::now() - RECENT);
             assert_eq!(takes(&[]), ["nobody"], "that long ago, they talk to somebody else in the room");
-            for words in ["What did Emma say about it?", "Did Emma ask Kero?", "Emma is working on the logo.", "Everybody knows that."] {
+            for words in ["What did Emma say about it?", "Did Emma ask Kero?", "Emma is working on the logo.", "Emma is coming too?", "Wait, Emma already left?", "Emma can you see it?", "Everybody knows that."] {
                 assert_eq!(with(words), ["nobody"], "whoever is only talked about gets nothing: {words}");
             }
-            assert_eq!(with("Emma can you see it?"), ids[..1], "she knows whether she is asked");
             assert_eq!(with("Everybody, stop.").len(), 3);
             let one = listed["actors"].as_array().unwrap()[..1].to_vec();
             assert_eq!(state.takers(&one, &[], None).who, [one[0]["id"].as_str().unwrap()], "the only AI there is");
@@ -391,16 +383,17 @@ mod tests {
     }
 
     #[test]
-    fn who_cannot_be_told_from_the_words_gets_it_beside_the_one_they_talk_with() {
+    fn a_question_about_somebody_stays_with_the_one_they_talk_with() {
         with_five(|state, ids| {
             picks(state, &ids[..1]);
-            assert_eq!(says(state, "Kero can you open the window?", Instant::now()), [ids[0].clone(), ids[2].clone()]);
-            assert_eq!(says(state, "Kero is working on the logo.", Instant::now()), ids[..1], "that is about him");
+            for words in ["Kero is working on the logo.", "Wait, Kero already left?", "Kero can you open the window?"] {
+                assert_eq!(says(state, words, Instant::now()), ids[..1], "{words}");
+            }
             assert_eq!(state.targeted_actor_ids_snapshot(), ids[..1]);
-            // In a group it isn't only the last one who talked.
+            // In a group with the last one who talked.
             picks(state, &ids[..2]);
             says(state, "Max, any news?", Instant::now());
-            assert_eq!(says(state, "Emma can you see it?", Instant::now()), [ids[1].clone(), ids[0].clone()]);
+            assert_eq!(says(state, "Emma can you see it?", Instant::now()), ids[1..2]);
         });
     }
 

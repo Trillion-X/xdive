@@ -3678,6 +3678,7 @@ fn spawn_audio_turn_worker(
             let nothing_came_of_it = |why: &str| {
                 let rolled_back = spec_ledger.lock().map(|mut l| l.rollback_epoch(utterance_epoch, why)).unwrap_or_default();
                 emit_speculative_rollbacks(&state, &tx, &session_id, started, utterance_epoch, &rolled_back);
+                emit_user_final_transcript(&tx, &session_id, started, "", utterance_epoch, turn_id, &format!("turn:{session_id}:{turn_id}"));
                 state.listen(Vec::new());
                 if !during_tts {
                     say_it_listens_again(&tx, &session_id, started, why);
@@ -3983,12 +3984,13 @@ fn deliver_promoted_speculative_turn(
         barge_in_cancel,
     );
     let turn_event_id = format!("turn:{session_id}:{turn_id}");
-    let tell_the_app = || if let Some((words, utterance_epoch)) = heard {
-        emit_user_final_transcript(tx, session_id, started, words, utterance_epoch, turn_id, &turn_event_id);
+    // Cancelled, nobody has found out whom it was for.
+    let tell_the_app = |is_known: bool| if let Some((words, utterance_epoch)) = heard {
+        emit_user_final_transcript(tx, session_id, started, if is_known { words } else { "" }, utterance_epoch, turn_id, &turn_event_id);
     };
     match wait_res {
         SpeculativeWaitOutcome::Cancelled => {
-            tell_the_app();
+            tell_the_app(false);
             state.broadcast_ws(&json!({
                 "type": "coordinator:done",
                 "reason": "speculative_cancelled",
@@ -3996,7 +3998,7 @@ fn deliver_promoted_speculative_turn(
             }));
         }
         SpeculativeWaitOutcome::Ready(Ok(final_text)) if !final_text.trim().is_empty() => {
-            tell_the_app();
+            tell_the_app(true);
             let trimmed = final_text.trim().to_string();
             let _ = (speaker_similarity, t_pipeline);
             let voice_rt = state.voice_runtime();
@@ -5177,6 +5179,39 @@ mod tests {
             started,
         );
         assert!(mic_paused.load(Ordering::Acquire), "expected fallback run_routed_reply to execute");
+
+        // 3. Cancelled: nobody has found out yet whom it was for, so the app takes away what it showed of it.
+        drain_envelopes(&rx);
+        let cancelled = PromotedSpeculativeDelivery {
+            clause_id: "turn_303_c1".to_string(),
+            fallback_text: "check redis status".to_string(),
+            result_handle: SpeculativeResultHandle::new(),
+            cancel_token: TurnCancelToken::new(),
+        };
+        cancelled.cancel_token.cancel("barge_in");
+        deliver_promoted_speculative_turn(
+            &state,
+            "sess-promo-no",
+            None,
+            true,
+            cancelled,
+            Some(("Check the localhost tab.", 8)),
+            79,
+            0,
+            0.0,
+            0.0,
+            1.0,
+            None,
+            Instant::now(),
+            &tts_playing,
+            &tts_active_speakers,
+            &barge_in_cancel,
+            &mic_paused,
+            &tx,
+            started,
+        );
+        let told: Vec<Value> = drain_envelopes(&rx).into_iter().filter(|e| e["type"] == "live.transcript").map(|e| e["data"]["text"].clone()).collect();
+        assert_eq!(told, [""]);
     }
 
     #[test]
@@ -6495,6 +6530,21 @@ mod tests {
         um.capture_mode = "turn_talk".into();
         let told = talk.tells(um);
         assert!(told.iter().any(|said| said["type"] == "coordinator:silent_ack") && !json!(told).to_string().contains("Um"), "{told:?}");
+    }
+
+    /// The app shows words while they are still being said. When nothing comes of them, it takes them away.
+    #[test]
+    fn what_nothing_came_of_leaves_the_screen_too() {
+        let mut talk = Talk::new("");
+        talk.wants("live");
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        let (until, mut told) = (Instant::now() + Duration::from_secs(20), Vec::new());
+        while told.is_empty() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+            told = talk.sent("live.transcript");
+        }
+        assert_eq!(told.iter().map(|said| (&said["text"], &said["final"])).collect::<Vec<_>>(), [(&json!(""), &json!(true))]);
     }
 
     /// Another program on this computer opens a session, too. It isn't the person, so its words are nobody's.

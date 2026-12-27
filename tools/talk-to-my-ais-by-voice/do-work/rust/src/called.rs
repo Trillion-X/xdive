@@ -18,8 +18,7 @@ const AHEAD: f64 = 0.08;
 #[derive(Debug, Default)]
 pub struct Called<'a> {
     pub called: Vec<&'a ActorEntry>,
-    /// "Emma can you see it?" asks her, or asks somebody else about her. She knows at once whether she is meant. "Emma can see it." is about her.
-    pub unclear: Vec<&'a ActorEntry>,
+    /// "Emma can see it." is about her, and without a break behind the name so is "Emma can you see it?": nobody gets what may not be for them.
     pub talked_about: Vec<&'a ActorEntry>,
     /// The line, with the names of those who are called the way they are written.
     pub line: String,
@@ -31,8 +30,6 @@ struct Word<'t> {
     /// A break comes before it, or after it.
     opens: bool,
     closes: bool,
-    /// A question ends with it.
-    asks: bool,
 }
 
 struct Name<'a> {
@@ -102,12 +99,12 @@ fn sentences(line: &str) -> Vec<Vec<Word<'_>>> {
             continue;
         }
         if let Some(from) = from.take() {
-            words.push(Word { text: &line[from..at], from, opens: std::mem::take(&mut opens), closes: false, asks: false });
+            words.push(Word { text: &line[from..at], from, opens: std::mem::take(&mut opens), closes: false });
         }
         let ends = matches!(c, '!' | '?' | '…' | '\n' | '。' | '！' | '？' | '؟') || (c == '.' && line[at + 1..].chars().next().is_none_or(char::is_whitespace));
         if ends || matches!(c, ',' | ';' | ':' | '—' | '–' | '、' | '，' | '،') {
             opens = true;
-            if let Some(word) = words.last_mut() { (word.closes, word.asks) = (true, matches!(c, '?' | '？' | '؟')); }
+            if let Some(word) = words.last_mut() { word.closes = true; }
         }
         if ends && !words.is_empty() { all.push(std::mem::take(&mut words)); }
     }
@@ -169,7 +166,7 @@ pub fn who_is_called<'a>(actors: &[&'a ActorEntry], line: &str) -> Called<'a> {
     }).collect();
     let (mut result, mut right) = (Called::default(), Vec::new());
     for words in sentences(line) {
-        let (found, asks) = (names_in(&words, &names), words.last().is_some_and(|word| word.asks));
+        let found = names_in(&words, &names);
         let mut rest = &found[..];
         // Behind the last name that was only talked about. "Emma asked Tony, but …": in the same breath nobody else is called either.
         let mut told: Option<usize> = None;
@@ -193,7 +190,7 @@ pub fn who_is_called<'a>(actors: &[&'a ActorEntry], line: &str) -> Called<'a> {
             let is_called = before <= 2 && closes && !is_told && !(ends && before == 2);
             let least = if !is_called { ELSEWHERE } else if many > 1 || before == 0 { ALONE } else if ends { RIGHT } else { GREETED };
             for one in row.iter().filter(|one| one.like >= least && (one.like >= RIGHT || one.ahead >= AHEAD)) {
-                let list = if is_called { &mut result.called } else if before == 0 && asks && !is_told && one.like >= RIGHT { &mut result.unclear } else { &mut result.talked_about };
+                let list = if is_called { &mut result.called } else { &mut result.talked_about };
                 if !list.iter().any(|who| who.id == one.who.id) { list.push(one.who); }
                 if is_called { right.push((words[one.from].from, words[one.to - 1].from + words[one.to - 1].text.len(), &one.who.name)); } else { told = Some(one.to); }
             }
@@ -217,12 +214,12 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "id": name.to_lowercase(), "name": name, "heard_as": heard_as })).unwrap()
     }
 
-    /// Who is called, who may be, and who is only talked about.
-    fn hears(line: &str) -> (String, String, String) {
+    /// Who is called, and who is only talked about.
+    fn hears(line: &str) -> (String, String) {
         let here = [somebody("Emma", &[]), somebody("Tony", &[]), somebody("Kero", &["Hiro", "Cairo"]), somebody("Mosel", &["Muscle"]), somebody("Local voice", &[])];
         let result = who_is_called(&here.iter().collect::<Vec<_>>(), line);
         let names = |list: &[&ActorEntry]| list.iter().map(|who| who.name.as_str()).collect::<Vec<_>>().join(" ");
-        (names(&result.called), names(&result.unclear), names(&result.talked_about))
+        (names(&result.called), names(&result.talked_about))
     }
 
     #[test]
@@ -247,15 +244,14 @@ mod tests {
         ] {
             assert_eq!(hears(line).0, "", "{line}");
         }
-        assert_eq!(hears("Tony, ask Emma if it's ready."), ("Tony".into(), "".into(), "Emma".into()));
+        assert_eq!(hears("Tony, ask Emma if it's ready."), ("Tony".into(), "Emma".into()));
         assert_eq!(hears("What did Emma say, Tony?").0, "Tony");
         assert_eq!(hears("Can you send it to Emma, Tony?").0, "Tony");
-        assert_eq!(hears("Emma can you open the window?"), ("".into(), "Emma".into(), "".into()), "she knows whether she is asked");
         for line in ["Come on, Emma.", "Hey Emma.", "Okay so Emma, can you open it?"] {
-            assert_eq!(hears(line), ("Emma".into(), "".into(), "".into()), "{line}");
+            assert_eq!(hears(line), ("Emma".into(), "".into()), "{line}");
         }
-        for line in ["Emma is working on the logo.", "Emma already told me.", "Emma can open the window.", "Ready? Emma is.", "I saw Emma.", "This was Emma!"] {
-            assert_eq!(hears(line), ("".into(), "".into(), "Emma".into()), "{line}");
+        for line in ["Emma is working on the logo.", "Emma already told me.", "Emma can open the window.", "Ready? Emma is.", "I saw Emma.", "This was Emma!", "Emma is coming too?", "Wait, Emma already left?", "Emma can you open the window?"] {
+            assert_eq!(hears(line), ("".into(), "Emma".into()), "{line}");
         }
         assert_eq!(hears("Emma, can you open the window and look at it?").0, "Emma", "\"can\" sounds a little like Kero, and is no name in a row");
     }

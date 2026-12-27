@@ -506,6 +506,13 @@ import Testing
         #expect(state.takeWhatWasLeft() == nil && !desk.mic.isOpen)
     }
 
+    /// The floating box stands in for the panel. Closing it ends the dictating. Only hidden, it would go on listening, and nothing would show it.
+    @Test func theFloatingBoxIsClosedAndNeverOnlyHidden() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: app.appending(path: "Sources/XdiveApp/main.swift"), encoding: .utf8)
+        #expect(source.contains("commandPanel?.close()") && !source.contains("commandPanel?.orderOut"))
+    }
+
     @Test func aYesThatComesAfterTheDrawingOpensNothing() {
         let desk = desk(clicked: [])
         let state = desk.state

@@ -944,9 +944,9 @@ pub fn route_turn(req: &RouteRequest) -> RoutePlan {
     }
 
     if let Some(said) = said {
-        // Only talked about, or it can't be told: whoever they talk with knows better.
-        let kind = if !said.unclear.is_empty() { "unclear" } else if !said.talked_about.is_empty() { "talked_about" } else { "ignored_unaddressed" };
-        let targets = to(&if said.unclear.is_empty() { said.talked_about } else { said.unclear });
+        // Only talked about: whoever they talk with knows better.
+        let kind = if said.talked_about.is_empty() { "ignored_unaddressed" } else { "talked_about" };
+        let targets = to(&said.talked_about);
         return finish(kind, "silent_ack".to_string(), targets, Vec::new(), Vec::new(), false, "nobody_called_out_loud");
     }
 
