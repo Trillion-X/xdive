@@ -1084,7 +1084,7 @@ struct PopoverView: View {
                 await state.refreshPendingDecisions()
                 NoticeFeed.shared.answerNotTaken(id, stillAsked: state.pendingDecisions.contains { $0.id == id })
             }
-        } else if let actor = state.actors.first(where: { NoticeFeed.rowID(of: $0) == record.id }) {
+        } else if let actor = state.actors.first(where: { NoticeFeed.rowID(of: $0) == record.about ?? record.id }) {
             focusChatHere(for: actor)
         }
     }

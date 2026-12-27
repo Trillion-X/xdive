@@ -9,6 +9,7 @@
 //   1. Reading never throws and never drops a record for a field it does not know.
 //   2. An update merges into the held record: a field the update does not mention keeps its value (the web's
 //      `{...stored, ...input}`), and a finish (running work that is no longer running) clears its progress and reads as news.
+//      Work that ends without saying when ended now.
 
 import Foundation
 
@@ -68,7 +69,7 @@ public struct NoticeAction: Codable, Equatable, Sendable {
 
 public struct NoticeRecord: Codable, Equatable, Identifiable, Sendable {
     public var id: String
-    /// The caller's identity for one ongoing thing: a live record with the same key is updated in place.
+    /// The caller's identity for one ongoing thing: a record with the same key is updated, never doubled.
     public var key: String?
     /// Repeats of one group are one row with a count.
     public var group: String?
@@ -163,17 +164,20 @@ extension NoticeRecord {
         var fields = dictionary(of: held)
         for (name, value) in object where !(byKey && name == "read") { fields[name] = value }
         fields["id"] = held.id
-        guard byKey else { return parse(fields, now: now) }
-        let givesState = object["running"] != nil || object["progress"] != nil
-        let runningNow = givesState ? (parse(object, now: now)?.running ?? false) : held.running
-        let finished = held.running && !runningNow
-        let kindChanged = (object["kind"] as? String).map { $0 != held.kind } ?? false
-        if finished {
-            fields["progress"] = NSNull()
-            fields["running"] = false
+        if byKey {
+            let givesState = object["running"] != nil || object["progress"] != nil
+            let runningNow = givesState ? (parse(object, now: now)?.running ?? false) : held.running
+            let finished = held.running && !runningNow
+            let kindChanged = (object["kind"] as? String).map { $0 != held.kind } ?? false
+            if finished {
+                fields["progress"] = NSNull()
+                fields["running"] = false
+            }
+            fields["read"] = held.read && !(finished || kindChanged)
         }
-        fields["read"] = held.read && !(finished || kindChanged)
-        return parse(fields, now: now)
+        guard var next = parse(fields, now: now) else { return nil }
+        if held.running, !next.running, number(object["at"]) == nil { next.at = now }
+        return next
     }
 
     /// The record as a JSON-like object, the same shape `parse` reads.
