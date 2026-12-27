@@ -59,14 +59,12 @@ import Testing
         overlay.model.advance(pointer: .zero)
         var done = 0
         s.events.commandDone = { _, _ in done += 1 }
+        let from = overlay.model.pose.tip
         s.handle(started(["cmd_id": "c1", "target": target, "frame_seq": 1]))
         let g = try #require(s.frames[1]).toGlobal(900, 500)  // frame pixels to global points (pixel centre)
         let want = CGPoint(x: g.x, y: g.y)
-        if Theme.Motion.reduce {
-            #expect(overlay.model.pose.tip == want)
-        } else {
-            #expect(overlay.model.flight?.end == want)
-        }
+        let waiting = Flight.waiting(from: from, for: want)
+        #expect(waiting != want && (overlay.model.flight?.end ?? overlay.model.pose.tip) == waiting)
         #expect(done == 0 && s.queue.isEmpty && s.executor.postedCount == 0)
 
         let (quiet, quietOverlay) = session()

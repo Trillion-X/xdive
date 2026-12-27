@@ -102,7 +102,7 @@ struct LiveCursorFigure: View {
         // The face reaches out of its room, so words right beside it stand that much farther away.
         let isBesideWords = (open || cursor.parts.contains(.name)) && (cursor.onLeft || face.badgeCount == 0)
         CursorWithCard(
-            pointer: cursor.parts.contains(.arrow) ? CursorPointer(colour: colour, plays: cursor.arrow, clicks: cursor.clicks) : nil,
+            pointer: cursor.parts.contains(.arrow) ? CursorPointer(colour: colour, plays: cursor.arrow, clicks: cursor.clicks, ringID: cursor.gesture) : nil,
             card: CursorCard(name: cursor.name, word: cursor.word.isEmpty ? nil : cursor.word, says: cursor.says, lines: cursor.lines, past: cursor.past,
                              open: open, showsName: cursor.parts.contains(.name),
                              faceWidth: cursor.parts.contains(.face) ? face.totalWidth + (isBesideWords ? face.overhang : 0) : 0,
@@ -111,9 +111,8 @@ struct LiveCursorFigure: View {
             },
             size: cursor.size,
             here: cursor.here,
-            onCardSize: { cursor.cardSize = $0 }
+            onCardSize: { if cursor.cardSize != $0 { cursor.cardSize = $0 } }
         )
-        .id(cursor.gesture)
     }
 }
 

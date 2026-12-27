@@ -70,6 +70,12 @@ public final class Executor {
     /// button went down (global points). A stop lets go there, not over
     /// whatever the pointer was dragged onto.
     var lastPoint: CGPoint?
+    /// One signal for the command, even if it sends many chunks or has to return borrowed focus.
+    var delivered: (() -> Void)?
+    func didDeliver() {
+        delivered?()
+        delivered = nil
+    }
     /// Actual drag samples, only after the poster accepted each one.
     var dragged: ((CGPoint) -> Void)?
     public private(set) var pressedAt: CGPoint?
@@ -741,6 +747,7 @@ public final class Executor {
                 try poster.post(e, to: Self.isKey(e) ? keysTo ?? target : target)
                 if e.kind != .sleep { postedCount += 1 }
                 let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
+                if e.kind == .mouseDown && dragged != nil || Self.isKey(e) || e.kind == .scroll { didDeliver() }
                 if e.kind == .mouseDrag, let at { dragged?(at) }
                 // Track only events actually posted, including partial chords and drags.
                 switch e.kind {
@@ -757,6 +764,7 @@ public final class Executor {
                 }
                 if let at { lastPoint = at }
             }
+            if !evs.isEmpty { didDeliver() }
         } catch {
             releaseAll()
             throw error

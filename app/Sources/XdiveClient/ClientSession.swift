@@ -1844,9 +1844,11 @@ public final class ClientSession {
     }
 
     static func refusal(_ error: String?) -> String {
+        if error == PostError.noPostAccess.description { return "Input is blocked. Allow xDive in Accessibility." }
+        if error == Executor.personIsThere || error == Executor.anotherIsThere { return "The app is busy. Try again in a moment." }
         switch error?.components(separatedBy: ":").first {
         case "covered", "off_target_window": return "Another window is in the way. Bring the target forward."
-        case "stale_target", "needs_a_look": return "The target changed. I’ll check again."
+        case "stale_target", "needs_a_look": return "The target changed. Check it before retrying."
         case "guide_mode": return "Guide only points. You can press it."
         case "password_manager": return "Only you can use the password manager."
         case "element_disabled": return "This control is disabled. Wait until it’s available."
@@ -1893,18 +1895,22 @@ public final class ClientSession {
                     }
                 }
             }
-            defer { backend.dragged = nil }
-            let out = backend.inItsWindow(command, at: entry?.ref, mapping: mapping, judged: judged) {
-                let result = entry.map {
-                    backend.executeElement(command, node: $0.ref, expected: $0.snapshot, mapping: mapping, axOnly: cmd.ax_only == true)
-                } ?? backend.execute(command, mapping: mapping)
-                if result.ok, backend.mode.postsInput, result.via != "noop", !command.isShow, let move = command.asAMove {
+            if follows, backend.mode.postsInput, !command.isShow, let move = command.asAMove {
+                backend.delivered = { [weak self] in
                     DispatchQueue.main.async {
-                        guard self.generation == ticket, self.config.flyToTargets, let o = self.overlay else { return }
+                        guard let self, self.generation == ticket, let o = self.overlay else { return }
                         if let by = cmd.by, o.cursors.receipt(by, move: move, refusal: nil) { return }
                         if move == "clicks" { o.model.triggerClickPress(at: o.model.pose.tip) }
                     }
                 }
+            }
+            defer { backend.dragged = nil; backend.delivered = nil }
+            let out = backend.inItsWindow(command, at: entry?.ref, mapping: mapping, judged: judged) {
+                let result = entry.map {
+                    backend.executeElement(command, node: $0.ref, expected: $0.snapshot, mapping: mapping, axOnly: cmd.ax_only == true)
+                } ?? backend.execute(command, mapping: mapping)
+                // Accessibility can finish without posting a single event.
+                if result.ok, result.via != "noop" { backend.didDeliver() }
                 return result
             }
             let verification = check(out)

@@ -4,7 +4,7 @@ import ScreenLookMacChrome
 
 private struct TouchRows: LookRows {
     static let key = "cursor"
-    struct Contact: Codable, Sendable { let approach, bounce, depth, down: Double }
+    struct Contact: Codable, Sendable { let approach, clearance, bounce, depth, down: Double }
     let contact: Contact
 }
 
@@ -17,6 +17,7 @@ public struct Flight: Equatable, Sendable {
     public var end: CGPoint
     public var duration: Double
     public var startTime: Double
+    private(set) var preview = false
 
     public static func plan(from s: CGPoint, to t: CGPoint, at time: Double) -> Flight {
         let dx = t.x - s.x, dy = t.y - s.y
@@ -51,7 +52,7 @@ public struct Flight: Equatable, Sendable {
     /// Position, tilt (degrees) and scale of the Drop at `time`.
     public func pose(at time: Double) -> (point: CGPoint, tilt: Double, scale: Double) {
         let u = progress(at: time)
-        let e = Self.easeInOutCubic(u)
+        let e = preview ? 1 - pow(1 - u, 3) : Self.easeInOutCubic(u)
         let tan = tangent(e)
         // Rotate toward travel; the Drop's tip points up-left (-135 deg) at rest.
         var angle = atan2(tan.y, tan.x) * 180 / .pi + 135
@@ -66,7 +67,18 @@ public struct Flight: Equatable, Sendable {
     public static var clickPressDuration: Double { contact.bounce }
 
     /// Use the chosen speed for the approach. Input can cut it short once approved.
-    mutating func approach() { duration = min(duration, Self.contact.approach / Theme.Buddy.speed.factor) }
+    mutating func approach() {
+        preview = true
+        duration = min(duration, Self.contact.approach / Theme.Buddy.speed.factor)
+    }
+
+    /// Even a long confirmation stops short of contact. The final step belongs to the input.
+    static func waiting(from start: CGPoint, for target: CGPoint) -> CGPoint {
+        let dx = start.x - target.x, dy = start.y - target.y
+        let distance = hypot(dx, dy)
+        guard distance > contact.clearance else { return start }
+        return CGPoint(x: target.x + dx * contact.clearance / distance, y: target.y + dy * contact.clearance / distance)
+    }
 
     public static func clickPressScale(
         elapsed: Double,
