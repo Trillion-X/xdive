@@ -60,6 +60,7 @@ private let nothing: [Any] = []
     var level = 1.0
     var held: [Int: (file: String, from: Double, loud: Double, speed: Double, loops: Bool, round: Double?)] = [:]
     var parts: [Int: (to: Double?, back: Double)] = [:]
+    var ids: Set<Int> { Set(held.keys) }
     var paused = Set<Int>()
     func pause(_ id: Int, _ paused: Bool) {
         if paused { self.paused.insert(id) } else { self.paused.remove(id) }
@@ -1192,7 +1193,7 @@ private let nothing: [Any] = []
         #expect(app.sounds.paused.isEmpty && app.sounds.held.count == 2)
         quiet = true
         moments.levelSounds()
-        #expect(app.sounds.paused.contains(8))
+        #expect(app.sounds.paused == [-2, 8], "a song started earlier does not override quiet hours")
         host.say("No", nil, 1)
         #expect(app.spoken.isEmpty)
         moments.hear("moment:play", ["run_key": "press", "row": ["id": "press"], "pressed": true])

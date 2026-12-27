@@ -211,6 +211,9 @@ fn only_the_person_can_find_read_cut_and_delete_a_recording() {
     assert_eq!(kept_files(&folder), ["mp4", "png", "wav"]);
     let gone = op(&state, "moments_forget", json!({"id":id}).as_object().unwrap(), APP).unwrap();
     assert_eq!(gone["undo"], false);
+    let restore = json!({"id":id,"undo":true});
+    assert!(op(&state, "moments_forget", restore.as_object().unwrap(), APP).is_err());
+    assert!(op(&state, "moments_read", cut.as_object().unwrap(), APP).is_err());
     assert!(kept_files(&folder).is_empty());
     assert!(recording.is_file());
     let _ = std::fs::remove_dir_all(&folder);

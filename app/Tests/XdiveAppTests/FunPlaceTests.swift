@@ -11,6 +11,7 @@ import Testing
     private final class MockSounds: MomentSounds {
         var level: Double = 1
         var active: [Int: (file: URL, loud: Double, loops: Bool)] = [:]
+        var ids: Set<Int> { Set(active.keys) }
         var heldCalls = 0
         var setLoudCalls: [(Int, Double)] = []
         var letGoCalls: [Int] = []
