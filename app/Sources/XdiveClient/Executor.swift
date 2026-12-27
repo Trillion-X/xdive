@@ -99,7 +99,7 @@ public final class Executor {
     /// Whose window a real click at a point lands in, floating panels too. Replaceable in tests.
     var whoseWindow: (CGPoint) -> pid_t? = { HandSight.program(under: CGRect(origin: $0, size: .zero)) }
     /// The app that has the keyboard. Its panel can, while another app stays in front. Replaceable in tests.
-    var whoHasTheKeys: () -> pid_t? = { AsksItself.mayHaveFocus ? getpid() : AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid }
+    var whoHasTheKeys: () -> pid_t? = { AsksItself.hasFocus ? getpid() : AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid }
     static let keepsPasswords = "password_manager"
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?

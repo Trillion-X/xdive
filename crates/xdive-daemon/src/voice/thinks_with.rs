@@ -257,6 +257,14 @@ impl Maker {
             .collect())
     }
 
+    /// Who gets the words with this model. OpenRouter and Vercel hand them on, and the model's id says to whom: "OpenRouter and Google".
+    /// A yes to one of them is none to the next.
+    fn who_gets(&self, model: &str) -> Option<String> {
+        let company = self.company.clone()?;
+        let Some((router, (behind, _))) = company.strip_suffix(" and the company it picks").zip(model.split_once('/')) else { return Some(company) };
+        Some(format!("{router} and {}", company_called(behind).unwrap_or_else(|| behind.to_string())))
+    }
+
     fn ask(&self, model: &str, instructions: &str, said: &str) -> Result<String, Trouble> {
         let question = json!({
             "model": model,
@@ -335,7 +343,7 @@ pub fn picked(config: &Value, own: &Path) -> Value {
     let Some(pick) = Pick::of(config) else {
         return json!({ "pick": null, "name": on_this_mac()["label"], "company": null });
     };
-    let company = Maker::all(own).into_iter().find(|m| m.id == pick.maker).and_then(|m| m.company);
+    let company = Maker::all(own).into_iter().find(|m| m.id == pick.maker).and_then(|m| m.who_gets(&pick.model));
     json!({ "pick": format!("{}:{}", pick.maker, pick.model), "name": pick.name, "company": company })
 }
 
@@ -389,7 +397,7 @@ fn offers(makers: Vec<Maker>, pick: Option<&str>) -> Vec<Value> {
                 return None;
             }
             let missing = models.as_ref().err().map(|trouble| trouble.in_the_list(&maker));
-            let models: Vec<Value> = models.unwrap_or_default().into_iter().map(|m| json!({ "id": m.id, "name": m.name })).collect();
+            let models: Vec<Value> = models.unwrap_or_default().into_iter().map(|m| json!({ "id": m.id, "name": m.name, "company": maker.who_gets(&m.id) })).collect();
             Some(json!({ "id": maker.id, "name": maker.name, "company": maker.company, "missing": missing, "models": models }))
         })
         .collect()
@@ -400,6 +408,13 @@ pub fn company(id: &str) -> Option<String> {
     let known: Value = serde_json::from_str(MAKERS).unwrap_or_default();
     let row = &known["vendors"][id];
     row["company"].as_str().or(row["label"].as_str()).map(String::from)
+}
+
+/// The company a router writes as `openai` or `google`, as people call it.
+fn company_called(word: &str) -> Option<String> {
+    let known: Value = serde_json::from_str(MAKERS).unwrap_or_default();
+    let all: Vec<String> = known["vendors"].as_object().into_iter().flatten().filter_map(|(id, _)| company(id)).collect();
+    company(word).or_else(|| all.into_iter().find(|name| name.eq_ignore_ascii_case(word)))
 }
 
 /// The plain name of a model that the person wants to pick, or why it can't be picked.
@@ -415,11 +430,11 @@ pub fn check(spec: &str, own: &Path) -> Result<String, String> {
 
 /// The name under which the app hands over the key of a person's own server (`BrainLaunch.keyAccount(ofServer:)` says the same). It
 /// comes from the server's id and never from its row, or an AI could have any key sent to a server of its own.
-fn key_name_of_server(id: &str) -> String {
+pub(super) fn key_name_of_server(id: &str) -> String {
     format!("{KEY_OF_A_SERVER}{}", id.to_ascii_uppercase().replace('-', "_"))
 }
 
-const KEY_OF_A_SERVER: &str = "BYO_API_KEY_";
+pub(crate) const KEY_OF_A_SERVER: &str = "BYO_API_KEY_";
 
 /// The person's own server, ready to be saved. An AI can only add one that runs on this Mac, and that one never gets a key.
 pub fn own_server(row: &Map<String, Value>, by_person: bool) -> Result<Map<String, Value>, String> {
@@ -496,7 +511,7 @@ pub fn bring_earlier_servers(config: &Path) {
         let id = key.and_then(|name| name.strip_prefix(KEY_OF_A_SERVER)).or(row["id"].as_str()).unwrap_or_default().to_ascii_uppercase();
         if servers.iter().all(|other| other["base_url"] != row["base_url"]) {
             // Two could share the name of their key. It goes to one address only, so the other comes without it.
-            let is_free = servers.iter().all(|other| other["id"] != id);
+            let is_free = servers.iter().filter_map(|other| other["id"].as_str()).all(|other| key_name_of_server(other) != key_name_of_server(&id));
             let id = if is_free { id } else { free_id(&servers) };
             let mut server = json!({ "id": id, "label": row["display_name"], "base_url": row["base_url"], "has_key": is_free && key.is_some(), "api_style": row["api_style"] });
             if row["enabled"] == false {

@@ -19,6 +19,8 @@ struct ThinksWith: Decodable, Equatable {
     struct Model: Decodable, Equatable {
         var id: String
         var name: String
+        /// Who gets the words with this one. Behind a router that is another company for each model.
+        var company: String?
     }
     struct Maker: Decodable, Equatable {
         var id: String
@@ -65,7 +67,9 @@ struct ThinksWith: Decodable, Equatable {
 
     /// Who has to be allowed first, before this one gets what the person says.
     func asksFor(_ pick: String, _ consent: Disclosure.Consent) -> String? {
-        maker(of: pick)?.company.flatMap { consent.covers([$0]) ? nil : $0 }
+        guard let maker = maker(of: pick) else { return nil }
+        let company = maker.models.first { "\(maker.id):\($0.id)" == pick }?.company ?? maker.company
+        return company.flatMap { consent.covers([$0]) ? nil : $0 }
     }
 
     /// Why the picked one can't answer; nil when it can.
@@ -170,6 +174,7 @@ struct ThinksWithSection: View {
                                       await $0.removeServer(server.id) else { return }
                                 if let remaining = $0.thinkers?.own, let account = server.keyToDelete(remaining: remaining) {
                                     KeychainStore.delete(account: account)
+                                    state.keySaved()  // the service starts again without it
                                 }
                             }
                         }

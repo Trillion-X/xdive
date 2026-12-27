@@ -11,6 +11,9 @@ enum AsksItself {
     /// Whether one of them has the keys, and so the focus. True too until main has looked for the first time.
     static var mayHaveFocus: Bool { Focus.shared.isOurs }
 
+    /// Whether one of them has the keys at this moment. What main saw last can be a moment old, and a key typed then lands in somebody else's window.
+    static var hasFocus: Bool { mayHaveFocus && onMain(within: longest, otherwise: true) { MainActor.assumeIsolated { NSApp?.keyWindow != nil } } }
+
     /// Whether xdive itself answers what this element is asked.
     static func answer(for element: AXUIElement) -> Bool {
         var pid: pid_t = 0

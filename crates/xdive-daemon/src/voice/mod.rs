@@ -1029,6 +1029,11 @@ impl VoiceRuntime {
                 .or_insert_with(|| json!([]));
             if let Some(list) = arr.as_array_mut() {
                 let entry_val = Value::Object(entry);
+                // "my-box" and "MY_BOX" lead to one saved key, and that one was given to one address only.
+                let key_of = |id: &str| thinks_with::key_name_of_server(id);
+                if array_key == "makers" && list.iter().filter_map(|r| r["id"].as_str()).any(|other| other != id && key_of(other) == key_of(&id)) {
+                    return Err("There is a server with this id already. Take another id.".to_string());
+                }
                 if let Some(pos) = list
                     .iter()
                     .position(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))

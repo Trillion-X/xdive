@@ -57,7 +57,7 @@ public enum BrainLaunch {
     /// and every Keychain account name, in any case (public #1220).
     static func isInheritedAPIKeyEnv(_ name: String) -> Bool {
         let upper = name.uppercased()
-        return upper.hasSuffix("_API_KEY") || keyAccounts.contains(upper)
+        return upper.hasSuffix("_API_KEY") || upper.hasPrefix(serverKeys) || keyAccounts.contains(upper)
     }
 
     /// Environment for the brain the app starts: the app's own environment
