@@ -1230,8 +1230,6 @@ final class AppState: ObservableObject {
         guard isLocked else {
             if lockEndedLive { sayNobodyHears() }
             lockEndedLive = false
-            // macOS may tell of the unlocking a moment before it is done.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.startIfAlwaysListening() }
             return microphoneMayWorkAgain()
         }
         if isHeardInRoom { MainActor.assumeIsolated { surfaceShare.stopTalking() } }
@@ -1247,32 +1245,50 @@ final class AppState: ObservableObject {
         }
         stopListening(sounds: false)
     }
-    private var lockEndedLive = false, macSleeps = false
+    /// The Mac goes to sleep, or a screen saver covers everything: macOS can't be asked about that.
+    private var isCovered = false
+    private var lockEndedLive = false
     /// For whatever opens a microphone. It asks macOS each time, because its news of a lock can come late or never.
-    var isBehindTheLock: Bool { macSleeps || macIsLocked() }
+    var isBehindTheLock: Bool { isCovered || macIsLocked() }
 
     var macIsLocked = { false }
     /// Whether macOS may turn the display off by itself.
-    var staysLit: (Bool) -> Void = { _ in }
+    lazy var staysLit: (Bool) -> Void = { [weak self] on in
+        self?.litUntil.map(ProcessInfo.processInfo.endActivity)
+        self?.litUntil = on ? ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled, reason: "Somebody talks") : nil
+    }
+    private var litUntil: NSObjectProtocol?
     static let saverStarts = Notification.Name("com.apple.screensaver.didstart"), saverStops = Notification.Name("com.apple.screensaver.didstop")
-    static func nobodySeesTheScreen(_ session: [String: Any]?) -> Bool { session?["CGSSessionScreenIsLocked"] as? Bool == true || session?["kCGSSessionOnConsoleKey"] as? Bool == false }
+    static func nobodySeesTheScreen(_ session: [String: Any]?) -> Bool {
+        session?["CGSSessionScreenIsLocked"] as? Bool == true || session?["kCGSSessionOnConsoleKey"] as? Bool == false
+    }
 
     @MainActor func closesTheMicrophoneWhileLocked(workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
                                                    mac: NotificationCenter = DistributedNotificationCenter.default(),
-                                                   macIsLocked: @escaping () -> Bool = { AppState.nobodySeesTheScreen(CGSessionCopyCurrentDictionary() as? [String: Any]) }) {
+                                                   macIsLocked: @escaping () -> Bool = { AppState.nobodySeesTheScreen(CGSessionCopyCurrentDictionary() as? [String: Any]) || CGDisplayIsAsleep(CGMainDisplayID()) != 0 }) {
         self.macIsLocked = macIsLocked
         for (center, name, isLocked) in [
             (mac, Notification.Name("com.apple.screenIsLocked"), true), (mac, Notification.Name("com.apple.screenIsUnlocked"), false),
             (workspace, NSWorkspace.sessionDidResignActiveNotification, true), (workspace, NSWorkspace.sessionDidBecomeActiveNotification, false),
             // It may be locked by the time it wakes.
             (workspace, NSWorkspace.willSleepNotification, true), (workspace, NSWorkspace.didWakeNotification, nil),
+            (workspace, NSWorkspace.screensDidSleepNotification, true), (workspace, NSWorkspace.screensDidWakeNotification, nil),
+            (mac, Self.saverStarts, true), (mac, Self.saverStops, nil),
         ] as [(NotificationCenter, Notification.Name, Bool?)] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self else { return }
-                self.macSleeps = name == NSWorkspace.willSleepNotification
-                self.screenLocked(isLocked ?? self.macIsLocked())
+                self.isCovered = isLocked == true && (self.isCovered || name == NSWorkspace.willSleepNotification || name == Self.saverStarts)
+                self.screenLocked(isLocked ?? self.isBehindTheLock)
+                // macOS may tell of the unlocking a moment before it is done.
+                if isLocked != true {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                        if let self, !self.isBehindTheLock { self.screenLocked(false) }
+                    }
+                }
             }
         }
+        // Whoever talks doesn't touch the Mac. The display stays on as in a video call, so they go on seeing who hears them.
+        whoHearsWatch.append($live.combineLatest($isHeardInRoom).map { $0 || $1 }.removeDuplicates().sink { [weak self] in self?.staysLit($0) })
     }
     func sendAgentVoices() { session?.setVoices(companion.agentVoices ?? [:]) }
 
