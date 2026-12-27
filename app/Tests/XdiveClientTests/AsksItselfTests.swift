@@ -1,6 +1,7 @@
 import AppKit
 import Testing
 import WebKit
+import XdiveCore
 
 @testable import XdiveClient
 
@@ -56,7 +57,7 @@ import WebKit
             let poster = RecordingPoster(), hands = Executor(mode: .drive, poster: poster)
             hands.isClosed = { $0 == 7 }
             hands.frontmostPID = { 8 }
-            let out = hands.execute(.type(text: "hi"), mapping: CoordinateMapping(imageWidth: 100, imageHeight: 100, displayWidth: 100, displayHeight: 100))
+            let out = hands.execute(.type(text: "hi"), mapping: Mapping(shotW: 100, shotH: 100, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 100, heightPt: 100, scale: 1)))
             return (out.ok, poster.log.count)
         }
         Thread.sleep(forTimeInterval: 1)  // main is busy
