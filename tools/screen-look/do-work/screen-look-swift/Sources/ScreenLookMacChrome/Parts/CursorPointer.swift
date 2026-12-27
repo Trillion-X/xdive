@@ -61,6 +61,7 @@ public struct CursorPointer: View {
     public var plays: MotionCall?
     /// A new value for each real click on the screen: a ring goes out from the tip.
     public var clicks: Int
+    private let ringID: Int
     /// How far it is turned around its tip, in degrees.
     public var turn = 0.0
 
@@ -69,10 +70,11 @@ public struct CursorPointer: View {
     @Environment(\.cursorSize) private var size
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(colour: Color, plays: MotionCall? = nil, clicks: Int = 0) {
+    public init(colour: Color, plays: MotionCall? = nil, clicks: Int = 0, ringID: Int = 0) {
         self.colour = colour
         self.plays = plays
         self.clicks = clicks
+        self.ringID = ringID
     }
 
     public var body: some View {
@@ -92,7 +94,7 @@ public struct CursorPointer: View {
         .rotationEffect(.degrees(turn), anchor: anchor)
         .background(alignment: .topLeading) {
             if !reduceMotion {
-                CursorRing(colour: colour, rows: rows.motion.ring, clicks: clicks).offset(x: pointer.tip.x, y: pointer.tip.y)
+                CursorRing(colour: colour, rows: rows.motion.ring, clicks: clicks).id(ringID).offset(x: pointer.tip.x, y: pointer.tip.y)
             }
         }
         .accessibilityHidden(true)

@@ -52,7 +52,7 @@
     "text": { "size": 13, "weight": "regular", "colour": "ink_2" },
     "note": { "size": 11, "weight": "regular", "colour": "ink_3" }
   },
-  "contact": { "approach": 0.045, "bounce": 0.22, "depth": 0.14, "down": 0.30 },
+  "contact": { "approach": 0.035, "clearance": 4, "bounce": 0.22, "depth": 0.14, "down": 0.30 },
   "motion": {
     "open": { "spring": { "response": 0.34, "damping": 0.78 } },
     "close": { "spring": { "response": 0.3, "damping": 1 } },

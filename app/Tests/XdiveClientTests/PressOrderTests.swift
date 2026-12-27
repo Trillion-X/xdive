@@ -10,13 +10,13 @@ import XdiveCore
 /// is different: an AppKit button in an unordered window, never the computer's input stream.
 @MainActor @Suite(.serialized, .motion(reduced: false))
 struct PressOrderTests {
-    final class ButtonPost: NSObject, EventPoster {
+    @MainActor final class ButtonPost: NSObject, EventPoster {
         let button = NSButton()
         var ready = 0.0, arrived = 0.0, touch = 0.0, down = 0.0, reaction = 0.0
         var point = CGPoint.zero
         var done = false
         var deliveries = 0
-        func post(_ e: OSEvent, to target: PostTarget) {
+        nonisolated func post(_ e: OSEvent, to target: PostTarget) {
             guard e.kind == .mouseDown else { return }
             let time = BuddyModel.now
             DispatchQueue.main.async {
@@ -39,6 +39,149 @@ struct PressOrderTests {
                 if tip == post.point, post.touch == 0 { post.touch = BuddyModel.now }
             }
         }
+    }
+
+    @Test(.motion(reduced: true)) func guideAndHiddenInput() async throws {
+        let day = try LiveCursorsTests.Day(["AI"])
+        let cursors = day.cursors
+        day.hear(LiveCursorsTests.Day.row("AI"))
+        day.pass(1)
+        let cursor = try #require(day["AI"])
+        let overlay = OverlayController(model: BuddyModel(defaults: day.store), cursors: cursors)
+        var displays = 0
+        overlay.cursorWindow = { _ in displays += 1; return nil }
+        cursors.away = LiveCursorsTests.screen.bounds
+        let poster = RecordingPoster()
+        var touches = [CGPoint]()
+        let clicks = cursor.$clicks.dropFirst().sink { _ in touches.append(cursor.place.tip) }
+        defer { withExtendedLifetime(clicks) {} }
+        for mode in [InputMode.guide, .drive] {
+            var cfg = SessionConfig()
+            cfg.mode = mode
+            cfg.driveConsent = true
+            cfg.captureEnabled = false
+            let s = ClientSession(config: cfg, overlay: overlay, poster: poster)
+            s.executor.desktop = { [] }
+            s.executor.frontmostPID = { nil }
+            s.executor.whoHasTheKeys = { nil }
+            s.executor.pointerLocation = { (0, 0) }
+            s.executor.whoseWindow = { _ in nil }
+            s.executor.roomLies = { _ in false }
+            s.latest = Mapping(shotW: 1512, shotH: 982, display: FlightDispatchTests.display)
+            var done = 0
+            s.events.commandDone = { _, out in
+                #expect(out.ok == mode.postsInput)
+                done += 1
+            }
+            let commands = ["click 300 100", "scroll 340 100 0 30", "drag 340 100 490 300", "type \"x\"", "press a"]
+            for (i, line) in commands.enumerated() {
+                var cmd = WireCommand(cmdID: "c\(i)", line: line, mode: mode.rawValue)
+                cmd.by = cursor.id
+                s.queue = [cmd]
+                s.pump()
+                await FlightDispatchTests().waitUntil(2) { done > i }
+                try #require(done == i + 1)
+                if !mode.postsInput { #expect(cursor.clicks == 0 && poster.log.isEmpty) }
+                if mode.postsInput && i == 2 { #expect(cursor.place.tip == CGPoint(x: 490.5, y: 300.5)) }
+            }
+        }
+        #expect(displays == 0 && cursor.clicks == 2)
+        #expect(touches == [CGPoint(x: 300.5, y: 100.5), CGPoint(x: 340.5, y: 100.5)])
+        for kind in [OSEvent.Kind.mouseDown, .scroll, .mouseDrag, .unicode, .keyDown] {
+            #expect(poster.log.contains { $0.0.kind == kind })
+        }
+    }
+
+    @Test func failedPostHasNoPress() async throws {
+        final class RefusingPoster: EventPoster {
+            func post(_ e: OSEvent, to target: PostTarget) throws {
+                if e.kind == .mouseDown { throw PostError.noPostAccess }
+            }
+        }
+        let day = try LiveCursorsTests.Day(["AI"])
+        day.hear(LiveCursorsTests.Day.row("AI"))
+        day.pass(1)
+        let cursor = try #require(day["AI"])
+        let overlay = OverlayController(model: BuddyModel(defaults: day.store), cursors: day.cursors)
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = true
+        cfg.captureEnabled = false
+        let session = ClientSession(config: cfg, overlay: overlay, poster: RefusingPoster())
+        session.executor.desktop = { [] }
+        session.executor.pointerLocation = { (0, 0) }
+        session.executor.whoseWindow = { _ in nil }
+        session.executor.roomLies = { _ in false }
+        session.latest = Mapping(shotW: 1512, shotH: 982, display: FlightDispatchTests.display)
+        var cmd = WireCommand(cmdID: "failed", line: "click 300 100", mode: "drive")
+        cmd.by = cursor.id
+        session.queue = [cmd]
+        session.pump()
+        await FlightDispatchTests().waitUntil(2) { session.inFlight == nil }
+        #expect(session.inFlight == nil && cursor.clicks == 0 && cursor.says?.contains("Accessibility") == true)
+        #expect(cursor.arrow?.motion == LiveCursorsTests.look.moves["refused"]?.move)
+    }
+
+    @Test func backgroundClickBeforeReturningBorrowedFocus() async throws {
+        let day = try LiveCursorsTests.Day(["AI"])
+        day.hear(LiveCursorsTests.Day.row("AI"))
+        day.pass(1)
+        let cursor = try #require(day["AI"])
+        let overlay = OverlayController(model: BuddyModel(defaults: day.store), cursors: day.cursors)
+        overlay.cursorWindow = { _ in nil }
+        var cfg = SessionConfig()
+        cfg.mode = .background
+        cfg.captureEnabled = false
+        let poster = RecordingPoster()
+        let session = ClientSession(config: cfg, overlay: overlay, poster: poster)
+        let fixture = PlacedWindow(windowID: 1, pid: .max, appName: "Fixture", title: "", frame: LiveCursorsTests.screen.bounds)
+        session.executor.desktop = { [fixture] }
+        session.executor.preferAX = false
+        session.executor.frontmostPID = { nil }
+        session.executor.borrowKeys = { _ in .itsAlready }
+        session.latest = Mapping(shotW: 1512, shotH: 982, display: FlightDispatchTests.display)
+        var done = false
+        session.events.commandDone = { _, out in
+            #expect(out.ok && out.via == "pid-events")
+            done = true
+        }
+        var cmd = WireCommand(cmdID: "bg", line: "click 300 100", mode: "background")
+        cmd.by = cursor.id
+        session.queue = [cmd]
+        session.pump()
+        await FlightDispatchTests().waitUntil(2) { cursor.clicks > 0 || done }
+        #expect(cursor.clicks == 1 && !done)
+        await FlightDispatchTests().waitUntil(2) { done }
+        #expect(done && poster.log.contains { $0.0.kind == .mouseDown })
+    }
+
+    @Test func tenTargetsAcrossTwoScreens() throws {
+        let names = (1...10).map { "AI \($0)" }
+        let day = try LiveCursorsTests.Day(names)
+        let other = LiveCursorsTests.screen.bounds.offsetBy(dx: -1600, dy: -100)
+        var desk = LiveCursorsTests.Day.desk(LiveCursorsTests.Day.frame, [])
+        desk.screens.append(.init(bounds: other, free: other))
+        day.cursors.saw(desk, now: day.now)
+        day.cursors.hear(names.map { LiveCursorsTests.Day.row($0) }, now: day.now)
+        day.pass(1)
+        for (i, name) in names.enumerated() {
+            let point = CGPoint(x: i.isMultiple(of: 2) ? -100 : 100, y: 200 + i * 50)
+            let id = "chat-" + name
+            #expect(day.cursors.aim(id, at: point, touching: true, now: day.now))
+        }
+        day.pass(0.2)
+        for (i, name) in names.enumerated() {
+            let cursor = try #require(day[name])
+            #expect(cursor.place.tip == CGPoint(x: i.isMultiple(of: 2) ? -100 : 100, y: 200 + i * 50))
+            #expect(cursor.screen == (i.isMultiple(of: 2) ? other : LiveCursorsTests.screen.bounds))
+        }
+        let point = CGPoint(x: 360, y: 440)
+        let first = try #require(day[names[0]])
+        #expect(day.cursors.aim(first.id, at: point, touching: false, now: day.now))
+        day.pass(1)
+        #expect(first.place.tip != point && first.clicks == 0)
+        #expect(day.cursors.aim(first.id, at: point, touching: true, now: day.now))
+        #expect(first.place.tip == point)
     }
 
     @Test func dispatch() async throws {
@@ -126,7 +269,7 @@ struct PressOrderTests {
                 }
                 cursors.step(pointer: day.pointer, now: BuddyModel.now + 2)
                 frame()
-                let rounds = (proof == nil ? 50 : 100) / count
+                let rounds = 100 / count
                 for trial in 0...rounds {
                     let blocked = trial == rounds
                     for (i, post) in posts.enumerated() {

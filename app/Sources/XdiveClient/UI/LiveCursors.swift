@@ -346,7 +346,7 @@ public final class LiveCursors: ObservableObject {
     private var programs: [Int32: Int32?] = [:]
     private var spots: [String: CursorPlaces.Spot] = [:]
     /// Where each AI last did something on the screen, and what its cursor still has to do there.
-    private struct Target { var point: CGPoint?, at: Double, still: [String], next = 0.0, acting = false }
+    private struct Target { var point: CGPoint?, at: Double, still: [String], next = 0.0, acting = false, waiting: CGPoint? = nil }
     private var targets: [String: Target] = [:]
     /// What each said, until you had time to read it. `stood`: how long it has been there to read.
     private typealias Said = (words: String, since: Double, stood: Double)
@@ -465,6 +465,7 @@ public final class LiveCursors: ObservableObject {
         }
         target.at = now
         target.acting = false
+        target.waiting = nil
         target.still += [what].compactMap { $0 }
         targets[id] = target
         arrange(now: now)
@@ -478,10 +479,13 @@ public final class LiveCursors: ObservableObject {
         let goal = point ?? targets[id]?.point
         if targets[id]?.acting != true || targets[id]?.point != goal || cursor(id) == nil {
             if targets[id]?.point != goal { cursor(id)?.endPress() }
-            targets[id] = Target(point: goal, at: now, still: [], acting: true)
+            // Reserve the final place during preview. Contact need not lay out every AI again.
+            let waiting = touching ? nil : goal.map { Flight.waiting(from: cursor(id)?.place.tip ?? pointer, for: $0) }
+            targets[id] = Target(point: goal, at: now, still: [], acting: true, waiting: waiting)
             arrange(now: now)
         }
         targets[id]?.at = now
+        if touching { targets[id]?.waiting = nil }
         guard let cursor = cursor(id), !held.contains(id), let goal, spots[id]?.tip == goal else { return true }
         if touching {
             cursor.place.glide = CursorGlideState(initialPoint: goal)
@@ -866,14 +870,17 @@ public final class LiveCursors: ObservableObject {
     /// Where it does something, or looks at something with you.
     private func goal(_ id: String) -> CGPoint? { targets[id]?.point ?? (withYou?.id == id ? withYou?.at : nil) }
 
-    /// The cursors that hold still: you rest on one, carry it, have its menu open or talk to it, or something stands beside it.
-    private var held: [String?] { [resting, grabbed?.id, menuOf, isStill ? kept : nil, talkingTo?().flatMap { id in shown.first { goes($0, by: id) }?.id }] }
+    /// The conversation follows a working cursor. A cursor you carry or whose menu you use stays put.
+    private var held: [String?] {
+        let talking = talkingTo?().flatMap { id in shown.first { goes($0, by: id) }?.id }
+        return [resting, grabbed?.id, menuOf, isStill ? kept : nil, talking.flatMap { targets[$0]?.acting == true ? nil : $0 }]
+    }
 
     private func size(_ choice: CursorSettings.Choice) -> Double { min(max(choice.size ?? 1, look.sizes.least), look.sizes.most) }
 
     private func arrive(_ one: Working, at spot: CursorPlaces.Spot, among here: inout [LiveCursor], now: Double) -> LiveCursor {
         // A helper comes out of the AI that asked for it.
-        let from = one.row.parent.flatMap(cursor)?.place.tip ?? spot.tip
+        let from = one.row.parent.flatMap(cursor)?.place.tip ?? targets[one.row.id]?.waiting ?? spot.tip
         // A friend has the colour they have on their own screen. Its own, from a moment ago under another id, is free for an AI.
         let name = Self.known(one.actor), isOurs = one.friend == nil
         let colour = colour(for: name, had: one.friend?.colour, besides: here.filter { !(isOurs && $0.whose == nil && Self.known($0.actor) == name) })
@@ -948,7 +955,7 @@ public final class LiveCursors: ObservableObject {
         if case .window(let window, _)? = spots[cursor.id]?.reason, case .window(window, _) = spot.reason {
             cursor.place.glide.follow(to: spot.tip, behind: look.motion.follow.window)  // its window moved, or it makes room for you
         } else {
-            cursor.place.glide.glide(to: spot.tip, at: now)
+            cursor.place.glide.glide(to: targets[cursor.id]?.waiting ?? spot.tip, at: now)
         }
     }
 

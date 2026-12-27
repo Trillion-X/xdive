@@ -608,7 +608,7 @@ public final class BuddyModel: ObservableObject {
     /// clicked, so it lands with no click press bounce and `cancelPreview` takes it back.
     public private(set) var previewing = false
     public func preview(to target: CGPoint) {
-        fly(to: target)
+        fly(to: Flight.waiting(from: pose.tip, for: target))
         flight?.approach()
         previewing = true
     }
@@ -757,7 +757,7 @@ public final class BuddyModel: ObservableObject {
                 p.tilt = 0
                 p.scale = 1
             }
-        } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
+        } else if !previewing && followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
             // Critically-damped-ish spring toward pointer + rest offset.
             let target = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
             let k = 120.0, damp = 2 * sqrt(k) * 0.72
