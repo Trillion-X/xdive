@@ -127,6 +127,20 @@ extension SharedVideoEncoder {
         private let handing = NSLock()
         private var callback: RTCVideoEncoderCallback?
 
+        // A slow WebRTC callback can stop the whole encoder queue before Table's in-flight limit.
+        // Keep just one unencoded picture per seat. The callback itself holds `handing`, so use a separate lock.
+        private struct Input {
+            let pixels: CVPixelBuffer
+            let stamp: UInt32
+            let at: Int64
+            var isKey: Bool
+            let changed: Bool
+        }
+        private let inputLock = NSLock()
+        private var pending: Input?
+        private var generation = 0
+        private var accepting = true
+
         // The rest is only touched on the encoder's queue.
         fileprivate var kbit = 0
         fileprivate var needsKey = true
@@ -146,15 +160,24 @@ extension SharedVideoEncoder {
 
         func startEncode(with settings: RTCVideoEncoderSettings, numberOfCores: Int32) -> Int {
             let (kbit, size) = (Int(settings.startBitrate), (Int32(settings.width), Int32(settings.height)))
-            all.queue.async { (self.kbit, self.size, self.needsKey) = (kbit, size, true) }
+            inputLock.withLock {
+                generation += 1
+                pending = nil
+                accepting = true
+                all.queue.async { (self.kbit, self.size, self.needsKey) = (kbit, size, true) }
+            }
             return 0
         }
 
         func release() -> Int {
             handing.withLock { callback = nil }
-            all.queue.async {
-                self.table?.leave(self)
-                self.table = nil
+            inputLock.withLock {
+                accepting = false
+                pending = nil
+                all.queue.async {
+                    self.table?.leave(self)
+                    self.table = nil
+                }
             }
             return 0
         }
@@ -163,17 +186,35 @@ extension SharedVideoEncoder {
             guard let picture = (frame.buffer as? RTCCVPixelBuffer)?.pixelBuffer else { return -1 }
             let (stamp, at) = (UInt32(bitPattern: frame.timeStamp), frame.timeStampNs)
             let isKey = frameTypes.contains { $0.uintValue == RTCFrameType.videoFrameKey.rawValue }
-            let screen = SharedVideoEncoder.screen(of: picture)
-            nonisolated(unsafe) let pixels = picture
-            all.queue.async { [self] in
-                clock = (stamp, at)
-                asked = ProcessInfo.processInfo.systemUptime
-                self.screen = screen
-                sit()
-                if isKey, at >= keyIsThere { needsKey = true }
-                table?.take(pixels, at: at, isKey: needsKey)
+            inputLock.withLock {
+                guard accepting else { return }
+                let schedule = pending == nil
+                let needsKey = isKey || pending?.isKey == true
+                if let pending, pending.at > at {
+                    self.pending?.isKey = needsKey
+                } else {
+                    // After skipping a different picture, capture may have recycled the previous IOSurface.
+                    let changed = pending.map { $0.changed || $0.pixels !== picture } ?? false
+                    pending = Input(pixels: picture, stamp: stamp, at: at, isKey: needsKey, changed: changed)
+                }
+                if schedule { all.queue.async { [self, generation] in consume(generation) } }
             }
             return 0
+        }
+
+        private func consume(_ generation: Int) {
+            let input = inputLock.withLock { () -> Input? in
+                guard generation == self.generation else { return nil }
+                defer { pending = nil }
+                return pending
+            }
+            guard let input else { return }
+            clock = (input.stamp, input.at)
+            asked = ProcessInfo.processInfo.systemUptime
+            screen = SharedVideoEncoder.screen(of: input.pixels)
+            sit()
+            if input.isKey, input.at >= keyIsThere { needsKey = true }
+            table?.take(input.pixels, at: input.at, isKey: needsKey, changed: input.changed)
         }
 
         /// What this person's line carries now.
@@ -272,7 +313,8 @@ private final class Table: @unchecked Sendable {
     private var resting: Int?
     private var last = 0.0
 
-    /// So many pictures at once. When the chip is slower than the screen, some are left out, and none waits.
+    /// When the chip is full only the newest unencoded picture waits, shared by all seats.
+    private var waiting: CVPixelBuffer?
     private static let mostInWork = 2
     /// The line is never more than so many seconds behind. When the pictures are larger than it carries, there are fewer of them.
     private static let mostOwed = 0.05
@@ -294,6 +336,7 @@ private final class Table: @unchecked Sendable {
     func leave(_ seat: SharedVideoEncoder.Seat) {
         seats.removeAll { $0 === seat }
         guard seats.isEmpty else { return setRate() }
+        waiting = nil
         chip.async { [self] in
             if let session { VTCompressionSessionInvalidate(session) }
             session = nil
@@ -302,15 +345,18 @@ private final class Table: @unchecked Sendable {
     }
 
     /// The first who brings a picture has it encoded.
-    func take(_ picture: CVPixelBuffer, at: Int64, isKey: Bool) {
+    func take(_ picture: CVPixelBuffer, at: Int64, isKey: Bool, changed: Bool = false) {
         if isKey, lastKey.map({ at - $0 >= Self.keyEvery }) ?? true { wantsKey = true }
         if at > brought.at {
+            waiting = nil
             let place = CVPixelBufferGetIOSurface(picture).map { IOSurfaceGetID($0.takeUnretainedValue()) }
-            brought = (at, place, brought.isMade && place != nil && place == brought.place)
+            brought = (at, place, !changed && brought.isMade && place != nil && place == brought.place)
         }
         guard at > newest, at == brought.at, at - newest >= pause || wantsKey else { return }
         if at > came { (gap, came) = (min(at - came, Self.longestGap), at) }
-        guard inWork < Self.mostInWork, wantsKey || stillOwed(at) + Double(inWork) * usual <= Double(rate) * Self.mostOwed else { return }
+        guard inWork < Self.mostInWork else { return waiting = picture }
+        waiting = nil
+        guard wantsKey || stillOwed(at) + Double(inWork) * usual <= Double(rate) * Self.mostOwed else { return }
         // Who comes in now sees something at once. It gets sharp after that.
         rest(brought.isMade && !wantsKey)
         // One a second is enough then. Without any, the others' programs ask for a key picture.
@@ -336,6 +382,14 @@ private final class Table: @unchecked Sendable {
 
     private func done(_ made: (data: Data, isKey: Bool)?, _ at: Int64, _ began: Int64) {
         inWork -= 1
+        // Give any newer input already queued during a slow callback first choice of the slot.
+        defer {
+            if waiting != nil {
+                queue.async { [self] in
+                    if let waiting { take(waiting, at: brought.at, isKey: false) }
+                }
+            }
+        }
         // It made nothing of that one, so what comes next has nothing to build on.
         guard let made else { return wantsKey = true }
         let size = Double(made.data.count) * 8 / 1000
