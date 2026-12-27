@@ -314,7 +314,7 @@ private final class PretendMic: MicrophoneStreaming {
         var pixels: [CGFloat] = []
         for y in 0 ..< image.pixelsHigh {
             for x in 0 ..< image.pixelsWide {
-                pixels.append(image.colorAt(x: x, y: y)?.usingColorSpace(.deviceWhite)?.whiteComponent ?? 0)
+                pixels.append(image.colorAt(x: x, y: y)?.usingColorSpace(.deviceGray)?.whiteComponent ?? 0)
             }
         }
         return pixels
