@@ -92,7 +92,7 @@ private func answer(_ head: String, _ body: Data, _ speaker: Speaker) async thro
         return try json(Voices.json)
     case "POST /v1/audio/say":
         let (text, voice, speed) = try line()
-        let whole = try await speaker.say(text, voice: voice, speed: speed, volume: Float(number("volume", 1, 0...1)))
+        let whole = try await speaker.say(text, voice: voice, speed: speed, volume: Float(number("volume", 1, 0...1)), whileListening: ask["while_listening"] as? Bool == true)
         return try json(["voice": Voices.prefix + voice, "stopped": !whole])
     case "POST /v1/audio/speech":
         let (text, voice, speed) = try line()

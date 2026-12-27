@@ -37,20 +37,20 @@ actor Speaker {
     }
 
     /// Returns when the line has been heard: true, or false when it was stopped.
-    func say(_ text: String, voice: String, speed: Float, volume: Float) async throws -> Bool {
+    func say(_ text: String, voice: String, speed: Float, volume: Float, whileListening: Bool) async throws -> Bool {
         let before = last
         let asked = stops
         let line = Task {
             await before?.value
-            return try await awake { try await play(text, voice: voice, speed: speed, volume: volume, asked: asked) }
+            return try await awake { try await play(text, voice: voice, speed: speed, volume: volume, whileListening: whileListening, asked: asked) }
         }
         last = Task { _ = try? await line.value }
         return try await line.value
     }
 
-    private func play(_ text: String, voice: String, speed: Float, volume: Float, asked: Int) async throws -> Bool {
+    private func play(_ text: String, voice: String, speed: Float, volume: Float, whileListening: Bool, asked: Int) async throws -> Bool {
         guard asked == stops else { return false }
-        player.begin(volume: volume)
+        player.begin(volume: volume, whileListening: whileListening)
         // Each part plays while the next one is made.
         for try await part in kokoro.synthesizeStreaming(text: text, voice: voice, speed: speed) {
             guard asked == stops else { return false }
@@ -77,6 +77,14 @@ final class Player: @unchecked Sendable {
     private let format = AVAudioFormat(standardFormatWithSampleRate: Player.rate, channels: 1)!
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
+    /// A voice is made at around -20 LUFS and a video at around -14, so at the same volume of the Mac a voice was a whisper beside it. Every line
+    /// goes out through this: louder, and never over the edge.
+    private let louder = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_PeakLimiter,
+        componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0))
+    private static let louderBy: Float = 9
+    /// What macOS takes from every other program while one of them hears a person through Apple's echo filter.
+    private static let turnedDownBy: Float = 4
     private let muted: Bool
 
     private var slices: [ArraySlice<Float>] = []
@@ -90,15 +98,18 @@ final class Player: @unchecked Sendable {
     init(muted: Bool) {
         self.muted = muted
         engine.attach(node)
+        engine.attach(louder)
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) {
             [weak self] _ in self?.queue.async { self?.goOnAfterChange() }
         }
     }
 
-    func begin(volume: Float) {
+    func begin(volume: Float, whileListening: Bool) {
         queue.sync {
             drop()
             node.volume = volume
+            let gain = Self.louderBy + (whileListening ? Self.turnedDownBy : 0)
+            AudioUnitSetParameter(louder.audioUnit, kLimiterParam_PreGain, kAudioUnitScope_Global, 0, gain, 0)
         }
     }
 
@@ -147,7 +158,9 @@ final class Player: @unchecked Sendable {
 
     private func start() throws {
         guard !muted, !engine.isRunning else { return }
-        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.connect(node, to: louder, format: format)
+        engine.connect(louder, to: engine.mainMixerNode, format: format)
+        engine.mainMixerNode.outputVolume = 0.89
         try engine.start()
     }
 
