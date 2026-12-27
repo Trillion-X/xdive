@@ -261,8 +261,6 @@ public struct CursorSecondsRows: Codable, Sendable, Equatable {
     public var yield: Double
     /// How long one that is done stays to say so.
     public var done: Double
-    /// From one thing it did on the screen to showing the next.
-    public var betweenActs: Double
     /// How long the line stays that takes back what you changed.
     public var note: Double
 }

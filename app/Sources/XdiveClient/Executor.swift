@@ -1453,6 +1453,7 @@ public final class Executor {
         lastPID = pid
         // Asked before the press: that can close the window.
         let aims = mode == .background && desktop == nil, its = aims ? windowOf(node) : nil
+        if aims && its?.isInView != true { delivered = nil }
         var away: [String: String] = [:]
         if case .pressElement = cmd, its?.isInView == false {
             away = ["away": "true", "app": appName(pid), "window": node.node(kAXWindowAttribute)?.title].compactMapValues { $0 }

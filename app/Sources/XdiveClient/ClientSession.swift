@@ -1420,6 +1420,10 @@ public final class ClientSession {
                 if env.type == EventType.safetyStarted { preview(s) }
                 events.safety(s, env.type == EventType.safetyFinished)
                 if s.outcome == "block" || s.withdrawn == true {
+                    if previewIDs[s.by] == s.cmd_id {
+                        previewIDs[s.by] = nil
+                        if let by = s.by { MainActor.assumeIsolated { overlay?.cursors.withdraw(by) } }
+                    }
                     if s.by == nil || s.cmd_id == companionPreview { overlay?.model.cancelPreview() }
                     if s.outcome == "block" { refused(s.by, "Safety check stopped this. Review the request.") }
                 }
@@ -1487,15 +1491,36 @@ public final class ClientSession {
     }
 
     private var companionPreview: String?
+    private var previewIDs: [String?: String] = [:]
+
+    /// Never borrow a position from a different desktop. The preview is speculative:
+    /// look again for the actual command, since the person can switch spaces in between.
+    private func inView(_ node: AXNode?, _ backend: Executor, then use: @escaping (Bool) -> Void) {
+        guard let node, backend.mode == .background, backend.desktop == nil else { return use(true) }
+        let ticket = generation
+        work.async { [weak self] in
+            guard self?.generation == ticket else { return }
+            let visible = backend.windowOf(node)?.isInView == true
+            DispatchQueue.main.async {
+                guard self?.generation == ticket else { return }
+                use(visible)
+            }
+        }
+    }
 
     func preview(_ s: SafetyEvent) {
-        guard !takeoverPending, !stopped, config.flyToTargets, let o = overlay,
+        guard !takeoverPending, !stopped, config.flyToTargets, overlay != nil,
               inFlight == nil || inFlight?.by != s.by else { return }
-        let center = s.element.flatMap { tables.lookup(table: $0.table, n: $0.n)?.snapshot.center }
-        guard let p = center.map({ CGPoint(x: $0.x, y: $0.y) }) ?? Self.previewPoint(s, mapping: mapping(of: s.frame_seq)) else { return }
-        if let by = s.by, MainActor.assumeIsolated({ o.cursors.aim(by, at: p, touching: false) }) { return }
-        companionPreview = s.cmd_id
-        o.model.preview(to: p)
+        let entry = s.element.flatMap { tables.lookup(table: $0.table, n: $0.n) }
+        guard s.element == nil || entry != nil,
+              let p = entry?.snapshot.center.map({ CGPoint(x: $0.x, y: $0.y) }) ?? Self.previewPoint(s, mapping: mapping(of: s.frame_seq)) else { return }
+        previewIDs[s.by] = s.cmd_id
+        inView(entry?.ref, executor) { [weak self] visible in
+            guard let self, self.previewIDs[s.by] == s.cmd_id, visible, let o = self.overlay else { return }
+            if let by = s.by, MainActor.assumeIsolated({ o.cursors.aim(by, at: p, touching: false) }) { return }
+            self.companionPreview = s.cmd_id
+            o.model.preview(to: p)
+        }
     }
 
     /// The global point a `computer.safety.started` target names, or nil.
@@ -1629,7 +1654,8 @@ public final class ClientSession {
             o.screenLayer.takeAway([by ?? "agent:xdive"])
         case "point":
             guard let p = mark.point else { return }
-            if !shows(by, c, at: p) { o.model.point(to: p) }
+            let named = MainActor.assumeIsolated { by.map { o.cursors.act(c.asAMove, at: p, by: $0) } == true }
+            if !named { o.model.point(to: p) }
             if let r = mark.rect, r.width > 2, r.height > 2 {
                 let padded = r.insetBy(dx: -4, dy: -4)
                 o.screenLayer.pushMarkOperation([
@@ -1731,6 +1757,7 @@ public final class ClientSession {
         if waitsForTheScreens({ [weak self] in self?.pump() }) { return }
         let cmd = queue.removeFirst()
         inFlight = cmd
+        previewIDs[cmd.by] = nil
         busy = true
         if let desktop = config.desktopID, !MainActor.assumeIsolated({ AIDesktops.shared.mayAct(on: desktop) }) {
             finish(cmd, ExecOutcome(ok: false, error: AIDesktops.personIsIn, via: "none"))
@@ -1818,23 +1845,54 @@ public final class ClientSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { whenKnown(tries: tries - 1, isComing: isComing, go) }
     }
 
-    /// Commit the last part of the approach now. An invisible cursor needs no layout or display.
-    @MainActor private func touch(_ by: String?, at point: CGPoint?) {
-        guard config.flyToTargets, let o = overlay else { return }
+    /// Layout can return before SwiftUI has observed the new tip. Only the view that
+    /// drew this request may release input, unless the cursor is no longer visible.
+    @MainActor private func touch(_ cmd: WireCommand, at point: CGPoint?, then send: @escaping () -> Void) {
+        guard let o = overlay else { return send() }
+        let by = cmd.by
         let named = by.map { o.cursors.aim($0, at: point, touching: true) } == true
-        guard let point else { return }
+        guard let point else { return send() }
+        let request = CursorContact(point)
+        let visible: () -> Bool, current: () -> Bool
         if named, let by {
-            guard o.cursors.away?.contains(point) != true,
-                  o.cursors.shown.contains(where: { $0.here && $0.place.tip == point && o.cursors.goes($0, by: by) }) else { return }
+            guard let cursor = o.cursors.shown.first(where: { o.cursors.goes($0, by: by) }) else { return send() }
+            visible = { [weak o, weak cursor] in
+                guard let o, let cursor else { return false }
+                return cursor.here && o.cursors.away != cursor.screen && o.cursors.shown.contains { $0 === cursor }
+            }
+            guard cursor.place.tip == point, visible() else { return send() }
+            cursor.place.contact = request
+            current = { [weak cursor] in cursor?.place.contact === request && cursor?.place.tip == point }
         } else {
             companionPreview = nil
             o.model.arrive(at: point)
-            guard o.model.visible, !o.model.hideForCapture else { return }
+            visible = { [weak model = o.model] in
+                guard let model else { return false }
+                return model.visible && !model.hideForCapture && OverlayRootView.showsBuddyOrb(state: model.state, hasConfirm: model.confirm != nil)
+            }
+            guard visible() else { return send() }
+            o.model.contact = request
+            current = { [weak model = o.model] in model?.contact === request && model?.pose.tip == point }
         }
-        guard let window = o.cursorWindow(point) else { return }
+        guard let window = o.cursorWindow(point) else { return send() }
+        let id = ObjectIdentifier(self)
+        o.waitingForCursor[id] = { [weak self, weak o] in
+            guard let o else { return }
+            let hidden = !visible() || o.cursorWindow(point) == nil
+            guard request.seen || hidden || !current() else { return }
+            o.waitingForCursor[id] = nil
+            guard hidden || current() else {
+                // Another session took the same cursor before this frame could appear.
+                self?.finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+                return
+            }
+            if request.seen { CATransaction.flush() }
+            send()
+        }
         window.contentView?.layoutSubtreeIfNeeded()
         window.contentView?.displayIfNeeded()
-        CATransaction.flush()
+        request.afterLayout = { [weak o] in o?.waitingForCursor[id]?() }
+        o.waitingForCursor[id]?()
     }
 
     private func refused(_ by: String?, _ words: String) {
@@ -1848,6 +1906,8 @@ public final class ClientSession {
         if error == Executor.personIsThere || error == Executor.anotherIsThere { return "The app is busy. Try again in a moment." }
         switch error?.components(separatedBy: ":").first {
         case "covered", "off_target_window": return "Another window is in the way. Bring the target forward."
+        case "window_unknown": return "I can’t tell which window to press. Check the window first."
+        case "press_unsure": return "The app didn’t answer. Check whether it worked before pressing again."
         case "stale_target", "needs_a_look": return "The target changed. Check it before retrying."
         case "guide_mode": return "Guide only points. You can press it."
         case "password_manager": return "Only you can use the password manager."
@@ -1857,33 +1917,32 @@ public final class ClientSession {
         }
     }
 
-    /// False: nobody knows an AI by that name.
-    private func shows(_ by: String?, _ command: Command, at point: CGPoint?) -> Bool {
-        guard let by, let overlay, point != nil || command.asAMove != nil else { return false }
-        return MainActor.assumeIsolated { overlay.cursors.act(command.asAMove, at: point, by: by) }
-    }
-
     func runElement(_ cmd: WireCommand, _ command: Command, backend: Executor, ticket: UUID) {
         guard let ref = cmd.element, ref.n == command.element, let entry = tables.lookup(table: ref.table, n: ref.n) else {
             // An unknown or dropped table: the brain replans on a newer one.
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
-        dispatch(cmd, command, backend, latest ?? Displays.mapping(for: ownDisplay), entry, ticket)
+        let mapping = latest ?? Displays.mapping(for: ownDisplay)
+        inView(entry.ref, backend) { [weak self] visible in
+            guard let self else { return }
+            if !visible {
+                if let by = cmd.by { MainActor.assumeIsolated { self.overlay?.cursors.withdraw(by) } }
+                if self.companionPreview == cmd.cmd_id { self.overlay?.model.cancelPreview() }
+            }
+            self.dispatch(cmd, command, backend, mapping, entry, ticket, inView: visible)
+        }
     }
 
     /// Both pixel and accessibility actions take this path. The executor still rechecks the
     /// target after contact. Never wait for verification or screen settling to show delivery.
     private func dispatch(_ cmd: WireCommand, _ command: Command, _ backend: Executor, _ mapping: Mapping?,
-                          _ entry: ElementEntry<AXNode>?, _ ticket: UUID) {
-        let judged = judgedKey(for: cmd)
+                          _ entry: ElementEntry<AXNode>?, _ ticket: UUID, inView: Bool = true) {
         let point = entry?.snapshot.center.map { CGPoint(x: $0.x, y: $0.y) }
             ?? command.point.flatMap { mapping?.toGlobal(Double($0.x), Double($0.y)) }.map { CGPoint(x: $0.x, y: $0.y) }
-        if !command.isShow && (point != nil || command.asAMove != nil) {
-            MainActor.assumeIsolated { touch(cmd.by, at: point) }
-        }
-        let check = checkAfter(cmd), follows = config.flyToTargets
-        work.async(qos: .userInitiated) { [weak self] in
+        let follows = config.flyToTargets && inView
+        let judged = judgedKey(for: cmd), check = checkAfter(cmd)
+        let input = DispatchWorkItem(qos: .userInitiated) { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             if case .drag = command, follows {
@@ -1920,10 +1979,14 @@ public final class ClientSession {
                     self.runScreenLayer(cmd, op, mapping: mapping, element: (entry.ref, area), ticket: ticket)
                     return
                 }
-                if out.ok, command.isShow { self.show(command, by: cmd.by, mapping: mapping, outcome: out) }
+                if inView, out.ok, command.isShow { self.show(command, by: cmd.by, mapping: mapping, outcome: out) }
                 self.finishWhenSettled(cmd, out, verification: verification, ticket: ticket)
             }
         }
+        let send = { [work] in work.async(execute: input) }
+        if follows && !command.isShow && (point != nil || command.asAMove != nil) {
+            MainActor.assumeIsolated { touch(cmd, at: point, then: send) }
+        } else { send() }
     }
 
     static func extractVerifyRequests(from data: JSONValue) -> [String: AXVerifyRequest] {
@@ -2063,6 +2126,11 @@ public final class ClientSession {
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         if scope != nil || stopped { overlay?.model.dropQuestions() }
+        MainActor.assumeIsolated {
+            overlay?.waitingForCursor[ObjectIdentifier(self)] = nil
+            for case let by? in previewIDs.keys { overlay?.cursors.withdraw(by) }
+        }
+        previewIDs.removeAll()
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()

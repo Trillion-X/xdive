@@ -52,6 +52,25 @@ final class OverlayPanel: NSPanel {
     }
 }
 
+/// A request belongs to one rendering of one cursor, even on a repeated click.
+@MainActor final class CursorContact {
+    let point: CGPoint
+    var seen = false
+    var afterLayout: (() -> Void)?
+    init(_ point: CGPoint) { self.point = point }
+}
+
+extension View {
+    @MainActor func acknowledge(_ request: CursorContact?, at tip: CGPoint, on screen: CGRect) -> some View {
+        onChange(of: request.map(ObjectIdentifier.init), initial: true) { _, _ in
+            guard let request, tip == request.point, screen.contains(tip), !request.seen else { return }
+            request.seen = true
+            // The rest of this SwiftUI update must finish before the executor starts.
+            if let resume = request.afterLayout { DispatchQueue.main.async { resume() } }
+        }
+    }
+}
+
 struct PillFrameKey: PreferenceKey {
     static var defaultValue: CGRect = .null
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
@@ -604,6 +623,7 @@ struct OverlayRootView: View {
                             .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 16 / 28, y: 16 / 28))
                             .livingMaterialize(visible: model.visible, active: false)
                             .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
+                            .acknowledge(model.contact, at: pose.tip, on: CGRect(origin: origin, size: size))
                             .allowsHitTesting(false)
                     }
                     if let b = model.bubble {
@@ -968,6 +988,10 @@ public final class OverlayController {
         self.init(model: model, cursors: LiveCursors(settings: model.cursorSettings))
     }
 
+    // Reconsider outstanding contacts on the existing display tick if a cursor is hidden,
+    // its screen goes away or the person takes it. No elapsed time can stand in for contact.
+    @MainActor var waitingForCursor: [ObjectIdentifier: () -> Void] = [:]
+
     @MainActor lazy var cursorWindow: (CGPoint) -> NSWindow? = { [weak self] point in
         self?.panels.first {
             $0.isVisible && $0.isOnActiveSpace && $0.occlusionState.contains(.visible)
@@ -1186,6 +1210,7 @@ public final class OverlayController {
             MainActor.assumeIsolated { dismissActorHoverGlance() }
         }
         panels.forEach { $0.orderOut(nil) }
+        MainActor.assumeIsolated { for check in waitingForCursor.values { check() } }
         OwnWindows.setTakingClicks([])
         screenLayer.hide()
     }
@@ -1310,6 +1335,7 @@ public final class OverlayController {
             let pressed = NSEvent.pressedMouseButtons != 0
             screenLayer.step(pointer: pointer, pressed: pressed)
             cursors.step(pointer: pointer, pressed: pressed)
+            for check in waitingForCursor.values { check() }
             marks.pointer = pointer
             marks.step(now: BuddyModel.now)
             let isAsking = _actorHoverGlance?.isPresented == true

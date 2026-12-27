@@ -184,10 +184,116 @@ struct PressOrderTests {
         #expect(first.place.tip == point)
     }
 
+    /// A busy main thread can leave the view a frame behind the model. Deliberately
+    /// withhold the view for longer than the entire timing budget, then mount it.
+    @Test func delayedViewOwnsThePress() async throws {
+        let day = try LiveCursorsTests.Day(["AI"])
+        day.hear(LiveCursorsTests.Day.row("AI"))
+        day.pass(1)
+        let cursor = try #require(day["AI"])
+        let overlay = OverlayController(model: BuddyModel(defaults: day.store), cursors: day.cursors)
+        let bounds = LiveCursorsTests.screen.bounds
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        overlay.cursorWindow = { _ in window }
+        var cfg = SessionConfig()
+        cfg.mode = .drive
+        cfg.driveConsent = true
+        cfg.captureEnabled = false
+        let poster = RecordingPoster()
+        let session = ClientSession(config: cfg, overlay: overlay, poster: poster)
+        session.executor.desktop = { [] }
+        session.executor.pointerLocation = { (0, 0) }
+        session.executor.whoseWindow = { _ in nil }
+        session.executor.roomLies = { _ in false }
+        session.latest = Mapping(shotW: 1512, shotH: 982, display: FlightDispatchTests.display)
+        for i in 1...3 {
+            window.contentView = NSView(frame: bounds)
+            var cmd = WireCommand(cmdID: "delay-\(i)", line: "click 300 100", mode: "drive")
+            cmd.by = cursor.id
+            session.queue = [cmd]
+            session.pump()
+            try await Task.sleep(for: .milliseconds(120))
+            session.work.sync { #expect(poster.log.filter { $0.0.kind == .mouseDown }.count == i - 1) }
+            #expect(cursor.clicks == i - 1)
+            if i == 3 { session.halt(nack: nil) }
+            let view = NSHostingView(rootView: LiveCursorsView(cursors: day.cursors, talk: ActorHoverGlanceState(), screen: bounds))
+            window.contentView = view
+            view.layoutSubtreeIfNeeded()
+            await FlightDispatchTests().waitUntil(2) { session.inFlight == nil }
+            try #require(session.inFlight == nil)
+            #expect(cursor.clicks == min(i, 2))
+        }
+        #expect(overlay.waitingForCursor.isEmpty)
+        session.work.sync { #expect(poster.log.filter { $0.0.kind == .mouseDown }.count == 2) }
+    }
+
+    @Test func backgroundElementStaysOnItsOwnDesktop() async throws {
+        let day = try LiveCursorsTests.Day(["AI"])
+        day.hear(LiveCursorsTests.Day.row("AI"))
+        day.pass(2)
+        let cursor = try #require(day["AI"])
+        let overlay = OverlayController(model: BuddyModel(defaults: day.store), cursors: day.cursors)
+        overlay.cursorWindow = { _ in nil }
+        var cfg = SessionConfig()
+        cfg.mode = .background
+        cfg.captureEnabled = false
+        let poster = RecordingPoster()
+        let session = ClientSession(config: cfg, overlay: overlay, poster: poster)
+        let target = ElementSnapshot(role: "AXButton", name: "Send", frame: [280, 90, 40, 20], enabled: true, pid: 999_903)
+        session.isManager = { _ in false }
+        var info = AXElementInfo(role: "AXButton", title: "Send", x: 280, y: 90, w: 40, h: 20)
+        info.n = 1
+        let table = session.tables.add([ElementEntry(info: info, actionable: true, snapshot: target, ref: AXNode.application(pid: target.pid))])
+        session.executor.lookAt = { _ in target }
+        session.executor.press = { _ in .success }
+        session.executor.cursorsWindow = { _ in nil }
+        session.executor.windowsOf = { _ in [] }
+        session.executor.appName = { _ in "Fixture" }
+        session.latest = Mapping(shotW: 1512, shotH: 982, display: FlightDispatchTests.display)
+        let window = Executor.BackgroundWindow(pid: target.pid, wid: 78, bounds: LiveCursorsTests.screen.bounds)
+        // Also switch desktops after the preview and before the command.
+        let point = CGPoint(x: 300, y: 100)
+        for (i, (preview, visible)) in [(false, false), (true, false), (true, true)].enumerated() {
+            let start = cursor.place.tip
+            session.executor.windowOf = { _ in
+                #expect(!Thread.isMainThread)
+                return (window, preview)
+            }
+            let id = "named-\(i)"
+            session.handle(FlightDispatchTests.safety(EventType.safetyStarted, [
+                "cmd_id": .string(id), "by": .string(cursor.id), "element": ["table": .string(table), "n": 1]
+            ]))
+            await withCheckedContinuation { done in
+                session.work.async { DispatchQueue.main.async { done.resume() } }
+            }
+            day.cursors.step(pointer: day.pointer, now: BuddyModel.now + 0.2)
+            if !preview { #expect(cursor.place.tip == start && !cursor.isMoving) }
+            session.executor.windowOf = { _ in
+                #expect(!Thread.isMainThread)
+                return (window, visible)
+            }
+            var cmd = WireCommand(cmdID: id, line: "press #1", mode: "background", element: .init(table: table, n: 1))
+            cmd.by = cursor.id
+            var result: ExecOutcome?
+            session.events.commandDone = { _, out in result = out }
+            session.queue = [cmd]
+            session.pump()
+            await FlightDispatchTests().waitUntil(2) { result != nil }
+            let out = try #require(result)
+            #expect(out.ok, "\(out.error ?? "")")
+            #expect(out.observed["away"] == (visible ? nil : "true"))
+            if !preview { #expect(cursor.place.tip == start) }
+            #expect((cursor.place.tip == point) == visible)
+            #expect(cursor.clicks == (visible ? 1 : 0))
+        }
+    }
+
     @Test func dispatch() async throws {
         let proof = ProcessInfo.processInfo.environment["PRESS_PROOF"].map { URL(fileURLWithPath: $0) }
         var csv = "actors,distance,trial,arrival_ms,touch_ms,down_ms,reaction_ms,pump_return_ms\n"
-        var outOfOrder = 0, late = 0
+        var outOfOrder = [String](), late = [String]()
         for count in [1, 10] {
             let names = (1...count).map { "AI \($0)" }
             let day = try LiveCursorsTests.Day(names)
@@ -320,10 +426,11 @@ struct PressOrderTests {
                             #expect(all[i].says != nil)
                         } else {
                             #expect(p.deliveries == trial + 1 && all[i].clicks == clicks[i] + 1)
-                            if p.arrived > p.touch || p.touch > p.down || p.reaction < p.down { outOfOrder += 1 }
-                            if p.down - p.touch > 0.050 { late += 1 }
                             let values = [p.arrived, p.touch, p.down, p.reaction, p.enqueued].map { String(($0 - p.ready) * 1000) }
-                            csv += "\(count),\(distance),\(trial)," + values.joined(separator: ",") + "\n"
+                            let row = "\(count),\(distance),\(trial)," + values.joined(separator: ",")
+                            if p.arrived > p.touch || p.touch > p.down || p.reaction < p.down { outOfOrder.append(row) }
+                            if p.down - p.touch > 0.050 { late.append(row) }
+                            csv += row + "\n"
                         }
                     }
                     if blocked {
@@ -336,6 +443,7 @@ struct PressOrderTests {
                 if let proof { try csv.write(to: proof.appendingPathComponent("presses.csv"), atomically: true, encoding: .utf8) }
             }
         }
-        #expect(outOfOrder == 0 && late == 0)
+        #expect(outOfOrder.isEmpty)
+        #expect(late.isEmpty)
     }
 }

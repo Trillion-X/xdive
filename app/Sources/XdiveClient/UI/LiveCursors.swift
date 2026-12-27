@@ -51,6 +51,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
     /// Where it is now. Apart from the rest, because it changes with every frame of a flight.
     @MainActor
     public final class Place: ObservableObject {
+        @Published var contact: CursorContact?
         @Published public fileprivate(set) var tip: CGPoint
         @Published public fileprivate(set) var arm: StretchyArmGeometry?
         /// Somebody pulls at its arrow: from its tip to where they hold it.
@@ -357,7 +358,7 @@ public final class LiveCursors: ObservableObject {
     private var programs: [Int32: Int32?] = [:]
     private var spots: [String: CursorPlaces.Spot] = [:]
     /// Where each AI last did something on the screen, and what its cursor still has to do there.
-    private struct Target { var point: CGPoint?, at: Double, still: [String], next = 0.0, acting = false, waiting: CGPoint? = nil }
+    private struct Target { var point: CGPoint?, at: Double, acting = false, waiting: CGPoint? = nil, onArrival: String? = nil }
     private var targets: [String: Target] = [:]
     /// What each said, until you had time to read it. `stood`: how long it has been there to read.
     private typealias Said = (words: String, since: Double, stood: Double)
@@ -454,31 +455,19 @@ public final class LiveCursors: ObservableObject {
         arrange(now: now)
     }
 
-    /// An AI really did something on the screen: `what` is a word of `cursor.json`'s `moves`. Its cursor goes there and does it.
-    /// Without a point (typing) it does it where it is, and without a word it only goes there. `by`: its chat, or its connection.
-    /// False: nobody here goes by that.
+    /// Pointing, drawing and calls have no input to confirm. Only the current destination matters.
     @discardableResult
     public func act(_ what: String?, at point: CGPoint?, by: String, now: Double = BuddyModel.now) -> Bool {
         guard point.map({ $0.x.isFinite && $0.y.isFinite }) ?? true else { return true }
         let says = what.flatMap { look.moves[$0]?.says }
         guard let id = id(of: by, now: "screen", says ?? "")?.id else { return false }
-        var target = targets[id] ?? Target(point: nil, at: now, still: [])
-        if let point {
-            // It goes to where it works now. What it did on the way is over.
-            if target.point != point { target.still = [] }
-            target.point = point
-        }
-        target.at = now
-        target.acting = false
-        target.waiting = nil
-        target.still += [what].compactMap { $0 }
-        targets[id] = target
+        targets[id] = Target(point: point ?? targets[id]?.point, at: now, onArrival: what)
         arrange(now: now)
         if let says { cursor(id)?.aside = (says, now + look.seconds.word) }
         return true
     }
 
-    /// Travel while the checks run. An input never joins the queue of gestures to play later.
+    /// Travel during checks and reserve the last part of the flight for contact.
     func aim(_ by: String, at point: CGPoint?, touching: Bool, now: Double = BuddyModel.now) -> Bool {
         guard let id = id(of: by, now: "screen", "")?.id else { return false }
         let goal = point ?? targets[id]?.point
@@ -486,7 +475,7 @@ public final class LiveCursors: ObservableObject {
             if targets[id]?.point != goal { cursor(id)?.endPress() }
             // Reserve the final place during preview. Contact need not lay out every AI again.
             let waiting = touching ? nil : goal.map { Flight.waiting(from: cursor(id)?.place.tip ?? pointer, for: $0) }
-            targets[id] = Target(point: goal, at: now, still: [], acting: true, waiting: waiting)
+            targets[id] = Target(point: goal, at: now, acting: true, waiting: waiting)
             arrange(now: now)
         }
         targets[id]?.at = now
@@ -502,20 +491,36 @@ public final class LiveCursors: ObservableObject {
         return true
     }
 
+    func withdraw(_ by: String) {
+        guard let cursor = shown.first(where: { goes($0, by: by) }), targets[cursor.id]?.waiting != nil else { return }
+        targets[cursor.id] = nil
+        cursor.place.glide = CursorGlideState(initialPoint: cursor.place.tip)
+        arrange(now: BuddyModel.now)
+    }
+
     /// A receipt is immediate, even for two successive actions at exactly the same point.
     func receipt(_ by: String, move: String?, refusal: String?, now: Double = BuddyModel.now) -> Bool {
         guard let id = id(of: by, now: "screen", "")?.id else { return false }
+        // A later input at the same spot can make room once this one is delivered.
+        targets[id]?.acting = false
         if let refusal { _ = say(refusal, by: by, now: now) }
         guard let cursor = cursor(id), let what = refusal == nil ? move : "refused" else { return true }
         if refusal == nil {
-            if let words = look.moves[what]?.says { cursor.aside = (words, now + look.seconds.word) }
-            cursor.place.spring.triggerPoke()
+            if let words = look.moves[what]?.says {
+                cursor.aside = (words, now + look.seconds.word)
+                nextArrange = 0
+            }
         } else {
             cursor.endPress()
         }
+        perform(what, on: cursor, now: now)
+        return true
+    }
+
+    private func perform(_ what: String, on cursor: LiveCursor, now: Double) {
+        if what != "refused" { cursor.place.spring.triggerPoke() }
         cursor.does(newDid(what), now: now)
         play(what, on: cursor)
-        return true
     }
 
     /// Somebody said something. It stands beside their cursor until you had time to read it. One without a cursor has one for that
@@ -896,7 +901,7 @@ public final class LiveCursors: ObservableObject {
 
     private func tell(_ cursor: LiveCursor, about one: Working, others: [Working], now: Double) {
         cursor.goodbye = nil
-        cursor.set(\.acting, targets[cursor.id]?.acting == true)
+        cursor.set(\.acting, targets[cursor.id] != nil)
         cursor.set(\.here, cursor.acting || cursor.screen != nil)
         cursor.set(\.actor, one.actor)
         cursor.set(\.offersQuiet, cursor.id == resting)
@@ -959,12 +964,10 @@ public final class LiveCursors: ObservableObject {
         if place.glide.isMoving { place.glide.advance(dt: passed, now: now) }
         // With Reduce Motion it is there at once, without having moved.
         if place.tip != place.glide.current { place.tip = place.glide.current }
-        if !place.glide.isMoving, let target = targets[cursor.id], let what = target.still.first, now >= target.next, target.point == nil || spots[cursor.id]?.tip == place.tip {
-            targets[cursor.id]?.still.removeFirst()
-            targets[cursor.id]?.next = now + look.seconds.betweenActs
-            cursor.does(newDid(what), now: now)
-            play(what, on: cursor)
-            place.spring.triggerPoke()
+        if !place.glide.isMoving, let target = targets[cursor.id], let what = target.onArrival,
+           target.point == nil || spots[cursor.id]?.tip == place.tip {
+            targets[cursor.id]?.onArrival = nil
+            perform(what, on: cursor, now: now)
         }
         let screen = desk.screens.first { $0.bounds.contains(place.tip) }?.bounds ?? cursor.screen
         if screen != cursor.screen {
@@ -1094,7 +1097,7 @@ public final class LiveCursors: ObservableObject {
 
     /// Brings somebody's cursor to where your pointer is, for a while.
     func call(_ id: String) {
-        targets[id] = Target(point: CGPoint(x: pointer.x + look.place.toYouX, y: pointer.y + look.place.toYouY), at: lastStep, still: [])
+        targets[id] = Target(point: CGPoint(x: pointer.x + look.place.toYouX, y: pointer.y + look.place.toYouY), at: lastStep)
         arrange(now: lastStep)
     }
 
