@@ -71,47 +71,33 @@ jobs:
         shell: pwsh
         run: cargo test --manifest-path crates/xdive-hands/screen/Cargo.toml --lib -- --nocapture
 
-  windows-diagnostics:
-    name: windows-diagnostics (schtasks + Services + Win32)
+  xdive-win-probe:
+    name: xdive-win-probe (single-run Windows 11 probe + stop hook)
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Inspect real Windows schtasks XML and Services registry access
+      - name: Install Rust 1.95
         shell: pwsh
         run: |
-          Write-Host "=== OS ==="
-          [System.Environment]::OSVersion.VersionString
-          Write-Host "=== schtasks /query /xml ONE (first 40 lines + BOM check) ==="
-          $raw = [System.Diagnostics.Process]::new()
-          $raw.StartInfo.FileName = "schtasks.exe"
-          $raw.StartInfo.Arguments = "/query /xml ONE"
-          $raw.StartInfo.RedirectStandardOutput = $true
-          $raw.StartInfo.RedirectStandardError = $true
-          $raw.StartInfo.UseShellExecute = $false
-          $raw.Start() | Out-Null
-          $ms = [System.IO.MemoryStream]::new()
-          $raw.StandardOutput.BaseStream.CopyTo($ms)
-          $err = $raw.StandardError.ReadToEnd()
-          $raw.WaitForExit()
-          $bytes = $ms.ToArray()
-          Write-Host "exit=$($raw.ExitCode) bytes=$($bytes.Length) first8=$(($bytes[0..([Math]::Min(7,$bytes.Length-1))] | ForEach-Object { '{0:X2}' -f $_ }) -join ' ') err=$err"
-          $text = if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2) } else { [System.Text.Encoding]::UTF8.GetString($bytes) }
-          ($text -split "`r?`n") | Select-Object -First 40
-          Write-Host "=== Services registry non-readable subkeys check ==="
-          $denied = 0
-          $total = 0
-          $base = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Services")
-          foreach ($name in $base.GetSubKeyNames()) {
-            $total++
-            try {
-              $sub = $base.OpenSubKey($name)
-              if ($null -ne $sub) { $sub.Close() }
-            } catch {
-              $denied++
-              if ($denied -le 10) { Write-Host "DENIED: $name -> $($_.Exception.Message)" }
-            }
-          }
-          Write-Host "Services total=$total denied=$denied"
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+      - name: Test stop-hook and build release xdive-win-probe.exe
+        shell: pwsh
+        run: |
+          cargo test --manifest-path crates/xdive-hands/win-probe/Cargo.toml -- --nocapture
+          cargo build --release --manifest-path crates/xdive-hands/win-probe/Cargo.toml
+      - name: Run headless Windows probe (including real HWND Hello availability check)
+        shell: pwsh
+        run: |
+          .\crates\xdive-hands\win-probe\target\release\xdive-win-probe.exe --out probe-ci --check-hello
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: xdive-win-probe-x86_64-windows
+          path: |
+            crates/xdive-hands/win-probe/target/release/xdive-win-probe.exe
+            probe-ci/probe-report.json
+          if-no-files-found: error
+          retention-days: 7

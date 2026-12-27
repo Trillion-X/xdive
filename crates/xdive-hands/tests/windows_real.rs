@@ -138,6 +138,7 @@ fn windows_terminal_conpty_type_resize_and_stop() {
     let home = Home::new();
     let mut answer = home.ask("terminal", json!({"program": "cmd.exe", "rows": 24, "columns": 80}));
     let number = answer.number;
+    until("terminal live", || !home.door.left().is_empty());
     done(home.ask("resize", json!({"ask": number, "rows": 40, "columns": 120})));
     done(home.ask("type", json!({"ask": number, "text": "echo XDIVE_PTY_MARKER_42\r\n"})));
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -153,6 +154,29 @@ fn windows_terminal_conpty_type_resize_and_stop() {
     assert_eq!(home.door.stop("sam"), []);
     assert_eq!(end(answer), Out::Stopped);
     until("terminal family gone", || home.door.left().is_empty());
+}
+
+/// Proves the C13 ConPTY spawn-race gap is closed: a terminal program that immediately spawns grandchildren
+/// on instruction 0 is already inside the Job Object before its main thread resumes, so Stop kills all 3.
+#[test]
+fn windows_terminal_conpty_job_object_closes_spawn_race() {
+    let place = Place::new();
+    let path = place.put("lives-pty", [0u8; 48]);
+    let plain_path = path.strip_prefix(r"\\?\").unwrap_or(&path).to_string();
+    let home = Home::with(&[("WIN_LIVES_IN", &plain_path)], KEPT);
+    let me = std::env::current_exe().unwrap();
+    let file = fs::File::open(&path).unwrap();
+
+    let answer = home.ask(
+        "terminal",
+        json!({"program": me, "args": ["win_lives", "--exact", "--ignored"], "rows": 24, "columns": 80}),
+    );
+    until("all three generations live inside ConPTY", || (0..6).all(|slot| read_u64(&file, slot) > 0));
+    let pids: Vec<u32> = (3..6).map(|slot| read_u64(&file, slot) as u32).collect();
+    assert_eq!(home.door.stop("sam"), []);
+    until("all three ConPTY pids dead", || pids.iter().all(|pid| !pid_alive(*pid)));
+    assert_eq!(end(answer), Out::Stopped);
+    until("ConPTY family empty", || home.door.left().is_empty());
 }
 
 #[test]

@@ -1,5 +1,8 @@
 use crate::family::{Family, Holder};
+#[cfg(windows)]
+use crate::family::WinPty;
 use crate::{lock, Ask, Can, Hand, Left, Out, Touches, Work, PIECE};
+#[cfg(unix)]
 use portable_pty::{native_pty_system, MasterPty, PtySize, SlavePty};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -30,8 +33,18 @@ pub struct Programs {
 struct Live {
     work: Arc<Work>,
     family: Family,
-    screen: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    screen: Mutex<Option<Screen>>,
 }
+
+#[cfg(unix)]
+type Screen = Box<dyn MasterPty + Send>;
+#[cfg(windows)]
+type Screen = WinPty;
+
+#[cfg(unix)]
+type Slave = Box<dyn SlavePty + Send>;
+#[cfg(windows)]
+type Slave = ();
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,6 +86,7 @@ struct Resize {
     columns: u16,
 }
 
+#[cfg(unix)]
 fn size(rows: u16, columns: u16) -> PtySize {
     PtySize { rows, cols: columns, pixel_width: 0, pixel_height: 0 }
 }
@@ -116,7 +130,7 @@ impl Programs {
         Ok(command)
     }
 
-    fn keep(&self, work: &Arc<Work>, family: Family, screen: Option<Box<dyn MasterPty + Send>>) -> Arc<Live> {
+    fn keep(&self, work: &Arc<Work>, family: Family, screen: Option<Screen>) -> Arc<Live> {
         let live = Arc::new(Live { work: work.clone(), family, screen: Mutex::new(screen) });
         lock(&self.live).push(live.clone());
         live
@@ -138,20 +152,33 @@ impl Programs {
 
     fn terminal(&self, ask: &Ask, touches: &Value, work: &Arc<Work>) -> Result<Value, Out> {
         let Terminal { program, args, rows, columns, .. } = ask.read()?;
-        let screen = native_pty_system().openpty(size(rows, columns)).map_err(no_terminal)?;
-        let reader = screen.master.try_clone_reader().map_err(no_terminal)?;
-        let writer = writer(&*screen.master).map_err(no_terminal)?;
-        let (live, slave) = work.step(|| {
-            let mut command = self.command(&program, args, touches)?;
-            command.env("TERM", "xterm-256color");
-            let family = self.holder.terminal(command, &mark(), &screen).map_err(|e| not_started(&program, &e))?;
-            Ok((self.keep(work, family, Some(screen.master)), screen.slave))
-        })?;
-        self.follow(&live, Some(writer), vec![("output", reader)], Some(slave))
+        #[cfg(unix)]
+        {
+            let screen = native_pty_system().openpty(size(rows, columns)).map_err(no_terminal)?;
+            let reader = screen.master.try_clone_reader().map_err(no_terminal)?;
+            let writer = writer(&*screen.master).map_err(no_terminal)?;
+            let (live, slave) = work.step(|| {
+                let mut command = self.command(&program, args, touches)?;
+                command.env("TERM", "xterm-256color");
+                let family = self.holder.terminal(command, &mark(), &screen).map_err(|e| not_started(&program, &e))?;
+                Ok((self.keep(work, family, Some(screen.master)), screen.slave))
+            })?;
+            return self.follow(&live, Some(writer), vec![("output", reader)], Some(slave));
+        }
+        #[cfg(windows)]
+        {
+            let (live, reader, writer) = work.step(|| {
+                let mut command = self.command(&program, args, touches)?;
+                command.env("TERM", "xterm-256color");
+                let term = self.holder.terminal_win(command, &mark(), rows, columns).map_err(|e| not_started(&program, &e))?;
+                Ok((self.keep(work, term.family, Some(term.screen)), term.reader, term.writer))
+            })?;
+            return self.follow(&live, Some(writer), vec![("output", reader)], Some(()));
+        }
     }
 
     /// Carries what goes in and comes out until the program has ended and everything it wrote is handed over.
-    fn follow(&self, live: &Arc<Live>, writer: Option<Writer>, readers: Vec<Reader>, slave: Option<Box<dyn SlavePty + Send>>) -> Result<Value, Out> {
+    fn follow(&self, live: &Arc<Live>, writer: Option<Writer>, readers: Vec<Reader>, slave: Option<Slave>) -> Result<Value, Out> {
         let work = &live.work;
         let terminal = slave.is_some();
         let begin = |act: Box<dyn FnOnce() -> Option<Writer> + Send>| {
@@ -229,7 +256,10 @@ impl Programs {
         let screen = live.as_ref().map(|live| lock(&live.screen));
         let screen = screen.as_ref().and_then(|screen| screen.as_ref());
         let screen = screen.ok_or_else(|| Out::Failed("That is not a live terminal, or not yet.".into()))?;
+        #[cfg(unix)]
         screen.resize(size(rows, columns)).map_err(|e| Out::Failed(e.to_string()))?;
+        #[cfg(windows)]
+        screen.resize(rows, columns).map_err(|e| Out::Failed(e.to_string()))?;
         Ok(Value::Null)
     }
 }
@@ -245,15 +275,11 @@ fn writer(master: &dyn MasterPty) -> std::io::Result<Writer> {
     Ok(Box::new(std::fs::File::from(own)))
 }
 
-#[cfg(windows)]
-fn writer(master: &dyn MasterPty) -> std::io::Result<Writer> {
-    master.take_writer().map_err(std::io::Error::other)
-}
-
 fn families(live: &[Arc<Live>]) -> Vec<&Family> {
     live.iter().map(|live| &live.family).collect()
 }
 
+#[cfg(unix)]
 fn no_terminal(why: impl std::fmt::Display) -> Out {
     Out::Failed(format!("This computer gave no terminal: {why}"))
 }

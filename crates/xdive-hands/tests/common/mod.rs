@@ -166,8 +166,11 @@ impl Home {
         return serde_json::json!({"program": "/bin/sh", "args": ["-c", format!("echo ran >> '{file}'")]});
         #[cfg(windows)]
         {
-            let plain = file.strip_prefix(r"\\?\").unwrap_or(file);
-            return serde_json::json!({"program": "cmd.exe", "args": ["/C", format!("echo ran>>\"{plain}\"")]});
+            let plain = file.strip_prefix(r"\\?\").unwrap_or(file).replace('\'', "''");
+            return serde_json::json!({
+                "program": "powershell.exe",
+                "args": ["-NoProfile", "-Command", format!("Add-Content -LiteralPath '{plain}' -Value 'ran'")]
+            });
         }
     }
 

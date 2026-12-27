@@ -1,14 +1,19 @@
 use super::{Pipes, Program, MARK};
-use portable_pty::{CommandBuilder, PtyPair};
 use serde_json::{json, Value};
-use std::io;
+use std::ffi::{c_void, OsStr};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::mem::size_of;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_MORE_DATA, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_MORE_DATA, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Storage::FileSystem::SearchPathW;
+use windows_sys::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32,
@@ -17,8 +22,12 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenThread, ResumeThread, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, THREAD_SUSPEND_RESUME,
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, OpenThread, ResumeThread,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+    STARTUPINFOEXW, STARTUPINFOW, THREAD_SUSPEND_RESUME,
 };
 
 /// How long a stop waits for the job to be empty before it reports what is left.
@@ -29,7 +38,8 @@ pub(crate) struct Holder;
 /// The program itself, which has to be waited for.
 enum Kid {
     Plain(Child),
-    Terminal(Box<dyn portable_pty::Child + Send + Sync>),
+    /// Direct ConPTY process handle (created suspended and put in the job before its first instruction).
+    Terminal,
 }
 
 /// Everything in one job object. Leaving it is not allowed, and Windows ends it all if this service dies.
@@ -40,11 +50,177 @@ pub(crate) struct Family {
     _kid: Kid,
 }
 
+/// Native Windows ConPTY handle, owned by `Live` until the terminal ends.
+pub(crate) struct WinPty {
+    hpcon: HPCON,
+}
+
+impl WinPty {
+    pub fn resize(&self, rows: u16, columns: u16) -> io::Result<()> {
+        let coord = COORD { X: columns.max(1) as i16, Y: rows.max(1) as i16 };
+        // Safe: `hpcon` is live for the lifetime of `self`.
+        let hr = unsafe { ResizePseudoConsole(self.hpcon, coord) };
+        if hr < 0 { Err(io::Error::from_raw_os_error(hr)) } else { Ok(()) }
+    }
+}
+
+impl Drop for WinPty {
+    fn drop(&mut self) {
+        // Safe: `hpcon` was created by `CreatePseudoConsole` and is closed once here.
+        unsafe { ClosePseudoConsole(self.hpcon) };
+    }
+}
+
+/// A live ConPTY opened with its child already in the job object before instruction 0.
+pub(crate) struct WinTerminal {
+    pub family: Family,
+    pub screen: WinPty,
+    pub reader: Box<dyn Read + Send>,
+    pub writer: Box<dyn Write + Send>,
+}
+
 fn check(worked: i32) -> io::Result<()> {
     if worked == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+fn wide(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain([0]).collect()
+}
+
+/// Windows command-line quoting (CommandLineToArgvW rules).
+fn push_arg(out: &mut String, arg: &str) {
+    let needs_quotes = arg.is_empty() || arg.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '"'));
+    if !needs_quotes {
+        out.push_str(arg);
+        return;
+    }
+    out.push('"');
+    let mut slashes = 0usize;
+    for c in arg.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                for _ in 0..slashes * 2 + 1 {
+                    out.push('\\');
+                }
+                out.push('"');
+                slashes = 0;
+            }
+            _ => {
+                for _ in 0..slashes {
+                    out.push('\\');
+                }
+                slashes = 0;
+                out.push(c);
+            }
+        }
+    }
+    for _ in 0..slashes * 2 {
+        out.push('\\');
+    }
+    out.push('"');
+}
+
+/// Resolves a bare program name against the guest's `PATH` only, so host paths do not leak.
+fn resolve_program(program: &OsStr, path_env: Option<&OsStr>) -> io::Result<Vec<u16>> {
+    let p = Path::new(program);
+    if p.components().count() > 1 || p.is_absolute() {
+        return Ok(wide(program));
+    }
+    let Some(path_env) = path_env else {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "program not found in PATH"));
+    };
+    let search = wide(path_env);
+    let name = wide(program);
+    let ext = wide(OsStr::new(".exe"));
+    let mut buf = vec![0u16; 32_768];
+    // Safe: all pointers are NUL-terminated UTF-16 and `buf` has its stated length.
+    let len = unsafe { SearchPathW(search.as_ptr(), name.as_ptr(), ext.as_ptr(), buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) };
+    if len == 0 || len as usize >= buf.len() {
+        return Err(io::Error::last_os_error());
+    }
+    buf.truncate(len as usize);
+    buf.push(0);
+    Ok(buf)
+}
+
+/// Builds a UTF-16 double-NUL-terminated environment block sorted case-insensitively as Windows expects.
+fn env_block(command: &Command, mark: &str) -> Vec<u16> {
+    let mut pairs: Vec<(String, String)> = command
+        .get_envs()
+        .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+        .collect();
+    pairs.push((MARK.into(), mark.into()));
+    pairs.sort_by(|a, b| a.0.to_uppercase().cmp(&b.0.to_uppercase()));
+    let mut block = Vec::new();
+    for (k, v) in pairs {
+        block.extend(k.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(v.encode_utf16());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+fn pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
+    let (mut r, mut w): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // Safe: out pointers are valid and handles are wrapped in OwnedHandle immediately.
+    unsafe {
+        check(CreatePipe(&mut r, &mut w, std::ptr::null(), 0))?;
+        Ok((OwnedHandle::from_raw_handle(r as RawHandle), OwnedHandle::from_raw_handle(w as RawHandle)))
+    }
+}
+
+struct AttrList(Vec<u8>);
+
+impl AttrList {
+    fn with_conpty(hpcon: HPCON) -> io::Result<Self> {
+        let mut size = 0usize;
+        // Safe: first call queries required byte size.
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size) };
+        if size == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buf = vec![0u8; size];
+        let ptr = buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+        unsafe {
+            check(InitializeProcThreadAttributeList(ptr, 1, 0, &mut size))?;
+            // Win32 docs: pass HPCON value directly as `lpValue`, NOT a pointer to HPCON.
+            let ok = UpdateProcThreadAttribute(
+                ptr,
+                0,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+                hpcon as *const c_void,
+                size_of::<HPCON>(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            if ok == 0 {
+                let err = io::Error::last_os_error();
+                DeleteProcThreadAttributeList(ptr);
+                return Err(err);
+            }
+        }
+        Ok(Self(buf))
+    }
+
+    fn as_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.0.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST
+    }
+}
+
+impl Drop for AttrList {
+    fn drop(&mut self) {
+        // Safe: initialized in `with_conpty` and deleted once here.
+        unsafe { DeleteProcThreadAttributeList(self.0.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST) };
+    }
 }
 
 impl Holder {
@@ -66,17 +242,80 @@ impl Holder {
         Ok((family, pipes))
     }
 
-    /// `portable-pty` can't start a program held, so it is put in the job right after its start.
-    pub fn terminal(&self, command: Command, mark: &str, screen: &PtyPair) -> io::Result<Family> {
-        let mut same = CommandBuilder::new(command.get_program());
-        same.args(command.get_args());
-        same.env_clear();
-        command.get_envs().filter_map(|(name, value)| Some((name, value?))).for_each(|(name, value)| same.env(name, value));
-        command.get_current_dir().into_iter().for_each(|folder| same.cwd(folder));
-        same.env(MARK, mark);
-        let child = screen.slave.spawn_command(same).map_err(io::Error::other)?;
-        let program = child.as_raw_handle().ok_or_else(|| io::Error::other("it has no handle"))?;
-        Family::hold(program, Kid::Terminal(child))
+    /// Starts the program inside a native ConPTY with `CREATE_SUSPENDED`, assigns it to the Job Object
+    /// BEFORE its first instruction runs, and only then resumes its main thread (closes the C13 gap).
+    pub fn terminal_win(&self, command: Command, mark: &str, rows: u16, columns: u16) -> io::Result<WinTerminal> {
+        let (in_read, in_write) = pipe()?;
+        let (out_read, out_write) = pipe()?;
+        let coord = COORD { X: columns.max(1) as i16, Y: rows.max(1) as i16 };
+        let mut hpcon: HPCON = 0;
+        // Safe: pipe handles are valid; hpcon is wrapped in WinPty immediately.
+        let hr = unsafe { CreatePseudoConsole(coord, in_read.as_raw_handle() as HANDLE, out_write.as_raw_handle() as HANDLE, 0, &mut hpcon) };
+        if hr < 0 {
+            return Err(io::Error::from_raw_os_error(hr));
+        }
+        let screen = WinPty { hpcon };
+        // ConPTY duplicated these ends; closing ours ensures EOF propagates when the console closes.
+        drop(in_read);
+        drop(out_write);
+
+        let path_env = command.get_envs().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).and_then(|(_, v)| v);
+        let app_w = resolve_program(command.get_program(), path_env)?;
+        let mut cmdline = String::new();
+        push_arg(&mut cmdline, &command.get_program().to_string_lossy());
+        for arg in command.get_args() {
+            cmdline.push(' ');
+            push_arg(&mut cmdline, &arg.to_string_lossy());
+        }
+        let mut cmd_w: Vec<u16> = cmdline.encode_utf16().chain([0]).collect();
+        let env_w = env_block(&command, mark);
+        let cwd_w = command.get_current_dir().map(|d| wide(d.as_os_str()));
+
+        let mut attrs = AttrList::with_conpty(screen.hpcon)?;
+        let mut si = STARTUPINFOEXW {
+            StartupInfo: STARTUPINFOW { cb: size_of::<STARTUPINFOEXW>() as u32, ..unsafe { std::mem::zeroed() } },
+            lpAttributeList: attrs.as_ptr(),
+        };
+        let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        let flags = CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+        // Safe: all buffers are NUL-terminated and live across the call.
+        unsafe {
+            check(CreateProcessW(
+                app_w.as_ptr(),
+                cmd_w.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                flags,
+                env_w.as_ptr().cast(),
+                cwd_w.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
+                &mut si.StartupInfo,
+                &mut pi,
+            ))?;
+        }
+        let proc_handle = unsafe { OwnedHandle::from_raw_handle(pi.hProcess as RawHandle) };
+        let thread_handle = unsafe { OwnedHandle::from_raw_handle(pi.hThread as RawHandle) };
+
+        let family = match Family::hold_owned(proc_handle, Kid::Terminal) {
+            Ok(f) => f,
+            Err(e) => {
+                // Process handle was already terminated in hold_owned if needed.
+                drop(thread_handle);
+                return Err(e);
+            }
+        };
+        // Safe: thread_handle is valid and belongs to the newly created suspended process.
+        let was = unsafe { ResumeThread(thread_handle.as_raw_handle() as HANDLE) };
+        drop(thread_handle);
+        if was == u32::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(WinTerminal {
+            family,
+            screen,
+            reader: Box::new(File::from(out_read)),
+            writer: Box::new(File::from(in_write)),
+        })
     }
 }
 
@@ -107,31 +346,49 @@ fn resume(id: u32) -> io::Result<()> {
 }
 
 impl Family {
+    /// Creates a job object and assigns `program` to it.
+    fn make_job(program: RawHandle) -> io::Result<OwnedHandle> {
+        // Safe: the handles are ours, and the limits are a plain struct that says its own size.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(job as RawHandle);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            check(SetInformationJobObject(job.as_raw_handle() as _, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size))?;
+            check(AssignProcessToJobObject(job.as_raw_handle() as _, program as _))?;
+            Ok(job)
+        }
+    }
+
     /// If anything fails here the program is ended, never left running outside a job.
     fn hold(program: RawHandle, mut kid: Kid) -> io::Result<Self> {
         let held = (|| {
-            // Safe: the handles are ours, and the limits are a plain struct that says its own size.
-            unsafe {
-                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if job.is_null() {
-                    return Err(io::Error::last_os_error());
-                }
-                let job = OwnedHandle::from_raw_handle(job as RawHandle);
-                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-                check(SetInformationJobObject(job.as_raw_handle() as _, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size))?;
-                check(AssignProcessToJobObject(job.as_raw_handle() as _, program as _))?;
-                Ok((job, BorrowedHandle::borrow_raw(program).try_clone_to_owned()?))
-            }
+            let job = Self::make_job(program)?;
+            // Safe: `program` is live while `kid` owns it.
+            let owned = unsafe { BorrowedHandle::borrow_raw(program).try_clone_to_owned()? };
+            Ok((job, owned))
         })();
         match held {
             Ok((job, program)) => Ok(Self { job, program, finished: AtomicBool::new(false), _kid: kid }),
             Err(why) => {
-                let _ = match &mut kid {
-                    Kid::Plain(child) => child.kill(),
-                    Kid::Terminal(child) => child.kill(),
-                };
+                if let Kid::Plain(child) = &mut kid {
+                    let _ = child.kill();
+                }
+                Err(why)
+            }
+        }
+    }
+
+    fn hold_owned(program: OwnedHandle, kid: Kid) -> io::Result<Self> {
+        match Self::make_job(program.as_raw_handle()) {
+            Ok(job) => Ok(Self { job, program, finished: AtomicBool::new(false), _kid: kid }),
+            Err(why) => {
+                // Safe: `program` is a valid process handle owned here.
+                unsafe { TerminateProcess(program.as_raw_handle() as HANDLE, 1) };
                 Err(why)
             }
         }

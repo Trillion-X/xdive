@@ -18,6 +18,8 @@ mod system;
 mod system;
 
 pub(crate) use system::{Family, Holder};
+#[cfg(windows)]
+pub(crate) use system::WinPty;
 
 /// In the environment of everything a guest starts, and so of everything those start.
 pub(crate) const MARK: &str = "XDIVE_STARTED_BY";
