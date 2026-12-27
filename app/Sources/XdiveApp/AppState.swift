@@ -2505,6 +2505,9 @@ final class AppState: ObservableObject {
         finishTurnDictation(autoSend: false)
     }
 
+    @MainActor func endsDictating(whenNobodySees panels: @escaping @MainActor @Sendable () -> [NSWindow?],
+                                  isSeen: @escaping @MainActor @Sendable (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }) {}
+
     /// What they had said when they closed the panel while dictating. Once.
     func takeWhatWasLeft() -> String? {
         guard leftDictating, let words = dictationFinalEvent?.text else { return nil }

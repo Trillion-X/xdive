@@ -506,6 +506,43 @@ import Testing
         #expect(state.takeWhatWasLeft() == nil && !desk.mic.isOpen)
     }
 
+    /// Hidden with xdive, or left behind on another desktop, a panel isn't closed. It shows nothing either.
+    @Test func dictatingStopsWhenNoPanelCanBeSeen() {
+        let desk = desk(clicked: []), state = desk.state
+        let panel = NSPanel(), box = NSPanel(), other = NSPanel()
+        nonisolated(unsafe) var seen: [NSWindow] = [panel]
+        state.endsDictating(whenNobodySees: { [panel, box, nil] }, isSeen: { seen.contains($0) })
+        func changes(_ window: NSWindow) { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window) }
+        state.setPopoverOpen(true)
+        state.startTurnDictation()
+        for window in [panel, box, other] { changes(window) }
+        #expect(desk.mic.isOpen, "one of them can be seen")
+        seen = []
+        changes(other)
+        #expect(desk.mic.isOpen, "another window says nothing about it")
+        changes(panel)
+        #expect(!desk.mic.isOpen && state.voiceCaptureMode == .idle)
+        #expect(desk.types.last == EventType.inputAudioEnd, "what they had said until then is still written down")
+    }
+
+    @Test func dictatingStopsWithARealWindowThatGoesOffTheScreen() async throws {
+        let desk = desk(clicked: []), state = desk.state
+        let panel = NSPanel(contentRect: CGRect(x: 60, y: 60, width: 40, height: 40), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.level = .popUpMenu
+        defer { panel.close() }
+        state.endsDictating(whenNobodySees: { [panel] })
+        func comes(_ what: () -> Bool) async throws { for _ in 0 ..< 200 where !what() { try await Task.sleep(for: .milliseconds(20)) } }
+        panel.orderFrontRegardless()
+        try await comes { panel.occlusionState.contains(.visible) }
+        try #require(panel.occlusionState.contains(.visible), "on a locked screen this shows nothing")
+        state.startTurnDictation()
+        try #require(desk.mic.isOpen)
+        panel.orderOut(nil)
+        try await comes { !desk.mic.isOpen }
+        #expect(!desk.mic.isOpen)
+    }
+
     /// The floating box stands in for the panel. Closing it ends the dictating. Only hidden, it would go on listening, and nothing would show it.
     @Test func theFloatingBoxIsClosedAndNeverOnlyHidden() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
