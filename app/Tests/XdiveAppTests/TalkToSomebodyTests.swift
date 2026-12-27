@@ -983,7 +983,7 @@ import Testing
         desk.takes("turn_talk")
         desk.hears("Can you help?", isAll: true)
         desk.hears("She is getting")
-        #expect(state.liveVoicePartialText == "She is getting" && state.coordinatorMessages.count == 2)
+        #expect(state.liveVoicePartialText == "She is getting" && state.coordinatorMessages.map(\.text) == ["Can you help?"])
         desk.hears("", isAll: true)
         #expect(state.liveVoicePartialText.isEmpty && state.lastHeardUtterance == nil)
         #expect(state.coordinatorMessages.map(\.text) == ["Can you help?"])
@@ -1131,7 +1131,63 @@ import Testing
         #expect(desk.state.whoGotIt == nil)
         desk.takes("live_duplex")
         desk.state.handleVoiceGateRejected()
-        #expect(desk.state.whoGotIt == nil, "in the other mode everything stays as it is")
+        #expect(desk.state.isHeard && desk.state.voiceCaptureMode == .liveDuplex)
+        #expect(desk.state.whoGotIt == "Somebody else said that. Nobody got it." && desk.cues.isEmpty)
+        #expect(desk.state.liveVoicePartialText.isEmpty && desk.state.lastHeardUtterance == nil)
+        #expect(desk.state.coordinatorMessages.isEmpty && desk.state.overlay.model.spoken?.words == "")
+    }
+
+    @Test func unfinishedWordsAreOnlyForThePersonWatching() {
+        let desk = desk(), state = desk.state, bar = state.overlay.model
+        state.showWhoHears()
+        desk.hears("A private thought")
+        #expect(bar.spoken?.words == "A private thought" && state.liveVoicePartialText == "A private thought")
+        #expect(state.coordinatorMessages.isEmpty && state.lastHeardUtterance == nil)
+        state.overlay.setVisibleToCapture(true)
+        #expect(bar.spoken?.words == "" && bar.bubble == nil && state.liveVoicePartialText.isEmpty)
+        state.overlay.setVisibleToCapture(false)
+        #expect(bar.spoken?.words == "A private thought" && state.liveVoicePartialText == "A private thought")
+        state.handleVoiceGateRejected()
+        #expect(bar.spoken?.words == "" && state.liveVoicePartialText.isEmpty && state.coordinatorMessages.isEmpty)
+        desk.hears("", isAll: true)
+        desk.hears("A different")
+        desk.hears("A different question.", isAll: true)
+        state.overlay.setVisibleToCapture(true)
+        #expect(bar.spoken?.words == "A different question.")
+        #expect(state.coordinatorMessages.map(\.text) == ["A different question."])
+        #expect(state.lastHeardUtterance == "A different question." && state.liveVoicePartialText.isEmpty)
+    }
+
+    @Test func aPartialWithoutAFinalFlagCannotEscapeThroughTheCompanion() {
+        let desk = desk(), state = desk.state, bar = state.overlay.model
+        bar.hears = nil
+        state.session?.handle(Envelope(type: EventType.liveTranscript, ts: 1, data: [
+            "role": "user", "text": "Still speaking", "partial": true,
+        ]))
+        state.overlay.setVisibleToCapture(true)
+        #expect(bar.spoken?.words == "" && bar.bubble == nil)
+        #expect(state.liveVoicePartialText.isEmpty && state.coordinatorMessages.isEmpty)
+        state.overlay.setVisibleToCapture(false)
+        #expect(state.liveVoicePartialText == "Still speaking")
+        state.handleVoiceGateRejected()
+        #expect(state.liveVoicePartialText.isEmpty && state.lastHeardUtterance == nil && bar.bubble == nil)
+    }
+
+    @Test func aDeskEchoCannotSaveAnUnfinishedTurn() {
+        let desk = desk(), state = desk.state
+        state.handleCoordinatorActivityEvent(type: "desk:event", payload: [
+            "mine": true, "modality": "voice", "partial": true, "text": "Another voice",
+        ])
+        #expect(state.liveVoicePartialText == "Another voice" && state.lastHeardUtterance == nil)
+        #expect(state.coordinatorMessages.isEmpty)
+        state.handleVoiceGateRejected()
+        #expect(state.liveVoicePartialText.isEmpty && state.coordinatorMessages.isEmpty)
+    }
+
+    @Test func aClosedMicrophoneShowsNoRejection() {
+        let desk = desk(clicked: [])
+        desk.state.handleVoiceGateRejected()
+        #expect(!desk.state.isHeard && desk.state.whoGotIt == nil && desk.state.overlay.model.spoken == nil)
     }
 
     @Test func theAnswerIsHeardUnlessYouTurnedTheVoiceOff() {

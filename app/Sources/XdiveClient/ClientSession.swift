@@ -1436,7 +1436,7 @@ public final class ClientSession {
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
                 if t.role == "user" {
-                    if let model = overlay?.model { model.transcript(model.hears == nil ? t.text : "") }
+                    if let model = overlay?.model { model.transcript(model.hears == nil && !t.isPartial ? t.text : "") }
                 } else { overlay?.model.say(t.text) }
                 events.liveTranscript(t)
             }

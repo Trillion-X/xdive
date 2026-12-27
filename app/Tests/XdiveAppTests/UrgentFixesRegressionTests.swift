@@ -197,6 +197,7 @@ import XdiveCore
         state.coordinatorMessagesTransport = { req in
             let payload: [String: Any] = [
                 "events": [
+                    ["id": "evt-unfinished", "mine": true, "modality": "voice", "text": "Overheard", "partial": true, "ts_iso": t1],
                     ["id": "evt-user-1", "mine": true, "modality": "typed", "text": "What's running?", "partial": false, "ts_iso": t1],
                     ["id": "evt-user-2-echo", "mine": true, "modality": "voice", "text": "What's running?", "partial": false, "ts_iso": t2],
                     ["id": "evt-asst-1", "mine": false, "modality": "typed", "text": "Everything is healthy.", "partial": false, "ts_iso": t3],
@@ -211,6 +212,7 @@ import XdiveCore
         let userBubbles = state.coordinatorMessages.filter(\.isUser)
         let assistantBubbles = state.coordinatorMessages.filter { !$0.isUser }
         #expect(userBubbles.count == 1, "same-turn user duplicate echo must collapse into one bubble")
+        #expect(userBubbles.map(\.text) == ["What's running?"])
         #expect(assistantBubbles.count == 1)
     }
 

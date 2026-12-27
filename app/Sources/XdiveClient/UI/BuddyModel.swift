@@ -177,8 +177,10 @@ public final class BuddyModel: ObservableObject {
         public fileprivate(set) var words: String
         /// Who didn't get it. The bar says above it who spoke.
         public let missed: String?
+        fileprivate let privateWords: Bool
 
-        public init(words: String, speaker: LiveTranscript.Speaker?, face: String?) {
+        public init(words: String, speaker: LiveTranscript.Speaker?, face: String?, partial: Bool = false) {
+            privateWords = partial
             let first = speaker?.name?.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
             let uncertain = speaker?.checked == true && speaker?.sure == false
             name = uncertain ? "Probably " + (first ?? "you") : first ?? "You"
@@ -188,6 +190,7 @@ public final class BuddyModel: ObservableObject {
         }
 
         public init(keptOut words: String?, from listener: String?) {
+            privateWords = true
             name = "Somebody else"
             face = nil
             self.words = words?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -202,7 +205,7 @@ public final class BuddyModel: ObservableObject {
     public var spoken: Speech? {
         get {
             guard var line = speech else { return nil }
-            if hideForCapture, line.notice != nil { line.words = "" }
+            if hideForCapture, line.privateWords { line.words = "" }
             return line
         }
         set { speech = newValue }

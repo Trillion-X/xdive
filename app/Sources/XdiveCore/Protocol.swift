@@ -338,6 +338,8 @@ public struct LiveTranscript: Codable, Equatable, Sendable {
     public var role: String  // user | agent
     public var text: String
     public var final: Bool?
+    public var partial: Bool?
+    public var isPartial: Bool { partial == true || final == false }
 }
 
 public struct LiveActivity: Codable, Equatable, Sendable {

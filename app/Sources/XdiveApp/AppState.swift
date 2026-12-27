@@ -183,14 +183,6 @@ enum CoordinatorMessageDeduplicator {
                    (existing.turnID == nil || incoming.turnID == nil || existing.turnID == incoming.turnID) {
                     return idx
                 }
-                if !isHydrationReplay,
-                   existing.isUser,
-                   existing.partial,
-                   existing.modality == "voice",
-                   incoming.modality == "voice",
-                   delta <= 30.0 {
-                    return idx
-                }
             }
         }
         return nil
@@ -823,9 +815,7 @@ final class AppState: ObservableObject {
     private var harnessCache: [String: (fetchedAt: Date, items: [InstalledHarnessItem])] = [:]
     static let harnessCacheTTL: TimeInterval = 5.0
 
-    /// Per-turn user/assistant bubble state so streaming voice partials and `say` clauses
-    /// update ONE room transcript bubble in-place and ALWAYS stay `[user, assistant]`.
-    private var activeVoiceUserEventID: String?
+    /// Streaming replies and spoken clauses share one assistant bubble.
     private var activeVoiceAssistantEventID: String?
     private var activeVoiceAssistantText: String = ""
 
@@ -843,8 +833,12 @@ final class AppState: ObservableObject {
     /// True while voice was actively heard for the current utterance.
     @Published var heardVoiceActive: Bool = false
     @Published var lastHeardUtterance: String? = nil
-    /// Live partial user spoken transcript shown emanating softly above the voice wavelength bar.
-    @Published var liveVoicePartialText: String = ""
+    /// The panel can also be in the picture sent to an AI.
+    @Published private var unfinishedWords = ""
+    var liveVoicePartialText: String {
+        get { overlay.model.hideForCapture ? "" : unfinishedWords }
+        set { unfinishedWords = newValue }
+    }
     /// Brief subtle confirmation when an utterance was heard and no peer spoke back.
     @Published var silentAckActive: Bool = false
     /// Last real dispatch error when steering a peer directly fails (e.g. peer disconnected).
@@ -2319,7 +2313,7 @@ final class AppState: ObservableObject {
         }
         s.events.liveTranscript = { [weak self, weak s] t in
             guard let self, let s, self.session === s else { return }
-            let partial = !(t.final ?? true)
+            let partial = t.isPartial
             let isUser = t.role == "user"
             let trimmed = t.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if isUser && self.voiceCaptureMode == .turnDictate {
@@ -2335,40 +2329,30 @@ final class AppState: ObservableObject {
                 }
                 return
             }
-            if isUser, !trimmed.isEmpty {
-                self.showSpeech(.init(words: trimmed, speaker: t.speaker, face: self.speakerFace(t.speaker?.name)))
-            }
-            if isUser, !partial { self.whatTheySaidArrived() }
-            if isUser, trimmed.isEmpty, !partial { return self.forgetWhatWasForNobody() }
             if isUser {
-                // Close any stale assistant bubble BEFORE upserting a user voice turn so the next
-                // assistant reply ALWAYS appends strictly after this user bubble.
-                self.finalizeActiveVoiceAssistantTurn()
+                if !partial { self.whatTheySaidArrived() }
+                guard !trimmed.isEmpty else {
+                    if !partial { self.forgetWhatWasForNobody() }
+                    return
+                }
+                self.showSpeech(.init(words: trimmed, speaker: t.speaker, face: self.speakerFace(t.speaker?.name), partial: partial))
                 self.heardVoiceActive = true
-                if !trimmed.isEmpty {
-                    self.somethingWasSaid = true
-                    if partial { self.whoGotIt = nil } else if self.takesTurns, self.lastWords != .none { self.lastWords = .heard }
-                    self.lastHeardUtterance = trimmed
-                    if partial {
-                        self.liveVoicePartialText = trimmed
-                    }
-                }
-                let daemonEventID = self.pendingLiveTranscriptEventID
-                let eventID = daemonEventID
-                    ?? self.activeVoiceUserEventID
-                    ?? "desk:app:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
+                self.somethingWasSaid = true
+                self.liveVoicePartialText = partial ? trimmed : ""
                 if partial {
-                    self.activeVoiceUserEventID = eventID
-                } else {
-                    self.activeVoiceUserEventID = nil
-                    self.liveVoicePartialText = ""
-                    self.handsFreeEndpointTracker.noteDaemonEndpointed()
+                    self.whoGotIt = nil
+                    return
                 }
+                self.finalizeActiveVoiceAssistantTurn()
+                if self.takesTurns, self.lastWords != .none { self.lastWords = .heard }
+                self.lastHeardUtterance = trimmed
+                self.handsFreeEndpointTracker.noteDaemonEndpointed()
+                let daemonEventID = self.pendingLiveTranscriptEventID
                 self.recordCoordinatorMessage(
-                    id: eventID,
+                    id: daemonEventID ?? "desk:app:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))",
                     role: "user",
-                    text: t.text,
-                    partial: partial,
+                    text: trimmed,
+                    partial: false,
                     modality: "voice",
                     speakerId: self.activeSpeakerId,
                     speakerName: self.activeSpeakerName,
@@ -2850,12 +2834,9 @@ final class AppState: ObservableObject {
             if mine && modality == "voice" {
                 heardVoiceActive = true
                 let trimmedHeard = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmedHeard.isEmpty {
-                    lastHeardUtterance = trimmedHeard
-                    liveVoicePartialText = partial ? trimmedHeard : ""
-                } else if !partial {
-                    liveVoicePartialText = ""
-                }
+                liveVoicePartialText = partial ? trimmedHeard : ""
+                if partial { return }
+                if !trimmedHeard.isEmpty { lastHeardUtterance = trimmedHeard }
                 if let speakerName, !speakerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     activeSpeakerName = speakerName.trimmingCharacters(in: .whitespacesAndNewlines)
                     activeSpeakerVerified = speakerVerified
@@ -3243,6 +3224,7 @@ final class AppState: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let isUser = role == "user"
+        if isUser && modality == "voice" && partial { return nil }
         if !isUser && trimmed.hasPrefix("Sent to ") {
             return nil
         }
@@ -4106,8 +4088,7 @@ final class AppState: ObservableObject {
         // An empty final follows a rejected turn. Its private notice still gets its five seconds.
         if overlay.model.spoken?.notice == nil { clearSpeech() }
         if takesTurns, lastWords != .none { lastWords = .heard }
-        (activeVoiceUserEventID, lastHeardUtterance, liveVoicePartialText) = (nil, nil, "")
-        coordinatorMessages.removeAll { $0.isUser && $0.partial && $0.modality == "voice" }
+        (lastHeardUtterance, liveVoicePartialText) = (nil, "")
         handsFreeEndpointTracker.noteDaemonEndpointed()
     }
 
@@ -5479,8 +5460,9 @@ final class AppState: ObservableObject {
         _ event: VoiceGateRejectedEvent = VoiceGateRejectedEvent(),
         clearAfter: Duration = .seconds(5)
     ) {
-        guard takesTurns || (voiceCaptureMode == .idle && isHeard) else { return }
+        let show = takesTurns || isHeard
         forgetWhatWasForNobody()
+        guard show else { return }
         let ids = whoHearsHere?.who ?? []
         let listener = ids.count == 1 ? actors.first { $0.id == ids[0] }.map { ActiveActors.shortName(for: $0.name) } : nil
         showSpeech(.init(keptOut: event.words, from: listener), clearAfter: clearAfter)

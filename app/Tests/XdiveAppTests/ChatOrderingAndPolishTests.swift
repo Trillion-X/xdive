@@ -49,11 +49,10 @@ struct ChatOrderingAndPolishTests {
             modality: "voice",
             timestamp: t1
         )
-        #expect(state.coordinatorMessages.count == 3)
-        #expect(state.coordinatorMessages.last?.isUser == true)
-        #expect(state.coordinatorMessages.last?.partial == true)
+        #expect(state.coordinatorMessages.map(\.text) == ["Earlier question", "Earlier answer"])
+        #expect(state.coordinatorMessages.allSatisfy { !$0.partial })
 
-        // Next partial updates the ONE live user bubble in-place (even if event ID ticks to a new ms!).
+        // An updated partial with a different ID must stay out of the history too.
         state.recordCoordinatorMessage(
             id: "desk:app:user:2b",
             role: "user",
@@ -62,11 +61,10 @@ struct ChatOrderingAndPolishTests {
             modality: "voice",
             timestamp: t1.addingTimeInterval(0.2)
         )
-        #expect(state.coordinatorMessages.count == 3)
-        #expect(state.coordinatorMessages.last?.text == "Hey can you check status")
-        #expect(state.coordinatorMessages.last?.partial == true)
+        #expect(state.coordinatorMessages.map(\.text) == ["Earlier question", "Earlier answer"])
+        #expect(state.coordinatorMessages.allSatisfy { !$0.partial })
 
-        // Final locks that same bubble in place.
+        // Only the final adds the user bubble.
         state.recordCoordinatorMessage(
             id: "desk:app:user:2b",
             role: "user",

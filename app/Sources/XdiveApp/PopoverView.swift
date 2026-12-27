@@ -2440,7 +2440,7 @@ struct PopoverView: View {
                                 sendInlineChatMessage()
                                 return .handled
                             }
-                            .accessibilityLabel(rejected ?? placeholder)
+                            .accessibilityLabel(rejected ?? (state.liveVoicePartialText.isEmpty ? placeholder : composerPlaceholder))
                             .frame(minHeight: rejected == nil ? nil : 36)
                             .overlay(alignment: .leading) {
                                 if let talkLine, inlineChatDraft.isEmpty {
