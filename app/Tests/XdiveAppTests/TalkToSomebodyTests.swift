@@ -670,6 +670,41 @@ import Testing
         #expect(!desk.mic.isOpen && state.overlay.model.hears == .init(words: "Nobody hears you", isOpen: false))
     }
 
+    /// A dark display shows nothing, and neither does a screen saver. Both can come long before the lock, or without one.
+    @Test func aDarkOrCoveredScreenClosesItToo() {
+        let desk = desk(Self.always, clicked: []), state = desk.state, workspace = NotificationCenter(), mac = NotificationCenter()
+        nonisolated(unsafe) var isDark = false
+        state.closesTheMicrophoneWhileLocked(workspace: workspace, mac: mac, macIsLocked: { isDark })
+        state.microphoneMayWorkAgain()
+        #expect(desk.mic.isOpen)
+        isDark = true
+        workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        #expect(!desk.mic.isOpen)
+        isDark = false
+        workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        #expect(desk.mic.isOpen, "it listens all the time again")
+        mac.post(name: AppState.saverStarts, object: nil)
+        state.startListening()
+        #expect(!desk.mic.isOpen)
+        mac.post(name: AppState.saverStops, object: nil)
+        #expect(desk.mic.isOpen)
+    }
+
+    /// As in a video call: whoever talks doesn't touch the Mac, and the display would turn dark in the middle of a sentence.
+    @Test func theDisplayStaysOnWhileTheyTalkLive() {
+        let desk = desk(clicked: []), state = desk.state
+        var lit: [Bool] = []
+        state.staysLit = { lit.append($0) }
+        state.closesTheMicrophoneWhileLocked(workspace: NotificationCenter(), mac: NotificationCenter(), macIsLocked: { false })
+        state.setLive(true)
+        #expect(lit.last == true)
+        state.isHeardInRoom = true
+        state.setLive(false)
+        #expect(lit.last == true, "a friend's room still hears them")
+        state.isHeardInRoom = false
+        #expect(lit == [false, true, false])
+    }
+
     /// They didn't close it by hand, so next time the pen opens it as always.
     @Test func aLockWhileTheyDrawDoesNotCountAsClosing() {
         let desk = desk(clicked: []), state = desk.state

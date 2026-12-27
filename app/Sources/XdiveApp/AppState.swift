@@ -1252,12 +1252,15 @@ final class AppState: ObservableObject {
     var isBehindTheLock: Bool { macSleeps || macIsLocked() }
 
     var macIsLocked = { false }
+    /// Whether macOS may turn the display off by itself.
+    var staysLit: (Bool) -> Void = { _ in }
+    static let saverStarts = Notification.Name("com.apple.screensaver.didstart"), saverStops = Notification.Name("com.apple.screensaver.didstop")
     static func nobodySeesTheScreen(_ session: [String: Any]?) -> Bool { session?["CGSSessionScreenIsLocked"] as? Bool == true || session?["kCGSSessionOnConsoleKey"] as? Bool == false }
 
     @MainActor func closesTheMicrophoneWhileLocked(workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
+                                                   mac: NotificationCenter = DistributedNotificationCenter.default(),
                                                    macIsLocked: @escaping () -> Bool = { AppState.nobodySeesTheScreen(CGSessionCopyCurrentDictionary() as? [String: Any]) }) {
         self.macIsLocked = macIsLocked
-        let mac = DistributedNotificationCenter.default()
         for (center, name, isLocked) in [
             (mac, Notification.Name("com.apple.screenIsLocked"), true), (mac, Notification.Name("com.apple.screenIsUnlocked"), false),
             (workspace, NSWorkspace.sessionDidResignActiveNotification, true), (workspace, NSWorkspace.sessionDidBecomeActiveNotification, false),
