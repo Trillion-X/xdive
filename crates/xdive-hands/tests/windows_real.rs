@@ -309,6 +309,7 @@ fn windows_terminal_rejects_nul_clamps_dimensions_and_resolves_relative_program(
     until("clamped terminal gone", || home.door.left().is_empty());
 
     // 3. Relative executable path (.\tool.exe) must resolve against the requested child `folder`, not the parent cwd.
+    home.yes("sam");
     let sub = home.place.0.join("rel-bin");
     fs::create_dir(&sub).unwrap();
     let whoami = Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
