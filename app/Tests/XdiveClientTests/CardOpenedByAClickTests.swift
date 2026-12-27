@@ -62,6 +62,26 @@ import XdiveCore
         #expect(ActorHoverGlanceCard.drafts["agent:Ada"] == "Please call me")
     }
 
+    /// Hidden together with xdive, nothing would show that it hears them.
+    @Test func aCardNobodyCanSeeStopsTheMicrophone() throws {
+        var stops = 0
+        defer { ActorHoverGlanceCard.drafts = [:]; ActorHoverGlanceCard.hearing = nil }
+        let glance = ActorHoverGlanceController(dismissGraceMs: 200, captureSnapshot: { _, _ in nil })
+        glance.ordersPanelFront = false
+        glance.presentImmediately(actor: agent("Ada"), anchorRect: CGRect(x: 300, y: 300, width: 20, height: 20), expandMessage: true)
+        defer { glance.dismissImmediately() }
+        let card = try #require(glance.window)
+        func goesUnseen(_ window: NSWindow) { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window) }
+        goesUnseen(card)
+        #expect(glance.isPresented, "it hears nobody")
+        ActorHoverGlanceCard.hearing = ("agent:Ada", { stops += 1; return "call me" })
+        goesUnseen(NSWindow())
+        #expect(glance.isPresented && stops == 0, "that was another window")
+        goesUnseen(card)
+        #expect(!glance.isPresented && stops == 1)
+        #expect(ActorHoverGlanceCard.drafts["agent:Ada"] == "call me", "what they said is kept")
+    }
+
     @Test func escapeClosesItAndOtherKeysDoNot() {
         let glance = open(writing: true, Mouse())
         glance.pressed(key: 0)

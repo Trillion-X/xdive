@@ -543,6 +543,53 @@ import Testing
         #expect(!desk.mic.isOpen)
     }
 
+    /// The words arrive after the panel went out of sight. It may be a new panel that shows them.
+    @Test func whatWasSaidIsKeptUntilTheySeeIt() {
+        let desk = desk(clicked: []), state = desk.state, panel = NSPanel()
+        nonisolated(unsafe) var isSeen = true
+        state.endsDictating(whenNobodySees: { [panel] }, isSeen: { _ in isSeen })
+        state.startTurnDictation()
+        isSeen = false
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: panel)
+        state.handleRawSessionEnvelope(Envelope(type: "dictation.final", ts: 0, data: ["text": "Make it blue.", "auto_send": .bool(false)]))
+        state.boxShowsWhatWasSaid()
+        #expect(state.takeWhatWasLeft() == "Make it blue.", "nobody has seen it yet")
+        state.startTurnDictation()
+        state.setPopoverOpen(true)
+        state.setPopoverOpen(false)
+        state.handleRawSessionEnvelope(Envelope(type: "dictation.final", ts: 0, data: ["text": "And green.", "auto_send": .bool(false)]))
+        isSeen = true
+        state.boxShowsWhatWasSaid()
+        #expect(state.takeWhatWasLeft() == nil, "it stands in front of them")
+    }
+
+    /// Something an AI begins to do must not take away the only sign that they dictate.
+    @Test func theBoxStaysWhileTheyDictate() {
+        let desk = desk(clicked: []), state = desk.state, view = PopoverView(state: state)
+        #expect(view.showsBox)
+        state.tasks = [TaskRecord(id: "t", title: "Cut the film", state: "active", started: Date(), mode: "drive")]
+        #expect(state.current != nil && !view.showsBox)
+        state.startTurnDictation()
+        #expect(view.showsBox)
+    }
+
+    @Test func aFriendsRoomThatHearsThemIsShownUntilTheyCloseIt() {
+        let desk = desk(clicked: []), state = desk.state
+        state.showWhoHears()
+        #expect(state.overlay.model.hears == nil)
+        state.isHeardInRoom = true
+        state.showWhoHears()
+        #expect(state.overlay.model.hears == .init(words: "The room hears you"))
+        state.overlay.model.onHangUp?()
+        state.showWhoHears()
+        #expect(!state.isHeardInRoom && state.overlay.model.hears == nil)
+    }
+
+    /// Hiding xdive hides its windows, and not what says that somebody hears them.
+    @Test func hidingXdiveLeavesWhoHearsThemOnTheScreen() throws {
+        #expect(try !OverlayPanel(screen: #require(NSScreen.screens.first), displayID: CGMainDisplayID()).canHide)
+    }
+
     /// The floating box stands in for the panel. Closing it ends the dictating. Only hidden, it would go on listening, and nothing would show it.
     @Test func theFloatingBoxIsClosedAndNeverOnlyHidden() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

@@ -584,6 +584,7 @@ struct PopoverView: View {
     }
 
     /// No AI is here and none can come. Before the yes to being seen there is no session, and AIs can come all the same.
+    var showsBox: Bool { state.current == nil }
     var isCutOff: Bool { !state.letsAIsIn && (state.servesOnly || !hasConnectedLiveAgents) }
 
     var connectionAlone: Bool {

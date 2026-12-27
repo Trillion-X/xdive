@@ -2518,6 +2518,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     /// Tests place real panels without putting them on the person's screen.
     var ordersPanelFront = true
     var panelFrame: CGRect? { panel?.frame }
+    var window: NSWindow? { panel }
 
     public func setVisibleToCapture(_ on: Bool) {
         _ = on

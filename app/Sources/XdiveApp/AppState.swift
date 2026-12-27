@@ -930,6 +930,8 @@ final class AppState: ObservableObject {
     var peerTransport: ((URLRequest) async throws -> (Data, URLResponse))?
     /// Live popover visibility synced into `SoundCuePlayer` for context-aware sound gating.
     @Published var popoverIsOpen: Bool = false
+    /// Their microphone goes to everybody in a friend's room.
+    @Published var isHeardInRoom = false
     @Published var coordinatorChatExpanded: Bool = false
     private var lastChimedAssistantNorm: String = ""
     private var lastChimedAssistantAt: Date = .distantPast
@@ -2516,6 +2518,8 @@ final class AppState: ObservableObject {
             }
         }
     }
+
+    func boxShowsWhatWasSaid() { _ = takeWhatWasLeft() }
 
     /// What they had said when they closed the panel while dictating. Once.
     func takeWhatWasLeft() -> String? {

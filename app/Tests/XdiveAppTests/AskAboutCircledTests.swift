@@ -89,6 +89,8 @@ import Testing
         #expect(desk.state.listening, "also while you draw")
         desk.circle()
         #expect(desk.state.listening && desk.modes("audio.mode.set").last == "turn_dictate", "you are heard until you let go, however long you think")
+        desk.state.showWhoHears()
+        #expect(desk.state.overlay.model.hears?.isOpen == true, "and the screen says so, the panel is closed")
         desk.state.talk(.keyUp)
         #expect(desk.modes(EventType.inputAudioEnd).last == "turn_dictate" && desk.told.isEmpty)
         #expect(desk.state.listening == wasListening, "asking changes nothing about always listening")
