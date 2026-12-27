@@ -1338,8 +1338,8 @@ struct PopoverView: View {
                     variant: .subtle,
                     isOpen: state.moments.makerOpen
                 ) { state.moments.turnMaker() }
-                    .iconTooltip("Fun — games, songs, sounds & effects")
-                    .accessibilityLabel("Fun — games, songs, sounds and effects")
+                    .iconTooltip("Games, songs, sounds and effects")
+                    .accessibilityLabel("Fun: games, songs, sounds and effects")
 
                 // Hand / Screen access (unified hover + direct-click popover)
                 ScreenLookTactileButton(symbol: partyDesc.symbol, variant: .subtle, isOpen: handActive, tint: partyTint) {
