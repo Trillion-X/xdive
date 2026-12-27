@@ -626,6 +626,58 @@ import Testing
         #expect(!dictates.mic.isOpen && dictates.types.last == EventType.inputAudioEnd, "what they had said is written down")
     }
 
+    /// A yes that comes late, a gesture or a wake must not open one there either.
+    @Test func nothingOpensAMicrophoneBehindALockedScreen() {
+        let desk = desk(Self.always, clicked: []), state = desk.state, mac = NotificationCenter()
+        nonisolated(unsafe) var isLocked = false
+        state.macIsLocked = { isLocked }
+        state.closesTheMicrophoneWhileLocked(workspace: mac)
+        state.microphoneMayWorkAgain()
+        #expect(desk.mic.isOpen)
+        mac.post(name: NSWorkspace.willSleepNotification, object: nil)
+        #expect(!desk.mic.isOpen, "it closes before the Mac sleeps")
+        isLocked = true
+        mac.post(name: NSWorkspace.didWakeNotification, object: nil)
+        for opens in [state.startListening, state.startTurnDictation, { state.setLive(true) }] {
+            opens()
+            #expect(!desk.mic.isOpen && !state.live && !state.listening && state.voiceCaptureMode == .idle)
+        }
+        isLocked = false
+        mac.post(name: NSWorkspace.didWakeNotification, object: nil)
+        #expect(desk.mic.isOpen, "it listens all the time again")
+        // Live ended with the lock: that is said, and listening all the time doesn't take its place.
+        state.setLive(true)
+        state.screenLocked(true)
+        state.screenLocked(false)
+        state.microphoneMayWorkAgain()
+        state.showWhoHears()
+        #expect(!desk.mic.isOpen && state.overlay.model.hears == .init(words: "Nobody hears you", isOpen: false))
+    }
+
+    @Test func closingTheRoomLeavesTheDictatingAlone() {
+        let desk = desk(clicked: []), state = desk.state
+        state.startTurnDictation()
+        state.isHeardInRoom = true
+        state.showWhoHears()
+        #expect(state.overlay.model.hears == .init(words: "The room hears you"))
+        state.overlay.model.onHangUp?()
+        #expect(!state.isHeardInRoom && desk.mic.isOpen && state.voiceCaptureMode == .turnDictate)
+    }
+
+    /// Between the end of a sentence and its words the box stands still, and closing the panel loses nothing.
+    @Test func wordsOnTheirWayAreNotLost() throws {
+        let desk = desk(clicked: []), state = desk.state
+        state.tasks = [TaskRecord(id: "t", title: "Cut the film", state: "active", started: Date(), mode: "drive")]
+        state.setPopoverOpen(true)
+        state.startTurnDictation()
+        state.finishTurnDictation(autoSend: false)
+        #expect(PopoverView(state: state).showsBox)
+        state.setPopoverOpen(false)
+        state.handleRawSessionEnvelope(Envelope(type: "dictation.final", ts: 0, data: ["text": "Make it blue.", "auto_send": .bool(false)]))
+        #expect(!PopoverView(state: state).showsBox)
+        #expect(state.takeWhatWasLeft() == "Make it blue.")
+    }
+
     /// The panel they come back to has their words. Once they saw them there, no other panel gets them.
     @Test func whatTheySawAgainDoesNotComeBackLater() {
         let desk = desk(clicked: []), state = desk.state, panel = NSPanel()

@@ -1,3 +1,5 @@
+import AVFoundation
+import ScreenLookMacChrome
 import AppKit
 import Combine
 import Testing
@@ -96,6 +98,25 @@ import XdiveCore
         #expect(glance.isPresented, "it hears nobody yet")
         ActorHoverGlanceCard.hearing = ("agent:Ada", { stops += 1; return "" })
         #expect(!glance.isPresented && stops == 1 && ActorHoverGlanceCard.hearing == nil)
+    }
+
+    /// macOS may ask first. Whoever closes the box meanwhile is not heard when they say yes.
+    @Test func dictatingThatEndedBeforeItBeganOpensNoMicrophone() async throws {
+        let (asks, lent) = (LosslessVoiceDictationController.asksMac, LosslessVoiceDictationController.lentInput)
+        defer { LosslessVoiceDictationController.asksMac = asks; LosslessVoiceDictationController.lentInput = lent }
+        var answer: (@MainActor @Sendable (String?) -> Void)?, opened = 0, closed = 0
+        LosslessVoiceDictationController.asksMac = { answer = $0 }
+        LosslessVoiceDictationController.lentInput = DictationInput { _, _ in opened += 1; return { closed += 1 } }
+        var dictation: LosslessVoiceDictationController? = LosslessVoiceDictationController()
+        dictation?.start()
+        #expect(dictation?.finishAndCommit() == "")
+        answer?(nil)
+        #expect(opened == 0 && dictation?.isListening == false)
+        dictation?.start()
+        answer?(nil)
+        try #require(opened == 1, "speech recognition isn't there on this Mac")
+        dictation = nil
+        #expect(closed == 1, "nobody is left who could close it")
     }
 
     @Test func escapeClosesItAndOtherKeysDoNot() {

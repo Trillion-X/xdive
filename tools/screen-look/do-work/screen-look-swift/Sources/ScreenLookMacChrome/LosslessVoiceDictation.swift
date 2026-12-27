@@ -200,23 +200,21 @@ public class LosslessVoiceDictationController: ObservableObject {
         partialText = ""
         consecutiveErrorRotations = 0
 
-        SFSpeechRecognizer.requestAuthorization { [weak self] status in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard status == .authorized else {
-                    self.errorText = "Allow Speech Recognition in System Settings to dictate."
-                    return
-                }
-                AVCaptureDevice.requestAccess(for: .audio) { granted in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        guard granted else {
-                            self.errorText = "Allow Microphone access in System Settings to dictate."
-                            return
-                        }
-                        self.beginCapture()
-                    }
-                }
+        Self.asksMac { [weak self] problem in
+            guard let self else { return }
+            if let problem { self.errorText = problem } else { self.beginCapture() }
+        }
+    }
+
+    /// Asks macOS whether the app may hear and write down. Answers with what is wrong, or nil.
+    public static var asksMac: (_ answer: @escaping @MainActor @Sendable (String?) -> Void) -> Void = { answer in
+        SFSpeechRecognizer.requestAuthorization { status in
+            guard status == .authorized else {
+                Task { @MainActor in answer("Allow Speech Recognition in System Settings to dictate.") }
+                return
+            }
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                Task { @MainActor in answer(granted ? nil : "Allow Microphone access in System Settings to dictate.") }
             }
         }
     }

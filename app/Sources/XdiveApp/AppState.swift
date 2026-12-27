@@ -1243,9 +1243,11 @@ final class AppState: ObservableObject {
     }
     private var screenIsLocked = false, lockEndedLive = false
 
-    @MainActor func closesTheMicrophoneWhileLocked() {
-        screenIsLocked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
-        let mac = DistributedNotificationCenter.default(), workspace = NSWorkspace.shared.notificationCenter
+    var macIsLocked = { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true }
+
+    @MainActor func closesTheMicrophoneWhileLocked(workspace: NotificationCenter = NSWorkspace.shared.notificationCenter) {
+        screenIsLocked = macIsLocked()
+        let mac = DistributedNotificationCenter.default()
         for (center, name, isLocked) in [
             (mac, Notification.Name("com.apple.screenIsLocked"), true), (mac, Notification.Name("com.apple.screenIsUnlocked"), false),
             (workspace, NSWorkspace.sessionDidResignActiveNotification, true), (workspace, NSWorkspace.sessionDidBecomeActiveNotification, false),
