@@ -2890,16 +2890,25 @@ final class AppState: ObservableObject {
         sendSessionEnvelope("audience.set", data: told)
     }
 
+    // A restored choice and a click can race, even across two openings of the panel.
+    private let audienceSaves = SavesInOrder()
+
+    @MainActor func saveAudience(_ payload: [String: Any]) {
+        let send = controlSocketSend, path = controlSocketPath
+        audienceSaves.save(back: {}) {
+            (try? await send(path, payload, 4.0)) != nil
+        }
+    }
+
     /// Whoever was picked when xdive closed is still picked: the service keeps them. What they have pressed since counts more.
     @MainActor private func bringBackWhomTheyPicked() async {
-        func tellsOurs() async { _ = try? await controlSocketSend(controlSocketPath, aiList.told, 4.0) }
         guard hasNobodyPressedYet else { return }
         guard let kept = try? await controlSocketSend(controlSocketPath, ["op": "get_targeted_actors"], 4.0) else { return }
-        guard hasNobodyPressedYet else { return await tellsOurs() }
+        guard hasNobodyPressedYet else { return saveAudience(aiList.told) }
         let keys = Self.inList(kept["picked"]), isGroup = keys.isEmpty && (kept["targeted_actor_ids"] as? [String])?.isEmpty == false
         guard keys == ["ai:nobody"] || isGroup else { return keys.isEmpty ? () : aiList.hears(keys) }
         // Whoever they had picked is gone for good, or it was a group. The list begins with everybody, so that is who hears them.
-        await tellsOurs()
+        saveAudience(aiList.told)
     }
 
     /// Those whom the service names, the way the list of AIs knows them.

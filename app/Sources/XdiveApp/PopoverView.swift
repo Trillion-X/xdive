@@ -631,13 +631,8 @@ struct PopoverView: View {
         named.isEmpty && inAllRooms ? ActiveActors.awake(visible).map(\.id) : named
     }
 
-    private func syncTargetedActorsToBrain(_ ids: [String]) {
-        let socketPath = state.controlSocketPath
-        let send = state.controlSocketSend
-        let payload = aiList.told(ids)
-        Task {
-            _ = try? await send(socketPath, payload, 4.0)
-        }
+    func syncTargetedActorsToBrain(_ ids: [String]) {
+        state.saveAudience(aiList.told(ids))
     }
 
     private func clearTargets() {

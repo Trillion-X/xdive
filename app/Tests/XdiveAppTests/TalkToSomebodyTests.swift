@@ -144,6 +144,36 @@ import Testing
 
     // MARK: The click
 
+    @Test func rapidPicksSendOnlyTheNewestWaitingAudience() async throws {
+        let desk = desk(clicked: [])
+        let state = desk.state
+        @MainActor final class Picks {
+            var started = [[String]](), finished = [[String]]()
+            var release: CheckedContinuation<Void, Never>?
+            func send(_ ids: [String]) async {
+                started.append(ids)
+                if ids == ["first"] { await withCheckedContinuation { release = $0 } }
+                finished.append(ids)
+            }
+        }
+        let picks = Picks()
+        state.controlSocketSend = { _, request, _ in
+            if let ids = request["targeted_actor_ids"] as? [String] { await picks.send(ids) }
+            return ["ok": true]
+        }
+        PopoverView(state: state).syncTargetedActorsToBrain(["first"])
+        for _ in 0..<200 where picks.release == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let first = try #require(picks.release)
+        let panel = PopoverView(state: state)
+        panel.syncTargetedActorsToBrain(["middle"])
+        panel.syncTargetedActorsToBrain([])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(picks.started == [["first"]])
+        first.resume()
+        for _ in 0..<200 where picks.finished.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(picks.finished == [["first"], []])
+    }
+
     @Test func aClickOpensTheMicrophoneAndTheServiceDecidesTheRest() {
         let desk = desk()
         #expect(desk.isListening && desk.modes == ["live"] && desk.types.contains(EventType.liveStart))
