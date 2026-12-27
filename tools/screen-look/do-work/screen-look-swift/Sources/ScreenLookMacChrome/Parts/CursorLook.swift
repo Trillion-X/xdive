@@ -158,9 +158,11 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
     public var figure: CursorFigureRows
     public var name: CursorTextRows
     public var word: CursorTextRows
-    /// What somebody says, and how many lines of it there is room for.
+    /// What somebody says, and how many lines of it there is room for. A cursor that is bigger than usual has fewer, and its letters get
+    /// smaller until all of it is there.
     public var says: CursorTextRows
     public var saysLines: Int
+    public var saysLinesBig: Int
     public var line: CursorTextRows
     /// What it did before.
     public var past: CursorTextRows
@@ -173,6 +175,7 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
             big[keyPath: part] *= by
         }
         big.maxWidth = min(maxWidth * by, max(maxWidth, widest))
+        if by > 1 { big.saysLines = saysLinesBig }
         big.shadows = shadows.map { $0.sized(by) }
         big.faceShadow = faceShadow.sized(by)
         big.figure = figure.sized(by)

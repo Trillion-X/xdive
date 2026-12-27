@@ -3924,6 +3924,8 @@ final class AppState: ObservableObject {
     @MainActor func showWhoHears() {
         let next = whoHearsNow
         if overlay.model.hears != next { overlay.model.hears = next }
+        // Whoever they talk with stays where they can see them. With several it is whoever says something.
+        overlay.cursors.hear = next.map { $0.who.count == 1 ? $0.who : [] } ?? []
     }
 
     @MainActor private var whoHearsNow: BuddyModel.Hears? {
@@ -3935,9 +3937,10 @@ final class AppState: ObservableObject {
         guard isHeard else { return isAsked ? .init(words: hearsSoon ?? "One moment…") : nil }
         // Whoever is here now, and not whom the menu showed last: it may never have been open.
         let here = hereByKey, keys = aiList.listening.isEmpty ? aiList.hearers(among: Set(here.map(\.key))) : aiList.listening
-        // With nobody chosen the only AI there is has it, or whoever listens all the time.
+        // With nobody chosen the only AI there is has it, or whoever listens all the time. A choice with nobody in it is for nobody.
         let chats = here.filter { $0.actor.harnessKind != "stream" }, isLive = voiceCaptureMode == .liveDuplex
-        let who = (keys.isEmpty ? isLive ? here : chats.count == 1 ? chats : [] : here.filter { keys.contains($0.key) }).map(\.actor)
+        let anybody = aiList.whoHears != .everybody ? [] : isLive ? here : chats.count == 1 ? chats : []
+        let who = (keys.isEmpty ? anybody : here.filter { keys.contains($0.key) }).map(\.actor)
         if isAsked || !keys.isEmpty, let words = ActiveActors.hearYou(who.map(\.name)) { return .init(who: who.map(\.id), words: words) }
         return isAsked ? .init(words: isLive ? "xDive hears you" : "Say a name") : nil
     }
@@ -4248,6 +4251,7 @@ final class AppState: ObservableObject {
     /// Stops voice from Coordinator Desk cleanly across BOTH Live and Listening states,
     /// flushing any spoken utterance in progress so nothing the user just said is lost.
     func stopDeskVoice() {
+        closedByHand()
         if live {
             if handsFreeEndpointTracker.hasPendingSpeech, let session, status == .connected {
                 session.endAudio()
@@ -4265,6 +4269,7 @@ final class AppState: ObservableObject {
 
     /// Cancels voice from Coordinator Desk without sending a partial utterance.
     func cancelDeskVoice() {
+        closedByHand()
         handsFreeEndpointTracker.reset()
         liveVoicePartialText = ""
         if live {

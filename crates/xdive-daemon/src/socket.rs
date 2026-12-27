@@ -1170,8 +1170,8 @@ pub fn dispatch_op(
             let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
             let words = match (synthesize_only, ok) {
                 (true, _) => json!({ "ok": ok, "bytes": bytes }).to_string(),
-                (_, true) => format!("They heard you, and saw your words beside your cursor.{you}"),
-                _ => format!("They see your words beside your cursor. Nobody heard them, because this computer has no voice yet.{you}"),
+                (_, true) => format!("They heard you, and your words are on their screen.{you}"),
+                _ => format!("Your words are on their screen. Nobody heard them, because this computer has no voice yet.{you}"),
             };
             Ok(json!({
                 "ok": ok,

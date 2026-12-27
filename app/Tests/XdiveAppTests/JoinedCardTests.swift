@@ -40,16 +40,21 @@ import XdiveCore
         #expect(all.actors.map(\.id) == ["mcp_9"])
     }
 
-    /// The Mac's own notifications stand in the upper right corner, above everything.
-    @Test func theCardHangsUnderTheIconAndNeverInTheCorner() {
-        let screen = CGRect(x: 0, y: 80, width: 1728, height: 1000), size = CGSize(width: 368, height: 128)
-        func left(_ icon: CGFloat?) -> CGFloat {
-            RoomMessageToastController.place(size, icon: icon.map { CGRect(x: $0 - 12, y: 1090, width: 24, height: 24) }, on: screen).minX
+    /// The Mac's own notifications stand in the upper right corner too, above everything.
+    @Test func theCardStandsInTheCornerAndUnderANotificationOfTheMac() {
+        let screen = CGRect(x: 0, y: 80, width: 1728, height: 1000), size = CGSize(width: 392, height: 128)
+        #expect(RoomMessageToastController.place(size, on: screen) == CGRect(x: 1336, y: 952, width: 392, height: 128))
+        let notification = CGRect(x: 1360, y: 980, width: 350, height: 90)
+        #expect(RoomMessageToastController.place(size, under: notification, on: screen) == CGRect(x: 1336, y: 852, width: 392, height: 128))
+    }
+
+    @Test func theCardIsAsHighAsWhatItSays() {
+        func height(_ words: String) -> CGFloat {
+            let model = RoomMessageToastModel()
+            (model.current, model.isPresented) = (RoomToastMessage(Self.actor(0, "Ada", nil), text: words), true)
+            return NSHostingView(rootView: RoomMessageToastView(model: model, onReply: { _ in }, onWriteTo: { _ in }, onQuiet: {}, onDismiss: {}, onHoverChanged: { _ in })).fittingSize.height
         }
-        #expect(left(900) == 716, "its middle is under the icon")
-        #expect(left(1600) == 984 && left(nil) == 984, "beside the corner")
-        #expect(left(20) == 0 && left(-500) == 984, "all of it is on this display")
-        #expect(RoomMessageToastController.place(size, icon: nil, on: screen).maxY == 1080, "right under the menu bar")
+        #expect(height(String(repeating: "All of it is there. ", count: 20)) > height("Done.") + 60)
     }
 
     @Test(arguments: [false, true])

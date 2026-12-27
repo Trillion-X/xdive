@@ -1222,7 +1222,7 @@ fn an_ai_of_a_chat_that_runs_already_comes_by_a_command_and_stays() {
 
     let hi = runs(&format!("{xdive} say 'Hi there'"));
     let name = hi.split("You are ").nth(1).and_then(|rest| rest.split(" here.").next()).unwrap_or_else(|| panic!("{hi}")).to_string();
-    assert_eq!(hi, format!("They heard you, and saw your words beside your cursor. You are {name} here.\nTo show, click or ask something on their screen: {xdive} tools\nexit 0\n"));
+    assert_eq!(hi, format!("They heard you, and your words are on their screen. You are {name} here.\nTo show, click or ask something on their screen: {xdive} tools\nexit 0\n"));
 
     // The command is over, and the AI is here.
     thread::sleep(Duration::from_millis(2500));
@@ -1233,7 +1233,7 @@ fn an_ai_of_a_chat_that_runs_already_comes_by_a_command_and_stays() {
     assert_eq!(steer["value"]["target_count"], 1, "{steer}");
     voice_is_gone.store(true, Ordering::Release);
     let answer = runs(&format!("{xdive} say 'How are you?' --wait_s 20"));
-    assert!(answer.starts_with(&format!("They see your words beside your cursor. Nobody heard them, because this computer has no voice yet. You are {name} here.\nThey say: Hi yourself")), "{answer}");
+    assert!(answer.starts_with(&format!("Your words are on their screen. Nobody heard them, because this computer has no voice yet. You are {name} here.\nThey say: Hi yourself")), "{answer}");
 
     // With the tools of its next start it is no second AI.
     let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2024-11-05", "clientInfo": { "name": "codex-mcp-client" }, "capabilities": {} } });

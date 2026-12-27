@@ -105,6 +105,8 @@ public final class LiveCursor: ObservableObject, Identifiable {
     @Published public fileprivate(set) var clicks = 0
     /// The card as it was last drawn.
     public var cardSize = CGSize.zero
+    /// How far it stands above its usual place: near the bottom of the screen, so that all of what somebody says can be read.
+    @Published public fileprivate(set) var up = 0.0
 
     fileprivate let parent: String?
     fileprivate var wordSince: Double
@@ -179,7 +181,12 @@ public final class LiveCursor: ObservableObject, Identifiable {
         guard open || parts.contains(.face) || parts.contains(.name) else { return .null }
         let look = look.sized(size), closed = CGSize(width: look.card.height, height: look.card.height)
         return look.card(of: cardSize == .zero ? closed : cardSize, onLeft: onLeft, hasArrow: parts.contains(.arrow))
-            .offsetBy(dx: place.tip.x, dy: place.tip.y)
+            .offsetBy(dx: place.tip.x, dy: place.tip.y - up)
+    }
+
+    fileprivate func staysOnTheScreen(_ look: CursorLook) {
+        let low = Double(cardFrame(look).maxY) + up + look.place.outside, bottom = screen.map { Double($0.maxY) } ?? low
+        set(\.up, open && says != nil ? max(0, low - bottom) : 0)
     }
 
     private func arrowFrame(_ look: CursorLook) -> CGRect {
@@ -340,6 +347,10 @@ public final class LiveCursors: ObservableObject {
     private var says: [String: Said] = [:]
     /// Whom you are asked to click, so that one is there though it has nothing to do, and whether it holds still for that.
     private var kept: String?, isStill = false
+    /// They hear you. So you see them for as long as that lasts, though they have nothing to do, and though you've hidden everybody. One you've
+    /// hidden by itself stays away.
+    public var hear: [String] = [] { didSet { if hear != oldValue { nextArrange = 0 } } }
+    private var hearing: Set<String> = []
     /// Who looks at something with you, and where it stands for that. Without a place it waits for one.
     private var withYou: (id: String, at: CGPoint?)?
     /// Who turns their head when, and which way.
@@ -460,7 +471,7 @@ public final class LiveCursors: ObservableObject {
     public func say(_ words: String, by: String, now: Double = BuddyModel.now) -> Bool {
         guard let (id, actor) = id(of: by, now: "speak", "") else { return false }
         let choice = settings.now(for: names(of: actor)), parts = choice.parts ?? Self.usualParts
-        guard choice.show ?? .all == .all, !parts.isDisjoint(with: [.news, .words]) else { return false }
+        guard choice.show ?? .all == .all || staysInSight(id, actor), !parts.isDisjoint(with: [.news, .words]) else { return false }
         says[id] = (words.split(whereSeparator: \.isWhitespace).joined(separator: " "), now, 0)
         arrange(now: now)
         // Nobody had a cursor until now, so it has yet to look where there is room.
@@ -711,12 +722,17 @@ public final class LiveCursors: ObservableObject {
         everybodyAtWork(now: now).compactMap { one in
             var one = one
             one.choice = settings.now(for: names(one.actor, app: one.row.windows?.first))
-            return switch one.choice.show ?? .all {
-            case .all: one
-            case .needsMe: one.row.needsYou ? one : nil
-            case .none: nil
+            let isWanted = switch one.choice.show ?? .all {
+            case .all: true
+            case .needsMe: one.row.needsYou
+            case .none: false
             }
+            return isWanted || staysInSight(one.row.id, one.actor) ? one : nil
         }
+    }
+
+    private func staysInSight(_ id: String, _ actor: ActorSeen) -> Bool {
+        hearing.contains(id) && settings.value(\.show, for: Self.own(actor)) != CursorSettings.Show.none
     }
 
     func isAtWork(_ actor: ActorSeen) -> Bool { everybodyAtWork(now: lastStep).contains { $0.actor.id == actor.id } }
@@ -752,18 +768,19 @@ public final class LiveCursors: ObservableObject {
     }
 
     /// It is there for you, though it may have nothing to do.
-    private func isWaitedFor(_ id: String) -> Bool { id == kept || id == withYou?.id }
+    private func isWaitedFor(_ id: String) -> Bool { id == kept || id == withYou?.id || hearing.contains(id) }
 
     private func arrange(now: Double) {
         targets = targets.filter { now - $0.value.at < look.seconds.target }
         if let until = note?.until, now >= until { closeNote() }
         let held = held
+        hearing = Set(hear.compactMap { id(of: $0, now: "talk", "")?.id })
         says = says.filter { isNew($0.value) || $0.key == kept || held.contains($0.key) }
         let working = working(now: now), line = lineInHand ?? settings.value(\.place, for: [CursorSettings.everybody])
         let people = working.map { one in
             let target = targets[one.row.id], names = names(one.actor, app: one.row.windows?.first), own = names.prefix { !CursorSettings.isMany($0) }
             return CursorPlaces.Someone(
-                id: one.row.id, needsYou: one.row.needsYou, speaks: says[one.row.id] != nil || one.row.id == kept, since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
+                id: one.row.id, needsYou: one.row.needsYou, speaks: says[one.row.id] != nil || one.row.id == kept || hearing.contains(one.row.id), since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
                 pointsAt: one.friend.map { visitor == one.row.id ? cursor(one.row.id)?.place.glide.target ?? $0.tip : $0.tip } ?? (held.contains(one.row.id) ? cursor(one.row.id)?.place.tip : goal(one.row.id)),
                 isHand: one.friend?.isPerson == true,
                 put: settings.value(\.place, for: Array(own)), line: settings.value(\.place, for: names.dropFirst(own.count).dropLast()) ?? line,
@@ -831,6 +848,7 @@ public final class LiveCursors: ObservableObject {
         cursor.set(\.parts, one.choice.parts ?? Self.usualParts)
         cursor.set(\.size, size(one.choice))
         cursor.set(\.says, says[one.row.id]?.words)
+        cursor.staysOnTheScreen(look)
         cursor.saidAt = says[one.row.id]?.since
         cursor.set(\.status, one.friend?.state ?? (one.row.needsYou || one.actor.question != nil ? .needsYou : one.actor.speaking ? .speaking : one.row.isWorking ? .working : .idle))
         if resting != cursor.id {

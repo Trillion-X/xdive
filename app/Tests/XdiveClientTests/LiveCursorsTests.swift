@@ -180,7 +180,7 @@ extension Trait where Self == HeldMotion {
         #expect(ada.says == nil && !ada.open)
         // Many words stay longer, but not for ever.
         #expect(day.cursors.say(String(repeating: "word ", count: 200), by: "chat-Ada", now: day.now))
-        day.pass(13)
+        day.pass(39)
         #expect(ada.says != nil)
         day.pass(1.5)
         #expect(ada.says == nil)
@@ -1280,6 +1280,46 @@ extension Trait where Self == HeldMotion {
         tomorrow.know([ActorSeen(id: "present:AI0", name: "AI0", voice: nil, working_on: nil, speaking: false, sessionId: "again")], connected: [])
         tomorrow.hear([row], now: 4)
         #expect(tomorrow.shown.first { $0.id == "again" }?.colour == before["AI0"])
+    }
+
+    /// Whoever hears you stands where you can see them: quiet, done, and though you've hidden everybody. Only one you've hidden by itself doesn't.
+    @Test func whoeverHearsYouStaysInSight() throws {
+        let day = try Day(), settings = day.cursors.settings
+        func shown() -> [String] { day.pass(5); return day.cursors.shown.map(\.name).sorted() }
+        day.hear(Day.row("Ada", "Done", state: "finished"), Day.row("Neon"))
+        #expect(shown() == ["Neon"])
+        day.cursors.hear = ["present:Ada"]
+        day.pass(60)
+        #expect(shown() == ["Ada", "Neon"] && day["Ada"]?.open == false && day["Ada"]?.status != .needsYou)
+        settings.toggleEverybody()
+        #expect(shown() == ["Ada"])
+        #expect(day.cursors.say("I'm here.", by: "present:Ada", now: day.now) && !day.cursors.say("Me too.", by: "present:Neon", now: day.now))
+        day.pass(1)
+        #expect(day["Ada"]?.says == "I'm here.")
+        settings.change("present:Ada") { $0.show = CursorSettings.Show.none }
+        #expect(shown() == [])
+        settings.change("present:Ada") { $0.show = nil }
+        day.cursors.hear = ["present:Neon"]
+        day.cursors.hear([], now: day.now)
+        #expect(shown() == ["Neon"], "without a trace of its work, too")
+        day.cursors.hear = []
+        #expect(shown() == [])
+    }
+
+    @Test func allOfWhatSomebodySaysIsOnTheScreen() throws {
+        let day = try Day()
+        day.cursors.settings.change("present:Ada") { $0.place = CGPoint(x: 400, y: 960) }
+        day.hear(Day.row("Ada"))
+        day.pass(3)
+        let ada = try #require(day["Ada"]), usual = ada.cardFrame(Self.look)
+        #expect(ada.up == 0)
+        day.cursors.say("All of this has to be there, however low it stands.", by: "present:Ada", now: day.now)
+        ada.cardSize = CGSize(width: 264, height: 160)
+        day.pass(1)
+        #expect(ada.up > 0 && ada.cardFrame(Self.look).maxY == Self.screen.bounds.maxY - Self.look.place.outside)
+        ada.cardSize = usual.size
+        day.pass(60)
+        #expect(ada.up == 0 && ada.cardFrame(Self.look) == usual)
     }
 
     /// You are asked to click it, so it waits for you: done, silent, or without a trace of its work. After that it goes as always.

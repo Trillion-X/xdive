@@ -1069,8 +1069,10 @@ struct HandsFree {
     said: Option<Instant>,
     /// Since when the microphone is open.
     opened: Instant,
-    /// Since when they and we haven't said anything to each other, and whether anybody has said anything at all.
+    /// Since when they and we haven't said anything to each other, when somebody was in the middle of a thought last, and whether anybody has
+    /// said anything at all.
     quiet: Instant,
+    heard: Instant,
     spoken: bool,
     /// After how much quiet it closes: before anybody of us had a word from them, and later. Never, where the row of the mode has no number.
     closes: [Option<Duration>; 2],
@@ -1561,15 +1563,30 @@ fn follow_the_person(
     if was_away || state.tts_echo().is_playing_or_grace() {
         hands.quiet = hands.looked;
     }
-    // Only talking with one of us keeps it open. Other people in the room don't, and neither does a film.
-    let last = state.last_talked().filter(|at| *at > hands.opened);
-    hands.quiet = last.map_or(hands.quiet, |at| at.max(hands.quiet));
-    if !audio_cap.is_active() && hands.closes[usize::from(last.is_some())].is_some_and(|after| hands.quiet.elapsed() >= after) {
-        hands.quiet = hands.looked;
-        audio_cap.reset();
-        send_envelope(tx, "live.state", Some(&sess.session_id), started, json!({ "on": false, "reason": "quiet" }));
+    if audio_cap.is_active() {
+        hands.heard = hands.looked;
     }
+    // Only talking with one of us keeps it open. Other people in the room don't, and neither does a film. What an AI answers with a dash was never
+    // for it, so that is asked anew each time.
+    let last = state.last_talked().filter(|at| *at > hands.opened);
+    let quiet = last.map_or(hands.quiet, |at| at.max(hands.quiet)).elapsed();
+    // A thought that is open, or on its way to somebody, may still be for one of us. One without an end isn't.
+    let is_over = |after: Duration| quiet >= after && (hands.heard.elapsed() >= ON_ITS_WAY || quiet >= after + ONE_THOUGHT);
+    if !hands.closes[usize::from(last.is_some())].is_some_and(is_over) {
+        return;
+    }
+    hands.quiet = hands.looked;
+    if let Some(thought) = audio_cap.flush() {
+        thought_is_over(state, sess, audio_cap, turn_queue, tx, started, thought, false);
+    }
+    audio_cap.reset();
+    send_envelope(tx, "live.state", Some(&sess.session_id), started, json!({ "on": false, "reason": "quiet" }));
 }
+
+/// Until what somebody has just said is in words and with whoever it is for.
+const ON_ITS_WAY: Duration = Duration::from_secs(4);
+/// Nobody says one thing for longer than this without a pause. A film does.
+const ONE_THOUGHT: Duration = Duration::from_secs(60);
 
 /// What somebody reads who talks while nothing on this Mac can hear yet.
 const NOT_READY_TO_HEAR: &str = "xDive is still getting ready to hear you, so say it again in a moment, or type it.";
@@ -2621,6 +2638,7 @@ fn handle_text_frame(
                 said: None,
                 opened: now,
                 quiet: now,
+                heard: now,
                 spoken: false,
                 closes: [None; 2],
                 lets_go: false,
@@ -6316,7 +6334,7 @@ mod tests {
         assert_eq!(talk.sent("live.transcript").last().unwrap()["text"], heard["input"]);
         assert!(talk.out_loud.try_recv().is_err(), "spoken only once");
         assert!(told.is_empty(), "no peer delivery receipt when xdive answers: {told:?}");
-        // Somebody comes. Without a click and without a name they have it, and are the one from now on.
+        // Somebody comes. Without a click and without a name they have it, as the only one there is.
         let emma = talk.comes("Emma", "turn");
         talk.wants("live");
         talk.hears(1_000, LOUD);
@@ -6324,7 +6342,7 @@ mod tests {
         let thought = talk.is_over().pop().unwrap();
         assert_eq!(talk.sent("input.audio.heard").len(), 1);
         assert_eq!(talk.hands_on(thought)[0]["targets"], json!([emma]));
-        assert_eq!(talk.state.targeted_actor_ids_snapshot(), [emma]);
+        assert!(talk.state.targeted_actor_ids_snapshot().is_empty(), "nobody is chosen by a guess");
         assert_eq!(talk.got(1), ["That was a long day."]);
     }
 
@@ -6501,7 +6519,7 @@ mod tests {
         talk.wants("live");
         let quiet_for = |talk: &mut Talk, seconds: u64| {
             let (hands, ago) = (talk.sess.hands_free.as_mut().unwrap(), Duration::from_secs(seconds));
-            (hands.quiet, hands.opened) = (hands.quiet - ago, hands.opened - ago);
+            (hands.quiet, hands.opened, hands.heard) = (hands.quiet - ago, hands.opened - ago, hands.heard - ago);
             talk.state.room().was_all_earlier(ago);
             talk.hears(20, 0.0);
             talk.sent("live.state")
@@ -6514,18 +6532,45 @@ mod tests {
         talk.hears(3_000, 0.0);
         talk.hands_on(talk.is_over().pop().unwrap());
         assert!(quiet_for(&mut talk, 290).is_empty(), "somebody who has talked may wait for an answer");
-        talk.state.tts_echo().mark_tts_started("It is done.", 60_000);
-        assert!(quiet_for(&mut talk, 20).is_empty(), "an AI talks");
-        talk.state.tts_echo().mark_tts_stopped();
-        assert!(quiet_for(&mut talk, 290).is_empty(), "the quiet begins after that");
         // A film is on, or they talk to each other. None of it is for an AI, so none of it keeps the microphone open.
         talk.hears(1_000, LOUD);
         talk.hears(3_000, 0.0);
         assert_eq!(quiet_for(&mut talk, 20), [json!({ "on": false, "reason": "quiet" })]);
+        // The first thing they say ends when the time is up: it is on its way to somebody, so that is waited for.
+        talk.wants("live");
+        assert!(quiet_for(&mut talk, 58).is_empty());
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        talk.sess.hands_free.as_mut().unwrap().quiet -= Duration::from_secs(5);
+        talk.hears(20, 0.0);
+        assert!(talk.sent("live.state").is_empty());
+        assert_eq!(quiet_for(&mut talk, 4), [json!({ "on": false, "reason": "quiet" })], "and nobody had it");
+        // A film without a pause doesn't hold it open for good.
+        talk.wants("live");
+        talk.hears(1_000, LOUD);
+        assert!(quiet_for(&mut talk, 1).is_empty());
+        let hands = talk.sess.hands_free.as_mut().unwrap();
+        hands.quiet -= Duration::from_secs(100);
+        talk.hears(20, LOUD);
+        assert!(talk.sent("live.state").is_empty(), "somebody is in the middle of a thought");
+        talk.sess.hands_free.as_mut().unwrap().quiet -= Duration::from_secs(20);
+        talk.hears(20, LOUD);
+        assert_eq!(talk.sent("live.state"), [json!({ "on": false, "reason": "quiet" })]);
+        // What is answered with a dash was never for it: the time goes on as if it hadn't been said.
+        talk.wants("live");
+        assert!(quiet_for(&mut talk, 55).is_empty());
+        talk.state.told_in_room(talk.state.line_key(&emma, &mut None), Instant::now());
+        assert!(quiet_for(&mut talk, 10).is_empty(), "she may still answer");
+        talk.state.kept_quiet(&emma);
+        assert_eq!(quiet_for(&mut talk, 0), [json!({ "on": false, "reason": "quiet" })]);
         talk.wants("live");
         assert!(quiet_for(&mut talk, 50).is_empty());
         talk.chooses(&[]);
         assert!(quiet_for(&mut talk, 50).is_empty(), "they are pressing somebody");
+        talk.state.tts_echo().mark_tts_started("It is done.", 60_000);
+        assert!(quiet_for(&mut talk, 20).is_empty(), "an AI talks");
+        talk.state.tts_echo().mark_tts_stopped();
+        assert!(quiet_for(&mut talk, 50).is_empty(), "the quiet begins after that");
         talk.wants("live_duplex");
         talk.hears(20, 0.0);
         assert!(talk.sent("live.state").is_empty());

@@ -396,14 +396,25 @@ struct EveryScreenPictures {
         message.current = RoomToastMessage(Self.ada, text: "The edit is cut. Do you want the long version or the one-minute version first?")
         message.isPresented = true
         func toast(_ model: RoomMessageToastModel) -> some View {
-            RoomMessageToastView(model: model, onReply: { _ in }, onWriteTo: { _ in }, onQuiet: {}, onDismiss: {}, onHoverChanged: { _ in }).frame(width: 368, height: 128)
+            RoomMessageToastView(model: model, onReply: { _ in }, onWriteTo: { _ in }, onQuiet: {}, onDismiss: {}, onHoverChanged: { _ in }).fixedSize()
         }
-        try await draw("room-message-toast", .none) { toast(message).padding(20).background(Color(nsColor: .underPageBackgroundColor)) }
+        try await draw("room-message-toast", .none) { toast(message).background(Color(nsColor: .underPageBackgroundColor)) }
+        let words = "Listening, seeing, speaking, pointing and handing over are separate pieces, and any AI can take any of them. The fast one is just one way to put them together that somebody can pick, change or leave out."
+        let long = RoomMessageToastModel()
+        (long.current, long.isPresented) = (RoomToastMessage(Self.ada, text: words), true)
+        try await draw("room-message-toast--long", .none) { toast(long).background(Color(nsColor: .underPageBackgroundColor)) }
+        for (name, size) in [("", 1), ("--big", 1.6), ("--huge", 5)] {
+            try await draw("ai-cursor-words\(name)", .none, size: CGSize(width: 60 + 300 * min(size, 3.2), height: 60 + 180 * size)) {
+                CursorWithCard(pointer: CursorPointer(colour: Theme.Palette.canopy), card: CursorCard(name: "Ada", says: words, open: true, faceWidth: 0) { EmptyView() }, size: size)
+                    .position(x: 20, y: 20)
+                    .background(Color(nsColor: .underPageBackgroundColor))
+            }
+        }
         for (name, who) in [("one", [Self.mina]), ("many", Self.eight)] {
             let model = RoomMessageToastModel()
             for actor in who { model.arrivals.add(actor, isNew: true) }
             model.isPresented = true
-            try await draw("room-message-toast--joined-\(name)", .none) { toast(model).padding(20).background(Color(nsColor: .underPageBackgroundColor)) }
+            try await draw("room-message-toast--joined-\(name)", .none) { toast(model).background(Color(nsColor: .underPageBackgroundColor)) }
         }
     }
 

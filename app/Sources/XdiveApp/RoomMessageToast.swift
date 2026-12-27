@@ -71,19 +71,24 @@ final class RoomMessageToastController {
     /// To the one that joined, or with nobody: to see them all.
     var onWriteTo: ((ActorSeen?) -> Void)?
     var onQuiet: (() -> Void)?
-    /// Where xDive's icon is in the menu bar. The card hangs under it.
-    var icon: () -> CGRect? = { nil }
 
     private init() {}
 
-    /// The Mac's own notifications take this much of the upper right corner, and stand above everything.
-    private static let corner: CGFloat = 376
+    /// In the upper right corner, where people look for it. The Mac's own notifications stand there too, and above everything: then right under them.
+    static func place(_ size: CGSize, under notification: CGRect? = nil, on visible: CGRect) -> CGRect {
+        CGRect(x: visible.maxX - size.width, y: min(visible.maxY, notification?.minY ?? visible.maxY) - size.height, width: size.width, height: size.height)
+    }
 
-    /// Under the icon, so it is clear who speaks, and never where a notification of the Mac would hide it.
-    static func place(_ size: CGSize, icon: CGRect?, on visible: CGRect) -> CGRect {
-        let free = visible.maxX - corner - size.width
-        let under = icon.flatMap { visible.minX...visible.maxX ~= $0.midX ? $0.midX - size.width / 2 : nil } ?? free
-        return CGRect(x: max(visible.minX, min(under, free)), y: visible.maxY - size.height, width: size.width, height: size.height)
+    /// What the Mac itself shows in that corner now. Its whole list, open from top to bottom, leaves no room under it and doesn't count.
+    private static func notification(on screen: NSScreen?) -> CGRect? {
+        guard let screen, let top = NSScreen.screens.first?.frame.maxY else { return nil }
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
+        return windows.compactMap { window -> CGRect? in
+            guard let pid = window[kCGWindowOwnerPID] as? pid_t, let bounds = window[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
+                  frame.height < screen.frame.height / 2, NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.notificationcenterui" else { return nil }
+            let place = CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height)
+            return screen.frame.intersects(place) && place.maxX > screen.frame.midX ? place : nil
+        }.min { $0.minY < $1.minY }
     }
 
     /// Somebody came. Those that come while the card is up are in the same card. A message goes first: the bell lists them all.
@@ -160,8 +165,8 @@ final class RoomMessageToastController {
     private func scheduleDismiss() {
         dismissTask?.cancel()
         dismissTask = Task { @MainActor [weak self] in
-            // A message takes longer to read than a name.
-            guard let seconds = self.map({ $0.model.current == nil ? 6 : 12 }) else { return }
+            // A message takes longer to read than a name, and a long one longer than a short one.
+            guard let seconds = self.map({ $0.model.current.map { max(12, Double($0.text.count) * 0.09) } ?? 6 }) else { return }
             try? await Task.sleep(for: .seconds(seconds))
             guard let self, !Task.isCancelled else { return }
             if self.model.isHovered {
@@ -175,7 +180,8 @@ final class RoomMessageToastController {
     private func presentPanel() {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let frame = Self.place(CGSize(width: 368, height: 128), icon: icon(), on: visible)
+        // As high as what it says, however much that is.
+        let frame = Self.place(NSHostingView(rootView: card).fittingSize, under: Self.notification(on: screen), on: visible)
 
         if panel == nil {
             let p = RoomMessageToastPanel(
@@ -191,31 +197,7 @@ final class RoomMessageToastController {
             p.ignoresMouseEvents = false
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
             p.hidesOnDeactivate = false
-            let root = RoomMessageToastView(
-                model: model,
-                onReply: { [weak self] msg in
-                    self?.dismiss()
-                    self?.onReply?(msg)
-                },
-                onWriteTo: { [weak self] actor in
-                    self?.dismiss()
-                    self?.onWriteTo?(actor)
-                },
-                onQuiet: { [weak self] in
-                    self?.dismiss()
-                    self?.onQuiet?()
-                },
-                onDismiss: { [weak self] in
-                    self?.dismiss()
-                },
-                onHoverChanged: { [weak self] hovered in
-                    self?.model.isHovered = hovered
-                    if !hovered {
-                        self?.scheduleDismiss()
-                    }
-                }
-            )
-            let host = NSHostingController(rootView: ScreenOpener.open("screen:xdive/room-message-toast") { root })
+            let host = NSHostingController(rootView: ScreenOpener.open("screen:xdive/room-message-toast") { card })
             p.contentViewController = host
             panel = p
         }
@@ -224,6 +206,33 @@ final class RoomMessageToastController {
             p.setFrame(frame, display: true)
             p.orderFrontRegardless()
         }
+    }
+
+    private var card: RoomMessageToastView {
+        RoomMessageToastView(
+            model: model,
+            onReply: { [weak self] msg in
+                self?.dismiss()
+                self?.onReply?(msg)
+            },
+            onWriteTo: { [weak self] actor in
+                self?.dismiss()
+                self?.onWriteTo?(actor)
+            },
+            onQuiet: { [weak self] in
+                self?.dismiss()
+                self?.onQuiet?()
+            },
+            onDismiss: { [weak self] in
+                self?.dismiss()
+            },
+            onHoverChanged: { [weak self] hovered in
+                self?.model.isHovered = hovered
+                if !hovered {
+                    self?.scheduleDismiss()
+                }
+            }
+        )
     }
 }
 
@@ -282,7 +291,7 @@ struct RoomMessageToastView: View {
                     Text(msg.text)
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(P.ink2)
-                        .lineLimit(3)
+                        .lineLimit(12)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .modifier(ToastGlass())
@@ -292,7 +301,7 @@ struct RoomMessageToastView: View {
                     .modifier(ComesIn(isHere: model.isPresented, onHoverChanged: onHoverChanged))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .frame(width: 348 + ToastGlass.room.leading + ToastGlass.room.trailing, alignment: .topTrailing)
     }
 
     private struct ComesIn: ViewModifier {
@@ -304,13 +313,16 @@ struct RoomMessageToastView: View {
                 .onHover(perform: onHoverChanged)
                 .offset(y: isHere || Theme.Motion.reduce ? 0 : -14)
                 .opacity(isHere ? 1 : 0)
-                .padding(10)
+                .padding(ToastGlass.room)
         }
     }
 }
 
 /// The glass a card at the edge of the screen stands on.
 struct ToastGlass: ViewModifier {
+    /// Around it, so that nothing cuts its shadow.
+    static let room = EdgeInsets(top: 8, leading: 32, bottom: 40, trailing: 12)
+
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {

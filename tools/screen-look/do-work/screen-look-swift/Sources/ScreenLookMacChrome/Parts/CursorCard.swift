@@ -85,7 +85,7 @@ public struct CursorCard<Face: View>: View {
             .frame(height: card.height - card.padding * 2)
             if open, says != nil || !lines.isEmpty || !past.isEmpty {
                 VStack(alignment: .leading, spacing: card.lineGap) {
-                    if let says { text(says, card.says, lines: card.saysLines).fixedSize(horizontal: false, vertical: true) }
+                    if let says { text(says, card.says, lines: card.saysLines).minimumScaleFactor(min(1, 1 / size)).fixedSize(horizontal: false, vertical: true) }
                     ForEach(lines, id: \.self) { text($0, card.line) }
                     ForEach(past, id: \.self) { text($0, card.past) }
                 }
@@ -243,17 +243,20 @@ public struct CursorWithCard<Face: View>: View {
     public var size: Double
     /// False just before it comes and just after it goes: it grows out of its point and shrinks back into it.
     public var here: Bool
+    /// How far its card stands above its usual place.
+    public var up: Double
     /// Called with the card's size, so an app knows what can be touched (`CursorLook.card(of:onLeft:)`).
     public var onCardSize: ((CGSize) -> Void)?
 
     @Environment(\.macLook) private var look
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(pointer: CursorPointer?, card: CursorCard<Face>, size: Double = 1, here: Bool = true, onCardSize: ((CGSize) -> Void)? = nil) {
+    public init(pointer: CursorPointer?, card: CursorCard<Face>, size: Double = 1, here: Bool = true, up: Double = 0, onCardSize: ((CGSize) -> Void)? = nil) {
         self.pointer = pointer
         self.card = card
         self.size = size
         self.here = here
+        self.up = up
         self.onCardSize = onCardSize
     }
 
@@ -267,7 +270,7 @@ public struct CursorWithCard<Face: View>: View {
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { onCardSize?($0) }
                     .frame(width: rows.card.maxWidth, alignment: card.onLeft ? .trailing : .leading)
                     .fixedSize()
-                    .offset(x: near.x, y: near.y)
+                    .offset(x: near.x, y: near.y - up)
             }
             .overlay(alignment: .topLeading) {
                 pointer.offset(x: -rows.pointer.tip.x, y: -rows.pointer.tip.y)

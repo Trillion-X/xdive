@@ -390,8 +390,10 @@ import Testing
             #expect(pill.hears == hears && pill.showsPill == (hears != nil), why, sourceLocation: at)
         }
         try await says(.init(who: ["ada"], words: "Ada hears you"))
+        #expect(state.overlay.cursors.hear == ["ada"], "she stays where they can see her")
         desk.tells("room:listens", ["kai", "juno"])
         try await says(.init(who: ["kai", "juno"], words: "Kai and Juno hear you"), "they called two others, and are still talking")
+        #expect(state.overlay.cursors.hear.isEmpty)
         desk.tells("room:listens", [])
         list.letGo()
         try await says(.init(words: "Say a name"))
@@ -416,6 +418,19 @@ import Testing
         try await says(nil, "nothing stands on the screen while they don't talk")
     }
 
+    @Test func aChoiceWithNobodyInItIsForNobody() {
+        let desk = desk(clicked: [])
+        let state = desk.state, pill = state.overlay.model
+        state.actors = Array(state.actors.prefix(1))
+        state.setLive(true)
+        desk.takes("turn_talk")
+        state.showWhoHears()
+        #expect(pill.hears == .init(who: ["ada"], words: "Ada hears you"), "the only one there is")
+        state.aiList.hears(["ai:gone"])
+        state.showWhoHears()
+        #expect(pill.hears == .init(words: "Say a name"))
+    }
+
     @Test func whoeverDrawsCanTalkUnlessTheyAreOnACall() {
         let desk = desk(clicked: [])
         let state = desk.state, pill = state.overlay.model, pen = state.overlay.screenLayer
@@ -435,7 +450,7 @@ import Testing
         #expect(desk.isListening)
         putsItAway()
         #expect(!desk.isListening, "it goes with the pen, however short that was out")
-        for closes in [{ pill.onHangUp?() }, { state.setLive(false) }, { state.talk(with: []) }] as [() -> Void] {
+        for closes in [{ pill.onHangUp?() }, { state.setLive(false) }, { state.talk(with: []) }, { state.stopDeskVoice() }, { state.cancelDeskVoice() }] as [() -> Void] {
             takesThePen()
             #expect(desk.isListening)
             closes()

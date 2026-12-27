@@ -1907,10 +1907,13 @@ struct AutoApproveRulesFile {
     rules: Vec<AutoApproveRule>,
 }
 
-/// The router alone, for tests that look for names. `scripts/build_native_engines.sh --for-tests` builds it.
+/// The router alone, for tests that look for names: the one that is named, or the one `scripts/build_native_engines.sh --for-tests` builds.
 #[cfg(test)]
 pub(crate) fn tests_router() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/talk-to-my-ais-by-voice/do-work/rust/target/release/libturn_router.dylib")
+    let built = "../../tools/talk-to-my-ais-by-voice/do-work/rust/target/release/libturn_router.dylib";
+    let router = std::env::var_os("XDIVE_TURN_ROUTER_DYLIB").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(built), PathBuf::from);
+    assert!(router.is_file(), "nobody is found by name without {}", router.display());
+    router
 }
 
 // ------------------------------------------------------------------ Daemon Configuration & State

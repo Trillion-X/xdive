@@ -144,7 +144,7 @@ impl DaemonState {
                 let chats: Vec<String> = who.iter().filter(|one| !self.peer_supports_live_stream(one)).cloned().collect();
                 who = if !named.is_empty() { named.clone() } else if chats.len() > 1 { vec![crate::hub_ops::NOBODY.into()] } else if chats.is_empty() { who } else { chats };
             }
-            if named.is_empty() { who.truncate(1); }
+            if is_talking || named.is_empty() { who.truncate(1); }
         }
         // "Emma can you see it" or "Emma can see it": she knows at once, so she gets it too.
         if is("unclear") { who.extend(named); }
@@ -155,12 +155,11 @@ impl DaemonState {
         Takers { who, room, called_by_name: false, unclear: is("unclear") }
     }
 
-    /// Whoever they called, or whoever was in front when they began, is the one they are talking with from now on. The panel shows it. What they
-    /// have clicked since then counts more.
+    /// Whoever they called is the one they are talking with from now on. The panel shows it. What they have clicked since then counts more, and
+    /// nobody is chosen by a guess: with the next sentence it is asked anew.
     pub(crate) fn goes_over_to(&self, who: &[String], called_by_name: bool, then: Instant) {
+        if !called_by_name || !crate::hub_ops::is_somebody(who) { return; }
         let chosen = self.chosen_at(then);
-        let moves = called_by_name || (chosen.is_empty() && who.len() == 1);
-        if !moves || !crate::hub_ops::is_somebody(who) { return; }
         let (were, are) = (self.room_keys(&chosen), self.room_keys(who));
         if are.iter().all(|who| were.contains(who)) { return; }
         if self.talks_with(who, then) {
@@ -282,6 +281,9 @@ mod tests {
             state.hand_over(&Said { called_by_name: false, room: &ids[4..], text: "Hi", modality: "text", from: None, event_id: None, for_all: false, wakes: false, answered: false }, &ids[4..]);
             assert_eq!(takes(ids), ids[4..]);
             assert_eq!(takes(&[]), ids[4..]);
+            let with = |words: &str| route_what_was_said_to(state, None, &profile, words, &[]).target_actors;
+            assert_eq!(with("What did Emma say about it?"), ids[4..], "she is only talked about, and never all who are here");
+            assert_eq!(with("Kero can you open the window"), [ids[4].clone(), ids[2].clone()]);
             assert_eq!(takes(&["nobody".into()]), ["nobody"]);
             let listed = state.list_actors(None);
             let rows = listed["actors"].as_array().unwrap();
@@ -363,6 +365,20 @@ mod tests {
             picks(state, &["nobody".into()]);
             assert!(!crate::hub_ops::is_somebody(&says(state, "Any news?", Instant::now())));
             assert_eq!(says(state, "Milo, any news?", Instant::now()), ids[4..]);
+        });
+    }
+
+    #[test]
+    fn a_guess_chooses_nobody_and_a_dash_ends_it() {
+        with_five(|state, ids| {
+            state.spoke_in_room(&ids[1], "Max", "The poster is done.");
+            assert_eq!(says(state, "Great, and the flyer?", Instant::now()), ids[1..2], "whoever spoke to them a moment ago");
+            assert!(state.targeted_actor_ids_snapshot().is_empty());
+            state.room().was_all_earlier(RECENT - Duration::from_secs(1));
+            assert_eq!(says(state, "Dinner is ready.", Instant::now()), ids[1..2]);
+            state.kept_quiet(&ids[1]);
+            state.room().was_all_earlier(Duration::from_secs(2));
+            assert_eq!(says(state, "Are you coming?", Instant::now()), ["nobody"], "they talk to somebody else in the room");
         });
     }
 
