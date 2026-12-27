@@ -123,6 +123,8 @@ struct LiveCursorFigure: View {
             up: cursor.up,
             onCardSize: { if cursor.cardSize != $0 { cursor.cardSize = $0 } }
         )
+        // A new input must be visible even when it interrupts the arrival fade.
+        .id(cursor.acting)
     }
 }
 

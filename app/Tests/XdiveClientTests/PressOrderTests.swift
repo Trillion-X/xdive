@@ -12,7 +12,7 @@ import XdiveCore
 struct PressOrderTests {
     @MainActor final class ButtonPost: NSObject, EventPoster {
         let button = NSButton()
-        var ready = 0.0, arrived = 0.0, touch = 0.0, down = 0.0, reaction = 0.0
+        var ready = 0.0, arrived = 0.0, touch = 0.0, down = 0.0, reaction = 0.0, enqueued = 0.0
         var point = CGPoint.zero
         var done = false
         var deliveries = 0
@@ -186,8 +186,8 @@ struct PressOrderTests {
 
     @Test func dispatch() async throws {
         let proof = ProcessInfo.processInfo.environment["PRESS_PROOF"].map { URL(fileURLWithPath: $0) }
-        var csv = "actors,distance,trial,arrival_ms,touch_ms,down_ms,reaction_ms\n"
-        var early = 0
+        var csv = "actors,distance,trial,arrival_ms,touch_ms,down_ms,reaction_ms,pump_return_ms\n"
+        var outOfOrder = 0, late = 0
         for count in [1, 10] {
             let names = (1...count).map { "AI \($0)" }
             let day = try LiveCursorsTests.Day(names)
@@ -291,21 +291,25 @@ struct PressOrderTests {
                     try await Task.sleep(for: .milliseconds(8))
                     frame()
                     let clicks = all.map(\.clicks)
-                    if trial == 1 && distance == 80 { try picture("approach") }
+                    // Keep both the initial fade and the same action once the cursor is fully visible.
+                    let photograph = (trial == 1 || trial == 41) && distance == 80
+                    let prefix = trial == 1 ? "initial-" : ""
+                    if photograph { try picture(prefix + "approach") }
                     for (i, s) in sessions.enumerated() {
                         var cmd = WireCommand(cmdID: "c\(trial)", line: "click \(Int(posts[i].point.x)) \(Int(posts[i].point.y))", frameSeq: 1, mode: "drive")
                         cmd.by = "chat-" + names[i]
                         s.queue = [cmd]
                         posts[i].ready = BuddyModel.now
                         s.pump()
+                        posts[i].enqueued = BuddyModel.now
                     }
-                    if trial == 1 && distance == 80 { try picture("touch") }
+                    if photograph { try picture(prefix + "touch") }
                     let until = BuddyModel.now + 3
                     var first = true
                     repeat {
                         try await Task.sleep(for: .milliseconds(8))
                         frame()
-                        if first && trial == 1 && distance == 80 { try picture("reaction") }
+                        if first && photograph { try picture(prefix + "reaction") }
                         first = false
                     } while posts.contains(where: { !$0.done || $0.touch == 0 }) && BuddyModel.now < until
                     frame()
@@ -316,8 +320,9 @@ struct PressOrderTests {
                             #expect(all[i].says != nil)
                         } else {
                             #expect(p.deliveries == trial + 1 && all[i].clicks == clicks[i] + 1)
-                            if p.arrived > p.touch || p.touch > p.down || p.down - p.touch > 0.050 || p.reaction < p.down { early += 1 }
-                            let values = [p.arrived, p.touch, p.down, p.reaction].map { String(($0 - p.ready) * 1000) }
+                            if p.arrived > p.touch || p.touch > p.down || p.reaction < p.down { outOfOrder += 1 }
+                            if p.down - p.touch > 0.050 { late += 1 }
+                            let values = [p.arrived, p.touch, p.down, p.reaction, p.enqueued].map { String(($0 - p.ready) * 1000) }
                             csv += "\(count),\(distance),\(trial)," + values.joined(separator: ",") + "\n"
                         }
                     }
@@ -331,6 +336,6 @@ struct PressOrderTests {
                 if let proof { try csv.write(to: proof.appendingPathComponent("presses.csv"), atomically: true, encoding: .utf8) }
             }
         }
-        #expect(early == 0)
+        #expect(outOfOrder == 0 && late == 0)
     }
 }
