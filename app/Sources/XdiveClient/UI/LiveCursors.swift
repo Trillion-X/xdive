@@ -110,9 +110,33 @@ public final class LiveCursor: ObservableObject, Identifiable {
         arrow = nil
     }
     /// The card as it was last drawn.
-    public var cardSize = CGSize.zero
+    @Published public var cardSize = CGSize.zero
     /// How far it stands above its usual place: near the bottom of the screen, so that all of what somebody says can be read.
     @Published public fileprivate(set) var up = 0.0
+    @Published fileprivate(set) var offersQuiet = false
+    @Published fileprivate(set) var quiet = false
+
+    var pointerFrame: CGRect {
+        guard parts.contains(.arrow) else { return .null }
+        return MacLook.current.rows(CursorLook.self).sized(size).arrow.offsetBy(dx: place.tip.x, dy: place.tip.y)
+    }
+
+    var nameFrame: CGRect {
+        let card = cardFrame(MacLook.current.rows())
+        return card.isNull ? pointerFrame : card
+    }
+
+    /// The same rectangle draws the control and takes the click. Keep its near edge against the name.
+    var quietFrame: CGRect? {
+        guard whose == nil, offersQuiet || quiet else { return nil }
+        let card = nameFrame, side = MacLook.current.rows(IconButtonLook.self).sizes.large.height
+        var frame = CGRect(x: onLeft ? card.minX - side : card.maxX, y: card.midY - side / 2, width: side, height: side)
+        if let screen, !screen.contains(frame) {
+            frame.origin.x = min(max(screen.minX, onLeft ? card.minX : card.maxX - side), screen.maxX - side)
+            frame.origin.y = card.minY >= screen.minY + side ? card.minY - side : card.maxY
+        }
+        return frame
+    }
 
     fileprivate let parent: String?
     fileprivate var wordSince: Double
@@ -203,9 +227,9 @@ public final class LiveCursor: ObservableObject, Identifiable {
         let card = look.sized(size).card, out = card.figure.longest / 2 + card.figure.callingEdge - card.height / 2
         return parts.contains(.face) && out > 0 ? cardFrame(look).insetBy(dx: -out, dy: -out) : cardFrame(look)
     }
-    func covers(_ point: CGPoint, _ look: CursorLook) -> Bool { seenCard(look).contains(point) || arrowFrame(look).contains(point) }
+    func covers(_ point: CGPoint, _ look: CursorLook) -> Bool { quietFrame?.contains(point) == true || seenCard(look).contains(point) || arrowFrame(look).contains(point) }
     /// What takes your click once you rest on it.
-    public func touchFrame(_ look: CursorLook) -> CGRect { seenCard(look).union(arrowFrame(look)) }
+    public func touchFrame(_ look: CursorLook) -> CGRect { seenCard(look).union(arrowFrame(look)).union(quietFrame ?? .null) }
 
     /// What it says now. A new word opens the card for a while; words never change faster than they can be read. True: it has
     /// taken up something else, and has just said so.
@@ -305,6 +329,12 @@ public final class LiveCursors: ObservableObject {
 
     private(set) var seen: [ActorSeen] = []
     public let settings: CursorSettings
+    var audio = ActorAudioPreferencesStore.shared
+
+    func toggleVoice(_ cursor: LiveCursor) {
+        audio.toggleVoice(cursor.actor)
+        cursor.quiet = audio.levels(for: cursor.actor.id).isVoiceEffectivelyMuted
+    }
     /// The groups somebody is in, by their ids.
     public var groups: ((ActorSeen) -> [String])?
     /// The lines that say exactly what one AI does. Asked only while you rest on its cursor.
@@ -709,7 +739,9 @@ public final class LiveCursors: ObservableObject {
         switch under {
         case .note: takeBack()
         case .others: grabbed = more.map { (nil, pointer, $0.spot.tip, false) }
-        case .cursor(let cursor): grabbed = (cursor.id, pointer, cursor.place.tip, false)
+        case .cursor(let cursor):
+            if cursor.quietFrame?.contains(pointer) == true { toggleVoice(cursor) }
+            else { grabbed = (cursor.id, pointer, cursor.place.tip, false) }
         case .visitor(let cursor): onTouch?(cursor, .write)
         case nil: break
         }
@@ -898,6 +930,8 @@ public final class LiveCursors: ObservableObject {
         cursor.goodbye = nil
         cursor.set(\.here, cursor.screen != nil)  // drawn once before it is here, so you see it come
         cursor.set(\.actor, one.actor)
+        cursor.set(\.offersQuiet, cursor.id == resting)
+        cursor.set(\.quiet, cursor.whose == nil && audio.levels(for: one.actor.id).isVoiceEffectivelyMuted)
         cursor.set(\.app, one.row.windows?.first)
         cursor.set(\.parts, one.choice.parts ?? Self.usualParts)
         cursor.set(\.size, size(one.choice))
@@ -1228,7 +1262,7 @@ public final class LiveCursors: ObservableObject {
         }
         if let under, isForTheApp(under) { pointerOn?.since = now }
         reached = under.flatMap { ($0.id == reached || isStill) && stops(on: $0, now: now) ? $0.id : nil }
-        let rests = under.flatMap { $0.id == resting || opens($0, now: now) ? $0.id : nil }
+        let rests = under.flatMap { $0.id == resting || $0.quietFrame?.contains(pointer) == true || opens($0, now: now) ? $0.id : nil }
         guard rests != resting else { return }
         resting = rests
         arrange(now: now)

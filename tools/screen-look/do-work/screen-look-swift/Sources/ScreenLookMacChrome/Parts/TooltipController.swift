@@ -202,6 +202,11 @@ public struct TooltipScreen: Equatable, Sendable {
     }
 }
 
+/// Compact windows can reserve their contents while a tooltip is up.
+@MainActor public protocol TooltipBoundary {
+    func tooltipAnchor(_ control: CGRect) -> CGRect
+}
+
 /// Where a hovered control is on screen, in Quartz coordinates, and its window's sharing. The `.tooltip` modifier reads it.
 @MainActor
 public final class TooltipAnchor {
@@ -213,7 +218,8 @@ public final class TooltipAnchor {
         guard let view, let window = view.window else { return nil }
         let screen = window.convertToScreen(view.convert(view.bounds, to: nil))
         let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
-        return CGRect(x: screen.minX, y: mainHeight - screen.maxY, width: screen.width, height: screen.height)
+        let control = CGRect(x: screen.minX, y: mainHeight - screen.maxY, width: screen.width, height: screen.height)
+        return (window as? TooltipBoundary)?.tooltipAnchor(control) ?? control
     }
 
     public func sharingType() -> NSWindow.SharingType? {

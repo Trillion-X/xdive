@@ -23,6 +23,7 @@ struct LiveCursorsView: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityAction(named: "Write to \(cursor.name)") { cursors.onTouch?(cursor, .write) }
                     .accessibilityAction(named: "Everything about \(cursor.name)") { cursors.onTouch?(cursor, .everything) }
+                    .accessibilityAction(named: cursor.quiet ? "Unmute voice" : "Mute voice") { cursors.toggleVoice(cursor) }
                     .accessibilityHidden(cursor === cursors.you)
             }
             if let more = cursors.more, screen.contains(more.spot.tip) {
@@ -48,7 +49,7 @@ struct LiveCursorsView: View {
 
 /// One cursor at its place. While it flies only this is worked out again, not what it looks like.
 private struct LiveCursorView: View {
-    let cursor: LiveCursor
+    @ObservedObject var cursor: LiveCursor
     @ObservedObject var place: LiveCursor.Place
     let screen: CGRect
     let menus: [CGRect]
@@ -65,6 +66,14 @@ private struct LiveCursorView: View {
             LiveCursorFigure(cursor: cursor, chosen: chosen)
                 .transformEffect(PointerShape.pulled(to: place.pull, size: cursor.size))
                 .offset(x: place.tip.x - screen.minX, y: place.tip.y - screen.minY)
+            if let button = cursor.quietFrame {
+                IconButtonDrawing(symbol: cursor.quiet ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                  size: .large, isActive: cursor.quiet, tint: cursor.quiet ? Theme.Palette.cutaway : nil)
+                    .id(cursor.quiet)
+                    .frame(width: button.width, height: button.height)
+                    .offset(x: button.minX - screen.minX, y: button.minY - screen.minY)
+                    .accessibilityLabel(cursor.quiet ? "Voice muted" : "Voice on")
+            }
         }
         .clipShape(BesideMenus(menus: menus.filter { !place.isOver($0) }, screen: screen))
     }

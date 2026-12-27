@@ -1206,6 +1206,13 @@ public final class ActorAudioPreferencesStore: ObservableObject {
         }
     }
 
+    func toggleVoice(_ actor: ActorSeen, fallbackMuted: Bool = false) {
+        var current = levels(for: actor.id, fallbackVoiceMuted: fallbackMuted)
+        current.voiceMuted = !current.isVoiceEffectivelyMuted
+        if !current.voiceMuted && current.voiceVolume <= 0.01 { current.voiceVolume = 1 }
+        setLevels(current, for: actor.id, actor: actor)
+    }
+
     public func syncVoiceMuted(_ muted: Bool, for actorID: String) {
         let key = Self.normalizedKey(for: actorID)
         var current = levelsByActorID[key] ?? .default
@@ -1844,13 +1851,7 @@ public struct ActorHoverGlanceCard: View {
                     tooltip: levels.isVoiceEffectivelyMuted ? "Unmute \(shortName)'s voice" : "Mute \(shortName)'s voice",
                     accessibilityLabelText: levels.isVoiceEffectivelyMuted ? "Unmute \(shortName) voice" : "Mute \(shortName) voice",
                     action: {
-                        var updated = audioStore.levels(for: actor.id, fallbackVoiceMuted: isMuted)
-                        let nextMuted = !updated.isVoiceEffectivelyMuted
-                        updated.voiceMuted = nextMuted
-                        if !nextMuted && updated.voiceVolume <= 0.01 {
-                            updated.voiceVolume = 1.0
-                        }
-                        audioStore.setLevels(updated, for: actor.id, actor: actor)
+                        audioStore.toggleVoice(actor, fallbackMuted: isMuted)
                         if audioStore.onActorAudioChanged == nil {
                             onToggleMute?(actor)
                         }
@@ -2198,6 +2199,7 @@ public struct ActorHoverGlanceCard: View {
         let rimMid: Double = colorScheme == .dark ? 0.18 : 0.35
 
         ZStack(alignment: .top) {
+            outerShape.fill(Theme.Palette.surface)
             outerShape.fill(Theme.Palette.popoverGlassBacking)
             outerShape.fill(LinearGradient(colors: sheenColors, startPoint: .top, endPoint: .bottom))
             LinearGradient(
@@ -2221,7 +2223,7 @@ public struct ActorHoverGlanceCard: View {
 /// Prefers placing cleanly below the hovered chip (directly under the menu-bar popover footer),
 /// flipping cleanly above near the bottom screen edge, and clamping strictly inside `visibleFrameQuartz`.
 public struct ActorHoverGlancePlacement: Equatable, Sendable {
-    public static let anchorGap: CGFloat = 4
+    public static let anchorGap: CGFloat = 0
     public static let screenEdgeMargin: CGFloat = 10
 
     public let cardFrameQuartz: CGRect
@@ -2235,7 +2237,8 @@ public struct ActorHoverGlancePlacement: Equatable, Sendable {
         anchorQuartzRect: CGRect,
         visibleFrameQuartz: CGRect,
         mainDisplayHeight: CGFloat,
-        edgeMargin: CGFloat = screenEdgeMargin
+        edgeMargin: CGFloat = screenEdgeMargin,
+        avoiding arrow: CGRect = .null
     ) -> ActorHoverGlancePlacement {
         let minX = visibleFrameQuartz.minX + edgeMargin
         let maxX = visibleFrameQuartz.maxX - edgeMargin - cardSize.width
@@ -2260,7 +2263,14 @@ public struct ActorHoverGlancePlacement: Equatable, Sendable {
             chosenY = minY <= maxY ? min(max(belowY, minY), maxY) : visibleFrameQuartz.minY
         }
 
-        let cardQuartz = CGRect(x: clampedX, y: chosenY, width: cardSize.width, height: cardSize.height)
+        var cardQuartz = CGRect(x: clampedX, y: chosenY, width: cardSize.width, height: cardSize.height)
+        // When the window flips above the name, leave the tip visible on its own side.
+        if cardQuartz.intersects(arrow) {
+            let x = arrow.midX > anchorQuartzRect.midX ? arrow.minX - cardSize.width : arrow.maxX
+            if x >= minX, x <= maxX, x < anchorQuartzRect.maxX, x + cardSize.width > anchorQuartzRect.minX {
+                cardQuartz.origin.x = x
+            }
+        }
         let panelAppKit = CGRect(x: cardQuartz.minX, y: mainDisplayHeight - cardQuartz.maxY, width: cardQuartz.width, height: cardQuartz.height)
         return ActorHoverGlancePlacement(
             cardFrameQuartz: cardQuartz,
@@ -2335,7 +2345,14 @@ public final class ActorHoverGlanceState: ObservableObject {
     }
 }
 
-final class ActorHoverGlancePanel: NSPanel {
+final class ActorHoverGlancePanel: NSPanel, TooltipBoundary {
+    var cursorFrame: CGRect = .null
+
+    func tooltipAnchor(_ control: CGRect) -> CGRect {
+        let card = CGRect(x: frame.minX, y: CGDisplayBounds(CGMainDisplayID()).height - frame.maxY, width: frame.width, height: frame.height)
+        return card.union(cursorFrame).union(control)
+    }
+
     var allowKeyWindow: Bool = false
 
     init(
@@ -2502,6 +2519,20 @@ public final class ActorHoverGlanceController: ObservableObject {
     private var unseenWatch: AnyCancellable?
     private weak var hostingViewRef: NSHostingView<AnyView>?
     private var anchorRect: CGRect?
+    weak var attachedCursor: LiveCursor? {
+        didSet {
+            if let attachedCursor, panel != nil { showOrUpdatePanel(anchorRect: attachedCursor.nameFrame) }
+        }
+    }
+
+    /// Read the same measured name and position that draw the cursor, even while its words change.
+    func followCursor() {
+        guard let cursor = attachedCursor, state.actor?.id == cursor.actor.id else { return }
+        let anchor = cursor.nameFrame
+        guard anchor != anchorRect, !anchor.isNull else { return }
+        anchorRect = anchor
+        if panel != nil { showOrUpdatePanel(anchorRect: anchor) }
+    }
     private var lastCardSize = CGSize(width: ActorHoverGlanceCard.minWidth, height: 100)
     /// The hover group of the open card's "Open in" list, so the list closes with its card.
     private var openInGroup: ScreenLookHoverPopoverGroup?
@@ -2873,6 +2904,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         scrollMonitor = nil
 
         closePanel()
+        attachedCursor = nil
         anchorRect = nil
         state.reset()
     }
@@ -2901,6 +2933,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     ) {
         let switchedActor = state.actor?.id != actor.id
         if switchedActor { closePanel() }
+        attachedCursor = nil
         self.anchorRect = anchorRect
         state.actor = actor
         state.avatarKey = avatarKey
@@ -3005,7 +3038,8 @@ public final class ActorHoverGlanceController: ObservableObject {
                 cardSize: lastCardSize,
                 anchorQuartzRect: anchorRect,
                 visibleFrameQuartz: visibleQuartz,
-                mainDisplayHeight: mainH
+                mainDisplayHeight: mainH,
+                avoiding: attachedCursor?.pointerFrame ?? .null
             )
         }
 
@@ -3014,8 +3048,8 @@ public final class ActorHoverGlanceController: ObservableObject {
         if let existing = panel {
             let placement = place()
             if state.flippedAbove != placement.flippedAbove { state.flippedAbove = placement.flippedAbove }
-            existing.setFrame(placement.panelFrameAppKit, display: true)
-            if ordersPanelFront { existing.orderFront(nil) }
+            existing.cursorFrame = anchorRect
+            if existing.frame != placement.panelFrameAppKit { existing.setFrame(placement.panelFrameAppKit, display: true) }
             return
         }
 
@@ -3082,6 +3116,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         let placement = place()
         state.flippedAbove = placement.flippedAbove
         let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit, panelLevel: panelLevel)
+        p.cursorFrame = anchorRect
         p.appearance = appearance
         hosting.frame = CGRect(origin: .zero, size: placement.panelFrameAppKit.size)
         hosting.autoresizingMask = [.width, .height]

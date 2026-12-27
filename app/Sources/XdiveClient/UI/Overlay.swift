@@ -1030,7 +1030,8 @@ public final class OverlayController {
                 called.yes(cursor)
                 return
             }
-            presentActorHoverGlance(for: cursor.actor, anchorRect: cursor.cardFrame(MacLook.current.rows()), expandMessage: touch == .write, openPanelWindow: opensWindows)
+            presentActorHoverGlance(for: cursor.actor, anchorRect: cursor.nameFrame, expandMessage: touch == .write, openPanelWindow: opensWindows)
+            actorHoverGlance.attachedCursor = cursor
             if touch == .character { actorHoverGlance.chooseCharacter() }
         }
         cursors.onFriend = { [lookHere, called] friend, what in
@@ -1338,6 +1339,7 @@ public final class OverlayController {
             lookHere.step(pointer: pointer, pressed: pressed, isAsking: isAsking, isPenOut: isPenOut, now: BuddyModel.now)
             called.step(pointer: pointer, isBusy: pressed || isPenOut || isAsking || hand.isHeld || cursors.isWatched(pointer) || Self.isTyping, now: BuddyModel.now)
             if let glance = _actorHoverGlance, glance.isPresented {
+                glance.followCursor()
                 glance.keepUp(level: model.micLevel, connected: cursors.connectedNames)
             }
             // A line may begin on an AI's cursor.
