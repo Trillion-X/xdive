@@ -1938,3 +1938,20 @@ fn a_rule_that_asks_before_a_layer_change_is_respected() {
     assert!(matches!(answer, Err(DaemonError::Forbidden(_))));
     assert!(app.seen().iter().any(|line| line.ends_with('?')));
 }
+
+#[test]
+fn ask_precedes_every_kept_stroke_even_inside_a_batch_or_after_clear() {
+    let app = App::open(bank());
+    let (result, seen) = app.mark(json!({"clear":true,"edit":{"action":"read"}}));
+    assert!(result.starts_with("no:") && seen.is_empty());
+    for request in [
+        json!({"at":"Next","keep":true}),
+        json!({"marks":[{"text":"word","layer":"/workspace/other"}]}),
+        json!({"clear":true}),
+        json!({"clear":"m1","at":"Next","keep":true}),
+    ] {
+        let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"*","label":"Check first","decision":"ask"}]}"#);
+        let (_, seen) = app.mark(request.clone());
+        assert!(seen.len() == 1 && seen[0].ends_with('?'), "{request}: {seen:?}");
+    }
+}

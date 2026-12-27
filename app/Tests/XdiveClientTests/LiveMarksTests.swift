@@ -388,3 +388,30 @@ final class MarkCount: @unchecked Sendable {
         #expect(encoded == wanted)
     }
 }
+
+extension LiveMarksTests {
+    @Test func movingOnlyOneEndDoesNotDragTheOther() throws {
+        let day = MarkDay(), start = MarkDay.spot(200,200), end = MarkDay.spot(800,200)
+        let box = MarkPlaceBox(.at(start.rect))
+        day.marks.lead = nil
+        day.marks.show([NewMark(id:"line", by:"pen", kind:.line, at:[MarkSpot(rect:start.rect, look:{ box.place })],
+                                to:end, says:"Line")], now:day.now)
+        day.pass(1)
+        let line = try #require(day.marks.shown.first)
+        let tip = line.shape.pen(at: 1)
+        box.place = .at(start.rect.offsetBy(dx: 90, dy: 0))
+        day.pass(1)
+        #expect(abs(line.shape.pen(at: 1).x - tip.x) < 3)
+    }
+}
+
+extension LiveMarksTests {
+    @Test func aFollowedTargetCanBecomePrivateOrLeaveTheDisplay() {
+        let rect = CGRect(x: 100, y: 200, width: 60, height: 40)
+        let sight = MarkSight(displays: [MarkDay.screen])
+        #expect(sight.tracked(rect, covered: false, fields: []) == .at(rect))
+        #expect(sight.tracked(rect, covered: false, fields: [rect.offsetBy(dx: 20, dy: 0)]) == .hidden)
+        #expect(sight.tracked(rect, covered: true, fields: []) == .hidden)
+        #expect(sight.tracked(rect.offsetBy(dx: 1800, dy: 0), covered: false, fields: []) == .hidden)
+    }
+}

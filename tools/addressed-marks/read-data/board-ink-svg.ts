@@ -12,7 +12,7 @@
 // internals — the decoupling contract (no god package, L090): the board is BLIND
 // to stroke structure, it only composites the returned fragment.
 //
-// This mirrors AddressedMarkOverlay's on-screen pipeline EXACTLY so an export
+// This shares the editor's materializer so an export
 // looks identical to the canvas:
 //   feed operations  (useMarkOperations — current log state)
 //   + session optimistic operations  (drawn this session, not yet in the feed)
@@ -52,7 +52,7 @@ export interface BoardInkToSvgArgs {
 
 /**
  * Merge the live feed with the session's optimistic operations for a target, exactly as
- * AddressedMarkOverlay does: optimistic ops are kept only when they are NOT already in the
+ * the editor does: optimistic ops are kept only when they are NOT already in the
  * feed (dedup by id) AND they belong to this target. Feed ops are passed through unfiltered —
  * `materializeMarkRecords` does the authoritative target filtering downstream.
  */

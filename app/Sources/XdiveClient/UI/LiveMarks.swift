@@ -412,7 +412,7 @@ public final class LiveMarks {
         let resize = CGFloat(look.live.resizeMoreThan)
         let resized = abs(thing.width - mark.thing.width) > resize || abs(thing.height - mark.thing.height) > resize
         let isLine = mark.kind == .arrow || mark.kind == .line
-        if resized || (isLine && to != mark.toRect) {
+        if resized || isLine {
             mark.shape = build(kind: mark.kind, path: mark.path, view: mark.view, seed: mark.id, thing: thing, to: to)
         } else {
             mark.shape = mark.shape.moved(by: CGPoint(x: thing.minX - mark.thing.minX, y: thing.minY - mark.thing.minY))

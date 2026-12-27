@@ -4,7 +4,7 @@ import WebKit
 import XdiveCore
 
 /// Transparent, borderless, non-activating `NSPanel` per display hosting the canonical Screen Layer `WKWebView`.
-/// At rest only a waiting question takes a press. Only drawing mode can take the keyboard.
+/// At rest only a waiting question or an ink button takes a press. Only drawing mode can take the keyboard.
 public final class ScreenLayerPanel: NSPanel {
     public static let restingLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
     public static let interactiveLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
@@ -185,6 +185,9 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     struct HostedPanel {
         var questions: [String: Question] = [:]
+        var hasInk = false
+        var inkButtons: [CGRect] = []
+        var lastPoint: CGPoint?
         var onDesktop = false
         let panel: ScreenLayerPanel
         let webView: WKWebView
@@ -196,7 +199,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     private var hosts: [HostedPanel] = []
     private var hidden = false
-    private var hasQuestions = false
+    private var watchesPointer = false
     var isOnDesktop: (ScreenLayerPanel) -> Bool = { $0.isVisible && $0.isOnActiveSpace }
     /// Where the service is. It may have moved by the time somebody asks.
     private var service: (@Sendable () -> URL)?
@@ -320,7 +323,29 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     /// A face at the drawing bar was pressed: only this one's things, or everybody's again.
     public var onOnly: ((_ id: String) -> Void)?
 
-    deinit { removeEscapeMonitor() }
+    public override init() {
+        super.init()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(changedSpace),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+    }
+
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        removeEscapeMonitor()
+    }
+
+    // A panel can join every Space and never become inactive during the switch.
+    @objc private func changedSpace() {
+        for idx in hosts.indices { resetOffer(idx) }
+        publishPlaces()
+    }
+
+    private func resetOffer(_ idx: Int) {
+        hosts[idx].inkButtons = []
+        hosts[idx].lastPoint = nil
+        if !isInteractive { hosts[idx].panel.ignoresMouseEvents = true }
+        hosts[idx].webView.evaluateJavaScript("window.xdiveLayerBridge?.restAt?.()", completionHandler: nil)
+    }
 
     // MARK: - Asset & Daemon URL Resolution
 
@@ -401,7 +426,9 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         removeEscapeMonitor()
         hidden = true
         for idx in hosts.indices {
+            hosts[idx].hasInk = false
             hosts[idx].questions = [:]
+            hosts[idx].inkButtons = []
             hosts[idx].panel.ignoresMouseEvents = true
             hosts[idx].panel.orderOut(nil)
         }
@@ -513,8 +540,17 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if let idx = hosts.firstIndex(where: { $0.webView === webView }) {
             hosts[idx].isStillThere = false
-            questions([], on: idx)
+            clearPlaces(idx)
         }
+    }
+
+    private func clearPlaces(_ idx: Int) {
+        hosts[idx].hasInk = false
+        hosts[idx].inkButtons = []
+        hosts[idx].lastPoint = nil
+        hosts[idx].questions = [:]
+        if !isInteractive { hosts[idx].panel.ignoresMouseEvents = true }
+        publishPlaces()
     }
 
     private static let direct: URLSession = {
@@ -614,28 +650,37 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     /// A drive click must be refused even before the pointer reaches the question.
     private func publishPlaces() {
-        hasQuestions = hosts.contains { !$0.questions.isEmpty }
+        watchesPointer = hosts.contains { $0.hasInk || !$0.inkButtons.isEmpty || !$0.questions.isEmpty }
         let places = isInteractive ? displays.map(OverlayGeometry.frame(of:))
-            : hosts.filter(\.onDesktop).flatMap { $0.questions.values.map(\.place) }
+            : hosts.filter(\.onDesktop).flatMap { $0.questions.values.map(\.place) + $0.inkButtons }
         OwnWindows.setTakingClicks(hidden ? [] : places, source: "screen-layer")
     }
 
     /// Shares the overlay's pointer and clock tick. Never take over a press that began elsewhere.
     func step(pointer: CGPoint, pressed: Bool) {
-        guard hasQuestions, !isInteractive else { return }
+        guard watchesPointer, !hidden, !isInteractive else { return }
         let now = clock()
-        for idx in hosts.indices where !hosts[idx].questions.isEmpty {
+        for idx in hosts.indices where hosts[idx].hasInk || !hosts[idx].inkButtons.isEmpty || !hosts[idx].questions.isEmpty {
             let panel = hosts[idx].panel
             let here = isOnDesktop(panel)
             if hosts[idx].onDesktop != here {
                 hosts[idx].onDesktop = here
+                if !here { resetOffer(idx) }
                 if here {
                     for id in hosts[idx].questions.keys { hosts[idx].questions[id]?.since = now }
                 }
                 publishPlaces()
             }
+            let frame = OverlayGeometry.frame(of: panel.display)
+            let point = here && frame.contains(pointer) ? pointer : nil
+            if !pressed, hosts[idx].lastPoint != point, hosts[idx].hasInk || !hosts[idx].inkButtons.isEmpty {
+                hosts[idx].lastPoint = point
+                let at = point.map { "\($0.x - frame.minX),\($0.y - frame.minY)" } ?? ""
+                hosts[idx].webView.evaluateJavaScript("window.xdiveLayerBridge?.restAt?.(\(at))", completionHandler: nil)
+            }
             var take = false
             if here && (!pressed || !panel.ignoresMouseEvents) {
+                take = hosts[idx].inkButtons.contains { $0.contains(pointer) }
                 for question in hosts[idx].questions.values where question.place.contains(pointer) {
                     // A new question can lie over an older one.
                     take = now - question.since >= 0.5
@@ -658,6 +703,10 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public func setInteractive(_ interactive: Bool, notifyWebView: Bool = true) {
         let changed = isInteractive != interactive
         isInteractive = interactive
+        for idx in hosts.indices {
+            hosts[idx].inkButtons = []
+            hosts[idx].lastPoint = nil
+        }
         let pointerAppKit = NSEvent.mouseLocation
         let keyHost = hosts.first(where: { $0.panel.frame.contains(pointerAppKit) }) ?? hosts.first
         for host in hosts {
@@ -758,10 +807,11 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         for host in hosts where host.ready {
             host.webView.evaluateJavaScript("window.xdiveLayerBridge?.inkFrame(\(json));", completionHandler: nil)
         }
-        guard hosts.isEmpty || hosts.contains(where: { !$0.ready }) else { return }
+        // A replacement page needs geometry even if the last delta was sent to a ready page.
+        let delivered = !hosts.isEmpty && hosts.allSatisfy(\.ready)
         for row in rows {
             guard let id = row["id"] as? String else { continue }
-            if row["gone"] as? Bool == true {
+            if row["gone"] as? Bool == true || (delivered && row["save"] as? Bool == true) {
                 waitingInk[id] = nil
                 waitingOrder.removeAll { $0 == id }
             } else {
@@ -979,8 +1029,8 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         if let receiverScript { webView.evaluateJavaScript(receiverScript, completionHandler: nil) }
         restoreUnsaved()
         if hosts.allSatisfy(\.ready) {
-            waitingInk.removeAll()
-            waitingOrder.removeAll()
+            waitingInk = waitingInk.filter { $0.value["save"] as? Bool != true }
+            waitingOrder.removeAll { waitingInk[$0] == nil }
             pendingScripts.removeAll()
         }
     }
@@ -1015,7 +1065,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
         hosts[idx].ready = false
-        questions([], on: idx)
+        clearPlaces(idx)
         webView.reload()
     }
 
@@ -1035,6 +1085,20 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
         switch type {
         case "decision:respond" where hosts.contains { $0.webView === webView && $0.panel.isPressedByAI }:
+            return
+        case "ink:places":
+            guard !hidden, let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
+            let panel = hosts[idx].panel, frame = OverlayGeometry.frame(of: panel.display)
+            let buttons = payload["buttons"] as? [[String: Any]] ?? []
+            let hasInk = payload["hasInk"] as? Bool == true
+            if hosts[idx].hasInk != hasInk { hosts[idx].lastPoint = nil }
+            hosts[idx].hasInk = hasInk
+            hosts[idx].onDesktop = isOnDesktop(panel)
+            hosts[idx].inkButtons = isInteractive || !hosts[idx].onDesktop ? [] : buttons.prefix(3).compactMap(Self.place)
+                .map { $0.offsetBy(dx: frame.minX, dy: frame.minY).intersection(frame) }
+                .filter { !$0.isEmpty && $0.width <= 240 && $0.height <= 80 }
+            if !isInteractive && !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }
+            publishPlaces()
             return
         case "decision:places":
             guard !hidden, let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }

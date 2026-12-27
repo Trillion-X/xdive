@@ -60,6 +60,23 @@ final class MarkSight: @unchecked Sendable {
         return top.map { $0.pid != owner } ?? false
     }
 
+    func tracked(_ rect: CGRect, covered: Bool, fields: [CGRect]) -> MarkPlace {
+        let middle = CGPoint(x: rect.midX, y: rect.midY)
+        return covered || !onDisplay(middle) || SecureFields.covers(rect, fields: fields) ? .hidden : .at(rect)
+    }
+
+    private var fieldsByOwner: [pid_t: (Double, [CGRect])] = [:]
+
+    func fields(of pid: pid_t) -> [CGRect] {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = CFAbsoluteTimeGetCurrent()
+        if let (at, fields) = fieldsByOwner[pid], now - at < Self.windowsAge { return fields }
+        let fields = SecureFields.rects(pid: pid)
+        fieldsByOwner[pid] = (now, fields)
+        return fields
+    }
+
     func onDisplay(_ point: CGPoint) -> Bool {
         displays.contains { $0.contains(point) }
     }
@@ -121,6 +138,7 @@ struct MarkThingLook {
     func place() -> MarkPlace {
         guard let snapshot = ElementReader.snapshot(node), let frame = MarkSight.frame(snapshot.frame) else { return .gone }
         let rect = MarkSight.rect(share, in: frame)
-        return sight.covered(CGPoint(x: rect.midX, y: rect.midY), owner: snapshot.pid) ? .hidden : .at(rect)
+        let middle = CGPoint(x: rect.midX, y: rect.midY)
+        return sight.tracked(rect, covered: sight.covered(middle, owner: snapshot.pid), fields: sight.fields(of: snapshot.pid))
     }
 }

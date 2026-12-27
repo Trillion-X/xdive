@@ -260,6 +260,7 @@ struct Drawing<'a> {
     hub: &'a ComputerRpcHub,
     by: Asking<'a>,
     signs: String,
+    changes: Vec<String>,
     list: Option<AxSnapshotTable>,
     /// The number of the last step.
     step: u32,
@@ -271,23 +272,24 @@ impl ComputerRpcHub {
     pub fn op_mark(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let no = DaemonError::BadRequest;
         if req.contains_key("surface_id") {
-            self.check_layer_access(state, req)?;
+            self.check_layer_access(state, req, &self.apps_in_use(), "Draw on the shared screen")?;
             let connection = client(req);
             if connection.is_empty() { return Err(no("A shared mark needs a connected pen.".into())); }
             return state.surfaces_party().mark_on_surface(self, req, &shown_as(state, connection), connection);
         }
-        if let Some(ids) = cleared(req.get("clear")) {
-            let gone = self.clear_marks(state, req, &ids, None)?;
-            if ["at", "to", "box", "text", "draw", "marks"].iter().all(|field| req.get(*field).is_none_or(Value::is_null)) {
-                return Ok(Value::String(gone));
-            }
-        } else {
-            self.is_open()?;
-        }
-        let who = who(req);
+        self.is_open()?;
+        let clear = cleared(req.get("clear"));
         if let Some(edit) = req.get("edit").filter(|v| !v.is_null()) {
+            if clear.is_some() { return Err(no("Clear and edit are separate actions.".into())); }
             return self.layer_edit(state, req, edit);
         }
+        if let Some(ids) = &clear {
+            if ["at", "to", "box", "text", "draw", "marks"].iter().all(|field| req.get(*field).is_none_or(Value::is_null)) {
+                self.check_layer_access(state, req, &self.apps_in_use(), "Remove drawings from the screen")?;
+                return self.clear_marks(state, req, ids, None).map(Value::String);
+            }
+        }
+        let who = who(req);
         let asked = Asked::all(req).map_err(no)?;
         let policy = load_target_resolver_policy();
         // One look for everything it names. A note that goes beside nothing needs none.
@@ -304,13 +306,19 @@ impl ComputerRpcHub {
             self.may_look(None)?;
         }
         let list = if asked.iter().any(on) { self.things_with(Some("*"), &policy, is_there) } else { None };
-        let mut drawing = Drawing { hub: self, by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), list, step: 0 };
+        let mut drawing = Drawing { hub: self, by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), changes: Vec::new(), list, step: 0 };
         let each: Vec<(&Asked, _)> = asked.iter().flat_map(|mark| mark.each().into_iter().map(move |on| (mark, on))).collect();
         // The pointing budget must never cut through a drawing.
         let limit = if each.iter().any(|(mark, _)| mark.keep || mark.path.is_some()) { each.len() } else { rows().at_once };
         let too_many = each.len() > limit;
         let ready: Vec<Result<Mark, String>> = each.into_iter().take(limit).map(|(mark, (at, to))| drawing.ready(mark, at, to)).collect();
 
+        if clear.is_some() || asked.iter().any(|mark| mark.keep || mark.layer.is_some()) {
+            let question = if clear.is_some() { "Replace drawings on the screen" } else { "Draw on the screen layer" };
+            drawing.changes.extend(self.apps_in_use());
+            self.check_layer_access(state, req, &drawing.changes, question)?;
+        }
+        if let Some(ids) = clear { self.clear_marks(state, req, &ids, None)?; }
         let marks: Vec<&Value> = ready.iter().flatten().map(|mark| &mark.wire).collect();
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
         let answer = if marks.is_empty() { Value::Null } else { self.ask_app(client(req), "mark.show", &id, json!({ "cmd_id": id, "by": shown_as(state, &who), "marks": marks }), MAY_TAKE) };
@@ -352,7 +360,8 @@ impl ComputerRpcHub {
     /// The app owns the current picture and the editor's undo stack. Never read the store
     /// directly: it includes other displays, invisible layers and erased words.
     pub(super) fn layer_edit(&self, state: &DaemonState, req: &Map<String, Value>, edit: &Value) -> Result<Value, DaemonError> {
-        self.check_layer_access(state, req)?;
+        let question = if edit["action"] == "read" { "Read the visible drawings" } else { "Change the visible drawings" };
+        self.check_layer_access(state, req, &self.apps_in_use(), question)?;
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
         let data = json!({"cmd_id": id, "by": shown_as(state, &who(req)), "marks": [], "edit": edit});
         let answer = self.ask_app(client(req), "mark.show", &id, data, MAY_TAKE);
@@ -362,17 +371,12 @@ impl ComputerRpcHub {
         Ok(answer["observed"]["drawing"].clone())
     }
 
-    fn check_layer_access(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<(), DaemonError> {
+    fn check_layer_access(&self, state: &DaemonState, req: &Map<String, Value>, apps: &[String], question: &str) -> Result<(), DaemonError> {
         self.may_look(None)?;
         self.lock().may_look_at(None)?;
-        if let Some((decision, rule)) = crate::owner_rules::check(state, &signs(state, req), &self.apps_in_use(), "mark", "") {
+        if let Some((decision, rule)) = crate::owner_rules::check(state, &signs(state, req), apps, "mark", "") {
             if decision == "off" { return Err(DaemonError::Forbidden(rule)); }
             if decision == "ask" {
-                let question = match req.get("edit").and_then(|e| e["action"].as_str()) {
-                    Some("read") | None if !req.contains_key("surface_id") => "Read the visible drawings",
-                    None => "Draw on the shared screen",
-                    _ => "Change the visible drawings",
-                };
                 let me = state.whoami(client(req));
                 let who = (client(req), me["name"].as_str().or(me["kind"].as_str()));
                 if self.ask_the_person(who, "", question, "standard", Duration::from_secs(60), None) != Some(true) {
@@ -475,6 +479,7 @@ impl Drawing<'_> {
             return Err(format!("Nothing was drawn there, because the person has a rule: {rule}."));
         }
 
+        if mark.keep || mark.layer.is_some() { self.changes.extend(apps); }
         let text = mark.text.as_ref().filter(|_| own.is_none());
         let mut did = if from == 0 { kind.without_at.as_ref().unwrap_or(&kind.did) } else { &kind.did }.clone();
         if text.is_some() && !did.contains("{text}") {

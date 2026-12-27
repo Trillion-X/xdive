@@ -37,6 +37,8 @@ body {
   overflow: hidden;
 }
 
+body[data-interactive="false"] #screen-layer-root,
+.sl-root[data-interactive="false"],
 .sl-root[data-interactive="false"] .sl-viewport,
 .sl-root[data-interactive="false"] .sl-items-layer,
 .sl-root[data-interactive="false"] .sl-item-card {

@@ -328,3 +328,88 @@ import WebKit
         #expect(done == [true, true, true, false])
     }
 }
+
+extension DrawingPageTests {
+    @Test func aRestingPenOnAnotherDesktopTakesOnlyButtonClicks() async throws {
+        let layer = ScreenLayerHostController()
+        var here = true
+        layer.opensWindows = false
+        layer.isOnDesktop = { _ in here }
+        let other = DisplayGeometry(id: 8, x: -1200, y: -800, widthPt: 1200, heightPt: 800, scale: 2)
+        layer.rebuild(on: [DrawingPage.left, other], service: nil)
+        defer { layer.hide() }
+        let web = try #require(layer.hostedWebViews.last), panel = try #require(layer.hostedPanels.last)
+        for _ in 0..<300 where try await web.evaluateJavaScript("!!window.xdiveLayerBridge") as? Bool != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        layer.inkFrame([["by":"pen", "name":"Blue", "id":"one", "lines":[[[-900,-500],[-750,-500]]],
+                        "width":5, "color":"#3399aa", "part":1, "alpha":1, "save":true]])
+        let line = CGPoint(x: -830, y: -500)
+        for _ in 0..<50 {
+            layer.step(pointer: line, pressed: false)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(panel.ignoresMouseEvents && !layer.isInteractive)
+        let button = try #require(try await web.evaluateJavaScript("""
+            (() => { const r=document.querySelector('.sl-ink-actions button')?.getBoundingClientRect();
+            return r ? [r.x+r.width/2,r.y+r.height/2] : null })()
+            """) as? [Double])
+        let press = CGPoint(x: button[0]-1200, y: button[1]-800)
+        layer.step(pointer: press, pressed: true)
+        #expect(panel.ignoresMouseEvents)
+        layer.step(pointer: press, pressed: false)
+        #expect(!panel.ignoresMouseEvents && !panel.canBecomeKey && layer.hostedPanels[0].ignoresMouseEvents)
+        layer.step(pointer: line, pressed: false)
+        #expect(panel.ignoresMouseEvents)
+        layer.step(pointer: press, pressed: false)
+        here = false
+        layer.step(pointer: press, pressed: false)
+        #expect(panel.ignoresMouseEvents)
+        here = true
+        layer.step(pointer: press, pressed: false)
+        #expect(panel.ignoresMouseEvents)
+    }
+
+    @Test func aReplacementPageGetsTheWholeLiveStroke() async throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        func ready() async throws -> WKWebView {
+            let web = try #require(layer.hostedWebViews.first)
+            for _ in 0..<300 where try await web.evaluateJavaScript("!!window.xdiveLayerBridge") as? Bool != true {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await Task.sleep(for: .milliseconds(80))
+            return web
+        }
+        _ = try await ready()
+        layer.inkFrame([["by":"pen","name":"Blue","id":"line","lines":[[[25,100],[325,100]]],
+                         "width":5,"color":"#3399aa","part":0.4,"alpha":1,"save":false]])
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        let next = try await ready()
+        layer.inkFrame([["by":"pen","id":"line","part":0.7,"alpha":1,"save":false]])
+        #expect(try await next.evaluateJavaScript("document.querySelectorAll('[data-mark-ref]').length") as? Int == 1)
+        #expect(try await next.evaluateJavaScript("window.xdiveLayerBridge.unsaved().length") as? Int == 0)
+        layer.inkFrame([["by":"pen","id":"line","gone":true]])
+        #expect(try await next.evaluateJavaScript("document.querySelectorAll('[data-mark-ref]').length") as? Int == 0)
+    }
+
+    @Test func aTerminatedPageReleasesItsButtonsBeforeReload() async throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.isOnDesktop = { _ in true }
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        let web = try #require(layer.hostedWebViews.first)
+        let panel = try #require(layer.hostedPanels.first)
+        let button = ["x": 42, "y": 212, "width": 80, "height": 32]
+        layer.handleScriptMessage(body: ["type":"ink:places", "payload":["buttons":[button], "hasInk":true]], from:web)
+        layer.step(pointer: CGPoint(x: 60, y: 225), pressed: false)
+        #expect(!panel.ignoresMouseEvents)
+        layer.webViewWebContentProcessDidTerminate(web)
+        #expect(panel.ignoresMouseEvents)
+        layer.step(pointer: CGPoint(x: 60, y: 225), pressed: false)
+        #expect(panel.ignoresMouseEvents)
+    }
+}
