@@ -1316,7 +1316,7 @@ public struct ActorHoverGlanceCard: View {
         drafts[id] = [said, drafts[id]].compactMap(\.self).joined(separator: "\n")
         kept.send(id)
     }
-    @MainActor private static let kept = PassthroughSubject<String, Never>()
+    @MainActor static let kept = PassthroughSubject<String, Never>()
 
     /// What you sent leaves the box. What you wrote on meanwhile stays in it.
     @MainActor static func went(_ said: String, to id: String) -> String {

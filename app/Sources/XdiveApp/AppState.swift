@@ -917,7 +917,7 @@ final class AppState: ObservableObject {
     /// A box out of sight has the words already.
     private var boxHasIt = false
     private var panelIsSeen: @MainActor () -> Bool = { true }
-    private var staysClosedAtThePen: Bool {
+    private(set) var staysClosedAtThePen: Bool {
         get { defaults.bool(forKey: "staysClosedAtThePen") }
         set { defaults.set(newValue, forKey: "staysClosedAtThePen") }
     }
@@ -1251,9 +1251,12 @@ final class AppState: ObservableObject {
         return screenIsLocked
     }
 
-    var macIsLocked = { (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true }
+    var macIsLocked = { false }
+    static func nobodySeesTheScreen(_ session: [String: Any]?) -> Bool { session?["CGSSessionScreenIsLocked"] as? Bool == true }
 
-    @MainActor func closesTheMicrophoneWhileLocked(workspace: NotificationCenter = NSWorkspace.shared.notificationCenter) {
+    @MainActor func closesTheMicrophoneWhileLocked(workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
+                                                   macIsLocked: @escaping () -> Bool = { AppState.nobodySeesTheScreen(CGSessionCopyCurrentDictionary() as? [String: Any]) }) {
+        self.macIsLocked = macIsLocked
         screenIsLocked = macIsLocked()
         let mac = DistributedNotificationCenter.default()
         for (center, name, isLocked) in [

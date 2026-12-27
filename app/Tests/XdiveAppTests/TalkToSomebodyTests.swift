@@ -605,10 +605,13 @@ import Testing
         state.microphoneMayWorkAgain()
         #expect(state.listening && desk.mic.isOpen)
         state.isHeardInRoom = true
+        nonisolated(unsafe) var isLocked = true
+        state.macIsLocked = { isLocked }
         state.screenLocked(true)
         #expect(!state.listening && !desk.mic.isOpen && !state.isHeardInRoom)
         state.microphoneMayWorkAgain()
         #expect(!desk.mic.isOpen, "the Mac woke, and is still locked")
+        isLocked = false
         state.screenLocked(false)
         #expect(state.listening && desk.mic.isOpen, "it listens all the time again")
 
@@ -630,12 +633,13 @@ import Testing
     @Test func nothingOpensAMicrophoneBehindALockedScreen() {
         let desk = desk(Self.always, clicked: []), state = desk.state, mac = NotificationCenter()
         nonisolated(unsafe) var isLocked = false
-        state.macIsLocked = { isLocked }
-        state.closesTheMicrophoneWhileLocked(workspace: mac)
+        state.closesTheMicrophoneWhileLocked(workspace: mac, macIsLocked: { isLocked })
         state.microphoneMayWorkAgain()
         #expect(desk.mic.isOpen)
         mac.post(name: NSWorkspace.willSleepNotification, object: nil)
         #expect(!desk.mic.isOpen, "it closes before the Mac sleeps")
+        state.startListening()
+        #expect(!desk.mic.isOpen, "and stays closed until it wakes")
         isLocked = true
         mac.post(name: NSWorkspace.didWakeNotification, object: nil)
         for opens in [state.startListening, state.startTurnDictation, { state.setLive(true) }] {
@@ -645,6 +649,18 @@ import Testing
         isLocked = false
         mac.post(name: NSWorkspace.didWakeNotification, object: nil)
         #expect(desk.mic.isOpen, "it listens all the time again")
+        // The news of the lock can come late, or never.
+        isLocked = true
+        state.stopListening()
+        state.startListening()
+        state.microphoneMayWorkAgain()
+        #expect(!desk.mic.isOpen)
+        isLocked = false
+        state.microphoneMayWorkAgain()
+        #expect(desk.mic.isOpen, "nor does it need the news of the unlocking")
+        #expect(AppState.nobodySeesTheScreen(["CGSSessionScreenIsLocked": true, "kCGSSessionOnConsoleKey": true]))
+        #expect(AppState.nobodySeesTheScreen(["kCGSSessionOnConsoleKey": false]), "somebody else uses this Mac now")
+        #expect(!AppState.nobodySeesTheScreen(["kCGSSessionOnConsoleKey": true]) && !AppState.nobodySeesTheScreen(nil))
         // Live ended with the lock: that is said, and listening all the time doesn't take its place.
         state.setLive(true)
         state.screenLocked(true)
@@ -652,6 +668,30 @@ import Testing
         state.microphoneMayWorkAgain()
         state.showWhoHears()
         #expect(!desk.mic.isOpen && state.overlay.model.hears == .init(words: "Nobody hears you", isOpen: false))
+    }
+
+    /// They didn't close it by hand, so next time the pen opens it as always.
+    @Test func aLockWhileTheyDrawDoesNotCountAsClosing() {
+        let desk = desk(clicked: []), state = desk.state
+        state.overlay.model.isPenOut = true
+        state.setLive(true)
+        #expect(state.live)
+        state.screenLocked(true)
+        #expect(!state.live && !state.staysClosedAtThePen)
+    }
+
+    /// A sentence they threw away doesn't come back with the next one.
+    @Test func whatTheyThrewAwayStaysAway() {
+        let desk = desk(clicked: []), state = desk.state
+        func says(_ words: String) { state.handleRawSessionEnvelope(Envelope(type: "dictation.final", ts: 0, data: ["text": .string(words), "auto_send": .bool(false)])) }
+        state.setPopoverOpen(true)
+        state.startTurnDictation()
+        state.finishTurnDictation(autoSend: false)
+        says("Throw this away.")
+        state.startTurnDictation()
+        state.finishTurnDictation(autoSend: false)
+        state.setPopoverOpen(false)
+        #expect(state.takeWhatWasLeft() == nil)
     }
 
     @Test func closingTheRoomLeavesTheDictatingAlone() {

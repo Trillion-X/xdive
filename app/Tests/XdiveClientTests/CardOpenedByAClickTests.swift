@@ -100,6 +100,17 @@ import XdiveCore
         #expect(!glance.isPresented && stops == 1 && ActorHoverGlanceCard.hearing == nil)
     }
 
+    /// The card can stay open when the microphone closes, as behind a locked screen. Then its box has the words.
+    @Test func anOpenCardGetsWhatWasSaid() {
+        defer { ActorHoverGlanceCard.drafts = [:]; ActorHoverGlanceCard.hearing = nil }
+        var told: [String] = []
+        let watch = ActorHoverGlanceCard.kept.sink { told.append($0) }
+        defer { watch.cancel() }
+        ActorHoverGlanceCard.hearing = ("agent:Kept", { "call me" })
+        ActorHoverGlanceCard.stopHearing()
+        #expect(told.contains("agent:Kept") && ActorHoverGlanceCard.drafts["agent:Kept"] == "call me")
+    }
+
     /// macOS may ask first. Whoever closes the box meanwhile is not heard when they say yes.
     @Test func dictatingThatEndedBeforeItBeganOpensNoMicrophone() async throws {
         let (asks, lent) = (LosslessVoiceDictationController.asksMac, LosslessVoiceDictationController.lentInput)
