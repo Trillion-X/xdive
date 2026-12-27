@@ -170,6 +170,43 @@ public final class BuddyModel: ObservableObject {
 
         public init(who: [String] = [], words: String, isOpen: Bool = true) { (self.who, self.words, self.isOpen) = (who, words, isOpen) }
     }
+    /// A single turn in the listening bar. Only the sentence about delivery goes to the panel.
+    public struct Speech: Equatable, Sendable {
+        public let name: String
+        public let face: String?
+        public fileprivate(set) var words: String
+        private let missed: String?
+
+        public init(words: String, speaker: LiveTranscript.Speaker?, face: String?) {
+            let first = speaker?.name?.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
+            let uncertain = speaker?.checked == true && speaker?.sure == false
+            name = uncertain ? "Probably " + (first ?? "you") : first ?? "You"
+            self.face = face
+            self.words = words
+            missed = nil
+        }
+
+        public init(keptOut words: String?, from listener: String?) {
+            name = "Somebody else"
+            face = nil
+            self.words = words?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            missed = listener?.split(whereSeparator: { $0.isWhitespace }).first.map { "\($0) didn't get it." } ?? "Nobody got it."
+        }
+
+        public var notice: String? { missed.map { "Somebody else said that. " + $0 } }
+        public var label: String { missed.map { "Somebody else said something. " + $0 } ?? "\(name): \(words)" }
+    }
+
+    @Published private var speech: Speech?
+    public var spoken: Speech? {
+        get {
+            guard var line = speech else { return nil }
+            if hideForCapture, line.notice != nil { line.words = "" }
+            return line
+        }
+        set { speech = newValue }
+    }
+
     /// Stands on the screen for as long as the microphone is open, whatever else of xDive's is hidden, and while they draw with it closed.
     @Published public var hears: Hears? {
         willSet { if hears == nil, newValue != nil { hearsDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID() } }

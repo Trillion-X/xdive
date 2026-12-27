@@ -329,6 +329,12 @@ public struct LiveState: Codable, Equatable, Sendable {
 }
 
 public struct LiveTranscript: Codable, Equatable, Sendable {
+    public struct Speaker: Codable, Equatable, Sendable {
+        public var name: String?
+        public var sure: Bool
+        public var checked: Bool
+    }
+    public var speaker: Speaker? = nil
     public var role: String  // user | agent
     public var text: String
     public var final: Bool?
@@ -1553,7 +1559,9 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
 }
 
 /// Emitted when `Only my voice` filters an utterance that did not match the enrolled voiceprint.
-public struct VoiceGateRejectedEvent: Codable, Equatable, Sendable {
+public struct VoiceGateRejectedEvent: Decodable, Equatable, Sendable {
+    // Only the bar may show these. Never encode them into a transcript.
+    public var words: String?
     public var reason: String?
     public var kind: String?
     public var source: String?
