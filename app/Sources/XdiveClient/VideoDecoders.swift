@@ -16,10 +16,17 @@ public final class VideoDecoders: NSObject, RTCVideoDecoderFactory, @unchecked S
 
 /// WebRTC calls it from one thread at a time.
 private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable {
+    private static let mostInWork = 4
+    private final class Slot: @unchecked Sendable { var active = true }
+
     /// Held while a picture is handed over, so none comes after `release`.
     private let handing = NSLock()
     private var callback: RTCVideoDecoderCallback?
+    /// Guards decode backpressure and recovery state; never held across `callback` or VideoToolbox calls.
+    private let state = NSLock()
     private var isBroken = false
+    private var inWork = 0
+    private var generation: UInt64 = 0
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
     /// What a decoder has to know before the first picture, as it came.
@@ -32,6 +39,7 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
     func release() -> Int {
         handing.withLock { callback = nil }
         end()
+        state.withLock { isBroken = false }
         known = []
         return 0
     }
@@ -40,12 +48,24 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
         guard let session else { return }
         VTDecompressionSessionWaitForAsynchronousFrames(session)
         VTDecompressionSessionInvalidate(session)
+        state.withLock {
+            generation &+= 1
+            inWork = 0
+        }
         (self.session, format) = (nil, nil)
     }
 
     /// Not 0: WebRTC asks for a key picture.
     func decode(_ image: RTCEncodedImage, missingFrames: Bool, codecSpecificInfo info: (any RTCCodecSpecificInfo)?, renderTimeMs: Int64) -> Int {
-        if handing.withLock({ defer { isBroken = false }; return isBroken }), image.frameType != .videoFrameKey { return -1 }
+        let isKey = image.frameType == .videoFrameKey
+        let blocked = state.withLock { () -> Bool in
+            if inWork >= Self.mostInWork {
+                isBroken = true
+                return true
+            }
+            return isBroken && !isKey
+        }
+        if blocked { return -1 }
         let parts = Self.parts(of: image.buffer), news = parts.filter { (32...34).contains(Self.kind($0)) }
         if !news.isEmpty, news != known {
             end()
@@ -54,16 +74,37 @@ private final class HEVCDecoder: NSObject, RTCVideoDecoder, @unchecked Sendable 
         if session == nil, !start() { return -1 }
         guard let session, let format, let sample = Self.sample(parts.filter { !(32...34).contains(Self.kind($0)) }, format) else { return -1 }
         let (stamp, at, rotation) = (Int32(bitPattern: image.timeStamp), image.captureTimeMs * 1_000_000, image.rotation)
+        let slot = Slot()
+        let ticket = state.withLock { () -> UInt64 in
+            inWork += 1
+            if isKey { isBroken = false }
+            return generation
+        }
+        let finish: @Sendable (Bool) -> Void = { [weak self] failed in
+            guard let self else { return }
+            self.state.withLock {
+                if failed { self.isBroken = true }
+                guard slot.active else { return }
+                slot.active = false
+                if self.generation == ticket, self.inWork > 0 { self.inWork -= 1 }
+            }
+        }
         let error = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression, ._1xRealTimePlayback], infoFlagsOut: nil) { [weak self] error, _, picture, _, _ in
             guard let self else { return }
-            handing.withLock {
-                guard error == noErr, let picture else { return self.isBroken = true }
+            var failed = false
+            defer { finish(failed) }
+            self.handing.withLock {
+                guard error == noErr, let picture else { failed = true; return }
                 let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: picture), rotation: rotation, timeStampNs: at)
                 frame.timeStamp = stamp
                 self.callback?(frame)
             }
         }
-        return error == noErr ? 0 : -1
+        if error != noErr {
+            finish(true)
+            return -1
+        }
+        return 0
     }
 
     private func start() -> Bool {
