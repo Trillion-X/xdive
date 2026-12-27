@@ -2131,9 +2131,11 @@ public final class ClientSession {
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         if scope != nil || stopped { overlay?.model.dropQuestions() }
-        MainActor.assumeIsolated {
-            overlay?.waitingForCursor[ObjectIdentifier(self)] = nil
-            for case let by? in previewIDs.keys { overlay?.cursors.withdraw(by) }
+        if let overlay {
+            MainActor.assumeIsolated {
+                overlay.waitingForCursor[ObjectIdentifier(self)] = nil
+                for case let by? in previewIDs.keys { overlay.cursors.withdraw(by) }
+            }
         }
         previewIDs.removeAll()
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
