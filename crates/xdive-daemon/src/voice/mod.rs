@@ -1983,6 +1983,11 @@ mod voice_stack_tests {
         let elsewhere = row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:10/v1" }));
         assert!(rt.register_custom_voice_engine(&elsewhere, false).is_err(), "an AI can't put its own server in the place of this one");
         assert!(rt.register_custom_voice_engine(&elsewhere, true).is_err(), "and nobody gives this one another address, or its key would go there");
+        for like in ["MINE", "my_own", "my-own"] {
+            let row = row(json!({ "kind": "maker", "id": like, "base_url": "https://other.example.com/v1", "has_key": true }));
+            assert_eq!(rt.register_custom_voice_engine(&row, true).is_ok(), like == "my_own", "{like} leads to a key that is somebody else's");
+        }
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "remove": true, "id": "my_own" })), true).unwrap();
         merge_coordinator_config_at(&cfg_path, &row(json!({ "thinks_with": "mine:a", "thinks_with_name": "A" }))).unwrap();
         let away = row(json!({ "kind": "maker", "id": "mine", "remove": true }));
         assert!(rt.register_custom_voice_engine(&away, false).is_err(), "an AI can't take it away");

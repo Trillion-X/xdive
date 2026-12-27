@@ -10129,10 +10129,11 @@ mod unit_tests {
         let (dir, state) = make_isolated_peer_state("own-command");
         let script = dir.join("my harness.sh");
         let out = dir.join("out");
-        fs::write(&script, format!("#!/bin/sh\nprintf '%s|' \"$@\" \"$XDIVE_T1_API_KEY\" \"$XDIVE_T2_API_KEY\" > '{0}.part'\nmv '{0}.part' '{0}'\n", out.display())).unwrap();
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s|' \"$@\" \"$XDIVE_T1_API_KEY\" \"$XDIVE_T2_API_KEY\" \"$BYO_API_KEY_XDIVE_T3\" > '{0}.part'\nmv '{0}.part' '{0}'\n", out.display())).unwrap();
         fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         std::env::set_var("XDIVE_T1_API_KEY", "mine");
         std::env::set_var("XDIVE_T2_API_KEY", "someone-elses");
+        std::env::set_var("BYO_API_KEY_XDIVE_T3", "for-a-server-of-the-persons-own");
         let command = format!("'{}' --say \"two words\"", script.display());
         state
             .add_custom_adapter(&json!({ "id": "custom-mine", "name": "Mine", "harness_kind": "turn", "command": command, "api_key_env": "XDIVE_T1_API_KEY" }))
@@ -10149,7 +10150,7 @@ mod unit_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        assert_eq!(fs::read_to_string(&out).unwrap(), "--say|two words|hi there|mine||");
+        assert_eq!(fs::read_to_string(&out).unwrap(), "--say|two words|hi there|mine|||");
 
         // One with nothing to run can't be reached, and a pack from the internet can't bring a command.
         state.import_catalog_pack(&json!({ "pack_id": "p", "adapters": [{ "id": "from-pack", "harness_kind": "turn", "command": command }] })).unwrap();

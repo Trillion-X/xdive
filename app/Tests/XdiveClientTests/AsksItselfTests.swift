@@ -38,6 +38,15 @@ import WebKit
         }
     }
 
+    /// A key that is typed in this moment lands in the next window, and that one can be a password app's.
+    @Test func aWindowThatHasJustClosedHasTheKeysNoMore() throws {
+        let window = window(with: NSTextField(string: ""))
+        try #require(NSApp.keyWindow === window)
+        #expect(Executor(mode: .background).whoHasTheKeys() == getpid())
+        window.close()
+        #expect(Executor(mode: .background).whoHasTheKeys() != getpid())
+    }
+
     @Test func whenMainHasNoTimeNobodyWaitsLongAndNothingHappensLater() async throws {
         nonisolated(unsafe) var isDone = false
         let asks = Task.detached { () -> (String, Double) in

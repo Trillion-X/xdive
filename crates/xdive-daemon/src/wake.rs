@@ -2567,6 +2567,13 @@ pub fn next_spawn_id() -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn no_program_xdive_starts_gets_the_key_of_a_persons_server() {
+        std::env::set_var("BYO_API_KEY_XDIVE_T4", "for-xdive-alone");
+        let ran = run_subprocess_once(&["/usr/bin/env".to_string()], None, Duration::from_secs(10), None, None);
+        assert!(ran.stdout.contains("PATH=") && !ran.stdout.contains("BYO_API_KEY_XDIVE_T4"), "it stands in what the program was given");
+    }
+
     fn sample_rules() -> Value {
         json!({
             "routes": [

@@ -41,6 +41,14 @@ import Testing
         #expect(nothingHere.trouble == "Not on this Mac yet")
     }
 
+    @Test func behindARouterEachCompanyIsAskedForByItsName() throws {
+        let router = #"{"active":{},"this_mac":{"name":"Gemma"},"own":[],"makers":[{"id":"openrouter","name":"OpenRouter","company":"OpenRouter and the company it picks","models":[{"id":"google/a","name":"A","company":"OpenRouter and Google"},{"id":"openai/b","name":"B","company":"OpenRouter and OpenAI"}]}]}"#
+        let list = try JSONDecoder().decode(ThinksWith.self, from: Data(router.utf8))
+        let consent = Disclosure.Consent(accepted: ["OpenRouter and Google"])
+        #expect(list.asksFor("openrouter:google/a", consent) == nil)
+        #expect(list.asksFor("openrouter:openai/b", consent) == "OpenRouter and OpenAI")
+    }
+
     /// Nothing leaves this Mac before the person has said yes to who gets it. What runs here needs no question.
     @Test func whoeverGetsTheWordsIsAskedForOnce() throws {
         let list = try Self.list()

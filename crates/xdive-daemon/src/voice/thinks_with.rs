@@ -669,6 +669,19 @@ mod tests {
         assert!(asked.lock().unwrap().is_empty());
     }
 
+    /// A router hands the words on to another company with each model, and the person says yes to a company, not to "whoever it picks".
+    #[test]
+    fn behind_a_router_each_company_has_its_name() {
+        let own = std::env::temp_dir().join("xdive-nobody-has-servers.json");
+        let who = |pick: &str| picked(&json!({ "thinks_with": pick }), &own)["company"].as_str().unwrap_or_default().to_string();
+        assert_eq!(who("openrouter:google/gemini-3.1-flash-lite"), "OpenRouter and Google");
+        assert_eq!(who("openrouter:openai/gpt-5"), "OpenRouter and OpenAI");
+        assert_eq!(who("vercel:deepseek/deepseek-chat"), "Vercel and DeepSeek");
+        assert_eq!(who("openrouter:somebody-new/a"), "OpenRouter and somebody-new");
+        assert_eq!(who("openrouter:auto"), "OpenRouter and the company it picks");
+        assert_eq!(who("anthropic:claude-haiku-5-5"), "Anthropic");
+    }
+
     /// The address this computer has in its network is no address on this Mac to xdive, so it stands for another computer.
     #[test]
     fn a_persons_server_on_another_computer_answers_or_xdive_says_that_it_does_not() {
