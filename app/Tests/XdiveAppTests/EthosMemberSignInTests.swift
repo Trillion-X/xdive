@@ -53,6 +53,7 @@ private final class FakeEthosServer: @unchecked Sendable {
     deinit { stop() }
     func stop() { if lock.withLock({ let ok = !stopped; stopped = true; return ok }) { Darwin.close(listenFD) } }
     func setPassBehavior(_ b: PassBehavior) { lock.withLock { passBehavior = b; passCalls = 0 } }
+    var requests: Int { lock.withLock { passCalls } }
     func setFailRefresh(_ v: Bool) { lock.withLock { failRefresh = v } }
 
     func simulateBrowserApprove(authorizeURL: URL, denyError: String? = nil) throws -> URL {
@@ -239,6 +240,132 @@ private func approvingOpener(server: FakeEthosServer, record: @escaping @MainAct
 
 @Suite(.serialized) struct EthosMemberSignInTests {
 
+    @MainActor @Test func onlyTheExpectedCallbackCanFinishSignIn() async throws {
+        let server = try FakeEthosServer(); defer { server.stop() }
+        let (defaults, suite) = makeIsolatedDefaults("callback"); defer { defaults.removePersistentDomain(forName: suite) }
+        var statuses = [Int]()
+        let auth = EthosAuthController(origin: server.origin, keys: TestKeyBox().store, defaults: defaults, openBrowser: { url in
+            Task { @MainActor in
+                let good = try server.simulateBrowserApprove(authorizeURL: url)
+                var callback = try #require(URLComponents(url: good, resolvingAgainstBaseURL: false))
+                let state = try #require(callback.queryItems?.first(where: { $0.name == "state" })?.value)
+                let session = URLSession(configuration: .ephemeral)
+                for query in ["error=not_a_member", "state=wrong&error=not_a_member", "state=wrong&code=no",
+                              "state=\(state)", "state=\(state)&state=wrong&code=no", "state=\(state)&code=no&error=denied"] {
+                    callback.query = query
+                    let url = try #require(callback.url)
+                    let (_, response) = try await session.data(from: url)
+                    statuses.append((response as? HTTPURLResponse)?.statusCode ?? 0)
+                }
+                _ = try await session.data(from: good)
+            }
+            return true
+        }, activateApp: {}, browserTimeout: 5)
+        #expect(await auth.signIn())
+        #expect(statuses == Array(repeating: 400, count: 6))
+        #expect((auth.session.configuration.urlCache?.diskCapacity ?? 0) == 0)
+        #expect(auth.session.configuration.httpCookieStorage !== HTTPCookieStorage.shared)
+        #expect(server.requests == 1)
+    }
+
+    @MainActor @Test func membershipIsIndependentOfTheRoom() async throws {
+        let server = try FakeEthosServer(); defer { server.stop() }
+        let (defaults, suite) = makeIsolatedDefaults("independent"); defer { defaults.removePersistentDomain(forName: suite) }
+        let auth = EthosAuthController(origin: server.origin, keys: TestKeyBox().store, defaults: defaults,
+                                       openBrowser: approvingOpener(server: server), activateApp: {}, browserTimeout: 5)
+        var changes = [String]()
+        var alreadyOpen = false
+        let share = LiveSurfaceShareController(ethosAuth: auth, transport: { p in
+            let op = p["op"] as? String ?? ""
+            if op == "surface_list" {
+                #expect(p["status_only"] as? Bool == true)
+                return ["active": alreadyOpen]
+            }
+            #expect(p["custom_origin"] as? String == "https://relay.test")
+            #expect(p["room_pass"] == nil && p["signal_url"] == nil)
+            changes.append(op)
+            return ["room_id": "ready", "reach_scope": "global", "public_url": "https://relay.test/r/ready#t=a&k=b"]
+        }, defaults: defaults)
+        #expect(await auth.signIn())
+        #expect(changes.isEmpty)
+        auth.signOut()
+        share.isBusy = true
+        #expect(await auth.signIn(hostActor: share.ethosHostActorID))
+        share.isBusy = false
+        auth.signOut()
+        share.selectedScopeID = "window"
+        #expect(await auth.signIn(hostActor: share.ethosHostActorID))
+        #expect(server.requests == 3 && changes.isEmpty)
+        auth.signOut()
+        share.selectedScopeID = "entire_screen"
+        share.ownServer = "relay.test"
+        #expect(await auth.signIn(hostActor: share.ethosHostActorID))
+        #expect(server.requests == 4 && changes == ["surface_share"])
+        let link = share.shareLink
+        for handedOut in [false, true] {
+            if handedOut { share.linkHandedOut() }
+            auth.signOut()
+            #expect(await auth.signIn(hostActor: share.ethosHostActorID))
+            #expect(share.shareLink == link && share.isLive == handedOut)
+            #expect(changes == ["surface_share"])
+        }
+        #expect(server.requests == 6)
+        alreadyOpen = true
+        share.roomID = nil
+        share.isSharing = false
+        auth.signOut()
+        #expect(await auth.signIn(hostActor: share.ethosHostActorID))
+        #expect(server.requests == 7 && changes == ["surface_share"])
+    }
+
+    @MainActor @Test func theServerAndPrivacyHelpMatchTheRoom() {
+        let member = EthosMemberState.member(confirmedAt: nil)
+        for state in [member, .signedOut, .sessionExpired] {
+            for settings in [true, false] {
+                #expect(state.line(usesOwnServer: true, settings: settings).contains("your own server"))
+            }
+        }
+        #expect(member.line(usesOwnServer: false, settings: true).contains("ethös"))
+        #expect(LiveShareHelp.ownServer.summary?.contains("ethös") == true)
+        let privacy = LiveShareHelp.membership.summary ?? ""
+        for word in ["who", "when", "invitations", "picture"] { #expect(privacy.contains(word)) }
+    }
+
+    @MainActor @Test func temporaryFailuresKeepTheCardAndRetryWithoutTheBrowser() async throws {
+        let server = try FakeEthosServer(); defer { server.stop() }
+        let (defaults, suite) = makeIsolatedDefaults("retry"); defer { defaults.removePersistentDomain(forName: suite) }
+        var opens = 0
+        let state = AppState(store: defaults)
+        let auth = EthosAuthController(origin: server.origin, keys: TestKeyBox().store, defaults: defaults,
+                                       openBrowser: approvingOpener(server: server) { _ in opens += 1 }, activateApp: {}, browserTimeout: 5)
+        state.ethosAuth = auth
+        #expect(await auth.signIn())
+        for failure in [FakeEthosServer.PassBehavior.serverDown, .tooMany] {
+            server.setPassBehavior(failure)
+            #expect(await auth.requestRoomPass(hostActor: "host") == nil)
+            let card = HoloMembershipCardModel.build(from: state, store: defaults)
+            #expect(card.isConfirmedMember && card.memberName == auth.memberName)
+            #expect(auth.state.actionTitle == "Try again")
+            server.setPassBehavior(.member(server: "https://relay.test", name: nil))
+            runEthosStateAction(auth)
+            for _ in 0..<100 where !auth.state.isConfirmedMember { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(auth.state.isConfirmedMember && opens == 1 && server.requests == 1)
+        }
+    }
+
+    @MainActor @Test func aRoomPassRefusalExplainsWhyTheInviteCannotBeSent() async {
+        let share = LiveSurfaceShareController(ethosAuth: .preview(state: .signedOut), transport: { _ in
+            ["room_id": "local", "reach_scope": "loopback", "allow_default_copy_link": false, "room_pass_needed": true,
+             "invites": ["link": ["join_url": "xdive-local://this-mac-only/r/local"]]]
+        })
+        #expect(await share.startSharing(linkOnly: true))
+        #expect(share.isLoopbackRefused && share.shareLink == nil)
+        #expect(share.plainReachStatus.contains("ethös") && share.plainReachStatus.contains("server"))
+        #expect(!share.refusal.contains("internet"))
+        share.linkHandedOut()
+        #expect(!share.isLive)
+    }
+
     // 1. One press, browser opens, allow, xDive returns to front, room opens on ethös, name & sign-in persist after restart.
     @MainActor @Test func point1SignInBringsAppForwardOpensRoomOnEthosAndSurvivesRestart() async throws {
         let server = try FakeEthosServer(); defer { server.stop() }
@@ -261,6 +388,7 @@ private func approvingOpener(server: FakeEthosServer, record: @escaping @MainAct
 
         #expect(await auth.signIn(hostActor: share.ethosHostActorID))
         #expect(opened.count == 1 && activated == 1)
+        #expect(server.requests == 1)
         #expect(auth.state.isConfirmedMember && auth.memberName == "Ana")
         #expect(share.isSharing && share.shareLink == "https://join.ethos.test/r/room-ethos-live#t=cap1&k=key1")
         let sent = try #require(payloads.last)
@@ -304,6 +432,10 @@ private func approvingOpener(server: FakeEthosServer, record: @escaping @MainAct
         #expect(lastPayload["room_pass"] == nil && lastPayload["preferred_route_id"] as? String == "loopback_this_mac_only")
         #expect(share.isSharing)
 
+        #expect(!auth.hasSavedCredentials)
+        for account in EthosMemberAuth.allKeychainAccounts { #expect(box.read(account) == nil) }
+        _ = await share.ensureShareLink()
+        #expect(server.requests == 1)
         runEthosStateAction(auth)
         #expect(openedURLs.last == server.origin)
     }

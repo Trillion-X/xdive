@@ -2961,6 +2961,7 @@ struct InviteHoverPopoverView: View {
                 EthosInviteLine(
                     auth: surfaceShare.ethosAuth,
                     hostActor: surfaceShare.ethosHostActorID,
+                    usesOwnServer: surfaceShare.usesOwnServer,
                     staticSnapshot: staticSnapshot
                 )
             }
@@ -2986,10 +2987,18 @@ struct InviteHoverPopoverView: View {
                         ScreenOpener.open("screen:xdive/share-qr-popover") { ShareQRCodePopoverContent(link: link) }
                     }
                 }
-                .disabled(link.isEmpty)
+                .disabled(link.isEmpty || surfaceShare.isLoopbackRefused)
+                if surfaceShare.isLoopbackRefused {
+                    Text(surfaceShare.refusal).font(T.caption).foregroundStyle(P.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ScreenLookMenuRow(label: "Try again", symbol: "arrow.clockwise") {
+                        Task { await surfaceShare.retryConnection() }
+                    }
+                }
                 EthosInviteLine(
                     auth: surfaceShare.ethosAuth,
                     hostActor: surfaceShare.ethosHostActorID,
+                    usesOwnServer: surfaceShare.usesOwnServer,
                     staticSnapshot: staticSnapshot
                 )
             }

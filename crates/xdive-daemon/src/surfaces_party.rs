@@ -756,6 +756,7 @@ struct SharedSurfaceRoom {
     host_url: String,
     public_url: Option<String>,
     remote_backed: bool,
+    room_pass_needed: bool,
     revoked: bool,
     /// When the passes to this room run out.
     ends_at_ms: i64,
@@ -1113,12 +1114,28 @@ impl SurfacesPartyStore {
         req: &Map<String, Value>,
         client: Option<&str>,
     ) -> Result<Value, DaemonError> {
+        let ai = client.filter(|_| is_an_ai(client));
+        let room_grant = || {
+            req.get("target_type").or_else(|| req.get("scope")).and_then(Value::as_str).map(str::trim) == Some("surface-room")
+                || req.get("grant").and_then(Value::as_str).is_some_and(|g| g.trim().starts_with("grant:surface-room:"))
+        };
         match op {
+            "surface_share" if ai.is_some() => Ok(json!({
+                "ok": false, "shared": false,
+                "message": "Ask the person to open Sharing in xDive. Use xdive_surface_publish for your own work in their room."
+            })),
+            "share_grant" | "share_revoke" if ai.is_some() && room_grant() => Err(DaemonError::Forbidden(
+                "Only the person changes who may join their room.".into(),
+            )),
+            "surface_stop" | "surface_revoke" | "surface_join" | "surface_acl"
+                if ai.is_some() => Err(DaemonError::Forbidden("Only the person controls their room and its invitations in xDive.".into())),
+            "surface_list" if ai.is_some() || req.get("status_only") == Some(&Value::Bool(true)) => self.shared_surfaces(req),
+            "surface_routes" if ai.is_some() => Err(DaemonError::Forbidden("Only the person chooses a server in xDive.".into())),
             "surface_share" => self.op_surface_share(state, req),
             "surface_list" => self.op_surface_list(req),
             "surface_routes" => self.op_surface_routes(req),
             "surface_stop" | "surface_revoke" => self.op_surface_stop(req),
-            "surface_publish" => self.op_surface_publish(state, req),
+            "surface_publish" => self.op_surface_publish(state, req, ai),
             "surface_join" => self.op_surface_join(req),
             "surface_acl" => self.op_surface_acl(req),
             "surface_draw" => self.op_surface_draw(state, req, client),
@@ -1206,7 +1223,9 @@ impl SurfacesPartyStore {
             .collect();
         routes.sort_by_key(|r| r.get("priority").and_then(|v| v.as_i64()).unwrap_or(999));
         // Whoever names a server of their own means that one. When it doesn't answer, no other takes its place.
-        if custom_origin.is_some_and(|own| !own.trim().is_empty()) {
+        if preferred_route_id.map(str::trim) == Some("loopback_this_mac_only") {
+            routes.clear();
+        } else if custom_origin.is_some_and(|own| !own.trim().is_empty()) {
             routes.retain(|r| r.get("user_editable_origin").and_then(|v| v.as_bool()).unwrap_or(false));
         }
 
@@ -1541,12 +1560,13 @@ impl SurfacesPartyStore {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let local_only = preferred_route_id == Some("loopback_this_mac_only");
         let explicit_signal_url = req
             .get("signal_url")
             .or_else(|| req.get("public_url"))
             .and_then(|v| v.as_str())
             .map(|s| s.trim().trim_end_matches('/').to_string())
-            .filter(|s| !s.is_empty());
+            .filter(|s| !local_only && !s.is_empty());
         // Short-lived signed pass from ethös: forwarded only to POST /rooms, never logged, stored, or echoed back.
         let room_pass = req
             .get("room_pass")
@@ -1562,8 +1582,7 @@ impl SurfacesPartyStore {
         let spawn_local_requested = req
             .get("spawn_local_signal")
             .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-            || preferred_route_id == Some("loopback_this_mac_only");
+            .unwrap_or(false) && !local_only;
 
         // The relay gives passes for a day at most, and for two hours when nobody says.
         let ttl_seconds = req.get("ttl_seconds").and_then(|v| v.as_u64()).unwrap_or(MAX_SHARE_SECONDS).clamp(60, MAX_SHARE_SECONDS);
@@ -1814,6 +1833,7 @@ impl SurfacesPartyStore {
                     host_url: host_url.clone(),
                     public_url: public_url.clone(),
                     remote_backed,
+                    room_pass_needed,
                     revoked: false,
                     ends_at_ms,
                     invites,
@@ -1832,7 +1852,7 @@ impl SurfacesPartyStore {
             if let Some(arr) = req.get("surfaces").and_then(|v| v.as_array()) {
                 for s in arr {
                     if let Some(obj) = s.as_object() {
-                        let surf = publish_surface_locked(&mut g, obj, Some(&room_id))?;
+                        let surf = publish_surface_locked(&mut g, obj, Some(&room_id), None)?;
                         let val = serde_json::to_value(&surf).unwrap_or(Value::Null);
                         surfaces_to_publish_remote.push(val.clone());
                         published.push(val);
@@ -1921,6 +1941,17 @@ impl SurfacesPartyStore {
         }))
     }
 
+    /// A program can see what it can draw on without getting a key or asking a server.
+    pub(crate) fn shared_surfaces(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let g = self.inner.lock().map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".into()))?;
+        let room = resolve_room_id_locked(&g, req).and_then(|id| g.rooms.get(&id));
+        let Some(room) = room.filter(|r| !r.revoked && r.ends_at_ms > now_epoch_ms()) else {
+            return Ok(json!({"active":false, "surfaces":[]}));
+        };
+        Ok(json!({"active":true, "room_id":room.room_id, "reach_scope":room.reach_scope,
+                  "surfaces":room.surfaces.values().collect::<Vec<_>>()}))
+    }
+
     fn op_surface_list(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let preferred_route_id = req
             .get("preferred_route_id")
@@ -1946,7 +1977,8 @@ impl SurfacesPartyStore {
             (over.collect(), resolve_room_id_locked(&g, req).and_then(|id| g.rooms.get(&id).cloned()))
         };
         // The relay forgets its rooms when it restarts. A link to one is dead, so it is not handed out.
-        if let Some(room) = asked.filter(|r| r.remote_backed && !over.contains(&r.room_id)) {
+        if let Some(room) = asked.filter(|r| r.remote_backed && !over.contains(&r.room_id)
+            && preferred_route_id.map(str::trim) != Some("loopback_this_mac_only")) {
             let url = format!("{}/rooms/{}/snapshot", room.signal_url.trim_end_matches('/'), room.room_id);
             if let Ok((404 | 410, _)) = http_json_request("GET", &url, Some(&room.host_token), None, 1_500) {
                 over.push(room.room_id);
@@ -2021,6 +2053,7 @@ impl SurfacesPartyStore {
             "revoked": room.revoked,
             "ends_at_ms": room.ends_at_ms,
             "remote_backed": room.remote_backed,
+            "room_pass_needed": room.room_pass_needed,
             "host_url": room.host_url,
             "host_token": room.host_token,
             "e2ee_key": room.e2ee_key,
@@ -2277,6 +2310,7 @@ impl SurfacesPartyStore {
         &self,
         state: &DaemonState,
         req: &Map<String, Value>,
+        ai: Option<&str>,
     ) -> Result<Value, DaemonError> {
         let (surf, remote_pub) = {
             let mut g = self
@@ -2284,7 +2318,7 @@ impl SurfacesPartyStore {
                 .lock()
                 .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
             let target_room_id = resolve_room_id_locked(&g, req);
-            let surf = publish_surface_locked(&mut g, req, target_room_id.as_deref())?;
+            let surf = publish_surface_locked(&mut g, req, target_room_id.as_deref(), ai)?;
             let remote_info = target_room_id
                 .as_deref()
                 .and_then(|id| g.rooms.get(id))
@@ -2403,7 +2437,7 @@ impl SurfacesPartyStore {
                 ),
                 None => {
                     return Err(DaemonError::BadRequest(
-                        "no active shared surface room; call surface_share first".to_string(),
+                        "Ask the person to open a room in xDive first.".to_string(),
                     ));
                 }
             }
@@ -2527,7 +2561,7 @@ impl SurfacesPartyStore {
             .and_then(|v| v.as_str())
             .unwrap_or("draw")
             .to_ascii_lowercase();
-        let is_owner = req.get("is_owner").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_owner = !is_an_ai(client) && req.get("is_owner").and_then(|v| v.as_bool()).unwrap_or(false);
         let draw_kind = req
             .get("draw_kind")
             .or_else(|| req.get("kind"))
@@ -2545,7 +2579,7 @@ impl SurfacesPartyStore {
             let target_room_id = resolve_room_id_locked(&g, req);
             let Some(ref room) = target_room_id.as_deref().and_then(|id| g.rooms.get(id)) else {
                 return Err(DaemonError::BadRequest(
-                    "no active shared surface room; call surface_share first".to_string(),
+                    "Ask the person to open a room in xDive first.".to_string(),
                 ));
             };
             let sid = req
@@ -2566,7 +2600,7 @@ impl SurfacesPartyStore {
         };
         let Some(bridge) = bridge else {
             return Err(DaemonError::BadRequest(
-                "no active shared surface room; call surface_share first".to_string(),
+                "Ask the person to open a room in xDive first.".to_string(),
             ));
         };
 
@@ -3961,13 +3995,14 @@ fn publish_surface_locked(
     g: &mut SurfacesPartyInner,
     spec: &Map<String, Value>,
     room_id_override: Option<&str>,
+    ai: Option<&str>,
 ) -> Result<PublishedSurface, DaemonError> {
     let resolved_id = room_id_override
         .map(String::from)
         .or_else(|| resolve_room_id_locked(g, spec));
     let Some(ref mut room) = resolved_id.and_then(|id| g.rooms.get_mut(&id)) else {
         return Err(DaemonError::BadRequest(
-            "no active shared surface room; call surface_share first".to_string(),
+            "Ask the person to open a room in xDive first.".to_string(),
         ));
     };
     let surface_id = spec
@@ -4008,11 +4043,18 @@ fn publish_surface_locked(
         .and_then(|v| v.as_str())
         .unwrap_or("draw")
         .to_string();
-    let owner_actor = spec
-        .get("owner_actor")
-        .and_then(|v| v.as_str())
-        .map(String::from)
-        .unwrap_or_else(|| room.host_actor.clone());
+    // Publishing describes a surface for drawing. Only the app starts capture.
+    let owner_actor = if let Some(ai) = ai {
+        if room.surfaces.get(&surface_id).is_some_and(|old| old.owner_actor != ai)
+            || spec.get("owner_actor").is_some_and(|owner| owner != ai)
+            || spec.contains_key("layer_path") || spec.contains_key("provider_id")
+        {
+            return Err(DaemonError::Forbidden("Publish only your own surface.".into()));
+        }
+        ai.to_string()
+    } else {
+        spec.get("owner_actor").and_then(Value::as_str).unwrap_or(&room.host_actor).to_string()
+    };
     let layer_path = spec
         .get("layer_path")
         .and_then(|v| v.as_str())
@@ -4774,6 +4816,62 @@ mod tests {
         assert_eq!(global.reach_scope, "global");
         assert!(global.allow_default_copy_link);
         assert!(global.allowed_for_remote);
+    }
+
+    #[test]
+    fn this_mac_only_never_contacts_a_server() {
+        let dir = temp_test_dir("local");
+        let state = test_state(&dir);
+        let store = SurfacesPartyStore::with_test_transports_and_probe(
+            &dir, &[], json!({"routes": [{"id":"relay", "origin":"https://relay.test", "user_editable_origin":true}]}),
+            Arc::new(|_, _, _| panic!("This Mac only must not probe a server")),
+        );
+        let req = json!({"preferred_route_id":"loopback_this_mac_only", "custom_origin":"https://relay.test",
+                         "signal_url":"http://127.0.0.1:9", "force_probe":true});
+        for op in ["surface_routes", "surface_share", "surface_list"] {
+            let answer = store.dispatch_surface_op(&state, op, req.as_object().unwrap(), None).unwrap();
+            assert_eq!(answer["reach_scope"], "loopback");
+            assert_eq!(answer["allow_default_copy_link"], false);
+            assert!(answer["signal_url"].as_str().unwrap_or_default().is_empty());
+            assert!(answer["public_url"].is_null());
+        }
+    }
+
+    #[test]
+    fn only_the_app_controls_a_room_and_each_ai_publishes_its_own_work() {
+        let dir = temp_test_dir("room-owner");
+        let state = test_state(&dir);
+        let store = SurfacesPartyStore::with_test_transports_and_probe(
+            &dir, &[], json!({"routes":[]}), Arc::new(|_, _, _| panic!("no relay here")),
+        );
+        let ask = |op, body: Value, who| store.dispatch_surface_op(&state, op, body.as_object().unwrap(), who);
+        let ai = Some("mcp_writer");
+        let request = json!({"room_id":"new", "signal_url":"http://127.0.0.1:9", "host_actor":"person"});
+        let refused = ask("surface_share", request.clone(), ai);
+        assert!(refused.is_err() || refused.unwrap()["ok"] == false);
+        assert_eq!(ask("surface_list", json!({}), None).unwrap()["active"], false);
+        let room = ask("surface_share", json!({"room_id":"here","surfaces":[{"surface_id":"display"}]}), None).unwrap();
+        for op in ["surface_stop", "surface_revoke", "surface_join", "surface_acl"] {
+            assert!(ask(op, json!({"actor_id":"guest","acl_mode":"control"}), ai).is_err(), "{op}");
+        }
+        for op in ["share_grant", "share_revoke"] {
+            assert!(ask(op, json!({"target_type":"surface-room", "target_id":"here"}), ai).is_err());
+        }
+        let refused = ask("surface_share", request, ai);
+        assert!(refused.is_err() || refused.unwrap()["ok"] == false);
+        let list = ask("surface_list", json!({}), ai).unwrap();
+        assert_eq!(list["room_id"], "here");
+        for key in ["host_token","host_url","public_url","e2ee_key","invites"] {
+            assert!(list[key].is_null(), "{key}");
+        }
+        assert!(ask("surface_publish", json!({"surface_id":"display","owner_actor":"person"}), ai).is_err());
+        let own = json!({"surface_id":"draft", "surface_kind":"window"});
+        assert_eq!(ask("surface_publish", own.clone(), ai).unwrap()["owner_actor"], "mcp_writer");
+        assert!(ask("surface_publish", own, Some("mcp_reader")).is_err());
+        let still = ask("surface_list", json!({}), None).unwrap();
+        assert_eq!(still["room_id"], room["room_id"]);
+        assert_eq!(still["e2ee_key"], room["e2ee_key"]);
+        assert_eq!(still["surfaces"].as_array().unwrap().len(), 2);
     }
 
     #[test]
@@ -5742,6 +5840,8 @@ mod tests {
         let refused_reply = store.dispatch_surface_op(&state, "surface_share", &req_without_pass, None).unwrap();
         assert_eq!(refused_reply["room_pass_needed"], true, "refused reply: {refused_reply}");
         assert_eq!(refused_reply["reach_scope"], "loopback");
+        let listed = store.dispatch_surface_op(&state, "surface_list", &Map::new(), None).unwrap();
+        assert_eq!(listed["room_pass_needed"], true);
 
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();

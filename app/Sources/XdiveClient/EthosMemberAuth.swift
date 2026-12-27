@@ -49,6 +49,17 @@ public enum EthosMemberState: Equatable, Sendable {
         }
     }
 
+    public func line(usesOwnServer: Bool, settings: Bool = false) -> String {
+        if usesOwnServer {
+            switch self {
+            case .member: return "Membership confirmed. Rooms use your own server."
+            case .signedOut, .sessionExpired: return "Rooms use your own server. Sign in to see your membership card."
+            default: break
+            }
+        }
+        return settings ? settingsSubtitle : inviteLine
+    }
+
     public var settingsSubtitle: String {
         switch self {
         case .waitingForBrowser: return "Allow xDive in your browser to finish signing in."
@@ -63,8 +74,7 @@ public enum EthosMemberState: Equatable, Sendable {
         case .waitingForBrowser: return "Cancel"
         case .member: return "Sign out"
         case .notAMember: return "See what ethös is"
-        case .offline, .browserClosed: return "Try again"
-        case .tooMany: return nil
+        case .offline, .browserClosed, .tooMany: return "Try again"
         }
     }
 
@@ -171,7 +181,7 @@ public enum EthosMemberAuth {
 
 // MARK: - Loopback OAuth Callback Listener (`http://127.0.0.1:<port>/callback`)
 
-private enum LoopbackOAuthResult: Sendable { case code(String, state: String), denied(String), closed }
+private enum LoopbackOAuthResult: Sendable { case code(String), denied(String), closed }
 
 private final class LoopbackOAuthServer: @unchecked Sendable {
     private let listenFD: Int32
@@ -203,7 +213,7 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
     func cancel() { lock.withLock { cancelled = true }; closeSocket() }
     private func closeSocket() { if lock.withLock({ let ok = !closedFD; closedFD = true; return ok }) { Darwin.close(listenFD) } }
 
-    func waitForCallback(timeout: TimeInterval) async -> LoopbackOAuthResult {
+    func waitForCallback(state: String, timeout: TimeInterval) async -> LoopbackOAuthResult {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 let deadline = Date().addingTimeInterval(max(0.05, timeout))
@@ -216,7 +226,7 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
                     let cfd = withUnsafeMutablePointer(to: &caddr) {
                         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.accept(self.listenFD, $0, &clen) }
                     }
-                    if cfd >= 0, let parsed = self.handleClient(cfd) { result = parsed; break }
+                    if cfd >= 0, let parsed = self.handleClient(cfd, state: state) { result = parsed; break }
                 }
                 self.closeSocket()
                 cont.resume(returning: result)
@@ -224,7 +234,7 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
         }
     }
 
-    private func handleClient(_ fd: Int32) -> LoopbackOAuthResult? {
+    private func handleClient(_ fd: Int32, state: String) -> LoopbackOAuthResult? {
         defer { Darwin.close(fd) }
         var tv = timeval(tv_sec: 2, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -238,20 +248,23 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
             return nil
         }
         guard comps.path == "/callback" else {
-            send(fd, status: "404 Not Found", title: "Not found", message: "")
+            send(fd, status: "400 Bad Request", title: "xDive", message: "Return to the tab where you started signing in.")
             return nil
         }
-        let q = Dictionary((comps.queryItems ?? []).compactMap { i in i.value.map { (i.name, $0) } }, uniquingKeysWith: { a, _ in a })
-        if let err = q["error"], !err.isEmpty {
+        let items = comps.queryItems ?? []
+        let states = items.filter { $0.name == "state" }
+        let results = items.filter { $0.name == "code" || $0.name == "error" }
+        guard states.count == 1, states[0].value == state,
+              results.count == 1, let value = results[0].value, !value.isEmpty else {
+            send(fd, status: "400 Bad Request", title: "xDive", message: "Return to the tab where you started signing in.")
+            return nil
+        }
+        if results[0].name == "error" {
             send(fd, status: "200 OK", title: "No problem.", message: "You can close this tab. xDive stays free on your Mac.")
-            return .denied(err)
+            return .denied(value)
         }
-        if let code = q["code"], !code.isEmpty, let state = q["state"], !state.isEmpty {
-            send(fd, status: "200 OK", title: "You're signed in.", message: "You can close this tab and return to xDive.")
-            return .code(code, state: state)
-        }
-        send(fd, status: "400 Bad Request", title: "xDive", message: "You can close this tab and return to xDive.")
-        return .closed
+        send(fd, status: "200 OK", title: "Return to xDive", message: "You can close this tab.")
+        return .code(value)
     }
 
     private func send(_ fd: Int32, status: String, title: String, message: String) {
@@ -282,12 +295,19 @@ public final class EthosAuthController: ObservableObject {
     /// Confirmed display name from ethös (never an email, never invented locally).
     @Published public private(set) var memberName: String?
     @Published public private(set) var prefersLocalFallback = false
-    public var onSignedIn: (@MainActor () async -> Void)?
+    public var onSignedIn: (@MainActor (String, EthosRoomPass?) async -> Void)?
+
+    /// A temporary failure to get a pass says nothing about the last confirmed membership.
+    public var membership: EthosMemberState {
+        guard state == .offline || state == .tooMany else { return state }
+        let ts = defaults.double(forKey: Self.confirmedAtKey)
+        return ts > 0 && hasSavedCredentials ? .member(confirmedAt: Date(timeIntervalSince1970: ts)) : state
+    }
 
     public let origin: URL
     private let keys: EthosMemberAuth.KeyStore
     private let defaults: UserDefaults
-    private let session: URLSession
+    let session: URLSession
     private let openBrowser: BrowserOpener
     private let activateApp: AppActivator
     private let browserTimeout: TimeInterval
@@ -300,7 +320,7 @@ public final class EthosAuthController: ObservableObject {
         origin: URL = EthosMemberAuth.defaultOrigin,
         keys: EthosMemberAuth.KeyStore = .init(),
         defaults: UserDefaults = .standard,
-        session: URLSession = .shared,
+        session: URLSession = URLSession(configuration: .ephemeral),
         openBrowser: @escaping BrowserOpener = { NSWorkspace.shared.open($0) },
         activateApp: @escaping AppActivator = { NSApp.activate(ignoringOtherApps: true) },
         browserTimeout: TimeInterval = 180
@@ -342,12 +362,15 @@ public final class EthosAuthController: ObservableObject {
     @discardableResult
     public func openAboutEthos() -> Bool { openBrowser(origin) }
 
-    /// One-press browser sign-in. Two presses at once: ignores the second while already waiting.
+    /// Only Invite and Sharing supply a host. The card checks membership on its own.
     @discardableResult
-    public func signIn(hostActor: String = "host") async -> Bool {
+    public func signIn(hostActor: String? = nil) async -> Bool {
         guard activeSignInTask == nil, state != .waitingForBrowser else { return false }
         let task = Task<Bool, Never> { @MainActor [weak self] in
-            guard let self else { return false }
+            guard let self, !Task.isCancelled else { return false }
+            if (self.state == .offline || self.state == .tooMany) && self.hasSavedCredentials {
+                return await self.confirmMembership(hostActor: hostActor)
+            }
             return await self.performSignIn(hostActor: hostActor)
         }
         activeSignInTask = task
@@ -386,23 +409,24 @@ public final class EthosAuthController: ObservableObject {
             return nil
         }
 
-        switch await postRoomPass(accessToken: access, hostActor: hostActor) {
+        var answer = await postRoomPass(accessToken: access, hostActor: hostActor)
+        guard !Task.isCancelled, keys.read(EthosMemberAuth.accessTokenAccount) == access else { return nil }
+        if case .signedOut = answer {
+            guard let refreshed = await refreshTokens() else {
+                if !Task.isCancelled && state != .offline && hasSavedCredentials {
+                    clearStoredCredentials(); prefersLocalFallback = true; state = .sessionExpired
+                }
+                return nil
+            }
+            answer = await postRoomPass(accessToken: refreshed, hostActor: hostActor)
+            guard !Task.isCancelled, keys.read(EthosMemberAuth.accessTokenAccount) == refreshed else { return nil }
+        }
+        switch answer {
         case .pass(let p): markMemberConfirmed(server: p.server, name: p.memberName); return p
         case .notAMember: markNotAMember(); return nil
         case .tooMany: state = .tooMany; return nil
         case .offline: state = .offline; return nil
-        case .signedOut:
-            guard let refreshed = await refreshTokens() else {
-                if state != .offline { clearStoredCredentials(); prefersLocalFallback = true; state = .sessionExpired }
-                return nil
-            }
-            switch await postRoomPass(accessToken: refreshed, hostActor: hostActor) {
-            case .pass(let p): markMemberConfirmed(server: p.server, name: p.memberName); return p
-            case .signedOut: clearStoredCredentials(); prefersLocalFallback = true; state = .sessionExpired; return nil
-            case .notAMember: markNotAMember(); return nil
-            case .tooMany: state = .tooMany; return nil
-            case .offline: state = .offline; return nil
-            }
+        case .signedOut: clearStoredCredentials(); prefersLocalFallback = true; state = .sessionExpired; return nil
         }
     }
 
@@ -412,7 +436,7 @@ public final class EthosAuthController: ObservableObject {
         let task = Task<String?, Never> { @MainActor [weak self] in await self?.performRefresh() }
         inFlightRefresh = task
         let value = await task.value
-        inFlightRefresh = nil
+        if inFlightRefresh == task { inFlightRefresh = nil }
         return value
     }
 
@@ -443,10 +467,21 @@ public final class EthosAuthController: ObservableObject {
         return (reg, auth, tok)
     }
 
-    private func performSignIn(hostActor: String) async -> Bool {
+    private func confirmMembership(hostActor: String?) async -> Bool {
+        let actor = EthosMemberAuth.validHostActor(hostActor ?? "host")
+        let pass = await requestRoomPass(hostActor: actor)
+        guard !Task.isCancelled else { return false }
+        if state == .waitingForBrowser { state = .offline }
+        if hostActor != nil, pass != nil || state == .notAMember {
+            await onSignedIn?(actor, pass)
+        }
+        return state.isConfirmedMember
+    }
+
+    private func performSignIn(hostActor: String?) async -> Bool {
         (prefersLocalFallback, state) = (false, .waitingForBrowser)
         guard let endpoints = await fetchDiscovery(), let server = try? LoopbackOAuthServer() else {
-            if state == .waitingForBrowser { state = .offline }
+            if !Task.isCancelled && state == .waitingForBrowser { state = .offline }
             return false
         }
         activeServer = server
@@ -459,7 +494,7 @@ public final class EthosAuthController: ObservableObject {
         ])
         guard let (rc, rdata) = await http("POST", endpoints.reg, headers: ["Content-Type": "application/json"], body: regBody),
               (200...299).contains(rc), let reg = try? JSONDecoder().decode(RegResp.self, from: rdata), !reg.client_id.isEmpty else {
-            if state == .waitingForBrowser { state = .offline }
+            if !Task.isCancelled && state == .waitingForBrowser { state = .offline }
             return false
         }
 
@@ -471,12 +506,13 @@ public final class EthosAuthController: ObservableObject {
             ("code_challenge", pkce.challenge), ("code_challenge_method", "S256"),
             ("scope", EthosMemberAuth.scope), ("resource", resource), ("state", oauthState),
         ].map(URLQueryItem.init)
+        guard !Task.isCancelled else { return false }
         guard let authURL = comps?.url, openBrowser(authURL) else {
             state = .browserClosed
             return false
         }
 
-        let callback = await server.waitForCallback(timeout: browserTimeout)
+        let callback = await server.waitForCallback(state: oauthState, timeout: browserTimeout)
         if Task.isCancelled { return false }
         switch callback {
         case .closed:
@@ -486,9 +522,8 @@ public final class EthosAuthController: ObservableObject {
             activateApp()
             if err == "not_a_member" { markNotAMember() } else { state = .browserClosed }
             return false
-        case .code(let code, let returnedState):
+        case .code(let code):
             activateApp()
-            guard returnedState == oauthState else { state = .browserClosed; return false }
             let form = EthosMemberAuth.formEncode([
                 ("grant_type", "authorization_code"), ("code", code), ("redirect_uri", server.redirectURI),
                 ("client_id", reg.client_id), ("code_verifier", pkce.verifier), ("resource", resource),
@@ -496,20 +531,20 @@ public final class EthosAuthController: ObservableObject {
             guard let (tc, tdata) = await http("POST", endpoints.tok, headers: ["Content-Type": "application/x-www-form-urlencoded"], body: form),
                   (200...299).contains(tc), let tokens = try? JSONDecoder().decode(TokenResp.self, from: tdata),
                   !tokens.access_token.isEmpty else {
-                if state == .waitingForBrowser { state = .offline }
+                if !Task.isCancelled && state == .waitingForBrowser { state = .offline }
                 return false
             }
+            guard !Task.isCancelled else { return false }
             let saved = keys.save(reg.client_id, EthosMemberAuth.clientIDAccount)
                 && keys.save(tokens.access_token, EthosMemberAuth.accessTokenAccount)
                 && keys.save(endpoints.tok.absoluteString, EthosMemberAuth.tokenEndpointAccount)
             if let r = tokens.refresh_token, !r.isEmpty { _ = keys.save(r, EthosMemberAuth.refreshTokenAccount) }
-            guard saved else { state = .offline; return false }
+            guard saved else { clearStoredCredentials(); state = .offline; return false }
             if let name = EthosMemberAuth.sanitizedMemberName(tokens.member_name ?? tokens.name) {
                 memberName = name
                 defaults.set(name, forKey: Self.memberNameKey)
             }
-            if let onSignedIn { await onSignedIn() } else { _ = await requestRoomPass(hostActor: hostActor) }
-            return state.isConfirmedMember
+            return await confirmMembership(hostActor: hostActor)
         }
     }
 
@@ -521,18 +556,22 @@ public final class EthosAuthController: ObservableObject {
            EthosMemberAuth.isAllowedEndpoint(u, forOrigin: origin) {
             tokenURL = u
         } else if let discovered = await fetchDiscovery() {
+            guard !Task.isCancelled else { return nil }
             tokenURL = discovered.tok
             _ = keys.save(tokenURL.absoluteString, EthosMemberAuth.tokenEndpointAccount)
         } else {
-            state = .offline; return nil
+            if !Task.isCancelled { state = .offline }
+            return nil
         }
         let form = EthosMemberAuth.formEncode([
             ("grant_type", "refresh_token"), ("refresh_token", refresh),
             ("client_id", clientID), ("resource", EthosMemberAuth.resourceURL(origin: origin).absoluteString),
         ])
         guard let (code, data) = await http("POST", tokenURL, headers: ["Content-Type": "application/x-www-form-urlencoded"], body: form) else {
-            state = .offline; return nil
+            if !Task.isCancelled { state = .offline }
+            return nil
         }
+        guard !Task.isCancelled else { return nil }
         if (200...299).contains(code), let t = try? JSONDecoder().decode(TokenResp.self, from: data), !t.access_token.isEmpty {
             _ = keys.save(t.access_token, EthosMemberAuth.accessTokenAccount)
             if let rotated = t.refresh_token, !rotated.isEmpty { _ = keys.save(rotated, EthosMemberAuth.refreshTokenAccount) }
@@ -573,7 +612,8 @@ public final class EthosAuthController: ObservableObject {
     }
 
     private func markNotAMember() {
-        for k in [Self.confirmedAtKey, Self.confirmedServerKey, Self.memberNameKey] { defaults.removeObject(forKey: k) }
+        inFlightRefresh?.cancel(); inFlightRefresh = nil
+        clearStoredCredentials()
         (confirmedServer, memberName, prefersLocalFallback, state) = (nil, nil, true, .notAMember)
     }
 
