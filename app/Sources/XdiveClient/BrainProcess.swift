@@ -34,10 +34,20 @@ public final class BrainProcess {
     private var owner: (token: String, host: String, port: Int, requested: Int)?
     /// Is the program on host:port a xdive brain? Replaced in tests.
     public var isXdiveBrain: (String, Int) -> Bool = { BrainProcess.probe(host: $0, port: $1) }
-    /// Does the service we started still say something? While it hangs, it runs on and holds its port. It answers this at once, whatever
-    /// else it does, so three times five seconds of silence are not a busy moment. Replaced in tests.
+    /// A busy reply comes after only 750 ms. Give our service the same recovery time as three silent checks.
     public var stillAnswers: (String, Int) -> Bool = { host, port in
-        (0..<3).contains { _ in BrainProcess.probe(host: host, port: port, timeout: 5) }
+        let deadline = ProcessInfo.processInfo.systemUptime + 15
+        var misses = 0
+        while misses < 3 {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { break }
+            switch BrainProcess.check(host: host, port: port, timeout: min(5, remaining)) {
+            case .healthy: return true
+            case .busy: misses = 0
+            case .other: misses += 1
+            }
+        }
+        return false
     }
     /// How many ports after the brain URL's port are tried when another
     /// program holds it (8766 to 8775 for the default 8765).
@@ -246,15 +256,16 @@ public final class BrainProcess {
         return (port + 1...min(port + count, 65535)).first(where: isFree)
     }
 
-    /// A xdive brain upgrades a WebSocket on any path and closes one on a
-    /// path other than /v1/session with 1008 "expected /v1/session"
-    /// (server/__init__.py `websocket`), before any session exists. So a
-    /// request to another path tells it apart from Docker Desktop, a web
-    /// server or any other program, without a session, keys or a frame.
-    /// Never through a proxy; `timeout` caps the whole check.
-    public static func probe(host: String, port: Int, timeout: TimeInterval = 1) -> Bool {
+    /// Both replies identify xDive before a session is opened or any keys are read.
+    public static func probe(host: String, port: Int, timeout: TimeInterval = 2) -> Bool {
+        check(host: host, port: port, timeout: timeout) != .other
+    }
+
+    private enum Reply { case healthy, busy, other }
+
+    private static func check(host: String, port: Int, timeout: TimeInterval) -> Reply {
         let h = host.contains(":") ? "[\(host)]" : host
-        guard let url = URL(string: "ws://\(h):\(port)/v1/xdive-probe") else { return false }
+        guard let url = URL(string: "ws://\(h):\(port)/v1/xdive-probe") else { return .other }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.connectionProxyDictionary = [:]
@@ -262,12 +273,17 @@ public final class BrainProcess {
         defer { session.invalidateAndCancel() }
         let task = session.webSocketTask(with: url)
         let lock = NSLock()
-        var answer = false
+        var answer = Reply.other
         let finished = DispatchSemaphore(value: 0)
         task.receive { _ in
             let reason = task.closeReason.map { String(decoding: $0, as: UTF8.self) }
-            let isBrain = task.closeCode.rawValue == 1008 && reason == "expected /v1/session"
-            lock.withLock { answer = isBrain }
+            lock.withLock {
+                switch (task.closeCode.rawValue, reason) {
+                case (1008, "expected /v1/session"): answer = .healthy
+                case (1013, "state unavailable"): answer = .busy
+                default: answer = .other
+                }
+            }
             finished.signal()
         }
         task.resume()
@@ -344,10 +360,16 @@ public final class BrainProcess {
     func stopNow() {
         guard let p = process else { return }
         if p.isRunning {
+            func waitForExit(seconds: Int) {
+                let deadline = DispatchTime.now() + .seconds(seconds)
+                while p.isRunning, DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+            }
             p.terminate()
-            let deadline = Date().addingTimeInterval(3)
-            while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            waitForExit(seconds: 3)
+            if p.isRunning {
+                kill(p.processIdentifier, SIGKILL)
+                waitForExit(seconds: 1)
+            }
         }
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil

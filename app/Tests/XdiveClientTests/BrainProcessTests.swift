@@ -129,6 +129,60 @@ import Testing
     }
 
 
+    /// A loopback service that replies to the app's real WebSocket check, then ignores a polite stop.
+    @Test func aBusyServiceKeepsItsPortUntilItHasTimeToRecover() throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("busy-\(UUID()).app")
+        let programs = app.appendingPathComponent("Contents/MacOS")
+        try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: app) }
+        let service = programs.appendingPathComponent("xdive-daemon")
+        try Data(#"""
+        #!/usr/bin/python3
+        import base64, hashlib, http.server, signal, struct, sys, time
+        class Probe(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def do_GET(self):
+                key = self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+                self.send_response_only(101, 'Switching Protocols')
+                self.send_header('Upgrade', 'websocket')
+                self.send_header('Connection', 'Upgrade')
+                self.send_header('Sec-WebSocket-Accept', base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+                self.end_headers()
+                code, reason = self.server.replies.pop(0) if self.server.replies else (1013, b'state unavailable')
+                if code == 1013: time.sleep(0.75)
+                self.close_connection = True
+                self.wfile.write(struct.pack('!BBH', 0x88, 2 + len(reason), code) + reason)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        server = http.server.HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Probe)
+        server.replies = [(1013, b'try later'), (1008, b'expected /v1/session')]
+        server.serve_forever()
+        """#.utf8).write(to: service)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: service.path)
+        let owner = BrainProcess(), visitor = BrainProcess(), port = freePort()
+        owner.bundlePath = app.path
+        owner.install = .init(python: nil, root: nil)
+        owner.logURL = app.appendingPathComponent("probe.log")
+        owner.baseEnvironment = ["XDIVE_WORKSPACE_DIR": app.path]
+        visitor.bundlePath = "/nonexistent/app"
+        visitor.install = .init(python: "/nonexistent/python", root: "/nonexistent")
+        defer { owner.stop(); visitor.stop() }
+        let host = "127.0.0.1"
+        try #require(owner.start(host: host, port: port, keys: [:]) == .started)
+        let child = try #require(owner.process)
+        #expect(!visitor.isXdiveBrain(host, port), "an unrelated 1013 does not identify our service")
+        #expect(owner.stillAnswers(host, port), "1008 means healthy")
+        var asked = false
+        #expect(ensure(visitor, port: port, keys: { asked = true; return [:] }) == .alreadyRunning)
+        #expect(!asked && !visitor.running)
+        let start = ProcessInfo.processInfo.systemUptime
+        #expect(!owner.stillAnswers(host, port))
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        #expect(elapsed >= 14 && elapsed < 18)
+        owner.stop()
+        #expect(!child.isRunning, "stop must wait even after a forced exit")
+        #expect(!BrainProcess.listening(host: host, port: port))
+    }
+
     /// A service that hangs still runs and still holds its port, so a new line to it leads nowhere for good.
     @Test func ourServiceThatHangsIsEndedAndStartedAgain() throws {
         let app = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-hangs-\(UUID().uuidString).app", isDirectory: true)
