@@ -1092,6 +1092,22 @@ private let nothing: [Any] = []
 }
 
 @Suite(.serialized) @MainActor struct FunMendsTests {
+    @Test func theFirstUseReadsOneCatalogForEveryPickerAndPage() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let built = folder.appendingPathComponent("built-stored-bytes")
+        let file = built.appendingPathComponent("data.json")
+        try FileManager.default.createDirectory(at: built, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = MomentTables(files: folder)
+        let data = Data(#"{"sounds":{"bell":{"takes":[{"file":"tone.wav","starts_ms":72}]}},"askers":{"bell":{}}}"#.utf8)
+        try data.write(to: file)
+        try Data().write(to: folder.appendingPathComponent("tone.wav"))
+        #expect(first.sound("sound:bell")?.startsMs == 72)
+        try Data("{}".utf8).write(to: file, options: .atomic)
+        #expect(MomentTables(files: folder).sound("sound:bell")?.startsMs == 72)
+        #expect(OwnFiles(root: folder).askers() == ["bell"])
+    }
+
     @Test func anIdleConnectionDoesNotAskForTheCatalog() async {
         let app = MadeUpApp()
         defer { app.forget() }
