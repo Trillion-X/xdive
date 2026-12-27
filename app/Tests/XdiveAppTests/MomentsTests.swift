@@ -1032,9 +1032,9 @@ private let nothing: [Any] = []
         var changes = 0
         busy.changed = { changes += 1 }
         var inputs: [(pid: Int32, bundle: String)] = []
-        var display = false
+        var capturesAudio = false
         var looks = 0
-        busy.activity = { looks += 1; return (inputs, display) }
+        busy.activity = { looks += 1; return (inputs, capturesAudio) }
         #expect(looks == 0 && busy.words.isEmpty)
         inputs = [(ProcessInfo.processInfo.processIdentifier, "phone.own")]
         busy.sample()
@@ -1046,10 +1046,10 @@ private let nothing: [Any] = []
         busy.sample()
         #expect(busy.words == ["call", "recording"])
         inputs = []
-        display = true
+        capturesAudio = true
         busy.sample()
         #expect(busy.words == ["recording"])
-        display = false
+        capturesAudio = false
         busy.sample()
         #expect(busy.words.isEmpty && changes == 4)
     }
