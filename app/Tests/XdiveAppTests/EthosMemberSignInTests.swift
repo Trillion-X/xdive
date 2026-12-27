@@ -253,7 +253,8 @@ private func approvingOpener(server: FakeEthosServer, record: @escaping @MainAct
                 for query in ["error=not_a_member", "state=wrong&error=not_a_member", "state=wrong&code=no",
                               "state=\(state)", "state=\(state)&state=wrong&code=no", "state=\(state)&code=no&error=denied"] {
                     callback.query = query
-                    let (_, response) = try await session.data(from: #require(callback.url))
+                    let url = try #require(callback.url)
+                    let (_, response) = try await session.data(from: url)
                     statuses.append((response as? HTTPURLResponse)?.statusCode ?? 0)
                 }
                 _ = try await session.data(from: good)
@@ -262,7 +263,7 @@ private func approvingOpener(server: FakeEthosServer, record: @escaping @MainAct
         }, activateApp: {}, browserTimeout: 5)
         #expect(await auth.signIn())
         #expect(statuses == Array(repeating: 400, count: 6))
-        #expect(auth.session.configuration.urlCache?.diskCapacity ?? 0 == 0)
+        #expect((auth.session.configuration.urlCache?.diskCapacity ?? 0) == 0)
         #expect(auth.session.configuration.httpCookieStorage !== HTTPCookieStorage.shared)
         #expect(server.requests == 1)
     }
