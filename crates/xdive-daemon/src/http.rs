@@ -1572,9 +1572,19 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
             };
             let take_back = map.get("take_back").and_then(Value::as_bool).unwrap_or(false);
-            match state.answer_voice_stack_change(take_back) {
+            let mark = map.get("mark").and_then(Value::as_str);
+            match state.answer_voice_stack_change(take_back, mark) {
                 Ok(v) => (200, v),
-                Err(msg) => (400, json!({ "ok": false, "error": msg })),
+                Err(crate::voice::AnswerChangeError::Stale { message, mut state }) => {
+                    if let Some(obj) = state.as_object_mut() {
+                        obj.insert("ok".to_string(), Value::Bool(false));
+                        obj.insert("error".to_string(), Value::String(message));
+                    }
+                    (409, state)
+                }
+                Err(crate::voice::AnswerChangeError::Failed(msg)) => {
+                    (400, json!({ "ok": false, "error": msg }))
+                }
             }
         }
         ("POST", "/v1/mcp/validate-token") | ("POST", "/api/mcp/validate-token") => {
@@ -1799,6 +1809,8 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/voice-stack")
         | (_, "/v1/voice-stack/register")
         | (_, "/api/voice-stack/register")
+        | (_, "/v1/voice-stack/change")
+        | (_, "/api/voice-stack/change")
         | (_, "/v1/voice-stack/thinks-with")
         | (_, "/api/voice-stack/thinks-with")
         | (_, "/mcp")
@@ -2505,10 +2517,11 @@ mod context_http_tests {
         assert_eq!(pick_val["changed_by_other"]["by"], "An app on this Mac");
         assert_eq!(pick_val["changed_by_other"]["text"], "An app on this Mac picked who hears you live: on this Mac.");
 
-        // Non-owner cannot answer or clear the notice; owner takes it back, and a broadcast carries both.
+        // Non-owner cannot answer or clear the notice; owner takes it back with the matching mark, and a broadcast carries both.
         let (ws_id, ws_rx) = handle.state().subscribe_ws();
-        assert_eq!(raw_http_call(addr, "POST", "/v1/voice-stack/change", &[], &json!({ "take_back": true }).to_string()).0, 403);
-        let (back_code, _, back_body) = raw_http_call(addr, "POST", "/v1/voice-stack/change", &[("Authorization", &owner)], &json!({ "take_back": true }).to_string());
+        let pick_mark = pick_val["changed_by_other"]["mark"].as_str().unwrap().to_string();
+        assert_eq!(raw_http_call(addr, "POST", "/v1/voice-stack/change", &[], &json!({ "take_back": true, "mark": pick_mark }).to_string()).0, 403);
+        let (back_code, _, back_body) = raw_http_call(addr, "POST", "/v1/voice-stack/change", &[("Authorization", &owner)], &json!({ "take_back": true, "mark": pick_mark }).to_string());
         assert_eq!(back_code, 200, "{back_body}");
         assert_eq!(serde_json::from_str::<Value>(&back_body).unwrap()["changed_by_other"], Value::Null);
         let ws_msg: Value = serde_json::from_str(&ws_rx.recv_timeout(Duration::from_secs(2)).unwrap()).unwrap();
@@ -2544,7 +2557,126 @@ mod context_http_tests {
         assert!(r1_text.contains("your server at 10.0.0.4"), "{r1_text}");
         let r2 = mcp_call(11, "voice__register_engine", json!({ "kind": "voice_engine", "id": "mcp-far", "remove": true }));
         assert_eq!(r2["result"]["isError"], false, "{r2}");
-        assert_eq!(raw_http_call(addr, "POST", "/v1/voice-stack/change", &[("Authorization", &owner)], &json!({ "take_back": false }).to_string()).0, 200);
+        let mcp_mark = handle.state().voice_runtime().voice_stack_status()["changed_by_other"]["mark"].as_str().unwrap().to_string();
+        assert_eq!(raw_http_call(addr, "POST", "/v1/voice-stack/change", &[("Authorization", &owner)], &json!({ "take_back": false, "mark": mcp_mark }).to_string()).0, 200);
+
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Points 1 & 6: an answer counts only for the mark the person saw (surviving restart), returning current state on mismatch;
+    /// and `/v1/voice-stack/change` + `/api/voice-stack/change` return 405 on wrong methods like their sisters.
+    #[test]
+    fn http_voice_stack_answer_requires_matching_mark_and_rejects_wrong_methods() {
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xvs-mark-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.socket_path = dir.join("c.sock");
+        cfg.auto_approve_rules_path = dir.join("rules.json");
+        cfg.owner_token = Some("o".repeat(64));
+        let mut handle = crate::DaemonHandle::start(cfg).expect("start daemon");
+        let addr = handle.http_addr();
+        let owner = format!("Bearer {}", "o".repeat(64));
+
+        handle.state().voice_runtime().stt_registry().stand_in(
+            "parakeet-ultra",
+            crate::voice::hears_with::stand_in::Hearer::new("ultra", true),
+        );
+        handle.state().voice_runtime().stt_registry().stand_in(
+            "parakeet-tdt-0.6b-v3",
+            crate::voice::hears_with::stand_in::Hearer::new("v3", true),
+        );
+
+        // Point 6: GET on /v1/voice-stack/change and /api/voice-stack/change returns 405 (not 404).
+        for path in ["/v1/voice-stack/change", "/api/voice-stack/change"] {
+            let (code, _, _) = raw_http_call(addr, "GET", path, &[], "");
+            assert_eq!(code, 405, "{path} must return 405 for GET");
+        }
+
+        // Emma adds and picks a live engine -> waiting change gets a non-empty mark that survives a restart.
+        let emma_live = json!({
+            "kind": "voice_engine",
+            "id": "far",
+            "base_url": "wss://10.0.0.4/live",
+            "wire_dialect": "openai_realtime_ws",
+            "select": true
+        });
+        let s1 = handle
+            .state()
+            .register_voice_engine(emma_live.as_object().unwrap(), Some("Emma"))
+            .unwrap();
+        let mark1 = s1["changed_by_other"]["mark"]
+            .as_str()
+            .expect("changed_by_other must carry a mark")
+            .to_string();
+        assert!(!mark1.is_empty());
+
+        let cfg_path = handle.state().voice_runtime().coordinator_config_path().to_path_buf();
+        let reopened = crate::voice::VoiceRuntime::new_with_config_path(
+            vec![dir.clone()],
+            handle.state().voice_runtime().tts_echo().clone(),
+            cfg_path,
+        );
+        assert_eq!(
+            reopened.voice_stack_status()["changed_by_other"]["mark"],
+            json!(mark1),
+            "mark must survive a restart"
+        );
+
+        // While Emma's notice is on screen, Juno changes who hears -> mark becomes new.
+        let s2 = handle
+            .state()
+            .configure_voice_stack(
+                json!({ "stt_engine_id": "parakeet-tdt-0.6b-v3" }).as_object().unwrap(),
+                Some("Juno"),
+            )
+            .unwrap();
+        let mark2 = s2["changed_by_other"]["mark"]
+            .as_str()
+            .expect("changed_by_other must carry a new mark")
+            .to_string();
+        assert_ne!(mark2, mark1, "mark must change after every update");
+
+        // Pressing Keep or Take it back for Emma's notice (stale mark) or with no mark is refused (409)
+        // and returns the current state without keeping or taking back anything.
+        for body in [
+            json!({ "take_back": false, "mark": mark1 }),
+            json!({ "take_back": true, "mark": mark1 }),
+            json!({ "take_back": true }),
+            json!({ "take_back": false }),
+        ] {
+            let (code, _, raw) = raw_http_call(
+                addr,
+                "POST",
+                "/v1/voice-stack/change",
+                &[("Authorization", &owner)],
+                &body.to_string(),
+            );
+            assert_eq!(code, 409, "stale/missing mark must be refused: {body} -> {raw}");
+            let val: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(val["ok"], false);
+            assert_eq!(val["changed_by_other"]["mark"], json!(mark2));
+            assert_eq!(val["active"]["voice_engine_id"], "far");
+            assert_eq!(val["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
+        }
+
+        // Answering with the current mark succeeds and takes back both changes.
+        let (ok_code, _, ok_raw) = raw_http_call(
+            addr,
+            "POST",
+            "/v1/voice-stack/change",
+            &[("Authorization", &owner)],
+            &json!({ "take_back": true, "mark": mark2 }).to_string(),
+        );
+        assert_eq!(ok_code, 200, "{ok_raw}");
+        let ok_val: Value = serde_json::from_str(&ok_raw).unwrap();
+        assert_eq!(ok_val["changed_by_other"], Value::Null);
+        assert_ne!(ok_val["active"]["voice_engine_id"], "far");
+        assert_ne!(ok_val["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);

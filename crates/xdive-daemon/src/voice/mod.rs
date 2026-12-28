@@ -519,36 +519,101 @@ fn describe_parts(by: &str, parts: &[&str], places: &Map<String, Value>) -> Stri
     format!("{by} picked {}.", join_words(&items))
 }
 
+/// Keeps an AI's name or a server's label on one line, without control or direction-changing characters,
+/// at most 40 characters (then "…"). Never used on real addresses.
+fn clean_name(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter_map(|c| match c {
+            '\r' | '\n' | '\t' | '\u{0085}' | '\u{2028}' | '\u{2029}' => Some(' '),
+            c if c.is_control()
+                || matches!(
+                    c,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                ) =>
+            {
+                None
+            }
+            c => Some(c),
+        })
+        .collect();
+    let one_line = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.is_empty() {
+        return fallback.to_string();
+    }
+    let mut chars = one_line.chars();
+    let shown: String = chars.by_ref().take(40).collect();
+    if chars.next().is_some() {
+        format!("{}…", shown.trim_end())
+    } else {
+        shown
+    }
+}
+
+fn next_change_mark(previous: Option<&str>) -> String {
+    static MARK_SEQ: AtomicU64 = AtomicU64::new(1);
+    loop {
+        let seq = MARK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mark = format!(
+            "{}-{seq}-{}",
+            crate::state::now_epoch_ms(),
+            crate::surfaces_party::random_hex(6)
+        );
+        if previous != Some(mark.as_str()) {
+            return mark;
+        }
+    }
+}
+
+fn own_row_by_id<'a>(own: &'a Value, list: &str, id: &str) -> Option<&'a Value> {
+    own[list].as_array()?.iter().find(|r| r["id"] == id)
+}
+
+#[derive(Debug)]
+pub enum AnswerChangeError {
+    /// What is waiting changed since the person saw it; carries the current voice-stack snapshot.
+    Stale { message: String, state: Value },
+    /// Saving or removing files failed.
+    Failed(String),
+}
+
 fn describe_change(pending: &PendingChange, places: &Map<String, Value>) -> String {
     let mut sentences = Vec::new();
-    let mut actors: Vec<&str> = Vec::new();
+    let mut actors: Vec<String> = Vec::new();
     for p in &pending.parts {
-        if !actors.contains(&p.by.as_str()) {
-            actors.push(p.by.as_str());
+        let by = clean_name(&p.by, UNKNOWN_CALLER);
+        if !actors.contains(&by) {
+            actors.push(by);
         }
     }
-    for by in actors {
-        let parts: Vec<&str> = pending.parts.iter().filter(|p| p.by == by).map(|p| p.part.as_str()).collect();
+    for by in &actors {
+        let parts: Vec<&str> = pending
+            .parts
+            .iter()
+            .filter(|p| clean_name(&p.by, UNKNOWN_CALLER) == *by)
+            .map(|p| p.part.as_str())
+            .collect();
         sentences.push(describe_parts(by, &parts, places));
     }
-    let mut rem_actors: Vec<&str> = Vec::new();
+    let mut rem_actors: Vec<String> = Vec::new();
     for r in &pending.removed {
-        if !rem_actors.contains(&r.by.as_str()) {
-            rem_actors.push(r.by.as_str());
+        let by = clean_name(&r.by, UNKNOWN_CALLER);
+        if !rem_actors.contains(&by) {
+            rem_actors.push(by);
         }
     }
-    for by in rem_actors {
+    for by in &rem_actors {
         let names: Vec<String> = pending
             .removed
             .iter()
-            .filter(|r| r.by == by)
+            .filter(|r| clean_name(&r.by, UNKNOWN_CALLER) == *by)
             .map(|r| {
-                r.row["label"]
+                let raw = r.row["label"]
                     .as_str()
                     .or(r.row["display_name"].as_str())
                     .or(r.row["id"].as_str())
-                    .unwrap_or("a server")
-                    .to_string()
+                    .unwrap_or("a server");
+                clean_name(raw, "a server")
             })
             .collect();
         sentences.push(format!("{by} took {} off your list.", join_words(&names)));
@@ -577,10 +642,12 @@ struct RemovedServer {
     row: Value,
 }
 
-/// Kept per part until the person answers it: who changed each part last, what stood there before the first
-/// unanswered change, and each server that was taken away.
+/// Kept per part until the person answers it: a mark that changes on every update, who changed each part last,
+/// what stood there before the first unanswered change, and each server that was taken away.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 struct PendingChange {
+    #[serde(default)]
+    mark: String,
     #[serde(default)]
     parts: Vec<PartChange>,
     #[serde(default)]
@@ -694,7 +761,13 @@ impl VoiceRuntime {
         let pending = fs::read_to_string(config_path.with_file_name("voice-stack-change.json"))
             .ok()
             .and_then(|raw| serde_json::from_str::<PendingChange>(&raw).ok())
-            .filter(|p| !p.is_empty());
+            .filter(|p| !p.is_empty())
+            .map(|mut p| {
+                if p.mark.trim().is_empty() {
+                    p.mark = next_change_mark(None);
+                }
+                p
+            });
         let runtime = Self {
             this_mac: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             discovery_roots,
@@ -795,10 +868,17 @@ impl VoiceRuntime {
 
     /// Ends the line that is said now. A test never stops the real voice of the Mac it runs on.
     fn stop_speaking(&self) {
+        self.stop_speaker(&self.speaker());
+    }
+
+    fn stop_speaker(&self, speaker: &speaks_with::Speaker) {
         #[cfg(not(test))]
-        self.speaker().stop();
+        speaker.stop();
         #[cfg(test)]
-        self.tts_echo.mark_tts_stopped();
+        {
+            let _ = speaker;
+            self.tts_echo.mark_tts_stopped();
+        }
     }
 
     /// Nobody goes on: neither an answer that is still on its way nor the line that is said now.
@@ -1000,38 +1080,61 @@ impl VoiceRuntime {
         let before_eff = self.effective_state(before_cfg, before_own);
         let after_eff = self.effective_state(after_cfg, after_own);
         let mut next = current.cloned().unwrap_or_default();
+        let mut mutated = false;
         for (i, &part) in PARTS.iter().enumerate() {
             if before_eff[i].id != after_eff[i].id || before_eff[i].place != after_eff[i].place {
                 if let Some(who) = by {
+                    let who = clean_name(who, UNKNOWN_CALLER);
                     if let Some(existing) = next.parts.iter_mut().find(|p| p.part == part) {
-                        existing.by = who.to_string();
+                        existing.by = who;
                     } else {
                         next.parts.push(PartChange {
                             part: part.to_string(),
-                            by: who.to_string(),
+                            by: who,
                             before: Self::part_before(before_cfg, part, before_eff[i].resolved_pick),
                         });
                     }
+                    mutated = true;
                 } else {
+                    let before_len = next.parts.len();
                     next.parts.retain(|p| p.part != part);
+                    if next.parts.len() != before_len {
+                        mutated = true;
+                    }
                 }
             }
         }
-        if let Some(rem) = removed {
-            if by.is_some() {
+        if let Some(mut rem) = removed {
+            if let Some(who) = by {
+                rem.by = clean_name(who, UNKNOWN_CALLER);
                 if let Some(existing) = next.removed.iter_mut().find(|r| r.list == rem.list && r.row["id"] == rem.row["id"]) {
                     existing.by = rem.by;
                 } else {
                     next.removed.push(rem);
                 }
+                mutated = true;
             } else {
+                let before_len = next.removed.len();
                 next.removed.retain(|r| !(r.list == rem.list && r.row["id"] == rem.row["id"]));
+                if next.removed.len() != before_len {
+                    mutated = true;
+                }
             }
         }
         if let (None, Some((list, id))) = (by, readded) {
+            let before_len = next.removed.len();
             next.removed.retain(|r| !(r.list == list && r.row["id"] == id));
+            if next.removed.len() != before_len {
+                mutated = true;
+            }
         }
-        (!next.is_empty()).then_some(next)
+        if next.is_empty() {
+            return None;
+        }
+        if mutated || next.mark.trim().is_empty() {
+            next.mark = next_change_mark(current.map(|c| c.mark.as_str()));
+        }
+        Some(next)
     }
 
     fn place_of(&self, part: &str, cfg: &Value, custom_path: &Path, live: Option<&Value>) -> String {
@@ -1046,8 +1149,7 @@ impl VoiceRuntime {
     }
 
     fn changed_by_other_json(&self, cfg: &Value, custom_path: &Path, live: Option<&Value>) -> Value {
-        let guard = self.pending_change.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(pending) = guard.as_ref() else {
+        let Some(pending) = self.pending_change.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
             return Value::Null;
         };
         let mut places = Map::new();
@@ -1065,9 +1167,11 @@ impl VoiceRuntime {
             .last()
             .map(|p| p.by.as_str())
             .or_else(|| pending.removed.last().map(|r| r.by.as_str()))
-            .unwrap_or(UNKNOWN_CALLER);
-        let text = describe_change(pending, &places);
+            .map(|raw| clean_name(raw, UNKNOWN_CALLER))
+            .unwrap_or_else(|| UNKNOWN_CALLER.to_string());
+        let text = describe_change(&pending, &places);
         json!({
+            "mark": pending.mark,
             "by": by,
             "parts": part_names,
             "places": places,
@@ -1336,9 +1440,15 @@ impl VoiceRuntime {
         if next_pending != current_pending {
             self.write_pending_change(next_pending.as_ref())?;
         }
+        let mut old_speaker: Option<speaks_with::Speaker> = None;
         let merged = if !cfg_patch.is_empty() {
             if list == "tts_engines" {
-                self.stop_speaking();
+                old_speaker = Some(speaks_with::Speaker::of(
+                    &speaks_with::with_own(self.built_in_speaking_engines(), &before_own),
+                    &before_cfg,
+                    Arc::clone(&self.tts_echo),
+                    Arc::clone(&self.speaking),
+                ));
             }
             match merge_coordinator_config_at(&self.config_path, &cfg_patch) {
                 Ok(m) => Some(m),
@@ -1365,39 +1475,287 @@ impl VoiceRuntime {
             }
             return Err(e);
         }
-        if let Some(m) = merged.as_ref().filter(|_| list == "makers") {
-            self.prepare_thinker(m);
-        }
         *self.pending_change.lock().unwrap_or_else(|e| e.into_inner()) = next_pending;
         // When the person removes a server themselves, its key goes at once; an AI removal waits for Keep.
+        let mut forgotten_keys = Vec::new();
         if by.is_none() && list == "makers" {
-            thinks_with::forget_the_key_of_server(id);
+            let key_name = thinks_with::key_name_of_server(id);
+            let still_used = after_own["makers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r["id"].as_str())
+                .any(|other| thinks_with::key_name_of_server(other) == key_name);
+            if !still_used {
+                thinks_with::forget_the_key_of_server(id);
+                forgotten_keys.push(key_name);
+            }
         }
         self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
         drop(guard);
-        Ok(self.voice_stack_status())
+        if let Some(speaker) = old_speaker {
+            self.stop_speaker(&speaker);
+        }
+        if let Some(m) = merged.as_ref().filter(|_| list == "makers") {
+            self.prepare_thinker(m);
+        }
+        let mut status = self.voice_stack_status();
+        if !forgotten_keys.is_empty() {
+            status["forgotten_keys"] = json!(forgotten_keys);
+        }
+        Ok(status)
+    }
+
+    /// Which speaking engine row `speaks_with::check` is about to probe on the network, if any.
+    fn tts_probe_target(patch: &Map<String, Value>, tts_all: &Value, cfg: &Value) -> Option<(String, Option<Value>)> {
+        let asked = |key: &str| patch.get(key).and_then(Value::as_str).map(String::from);
+        let id = asked("tts_engine_id");
+        if id.is_none() && asked("tts_voice").is_none() && asked("tts_tone").is_none() {
+            return None;
+        }
+        let target_id = id
+            .or_else(|| speaks_with::text(cfg, "tts_engine_id"))
+            .or_else(|| speaks_with::default_engine(tts_all)["id"].as_str().map(String::from))
+            .unwrap_or_default();
+        let row = tts_all["engines"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|r| r["enabled"] != false && r["id"] == target_id.as_str()))
+            .cloned();
+        Some((target_id, row))
     }
 
     /// Atomically merge a subset of voice-stack settings into `voice-config.json` and hot-reload the live
     /// `AiInterruptionModePolicy` immediately (zero daemon restart required). `by` is `None` for the person's own app,
     /// else the AI's name or `"An app on this Mac"`.
+    /// Network checks run without holding `CUSTOM_ENGINES_WRITE`, then the lock verifies the probed rows still match.
     pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by: Option<&str>) -> Result<Value, String> {
-        // A pick must still mean the same server when it is saved.
-        let guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        self.save_voice_stack(patch, by)?;
-        drop(guard);
+        if patch.get("tts_url").is_some_and(|url| !url.is_null()) {
+            return Err("Choose a speech server on this Mac.".to_string());
+        }
+        const ALLOWED_KEYS: &[&str] = &[
+            "voice_engine_id",
+            "stt_engine_id",
+            "tts_engine_id",
+            "tts_voice",
+            "tts_tone",
+            "ai_interruption_mode",
+            "thinks_with",
+        ];
+        let mut base_patch = Map::new();
+        for &key in ALLOWED_KEYS {
+            if let Some(val) = patch.get(key) {
+                match val {
+                    Value::String(s) => {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            base_patch.insert(key.to_string(), Value::String(t.to_string()));
+                        }
+                    }
+                    Value::Null => {
+                        base_patch.insert(key.to_string(), Value::Null);
+                    }
+                    _ => return Err(format!("voice stack field '{key}' must be a string or null")),
+                }
+            }
+        }
+
+        // Validate AI interruption mode against open-DATA turn-routing.json (local file only).
+        let mut new_int_policy: Option<AiInterruptionModePolicy> = None;
+        if let Some(Value::String(mode_id)) = base_patch.get("ai_interruption_mode") {
+            let (_, modes) = load_ai_interruption_modes(&self.discovery_roots);
+            let Some(found) = modes.into_iter().find(|m| m.id == *mode_id) else {
+                return Err(format!(
+                    "unknown ai_interruption_mode '{mode_id}' (not present in turn-routing.json)"
+                ));
+            };
+            new_int_policy = Some(found);
+        }
+
+        let custom_path = custom_voice_engines_path_for(&self.config_path);
+        let mut old_speaker: Option<speaks_with::Speaker> = None;
+        let mut merged_for_thinker: Option<Value> = None;
+
+        for attempt in 0..2 {
+            // Ask any remote or local server without holding CUSTOM_ENGINES_WRITE.
+            let mut clean_patch = base_patch.clone();
+            let snap_cfg = read_coordinator_config_at(&self.config_path);
+            let snap_own = read_custom_voice_engines_overlay(&custom_path);
+
+            let snap_tts_all = speaks_with::with_own(self.built_in_speaking_engines(), &snap_own);
+            let checked_tts = Self::tts_probe_target(&clean_patch, &snap_tts_all, &snap_cfg);
+            speaks_with::check(&mut clean_patch, &snap_tts_all, &snap_cfg)?;
+
+            let checked_stt = if let Some(Value::String(id)) = clean_patch.get("stt_engine_id") {
+                let registry = self.stt_registry();
+                let _ = registry.reload_if_changed();
+                let all = hears_with::everybody(&registry, &snap_own);
+                hears_with::check(id, &all, &self.hearing)?;
+                Some((id.clone(), all.iter().find(|e| e.id() == id).map(|e| e.place().to_string())))
+            } else {
+                None
+            };
+
+            let checked_maker = match clean_patch.get("thinks_with").cloned() {
+                Some(Value::String(pick)) => {
+                    let maker_id = pick.split_once(':').map(|(id, _)| id.to_string());
+                    let maker_url = maker_id.as_deref().and_then(|id| thinks_with::maker_chat_url(id, &snap_own));
+                    let maker_row = maker_id.as_deref().and_then(|id| own_row_by_id(&snap_own, "makers", id).cloned());
+                    let name = thinks_with::check(&pick, &custom_path)?;
+                    clean_patch.insert("thinks_with_name".to_string(), Value::String(name));
+                    Some((maker_id.unwrap_or_default(), maker_url, maker_row))
+                }
+                Some(_) => {
+                    clean_patch.insert("thinks_with_name".to_string(), Value::Null);
+                    None
+                }
+                None => None,
+            };
+
+            // Lock, verify every probed row and pick still matches, then write.
+            let guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+            let before_cfg = read_coordinator_config_at(&self.config_path);
+            let own = read_custom_voice_engines_overlay(&custom_path);
+
+            let mut drifted = false;
+            if let Some((tts_id, tts_row)) = &checked_tts {
+                if !base_patch.contains_key("tts_engine_id") && before_cfg.get("tts_engine_id") != snap_cfg.get("tts_engine_id") {
+                    drifted = true;
+                } else {
+                    let now_tts_all = speaks_with::with_own(self.built_in_speaking_engines(), &own);
+                    let now_row = now_tts_all["engines"]
+                        .as_array()
+                        .and_then(|arr| arr.iter().find(|r| r["enabled"] != false && r["id"] == tts_id.as_str()))
+                        .cloned();
+                    if now_row != *tts_row {
+                        drifted = true;
+                    }
+                }
+            }
+            if !drifted {
+                if let Some((stt_id, stt_place)) = &checked_stt {
+                    let registry = self.stt_registry();
+                    let all = hears_with::everybody(&registry, &own);
+                    let now_place = all.iter().find(|e| e.id() == stt_id).map(|e| e.place().to_string());
+                    if now_place != *stt_place
+                        || own_row_by_id(&own, "stt_engines", stt_id) != own_row_by_id(&snap_own, "stt_engines", stt_id)
+                    {
+                        drifted = true;
+                    }
+                }
+            }
+            if !drifted {
+                if let Some((maker_id, maker_url, maker_row)) = &checked_maker {
+                    let now_url = thinks_with::maker_chat_url(maker_id, &own);
+                    let now_row = own_row_by_id(&own, "makers", maker_id).cloned();
+                    if now_url != *maker_url || now_row != *maker_row {
+                        drifted = true;
+                    }
+                }
+            }
+            if drifted {
+                drop(guard);
+                if attempt == 0 {
+                    continue;
+                }
+                return Err("Those settings changed while checking the server. Try again.".to_string());
+            }
+
+            if let Some(Value::String(ve_id)) = clean_patch.get("voice_engine_id") {
+                let voice_manifest = voice_engines_manifest_with(&self.discovery_roots, &own);
+                let found = voice_manifest.get("engines").and_then(|v| v.as_array()).and_then(|arr| {
+                    arr.iter()
+                        .find(|e| e["id"] == ve_id.as_str())
+                        .or_else(|| arr.iter().find(|e| e["transport_adapter_id"] == ve_id.as_str()))
+                });
+                if found.is_none() {
+                    return Err(format!(
+                        "unknown voice_engine_id '{ve_id}' (not present in voice-engines.json or custom-voice-engines.json)"
+                    ));
+                }
+            }
+
+            let after_cfg = apply_patch_in_memory(&before_cfg, &clean_patch);
+            let current_pending = self.pending_change.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let next_pending = self.plan_pending(
+                current_pending.as_ref(),
+                &before_cfg,
+                &own,
+                &after_cfg,
+                &own,
+                by,
+                None,
+                None,
+            );
+            // Write the waiting change BEFORE saving the pick: if it cannot be written, nothing is saved.
+            if next_pending != current_pending {
+                self.write_pending_change(next_pending.as_ref())?;
+            }
+            if clean_patch.contains_key("tts_engine_id") {
+                old_speaker = Some(speaks_with::Speaker::of(
+                    &speaks_with::with_own(self.built_in_speaking_engines(), &own),
+                    &before_cfg,
+                    Arc::clone(&self.tts_echo),
+                    Arc::clone(&self.speaking),
+                ));
+            }
+            let merged = match merge_coordinator_config_at(&self.config_path, &clean_patch) {
+                Ok(m) => m,
+                Err(e) => {
+                    if next_pending != current_pending {
+                        let _ = self.write_pending_change(current_pending.as_ref());
+                    }
+                    return Err(e);
+                }
+            };
+            if clean_patch.contains_key("thinks_with") {
+                merged_for_thinker = Some(merged);
+            }
+            *self.pending_change.lock().unwrap_or_else(|e| e.into_inner()) = next_pending;
+            if let Some(policy) = new_int_policy.take() {
+                if let Ok(mut g) = self.ai_interruption_mode.write() {
+                    *g = policy;
+                }
+            }
+            self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
+            drop(guard);
+            break;
+        }
+
+        if let Some(speaker) = old_speaker {
+            self.stop_speaker(&speaker);
+        }
+        if let Some(merged) = merged_for_thinker {
+            self.prepare_thinker(&merged);
+        }
         Ok(self.voice_stack_status())
     }
 
-    /// Answers an unanswered change made by an AI or another app. Only the person's own app may call this.
-    pub fn answer_external_change(&self, take_back: bool) -> Result<Value, String> {
+    /// Answers an unanswered change made by an AI or another app. Only the person's own app may call this,
+    /// and the answer counts only when `expected_mark` matches the waiting change.
+    pub fn answer_external_change(&self, take_back: bool, expected_mark: Option<&str>) -> Result<Value, AnswerChangeError> {
         let guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let pending = self.pending_change.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let expected = expected_mark.map(str::trim).filter(|s| !s.is_empty());
+        let matches = matches!((&pending, expected), (Some(p), Some(m)) if !p.mark.is_empty() && p.mark == m);
+        if !matches {
+            drop(guard);
+            let message = if pending.is_some() {
+                "Something else changed while you were looking."
+            } else {
+                "Nothing is waiting for an answer."
+            };
+            return Err(AnswerChangeError::Stale {
+                message: message.to_string(),
+                state: self.voice_stack_status(),
+            });
+        }
         let own_path = custom_voice_engines_path_for(&self.config_path);
         let before_own = read_custom_voice_engines_overlay(&own_path);
         let before_cfg = read_coordinator_config_at(&self.config_path);
         let mut wrote_own = false;
         let mut wrote_cfg_keys: Vec<String> = Vec::new();
+        let mut old_speaker: Option<speaks_with::Speaker> = None;
+        let mut merged_for_thinker: Option<Value> = None;
         if take_back {
             if let Some(pending) = &pending {
                 if !pending.removed.is_empty() {
@@ -1419,7 +1777,7 @@ impl VoiceRuntime {
                         }
                     }
                     if wrote_own {
-                        write_custom_voice_engines_overlay(&own_path, &doc)?;
+                        write_custom_voice_engines_overlay(&own_path, &doc).map_err(AnswerChangeError::Failed)?;
                     }
                 }
                 let mut restore = Map::new();
@@ -1430,20 +1788,25 @@ impl VoiceRuntime {
                 }
                 if !restore.is_empty() {
                     if restore.contains_key("tts_engine_id") {
-                        self.stop_speaking();
+                        old_speaker = Some(speaks_with::Speaker::of(
+                            &speaks_with::with_own(self.built_in_speaking_engines(), &before_own),
+                            &before_cfg,
+                            Arc::clone(&self.tts_echo),
+                            Arc::clone(&self.speaking),
+                        ));
                     }
                     match merge_coordinator_config_at(&self.config_path, &restore) {
                         Ok(merged) => {
                             wrote_cfg_keys = restore.keys().cloned().collect();
                             if restore.contains_key("thinks_with") {
-                                self.prepare_thinker(&merged);
+                                merged_for_thinker = Some(merged);
                             }
                         }
                         Err(e) => {
                             if wrote_own {
                                 let _ = save_overlay(&own_path, &before_own);
                             }
-                            return Err(e);
+                            return Err(AnswerChangeError::Failed(e));
                         }
                     }
                 }
@@ -1461,151 +1824,45 @@ impl VoiceRuntime {
             if wrote_own {
                 let _ = save_overlay(&own_path, &before_own);
             }
-            return Err(e);
+            return Err(AnswerChangeError::Failed(e));
         }
         *self.pending_change.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut forgotten_keys = Vec::new();
         if !take_back {
             if let Some(pending) = &pending {
                 let active_own = read_custom_voice_engines_overlay(&own_path);
                 let active_makers = active_own["makers"].as_array();
                 for rem in pending.removed.iter().filter(|r| r.list == "makers") {
                     if let Some(id) = rem.row["id"].as_str() {
-                        let still_active = active_makers.is_some_and(|rows| rows.iter().any(|r| r["id"] == id));
-                        if !still_active {
+                        let key_name = thinks_with::key_name_of_server(id);
+                        let still_used = active_makers.is_some_and(|rows| {
+                            rows.iter()
+                                .filter_map(|r| r["id"].as_str())
+                                .any(|other| thinks_with::key_name_of_server(other) == key_name)
+                        });
+                        if !still_used {
                             thinks_with::forget_the_key_of_server(id);
+                            if !forgotten_keys.contains(&key_name) {
+                                forgotten_keys.push(key_name);
+                            }
                         }
                     }
                 }
-            }
-        }
-        if pending.is_some() {
-            self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
-        }
-        drop(guard);
-        Ok(self.voice_stack_status())
-    }
-
-    fn save_voice_stack(&self, patch: &Map<String, Value>, by: Option<&str>) -> Result<(), String> {
-        if patch.get("tts_url").is_some_and(|url| !url.is_null()) {
-            return Err("Choose a speech server on this Mac.".to_string());
-        }
-        const ALLOWED_KEYS: &[&str] = &[
-            "voice_engine_id",
-            "stt_engine_id",
-            "tts_engine_id",
-            "tts_voice",
-            "tts_tone",
-            "ai_interruption_mode",
-            "thinks_with",
-        ];
-        let custom_path = custom_voice_engines_path_for(&self.config_path);
-        let before_cfg = read_coordinator_config_at(&self.config_path);
-        let own = read_custom_voice_engines_overlay(&custom_path);
-        let mut clean_patch = Map::new();
-        for &key in ALLOWED_KEYS {
-            if let Some(val) = patch.get(key) {
-                match val {
-                    Value::String(s) => {
-                        let t = s.trim();
-                        if !t.is_empty() {
-                            clean_patch.insert(key.to_string(), Value::String(t.to_string()));
-                        }
-                    }
-                    Value::Null => {
-                        clean_patch.insert(key.to_string(), Value::Null);
-                    }
-                    _ => return Err(format!("voice stack field '{key}' must be a string or null")),
-                }
-            }
-        }
-
-        speaks_with::check(&mut clean_patch, &self.speaking_engines(), &before_cfg)?;
-
-        if let Some(Value::String(id)) = clean_patch.get("stt_engine_id") {
-            hears_with::check(id, &self.hearing_engines(), &self.hearing)?;
-        }
-
-        // Validate AI interruption mode against open-DATA turn-routing.json before persisting.
-        let mut new_int_policy: Option<AiInterruptionModePolicy> = None;
-        if let Some(Value::String(mode_id)) = clean_patch.get("ai_interruption_mode") {
-            let (_, modes) = load_ai_interruption_modes(&self.discovery_roots);
-            let Some(found) = modes.into_iter().find(|m| m.id == *mode_id) else {
-                return Err(format!(
-                    "unknown ai_interruption_mode '{mode_id}' (not present in turn-routing.json)"
-                ));
-            };
-            new_int_policy = Some(found);
-        }
-
-        // Validate voice_engine_id against open-DATA voice-engines.json + custom-voice-engines.json.
-        if let Some(Value::String(ve_id)) = clean_patch.get("voice_engine_id") {
-            let voice_manifest = voice_engines_manifest_with(&self.discovery_roots, &own);
-            let found = voice_manifest.get("engines").and_then(|v| v.as_array()).and_then(|arr| {
-                arr.iter().find(|e| e["id"] == ve_id.as_str())
-                    .or_else(|| arr.iter().find(|e| e["transport_adapter_id"] == ve_id.as_str()))
-            });
-            if found.is_none() {
-                return Err(format!(
-                    "unknown voice_engine_id '{ve_id}' (not present in voice-engines.json or custom-voice-engines.json)"
-                ));
-            }
-        }
-
-        // The picked model has to be there. Its plain name is kept with it, so nobody has to ask for it again.
-        match clean_patch.get("thinks_with").cloned() {
-            Some(Value::String(pick)) => {
-                let name = thinks_with::check(&pick, &custom_path)?;
-                clean_patch.insert("thinks_with_name".to_string(), Value::String(name));
-            }
-            Some(_) => {
-                clean_patch.insert("thinks_with_name".to_string(), Value::Null);
-            }
-            None => {}
-        }
-
-        let after_cfg = apply_patch_in_memory(&before_cfg, &clean_patch);
-        let current_pending = self.pending_change.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let next_pending = self.plan_pending(
-            current_pending.as_ref(),
-            &before_cfg,
-            &own,
-            &after_cfg,
-            &own,
-            by,
-            None,
-            None,
-        );
-        // Write the waiting change BEFORE saving the pick: if it cannot be written, nothing is saved.
-        if next_pending != current_pending {
-            self.write_pending_change(next_pending.as_ref())?;
-        }
-
-        if clean_patch.contains_key("tts_engine_id") {
-            // Afterwards nobody knows any more whom to tell to stop.
-            self.stop_speaking();
-        }
-        let merged = match merge_coordinator_config_at(&self.config_path, &clean_patch) {
-            Ok(m) => m,
-            Err(e) => {
-                if next_pending != current_pending {
-                    let _ = self.write_pending_change(current_pending.as_ref());
-                }
-                return Err(e);
-            }
-        };
-        if clean_patch.contains_key("thinks_with") {
-            self.prepare_thinker(&merged);
-        }
-        *self.pending_change.lock().unwrap_or_else(|e| e.into_inner()) = next_pending;
-
-        // Hot-reload live AI interruption mode policy immediately (active WS sessions pick it up next tick!).
-        if let Some(policy) = new_int_policy {
-            if let Ok(mut g) = self.ai_interruption_mode.write() {
-                *g = policy;
             }
         }
         self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
-        Ok(())
+        drop(guard);
+        if let Some(speaker) = old_speaker {
+            self.stop_speaker(&speaker);
+        }
+        if let Some(merged) = merged_for_thinker {
+            self.prepare_thinker(&merged);
+        }
+        let mut status = self.voice_stack_status();
+        if !forgotten_keys.is_empty() {
+            status["forgotten_keys"] = json!(forgotten_keys);
+        }
+        Ok(status)
     }
 
     pub fn register_session(&self, session_id: &str) {
@@ -2574,6 +2831,13 @@ mod voice_stack_tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    fn pending_mark(rt: &VoiceRuntime) -> String {
+        rt.voice_stack_status()["changed_by_other"]["mark"]
+            .as_str()
+            .expect("waiting change must carry a mark")
+            .to_string()
+    }
+
     #[test]
     fn an_unanswered_change_keeps_the_first_before_and_survives_restart_without_leaking_keys() {
         std::env::set_var("BYO_API_KEY_SECRET_BOX", "super-secret-key-9911");
@@ -2612,7 +2876,7 @@ mod voice_stack_tests {
 
         // Taking it back restores both "mine-stt" (even though Emma removed it!) and thinks_with = null,
         // and the restored server really hears again.
-        let back = reopened.answer_external_change(true).unwrap();
+        let back = reopened.answer_external_change(true, Some(&pending_mark(&reopened))).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
         assert_eq!(back["active"]["stt_engine_id"], "mine-stt");
         assert_eq!(back["active"]["thinks_with"]["pick"], Value::Null);
@@ -2621,7 +2885,7 @@ mod voice_stack_tests {
         // Closing the notice (take_back: false) keeps the AI's change and clears the notice.
         let s3 = reopened.configure_voice_stack(&row(json!({ "thinks_with": "secret-box:m1" })), Some("Emma")).unwrap();
         assert_eq!(s3["changed_by_other"]["text"], "Emma picked who answers you: on this Mac.");
-        let kept = reopened.answer_external_change(false).unwrap();
+        let kept = reopened.answer_external_change(false, Some(&pending_mark(&reopened))).unwrap();
         assert_eq!(kept["changed_by_other"], Value::Null);
         assert_eq!(kept["active"]["thinks_with"]["pick"], "secret-box:m1");
     }
@@ -2666,7 +2930,7 @@ mod voice_stack_tests {
 
         // Take it back restores stt-one (before Emma) AND tts-two (the person's own choice, NOT tts-one!),
         // and both restored servers really hear and speak.
-        let back = rt.answer_external_change(true).unwrap();
+        let back = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
         assert_eq!(back["active"]["stt_engine_id"], "stt-one");
         assert_eq!(back["active"]["tts_engine_id"], "tts-two");
@@ -2720,7 +2984,7 @@ mod voice_stack_tests {
         );
 
         // Taking it back leaves both newly-activated servers.
-        let back = rt.answer_external_change(true).unwrap();
+        let back = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
         assert_eq!(back["active"]["thinks_with"]["pick"], Value::Null);
         assert_ne!(back["active"]["voice_engine_id"], "near");
@@ -2842,7 +3106,7 @@ mod voice_stack_tests {
         }
 
         // Take it back restores the exact original servers and they really think and hear.
-        let back = rt.answer_external_change(true).unwrap();
+        let back = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
         assert_eq!(back["active"]["thinks_with"]["pick"], "box:m1");
         assert_eq!(back["active"]["stt_engine_id"], "ears");
@@ -2890,13 +3154,13 @@ mod voice_stack_tests {
 
         // Take it back restores the server AND it thinks immediately with its key.
         let before_calls = asked.lock().unwrap().len();
-        rt.answer_external_change(true).unwrap();
+        rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
         assert_eq!(thinks_with::answer(&rt.config_path, &local, "Be brief.", "Again", || {}).unwrap().0, "keyed-reply");
         assert!(asked.lock().unwrap().len() > before_calls);
 
         // Emma removes it again, and the person keeps the change -> key is forgotten now.
         rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "wait-key-box", "remove": true })), Some("Emma")).unwrap();
-        rt.answer_external_change(false).unwrap();
+        rt.answer_external_change(false, Some(&pending_mark(&rt))).unwrap();
         assert_eq!(thinks_with::saved_key("BYO_API_KEY_WAIT_KEY_BOX"), None);
     }
 
@@ -2923,7 +3187,7 @@ mod voice_stack_tests {
         let reopened = VoiceRuntime::new_with_config_path(rt.discovery_roots.clone(), rt.tts_echo.clone(), rt.config_path.clone());
         assert_eq!(reopened.voice_stack_status()["changed_by_other"]["text"], "Emma took Box off your list.");
 
-        let back = reopened.answer_external_change(true).unwrap();
+        let back = reopened.answer_external_change(true, Some(&pending_mark(&reopened))).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
         reopened.configure_voice_stack(&row(json!({ "thinks_with": "box:m1" })), None).unwrap();
         let local = crate::litert_coreai::LiteRtHandle::unavailable();
@@ -2945,14 +3209,14 @@ mod voice_stack_tests {
         let saved_cfg = fs::read(&rt.config_path).unwrap();
         fs::remove_file(&rt.config_path).unwrap();
         std::os::unix::fs::symlink("missing-target", &rt.config_path).unwrap();
-        assert!(rt.answer_external_change(true).is_err());
+        assert!(rt.answer_external_change(true, Some(&pending_mark(&rt))).is_err());
         assert_ne!(rt.voice_stack_status()["changed_by_other"], Value::Null);
         assert!(rt.pending_change_path().exists());
 
         // Once writable again, pressing Take it back succeeds and restores mine-stt so it really hears.
         fs::remove_file(&rt.config_path).unwrap();
         fs::write(&rt.config_path, saved_cfg).unwrap();
-        let back = rt.answer_external_change(true).unwrap();
+        let back = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
         assert_eq!(back["active"]["stt_engine_id"], "mine-stt");
         assert_eq!(rt.transcribe_16k(&[0; 16_000]).unwrap().text, "restored-ok");
@@ -2979,13 +3243,13 @@ mod voice_stack_tests {
         // Block removing voice-stack-change.json with a non-empty directory: answering must fail and keep it waiting.
         fs::remove_file(&change_path).unwrap();
         fs::create_dir_all(change_path.join("held")).unwrap();
-        assert!(rt.answer_external_change(false).is_err());
+        assert!(rt.answer_external_change(false, Some(&pending_mark(&rt))).is_err());
         assert_ne!(rt.voice_stack_status()["changed_by_other"], Value::Null);
 
         // Once removable again, Keep succeeds, bumps generation, and clears the notice.
         fs::remove_dir_all(&change_path).unwrap();
         let gen_before = rt.voice_stack_gen();
-        let kept = rt.answer_external_change(false).unwrap();
+        let kept = rt.answer_external_change(false, Some(&pending_mark(&rt))).unwrap();
         assert_eq!(kept["changed_by_other"], Value::Null);
         assert!(rt.voice_stack_gen() > gen_before);
     }
@@ -3010,6 +3274,182 @@ mod voice_stack_tests {
             .find(|t| t.id == "voice__register_engine")
             .unwrap();
         assert!(tool.description.contains("thinks_with"), "{}", tool.description);
+    }
+
+    /// Point 3: a slow server probe (3 seconds) must not hold CUSTOM_ENGINES_WRITE, so Take it back of another change
+    /// completes in under half a second.
+    #[test]
+    fn slow_server_pick_does_not_block_take_it_back() {
+        let rt = Arc::new(test_runtime("slow-pick-unlock"));
+        let row = |v: Value| v.as_object().unwrap().clone();
+        let (hit_tx, hit_rx) = std::sync::mpsc::channel::<()>();
+        let hit_tx = Mutex::new(Some(hit_tx));
+        let (slow_chat, _) = server_at("127.0.0.1", move |q| {
+            if q.what.ends_with("/models") {
+                if let Some(tx) = hit_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                std::thread::sleep(Duration::from_secs(3));
+                (200, br#"{"data":[{"id":"m1"}]}"#.to_vec())
+            } else {
+                (200, b"{}".to_vec())
+            }
+        });
+
+        // Person registers the slow maker; Emma makes an unrelated live change waiting for Take it back.
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "maker", "id": "slow-box", "base_url": slow_chat })),
+            None,
+        )
+        .unwrap();
+        rt.configure_voice_stack(&row(json!({ "voice_engine_id": "openai_realtime_gpt_live" })), Some("Emma"))
+            .unwrap();
+
+        // Start picking the slow maker in another thread and wait until its network probe is actually in flight.
+        let rt_bg = Arc::clone(&rt);
+        let bg = std::thread::spawn(move || {
+            rt_bg.configure_voice_stack(&row(json!({ "thinks_with": "slow-box:m1" })), Some("Juno"))
+        });
+        hit_rx.recv_timeout(Duration::from_secs(2)).expect("slow server must be queried");
+
+        // Take it back of Emma's change must finish in under half a second while the 3s probe is still waiting.
+        let emma_mark = pending_mark(&rt);
+        let started = Instant::now();
+        let back = rt.answer_external_change(true, Some(&emma_mark)).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "Take it back waited {elapsed:?} for a slow server probe"
+        );
+        assert_ne!(back["active"]["voice_engine_id"], "openai_realtime_gpt_live");
+
+        // The slow pick finishes cleanly afterwards.
+        let slow_res = bg.join().unwrap().unwrap();
+        assert_eq!(slow_res["active"]["thinks_with"]["pick"], "slow-box:m1");
+
+        // If a slow server is removed while its probe is in flight, the stale pick must not be saved.
+        let (hit2_tx, hit2_rx) = std::sync::mpsc::channel::<()>();
+        let hit2_tx = Mutex::new(Some(hit2_tx));
+        let (vanish_chat, _) = server_at("127.0.0.1", move |q| {
+            if q.what.ends_with("/models") {
+                if let Some(tx) = hit2_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                std::thread::sleep(Duration::from_millis(400));
+                (200, br#"{"data":[{"id":"m1"}]}"#.to_vec())
+            } else {
+                (200, b"{}".to_vec())
+            }
+        });
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "maker", "id": "vanish-box", "base_url": vanish_chat })),
+            None,
+        )
+        .unwrap();
+        let rt_bg2 = Arc::clone(&rt);
+        let bg2 = std::thread::spawn(move || {
+            rt_bg2.configure_voice_stack(&row(json!({ "thinks_with": "vanish-box:m1" })), Some("Juno"))
+        });
+        hit2_rx.recv_timeout(Duration::from_secs(2)).expect("vanish server must be queried");
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "vanish-box", "remove": true })), None)
+            .unwrap();
+        assert!(bg2.join().unwrap().is_err(), "stale pick for removed server must be refused");
+        assert_ne!(rt.voice_stack_status()["active"]["thinks_with"]["pick"], "vanish-box:m1");
+    }
+
+    /// Point 4: AI names and server labels are cleaned (one line, no control/BiDi chars, max 40 chars + "…"),
+    /// while real addresses are never cut.
+    #[test]
+    fn external_names_and_labels_are_cleaned_without_cutting_real_addresses() {
+        let rt = test_runtime("clean-names");
+        let row = |v: Value| v.as_object().unwrap().clone();
+        let long_host = "a-very-long-hostname-well-over-forty-characters.example.com";
+        let dirty_actor = format!("Emma\nfake\u{202e}line\u{2066}\u{200f}\x07 {}", "a".repeat(50));
+        let dirty_label = format!("Box\r\n\u{202e}evil\x07 {}", "b".repeat(50));
+
+        let s1 = rt
+            .register_custom_voice_engine(
+                &row(json!({
+                    "kind": "voice_engine",
+                    "id": "long-live",
+                    "label": dirty_label,
+                    "base_url": format!("wss://{long_host}/live"),
+                    "wire_dialect": "openai_realtime_ws",
+                    "select": true
+                })),
+                Some(&dirty_actor),
+            )
+            .unwrap();
+        let by = s1["changed_by_other"]["by"].as_str().unwrap();
+        let text1 = s1["changed_by_other"]["text"].as_str().unwrap();
+        assert!(!by.contains(['\n', '\r', '\x07', '\u{202e}', '\u{2066}', '\u{200f}']), "dirty by: {by:?}");
+        assert!(by.ends_with('…') && by.chars().count() <= 41, "by not capped at 40+…: {by:?}");
+        assert!(!text1.contains(['\n', '\r', '\x07', '\u{202e}', '\u{2066}', '\u{200f}']), "dirty text: {text1:?}");
+        assert!(
+            text1.contains(&format!("your server at {long_host}")),
+            "real address must never be cut: {text1}"
+        );
+
+        let s2 = rt
+            .register_custom_voice_engine(
+                &row(json!({ "kind": "voice_engine", "id": "long-live", "remove": true })),
+                Some("Emma"),
+            )
+            .unwrap();
+        let text2 = s2["changed_by_other"]["text"].as_str().unwrap();
+        assert!(!text2.contains(['\n', '\r', '\x07', '\u{202e}', '\u{2066}', '\u{200f}']), "dirty label in text: {text2:?}");
+        assert!(text2.contains("Box evil "), "expected cleaned label prefix in {text2:?}");
+        assert!(text2.contains("… off your list."), "expected 40-char cap with … in {text2:?}");
+        assert!(!text2.contains(&"b".repeat(45)), "label was not truncated: {text2:?}");
+    }
+
+    /// Point 5: a removed maker's key account is reported for Keychain deletion on Keep and direct person removal,
+    /// and never while an AI removal is still waiting or taken back.
+    #[test]
+    fn forgetting_a_removed_makers_key_reports_its_keychain_account_only_once_final() {
+        std::env::set_var("BYO_API_KEY_KEY_EVERYWHERE", "secret-everywhere-1");
+        std::env::set_var("BYO_API_KEY_PERSON_GONE", "secret-person-2");
+        thinks_with::take_the_keys_of_servers();
+        let rt = test_runtime("key-everywhere");
+        let row = |v: Value| v.as_object().unwrap().clone();
+
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "maker", "id": "key-everywhere", "base_url": "https://one.example.com/v1", "has_key": true })),
+            None,
+        )
+        .unwrap();
+        // AI removes it -> key stays while waiting, nothing reported as forgotten.
+        let waiting = rt
+            .register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "key-everywhere", "remove": true })), Some("Emma"))
+            .unwrap();
+        assert!(waiting["forgotten_keys"].as_array().is_none_or(|a| a.is_empty()), "{waiting}");
+        assert_eq!(thinks_with::saved_key("BYO_API_KEY_KEY_EVERYWHERE").as_deref(), Some("secret-everywhere-1"));
+
+        // Take it back -> key stays, nothing forgotten.
+        let back = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
+        assert!(back["forgotten_keys"].as_array().is_none_or(|a| a.is_empty()), "{back}");
+        assert_eq!(thinks_with::saved_key("BYO_API_KEY_KEY_EVERYWHERE").as_deref(), Some("secret-everywhere-1"));
+
+        // AI removes again, person Keeps -> key leaves daemon RAM AND Keychain account is returned in forgotten_keys (without the secret value).
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "key-everywhere", "remove": true })), Some("Emma"))
+            .unwrap();
+        let kept = rt.answer_external_change(false, Some(&pending_mark(&rt))).unwrap();
+        assert_eq!(kept["forgotten_keys"], json!(["BYO_API_KEY_KEY_EVERYWHERE"]));
+        assert!(!kept.to_string().contains("secret-everywhere-1"));
+        assert_eq!(thinks_with::saved_key("BYO_API_KEY_KEY_EVERYWHERE"), None);
+
+        // Person removes a maker directly -> key leaves daemon RAM AND Keychain account is returned in forgotten_keys.
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "maker", "id": "person-gone", "base_url": "https://two.example.com/v1", "has_key": true })),
+            None,
+        )
+        .unwrap();
+        let gone = rt
+            .register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "person-gone", "remove": true })), None)
+            .unwrap();
+        assert_eq!(gone["forgotten_keys"], json!(["BYO_API_KEY_PERSON_GONE"]));
+        assert!(!gone.to_string().contains("secret-person-2"));
+        assert_eq!(thinks_with::saved_key("BYO_API_KEY_PERSON_GONE"), None);
     }
 
     #[test]

@@ -37,6 +37,7 @@ enum SelfTest {
         let state = AppState.shared
         state.brainKeys = { _ in [:] }
         state.savedKeyAccounts = { [] }
+        state.deleteSavedKey = { _ in }
         state.quietSessions = true
         state.brain.logURL = out.appendingPathComponent("brain.log")
         result = ["bundle": Bundle.main.bundlePath, "port": port, "ok": false]

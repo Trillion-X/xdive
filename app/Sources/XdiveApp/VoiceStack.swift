@@ -90,6 +90,7 @@ struct VoiceStackSnapshot: Decodable, Equatable {
     }
 
     struct ExternalChange: Decodable, Equatable {
+        var mark: String?
         var by: String
         var parts: [String]
         var places: [String: String]?
@@ -104,6 +105,8 @@ struct VoiceStackSnapshot: Decodable, Equatable {
     var goes_to: Disclosure.GoesTo?
     /// An unanswered change made by an AI or another app on this Mac.
     var changed_by_other: ExternalChange?
+    /// Keychain accounts of removed servers whose keys the service just forgot.
+    var forgotten_keys: [String]?
 
     func engines(_ part: VoicePart) -> [VoiceEngine] {
         switch part {
@@ -155,6 +158,7 @@ final class VoiceStackStore: ObservableObject {
     var onGoesTo: (Disclosure.GoesTo) -> Void = { _ in }
     var onLiveChange: ((Disclosure.GoesTo) -> Void)?
     var onChangedByOther: ((VoiceStackSnapshot.ExternalChange?) -> Void)?
+    var onForgottenKeys: ([String]) -> Void = { _ in }
     private var lastChange: Task<String?, Never>?
     private var revision = 0
     private var minGeneration: Int?
@@ -174,7 +178,7 @@ final class VoiceStackStore: ObservableObject {
     private struct Refusal: Decodable { var error: String? }
 
     /// Asks the service. When it can't do something, its own words say why.
-    private func ask<Answer: Decodable>(_ path: String = "", _ body: [String: Any?]? = nil) async -> Answer? {
+    private func askStatus<Answer: Decodable>(_ path: String = "", _ body: [String: Any?]? = nil) async -> (status: Int, value: Answer?) {
         let base = daemonBaseURL ?? ScreenLayerHostController.daemonURL()
         let own = ownerConnection(base)
         let endpointURL = (own?.url ?? base).appendingPathComponent("api/voice-stack")
@@ -191,14 +195,25 @@ final class VoiceStackStore: ObservableObject {
         }
         guard let (data, response) = try? await session.data(for: request) else {
             errorMessage = AppState.noService
-            return nil
+            return (0, nil)
         }
-        guard (response as? HTTPURLResponse)?.statusCode == 200, let answer = try? JSONDecoder().decode(Answer.self, from: data) else {
-            errorMessage = (try? JSONDecoder().decode(Refusal.self, from: data))?.error ?? "That didn't work. Try again."
-            return nil
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let decoded = try? JSONDecoder().decode(Answer.self, from: data)
+        if code == 200, let answer = decoded {
+            errorMessage = nil
+            return (code, answer)
         }
-        errorMessage = nil
-        return answer
+        errorMessage = (try? JSONDecoder().decode(Refusal.self, from: data))?.error ?? "That didn't work. Try again."
+        return (code, code == 409 ? decoded : nil)
+    }
+
+    private func ask<Answer: Decodable>(_ path: String = "", _ body: [String: Any?]? = nil) async -> Answer? {
+        let (code, answer): (Int, Answer?) = await askStatus(path, body)
+        return code == 200 ? answer : nil
+    }
+
+    private func forgetKeys(_ now: VoiceStackSnapshot) {
+        if let keys = now.forgotten_keys, !keys.isEmpty { onForgottenKeys(keys) }
     }
 
     /// Allows a fresh generation sequence after the service connection drops and comes back.
@@ -216,7 +231,10 @@ final class VoiceStackStore: ObservableObject {
 
     func refresh() async {
         let before = revision
-        if let now: VoiceStackSnapshot = await ask(), before == revision { _ = accept(now) }
+        if let now: VoiceStackSnapshot = await ask(), before == revision {
+            forgetKeys(now)
+            _ = accept(now)
+        }
     }
 
     func refreshThinkers() async {
@@ -231,13 +249,36 @@ final class VoiceStackStore: ObservableObject {
     }
 
     func apply(_ now: VoiceStackSnapshot) {
+        forgetKeys(now)
         if accept(now) { revision += 1 }
     }
 
     /// Takes back or keeps an unanswered change made by an AI or another app.
+    /// Sends the mark the person saw; on 409 applies the returned state so the new sentence waits for a fresh press.
     @discardableResult
-    func answerExternalChange(takeBack: Bool) async -> String? {
-        await change("change", ["take_back": takeBack])
+    func answerExternalChange(takeBack: Bool, mark: String? = nil) async -> String? {
+        let before = lastChange
+        var body: [String: Any?] = ["take_back": takeBack]
+        if let mark { body["mark"] = mark }
+        let task = Task { () -> String? in
+            _ = await before?.value
+            let (status, now): (Int, VoiceStackSnapshot?) = await askStatus("change", body)
+            if let now {
+                forgetKeys(now)
+                revision += 1
+                _ = accept(now)
+                if status == 200 { return nil }
+                if status == 409 {
+                    if now.changed_by_other != nil, now.changed_by_other?.mark == mark {
+                        return errorMessage ?? "Something else changed while you were looking."
+                    }
+                    return nil
+                }
+            }
+            return errorMessage ?? "That didn't work. Try again."
+        }
+        lastChange = task
+        return await task.value
     }
 
     /// Nil goes back to what the service does by itself. What went wrong comes back.
@@ -252,6 +293,7 @@ final class VoiceStackStore: ObservableObject {
         let change = Task { () -> String? in
             _ = await before?.value
             guard let now: VoiceStackSnapshot = await ask(path, patch) else { return errorMessage }
+            forgetKeys(now)
             revision += 1
             _ = accept(now)
             return nil

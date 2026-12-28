@@ -6,6 +6,7 @@ public struct PersonNotice: Equatable {
     public let text: String
     public let button: String
     public let close: String
+    public let mark: String?
     public var problem: String?
     public var busy: Bool
     let shown: Double
@@ -13,31 +14,33 @@ public struct PersonNotice: Equatable {
     let asyncHandle: (@MainActor (Bool) async -> String?)?
     public static func == (a: Self, b: Self) -> Bool {
         a.id == b.id && a.text == b.text && a.button == b.button && a.close == b.close
-            && a.problem == b.problem && a.busy == b.busy && a.shown == b.shown
+            && a.mark == b.mark && a.problem == b.problem && a.busy == b.busy && a.shown == b.shown
     }
 }
 
 extension BuddyModel {
     public func tell(_ text: String, id: String = UUID().uuidString, button: String, close: String = "Not now",
                      dismiss: @escaping () -> Void = {}, press: @escaping () -> Void) {
-        enqueueNotice(PersonNotice(id: id, text: text, button: button, close: close, problem: nil, busy: false, shown: clock(),
+        enqueueNotice(PersonNotice(id: id, text: text, button: button, close: close, mark: nil, problem: nil, busy: false, shown: clock(),
                                    handle: { $0 ? press() : dismiss() }, asyncHandle: nil))
     }
 
     /// A notice whose answer goes to the service: it stays until the service takes it, and shows any failure in plain words.
-    public func tell(_ text: String, id: String = UUID().uuidString, button: String, close: String = "Not now",
+    public func tell(_ text: String, id: String = UUID().uuidString, mark: String? = nil, button: String, close: String = "Not now",
                      answer: @escaping @MainActor (Bool) async -> String?) {
-        enqueueNotice(PersonNotice(id: id, text: text, button: button, close: close, problem: nil, busy: false, shown: clock(),
+        enqueueNotice(PersonNotice(id: id, text: text, button: button, close: close, mark: mark, problem: nil, busy: false, shown: clock(),
                                    handle: { _ in }, asyncHandle: answer))
     }
 
     private func enqueueNotice(_ next: PersonNotice) {
         if let idx = notices.firstIndex(where: { $0.id == next.id }) {
             let existing = notices[idx]
-            let sameText = existing.text == next.text
+            let same = existing.text == next.text && existing.mark == next.mark
             notices[idx] = PersonNotice(id: next.id, text: next.text, button: next.button, close: next.close,
-                                        problem: sameText ? existing.problem : nil,
-                                        busy: existing.busy, shown: sameText ? existing.shown : next.shown,
+                                        mark: next.mark,
+                                        problem: same ? existing.problem : nil,
+                                        busy: same ? existing.busy : false,
+                                        shown: same ? existing.shown : next.shown,
                                         handle: next.handle, asyncHandle: next.asyncHandle)
             return
         }
@@ -64,7 +67,7 @@ extension BuddyModel {
     private func showNextNotice() {
         guard let first = notices.first else { return }
         notices[0] = PersonNotice(id: first.id, text: first.text, button: first.button, close: first.close,
-                                  problem: first.problem, busy: first.busy, shown: clock(),
+                                  mark: first.mark, problem: first.problem, busy: first.busy, shown: clock(),
                                   handle: first.handle, asyncHandle: first.asyncHandle)
         cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
         Announcer.shared.announce(first.text, high: true)
@@ -85,14 +88,17 @@ extension BuddyModel {
             notices[0].busy = true
             notices[0].problem = nil
             let noticeID = told.id
+            let answeredMark = told.mark
+            let answeredText = told.text
             Task { @MainActor [weak self] in
                 let problem = await asyncHandle(pressed)
                 guard let self else { return }
+                guard let idx = self.notices.firstIndex(where: { $0.id == noticeID }) else { return }
+                // If a newer change already replaced the notice, leave it waiting for a fresh press.
+                guard self.notices[idx].mark == answeredMark && self.notices[idx].text == answeredText else { return }
                 if let problem {
-                    if let idx = self.notices.firstIndex(where: { $0.id == noticeID }) {
-                        self.notices[idx].busy = false
-                        self.notices[idx].problem = problem
-                    }
+                    self.notices[idx].busy = false
+                    self.notices[idx].problem = problem
                 } else {
                     self.clearNotice(id: noticeID)
                 }

@@ -148,7 +148,7 @@ struct ThinksWithSection: View {
                     let removed = store.thinkers?.own.first { $0.id == server }
                     guard await store.removeServer("maker", server) else { return store.errorMessage }
                     if let account = removed?.keyToDelete(remaining: store.thinkers?.own ?? []) {
-                        KeychainStore.delete(account: account)
+                        state.deleteSavedKey(account)
                         state.keySaved()
                     }
                     return nil

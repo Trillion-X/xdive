@@ -9,7 +9,7 @@ import Testing
 /// Settings > Voice: whoever is picked there hears and speaks, and nobody gets anything before the person has said yes.
 @MainActor @Suite struct VoiceStackTests {
     /// What the service answers. `isHere`: Parakeet has been downloaded.
-    nonisolated static func answer(generation: Int = 1, live: String = "here", hears: String = "mine", why: String? = nil, speaks: String = "kokoro-82m", kokoroLacks: String? = nil, isHere: Bool = true, goesTo: String = "{}", changedByOther: String = "null") -> String {
+    nonisolated static func answer(generation: Int = 1, live: String = "here", hears: String = "mine", why: String? = nil, speaks: String = "kokoro-82m", kokoroLacks: String? = nil, isHere: Bool = true, goesTo: String = "{}", changedByOther: String = "null", forgottenKeys: String = "null") -> String {
         func words(_ text: String?) -> String { text.map { #""\#($0)""# } ?? "null" }
         return """
         {"ok": true,
@@ -29,7 +29,8 @@ import Testing
            {"id": "coach", "label": "Coach", "description": "Jumps in for corrections.", "allow_mid_sentence_interjection": true}],
          "active": {"voice_engine_id": "\(live)", "stt_engine_id": "\(hears)", "hears_why": \(words(why)), "tts_engine_id": "\(speaks)", "tts_voice": "af_heart", "ai_interruption_mode": "polite"},
          "goes_to": \(goesTo),
-         "changed_by_other": \(changedByOther)}
+         "changed_by_other": \(changedByOther),
+         "forgotten_keys": \(forgottenKeys)}
         """
     }
 
@@ -275,7 +276,7 @@ import Testing
     }
 
     @Test func anExternalVoiceChangeShowsANoticeAndTakeItBackOrCloseCallsTheOwnerRoute() async throws {
-        let changeJSON = #"{"by":"Emma","parts":["hears"],"places":{"hears":"your server at 10.0.0.4"},"text":"Emma picked who hears you: your server at 10.0.0.4."}"#
+        let changeJSON = #"{"mark":"m1","by":"Emma","parts":["hears"],"places":{"hears":"your server at 10.0.0.4"},"text":"Emma picked who hears you: your server at 10.0.0.4."}"#
         let service = try MadeUpService { request in
             if request.line == "POST /api/voice-stack/change" {
                 let takeBack = request.body["take_back"] as? Bool ?? false
@@ -323,17 +324,18 @@ import Testing
         #expect(state.overlay.model.notice != nil)
         #expect(!service.questions.contains { $0.line == "POST /api/voice-stack/change" })
 
-        // 3. The person presses "Take it back": sends POST /api/voice-stack/change with take_back: true and owner token.
+        // 3. The person presses "Take it back": sends POST /api/voice-stack/change with take_back: true, mark, and owner token.
         state.overlay.model.injectedReason = { nil }
         state.overlay.model.answerNotice(true)
         await SpeechModelsTests.wait { state.voiceStack.snapshot?.picked(.hearing) == "parakeet-tdt-0.6b-v3" && state.overlay.model.notice == nil }
         let takeBackReq = try #require(service.questions.last { $0.line == "POST /api/voice-stack/change" })
         #expect(takeBackReq.body["take_back"] as? Bool == true)
+        #expect(takeBackReq.body["mark"] as? String == "m1")
         #expect(takeBackReq.token == "Bearer owner-secret")
         #expect(state.voiceStack.snapshot?.changed_by_other == nil)
 
         // 4. A live broadcast ("voice_stack:updated") for a change on this Mac shows the notice, and closing it keeps the change.
-        let localChangeJSON = #"{"by":"Emma","parts":["hears"],"places":{"hears":"on this Mac"},"text":"Emma picked who hears you: on this Mac."}"#
+        let localChangeJSON = #"{"mark":"m2","by":"Emma","parts":["hears"],"places":{"hears":"on this Mac"},"text":"Emma picked who hears you: on this Mac."}"#
         let rawSnap = try JSONSerialization.jsonObject(with: Data(Self.answer(generation: 3, hears: "mine", changedByOther: localChangeJSON).utf8))
         state.handleCoordinatorActivityEvent(type: "voice_stack:updated", payload: ["type": "voice_stack:updated", "voice_stack": rawSnap])
         let second = try #require(state.overlay.model.notice)
@@ -342,6 +344,7 @@ import Testing
         await SpeechModelsTests.wait { state.overlay.model.notice == nil }
         let keepReq = try #require(service.questions.last { $0.line == "POST /api/voice-stack/change" })
         #expect(keepReq.body["take_back"] as? Bool == false)
+        #expect(keepReq.body["mark"] as? String == "m2")
         #expect(state.voiceStack.snapshot?.picked(.hearing) == "mine")
     }
 
@@ -502,6 +505,102 @@ import Testing
                 && state.overlay.model.notice?.text == "Emma picked who hears you: your server at 10.0.0.4."
         }
         #expect(state.voiceStack.snapshot?.picked(.hearing) == "mine")
+    }
+
+    /// Round 3, point 1: when Emma's notice is on screen and Juno changes something before the press arrives,
+    /// the service refuses with 409 + current state, nothing is kept or taken back, and the app shows Juno's new sentence waiting for a fresh press.
+    @Test func aStaleNoticePressShowsTheNewChangeWithoutKeepingOrTakingBack() async throws {
+        let emmaJSON = #"{"mark":"m-emma","by":"Emma","parts":["hears"],"places":{"hears":"on this Mac"},"text":"Emma picked who hears you: on this Mac."}"#
+        let bothJSON = #"{"mark":"m-juno","by":"Juno","parts":["hears","live"],"places":{"hears":"on this Mac","live":"Google"},"text":"Emma picked who hears you: on this Mac. Juno picked who hears you live: Google."}"#
+        let service = try MadeUpService { request in
+            if request.line == "POST /api/voice-stack/change" {
+                let mark = request.body["mark"] as? String
+                if mark != "m-juno" {
+                    let stale = Self.answer(generation: 2, live: "gemini", hears: "mine", changedByOther: bothJSON)
+                        .replacingOccurrences(of: #""ok": true"#, with: #""ok": false, "error": "Something else changed while you were looking.""#)
+                    return (409, stale)
+                }
+                return (200, Self.answer(generation: 3, live: "here", hears: "parakeet-tdt-0.6b-v3"))
+            }
+            return (200, Self.answer(generation: 1, hears: "mine", changedByOther: emmaJSON))
+        }
+        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.stale-mark.\(UUID().uuidString)")
+        var now = 100.0
+        state.overlay.model.clock = { now }
+        state.overlay.model.injectedReason = { nil }
+        state.pressedByAnAI = { false }
+        state.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
+
+        state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 1, hears: "mine", changedByOther: emmaJSON)))
+        #expect(state.overlay.model.notice?.text == "Emma picked who hears you: on this Mac.")
+        #expect(state.overlay.model.notice?.mark == "m-emma")
+
+        // Person clicks Keep for Emma's notice after Juno changed live -> 409 returns current state; notice updates and waits for a new press.
+        now += 1
+        state.overlay.model.answerNotice(false)
+        await SpeechModelsTests.wait { state.overlay.model.notice?.mark == "m-juno" && state.overlay.model.notice?.busy == false }
+        let updated = try #require(state.overlay.model.notice)
+        #expect(updated.text == "Emma picked who hears you: on this Mac. Juno picked who hears you live: Google.")
+        #expect(updated.problem == nil)
+        #expect(state.voiceStack.snapshot?.picked(.live) == "gemini")
+        let firstPress = try #require(service.questions.last { $0.line == "POST /api/voice-stack/change" })
+        #expect(firstPress.body["mark"] as? String == "m-emma")
+
+        // A fresh press after seeing the new sentence sends the new mark and succeeds.
+        now += 1
+        state.overlay.model.answerNotice(true)
+        await SpeechModelsTests.wait { state.overlay.model.notice == nil }
+        let secondPress = try #require(service.questions.last { $0.line == "POST /api/voice-stack/change" })
+        #expect(secondPress.body["mark"] as? String == "m-juno" && secondPress.body["take_back"] as? Bool == true)
+        #expect(state.voiceStack.snapshot?.picked(.live) == "here")
+    }
+
+    /// Round 3, point 5: a removed server's key stays in Keychain while waiting and on Take it back,
+    /// and leaves Keychain when Keep is pressed or when the person removes the server directly.
+    @Test func aRemovedServersKeyLeavesKeychainOnKeepAndDirectRemovalButStaysWhileWaiting() async throws {
+        let removeJSON = #"{"mark":"m-rem","by":"Emma","parts":[],"places":{},"text":"Emma took Box off your list."}"#
+        let service = try MadeUpService { request in
+            if request.line == "POST /api/voice-stack/change" {
+                let takeBack = request.body["take_back"] as? Bool ?? false
+                if takeBack {
+                    return (200, Self.answer(generation: 2))
+                }
+                return (200, Self.answer(generation: 4, forgottenKeys: #"["BYO_API_KEY_OWN_BOX", "OPENAI_API_KEY"]"#))
+            }
+            if request.line == "POST /api/voice-stack/register" {
+                return (200, Self.answer(generation: 5, forgottenKeys: #"["BYO_API_KEY_OWN_MINE"]"#))
+            }
+            return (200, Self.answer(generation: 1))
+        }
+        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.keychain-cleanup.\(UUID().uuidString)")
+        var now = 100.0
+        state.overlay.model.clock = { now }
+        state.overlay.model.injectedReason = { nil }
+        state.pressedByAnAI = { false }
+        state.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
+        var deleted: [String] = []
+        state.deleteSavedKey = { deleted.append($0) }
+
+        // 1. AI removes Box: while waiting, key is NOT deleted from Keychain.
+        state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 1, changedByOther: removeJSON)))
+        #expect(deleted.isEmpty)
+
+        // 2. Take it back: key is still NOT deleted from Keychain.
+        now += 1
+        state.overlay.model.answerNotice(true)
+        await SpeechModelsTests.wait { state.overlay.model.notice == nil }
+        #expect(deleted.isEmpty)
+
+        // 3. AI removes Box again and person clicks Keep: only BYO_API_KEY_OWN_BOX is deleted (never company keys).
+        state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 3, changedByOther: removeJSON)))
+        now += 1
+        state.overlay.model.answerNotice(false)
+        await SpeechModelsTests.wait { state.overlay.model.notice == nil }
+        #expect(deleted == ["BYO_API_KEY_OWN_BOX"])
+
+        // 4. Person removes a maker directly: its key leaves Keychain too.
+        #expect(await state.voiceStack.removeServer("maker", "own-mine"))
+        #expect(deleted == ["BYO_API_KEY_OWN_BOX", "BYO_API_KEY_OWN_MINE"])
     }
 }
 

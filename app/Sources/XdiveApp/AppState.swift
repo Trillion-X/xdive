@@ -779,6 +779,13 @@ final class AppState: ObservableObject {
         store.onGoesTo = { [weak self] in self?.hear(goesTo: $0) }
         store.onLiveChange = { [weak self] in self?.liveVoiceChanged(goesTo: $0) }
         store.onChangedByOther = { [weak self] in self?.voiceStackChangedByOther($0) }
+        store.onForgottenKeys = { [weak self] accounts in
+            guard let self else { return }
+            for account in accounts where account.hasPrefix(BrainLaunch.serverKeys) {
+                self.deleteSavedKey(account)
+            }
+            AppState.keyPresence.clear()
+        }
         return store
     }()
     private static let voiceChangeNoticeID = "voice-stack-change"
@@ -788,15 +795,17 @@ final class AppState: ObservableObject {
             overlay.model.clearNotice(id: Self.voiceChangeNoticeID)
             return
         }
+        let mark = change.mark
         overlay.model.tell(
             change.text,
             id: Self.voiceChangeNoticeID,
+            mark: mark,
             button: "Take it back",
             close: "Keep"
         ) { [weak self] takeBack in
             guard let self else { return nil }
             guard !self.pressedByAnAI() else { return "Only you can answer this." }
-            guard let problem = await self.voiceStack.answerExternalChange(takeBack: takeBack) else { return nil }
+            guard let problem = await self.voiceStack.answerExternalChange(takeBack: takeBack, mark: mark) else { return nil }
             return problem == Self.noService ? problem : (takeBack ? "Couldn't take it back. Try again." : "Couldn't save that. Try again.")
         }
     }
@@ -1407,6 +1416,8 @@ final class AppState: ObservableObject {
     }
     /// The account names saved in the Keychain (no values); `--self-test` lists none.
     var savedKeyAccounts: () -> [String] = { KeychainStore.accounts() }
+    /// Deletes a removed server's key from the Keychain; replaced in tests and `--self-test`.
+    var deleteSavedKey: (String) -> Void = { _ = KeychainStore.delete(account: $0) }
     /// Is a key saved for this account (existence only); `--shot` answers without the Keychain.
     var keyIsSaved: (String) -> Bool = { AppState.keyPresence.has($0) }
     /// Remembered for a few seconds.

@@ -358,9 +358,6 @@ pub fn dispatch_op(
         "lists_undo" | "lists_redo" | "lists_remove" if crate::surfaces_party::is_an_ai(client) => {
             Err(DaemonError::Forbidden("Only the person takes something out of the list or takes a change back here. Use xdive_organize.".to_string()))
         }
-        "voice_answer_change" if crate::surfaces_party::is_an_ai(client) => {
-            Err(DaemonError::Forbidden("Only the person can answer this.".to_string()))
-        }
         "status" | "hello" => Ok(state.status_payload()),
         "ping" => Ok(json!({ "ok": true, "pong": true, "daemon": crate::state::DAEMON_NAME })),
         "metrics" => Ok(state.metrics_payload()),
@@ -842,21 +839,18 @@ pub fn dispatch_op(
         "voice_configure_stack" => {
             let by = state.voice_changer(client);
             state
-                .configure_voice_stack(req, by.as_deref())
+                .configure_voice_stack(req, Some(by.as_str()))
                 .map_err(DaemonError::BadRequest)
         }
         "voice_register_engine" => {
             let by = state.voice_changer(client);
             state
-                .register_voice_engine(req, by.as_deref())
+                .register_voice_engine(req, Some(by.as_str()))
                 .map_err(DaemonError::BadRequest)
         }
-        "voice_answer_change" => {
-            let take_back = req.get("take_back").and_then(Value::as_bool).unwrap_or(false);
-            state
-                .answer_voice_stack_change(take_back)
-                .map_err(DaemonError::BadRequest)
-        }
+        "voice_answer_change" => Err(DaemonError::Forbidden(
+            "Only the person can answer this.".to_string(),
+        )),
         "profile_rename" => state.profile_stateful_op("rename", req, kind),
         "profile_set_calibration" => state.profile_stateful_op("set_calibration", req, kind),
         "profile_returnable_setups" => state.profile_stateful_op("returnable_setups", req, kind),
@@ -1441,13 +1435,16 @@ mod tests {
         assert_eq!(picked["changed_by_other"]["before"]["voice_engine_id"], Value::Null);
         assert_eq!(picked["changed_by_other"]["before"]["thinks_with"], Value::Null);
 
-        // An AI cannot answer or clear the notice.
+        // Nobody can answer or clear the notice over the control socket.
         for take_back in [true, false] {
-            assert!(ask("voice_answer_change", json!({ "take_back": take_back }), Some("mcp_7")).is_err_and(|why| why.starts_with("Only the person")));
+            for caller in [Some("mcp_7"), None] {
+                assert!(ask("voice_answer_change", json!({ "take_back": take_back }), caller).is_err_and(|why| why.starts_with("Only the person")));
+            }
         }
 
         // Only the person's app takes the change back, restoring both prior picks.
-        let back = ask("voice_answer_change", json!({ "take_back": true }), None).unwrap();
+        let mark = picked["changed_by_other"]["mark"].as_str().unwrap().to_string();
+        let back = state.answer_voice_stack_change(true, Some(&mark)).unwrap();
         assert_eq!(back["changed_by_other"], Value::Null);
         assert_ne!(back["active"]["voice_engine_id"], "far");
         assert_eq!(back["active"]["thinks_with"]["pick"], Value::Null);
@@ -1462,7 +1459,8 @@ mod tests {
         assert_eq!(broadcast["type"], "voice_stack:updated");
         assert_eq!(broadcast["voice_stack"]["changed_by_other"]["text"], "Emma picked who hears you live: your server at far.example.com.");
         state.unsubscribe_ws(ws_id);
-        let kept = ask("voice_answer_change", json!({ "take_back": false }), None).unwrap();
+        let mark = emma_pick["changed_by_other"]["mark"].as_str().unwrap().to_string();
+        let kept = state.answer_voice_stack_change(false, Some(&mark)).unwrap();
         assert_eq!(kept["changed_by_other"], Value::Null);
         assert_eq!(kept["active"]["voice_engine_id"], "far");
 
@@ -1478,8 +1476,71 @@ mod tests {
                 ask("voice_configure_stack", json!({ pick: format!("far-{kind}") }), Some("mcp_other_9")).unwrap();
                 ask("voice_register_engine", json!({ "kind": kind, "id": format!("far-{kind}"), "remove": true }), Some("mcp_other_9")).unwrap();
             }
-            ask("voice_answer_change", json!({ "take_back": false }), None).unwrap();
+            let mark = state.voice_runtime().voice_stack_status()["changed_by_other"]["mark"].as_str().unwrap().to_string();
+            state.answer_voice_stack_change(false, Some(&mark)).unwrap();
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Point 2: the control socket is never the person's own app. Any caller on the socket (even without an `mcp_` name
+    /// or without a client field, and over a real Unix socket) produces a notice and is refused when answering.
+    #[test]
+    fn control_socket_never_counts_as_the_person_and_refuses_answering() {
+        let (state, dir) = temp_state("soc");
+        let sock = dir.join("c.sock");
+        let server = SocketServer::bind(sock.clone()).expect("bind socket");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let srv_state = Arc::clone(&state);
+        let srv_shutdown = Arc::clone(&shutdown);
+        let srv_thread = thread::spawn(move || server.run(srv_state, srv_shutdown));
+
+        let far = json!({
+            "op": "voice_register_engine",
+            "asked_kind": "voice_engine",
+            "id": "sock-far",
+            "base_url": "wss://10.0.0.4/live",
+            "wire_dialect": "openai_realtime_ws",
+            "select": true
+        });
+        // Even with NO client field over a real UnixStream (where caller pid is this process), it must NOT count as the person.
+        let resp = send_json_req(&sock, &far);
+        let val = resp.get("value").unwrap_or_else(|| panic!("expected value, got {resp}"));
+        assert_eq!(val["changed_by_other"]["by"], "An app on this Mac");
+        assert_eq!(
+            val["changed_by_other"]["text"],
+            "An app on this Mac picked who hears you live: your server at 10.0.0.4."
+        );
+
+        // A non-mcp_ named client on dispatch_op also counts as another app, never the person.
+        let ask = |op: &str, what: Value, client: Option<&str>| {
+            dispatch_op(&state, op, what.as_object().unwrap(), client, None)
+                .map_err(|e| e.message().to_string())
+        };
+        let pick2 = ask(
+            "voice_configure_stack",
+            json!({ "voice_engine_id": "openai_realtime_gpt_live" }),
+            Some("local-tool"),
+        )
+        .unwrap();
+        assert_eq!(pick2["changed_by_other"]["by"], "An app on this Mac");
+        assert_eq!(pick2["changed_by_other"]["text"], "An app on this Mac picked who hears you live: OpenAI.");
+
+        // Answering over the socket is refused for everybody: None, non-mcp_ name, mcp_ name, and real UnixStream.
+        for client in [None, Some("local-tool"), Some("mcp_7")] {
+            for take_back in [true, false] {
+                let err = ask("voice_answer_change", json!({ "take_back": take_back }), client).unwrap_err();
+                assert!(err.starts_with("Only the person"), "client={client:?} take_back={take_back}: {err}");
+            }
+        }
+        let sock_ans = send_json_req(&sock, &json!({ "op": "voice_answer_change", "take_back": true }));
+        assert!(
+            sock_ans["error"].as_str().is_some_and(|e| e.starts_with("Only the person")),
+            "real socket answer must be refused: {sock_ans}"
+        );
+
+        shutdown.store(true, Ordering::Release);
+        let _ = UnixStream::connect(&sock);
+        let _ = srv_thread.join();
         let _ = fs::remove_dir_all(&dir);
     }
 

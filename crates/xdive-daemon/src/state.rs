@@ -2631,12 +2631,12 @@ impl DaemonState {
         self.voice_runtime.hear(&self.chats().names_of_listener(called, client), most, stop)
     }
 
-    /// Who made a change on the control socket: None for the person's own app, else the AI's name or "An app on this Mac".
-    pub fn voice_changer(&self, client: Option<&str>) -> Option<String> {
-        if !crate::surfaces_party::is_an_ai(client) {
-            return None;
-        }
+    /// Who made a change on the control socket: always a name (the AI's name, or "An app on this Mac" when unknown).
+    /// The control socket is never the person's own app (the app uses HTTP with its owner token).
+    pub fn voice_changer(&self, client: Option<&str>) -> String {
         let name = client
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .and_then(|c| {
                 self.chats
                     .name_of(c)
@@ -2645,7 +2645,7 @@ impl DaemonState {
             })
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        Some(name.unwrap_or_else(|| crate::voice::UNKNOWN_CALLER.to_string()))
+        name.unwrap_or_else(|| crate::voice::UNKNOWN_CALLER.to_string())
     }
 
     pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by: Option<&str>) -> Result<Value, String> {
@@ -2666,8 +2666,12 @@ impl DaemonState {
         Ok(updated)
     }
 
-    pub fn answer_voice_stack_change(&self, take_back: bool) -> Result<Value, String> {
-        let updated = self.voice_runtime.answer_external_change(take_back)?;
+    pub fn answer_voice_stack_change(
+        &self,
+        take_back: bool,
+        mark: Option<&str>,
+    ) -> Result<Value, crate::voice::AnswerChangeError> {
+        let updated = self.voice_runtime.answer_external_change(take_back, mark)?;
         self.broadcast_ws(&json!({
             "type": "voice_stack:updated",
             "voice_stack": updated,
