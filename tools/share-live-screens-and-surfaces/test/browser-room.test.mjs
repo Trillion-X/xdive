@@ -188,9 +188,14 @@ function spyInit() {
   }
 }
 
-async function openRoom(relay, { hostName = 'Ana Host' } = {}) {
+async function openRoom(relay, { hostName = 'Ana Host', sharedVisitors = false } = {}) {
   const created = relay.signal.createRoom(
-    { host_actor: 'ana-host', host_computer_id: 'ana-mac', display_name: hostName },
+    {
+      host_actor: 'ana-host',
+      host_computer_id: 'ana-mac',
+      display_name: hostName,
+      ...(sharedVisitors ? { shared_visitors: true } : {}),
+    },
     relay.origin,
   );
   return {
@@ -3173,31 +3178,42 @@ test('moments 3. twenty at once are one card, a link makes no request, and someb
 // ---------------------------------------------------------------------------------------------
 // One shared link ("link"): a phone, a tablet and a computer all join the same link at once.
 // ---------------------------------------------------------------------------------------------
-async function sharedLinkForRoom(relay, room, host) {
+async function sharedLinkForRoom(relay, room, host, { withFingerprint = true } = {}) {
   // Make sure the host has generated the room key (as the Mac app does before sharing the link).
   const copy = await inviteByHost(host, 'Seed');
   const roomKey = new URLSearchParams(new URL(copy).hash.slice(1)).get('k');
   assert.ok(roomKey, 'room has an E2EE key');
+  const [hostFp, wrongFp] = await host.page.evaluate(async (roomId) => {
+    const { myKeyFor, newPersonKey } = await import('/assets/person_key.mjs');
+    return [(await myKeyFor(`room:${roomId}`)).fingerprint, (await newPersonKey()).fingerprint];
+  }, room.roomId);
   const minted = room.room.mintToken({ actor_id: 'link', acl_mode: 'draw' });
-  return `${relay.origin}/r/${encodeURIComponent(room.roomId)}#t=${encodeURIComponent(minted.token)}&k=${encodeURIComponent(roomKey)}`;
+  const base = `${relay.origin}/r/${encodeURIComponent(room.roomId)}#t=${encodeURIComponent(minted.token)}&k=${encodeURIComponent(roomKey)}`;
+  return {
+    url: withFingerprint ? `${base}&f=${encodeURIComponent(hostFp)}` : base,
+    wrongFingerprintUrl: `${base}&f=${encodeURIComponent(wrongFp)}`,
+    hostFp,
+    roomKey,
+    linkToken: minted.token,
+  };
 }
 
-test('one link: a phone, a tablet and a computer join the same link, see the picture and each other, draw and point with their names, and hear each other', { timeout: 300000, skip: SKIP }, async () => {
+test('one link: a phone, a tablet and a computer join the same link (with host proof f), see the picture and each other, draw and point with their names, and hear each other', { timeout: 300000, skip: SKIP }, async () => {
   const env = await setupEnv();
   const people = [];
   try {
-    const room = await openRoom(env.relay, { hostName: 'Host Mac' });
+    const room = await openRoom(env.relay, { hostName: 'Host Mac', sharedVisitors: true });
     const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
     people.push(host);
     await host.page.goto(room.hostUrl);
     await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
-    const sharedUrl = await sharedLinkForRoom(env.relay, room, host);
+    const { url: sharedUrl, wrongFingerprintUrl } = await sharedLinkForRoom(env.relay, room, host);
 
     await shareScreen(host.page);
     assert.ok(await waitLive(host.page, 10000), 'host shares its screen');
     const dims = await pictureSize(host.page);
 
-    // Three devices open the EXACT SAME link, each with its own fake microphone.
+    // Three devices open the EXACT SAME link (carrying host fingerprint f), each with its own fake microphone.
     const phone = await newPerson(await env.micBrowser(0), env.relay, 'phone', PHONE, { mobile: true });
     const tablet = await newPerson(await env.micBrowser(1), env.relay, 'tablet', TABLET, { mobile: true });
     const computer = await newPerson(await env.micBrowser(2), env.relay, 'computer', COMPUTER);
@@ -3226,10 +3242,22 @@ test('one link: a phone, a tablet and a computer join the same link, see the pic
     }
     await phone.page.click('#btnClosePeople');
 
-    // Each of the three devices receives the live shared picture.
+    // Each of the three devices receives the live shared picture (having verified the host's proof f).
     for (const guest of [phone, tablet, computer]) {
       assert.ok(await waitLive(guest.page, 20000), `${guest.name} sees the shared picture`);
     }
+
+    // A guest whose shared link names a different host fingerprint f refuses the host and gets no picture.
+    const fooled = await newPerson(env.browser, env.relay, 'fooled', LATE);
+    people.push(fooled);
+    await fooled.page.goto(wrongFingerprintUrl);
+    assert.ok(
+      await until(() => fooled.page.evaluate(() => document.getElementById('emptyTitle').textContent.includes('your link came from')), { timeout: 20000 }),
+      'shared-link guest with wrong host fingerprint is warned',
+    );
+    assert.equal((await videoNow(fooled.page)).w, 0, 'guest with wrong host fingerprint gets no picture');
+    await fooled.context.close();
+    people.pop();
 
     // Cursors from all three guests reach the host carrying their plain Guest names, never raw ids.
     const moveCursor = async (p, fracX, fracY) => {
@@ -3301,7 +3329,129 @@ test('one link: a phone, a tablet and a computer join the same link, see the pic
   }
 });
 
-test('one link with webkit: a phone, a tablet and a computer join the same link and see the picture and each other', { timeout: 300000, skip: SKIP }, async (t) => {
+test('one link: duplicating a tab makes a second visitor (both with Web Locks and without), reloading keeps the same one, and ACL changes during a network break take effect from snapshot', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay, { hostName: 'Host Mac', sharedVisitors: true });
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const { url: sharedUrl } = await sharedLinkForRoom(env.relay, room, host);
+    await shareScreen(host.page);
+    assert.ok(await waitLive(host.page, 10000), 'host shares its screen');
+
+    // Tab 1 opens the shared link.
+    const guestCtx = await env.browser.newContext({ viewport: COMPUTER, ignoreHTTPSErrors: true });
+    await guestCtx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: env.relay.origin });
+    await guestCtx.addInitScript(spyInit);
+    const errors = [];
+    const wireErrors = (p, label) => {
+      p.on('pageerror', (e) => errors.push(`${label}: ${e.message}`));
+      p.on('console', (m) => { if (m.type() === 'error') errors.push(`${label}: ${m.text()}`); });
+    };
+    const tab1 = await guestCtx.newPage();
+    wireErrors(tab1, 'tab1');
+    people.push({ name: 'guest-tabs', context: guestCtx, page: tab1, errors });
+
+    await tab1.goto(sharedUrl);
+    assert.ok(await waitLive(tab1, 20000), 'tab 1 sees the shared screen');
+    const tab1Id = await tab1.evaluate(() => document.body.dataset.actorId || '');
+    assert.match(tab1Id, /^link~/, 'tab 1 received its visitor id');
+
+    // Simulate browser "Duplicate Tab": a second tab in the same context starts with a copy of tab 1's sessionStorage
+    // and opens the clean /r/<roomId> URL (fragment was already stripped).
+    const copiedSession = await tab1.evaluate(() => Object.entries(sessionStorage));
+    const tab2 = await guestCtx.newPage();
+    wireErrors(tab2, 'tab2');
+    await tab2.addInitScript((entries) => {
+      if (!sessionStorage.length) for (const [k, v] of entries) sessionStorage.setItem(k, v);
+    }, copiedSession);
+    await tab2.goto(`${env.relay.origin}/r/${encodeURIComponent(room.roomId)}`);
+    assert.ok(await waitLive(tab2, 20000), 'duplicated tab 2 sees the shared screen');
+    const tab2Id = await tab2.evaluate(() => document.body.dataset.actorId || '');
+    assert.match(tab2Id, /^link~/, 'duplicated tab 2 has a visitor id');
+    assert.notEqual(tab2Id, tab1Id, 'duplicated tab gets its own visitor id instead of replacing tab 1');
+    assert.ok(await waitPeers(host.page, 3, 15000), 'host sees host + both tabs');
+
+    // Reloading tab 2 keeps tab 2 as the same visitor (does not create a third visitor).
+    await tab2.reload();
+    assert.ok(await waitLive(tab2, 20000), 'reloaded tab 2 gets the picture back');
+    const tab2AfterReload = await tab2.evaluate(() => document.body.dataset.actorId || '');
+    assert.equal(tab2AfterReload, tab2Id, 'reloading duplicated tab keeps its own visitor id');
+
+    // Also test the fallback when Web Locks (navigator.locks) is unavailable: BroadcastChannel still separates duplicates.
+    const noLocksCtx = await env.browser.newContext({ viewport: COMPUTER, ignoreHTTPSErrors: true });
+    await noLocksCtx.addInitScript(spyInit);
+    await noLocksCtx.addInitScript(() => {
+      Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+    });
+    const noLocksErrors = [];
+    const nl1 = await noLocksCtx.newPage();
+    nl1.on('pageerror', (e) => noLocksErrors.push(`nl1: ${e.message}`));
+    people.push({ name: 'no-locks-tabs', context: noLocksCtx, page: nl1, errors: noLocksErrors });
+    await nl1.goto(sharedUrl);
+    assert.ok(await waitLive(nl1, 20000), 'no-locks tab 1 sees the picture');
+    const nl1Id = await nl1.evaluate(() => document.body.dataset.actorId || '');
+    const nlCopied = await nl1.evaluate(() => Object.entries(sessionStorage));
+    const nl2 = await noLocksCtx.newPage();
+    nl2.on('pageerror', (e) => noLocksErrors.push(`nl2: ${e.message}`));
+    await nl2.addInitScript((entries) => {
+      if (!sessionStorage.length) for (const [k, v] of entries) sessionStorage.setItem(k, v);
+    }, nlCopied);
+    await nl2.goto(`${env.relay.origin}/r/${encodeURIComponent(room.roomId)}`);
+    assert.ok(await waitLive(nl2, 20000), 'no-locks duplicated tab 2 sees the picture');
+    const nl2Id = await nl2.evaluate(() => document.body.dataset.actorId || '');
+    assert.notEqual(nl2Id, nl1Id, 'without Web Locks, duplicated tab still gets its own visitor id');
+    await noLocksCtx.close();
+    people.pop();
+
+    // Point 6: host changes "link" ACL to view-only WHILE tab 1's event stream is cut off (network break).
+    // When tab 1 reconnects, the room.snapshot carries acl_mode: "view" and tab 1 adopts it just like live acl.updated.
+    let blockEvents = true;
+    await tab1.route('**/events', (route) => {
+      if (blockEvents) return route.abort('failed');
+      return route.continue();
+    });
+    // Close tab 1's current SSE stream on the server to simulate a dropped connection.
+    for (const client of [...(env.relay.signal.sseClients.get(room.roomId) ?? [])]) {
+      if (client.actor_id === tab1Id) {
+        clearInterval(client.keepalive);
+        env.relay.signal.sseClients.get(room.roomId).delete(client);
+        try { client.res.end(); } catch {}
+      }
+    }
+    await sleep(300);
+
+    // Host downgrades "link" to view while tab 1 is disconnected (so tab 1 misses the live acl.updated event).
+    const downStatus = await setAccess(env.relay, room.roomId, room.hostToken, { actor_id: 'link', acl_mode: 'view' });
+    assert.equal(downStatus, 200);
+    assert.ok(
+      await until(async () => (await tab2.textContent('#aclBadge')).includes('view'), { timeout: 8000 }),
+      'connected tab 2 gets view-only from live acl.updated',
+    );
+    assert.ok((await tab1.textContent('#aclBadge')).includes('draw'), 'disconnected tab 1 still shows draw before reconnect');
+
+    // Restore tab 1's network: it reconnects to /events, receives room.snapshot, and adopts view-only.
+    blockEvents = false;
+    assert.ok(
+      await until(async () => {
+        const badge = await tab1.textContent('#aclBadge');
+        const drawDisabled = await tab1.evaluate(() => Boolean(document.getElementById('btnDrawDesktop')?.disabled));
+        return badge.includes('view') && drawDisabled;
+      }, { timeout: 12000 }),
+      'reconnected tab 1 adopts view-only from room.snapshot just like a live acl.updated',
+    );
+
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('one link with webkit: a phone, a tablet and a computer join the same link (with host proof f) and see the picture and each other', { timeout: 300000, skip: SKIP }, async (t) => {
   const webkit = loadBrowserType('webkit');
   let browser = null;
   try {
@@ -3319,12 +3469,12 @@ test('one link with webkit: a phone, a tablet and a computer join the same link 
     return p;
   };
   try {
-    const room = await openRoom(relay, { hostName: 'Host Mac' });
+    const room = await openRoom(relay, { hostName: 'Host Mac', sharedVisitors: true });
     const host = await join('host', DESKTOP);
     await host.page.goto(room.hostUrl);
     await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
     await host.page.evaluate(syntheticMedia);
-    const sharedUrl = await sharedLinkForRoom(relay, room, host);
+    const { url: sharedUrl } = await sharedLinkForRoom(relay, room, host);
 
     await shareScreen(host.page);
     const phone = await join('phone', PHONE, { mobile: true });

@@ -5851,6 +5851,7 @@ mod tests {
         assert_eq!(bodies.len(), 2);
         assert_eq!(bodies[0]["pass"], secret_pass);
         assert_eq!(bodies[0]["host_actor"], "ana-mac");
+        assert_eq!(bodies[0]["shared_visitors"], true);
         assert!(bodies[1].get("pass").is_none());
         let _ = fs::remove_dir_all(&dir);
     }

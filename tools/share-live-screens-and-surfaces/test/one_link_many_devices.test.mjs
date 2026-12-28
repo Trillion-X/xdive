@@ -122,13 +122,15 @@ async function waitFor(check, label, ms = 2500) {
   throw new Error(`timed out waiting for: ${label}`);
 }
 
-async function createMacAppRoom(base, { acl = 'draw', ttl_seconds = 3600 } = {}) {
-  // Released Mac apps create a room with one default invite whose actor_id is "link" and nothing else.
+async function createMacAppRoom(base, { acl = 'draw', ttl_seconds = 3600, shared_visitors = true } = {}) {
+  // Mac apps create a room with one default invite whose actor_id is "link".
+  // Updated Mac apps announce `shared_visitors: true` so the server knows the host understands `link~...` ids.
   const created = await call(base, 'POST', '/rooms', {
     body: {
       host_actor: 'host-mac',
       display_name: 'Host',
       ttl_seconds,
+      ...(shared_visitors ? { shared_visitors: true } : {}),
       invites: [{ actor_id: 'link', acl_mode: acl, ttl_seconds }],
     },
   });
@@ -535,13 +537,13 @@ test('server restart preserves shared-link visitors, numbering, and removals', a
   });
 });
 
-test('in-place upgrade: a room persisted by an older server keeps its existing "link" guest and admits new visitors beside them', async () => {
+test('in-place upgrade: a room persisted by an older server keeps its existing "link" guest and behaves as before for older hosts', async () => {
   await withServer(async ({ signal, url, streams }) => {
-    const { roomId, hostToken, linkToken } = await createMacAppRoom(url);
+    const { roomId, hostToken, linkToken } = await createMacAppRoom(url, { shared_visitors: false });
     const room = signal.rooms.get(roomId);
-    // Simulate a room restored from an older server: no shared-visitor maps, and a guest already inside as "link".
+    // Simulate a room restored from an older server: no shared-visitor fields, and a guest already inside as "link".
     const oldKept = room.toKeep();
-    for (const key of ['shared_visitors', 'shared_guest_seq', 'shared_base_acl', 'visitor_parents', 'visitor_clients', 'visitor_person_keys', 'revoked_clients', 'revoked_person_keys', 'legacy_shared_actor', 'unbound_visitors']) {
+    for (const key of ['shared_visitors_enabled', 'shared_visitors', 'shared_guest_seq', 'shared_base_acl', 'visitor_parents', 'visitor_clients', 'visitor_person_keys', 'visitor_by_visit', 'revoked_clients', 'revoked_person_keys', 'legacy_shared_actor', 'unbound_visitors']) {
       delete oldKept[key];
     }
     oldKept.peers.set('link', {
@@ -555,18 +557,207 @@ test('in-place upgrade: a room persisted by an older server keeps its existing "
     const existingStream = await openStream(url, roomId, linkToken, streams);
     await waitFor(() => existingStream.events.some((e) => e.name === 'room.snapshot'), 'existing guest reconnects');
 
-    // A new visitor joins after upgrade with the same linkToken: does not displace the existing "link" guest.
+    // Because this room was opened by an older host without shared_visitors, a new join stays "link" (no link~... id).
     const newcomer = (await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } })).json;
-    assert.match(newcomer.peer.actor_id, /^link~/);
+    assert.equal(newcomer.peer.actor_id, 'link', 'older-host room keeps actor_id "link" as before');
+    assert.equal(newcomer.token, undefined, 'older-host room does not mint a visitor pass');
     const snap = await call(url, 'GET', `/rooms/${roomId}/snapshot`, { token: hostToken });
-    const ids = snap.json.snapshot.peers.map((p) => p.actor_id);
-    assert.ok(ids.includes('link'), 'existing guest stayed in the room');
-    assert.ok(ids.includes(newcomer.peer.actor_id), 'new visitor joined beside them');
+    assert.deepEqual(snap.json.snapshot.peers.map((p) => p.actor_id).sort(), ['host-mac', 'link']);
 
-    // Revoking "link" removes both the pre-upgrade guest and the post-upgrade visitor.
+    // Revoking "link" removes the guest and closes their stream.
     assert.equal((await call(url, 'POST', `/rooms/${roomId}/acl`, { token: hostToken, body: { actor_id: 'link', revoke: true } })).status, 200);
     await waitFor(() => existingStream.ended, 'pre-upgrade guest stream closed on link revoke');
-    assert.equal((await call(url, 'GET', `/rooms/${roomId}/snapshot`, { token: newcomer.token })).status, 403);
+    assert.equal((await call(url, 'GET', `/rooms/${roomId}/snapshot`, { token: linkToken })).status, 403);
+  });
+});
+
+test('older Mac apps that host: rooms without shared_visitors behave as before, rooms with shared_visitors admit three devices, both survive restart', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdive-older-host-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  let oldRoomId;
+  let oldLinkToken;
+  let newRoomId;
+  let newLinkToken;
+
+  await withServer({ env: { ...process.env, STATE_DIRECTORY: dir } }, async ({ url }) => {
+    // Room opened by an older Mac app: omits shared_visitors.
+    const oldRoom = await createMacAppRoom(url, { shared_visitors: false });
+    oldRoomId = oldRoom.roomId;
+    oldLinkToken = oldRoom.linkToken;
+
+    const o1 = await call(url, 'POST', `/rooms/${oldRoomId}/join`, { token: oldLinkToken, body: { visitor_pass: true } });
+    const o2 = await call(url, 'POST', `/rooms/${oldRoomId}/join`, { token: oldLinkToken, body: { visitor_pass: true } });
+    assert.equal(o1.status, 200);
+    assert.equal(o2.status, 200);
+    assert.equal(o1.json.peer.actor_id, 'link', 'older host room keeps actor_id "link"');
+    assert.equal(o2.json.peer.actor_id, 'link', 'second join in older host room stays "link"');
+    assert.equal(o1.json.token, undefined, 'older host room hands back no visitor pass');
+    assert.equal(o2.json.token, undefined);
+    const oldSnap = await call(url, 'GET', `/rooms/${oldRoomId}/snapshot`, { token: oldRoom.hostToken });
+    assert.equal(oldSnap.json.snapshot.peers.length, 2, 'older host room has only host + link');
+
+    // Room opened by an updated Mac app: sets shared_visitors: true.
+    const newRoom = await createMacAppRoom(url, { shared_visitors: true });
+    newRoomId = newRoom.roomId;
+    newLinkToken = newRoom.linkToken;
+
+    const n1 = await call(url, 'POST', `/rooms/${newRoomId}/join`, { token: newLinkToken, body: { visitor_pass: true } });
+    const n2 = await call(url, 'POST', `/rooms/${newRoomId}/join`, { token: newLinkToken, body: { visitor_pass: true } });
+    const n3 = await call(url, 'POST', `/rooms/${newRoomId}/join`, { token: newLinkToken, body: { visitor_pass: true } });
+    assert.equal(new Set([n1.json.peer.actor_id, n2.json.peer.actor_id, n3.json.peer.actor_id]).size, 3);
+    assert.ok(n1.json.token && n2.json.token && n3.json.token);
+  });
+
+  // After a server restart, both rooms remember whether their host understands visitor ids.
+  await withServer({ env: { ...process.env, STATE_DIRECTORY: dir } }, async ({ url }) => {
+    const oldAfter = await call(url, 'POST', `/rooms/${oldRoomId}/join`, { token: oldLinkToken, body: { visitor_pass: true } });
+    assert.equal(oldAfter.status, 200);
+    assert.equal(oldAfter.json.peer.actor_id, 'link', 'older host room stays legacy after server restart');
+    assert.equal(oldAfter.json.token, undefined);
+
+    const newAfter = await call(url, 'POST', `/rooms/${newRoomId}/join`, { token: newLinkToken, body: { visitor_pass: true } });
+    assert.equal(newAfter.status, 200);
+    assert.match(newAfter.json.peer.actor_id, /^link~/, 'updated host room still mints visitor ids after server restart');
+    assert.ok(newAfter.json.token);
+  });
+});
+
+test('a lost answer to join: retrying with the same visit_id returns the same visitor, and a visitor whose stream never opens goes away and frees its place', async () => {
+  const fastPolicy = structuredClone(DEFAULT_POLICIES);
+  fastPolicy.token_defaults.max_visitors_per_shared_link = 2;
+  fastPolicy.token_defaults.unattached_visitor_ms = 120;
+
+  await withServer({ policy: fastPolicy }, async ({ url, streams }) => {
+    const { roomId, hostToken, linkToken } = await createMacAppRoom(url);
+    const hostStream = await openStream(url, roomId, hostToken, streams);
+    await waitFor(() => hostStream.events.some((e) => e.name === 'room.snapshot'), 'host stream open');
+
+    const visitId = 'visit-id-lost-answer-0001';
+    const first = await call(url, 'POST', `/rooms/${roomId}/join`, {
+      token: linkToken,
+      body: { visitor_pass: true, visit_id: visitId },
+    });
+    assert.equal(first.status, 200);
+
+    // The client never received the first answer (and therefore has no cookie yet) and retries with the same visit_id.
+    const retry = await call(url, 'POST', `/rooms/${roomId}/join`, {
+      token: linkToken,
+      body: { visitor_pass: true, visit_id: visitId },
+    });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.json.peer.actor_id, first.json.peer.actor_id, 'retry with same visit_id returns the same visitor');
+    assert.equal(retry.json.peer.display_name, first.json.peer.display_name, 'retry keeps the same guest name');
+    assert.ok(retry.json.token, 'retry still returns a working visitor pass');
+
+    // Open a stream for this visitor so it stays.
+    const s1 = await openStream(url, roomId, retry.json.token, streams);
+    await waitFor(() => s1.events.some((e) => e.name === 'room.snapshot'), 'visitor 1 stream open');
+
+    // A second visitor joins (fills the limit of 2) but NEVER opens its event stream.
+    const ghost = await call(url, 'POST', `/rooms/${roomId}/join`, {
+      token: linkToken,
+      body: { visitor_pass: true, visit_id: 'visit-id-ghost-never-opens' },
+    });
+    assert.equal(ghost.status, 200);
+
+    // Immediately, a third visitor is refused because the room is at limit 2.
+    const blocked = await call(url, 'POST', `/rooms/${roomId}/join`, {
+      token: linkToken,
+      body: { visitor_pass: true, visit_id: 'visit-id-third-too-soon' },
+    });
+    assert.equal(blocked.status, 429);
+
+    // After unattached_visitor_ms, the ghost goes away, host hears peer.left, and the place is free again.
+    await waitFor(
+      () => hostStream.events.some((e) => e.name === 'peer.left' && e.data.actor_id === ghost.json.peer.actor_id),
+      'host hears unattached ghost visitor left',
+    );
+    const snap = await call(url, 'GET', `/rooms/${roomId}/snapshot`, { token: hostToken });
+    assert.equal(snap.json.snapshot.peers.some((p) => p.actor_id === ghost.json.peer.actor_id), false, 'ghost removed from snapshot');
+    assert.equal(snap.json.snapshot.peers.some((p) => p.actor_id === first.json.peer.actor_id), true, 'connected visitor stays');
+
+    const third = await call(url, 'POST', `/rooms/${roomId}/join`, {
+      token: linkToken,
+      body: { visitor_pass: true, visit_id: 'visit-id-third-after-cleanup' },
+    });
+    assert.equal(third.status, 200, 'freed place admits a new visitor');
+  });
+});
+
+test('visitor limit counts active and recently-left visitors; long-gone and individually removed visitors free their places without letting removed ones back', async () => {
+  await withClock(async (clock) => {
+    const tightPolicy = structuredClone(DEFAULT_POLICIES);
+    tightPolicy.token_defaults.max_visitors_per_shared_link = 2;
+    tightPolicy.token_defaults.unattached_visitor_ms = 10_000;
+    tightPolicy.token_defaults.left_visitor_grace_ms = 30_000;
+
+    await withServer({ policy: tightPolicy }, async ({ signal, url, streams }) => {
+      const { roomId, hostToken, linkToken } = await createMacAppRoom(url);
+      const key1 = await newPersonKey();
+      const sig1 = await signAsPerson(key1, 'join', [roomId, claimsOf(linkToken).jti]);
+
+      const r1 = await call(url, 'POST', `/rooms/${roomId}/join`, {
+        token: linkToken,
+        body: { visitor_pass: true, person_key: key1.publicKey, person_sig: sig1 },
+      });
+      const v1 = r1.json;
+      const v1Cookie = cookiePair(r1.setCookie);
+      const s1 = await openStream(url, roomId, v1.token, streams);
+      await waitFor(() => s1.events.some((e) => e.name === 'room.snapshot'), 's1 open');
+
+      const v2 = (await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } })).json;
+      const s2 = await openStream(url, roomId, v2.token, streams);
+      await waitFor(() => s2.events.some((e) => e.name === 'room.snapshot'), 's2 open');
+
+      // Full at 2.
+      assert.equal((await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } })).status, 429);
+
+      // Host removes visitor 1: frees a place immediately, while visitor 1 stays banned.
+      assert.equal((await call(url, 'POST', `/rooms/${roomId}/acl`, {
+        token: hostToken, body: { actor_id: v1.peer.actor_id, revoke: true },
+      })).status, 200);
+      await waitFor(() => s1.ended, 'v1 stream ended');
+
+      // Visitor 1 still cannot come back by token, cookie, or person key.
+      assert.equal((await call(url, 'POST', `/rooms/${roomId}/join`, { token: v1.token, body: {} })).status, 403);
+      assert.equal((await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, cookie: v1Cookie, body: { visitor_pass: true } })).status, 403);
+      assert.equal((await call(url, 'POST', `/rooms/${roomId}/join`, {
+        token: linkToken, body: { visitor_pass: true, person_key: key1.publicKey, person_sig: sig1 },
+      })).status, 403);
+
+      // A new visitor 3 takes the freed place.
+      const v3 = (await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } })).json;
+      assert.ok(v3.peer?.actor_id, 'new visitor takes place freed by removal');
+      const s3 = await openStream(url, roomId, v3.token, streams);
+      await waitFor(() => s3.events.some((e) => e.name === 'room.snapshot'), 's3 open');
+
+      // Full again at 2 (v2 + v3).
+      assert.equal((await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } })).status, 429);
+
+      // Simulate visitor 2 leaving: markLeft runs after disconnect, setting left + left_at.
+      s2.req.destroy();
+      const room = signal.rooms.get(roomId);
+      const p2 = room.peers.get(v2.peer.actor_id);
+      p2.left = true;
+      p2.left_at = Date.now();
+
+      // Within grace period (10s < 30s): v2's place is still held so v2 can come back, and a 4th visitor is still refused.
+      clock.advance(10_000);
+      assert.equal((await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } })).status, 429, 'recently left visitor still holds their place');
+
+      // Past grace period (+25s -> 35s >= 30s): v2 is long gone, their place is freed for visitor 4.
+      clock.advance(25_000);
+      const v4 = await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } });
+      assert.equal(v4.status, 200, 'long-gone visitor frees their place');
+      // And visitor 1 is STILL banned even after time passes and slots free up.
+      assert.equal((await call(url, 'POST', `/rooms/${roomId}/join`, {
+        token: linkToken, cookie: v1Cookie, body: { visitor_pass: true },
+      })).status, 403, 'removed visitor stays banned even when places are free');
+      assert.equal((await call(url, 'POST', `/rooms/${roomId}/join`, {
+        token: linkToken, body: { visitor_pass: true, person_key: key1.publicKey, person_sig: sig1 },
+      })).status, 403, 'removed visitor person key stays banned even when places are free');
+    });
   });
 });
 
