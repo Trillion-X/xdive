@@ -296,6 +296,10 @@ impl Listener {
     pub fn company(&self) -> Option<&str> {
         self.engines.first()?.company.as_deref()
     }
+
+    pub fn name(&self) -> Option<&str> {
+        Some(self.engines.first()?.name.as_str())
+    }
 }
 
 /// Everybody who can be picked, for Settings. All are asked at once.

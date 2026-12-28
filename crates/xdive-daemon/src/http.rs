@@ -2515,7 +2515,7 @@ mod context_http_tests {
         let pick_val: Value = serde_json::from_str(&pick_body).unwrap();
         assert_eq!(handle.state().voice_runtime().resolve_voice_engine_entry(None).unwrap()["id"], "near");
         assert_eq!(pick_val["changed_by_other"]["by"], "An app on this Mac");
-        assert_eq!(pick_val["changed_by_other"]["text"], "An app on this Mac picked who hears you live: on this Mac.");
+        assert_eq!(pick_val["changed_by_other"]["text"], "An app on this Mac picked who hears you live: near on this Mac.");
 
         // Non-owner cannot answer or clear the notice; owner takes it back with the matching mark, and a broadcast carries both.
         let (ws_id, ws_rx) = handle.state().subscribe_ws();

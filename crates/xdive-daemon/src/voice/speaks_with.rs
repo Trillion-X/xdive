@@ -587,6 +587,10 @@ impl Speaker {
     pub fn company(&self) -> Option<&str> {
         self.engines.first()?.company.as_deref()
     }
+
+    pub fn name(&self) -> Option<&str> {
+        Some(self.engines.first()?.name.as_str())
+    }
 }
 
 struct Speaking<'a>(&'a TtsEchoTracker);

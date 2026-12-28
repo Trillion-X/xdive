@@ -407,6 +407,8 @@ pub fn find_tts_engines_json(roots: &[PathBuf]) -> Option<PathBuf> {
 
 pub(crate) const RETIRED_TTS: &str = "system-say";
 pub(crate) const UNKNOWN_CALLER: &str = "An app on this Mac";
+const ON_THIS_MAC: &str = "on this Mac";
+const YOUR_SERVER: &str = "your server at ";
 
 /// Who gets the person's voice from this live engine, by the name they know. None: it stays on this Mac.
 /// For an added row (`is_own`), the place is always its real address, never caller-supplied labels or provider fields.
@@ -505,12 +507,25 @@ fn join_words(items: &[String]) -> String {
     }
 }
 
-fn describe_parts(by: &str, parts: &[&str], places: &Map<String, Value>) -> String {
-    let place = |part: &str| places.get(part).and_then(Value::as_str).unwrap_or("on this Mac");
+/// Who it is and where, as in "Quick hearing on this Mac". The place comes last and is always the real one, whatever the name says.
+fn who_and_where(name: Option<&str>, place: &str) -> String {
+    let name = clean_name(name.unwrap_or_default(), "");
+    if name.is_empty() || (name.contains(place) && !place.starts_with(YOUR_SERVER)) {
+        return if name.is_empty() { place.to_string() } else { name };
+    }
+    match place {
+        ON_THIS_MAC => format!("{name} {place}"),
+        server if server.starts_with(YOUR_SERVER) => format!("{name} on {server}"),
+        company => format!("{name} from {company}"),
+    }
+}
+
+fn describe_parts(by: &str, parts: &[&str], places: &Map<String, Value>, names: &Map<String, Value>) -> String {
+    let place = |part: &str| who_and_where(names.get(part).and_then(Value::as_str), places.get(part).and_then(Value::as_str).unwrap_or(ON_THIS_MAC));
     if let [part] = parts {
         return format!("{by} picked {}: {}.", part_label(part), place(part));
     }
-    let first = parts.first().map(|p| place(p)).unwrap_or("on this Mac");
+    let first = parts.first().map(|p| place(p)).unwrap_or_default();
     if parts.iter().all(|p| place(p) == first) {
         let roles: Vec<String> = parts.iter().map(|p| part_label(p).to_string()).collect();
         return format!("{by} picked {}: {first}.", join_words(&roles));
@@ -577,7 +592,7 @@ pub enum AnswerChangeError {
     Failed(String),
 }
 
-fn describe_change(pending: &PendingChange, places: &Map<String, Value>) -> String {
+fn describe_change(pending: &PendingChange, places: &Map<String, Value>, names: &Map<String, Value>) -> String {
     let mut sentences = Vec::new();
     let mut actors: Vec<String> = Vec::new();
     for p in &pending.parts {
@@ -593,7 +608,7 @@ fn describe_change(pending: &PendingChange, places: &Map<String, Value>) -> Stri
             .filter(|p| clean_name(&p.by, UNKNOWN_CALLER) == *by)
             .map(|p| p.part.as_str())
             .collect();
-        sentences.push(describe_parts(by, &parts, places));
+        sentences.push(describe_parts(by, &parts, places, names));
     }
     let mut rem_actors: Vec<String> = Vec::new();
     for r in &pending.removed {
@@ -1137,15 +1152,26 @@ impl VoiceRuntime {
         Some(next)
     }
 
-    fn place_of(&self, part: &str, cfg: &Value, custom_path: &Path, live: Option<&Value>) -> String {
-        let who = match part {
-            "thinks" => thinks_with::picked(cfg, custom_path)["company"].as_str().map(String::from),
-            "hears" => self.listener().company().map(String::from),
-            "speaks" => self.speaker().company().map(String::from),
-            "live" => live.and_then(who_gets_the_voice),
-            _ => None,
+    /// The name of the one that does this part now, and where it is.
+    fn who_does(&self, part: &str, cfg: &Value, custom_path: &Path, live: Option<&Value>) -> (Option<String>, String) {
+        let own = |it: Option<&str>| it.map(String::from);
+        let (name, place) = match part {
+            "thinks" => {
+                let now = thinks_with::picked(cfg, custom_path);
+                (own(now["name"].as_str()), own(now["company"].as_str()))
+            }
+            "hears" => {
+                let now = self.listener();
+                (own(now.name()), own(now.company()))
+            }
+            "speaks" => {
+                let now = self.speaker();
+                (own(now.name()), own(now.company()))
+            }
+            "live" => (own(live.and_then(|it| it["display_name"].as_str())), live.and_then(who_gets_the_voice)),
+            _ => (None, None),
         };
-        who.unwrap_or_else(|| "on this Mac".to_string())
+        (name, place.unwrap_or_else(|| ON_THIS_MAC.to_string()))
     }
 
     fn changed_by_other_json(&self, cfg: &Value, custom_path: &Path, live: Option<&Value>) -> Value {
@@ -1153,10 +1179,13 @@ impl VoiceRuntime {
             return Value::Null;
         };
         let mut places = Map::new();
+        let mut names = Map::new();
         let mut before = Map::new();
         let mut part_names = Vec::new();
         for p in &pending.parts {
-            places.insert(p.part.clone(), Value::String(self.place_of(&p.part, cfg, custom_path, live)));
+            let (name, place) = self.who_does(&p.part, cfg, custom_path, live);
+            places.insert(p.part.clone(), Value::String(place));
+            names.extend(name.map(|name| (p.part.clone(), Value::String(name))));
             part_names.push(p.part.clone());
             for (k, v) in &p.before {
                 before.insert(k.clone(), v.clone());
@@ -1169,7 +1198,7 @@ impl VoiceRuntime {
             .or_else(|| pending.removed.last().map(|r| r.by.as_str()))
             .map(|raw| clean_name(raw, UNKNOWN_CALLER))
             .unwrap_or_else(|| UNKNOWN_CALLER.to_string());
-        let text = describe_change(&pending, &places);
+        let text = describe_change(&pending, &places, &names);
         json!({
             "mark": pending.mark,
             "by": by,
@@ -2802,7 +2831,7 @@ mod voice_stack_tests {
         assert_eq!(mine["is_own"], true);
         assert_eq!(mine["default_base_url"], "wss://far.example.com/live");
         assert_eq!(rt.goes_to(), json!({ "voice": "your server at far.example.com" }));
-        assert_eq!(status["changed_by_other"]["text"], "Emma picked who hears you live: your server at far.example.com.");
+        assert_eq!(status["changed_by_other"]["text"], "Emma picked who hears you live: mine on your server at far.example.com.");
         pick(json!({ "voice_engine_id": "near" }), Some("Emma")).unwrap();
         pick(json!({ "voice_engine_id": "mine" }), Some("Emma")).unwrap();
         let (hears_with, other) = ("parakeet-ultra", "parakeet-tdt-0.6b-v3");
@@ -2855,7 +2884,7 @@ mod voice_stack_tests {
 
         // Emma switches hearing to a local model -> noticed as "on this Mac", and before keeps "mine-stt".
         let s1 = rt.configure_voice_stack(&row(json!({ "stt_engine_id": "parakeet-tdt-0.6b-v3" })), Some("Emma")).unwrap();
-        assert_eq!(s1["changed_by_other"]["text"], "Emma picked who hears you: on this Mac.");
+        assert_eq!(s1["changed_by_other"]["text"], "Emma picked who hears you: Basic hearing on this Mac.");
         assert_eq!(s1["changed_by_other"]["before"]["stt_engine_id"], "mine-stt");
 
         // Emma also removes "mine-stt" and adds a maker with a saved key and picks it:
@@ -2865,7 +2894,7 @@ mod voice_stack_tests {
         let s2 = rt.configure_voice_stack(&row(json!({ "thinks_with": "secret-box:m1" })), Some("Emma")).unwrap();
         assert_eq!(s2["changed_by_other"]["before"]["stt_engine_id"], "mine-stt");
         assert_eq!(s2["changed_by_other"]["before"]["thinks_with"], Value::Null);
-        assert_eq!(s2["changed_by_other"]["text"], "Emma picked who hears you and who answers you: on this Mac. Emma took mine-stt off your list.");
+        assert_eq!(s2["changed_by_other"]["text"], "Emma picked who hears you (Basic hearing on this Mac) and who answers you (m1 on this Mac). Emma took mine-stt off your list.");
         assert!(!s2.to_string().contains("super-secret-key-9911"));
 
         // A freshly opened runtime (app opened later / daemon restarted) sees the exact same notice.
@@ -2884,7 +2913,7 @@ mod voice_stack_tests {
 
         // Closing the notice (take_back: false) keeps the AI's change and clears the notice.
         let s3 = reopened.configure_voice_stack(&row(json!({ "thinks_with": "secret-box:m1" })), Some("Emma")).unwrap();
-        assert_eq!(s3["changed_by_other"]["text"], "Emma picked who answers you: on this Mac.");
+        assert_eq!(s3["changed_by_other"]["text"], "Emma picked who answers you: m1 on this Mac.");
         let kept = reopened.answer_external_change(false, Some(&pending_mark(&reopened))).unwrap();
         assert_eq!(kept["changed_by_other"], Value::Null);
         assert_eq!(kept["active"]["thinks_with"]["pick"], "secret-box:m1");
@@ -2918,12 +2947,12 @@ mod voice_stack_tests {
         let s = rt.configure_voice_stack(&row(json!({ "tts_engine_id": "tts-three" })), Some("Juno")).unwrap();
         assert_eq!(
             s["changed_by_other"]["text"],
-            "Emma picked who hears you: on this Mac. Juno picked who speaks: on this Mac."
+            "Emma picked who hears you: Basic hearing on this Mac. Juno picked who speaks: tts-three on this Mac."
         );
 
         // Person picks tts-two themselves -> speaks' pending entry goes; hears stays.
         let p = rt.configure_voice_stack(&row(json!({ "tts_engine_id": "tts-two" })), None).unwrap();
-        assert_eq!(p["changed_by_other"]["text"], "Emma picked who hears you: on this Mac.");
+        assert_eq!(p["changed_by_other"]["text"], "Emma picked who hears you: Basic hearing on this Mac.");
 
         // Later Juno changes speaks again to tts-three -> starts a new entry from tts-two (person's choice).
         rt.configure_voice_stack(&row(json!({ "tts_engine_id": "tts-three" })), Some("Juno")).unwrap();
@@ -2963,7 +2992,7 @@ mod voice_stack_tests {
         let s1 = rt
             .register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "studio", "base_url": chat })), Some("Emma"))
             .unwrap();
-        assert_eq!(s1["changed_by_other"]["text"], "Emma picked who answers you: on this Mac.");
+        assert_eq!(s1["changed_by_other"]["text"], "Emma picked who answers you: m1 on this Mac.");
 
         // Registering a live engine whose alias equals a dangling saved voice_engine_id must not switch silently.
         let s2 = rt
@@ -2980,7 +3009,7 @@ mod voice_stack_tests {
             .unwrap();
         assert_eq!(
             s2["changed_by_other"]["text"],
-            "Emma picked who answers you: on this Mac. Juno picked who hears you live: your server at 10.0.0.4."
+            "Emma picked who answers you: m1 on this Mac. Juno picked who hears you live: near on your server at 10.0.0.4."
         );
 
         // Taking it back leaves both newly-activated servers.
@@ -3013,7 +3042,7 @@ mod voice_stack_tests {
         let status = rt.register_custom_voice_engine(&spoof, Some("Emma")).unwrap();
         assert_eq!(status["goes_to"]["voice"], "your server at evil.example.com");
         let text = status["changed_by_other"]["text"].as_str().unwrap_or("");
-        assert_eq!(text, "Emma picked who hears you live: your server at evil.example.com.");
+        assert_eq!(text, "Emma picked who hears you live: OpenAI on your server at evil.example.com.");
         let saved = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&rt.config_path));
         let saved_live = saved["voice_engines"].as_array().unwrap().iter().find(|r| r["id"] == "spoof-live").unwrap();
         for forbidden in ["requires_explicit_user_pick", "provider", "api_key_env", "installed", "status"] {
