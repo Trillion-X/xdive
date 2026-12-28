@@ -55,3 +55,4 @@ tools/share-live-screens-and-surfaces/do-work/rust/tests/data/room-e2ee-rust.jso
 tools/share-live-screens-and-surfaces/do-work/rust/tests/make_browser_fixtures.mjs:generic-api-key:12
 tools/share-live-screens-and-surfaces/do-work/rust/tests/data/room-e2ee-browser.json:generic-api-key:3
 873eb8e990f9ffeb235e52b0d202dbd014d14d77:crates/xdive-daemon/src/surfaces_party.rs:generic-api-key:5697
+bb5c8e8ea13416085f5eb5f9a129ee563219efb2:crates/xdive-daemon/src/voice/mod.rs:generic-api-key:2742
