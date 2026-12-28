@@ -799,6 +799,19 @@ mod tests {
         assert!(!speaker(&all, json!({}), &now).say("  ", None, 1.0, false).ok, "there is nothing to say");
     }
 
+    /// While it is open macOS turns down whatever other programs play, and our voices come from another program.
+    #[test]
+    fn a_voice_is_told_that_the_microphone_is_open() {
+        let (one, to_one) = voice();
+        let (all, now) = (all(&[("one", &one)]), Arc::default());
+        let speaker = speaker(&all, json!({}), &now);
+        speaker.say("Before.", None, 1.0, false);
+        speaker.echo.a_person_talks(false);
+        speaker.say("Now.", None, 1.0, false);
+        let told: Vec<_> = at("/audio/say", &to_one).iter().map(|it| it["while_listening"].clone()).collect();
+        assert_eq!(told, [Value::Null, json!(true)]);
+    }
+
     #[test]
     fn when_the_picked_voice_is_away_another_one_says_why_once() {
         let ((one, to_one), (two, to_two)) = (voice(), voice());
