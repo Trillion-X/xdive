@@ -32,6 +32,8 @@ struct Engine {
     model: Option<String>,
     voice: Option<String>,
     tone: Option<String>,
+    /// A server of the person's own. It only gets what every server of its kind takes.
+    is_own: bool,
 }
 
 /// Why a line wasn't said.
@@ -65,7 +67,7 @@ struct Line<'a> {
     voice: Option<&'a str>,
     volume: f64,
     speed: Option<f64>,
-    /// Whether the microphone is open. macOS turns other programs down then, and our voices come from one.
+    /// Whether macOS turns other programs down right now, because the microphone is open through its echo filter. Our voices come from one.
     while_listening: bool,
     /// Only makes the sound.
     silently: bool,
@@ -237,6 +239,7 @@ impl Engine {
             model: text(row, "model"),
             voice: text(settings, "tts_voice").or(text(row, "default_voice")),
             tone: text(settings, "tts_tone").or(text(row, "default_tone")).filter(|_| has_tones),
+            is_own: row["is_own"] == true,
             server,
             id,
         })
@@ -284,7 +287,7 @@ impl Engine {
             }
             if path == "/audio/say" {
                 what["volume"] = json!(line.volume);
-                if line.while_listening {
+                if line.while_listening && !self.is_own {
                     what["while_listening"] = json!(true);
                 }
             } else {
@@ -429,7 +432,7 @@ impl Speaker {
         for engine in &self.engines {
             let first = why.as_ref().map(|why| format!("{why}, so you hear another voice.")).filter(|news| !silently && self.is_news(news));
             let text = first.map_or_else(|| words.to_string(), |news| format!("{news} {words}"));
-            let line = Line { text: &text, voice, volume, speed: self.speed, while_listening: self.echo.microphone_is_open(), silently, stops };
+            let line = Line { text: &text, voice, volume, speed: self.speed, while_listening: self.echo.macos_turns_us_down(), silently, stops };
             match self.ask_until_back(engine, &line) {
                 Ok(bytes) => {
                     if why.is_none() && !silently {
@@ -828,17 +831,29 @@ mod tests {
         assert!(!speaker(&all, json!({}), &now).say("  ", None, 1.0, false).ok, "there is nothing to say");
     }
 
-    /// While it is open macOS turns down whatever other programs play, and our voices come from another program.
+    /// While the microphone is open through its echo filter, macOS turns down whatever other programs play, and our voices come from one.
     #[test]
-    fn a_voice_is_told_that_the_microphone_is_open() {
+    fn a_voice_is_told_when_macos_turns_it_down() {
         let (one, to_one) = voice();
-        let (all, now) = (all(&[("one", &one)]), Arc::default());
-        let speaker = speaker(&all, json!({}), &now);
-        speaker.say("Before.", None, 1.0, false);
-        speaker.echo.a_person_talks(false);
-        speaker.say("Now.", None, 1.0, false);
+        // As many people's own servers do, this one refuses what it doesn't know.
+        let (mine, to_mine) = server_at(HERE, |it| if it.json()["while_listening"].is_null() { (200, b"{}".to_vec()) } else { (422, b"{}".to_vec()) });
+        let own = json!({ "tts_engines": [{ "id": "mine", "default_base_url": mine }] });
+        let (all, now) = (with_own(all(&[("one", &one)]), &own), Arc::default());
+        let says = |settings: Value, heard_through: Option<&str>| {
+            let speaker = speaker(&all, settings, &now);
+            if let Some(filter) = heard_through {
+                speaker.echo.a_person_talks(false);
+                speaker.echo.set_vqe_backend(filter);
+            }
+            assert!(speaker.say("Hello.", None, 1.0, false).ok);
+        };
+        says(json!({}), None);
+        says(json!({}), Some("software-ducking-only"));
+        says(json!({}), Some("voice-processing-io"));
         let told: Vec<_> = at("/audio/say", &to_one).iter().map(|it| it["while_listening"].clone()).collect();
-        assert_eq!(told, [Value::Null, json!(true)]);
+        assert_eq!(told, [Value::Null, Value::Null, json!(true)]);
+        says(picked("mine"), Some("voice-processing-io"));
+        assert_eq!((lines(&to_mine).len(), lines(&to_one).len()), (1, 3), "it says the line at once, and nobody stands in for it");
     }
 
     #[test]

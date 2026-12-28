@@ -302,9 +302,11 @@ impl TtsEchoTracker {
         }
     }
 
-    /// While it is, macOS turns down whatever other programs play, and our voices come from another program.
-    pub fn microphone_is_open(&self) -> bool {
-        self.microphone_heard.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+    /// While a microphone is open through its echo filter, macOS turns down whatever other programs play, and our voices come from one.
+    /// Without the filter, as with AirPods, it turns nobody down.
+    pub fn macos_turns_us_down(&self) -> bool {
+        let is_open = self.microphone_heard.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        is_open && self.vqe_backend() == "voice-processing-io"
     }
 
     /// Whether a person is in the middle of a thought.
@@ -1089,11 +1091,14 @@ mod tests {
 
     /// The voice can start late: its first line on a new computer waits for the voice to load.
     #[test]
-    fn the_microphone_is_open_while_sound_comes_from_it() {
+    fn macos_turns_us_down_while_it_hears_through_its_echo_filter() {
         let t = TtsEchoTracker::from_roots(&[]);
-        assert!(!t.microphone_is_open());
+        t.set_vqe_backend("voice-processing-io");
+        assert!(!t.macos_turns_us_down(), "nothing is heard yet");
         t.a_person_talks(false);
-        assert!(t.microphone_is_open() && !t.somebody_talks());
+        assert!(t.macos_turns_us_down() && !t.somebody_talks());
+        t.set_vqe_backend("software-ducking-only");
+        assert!(!t.macos_turns_us_down(), "heard without the filter");
     }
 
     #[test]
