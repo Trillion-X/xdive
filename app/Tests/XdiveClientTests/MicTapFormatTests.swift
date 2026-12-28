@@ -45,6 +45,8 @@ import Testing
         // Bluetooth routes skip VPIO so macOS never downgrades headphones to HFP/SCO.
         #expect(aec.attempts(hasExplicitDevice: false, isBluetoothRoute: true) == [.plainSystemDefault])
         #expect(aec.attempts(hasExplicitDevice: true, isBluetoothRoute: true) == [.plainPinnedDevice, .plainSystemDefault])
+        // A Mac without speakers has no echo to take out.
+        #expect(aec.attempts(hasExplicitDevice: false, isBluetoothRoute: false, hasSpeakers: false) == [.plainSystemDefault])
         // Plain policy skips VPIO altogether.
         #expect(VoiceProcessingPolicy.plain.attempts(hasExplicitDevice: false, isBluetoothRoute: false) == [.plainSystemDefault])
         // Backend IDs match `tools/tell-our-own-voice-from-what-was-heard/read-data/echo-suppression.json` verbatim.

@@ -67,6 +67,25 @@ import Testing
         }
     }
 
+    /// Speakers that aren't there, so nothing sounds and nothing opens.
+    private func engine(speakers: AVAudioChannelCount) throws -> AVAudioEngine {
+        let engine = AVAudioEngine()
+        let layout = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | speakers))
+        let format = speakers > 2 ? AVAudioFormat(standardFormatWithSampleRate: 44_100, channelLayout: layout)
+            : try #require(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: speakers))
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 512)
+        return engine
+    }
+
+    @Test(arguments: [1, 2, 8] as [AVAudioChannelCount])
+    func oneSpeakerGetsOneChannelAndManyGetTwo(speakers: AVAudioChannelCount) throws {
+        let engine = try self.engine(speakers: speakers)
+        MicStreamer.plays(engine, at: 48_000)
+        let plays = engine.outputNode.inputFormat(forBus: 0)
+        #expect(plays.channelCount == min(speakers, 2) && plays.sampleRate == 48_000)
+        try engine.start()
+    }
+
     @Test func vpioAudioProtectionDisablesAdvancedDuckingAndProtectsSystemAndObsAudio() {
         let policy = VoiceProcessingPolicy.aec
         let protection = policy.protectionConfig

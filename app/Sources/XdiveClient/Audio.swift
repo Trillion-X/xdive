@@ -505,10 +505,12 @@ public struct VoiceProcessingPolicy: Equatable, Sendable {
     public func attempts(
         hasExplicitDevice: Bool,
         isBluetoothRoute: Bool,
-        isVirtualOrBroadcastRoute: Bool = false
+        isVirtualOrBroadcastRoute: Bool = false,
+        hasSpeakers: Bool = true
     ) -> [StartRung] {
         var rungs: [StartRung] = []
         let allowVpio = echoCancel
+            && hasSpeakers  // without them there is no echo, and the filter doesn't start
             && !isBluetoothRoute
             && !(skipVirtualOrBroadcastRoutes && isVirtualOrBroadcastRoute)
         if allowVpio {
@@ -753,7 +755,8 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
         let rungs = voiceProcessingPolicy.attempts(
             hasExplicitDevice: targetDeviceID != nil,
             isBluetoothRoute: isBT,
-            isVirtualOrBroadcastRoute: isVirtual
+            isVirtualOrBroadcastRoute: isVirtual,
+            hasSpeakers: Self.defaultAudioDeviceID(input: false) != 0
         )
         var lastError: Error?
         for rung in rungs {
@@ -835,7 +838,8 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     /// The echo filter refuses to start (-10875) unless what it plays and what it hears run at one rate. A new engine plays
     /// at 44,100 and a MacBook hears at 48,000, so the first press after xDive opened said that the microphone didn't open.
     static func plays(_ engine: AVAudioEngine, at rate: Double) {
-        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+        let channels: AVAudioChannelCount = engine.outputNode.outputFormat(forBus: 0).channelCount == 1 ? 1 : 2
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels))
     }
 
     private func applyVoiceProcessingKnobs(to input: AVAudioInputNode) {
