@@ -104,7 +104,9 @@ impl DaemonState {
             let among = said.from.and_then(|ai| self.may_know_what_it_says(ai)).unwrap_or_else(|| self.room_keys(targets));
             self.tell_among(&words, targets, modality, said.wakes, &among, None)
         };
-        let unreachable: Vec<&Value> = dispatched.iter().filter(|told| told["mode"] == "setup_required" || told["mode"] == "inbox_only").collect();
+        // Only a spoken turn, which has its place among the messages already, answers for an AI with xdive's own voice (`execute_turn`).
+        let gets_no_answer = |told: &Value| told["mode"] == "local_cascade_inproc" && said.event_id.is_none();
+        let unreachable: Vec<&Value> = dispatched.iter().filter(|told| told["mode"] == "setup_required" || told["mode"] == "inbox_only" || gets_no_answer(told)).collect();
         let problem = match unreachable.first() {
             Some(told) => Some(self.why_not(told)),
             None => (targets.is_empty() && !said.answered).then(|| self.why_nobody_got_it()),
@@ -205,6 +207,9 @@ impl DaemonState {
         // It is connected, and its words wait for it, whatever kept xDive from waking it.
         if told["mode"] == "inbox_only" {
             return format!("{who} didn't get this yet: xDive can't wake it. It hears it the next time it listens.");
+        }
+        if told["mode"] == "local_cascade_inproc" {
+            return format!("{who} didn't get this: it answers only what is said to it out loud.");
         }
         match told["reason"].as_str() {
             Some("binary_not_found") => format!("{who} didn't get this: its command isn't on this computer."),
