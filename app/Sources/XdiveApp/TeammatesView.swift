@@ -77,6 +77,8 @@ struct TeammatesView: View {
     var onRequestMessage: ((ActorSeen) -> Void)? = nil
     /// Somebody pressed, and these hear the next message. Nobody means everybody.
     var onSelectTargets: (([String]) -> Void)? = nil
+    /// A press opens the microphone now, so it lets nobody go.
+    var opensMicrophone: () -> Bool = { false }
     /// The same without a press: somebody came into the open group, or left it.
     var onFollow: (([String]) -> Void)? = nil
     var onViewSurface: ((ActorSeen) -> Void)? = nil
@@ -126,6 +128,7 @@ struct TeammatesView: View {
         onRequestOpenIn: ((ActorSeen) -> Void)? = nil,
         onRequestMessage: ((ActorSeen) -> Void)? = nil,
         onSelectTargets: (([String]) -> Void)? = nil,
+        opensMicrophone: @escaping () -> Bool = { false },
         onFollow: (([String]) -> Void)? = nil,
         onViewSurface: ((ActorSeen) -> Void)? = nil,
         onViewAllSurfaces: (() -> Void)? = nil,
@@ -164,6 +167,7 @@ struct TeammatesView: View {
         self.onRequestOpenIn = onRequestOpenIn
         self.onRequestMessage = onRequestMessage
         self.onSelectTargets = onSelectTargets
+        self.opensMicrophone = opensMicrophone
         self.onFollow = onFollow
         self.onViewSurface = onViewSurface
         self.onViewAllSurfaces = onViewAllSurfaces
@@ -265,7 +269,7 @@ struct TeammatesView: View {
     private func press(_ key: String, with modifiers: NSEvent.ModifierFlags = []) {
         let wasSearching = list.search != nil
         pressed {
-            list.press(ai: key, adding: modifiers.contains(.command), through: modifiers.contains(.shift), of: memory.order)
+            list.press(ai: key, adding: modifiers.contains(.command), through: modifiers.contains(.shift), of: memory.order, opens: opensMicrophone())
             if modifiers.intersection([.command, .shift]).isEmpty { list.search = nil }
         }
         // Found, so the next thing is what to say.

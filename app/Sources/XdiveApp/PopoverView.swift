@@ -1974,6 +1974,7 @@ struct PopoverView: View {
                         syncTargetedActorsToBrain(nextTargets)
                         talk(with: nextTargets, pressedAFace: aiList.picked.count == 1)
                     },
+                    opensMicrophone: { inlineChatDraft.isEmpty && state.aPressOpensTheMicrophone },
                     onFollow: { syncTargetedActorsToBrain($0) },
                     onViewSurface: AIDesktops.areOn ? { actor in
                         openSurfaceViewer([actor])

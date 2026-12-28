@@ -4087,6 +4087,11 @@ final class AppState: ObservableObject {
     /// Monotonic token guarding async `mic.startAsync` / `mic.stopAsync` transitions against rapid clicks.
     private var audioTransitionGeneration: UInt64 = 0
 
+    /// A press on one AI in the list opens the microphone now.
+    var aPressOpensTheMicrophone: Bool {
+        !live && !listening && voiceCaptureMode != .turnDictate && !isMicMuted && !listeningOff && status == .connected && !pressedByAnAI()
+    }
+
     /// The person pressed on somebody in the list, and these are chosen now. One AI: the microphone opens, and they can talk.
     /// Nobody: it closes. Several, or a group, however many are in it: nothing changes.
     func talk(with ids: [String], pressedAFace: Bool = true) {

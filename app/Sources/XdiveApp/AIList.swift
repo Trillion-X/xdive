@@ -975,8 +975,8 @@ enum WhoHears: Equatable {
     }
 
     /// A press picks one, or lets the only one go. Whoever was looked for is picked, never let go. With Command it adds or takes away, with Shift it takes everybody between
-    /// the first one and this. `shown` is who stands there, as it reads.
-    func press(ai key: String, adding: Bool = false, through: Bool = false, of shown: [String] = []) {
+    /// the first one and this. `shown` is who stands there, as it reads. `opens`: this press opens the microphone, so whoever is picked stays picked.
+    func press(ai key: String, adding: Bool = false, through: Bool = false, of shown: [String] = [], opens: Bool = false) {
         pressedAt = ProcessInfo.processInfo.systemUptime
         if through, let from = firstPicked.flatMap(shown.firstIndex), let to = shown.firstIndex(of: key) {
             picked = Array(shown[min(from, to)...max(from, to)])
@@ -986,7 +986,7 @@ enum WhoHears: Equatable {
         if adding { picked = picked.contains(key) ? picked.filter { $0 != key } : picked + [key] } else {
             // Somebody who isn't in the open group stands outside of it.
             if let group = inside, !arrangement.inside(group).contains(where: { $0.key == key }) { inside = nil }
-            picked = picked == [key] && search == nil ? [] : [key]
+            picked = picked == [key] && search == nil && !opens ? [] : [key]
         }
     }
 

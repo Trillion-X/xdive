@@ -188,6 +188,27 @@ import Testing
         #expect(desk.state.voiceCaptureMode == .idle && !desk.mic.isOpen, "Live is off, so it changes nothing")
     }
 
+    /// Whoever was picked when xDive closed is picked when it opens again. The first press let them go, and nobody heard a word.
+    @Test func aPressOnSomebodyWhoIsPickedOpensAClosedMicrophone() {
+        let desk = desk(clicked: []), list = desk.state.aiList
+        func press() {
+            list.press(ai: "ai:ada", opens: desk.state.aPressOpensTheMicrophone)
+            desk.state.talk(with: list.picked.isEmpty ? [] : ["ada"])
+        }
+        list.hears(["ai:ada"])
+        press()
+        #expect(list.picked == ["ai:ada"] && desk.isListening, "the first press after xDive opened")
+        press()
+        #expect(list.picked.isEmpty && !desk.mic.isOpen, "the next one lets her go")
+        press()
+        desk.state.setLive(false)
+        press()
+        #expect(list.picked == ["ai:ada"] && desk.isListening, "it was closed with Stop, and she was still picked")
+        desk.state.setLive(false)
+        desk.state.pressedByAnAI = { true }
+        #expect(!desk.state.aPressOpensTheMicrophone, "an AI's press opens nothing")
+    }
+
     /// "xDive can't listen until you turn on Screen Recording", it told somebody who only wanted to say hello to one of their AIs.
     @Test func talkingToAnAITakesAMicrophoneAndNothingElse() {
         let ways: [(String, (AppState) -> Void)] = [
