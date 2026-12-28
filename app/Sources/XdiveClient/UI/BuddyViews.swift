@@ -510,19 +510,40 @@ public struct ConfirmPill: View {
 
 struct NoticePill: View {
     let notice: PersonNotice
+    var maxWidth: CGFloat = 520
     let answer: (Bool) -> Void
 
     var body: some View {
         HStack(spacing: Theme.Space.s8) {
             XdiveLogoShape().fill(Theme.Palette.ink).frame(width: 17, height: 17)
-            Text(notice.text).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Button(notice.close) { answer(false) }.buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
-            Button(notice.button) { answer(true) }.buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+            CappedWidthLayout(maxWidth: maxWidth) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: notice.text)
+                        .font(Theme.Typography.label)
+                        .foregroundStyle(Theme.Palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let problem = notice.problem {
+                        Text(verbatim: problem)
+                            .font(Theme.Typography.callout)
+                            .foregroundStyle(Theme.Palette.cutaway)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            Button(notice.close) { answer(false) }
+                .buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
+                .fixedSize()
+                .disabled(notice.busy)
+            Button(notice.button) { answer(true) }
+                .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+                .fixedSize()
+                .disabled(notice.busy)
         }
         .padding(.leading, 14)
         .padding(.trailing, 6)
-        .frame(height: 36)
-        .modifier(LiquidOverlaySurface(shape: Capsule(), material: .ultraThinMaterial, radius: 18))
+        .padding(.vertical, 6)
+        .frame(minHeight: 36)
+        .modifier(LiquidOverlaySurface(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), material: .ultraThinMaterial, radius: 18))
         .fixedSize()
         .accessibilityElement(children: .contain)
     }

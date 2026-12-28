@@ -159,10 +159,12 @@ impl Maker {
     /// `chat_path` is only given for a person's own server: its row doesn't say it.
     fn of(id: &str, row: &Value, cannot_talk: &[String], chat_path: Option<&str>) -> Option<Self> {
         let text = |key: &str| row[key].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let chat = format!("{}{}", text("base_url")?.trim_end_matches('/'), text("chat_path").or(chat_path)?);
+        let is_own = chat_path.is_some();
+        let suffix = if is_own { chat_path? } else { text("chat_path")? };
+        let chat = format!("{}{}", text("base_url")?.trim_end_matches('/'), suffix);
         let address = parse_http_or_https_url(&chat)?;
         let on_this_mac = is_loopback_host(&address.host);
-        let (name, is_own) = (text("label").unwrap_or(id).to_string(), chat_path.is_some());
+        let name = text("label").unwrap_or(id).to_string();
         let company = if is_own { your_server_elsewhere(&chat) } else { (!on_this_mac).then(|| text("company").unwrap_or(&name).to_string()) };
         // A key never goes over an open line to another computer, and to a person's own server only when they gave it one.
         let is_safe = address.is_https || on_this_mac;
@@ -181,9 +183,9 @@ impl Maker {
             name,
             list: text("models_url").filter(|_| !is_own).map_or_else(|| chat.replace("/chat/completions", "/models"), String::from),
             chat,
-            headers: row["headers"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
+            headers: if is_own { Vec::new() } else { row["headers"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect() },
             key_names,
-            cannot_talk: [cannot_talk, &words(&row["cannot_talk"])].concat(),
+            cannot_talk: if is_own { cannot_talk.to_vec() } else { [cannot_talk, &words(&row["cannot_talk"])].concat() },
         })
     }
 
@@ -461,10 +463,37 @@ pub(super) fn saved_key(name: &str) -> Option<String> {
     if name.starts_with(KEY_OF_A_SERVER) { keys_of_servers().get(name).cloned() } else { std::env::var(name).ok() }
 }
 
+/// The chat address of a maker in `vendors.json` or `own["makers"]`. None when no such active maker exists.
+pub(super) fn maker_chat_url(id: &str, own: &Value) -> Option<String> {
+    let known: Value = serde_json::from_str(MAKERS).unwrap_or_default();
+    if let Some(maker) = known["vendors"].get(id).and_then(|row| Maker::of(id, row, &[], None)) {
+        return Some(maker.chat);
+    }
+    own["makers"]
+        .as_array()?
+        .iter()
+        .find(|row| row["id"] == id && row["is_off"] != true && why_not(row).is_none())
+        .and_then(|row| Maker::of(id, row, &[], Some("/chat/completions")))
+        .map(|m| m.chat)
+}
+
 /// A server of one's own, ready to be saved.
 pub fn own_server(row: &Map<String, Value>) -> Result<Map<String, Value>, String> {
-    let mut kept: Map<String, Value> =
-        row.iter().filter(|(key, _)| ["id", "label", "has_key", "api_style"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect();
+    for other in ["default_endpoint", "endpoint", "url", "default_base_url", "models_url", "chat_path"] {
+        if row.get(other).is_some_and(|v| !v.is_null()) {
+            return Err("Give the address as base_url.".to_string());
+        }
+    }
+    let str_field = |k: &str| row.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let mut kept = Map::new();
+    for key in ["id", "label", "api_style"] {
+        if let Some(val) = str_field(key) {
+            kept.insert(key.to_string(), Value::String(val));
+        }
+    }
+    if row.get("has_key") == Some(&Value::Bool(true)) {
+        kept.insert("has_key".to_string(), Value::Bool(true));
+    }
     let address = own_server_address(row.get("base_url").and_then(Value::as_str).unwrap_or_default())?;
     kept.insert("base_url".to_string(), Value::String(address));
     let row = Value::Object(kept.clone());

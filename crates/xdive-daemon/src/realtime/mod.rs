@@ -54,11 +54,17 @@ pub(super) mod tests {
     use std::time::{Duration, Instant};
 
     /// Minimal RFC 6455 loopback mock server helper (unmasked server->client, masked client->server).
-    fn server_handshake(stream: &mut TcpStream) -> String {
+    /// Returns `None` for empty TCP reachability probes that close without sending an upgrade request.
+    fn server_handshake(stream: &mut TcpStream) -> Option<String> {
         let mut buf = Vec::with_capacity(512);
         let mut b = [0u8; 1];
         while buf.len() < 8192 {
-            stream.read_exact(&mut b).unwrap();
+            match stream.read(&mut b) {
+                Ok(0) if buf.is_empty() => return None,
+                Ok(0) => panic!("unexpected EOF during ws handshake"),
+                Ok(_) => {}
+                Err(e) => panic!("ws handshake read failed: {e}"),
+            }
             buf.push(b[0]);
             let n = buf.len();
             if n >= 4 && &buf[n - 4..] == b"\r\n\r\n" {
@@ -83,7 +89,7 @@ pub(super) mod tests {
         );
         stream.write_all(resp.as_bytes()).unwrap();
         stream.flush().unwrap();
-        req
+        Some(req)
     }
 
     pub(crate) fn server_read_client_frame(stream: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
@@ -131,12 +137,14 @@ pub(super) mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("ws://127.0.0.1:{port}/v1/realtime");
-        let jh = thread::spawn(move || {
+        let jh = thread::spawn(move || loop {
             let (mut sock, _) = listener.accept().unwrap();
             let _ = sock.set_nodelay(true);
             let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
-            let req = server_handshake(&mut sock);
-            handler(sock, req);
+            if let Some(req) = server_handshake(&mut sock) {
+                handler(sock, req);
+                break;
+            }
         });
         (url, jh)
     }

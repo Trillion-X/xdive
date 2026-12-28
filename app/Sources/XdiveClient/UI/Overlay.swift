@@ -541,7 +541,9 @@ struct OverlayRootView: View {
     }
 
     private func cardCenterY(above pill: CGPoint?) -> CGFloat {
-        guard let pill else { return visibleFrame.maxY - BuddyModel.floatingPillDefaultBottomInset - cardHeight / 2 }
+        guard let pill else {
+            return max(visibleFrame.minY + cardHeight / 2, visibleFrame.maxY - BuddyModel.floatingPillDefaultBottomInset - cardHeight / 2)
+        }
         let center = pill.y + liveDragDelta.height
         let distance = (measuredPillSize.height + cardHeight) / 2 + 8
         // A bar dragged to the top leaves room only below it.
@@ -698,7 +700,7 @@ struct OverlayRootView: View {
                         onApprove: { model.answerConfirm(true, source: $0, to: c.id) }, onCancel: { model.answerConfirm(false, to: c.id) })
                 .id(c.id)  // a press that began on another question says nothing to this one
         } else if let notice = model.notice {
-            NoticePill(notice: notice) { model.answerNotice($0) }
+            NoticePill(notice: notice, maxWidth: max(160, min(520, visibleFrame.width - 240))) { model.answerNotice($0) }
         }
     }
 

@@ -1346,7 +1346,7 @@
       "id": "voice__register_engine",
       "daemon_op": "voice_register_engine",
       "mcp_exposed": true,
-      "description": "Adds a server of your own to xDive, for hearing, speaking, talking live or answering, changes one, or takes it away with remove true. With select true it is in use at once.",
+      "description": "Adds a server of your own to xDive, for hearing, speaking, talking live or answering, changes one, or takes it away with remove true. With select true it is in use at once, except for kind maker: pick one of a maker's models with voice__configure_stack and thinks_with as id:model.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -1405,7 +1405,7 @@
           },
           "select": {
             "type": "boolean",
-            "description": "true puts it in use now."
+            "description": "true puts it in use now (not for kind maker: pick one of its models with thinks_with as id:model)."
           },
           "remove": {
             "type": "boolean",

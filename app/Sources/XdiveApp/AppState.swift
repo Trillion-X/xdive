@@ -501,9 +501,7 @@ final class AppState: ObservableObject {
             defaults.set(mode.rawValue, forKey: "mode")
             if mode.postsInput {
                 defaults.removeObject(forKey: Self.toldModeIsHeldKey)
-                if overlay.model.notice?.text == Self.modeHeldNoticeText {
-                    overlay.model.answerNotice(false)
-                }
+                overlay.model.clearNotice(id: Self.modeHeldNoticeID)
             }
             if mode != oldValue, let active = session {
                 active.close()
@@ -515,12 +513,13 @@ final class AppState: ObservableObject {
         }
     }
     private static let toldModeIsHeldKey = "toldModeIsHeld"
+    private static let modeHeldNoticeID = "mode-held"
     private static let modeHeldNoticeText = "Your AIs can't click or type right now."
     /// An AI was held back by Preview or Guide. The person hears it once, until they pick another mode.
     func modeHeld() {
         guard !mode.postsInput, !defaults.bool(forKey: Self.toldModeIsHeldKey) else { return }
         defaults.set(true, forKey: Self.toldModeIsHeldKey)
-        overlay.model.tell(Self.modeHeldNoticeText, button: "Let them") { [weak self] in
+        overlay.model.tell(Self.modeHeldNoticeText, id: Self.modeHeldNoticeID, button: "Let them") { [weak self] in
             guard let self, !pressedByAnAI() else { return }
             mode = .background
         }
@@ -782,33 +781,24 @@ final class AppState: ObservableObject {
         store.onChangedByOther = { [weak self] in self?.voiceStackChangedByOther($0) }
         return store
     }()
-    private var shownVoiceChangeText: String?
+    private static let voiceChangeNoticeID = "voice-stack-change"
 
     @MainActor func voiceStackChangedByOther(_ change: VoiceStackSnapshot.ExternalChange?) {
         guard let change else {
-            if let shown = shownVoiceChangeText {
-                shownVoiceChangeText = nil
-                overlay.model.clearNotice(ifText: shown)
-            }
+            overlay.model.clearNotice(id: Self.voiceChangeNoticeID)
             return
         }
-        guard overlay.model.notice?.text != change.text else { return }
-        shownVoiceChangeText = change.text
         overlay.model.tell(
             change.text,
+            id: Self.voiceChangeNoticeID,
             button: "Take it back",
-            close: "Keep",
-            dismiss: { [weak self] in
-                guard let self, !self.pressedByAnAI() else { return }
-                self.shownVoiceChangeText = nil
-                Task { @MainActor in _ = await self.voiceStack.answerExternalChange(takeBack: false) }
-            },
-            press: { [weak self] in
-                guard let self, !self.pressedByAnAI() else { return }
-                self.shownVoiceChangeText = nil
-                Task { @MainActor in _ = await self.voiceStack.answerExternalChange(takeBack: true) }
-            }
-        )
+            close: "Keep"
+        ) { [weak self] takeBack in
+            guard let self else { return nil }
+            guard !self.pressedByAnAI() else { return "Only you can answer this." }
+            guard let problem = await self.voiceStack.answerExternalChange(takeBack: takeBack) else { return nil }
+            return problem == Self.noService ? problem : (takeBack ? "Couldn't take it back. Try again." : "Couldn't save that. Try again.")
+        }
     }
     /// A voice setting the service didn't take.
     @Published var voiceProblem: String?
@@ -1851,7 +1841,7 @@ final class AppState: ObservableObject {
         if listening { cancelTurnDictation() }
         recovery.finish()
         connect()
-        if wasLive { setLive(true) }
+        if wasLive, MainActor.assumeIsolated({ voiceStack.snapshot?.changed_by_other == nil }) { setLive(true) }
     }
 
     /// Somebody would get something whom the person hasn't agreed to: it ends here, and they are asked.
@@ -3065,6 +3055,8 @@ final class AppState: ObservableObject {
         })
     }
 
+    private var activitySocketDropped = false
+
     private func receiveNextDaemonActivityFrame(_ wsTask: URLSessionWebSocketTask) {
         wsTask.receive { [weak self, weak wsTask] result in
             guard let self, let wsTask, self.daemonActivityWSTask === wsTask else { return }
@@ -3081,6 +3073,10 @@ final class AppState: ObservableObject {
                    let type = obj["type"] as? String {
                     DispatchQueue.main.async { [weak self] in
                         self?.serviceIs(there: true)
+                        if self?.activitySocketDropped == true {
+                            self?.activitySocketDropped = false
+                            Task { @MainActor [weak self] in await self?.voiceStack.refresh() }
+                        }
                         self?.handleCoordinatorActivityEvent(type: type, payload: obj)
                     }
                 }
@@ -3090,6 +3086,8 @@ final class AppState: ObservableObject {
                     guard let self, self.daemonActivityWSTask === wsTask else { return }
                     self.stopDaemonActivityWebSocket()
                     self.serviceIs(there: false)
+                    self.activitySocketDropped = true
+                    MainActor.assumeIsolated { self.voiceStack.resetGeneration() }
                     self.workChanged([])  // nobody says any more what they do
                     self.comeBack()
                 }

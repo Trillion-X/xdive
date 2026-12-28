@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import SwiftUI
 import Testing
 @testable import XdiveApp
@@ -8,12 +9,12 @@ import Testing
 /// Settings > Voice: whoever is picked there hears and speaks, and nobody gets anything before the person has said yes.
 @MainActor @Suite struct VoiceStackTests {
     /// What the service answers. `isHere`: Parakeet has been downloaded.
-    nonisolated static func answer(hears: String = "mine", why: String? = nil, speaks: String = "kokoro-82m", kokoroLacks: String? = nil, isHere: Bool = true, goesTo: String = "{}", changedByOther: String = "null") -> String {
+    nonisolated static func answer(generation: Int = 1, live: String = "here", hears: String = "mine", why: String? = nil, speaks: String = "kokoro-82m", kokoroLacks: String? = nil, isHere: Bool = true, goesTo: String = "{}", changedByOther: String = "null") -> String {
         func words(_ text: String?) -> String { text.map { #""\#($0)""# } ?? "null" }
         return """
         {"ok": true,
-         "generation": 1,
-         "voice_engines": [{"id": "here", "label": "xdive on this Mac", "company": null, "missing": null}, {"id": "gemini", "label": "Gemini Live", "company": "Google", "missing": null, "billing_tier": "paid"}],
+         "generation": \(generation),
+         "voice_engines": [{"id": "here", "label": "xdive on this Mac", "company": null, "missing": null}, {"id": "other-local", "label": "Other on this Mac", "company": null, "missing": null}, {"id": "gemini", "label": "Gemini Live", "company": "Google", "missing": null, "billing_tier": "paid"}],
          "stt_engines": [
            {"id": "whisper", "label": "Whisper", "company": "OpenAI", "missing": "Needs a key", "download": null, "is_own": false},
            {"id": "parakeet-tdt-0.6b-v3", "label": "Parakeet", "company": null, "missing": \(isHere ? "null" : #""Isn't on this Mac yet""#),
@@ -26,7 +27,7 @@ import Testing
            {"id": "system-say", "label": "System Voice", "company": null, "missing": null, "download": null, "is_own": false, "voices": []}],
          "ai_interruption_modes": [{"id": "polite", "label": "Wait till I finish", "description": "Never talks over you."},
            {"id": "coach", "label": "Coach", "description": "Jumps in for corrections.", "allow_mid_sentence_interjection": true}],
-         "active": {"voice_engine_id": "here", "stt_engine_id": "\(hears)", "hears_why": \(words(why)), "tts_engine_id": "\(speaks)", "tts_voice": "af_heart", "ai_interruption_mode": "polite"},
+         "active": {"voice_engine_id": "\(live)", "stt_engine_id": "\(hears)", "hears_why": \(words(why)), "tts_engine_id": "\(speaks)", "tts_voice": "af_heart", "ai_interruption_mode": "polite"},
          "goes_to": \(goesTo),
          "changed_by_other": \(changedByOther)}
         """
@@ -278,22 +279,41 @@ import Testing
         let service = try MadeUpService { request in
             if request.line == "POST /api/voice-stack/change" {
                 let takeBack = request.body["take_back"] as? Bool ?? false
-                return (200, Self.answer(hears: takeBack ? "parakeet-tdt-0.6b-v3" : "mine"))
+                return (200, Self.answer(generation: 2, hears: takeBack ? "parakeet-tdt-0.6b-v3" : "mine"))
             }
-            return (200, Self.answer(hears: "mine", changedByOther: changeJSON))
+            return (200, Self.answer(generation: 1, hears: "mine", changedByOther: changeJSON))
         }
         let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.voice-notice.\(UUID().uuidString)")
         var now = 100.0
         state.overlay.model.clock = { now }
         state.overlay.model.injectedReason = { nil }
         state.pressedByAnAI = { false }
+        state.autoStartBrain = true
+        state.brainURL = "ws://127.0.0.1:8765/v1/session"
+        state.ensureBrain = { _, done in done(.started) }
+        state.decisionsBaseURLOverride = service.url
+        state.scheduleReconnect = { _, _ in }
         state.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
 
-        // 1. An app opened later learns about the unanswered change from GET /api/voice-stack.
-        await state.voiceStack.refresh()
+        // 1. An app opened later learns about the unanswered change through its real startup path (serveOnly -> hearWhoIsHere).
+        state.serveOnly()
+        await SpeechModelsTests.wait { state.overlay.model.notice != nil }
         let first = try #require(state.overlay.model.notice)
         #expect(first.text == "Emma picked who hears you: your server at 10.0.0.4.")
         #expect(first.button == "Take it back")
+
+        // Also test the .work startup path (session.created on a wired session).
+        let workState = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.voice-notice-work.\(UUID().uuidString)")
+        workState.consent = Disclosure.Consent(accepted: Set(workState.recipients))
+        workState.ensureBrain = { _, _ in }
+        workState.decisionsBaseURLOverride = service.url
+        workState.scheduleReconnect = { _, _ in }
+        workState.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
+        let workSession = ClientSession(config: SessionConfig())
+        workState.session = workSession
+        workState.wire(workSession)
+        workSession.handle(try Envelope.decode(#"{"type":"session.created","id":"evt_1","ts":1,"data":{"session":"s1","voice_local":true,"goes_to":{}}}"#))
+        await SpeechModelsTests.wait { workState.overlay.model.notice?.text == "Emma picked who hears you: your server at 10.0.0.4." }
 
         // 2. An AI-injected click on either button is ignored and sends nothing.
         now += 1
@@ -306,7 +326,7 @@ import Testing
         // 3. The person presses "Take it back": sends POST /api/voice-stack/change with take_back: true and owner token.
         state.overlay.model.injectedReason = { nil }
         state.overlay.model.answerNotice(true)
-        await SpeechModelsTests.wait { state.voiceStack.snapshot?.picked(.hearing) == "parakeet-tdt-0.6b-v3" }
+        await SpeechModelsTests.wait { state.voiceStack.snapshot?.picked(.hearing) == "parakeet-tdt-0.6b-v3" && state.overlay.model.notice == nil }
         let takeBackReq = try #require(service.questions.last { $0.line == "POST /api/voice-stack/change" })
         #expect(takeBackReq.body["take_back"] as? Bool == true)
         #expect(takeBackReq.token == "Bearer owner-secret")
@@ -314,14 +334,210 @@ import Testing
 
         // 4. A live broadcast ("voice_stack:updated") for a change on this Mac shows the notice, and closing it keeps the change.
         let localChangeJSON = #"{"by":"Emma","parts":["hears"],"places":{"hears":"on this Mac"},"text":"Emma picked who hears you: on this Mac."}"#
-        let rawSnap = try JSONSerialization.jsonObject(with: Data(Self.answer(hears: "mine", changedByOther: localChangeJSON).utf8))
+        let rawSnap = try JSONSerialization.jsonObject(with: Data(Self.answer(generation: 3, hears: "mine", changedByOther: localChangeJSON).utf8))
         state.handleCoordinatorActivityEvent(type: "voice_stack:updated", payload: ["type": "voice_stack:updated", "voice_stack": rawSnap])
         let second = try #require(state.overlay.model.notice)
         #expect(second.text == "Emma picked who hears you: on this Mac.")
         state.overlay.model.answerNotice(false)
-        await SpeechModelsTests.wait { state.voiceStack.snapshot?.changed_by_other == nil }
+        await SpeechModelsTests.wait { state.overlay.model.notice == nil }
         let keepReq = try #require(service.questions.last { $0.line == "POST /api/voice-stack/change" })
         #expect(keepReq.body["take_back"] as? Bool == false)
         #expect(state.voiceStack.snapshot?.picked(.hearing) == "mine")
+    }
+
+    /// Point 8: a running live call ends when a broadcast names another live engine (even a local one).
+    @Test func aBroadcastNamingAnotherLiveEngineEndsARunningLiveCall() async throws {
+        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.live-broadcast.\(UUID().uuidString)")
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients))
+        state.ensureBrain = { _, _ in }
+        let session = ClientSession(config: SessionConfig())
+        state.session = session
+        state.wire(session)
+        state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 1, live: "here")))
+        state.live = true
+
+        let changeJSON = #"{"by":"Emma","parts":["live"],"places":{"live":"on this Mac"},"text":"Emma picked who hears you live: on this Mac."}"#
+        let rawSnap = try JSONSerialization.jsonObject(with: Data(Self.answer(generation: 2, live: "other-local", changedByOther: changeJSON).utf8))
+        state.handleCoordinatorActivityEvent(type: "voice_stack:updated", payload: ["type": "voice_stack:updated", "voice_stack": rawSnap])
+        #expect(!state.live, "a running live call must end when a broadcast switches the live engine")
+        #expect(state.voiceStack.snapshot?.picked(.live) == "other-local")
+    }
+
+    /// Point 9: a notice goes only after the service takes the answer; on failure it stays with plain words and can be pressed again.
+    @Test func aNoticeStaysWithAPlainErrorWhenTheServiceFailsAndCanBePressedAgain() async throws {
+        let lock = NSLock()
+        var attempts = 0
+        let changeJSON = #"{"by":"Emma","parts":["hears"],"places":{"hears":"your server at 10.0.0.4"},"text":"Emma picked who hears you: your server at 10.0.0.4."}"#
+        let service = try MadeUpService { request in
+            if request.line == "POST /api/voice-stack/change" {
+                let n = lock.withLock { attempts += 1; return attempts }
+                if n == 1 { return (500, #"{"ok":false,"error":"disk full"}"#) }
+                return (200, Self.answer(generation: 2, hears: "parakeet-tdt-0.6b-v3"))
+            }
+            return (200, Self.answer(generation: 1, hears: "mine", changedByOther: changeJSON))
+        }
+        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.notice-retry.\(UUID().uuidString)")
+        var now = 100.0
+        state.overlay.model.clock = { now }
+        state.overlay.model.injectedReason = { nil }
+        state.pressedByAnAI = { false }
+        state.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
+
+        state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 1, hears: "mine", changedByOther: changeJSON)))
+        #expect(state.overlay.model.notice?.text == "Emma picked who hears you: your server at 10.0.0.4.")
+        now += 1
+        state.overlay.model.answerNotice(true)
+        await SpeechModelsTests.wait { state.overlay.model.notice?.problem != nil && state.overlay.model.notice?.busy == false }
+        let failed = try #require(state.overlay.model.notice)
+        #expect(failed.problem == "Couldn't take it back. Try again.")
+
+        // Pressing again sends a second request and clears the notice once the service takes it.
+        state.overlay.model.answerNotice(true)
+        await SpeechModelsTests.wait { state.overlay.model.notice == nil }
+        #expect(state.voiceStack.snapshot?.picked(.hearing) == "parakeet-tdt-0.6b-v3")
+        #expect(lock.withLock { attempts } == 2)
+    }
+
+    /// Point 10: two notices never overwrite each other; the waiting one shows after the first is answered.
+    @Test func twoNoticesWaitInOrderWithoutOverwritingEachOther() async throws {
+        let changeJSON = #"{"by":"Emma","parts":["hears"],"places":{"hears":"on this Mac"},"text":"Emma picked who hears you: on this Mac."}"#
+        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.notice-queue.\(UUID().uuidString)")
+        var now = 100.0
+        state.overlay.model.clock = { now }
+        state.overlay.model.injectedReason = { nil }
+        state.pressedByAnAI = { false }
+        state.mode = .guide
+
+        state.modeHeld()
+        let first = try #require(state.overlay.model.notice)
+        #expect(first.text == "Your AIs can't click or type right now.")
+
+        state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 2, hears: "mine", changedByOther: changeJSON)))
+        #expect(state.overlay.model.notice?.text == "Your AIs can't click or type right now.", "second notice must wait")
+
+        state.overlay.model.answerNotice(false)
+        #expect(state.overlay.model.notice?.text == "Emma picked who hears you: on this Mac.")
+
+        // A queued mode notice goes when mode changes in Settings without disturbing the front voice notice.
+        state.mode = .background
+        state.mode = .guide
+        state.modeHeld()
+        #expect(state.overlay.model.notice?.text == "Emma picked who hears you: on this Mac.")
+        state.mode = .background
+        state.overlay.model.clearNotice(id: "voice-stack-change")
+        #expect(state.overlay.model.notice == nil)
+    }
+
+    /// Point 12: a slower answer never replaces a newer generation (GET, POST, and broadcast).
+    @Test func aSlowerAnswerNeverReplacesANewerGeneration() async throws {
+        let getArrived = DispatchSemaphore(value: 0)
+        let getRelease = DispatchSemaphore(value: 0)
+        let postArrived = DispatchSemaphore(value: 0)
+        let postRelease = DispatchSemaphore(value: 0)
+        let service = try MadeUpService { request in
+            if request.line.hasPrefix("GET") {
+                getArrived.signal()
+                getRelease.wait()
+                return (200, Self.answer(generation: 2, hears: "mine"))
+            }
+            postArrived.signal()
+            postRelease.wait()
+            return (200, Self.answer(generation: 3, hears: "mine"))
+        }
+        let store = VoiceStackStore(daemonBaseURL: service.url)
+
+        // 1. Stale GET (gen 2) when gen 3 is already held: gen 3 stays.
+        store.apply(try Self.snapshot(Self.answer(generation: 3, hears: "scribe")))
+        let staleGet = Task { await store.refresh() }
+        await Task.detached { getArrived.wait() }.value
+        getRelease.signal()
+        await staleGet.value
+        #expect(store.snapshot?.generation == 3 && store.snapshot?.picked(.hearing) == "scribe")
+
+        // 2. Stale broadcast (gen 2) after gen 3: gen 3 stays.
+        store.apply(try Self.snapshot(Self.answer(generation: 2, hears: "mine")))
+        #expect(store.snapshot?.generation == 3 && store.snapshot?.picked(.hearing) == "scribe")
+
+        // 3. Slow POST (gen 3) overtaken by broadcast (gen 4): gen 4 stays.
+        let slowPost = Task { await store.update(["stt_engine_id": "mine"]) }
+        await Task.detached { postArrived.wait() }.value
+        store.apply(try Self.snapshot(Self.answer(generation: 4, hears: "parakeet-tdt-0.6b-v3")))
+        postRelease.signal()
+        _ = await slowPost.value
+        #expect(store.snapshot?.generation == 4 && store.snapshot?.picked(.hearing) == "parakeet-tdt-0.6b-v3")
+    }
+
+    /// Point 13: after the activity socket drops and comes back, the voice stack is read again.
+    @Test func theVoiceStackIsReadAgainWhenTheActivitySocketComesBack() async throws {
+        let lock = NSLock()
+        var phase = 1
+        let changeJSON = #"{"by":"Emma","parts":["hears"],"places":{"hears":"your server at 10.0.0.4"},"text":"Emma picked who hears you: your server at 10.0.0.4."}"#
+        let service = try MadeUpService { _ in
+            let current = lock.withLock { phase }
+            if current == 1 {
+                return (200, Self.answer(generation: 2, hears: "parakeet-tdt-0.6b-v3"))
+            }
+            // Generation starts at 1 after a daemon restart too.
+            return (200, Self.answer(generation: 1, hears: "mine", changedByOther: changeJSON))
+        }
+        let line1 = try await ActivityLine()
+        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.ws-reconnect.\(UUID().uuidString)")
+        state.autoStartBrain = false
+        state.decisionsBaseURLOverride = URL(string: "http://127.0.0.1:\(line1.port)/")
+        state.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
+        state.scheduleReconnect = { _, work in DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work) }
+
+        state.hearWhoIsHere()
+        await SpeechModelsTests.wait { line1.isHeard && state.voiceStack.snapshot?.picked(.hearing) == "parakeet-tdt-0.6b-v3" }
+        let getsBeforeDrop = service.questions.filter { $0.line == "GET /api/voice-stack" }.count
+        #expect(state.overlay.model.notice == nil)
+
+        // Drop the activity socket, change what the service reports, and bring the socket back on the same port.
+        lock.withLock { phase = 2 }
+        line1.end()
+        let line2 = try await ActivityLine(port: line1.port)
+        defer { line2.end() }
+        await SpeechModelsTests.wait {
+            service.questions.filter { $0.line == "GET /api/voice-stack" }.count > getsBeforeDrop
+                && state.overlay.model.notice?.text == "Emma picked who hears you: your server at 10.0.0.4."
+        }
+        #expect(state.voiceStack.snapshot?.picked(.hearing) == "mine")
+    }
+}
+
+/// Loopback WebSocket endpoint for activity reconnect tests.
+private final class ActivityLine: @unchecked Sendable {
+    let port: UInt16
+    private let door: NWListener
+    private let lock = NSLock()
+    private var lines: [NWConnection] = []
+
+    init(port: UInt16 = 0) async throws {
+        let how = NWParameters.tcp
+        how.requiredInterfaceType = .loopback
+        how.allowLocalEndpointReuse = true
+        how.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        let door = try NWListener(using: how, on: NWEndpoint.Port(rawValue: port) ?? .any)
+        self.door = door
+        self.port = await withCheckedContinuation { next in
+            door.stateUpdateHandler = { if case .ready = $0 { door.stateUpdateHandler = nil; next.resume(returning: door.port!.rawValue) } }
+            door.newConnectionHandler = { _ in }
+            door.start(queue: .global())
+        }
+        door.newConnectionHandler = { [weak self] line in
+            line.start(queue: .global())
+            let said = NWConnection.ContentContext(identifier: "state", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+            line.send(content: Data(#"{"type": "state", "actors": []}"#.utf8), contentContext: said, completion: .contentProcessed { [weak self] why in
+                guard why == nil else { return }
+                self?.lock.withLock { self?.lines.append(line) }
+            })
+        }
+    }
+
+    var isHeard: Bool { lock.withLock { !lines.isEmpty } }
+
+    func end() {
+        door.cancel()
+        lock.withLock { lines }.forEach { $0.forceCancel() }
     }
 }

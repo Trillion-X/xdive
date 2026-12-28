@@ -205,4 +205,36 @@ import Testing
         let places = taken(model)
         #expect(places.count == 1 && CGRect(x: 0, y: 0, width: 1440, height: 900).contains(places[0]), "\(places)")
     }
+
+    /// Point 10 & 11: a long notice wraps inside the screen's width with height following, while the mode notice stays single-line at 36 pt.
+    @Test func aLongNoticeWrapsInsideTheScreenAndKeepsTheModeNoticeAsToday() throws {
+        func measure(_ model: BuddyModel, screen: CGSize) -> CGRect? {
+            let host = NSHostingView(rootView: OverlayRootView(model: model, cursors: LiveCursors(), hoverGlanceState: ActorHoverGlanceState(), displayID: model.cardDisplay,
+                                                               origin: .zero, size: screen, visibleFrame: CGRect(origin: .zero, size: screen)))
+            host.frame = CGRect(origin: .zero, size: screen)
+            host.layoutSubtreeIfNeeded()
+            let end = Date() + 15
+            while model.cardRect == nil && Date() < end {
+                RunLoop.main.run(until: Date() + 0.05)
+            }
+            return model.cardRect
+        }
+
+        let narrow = CGSize(width: 640, height: 900)
+        let (shortModel, _) = model()
+        shortModel.tell("Your AIs can't click or type right now.", id: "mode", button: "Let them") {}
+        let shortCard = try #require(measure(shortModel, screen: narrow))
+        #expect(abs(shortCard.height - 36) <= 1 && shortCard.width <= narrow.width, "mode notice must stay 36 pt: \(shortCard)")
+
+        let (longModel, _) = model()
+        longModel.tell(
+            "Emma picked who hears you: your server at very-long-machine-name.internal.example.com. Juno picked who speaks: your server at 10.0.0.4.",
+            id: "voice",
+            button: "Take it back",
+            close: "Keep"
+        ) {}
+        let longCard = try #require(measure(longModel, screen: narrow))
+        #expect(longCard.height > 44, "long notice must wrap to multiple lines: \(longCard)")
+        #expect(longCard.width <= narrow.width && CGRect(origin: .zero, size: narrow).contains(longCard), "must fit inside screen: \(longCard)")
+    }
 }

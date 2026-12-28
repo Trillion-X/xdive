@@ -4342,17 +4342,23 @@ impl DaemonState {
     pub(crate) fn voice_engine_missing(eng: &Value) -> Option<String> {
         let text = |key: &str| eng.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         let in_env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-        match (eng.get("installed").and_then(Value::as_bool), text("status").unwrap_or("")) {
-            (Some(true), _) | (None, "installed_ready") => return None,
-            (Some(false), _) => return Some("Isn't installed".to_string()),
-            _ => {}
+        if eng["is_own"] != true {
+            match (eng.get("installed").and_then(Value::as_bool), text("status").unwrap_or("")) {
+                (Some(true), _) | (None, "installed_ready") => return None,
+                (Some(false), _) => return Some("Isn't installed".to_string()),
+                _ => {}
+            }
+            if let Some(key) = text("api_key_env") {
+                return in_env(key).is_none().then(|| "Needs a key".to_string());
+            }
         }
-        if let Some(key) = text("api_key_env") {
-            return in_env(key).is_none().then(|| "Needs a key".to_string());
-        }
-        let endpoint = text("endpoint_env")
-            .and_then(in_env)
-            .or_else(|| text("base_url").or_else(|| text("default_endpoint")).map(String::from));
+        let endpoint = if eng["is_own"] == true {
+            text("base_url").map(String::from)
+        } else {
+            text("endpoint_env")
+                .and_then(in_env)
+                .or_else(|| text("base_url").or_else(|| text("default_endpoint")).map(String::from))
+        };
         match endpoint {
             Some(url) => (!crate::endpoint_cfg::is_there(&url)).then(|| crate::endpoint_cfg::nobody_there(crate::endpoint_cfg::your_server_elsewhere(&url).as_deref()).to_string()),
             None => Some("Isn't set up on this Mac".to_string()),

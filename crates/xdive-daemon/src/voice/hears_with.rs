@@ -127,6 +127,17 @@ impl Engine {
         matches!(self.ears, Ears::Server(_))
     }
 
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(super) fn place(&self) -> &str {
+        match &self.ears {
+            Ears::OnThisMac(_) => "this Mac",
+            Ears::Server(server) => &server.address,
+        }
+    }
+
     /// What it lacks to hear now.
     fn missing(&self) -> Option<Trouble> {
         match &self.ears {
@@ -326,6 +337,11 @@ pub fn check(id: &str, all: &[Engine], now: &Now) -> Result<(), String> {
 
 /// A server of one's own that hears, ready to be saved. It is tried first, with a second of silence.
 pub fn own_server(row: &Map<String, Value>, registry: &SttRegistry) -> Result<Map<String, Value>, String> {
+    for other in ["default_endpoint", "endpoint", "url", "default_base_url"] {
+        if row.get(other).is_some_and(|v| !v.is_null()) {
+            return Err("Give the address as base_url.".to_string());
+        }
+    }
     let row = Value::Object(row.clone());
     let id = text(&row, "id").unwrap_or_default();
     if id.is_empty() || registry.engines().iter().any(|other| other.id == id) {

@@ -99,6 +99,17 @@ pub(super) fn default_engine(all: &Value) -> &Value {
     usual(all).and_then(|id| row_of(all, &id)).unwrap_or(&Value::Null)
 }
 
+/// Active speaking engine's `(id, server_address)` and whether the configured pick resolved directly.
+pub(super) fn target_of(all: &Value, settings: &Value) -> (Option<(String, String)>, bool) {
+    let find = |id: Option<String>| Engine::of(row_of(all, &id?)?, settings);
+    let pick = text(settings, "tts_engine_id");
+    let picked = find(pick.clone().or_else(|| usual(all)));
+    let resolved_pick = pick.is_none() || picked.is_some();
+    let other = find(text(&all["default_selection_policy"], "fallback_engine_id"));
+    let active = picked.or(other).map(|e| (e.id, e.server));
+    (active, resolved_pick)
+}
+
 /// How fast the person wants it: 1 is the voice's own speed.
 pub fn speed(settings: &Value) -> f64 {
     settings["speech_rate"].as_f64().or(settings["tts_rate"].as_f64()).unwrap_or(1.0)
@@ -658,10 +669,20 @@ pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value) -> Re
 
 /// A server of one's own that speaks, ready to be saved. It is tried first, and nothing is heard of that.
 pub fn own_server(row: &Map<String, Value>, all: &Value) -> Result<Map<String, Value>, String> {
+    for other in ["default_endpoint", "endpoint", "url"] {
+        if row.get(other).is_some_and(|v| !v.is_null()) {
+            return Err("Give the address as base_url.".to_string());
+        }
+    }
     let row = Value::Object(row.clone());
     let id = text(&row, "id").unwrap_or_default();
     if id.is_empty() || rows(all).any(|other| other["id"] == id && other["is_own"] != true) {
         return Err(format!("'{id}' can't be the id of your own server."));
+    }
+    if let (Some(a), Some(b)) = (text(&row, "base_url"), text(&row, "default_base_url")) {
+        if own_server_address(&a).ok() != own_server_address(&b).ok() {
+            return Err("Give the address as base_url.".to_string());
+        }
     }
     let address = speech_address(&text(&row, "base_url").or(text(&row, "default_base_url")).unwrap_or_default())?;
     let mut kept: Map<String, Value> =

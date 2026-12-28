@@ -157,6 +157,7 @@ final class VoiceStackStore: ObservableObject {
     var onChangedByOther: ((VoiceStackSnapshot.ExternalChange?) -> Void)?
     private var lastChange: Task<String?, Never>?
     private var revision = 0
+    private var minGeneration: Int?
     private let daemonBaseURL: URL?
     private let session: URLSession
 
@@ -200,9 +201,22 @@ final class VoiceStackStore: ObservableObject {
         return answer
     }
 
+    /// Allows a fresh generation sequence after the service connection drops and comes back.
+    func resetGeneration() {
+        minGeneration = nil
+    }
+
+    /// A slower answer with an older generation never replaces a newer state.
+    private func accept(_ now: VoiceStackSnapshot) -> Bool {
+        if let min = minGeneration, let incoming = now.generation, incoming < min { return false }
+        if let incoming = now.generation { minGeneration = incoming }
+        snapshot = now
+        return true
+    }
+
     func refresh() async {
         let before = revision
-        if let now: VoiceStackSnapshot = await ask(), before == revision { snapshot = now }
+        if let now: VoiceStackSnapshot = await ask(), before == revision { _ = accept(now) }
     }
 
     func refreshThinkers() async {
@@ -217,8 +231,7 @@ final class VoiceStackStore: ObservableObject {
     }
 
     func apply(_ now: VoiceStackSnapshot) {
-        revision += 1
-        snapshot = now
+        if accept(now) { revision += 1 }
     }
 
     /// Takes back or keeps an unanswered change made by an AI or another app.
@@ -240,7 +253,7 @@ final class VoiceStackStore: ObservableObject {
             _ = await before?.value
             guard let now: VoiceStackSnapshot = await ask(path, patch) else { return errorMessage }
             revision += 1
-            snapshot = now
+            _ = accept(now)
             return nil
         }
         lastChange = change

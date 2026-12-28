@@ -254,18 +254,28 @@ mod tests {
         assert_eq!(read("decisions", &["{\"title\": \"Now?\", \"choices\": [\"Yes\", \"No\"]}"]).unwrap(), json!({ "title": "Now?", "choices": ["Yes", "No"] }));
         assert_eq!(read("actors", &[]).unwrap(), json!({}));
         assert_eq!(read("voice__list_stack", &[]).unwrap(), json!({}));
-        assert_eq!(
-            read("voice__register_engine", &["--kind", "maker", "--id", "box", "--base_url", "https://10.0.0.4/v1", "--select"]).unwrap(),
-            json!({ "kind": "maker", "id": "box", "base_url": "https://10.0.0.4/v1", "select": true })
-        );
-        assert_eq!(
-            read("voice__register_engine", &["--kind", "maker", "--id", "box", "--remove"]).unwrap(),
-            json!({ "kind": "maker", "id": "box", "remove": true })
-        );
-        assert_eq!(
-            read("voice__configure_stack", &["--thinks_with", "null"]).unwrap(),
-            json!({ "thinks_with": null })
-        );
+        let add_maker = read("voice__register_engine", &["--kind", "maker", "--id", "box", "--base_url", "https://10.0.0.4/v1"]).unwrap();
+        assert_eq!(add_maker, json!({ "kind": "maker", "id": "box", "base_url": "https://10.0.0.4/v1" }));
+        let remove_maker = read("voice__register_engine", &["--kind", "maker", "--id", "box", "--remove"]).unwrap();
+        assert_eq!(remove_maker, json!({ "kind": "maker", "id": "box", "remove": true }));
+        let add_live = read("voice__register_engine", &["--kind", "voice_engine", "--id", "live-box", "--base_url", "wss://10.0.0.4/live", "--wire_dialect", "openai_realtime_ws", "--select"]).unwrap();
+        assert_eq!(add_live, json!({ "kind": "voice_engine", "id": "live-box", "base_url": "wss://10.0.0.4/live", "wire_dialect": "openai_realtime_ws", "select": true }));
+        let clear_think = read("voice__configure_stack", &["--thinks_with", "null"]).unwrap();
+        assert_eq!(clear_think, json!({ "thinks_with": null }));
+
+        // The parsed CLI commands actually register, select and remove through VoiceRuntime.
+        let dir = std::env::temp_dir().join(format!("xdive-by-hand-voice-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let echo = std::sync::Arc::new(crate::voice::own_voice_echo::TtsEchoTracker::from_roots(std::slice::from_ref(&dir)));
+        let rt = crate::voice::VoiceRuntime::new_with_config_path(vec![dir.clone()], echo, dir.join("voice-config.json"));
+        rt.register_custom_voice_engine(add_maker.as_object().unwrap(), Some("Emma")).unwrap();
+        let live_status = rt.register_custom_voice_engine(add_live.as_object().unwrap(), Some("Emma")).unwrap();
+        assert_eq!(live_status["active"]["voice_engine_id"], "live-box");
+        let removed_status = rt.register_custom_voice_engine(remove_maker.as_object().unwrap(), Some("Emma")).unwrap();
+        assert!(removed_status["changed_by_other"]["text"].as_str().unwrap_or("").contains("box"));
+        rt.configure_voice_stack(clear_think.as_object().unwrap(), None).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

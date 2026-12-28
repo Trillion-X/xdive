@@ -238,7 +238,8 @@ public final class BuddyModel: ObservableObject {
     @Published public var confirm: Confirm?
     /// Questions that came while one was open. Each gets its turn.
     private var questions: [Confirm] = []
-    @Published public internal(set) var notice: PersonNotice?
+    @Published var notices: [PersonNotice] = []
+    public var notice: PersonNotice? { notices.first }
     /// A question or a notice stands on the screen the person was on when it came, with the orb on or off. The view sets
     /// where (global): it takes clicks there.
     @Published var cardDisplay = CGMainDisplayID()

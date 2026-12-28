@@ -2,30 +2,77 @@ import SwiftUI
 
 /// One line from xDive and one button only the person presses. It stays until they answer.
 public struct PersonNotice: Equatable {
+    public let id: String
     public let text: String
     public let button: String
     public let close: String
+    public var problem: String?
+    public var busy: Bool
     let shown: Double
-    let press: () -> Void
-    let dismiss: () -> Void
-    public static func == (a: Self, b: Self) -> Bool { a.text == b.text && a.button == b.button && a.close == b.close && a.shown == b.shown }
+    let handle: (Bool) -> Void
+    let asyncHandle: (@MainActor (Bool) async -> String?)?
+    public static func == (a: Self, b: Self) -> Bool {
+        a.id == b.id && a.text == b.text && a.button == b.button && a.close == b.close
+            && a.problem == b.problem && a.busy == b.busy && a.shown == b.shown
+    }
 }
 
 extension BuddyModel {
-    public func tell(_ text: String, button: String, close: String = "Not now", dismiss: @escaping () -> Void = {}, press: @escaping () -> Void) {
-        notice = PersonNotice(text: text, button: button, close: close, shown: clock(), press: press, dismiss: dismiss)
-        cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
-        Announcer.shared.announce(text, high: true)
+    public func tell(_ text: String, id: String = UUID().uuidString, button: String, close: String = "Not now",
+                     dismiss: @escaping () -> Void = {}, press: @escaping () -> Void) {
+        enqueueNotice(PersonNotice(id: id, text: text, button: button, close: close, problem: nil, busy: false, shown: clock(),
+                                   handle: { $0 ? press() : dismiss() }, asyncHandle: nil))
+    }
+
+    /// A notice whose answer goes to the service: it stays until the service takes it, and shows any failure in plain words.
+    public func tell(_ text: String, id: String = UUID().uuidString, button: String, close: String = "Not now",
+                     answer: @escaping @MainActor (Bool) async -> String?) {
+        enqueueNotice(PersonNotice(id: id, text: text, button: button, close: close, problem: nil, busy: false, shown: clock(),
+                                   handle: { _ in }, asyncHandle: answer))
+    }
+
+    private func enqueueNotice(_ next: PersonNotice) {
+        if let idx = notices.firstIndex(where: { $0.id == next.id }) {
+            let existing = notices[idx]
+            let sameText = existing.text == next.text
+            notices[idx] = PersonNotice(id: next.id, text: next.text, button: next.button, close: next.close,
+                                        problem: sameText ? existing.problem : nil,
+                                        busy: existing.busy, shown: sameText ? existing.shown : next.shown,
+                                        handle: next.handle, asyncHandle: next.asyncHandle)
+            return
+        }
+        notices.append(next)
+        if notices.count == 1 {
+            cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
+            Announcer.shared.announce(next.text, high: true)
+        }
     }
 
     /// Clears a notice that was already answered elsewhere, without running its callbacks.
+    public func clearNotice(id: String) {
+        let wasFront = notices.first?.id == id
+        notices.removeAll { $0.id == id }
+        if wasFront { showNextNotice() }
+    }
+
     public func clearNotice(ifText text: String) {
-        if notice?.text == text { notice = nil }
+        let wasFront = notices.first?.text == text
+        notices.removeAll { $0.text == text }
+        if wasFront { showNextNotice() }
+    }
+
+    private func showNextNotice() {
+        guard let first = notices.first else { return }
+        notices[0] = PersonNotice(id: first.id, text: first.text, button: first.button, close: first.close,
+                                  problem: first.problem, busy: first.busy, shown: clock(),
+                                  handle: first.handle, asyncHandle: first.asyncHandle)
+        cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
+        Announcer.shared.announce(first.text, high: true)
     }
 
     /// Like an approval: only the person's own press counts, and never one that was already on its way.
     public func answerNotice(_ pressed: Bool) {
-        guard let told = notice else { return }
+        guard let told = notices.first, !told.busy else { return }
         if pressed, let why = Self.approvalRefusal(sinceShown: clock() - told.shown, injected: injectedReason()) {
             onLog?("notice \"\(told.button)\": press ignored: \(why)")
             return
@@ -34,8 +81,27 @@ extension BuddyModel {
             onLog?("notice \"\(told.close)\": close ignored: \(why)")
             return
         }
-        notice = nil
-        if pressed { told.press() } else { told.dismiss() }
+        if let asyncHandle = told.asyncHandle {
+            notices[0].busy = true
+            notices[0].problem = nil
+            let noticeID = told.id
+            Task { @MainActor [weak self] in
+                let problem = await asyncHandle(pressed)
+                guard let self else { return }
+                if let problem {
+                    if let idx = self.notices.firstIndex(where: { $0.id == noticeID }) {
+                        self.notices[idx].busy = false
+                        self.notices[idx].problem = problem
+                    }
+                } else {
+                    self.clearNotice(id: noticeID)
+                }
+            }
+            return
+        }
+        notices.removeFirst()
+        showNextNotice()
+        told.handle(pressed)
     }
 }
 
