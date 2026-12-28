@@ -660,12 +660,42 @@ struct SavedRow {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(from = "PartChangeWire")]
 struct PartChange {
     part: String,
     by: String,
     before: Map<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    before_rows: Vec<SavedRow>,
+}
+
+#[derive(Deserialize)]
+struct PartChangeWire {
+    part: String,
+    by: String,
+    before: Map<String, Value>,
+    #[serde(default)]
+    before_rows: Vec<SavedRow>,
+    #[serde(default)]
     before_row: Option<SavedRow>,
+}
+
+impl From<PartChangeWire> for PartChange {
+    fn from(mut w: PartChangeWire) -> Self {
+        if let Some(one) = w.before_row {
+            push_saved_row(&mut w.before_rows, one);
+        }
+        Self { part: w.part, by: w.by, before: w.before, before_rows: w.before_rows }
+    }
+}
+
+fn push_saved_row(rows: &mut Vec<SavedRow>, saved: SavedRow) -> bool {
+    let id = saved.row["id"].as_str().unwrap_or_default();
+    if id.is_empty() || rows.iter().any(|r| r.list == saved.list && r.row["id"] == id) {
+        return false;
+    }
+    rows.push(saved);
+    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -931,6 +961,29 @@ impl VoiceRuntime {
         prof
     }
 
+    fn voice_engine_missing_without_asking(eng: &Value) -> Option<String> {
+        let text = |key: &str| eng.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let in_env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        if eng["is_own"] != true {
+            match (eng.get("installed").and_then(Value::as_bool), text("status").unwrap_or("")) {
+                (Some(true), _) | (None, "installed_ready") => return None,
+                (Some(false), _) => return Some("Isn't installed".to_string()),
+                _ => {}
+            }
+            if let Some(key) = text("api_key_env") {
+                return in_env(key).is_none().then(|| "Needs a key".to_string());
+            }
+        }
+        let endpoint = if eng["is_own"] == true {
+            text("base_url").map(String::from)
+        } else {
+            text("endpoint_env")
+                .and_then(in_env)
+                .or_else(|| text("base_url").or_else(|| text("default_endpoint")).map(String::from))
+        };
+        endpoint.is_none().then(|| "Isn't set up on this Mac".to_string())
+    }
+
     fn voice_engine_rows(
         voice_manifest: &Value,
         cached_missing: Option<&HashMap<(String, Option<String>), Option<String>>>,
@@ -950,9 +1003,13 @@ impl VoiceRuntime {
                             .unwrap_or(&id)
                             .to_string();
                         let default_base_url = LIVE_ADDRESSES.iter().find_map(|key| e[*key].as_str());
-                        let missing = cached_missing
-                            .and_then(|cache| cache.get(&(id.clone(), default_base_url.map(String::from))).cloned())
-                            .unwrap_or_else(|| crate::state::DaemonState::voice_engine_missing(e));
+                        let missing = match cached_missing {
+                            Some(cache) => cache
+                                .get(&(id.clone(), default_base_url.map(String::from)))
+                                .cloned()
+                                .unwrap_or_else(|| Self::voice_engine_missing_without_asking(e)),
+                            None => crate::state::DaemonState::voice_engine_missing(e),
+                        };
                         json!({
                             "id": id,
                             "label": e.get("label").and_then(|v| v.as_str()).unwrap_or(&display),
@@ -1026,16 +1083,18 @@ impl VoiceRuntime {
                     .collect();
                 (gen, cfg, own, pending) = snapshot();
                 stt_all = hears_with::everybody(&registry, &own);
+                stt_engines = hears_with::offered_from_known(stt_all.clone(), &stt_engines);
                 voice_manifest = voice_engines_manifest_with(&self.discovery_roots, &own);
                 voice_engines = Self::voice_engine_rows(&voice_manifest, Some(&cached_missing));
                 tts_all = speaks_with::with_own(built_in_tts.clone(), &own);
+                tts_engines = speaks_with::offered_from_known(&tts_all, &tts_engines);
                 hears = hears_with::Listener::of(
                     stt_all.clone(),
                     &cfg,
                     Arc::clone(&self.hearing),
                     Arc::clone(registry.lexicon()),
                 )
-                .hears();
+                .hears_without_asking(&stt_engines);
             }
 
             let mut active = speaks_with::active_of(&tts_all, &tts_engines, &cfg);
@@ -1215,6 +1274,14 @@ impl VoiceRuntime {
         let after_eff = self.effective_state(after_cfg, after_own);
         let mut next = current.cloned().unwrap_or_default();
         let mut mutated = false;
+        let earliest_row = |removed: &[RemovedServer], list: &str, old_row: &Value| {
+            let id = old_row["id"].as_str().unwrap_or_default();
+            removed
+                .iter()
+                .find(|r| r.list == list && r.row["id"] == id)
+                .map(|r| r.row.clone())
+                .unwrap_or_else(|| old_row.clone())
+        };
         for (i, &part) in PARTS.iter().enumerate() {
             if before_eff[i].id != after_eff[i].id
                 || before_eff[i].place != after_eff[i].place
@@ -1224,18 +1291,25 @@ impl VoiceRuntime {
                     let who = clean_name(who, UNKNOWN_CALLER);
                     let old_row = replaced
                         .filter(|(list, _)| part_of_list(list) == part)
-                        .map(|(list, row)| SavedRow { list: list.to_string(), row: row.clone() });
+                        .map(|(list, row)| SavedRow {
+                            list: list.to_string(),
+                            row: earliest_row(&next.removed, list, row),
+                        });
                     if let Some(existing) = next.parts.iter_mut().find(|p| p.part == part) {
                         existing.by = who;
-                        if existing.before_row.is_none() {
-                            existing.before_row = old_row;
+                        if let Some(saved) = old_row {
+                            push_saved_row(&mut existing.before_rows, saved);
                         }
                     } else {
+                        let mut before_rows = Vec::new();
+                        if let Some(saved) = old_row {
+                            push_saved_row(&mut before_rows, saved);
+                        }
                         next.parts.push(PartChange {
                             part: part.to_string(),
                             by: who,
                             before: Self::part_before(before_cfg, part, before_eff[i].resolved_pick),
-                            before_row: old_row,
+                            before_rows,
                         });
                     }
                     mutated = true;
@@ -1252,20 +1326,26 @@ impl VoiceRuntime {
             let id = old_row["id"].as_str().unwrap_or_default();
             if by.is_none() {
                 for p in &mut next.parts {
-                    if p.before_row.as_ref().is_some_and(|r| r.list == list && r.row["id"] == id) {
-                        p.before_row = None;
+                    let before_len = p.before_rows.len();
+                    p.before_rows.retain(|r| !(r.list == list && r.row["id"] == id));
+                    if p.before_rows.len() != before_len {
                         mutated = true;
                     }
                 }
             } else {
                 let alias = (list == "voice_engines").then(|| old_row["transport_adapter_id"].as_str()).flatten();
+                let saved_row = earliest_row(&next.removed, list, old_row);
                 for p in &mut next.parts {
-                    if p.part == part_of_list(list) && p.before_row.is_none() {
+                    if p.part == part_of_list(list) {
                         let before_val = Value::Object(p.before.clone());
                         let points = picked_id(&before_val, list) == Some(id)
                             || alias.is_some_and(|a| picked_id(&before_val, list) == Some(a));
-                        if points {
-                            p.before_row = Some(SavedRow { list: list.to_string(), row: old_row.clone() });
+                        if points
+                            && push_saved_row(
+                                &mut p.before_rows,
+                                SavedRow { list: list.to_string(), row: saved_row.clone() },
+                            )
+                        {
                             mutated = true;
                         }
                     }
@@ -1277,9 +1357,9 @@ impl VoiceRuntime {
                 rem.by = clean_name(who, UNKNOWN_CALLER);
                 let id = rem.row["id"].as_str().unwrap_or_default().to_string();
                 if let Some(saved) = next.parts.iter().find_map(|p| {
-                    p.before_row
-                        .as_ref()
-                        .filter(|r| r.list == rem.list && r.row["id"] == id.as_str())
+                    p.before_rows
+                        .iter()
+                        .find(|r| r.list == rem.list && r.row["id"] == id.as_str())
                         .map(|r| r.row.clone())
                 }) {
                     rem.row = saved;
@@ -1300,8 +1380,9 @@ impl VoiceRuntime {
                 }
                 // Never leave a waiting change pointing back to a server the person removed.
                 for p in &mut next.parts {
-                    if p.before_row.as_ref().is_some_and(|r| r.list == rem.list && r.row["id"] == id) {
-                        p.before_row = None;
+                    let before_len = p.before_rows.len();
+                    p.before_rows.retain(|r| !(r.list == rem.list && r.row["id"] == id));
+                    if p.before_rows.len() != before_len {
                         mutated = true;
                     }
                     if p.part == part_of_list(&rem.list) {
@@ -1412,14 +1493,21 @@ impl VoiceRuntime {
         Self::selected_voice(&manifest, &cfg, preferred_id).cloned()
     }
 
+    fn find_voice_engine<'a>(manifest: &'a Value, id_or_alias: &str) -> Option<&'a Value> {
+        let engines = manifest["engines"].as_array()?;
+        engines
+            .iter()
+            .find(|e| e["id"] == id_or_alias)
+            .or_else(|| engines.iter().find(|e| e["enabled"] != false && e["transport_adapter_id"] == id_or_alias))
+            .or_else(|| engines.iter().find(|e| e["transport_adapter_id"] == id_or_alias))
+    }
+
     fn selected_voice<'a>(manifest: &'a Value, cfg: &Value, preferred_id: Option<&str>) -> Option<&'a Value> {
         let policy = &manifest["default_selection_policy"];
         let default = policy["desktop_macos_arm64"].as_str().or(policy["fallback_engine_id"].as_str())?;
         let chosen = preferred_id.or(cfg["voice_engine_id"].as_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default);
-        let engines = manifest["engines"].as_array()?;
-        engines.iter().find(|engine| engine["id"] == chosen)
-            .or_else(|| engines.iter().find(|engine| engine["transport_adapter_id"] == chosen))
-            .or_else(|| engines.iter().find(|engine| engine["id"] == default))
+        Self::find_voice_engine(manifest, chosen)
+            .or_else(|| manifest["engines"].as_array()?.iter().find(|engine| engine["id"] == default))
     }
 
     /// What xdive itself sends with what is picked now, and to whom, by the name a person knows: `{"words": "Anthropic"}`. Empty: it all
@@ -1908,15 +1996,9 @@ impl VoiceRuntime {
                 return Err("Those settings changed while checking the server. Try again.".to_string());
             }
 
-            if let Some(Value::String(ve_id)) = clean_patch.get("voice_engine_id") {
+            if let Some(ve_id) = clean_patch.get("voice_engine_id").and_then(Value::as_str).map(String::from) {
                 let voice_manifest = voice_engines_manifest_with(&self.discovery_roots, &own);
-                let found = voice_manifest.get("engines").and_then(|v| v.as_array()).and_then(|arr| {
-                    arr.iter()
-                        .find(|e| e["id"] == ve_id.as_str())
-                        .or_else(|| arr.iter().find(|e| e["enabled"] != false && e["transport_adapter_id"] == ve_id.as_str()))
-                        .or_else(|| arr.iter().find(|e| e["transport_adapter_id"] == ve_id.as_str()))
-                });
-                let Some(engine) = found else {
+                let Some(engine) = Self::find_voice_engine(&voice_manifest, &ve_id) else {
                     return Err(format!(
                         "unknown voice_engine_id '{ve_id}' (not present in voice-engines.json or custom-voice-engines.json)"
                     ));
@@ -1927,6 +2009,9 @@ impl VoiceRuntime {
                         .or(engine["label"].as_str())
                         .unwrap_or(ve_id.as_str());
                     return Err(format!("{name} isn't available."));
+                }
+                if let Some(id) = engine["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    clean_patch.insert("voice_engine_id".to_string(), Value::String(id.to_string()));
                 }
             }
 
@@ -2023,24 +2108,26 @@ impl VoiceRuntime {
                         pending
                             .parts
                             .iter()
-                            .filter_map(|p| p.before_row.as_ref().map(|r| (r.list.as_str(), &r.row))),
+                            .flat_map(|p| p.before_rows.iter().map(|r| (r.list.as_str(), &r.row))),
                     )
                     .collect();
                 if !rows_to_restore.is_empty() {
                     let mut doc = before_own.clone();
+                    let mut restored: HashSet<(&str, &str)> = HashSet::new();
                     if let Some(obj) = doc.as_object_mut() {
                         for (list_name, row) in rows_to_restore {
+                            let id = row["id"].as_str().unwrap_or_default();
+                            if id.is_empty() || !restored.insert((list_name, id)) {
+                                continue;
+                            }
                             let list = obj.entry(list_name.to_string()).or_insert_with(|| json!([]));
                             if let Some(arr) = list.as_array_mut() {
-                                let id = row["id"].as_str().unwrap_or_default();
-                                if !id.is_empty() {
-                                    if let Some(pos) = arr.iter().position(|r| r["id"] == id) {
-                                        arr[pos] = row.clone();
-                                    } else {
-                                        arr.push(row.clone());
-                                    }
-                                    wrote_own = true;
+                                if let Some(pos) = arr.iter().position(|r| r["id"] == id) {
+                                    arr[pos] = row.clone();
+                                } else {
+                                    arr.push(row.clone());
                                 }
+                                wrote_own = true;
                             }
                         }
                     }

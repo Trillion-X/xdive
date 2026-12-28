@@ -261,9 +261,24 @@ impl Listener {
 
     /// Who really writes down what is said.
     pub fn hears(&self) -> Hears {
+        self.hears_with(Engine::missing)
+    }
+
+    pub(super) fn hears_without_asking(&self, known: &[Value]) -> Hears {
+        self.hears_with(|engine| match &engine.ears {
+            Ears::OnThisMac(ears) => (!ears.is_installed()).then_some(Trouble::NotHere),
+            Ears::Server(server) => known
+                .iter()
+                .find(|r| r["id"] == engine.id && r["default_base_url"].as_str() == Some(server.address.as_str()))
+                .is_some_and(|r| r["missing"].is_string())
+                .then_some(Trouble::NotThere),
+        })
+    }
+
+    fn hears_with(&self, missing_of: impl Fn(&Engine) -> Option<Trouble>) -> Hears {
         let mut why = self.gone.clone();
         for engine in &self.engines {
-            match engine.missing().or_else(|| self.now.went_wrong().get(&engine.id).copied()) {
+            match missing_of(engine).or_else(|| self.now.went_wrong().get(&engine.id).copied()) {
                 Some(trouble) => self.note(&mut why, trouble, engine),
                 None => {
                     let instead = |why| format!("{why}, so {} writes down what you say.", engine.name);
@@ -333,6 +348,36 @@ pub fn offered(all: Vec<Engine>) -> Vec<Value> {
         row
     };
     asked.into_iter().map(row).collect()
+}
+
+/// Rebuilds the list from the latest servers without asking any server again.
+pub(super) fn offered_from_known(all: Vec<Engine>, previous: &[Value]) -> Vec<Value> {
+    all.into_iter()
+        .map(|engine| {
+            let is_own = engine.is_own();
+            let missing = match &engine.ears {
+                Ears::OnThisMac(ears) => (!ears.is_installed()).then(|| "Isn't on this Mac yet".to_string()),
+                Ears::Server(server) => previous
+                    .iter()
+                    .find(|r| r["id"] == engine.id && r["default_base_url"].as_str() == Some(server.address.as_str()))
+                    .and_then(|r| r["missing"].as_str().map(String::from)),
+            };
+            let mut row = json!({
+                "id": engine.id,
+                "label": engine.name,
+                "languages": engine.languages,
+                "company": engine.company,
+                "missing": missing,
+                "installed": missing.is_none(),
+                "ready": missing.is_none(),
+                "is_own": is_own,
+            });
+            if let Ears::Server(server) = engine.ears {
+                row["default_base_url"] = json!(server.address);
+            }
+            row
+        })
+        .collect()
 }
 
 /// Says why this one can't be picked. It has to be able to hear now, and it is tried anew.

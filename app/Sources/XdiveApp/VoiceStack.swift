@@ -26,6 +26,10 @@ struct VoiceEngine: Decodable, Equatable, Identifiable {
     var billing_tier: String?
     var voices: [String]?
     var voice_names: [String: String?]?
+    var base_url: String?
+    var wire_dialect: String?
+    var model: String?
+    var transport_adapter_id: String?
 
     /// Why it can't do it now.
     var lacks: String? {
@@ -124,6 +128,23 @@ struct VoiceStackSnapshot: Decodable, Equatable {
         }
     }
 
+    struct LiveConnection: Equatable {
+        var id, address, wire_dialect, model, transport_adapter_id: String?
+    }
+
+    /// Everything about the picked live engine that a session connects with.
+    var liveConnection: LiveConnection {
+        let id = picked(.live)
+        let row = engine(.live, id)
+        return LiveConnection(
+            id: id,
+            address: row?.base_url ?? row?.default_base_url,
+            wire_dialect: row?.wire_dialect,
+            model: row?.model,
+            transport_adapter_id: row?.transport_adapter_id
+        )
+    }
+
     /// Why the picked one can't do it; nil when it can.
     func trouble(_ part: VoicePart) -> String? {
         if part == .hearing, let why = active.hears_why, !why.isEmpty { return why }
@@ -139,8 +160,8 @@ final class VoiceStackStore: ObservableObject {
     @Published private(set) var snapshot: VoiceStackSnapshot? {
         didSet {
             if let now = snapshot?.active.thinks_with { thinkers?.active = now }
-            if let goesTo = snapshot?.goes_to {
-                if let oldValue, oldValue.picked(.live) != snapshot?.picked(.live), let onLiveChange {
+            if let now = snapshot, let goesTo = now.goes_to {
+                if let oldValue, oldValue.liveConnection != now.liveConnection, let onLiveChange {
                     onLiveChange(goesTo)
                 } else {
                     onGoesTo(goesTo)

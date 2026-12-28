@@ -140,9 +140,11 @@ impl DaemonState {
             let room = if named.iter().all(|who| here.contains(who)) { here } else { named.clone() };
             return Takers { who: named, room, called_by_name: true };
         }
-        if here.iter().any(|who| who == crate::hub_ops::NOBODY) { return Takers { who: here.clone(), room: here, ..Default::default() }; }
         // "Everybody, stop" is for everybody who is awake, however many are chosen. "Everybody knows that" is not.
         let called_all = is("broadcast") && route["reason"] == "everybody_called_out_loud";
+        if !called_all && here.iter().any(|who| who == crate::hub_ops::NOBODY) {
+            return Takers { who: here.clone(), room: here, ..Default::default() };
+        }
         let all = called_all || (is("broadcast") && here.len() > 1);
         let mut who = self.newest_first(if here.is_empty() || called_all { last_at_work_first(rows, &here) } else { here.clone() });
         // Everybody is everybody. Else it is one.
@@ -157,7 +159,7 @@ impl DaemonState {
             }
             who.truncate(1);
         }
-        let mut room = here;
+        let mut room: Vec<String> = here.into_iter().filter(|one| one.as_str() != crate::hub_ops::NOBODY).collect();
         room.extend(who.iter().filter(|one| *one != crate::hub_ops::NOBODY).cloned());
         let mut once = std::collections::HashSet::new();
         for list in [&mut who, &mut room] { once.clear(); list.retain(|one| once.insert(one.clone())); }

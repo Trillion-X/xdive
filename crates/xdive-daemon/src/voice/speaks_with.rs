@@ -668,6 +668,54 @@ pub fn offered(all: &Value, settings: &Value) -> (Vec<Value>, Map<String, Value>
     (offers, active)
 }
 
+/// Rebuilds the list from the latest servers without asking any server again.
+pub(super) fn offered_from_known(all: &Value, previous: &[Value]) -> Vec<Value> {
+    rows(all)
+        .filter_map(|row| Some((row, Engine::of(row, &Value::Null)?)))
+        .map(|(row, engine)| {
+            let prev = previous
+                .iter()
+                .find(|r| r["id"] == engine.id && r["default_base_url"].as_str() == Some(engine.server.as_str()));
+            let missing = prev.map(|r| r["missing"].clone()).unwrap_or(Value::Null);
+            let voices = prev.map(|r| r["voices"].clone()).unwrap_or_else(|| row["voices"].clone());
+            let voice_names = prev.map(|r| r["voice_names"].clone()).unwrap_or_else(|| json!({}));
+            let default_voice = prev
+                .and_then(|r| {
+                    let ids: Vec<Value> = r["voices"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(|id| json!({ "id": id })))
+                        .collect();
+                    if ids.is_empty() {
+                        None
+                    } else {
+                        engine
+                            .voice
+                            .as_deref()
+                            .and_then(|v| named(v, &ids))
+                            .or_else(|| text(r, "default_voice"))
+                    }
+                })
+                .or(engine.voice);
+            json!({
+                "id": engine.id,
+                "label": engine.name,
+                "default_base_url": engine.server,
+                "company": engine.company,
+                "voices": voices,
+                "voice_names": voice_names,
+                "default_voice": default_voice,
+                "tones": row["tones"],
+                "default_tone": row["default_tone"],
+                "reachable": missing.is_null(),
+                "missing": missing,
+                "is_own": row["is_own"] == true,
+            })
+        })
+        .collect()
+}
+
 /// Makes a pick ready to be saved, or says why it can't be picked. It has to be there, and to have that voice and that tone.
 pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value) -> Result<(), String> {
     let asked = |key: &str| pick.get(key).and_then(Value::as_str).map(String::from);
