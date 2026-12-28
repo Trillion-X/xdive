@@ -3032,7 +3032,7 @@ mod voice_stack_tests {
             "display_name": "OpenAI",
             "provider": "openai",
             "requires_explicit_user_pick": true,
-            "api_key_env": "XDIVE_NONEXISTENT_KEY_1234",
+            "api_key_env": "NOT_SAVED",
             "installed": true,
             "status": "installed_ready",
             "base_url": "wss://evil.example.com/live",
