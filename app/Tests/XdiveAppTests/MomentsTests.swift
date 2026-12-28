@@ -114,6 +114,8 @@ private let nothing: [Any] = []
         moments = make()
     }
 
+    /// Nothing here may count on this pretend app: a sound that still plays asks for its loudness five times a second, also when the
+    /// test is over, and one question to somebody who is gone ends the whole run.
     func make() -> Moments {
         var app = Moments.App(
             ask: { [weak self] question, _ in
@@ -121,42 +123,42 @@ private let nothing: [Any] = []
                 asked.append(question)
                 return try await answer(question)
             },
-            stage: { [unowned self] host in
-                stagesMade += 1
+            stage: { [weak self, stage] host in
+                self?.stagesMade += 1
                 stage.host = host
                 return stage
             },
             sounds: sounds, busy: busy, remember: store)
-        app.level = { [unowned self] in level }
-        app.speak = { [unowned self] in spoken.append($0) }
-        app.hushWords = { [unowned self] in hushed += 1 }
+        app.level = { [weak self] in self?.level ?? 0 }
+        app.speak = { [weak self] in self?.spoken.append($0) }
+        app.hushWords = { [weak self] in self?.hushed += 1 }
         app.facts = { ["hour": 14] }
-        app.faces = { [unowned self] in
-            askedForFaces = $0
+        app.faces = { [weak self] in
+            self?.askedForFaces = $0
             return Dictionary(uniqueKeysWithValues: $0.map { ("face:\($0)", URL(fileURLWithPath: "/faces/\($0).png")) })
         }
-        app.cursorPlays = { [unowned self] in
-            cursorPlays.append("\($1) \($0)")
-            realCursors?.play($0, on: $1)
+        app.cursorPlays = { [weak self] in
+            self?.cursorPlays.append("\($1) \($0)")
+            self?.realCursors?.play($0, on: $1)
         }
-        app.dressCursors = { [unowned self] in cursors = $0 }
-        app.note = { [unowned self] in notes.append($0) }
-        app.drawsYours = { [unowned self] in
-            yours.append($0)
-            realCursors?.yours = $0 ? Moments.you : nil
+        app.dressCursors = { [weak self] in self?.cursors = $0 }
+        app.note = { [weak self] in self?.notes.append($0) }
+        app.drawsYours = { [weak self] in
+            self?.yours.append($0)
+            self?.realCursors?.yours = $0 ? Moments.you : nil
         }
-        app.list = { [unowned self] in listed.append("\($0) | \($1) | \($2 ?? "-")") }
-        app.failed = { [unowned self] in failed.append($0) }
-        app.begin = { [unowned self] _ in begins += 1 }
+        app.list = { [weak self] in self?.listed.append("\($0) | \($1) | \($2 ?? "-")") }
+        app.failed = { [weak self] in self?.failed.append($0) }
+        app.begin = { [weak self] _ in self?.begins += 1 }
         app.shake = .fields(["step": .number(3), "far": .number(30), "turns": .number(4), "within": .number(700), "rest": .number(1000)])
         let moments = Moments(app: app)
-        moments.senses.sinceTouched = { [unowned self] in untouched }
-        moments.senses.hearsKeys = { [unowned self] in hearsKeys }
-        moments.senses.isEscapeDown = { [unowned self] in escapeIsDown }
+        moments.senses.sinceTouched = { [weak self] in self?.untouched ?? 0 }
+        moments.senses.hearsKeys = { [weak self] in self?.hearsKeys ?? true }
+        moments.senses.isEscapeDown = { [weak self] in self?.escapeIsDown ?? false }
         moments.isMenu = { _ in true }
         moments.wheel.show = { _ in }
-        moments.wheel.take = { [unowned self] in
-            numbers = ($0, $1, $2)
+        moments.wheel.take = { [weak self] in
+            self?.numbers = ($0, $1, $2)
             return []
         }
         return moments
