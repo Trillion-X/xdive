@@ -300,6 +300,50 @@ export function createSignalServer({
   const revokedRooms = new Map();
   /** @type {Map<string, Set<{ res: http.ServerResponse, actor_id: string, is_host: boolean, keepalive: NodeJS.Timeout }>>} */
   const sseClients = new Map();
+  /** One pending presence timer per (roomId, actorId): disconnect grace, restart grace, unattached cleanup, or left-slot expiry. */
+  const actorTimers = new Map();
+  let closed = false;
+
+  const actorTimerKey = (roomId, actorId) => `${roomId}\0${actorId}`;
+
+  function cancelActorTimer(roomId, actorId) {
+    const key = actorTimerKey(roomId, actorId);
+    const prev = actorTimers.get(key);
+    if (prev) {
+      clearTimeout(prev);
+      actorTimers.delete(key);
+    }
+  }
+
+  function scheduleActorTimer(roomId, actorId, delayMs, fn) {
+    cancelActorTimer(roomId, actorId);
+    if (closed) return;
+    const key = actorTimerKey(roomId, actorId);
+    const timer = setTimeout(() => {
+      if (actorTimers.get(key) === timer) actorTimers.delete(key);
+      if (closed) return;
+      fn();
+    }, Math.max(0, delayMs));
+    timer.unref();
+    actorTimers.set(key, timer);
+  }
+
+  function clearRoomTimers(roomId) {
+    const prefix = `${roomId}\0`;
+    for (const [key, timer] of [...actorTimers.entries()]) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        actorTimers.delete(key);
+      }
+    }
+  }
+
+  function hasOpenStream(roomId, actorId) {
+    for (const client of sseClients.get(roomId) ?? []) {
+      if (client.actor_id === actorId) return true;
+    }
+    return false;
+  }
 
   const passRules = readRoomPassRules(env);
   const lastWayIn = makeLastWayIn({ env, fetchImpl, stopsAtBytes: lastWayStopsAtBytes });
@@ -334,10 +378,26 @@ export function createSignalServer({
       const { room: kept, ended } = deserialize(readFileSync(file));
       if (ended) { revokedRooms.set(ended.room_id, ended); continue; }
       const room = SurfaceRoom.fromKept(kept, policy);
+      const nowMs = Date.now();
+      room.restart_grace_until = nowMs + BACK_AFTER_RESTART_MS;
       rooms.set(room.room_id, room);
       sseClients.set(room.room_id, new Set());
-      // Whoever was inside comes back by themselves. Who has not by then has left.
-      setTimeout(() => { for (const actorId of room.peers.keys()) markLeft(room.room_id, actorId); }, BACK_AFTER_RESTART_MS).unref();
+      // Whoever was inside (or waiting to open their stream) has the restart grace period to come back.
+      const leftGraceMs = Number(room.policy.token_defaults?.left_visitor_grace_ms ?? 60_000);
+      for (const peer of room.peers.values()) {
+        if (peer.stream_state === 'open') {
+          scheduleActorTimer(room.room_id, peer.actor_id, BACK_AFTER_RESTART_MS, () => markLeft(room.room_id, peer.actor_id));
+        } else if (peer.stream_state === 'waiting') {
+          scheduleActorTimer(room.room_id, peer.actor_id, BACK_AFTER_RESTART_MS, () => {
+            if (peer.via_actor) pruneRoomVisitors(room.room_id);
+            else markLeft(room.room_id, peer.actor_id);
+          });
+        } else if (peer.stream_state === 'gone' && peer.via_actor) {
+          const since = typeof peer.stream_state_at === 'number' ? peer.stream_state_at : nowMs;
+          const remain = Math.max(0, since + leftGraceMs - nowMs);
+          scheduleActorTimer(room.room_id, peer.actor_id, remain, () => pruneRoomVisitors(room.room_id));
+        }
+      }
     }
   }
 
@@ -406,6 +466,7 @@ export function createSignalServer({
       sseClients.delete(roomId);
     }
     room.revoke({ revoked_by: revokedBy, now_ms: nowMs });
+    clearRoomTimers(roomId);
     rooms.delete(roomId);
     lastWayIn.end(roomId);
     const ended = { room_id: roomId, revoked_at: nowMs, revoked_by: revokedBy };
@@ -425,6 +486,7 @@ export function createSignalServer({
 
   // A room without an end, empty, whose last key ran out: nobody can ever come in again, so it isn't kept.
   function forgetEmptyRoom(roomId) {
+    clearRoomTimers(roomId);
     rooms.delete(roomId);
     sseClients.delete(roomId);
     lastWayIn.end(roomId);
@@ -437,16 +499,23 @@ export function createSignalServer({
     return out;
   }
 
-  function pruneRoomVisitors(roomId, nowMs = Date.now()) {
+  function notifyPrunedVisitors(roomId, removed) {
+    if (!removed?.length) return;
     const room = rooms.get(roomId);
-    if (!room) return [];
-    const removed = room.pruneInactiveVisitors({ now_ms: nowMs, open_actors: openActorSet(roomId) });
     for (const item of removed) {
+      cancelActorTimer(roomId, item.actor_id);
       if (item.reason === 'unattached') {
         emitRoomEvent(roomId, 'peer.left', { actor_id: item.actor_id, session_id: item.session_id });
       }
     }
-    if (removed.length) keepRoom(room);
+    if (room) keepRoom(room);
+  }
+
+  function pruneRoomVisitors(roomId, nowMs = Date.now()) {
+    const room = rooms.get(roomId);
+    if (!room) return [];
+    const removed = room.pruneInactiveVisitors({ now_ms: nowMs, open_actors: openActorSet(roomId) });
+    notifyPrunedVisitors(roomId, removed);
     return removed;
   }
 
@@ -464,15 +533,14 @@ export function createSignalServer({
   // Their invite is still good: opening the page again brings them back.
   function markLeft(roomId, actorId) {
     const room = rooms.get(roomId);
-    const peer = room?.peers.get(actorId);
-    if (!peer || peer.left) return;
-    for (const client of sseClients.get(roomId) ?? []) if (client.actor_id === actorId) return;
-    peer.left = true;
-    peer.left_at = Date.now();
+    if (!room || hasOpenStream(roomId, actorId)) return;
+    const peer = room.markPeerGone(actorId);
+    if (!peer) return;
     emitRoomEvent(roomId, 'peer.left', { actor_id: actorId, session_id: peer.session_id });
+    keepRoom(room);
     if (peer.via_actor) {
       const leftGraceMs = Number(room.policy.token_defaults?.left_visitor_grace_ms ?? 60_000);
-      setTimeout(() => pruneRoomVisitors(roomId), leftGraceMs).unref();
+      scheduleActorTimer(roomId, actorId, leftGraceMs, () => pruneRoomVisitors(roomId));
     }
   }
 
@@ -799,9 +867,13 @@ export function createSignalServer({
       if (req.method === 'GET' && subPath === 'events') {
         const token = extractToken(req);
         const claims = room.resolveToken(token);
+        let createdPeer = false;
         if (claims.via_actor && room.shared_visitors_enabled) {
-          room.reclaimVisitorSlot(claims, { open_actors: openActorSet(roomId) });
+          pruneRoomVisitors(roomId);
+          const pruned = room.reclaimVisitorSlot(claims, { open_actors: openActorSet(roomId) });
+          notifyPrunedVisitors(roomId, pruned);
           if (!room.peers.has(claims.actor_id)) {
+            const nowMs = Date.now();
             room.peers.set(claims.actor_id, {
               actor_id: claims.actor_id,
               actor_kind: claims.actor_kind,
@@ -813,11 +885,11 @@ export function createSignalServer({
               is_host: false,
               allowed_surfaces: claims.allowed_surfaces,
               active_surface_id: room.active_surface_id,
-              joined_at: Date.now(),
-              stream_opened: true,
-              left: false,
-              left_at: null,
+              joined_at: nowMs,
+              stream_state: 'open',
+              stream_state_at: nowMs,
             });
+            createdPeer = true;
           }
         }
         const rawSharedParent = room.shared_visitors_enabled && isSharedPass(claims) ? claims.actor_id : null;
@@ -828,12 +900,10 @@ export function createSignalServer({
           connection: 'keep-alive',
         });
         const set = sseClients.get(roomId);
-        const back = room.peers.get(claims.actor_id);
-        if (back) {
-          back.left = false;
-          back.left_at = null;
-          back.stream_opened = true;
-        }
+        // Any returning stream cancels older disconnect, restart-grace, unattached, or left-expiry timers.
+        cancelActorTimer(roomId, claims.actor_id);
+        const { changed } = room.markPeerStreamOpen(claims.actor_id);
+        if (changed || createdPeer) keepRoom(room);
         const client = {
           res,
           actor_id: claims.actor_id,
@@ -859,7 +929,9 @@ export function createSignalServer({
         req.on('close', () => {
           clearInterval(client.keepalive);
           set.delete(client);
-          setTimeout(() => markLeft(roomId, client.actor_id), LEFT_AFTER_MS).unref();
+          if (!hasOpenStream(roomId, client.actor_id)) {
+            scheduleActorTimer(roomId, client.actor_id, LEFT_AFTER_MS, () => markLeft(roomId, client.actor_id));
+          }
         });
         logFinish(200);
         return;
@@ -1020,6 +1092,7 @@ export function createSignalServer({
             personKeyFp = await fingerprintOf(body.person_key);
           }
         }
+        pruneRoomVisitors(roomId);
         const joined = room.joinPeer(token, {
           display_name: body.display_name ?? null,
           client_id: clientId,
@@ -1028,22 +1101,26 @@ export function createSignalServer({
           visit_id: body.visit_id ?? null,
           open_actors: openActorSet(roomId),
         });
-        if (joined.shared_parent) {
-          if (!body.visitor_pass) {
-            // Older pages open /events with the shared pass before /join and ignore joined.token:
-            // rebind that waiting stream so signals for joined.peer.actor_id reach it.
-            for (const client of sseClients.get(roomId) ?? []) {
-              if (client.raw_shared_parent === joined.shared_parent && client.actor_id === joined.shared_parent) {
-                client.actor_id = joined.peer.actor_id;
-                joined.peer.stream_opened = true;
-                room.bindLegacySharedActor(joined.shared_parent, joined.peer.actor_id);
-                break;
-              }
+        notifyPrunedVisitors(roomId, joined.pruned);
+        if (joined.shared_parent && !body.visitor_pass) {
+          // Older pages open /events with the shared pass before /join and ignore joined.token:
+          // rebind that waiting stream so signals for joined.peer.actor_id reach it.
+          for (const client of sseClients.get(roomId) ?? []) {
+            if (client.raw_shared_parent === joined.shared_parent && client.actor_id === joined.shared_parent) {
+              client.actor_id = joined.peer.actor_id;
+              room.markPeerStreamOpen(joined.peer.actor_id);
+              cancelActorTimer(roomId, joined.peer.actor_id);
+              room.bindLegacySharedActor(joined.shared_parent, joined.peer.actor_id);
+              break;
             }
           }
-          if (!joined.peer.stream_opened) {
-            const unattachedMs = Number(room.policy.token_defaults?.unattached_visitor_ms ?? 15_000);
-            setTimeout(() => pruneRoomVisitors(roomId), unattachedMs).unref();
+        }
+        if (joined.peer.via_actor) {
+          if (joined.peer.stream_state === 'waiting') {
+            const unattachedMs = Number(room.policy.token_defaults?.unattached_visitor_ms ?? 30_000);
+            scheduleActorTimer(roomId, joined.peer.actor_id, unattachedMs, () => pruneRoomVisitors(roomId));
+          } else if (joined.peer.stream_state === 'open') {
+            cancelActorTimer(roomId, joined.peer.actor_id);
           }
         }
         keepRoom(room);
@@ -1248,6 +1325,7 @@ export function createSignalServer({
           const revokedIds = updated.revoked_actors || [updated.actor_id];
           const revokedSet = new Set(revokedIds);
           for (const id of revokedIds) {
+            cancelActorTimer(roomId, id);
             emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: id });
           }
           // Out of the broadcast set at once: nothing sent to the room after this reaches a removed person.
@@ -1328,7 +1406,10 @@ export function createSignalServer({
       };
     },
     async close() {
+      closed = true;
       clearInterval(expirySweep);
+      for (const timer of actorTimers.values()) clearTimeout(timer);
+      actorTimers.clear();
       await Promise.all([...rooms.keys()].map((roomId) => lastWayIn.end(roomId))); // nobody watches the use while we are away
       for (const set of sseClients.values()) {
         for (const client of set) {

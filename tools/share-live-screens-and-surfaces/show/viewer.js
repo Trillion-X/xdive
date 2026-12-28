@@ -213,17 +213,29 @@ function createVisitHolder() {
     }
   };
 
-  function tryWebLock(name) {
+  // Waits up to `timeoutMs` for the exclusive visit lock. When free, acquires immediately (0 ms).
+  // When a reloading old page still holds the lock while unloading, wakes up the exact moment it releases.
+  // When another living tab holds it, aborts after `timeoutMs` so the duplicate starts its own visit.
+  function tryWebLock(name, timeoutMs = 650) {
     return new Promise((resolve) => {
       let settled = false;
+      const ac = typeof AbortController === 'function' ? new AbortController() : null;
       const done = (ok) => {
         if (!settled) {
           settled = true;
+          clearTimeout(timer);
           resolve(ok);
         }
       };
-      navigator.locks.request(name, { ifAvailable: true }, (lock) => {
-        if (!lock) {
+      const timer = setTimeout(() => {
+        if (ac) {
+          try { ac.abort(); } catch {}
+        }
+        done(false);
+      }, timeoutMs);
+      const opts = ac ? { signal: ac.signal } : { ifAvailable: true };
+      navigator.locks.request(name, opts, (lock) => {
+        if (!lock || settled) {
           done(false);
           return;
         }
@@ -235,6 +247,9 @@ function createVisitHolder() {
     });
   }
 
+  // BroadcastChannel fallback when Web Locks are unavailable.
+  // Two tabs opening simultaneously compare random tabIds (smaller tabId wins on both sides).
+  // If an already-holding tab replies `held`, wait briefly once in case it is unloading on reload.
   function tryBroadcastChannel(roomId, actorId) {
     return new Promise((resolve) => {
       if (typeof BroadcastChannel !== 'function') {
@@ -243,29 +258,80 @@ function createVisitHolder() {
       }
       const tabId = newVisitId();
       const ch = new BroadcastChannel(`xdive:visit:${roomId}`);
-      let claimedByOther = false;
-      let settled = false;
+      let state = 'seeking'; // 'seeking' | 'holding' | 'lost'
+      let sawHeld = false;
+      let retriedAfterHeld = false;
       let timer = null;
+
+      const lose = () => {
+        if (state !== 'seeking') return;
+        state = 'lost';
+        clearTimeout(timer);
+        try { ch.close(); } catch {}
+        resolve(false);
+      };
+
+      const win = () => {
+        if (state !== 'seeking') return;
+        state = 'holding';
+        clearTimeout(timer);
+        release = () => {
+          try { ch.postMessage({ type: 'release', actorId, from: tabId }); } catch {}
+          try { ch.close(); } catch {}
+        };
+        resolve(true);
+      };
+
+      const startWindow = (ms) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (state !== 'seeking') return;
+          if (sawHeld && !retriedAfterHeld) {
+            retriedAfterHeld = true;
+            sawHeld = false;
+            try { ch.postMessage({ type: 'claim', actorId, from: tabId }); } catch {}
+            startWindow(140);
+            return;
+          }
+          if (sawHeld) lose();
+          else win();
+        }, ms);
+      };
+
       ch.onmessage = (ev) => {
         const msg = ev?.data;
-        if (!msg || msg.actorId !== actorId) return;
-        if (msg.type === 'held' && msg.to === tabId && !settled) {
-          claimedByOther = true;
-          settled = true;
-          clearTimeout(timer);
-          try { ch.close(); } catch {}
-          resolve(false);
-        } else if (msg.type === 'who' && msg.from && msg.from !== tabId && settled && !claimedByOther) {
-          try { ch.postMessage({ type: 'held', actorId, to: msg.from }); } catch {}
+        if (!msg || msg.actorId !== actorId || msg.from === tabId) return;
+        if (state === 'holding') {
+          if (msg.type === 'claim' && msg.from) {
+            try { ch.postMessage({ type: 'held', actorId, from: tabId, to: msg.from }); } catch {}
+          }
+          return;
+        }
+        if (state !== 'seeking') return;
+        if (msg.type === 'held' && (!msg.to || msg.to === tabId)) {
+          if (retriedAfterHeld) {
+            lose();
+          } else {
+            sawHeld = true;
+            startWindow(320);
+          }
+        } else if (msg.type === 'release' && sawHeld) {
+          sawHeld = false;
+          retriedAfterHeld = true;
+          try { ch.postMessage({ type: 'claim', actorId, from: tabId }); } catch {}
+          startWindow(140);
+        } else if (msg.type === 'claim' && msg.from) {
+          // Simultaneous duplicate tabs settle with the exact same rule on both sides: smaller tabId wins.
+          if (msg.from < tabId) {
+            lose();
+          } else {
+            try { ch.postMessage({ type: 'claim', actorId, from: tabId }); } catch {}
+          }
         }
       };
-      try { ch.postMessage({ type: 'who', actorId, from: tabId }); } catch {}
-      timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        release = () => { try { ch.close(); } catch {} };
-        resolve(true);
-      }, 120);
+
+      try { ch.postMessage({ type: 'claim', actorId, from: tabId }); } catch {}
+      startWindow(140);
     });
   }
 
@@ -277,12 +343,7 @@ function createVisitHolder() {
       drop();
       if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
         const lockName = `xdive:visit:${key}`;
-        let ok = await tryWebLock(lockName);
-        if (!ok) {
-          // A reload may still be finishing unload; one short retry lets it release cleanly.
-          await sleep(80);
-          ok = await tryWebLock(lockName);
-        }
+        const ok = await tryWebLock(lockName, 650);
         if (ok) heldKey = key;
         return ok;
       }
@@ -1199,7 +1260,10 @@ function initViewer() {
       else applyStandardOverlayToBridge(item.ov);
     }
   }
-  function enterEndedState(detail = 'The host stopped sharing or revoked this link.') {
+  function enterEndedState(
+    detail = 'The host stopped sharing or revoked this link.',
+    { title = 'This share has ended', status = 'Ended' } = {},
+  ) {
     if (ended) return;
     ended = true;
     if (bridgeUnsub) {
@@ -1255,10 +1319,10 @@ function initViewer() {
     roomKeys = null;
     clearAiPanelSecrets();
 
-    setStatus('ended', 'Ended');
+    setStatus('ended', status);
     aclBadge.textContent = 'Closed';
     emptyState.style.display = 'flex';
-    emptyTitle.textContent = 'This share has ended';
+    emptyTitle.textContent = title;
     emptySub.textContent = detail;
   }
 
@@ -2777,6 +2841,13 @@ function initViewer() {
       enterEndedState('This share is no longer available.');
       return;
     }
+    if (res.status === 429) {
+      enterEndedState('Ask the host for a spot, or try again once someone leaves.', {
+        title: 'This room is full',
+        status: 'Room full',
+      });
+      return;
+    }
     if (!res.ok || !res.body) {
       throw new Error(`Unable to connect (${res.status})`);
     }
@@ -3280,6 +3351,7 @@ function initViewer() {
       await iceReady;
       await freshWays();
       applySnapshot(data);
+      if (!ended) setStatus('live', 'Live');
       return;
     }
     await iceReady;
@@ -3415,7 +3487,6 @@ function initViewer() {
     if (ended) return;
 
     bridge?.setState({ actor: selfPeer.actor_id });
-    setStatus('live', 'Live');
     showWhatIMayDo();
     const isHost = Boolean(selfPeer.is_host || mode === 'host');
     if (btnVoiceDesktop) btnVoiceDesktop.style.display = '';
@@ -3435,6 +3506,13 @@ function initViewer() {
 
   boot().catch((err) => {
     if (!ended) {
+      if (err?.status === 429) {
+        enterEndedState('Ask the host for a spot, or try again once someone leaves.', {
+          title: 'This room is full',
+          status: 'Room full',
+        });
+        return;
+      }
       setStatus('ended', 'Unavailable');
       aclBadge.textContent = 'Closed';
       emptyTitle.textContent = err.message || 'Unable to join this share';

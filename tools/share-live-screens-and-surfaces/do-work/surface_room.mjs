@@ -563,12 +563,16 @@ export class SurfaceRoom {
       is_host: true,
       active_surface_id: null,
       joined_at: now_ms,
+      stream_state: 'waiting',
+      stream_state_at: now_ms,
     });
   }
 
   /** What a restart must not lose: who may come in, who may not, and the screens' names. No picture, drawing or cursor. */
   toKeep() {
-    const { policy, ...room } = this;
+    const { policy, restart_grace_until, ...room } = this;
+    void policy;
+    void restart_grace_until;
     return { ...room, surface_layers: new Map(), latest_frames: new Map(), recent_handoffs: new Map(), last_cursor_handoff: null };
   }
 
@@ -576,7 +580,7 @@ export class SurfaceRoom {
     return Object.assign(Object.create(SurfaceRoom.prototype), kept, { policy }).ensureSharedState();
   }
 
-  /** Initializes maps missing from rooms persisted by an older server before upgrade. */
+  /** Initializes maps missing from rooms persisted by an older server before upgrade, and normalizes peer stream state. */
   ensureSharedState() {
     this.shared_visitors_enabled = Boolean(this.shared_visitors_enabled);
     this.shared_visitors ??= new Map();
@@ -590,7 +594,45 @@ export class SurfaceRoom {
     this.revoked_person_keys ??= new Set();
     this.legacy_shared_actor ??= new Map();
     this.unbound_visitors ??= new Map();
+    for (const peer of this.peers.values()) {
+      if (!peer.stream_state) {
+        if (peer.left) {
+          peer.stream_state = 'gone';
+          peer.stream_state_at = typeof peer.left_at === 'number' ? peer.left_at : (peer.joined_at ?? Date.now());
+        } else if (peer.stream_opened || peer.is_host || !peer.via_actor) {
+          peer.stream_state = 'open';
+          peer.stream_state_at = peer.joined_at ?? Date.now();
+        } else {
+          peer.stream_state = 'waiting';
+          peer.stream_state_at = peer.joined_at ?? Date.now();
+        }
+        delete peer.left;
+        delete peer.left_at;
+        delete peer.stream_opened;
+      }
+    }
     return this;
+  }
+
+  /** Records that this peer's event stream is open. Returns `changed: true` when transitioning from waiting or gone. */
+  markPeerStreamOpen(actor_id, { now_ms = Date.now() } = {}) {
+    this.ensureSharedState();
+    const peer = this.peers.get(actor_id);
+    if (!peer) return { changed: false, peer: null };
+    const changed = peer.stream_state !== 'open';
+    peer.stream_state = 'open';
+    peer.stream_state_at = now_ms;
+    return { changed, peer };
+  }
+
+  /** Records that this peer's stream has been gone past the disconnect grace window. */
+  markPeerGone(actor_id, { now_ms = Date.now() } = {}) {
+    this.ensureSharedState();
+    const peer = this.peers.get(actor_id);
+    if (!peer || peer.stream_state === 'gone') return null;
+    peer.stream_state = 'gone';
+    peer.stream_state_at = now_ms;
+    return peer;
   }
 
   /** Effective ACL for a verified caller; a shared-link visitor never exceeds its shared pass. */
@@ -836,13 +878,15 @@ export class SurfaceRoom {
   }
 
   /**
-   * Frees shared-link visitor slots for guests whose event stream never opened (after unattached_visitor_ms)
-   * or who left long ago (after left_visitor_grace_ms). Revocation bans are kept separately and never cleared.
+   * Frees shared-link visitor slots for guests whose stream is still 'waiting' (never opened after
+   * unattached_visitor_ms) or 'gone' (left past left_visitor_grace_ms). Connected ('open') guests
+   * and guests within a server restart grace period are kept. Revocation bans are never cleared.
    */
   pruneInactiveVisitors({ now_ms = Date.now(), open_actors = null } = {}) {
     this.ensureSharedState();
-    const unattachedMs = Number(this.policy.token_defaults?.unattached_visitor_ms ?? 15_000);
+    const unattachedMs = Number(this.policy.token_defaults?.unattached_visitor_ms ?? 30_000);
     const leftGraceMs = Number(this.policy.token_defaults?.left_visitor_grace_ms ?? 60_000);
+    const inRestartGrace = typeof this.restart_grace_until === 'number' && now_ms < this.restart_grace_until;
     const removed = [];
     for (const [parent, visitors] of [...this.shared_visitors.entries()]) {
       for (const vid of [...visitors]) {
@@ -852,10 +896,12 @@ export class SurfaceRoom {
           visitors.delete(vid);
           continue;
         }
+        if (peer.stream_state === 'open') continue;
+        const since = typeof peer.stream_state_at === 'number' ? peer.stream_state_at : (peer.joined_at ?? 0);
         const unattachedExpired =
-          !peer.stream_opened && typeof peer.joined_at === 'number' && now_ms - peer.joined_at >= unattachedMs;
+          peer.stream_state === 'waiting' && !inRestartGrace && now_ms - since >= unattachedMs;
         const leftExpired =
-          Boolean(peer.left) && typeof peer.left_at === 'number' && now_ms - peer.left_at >= leftGraceMs;
+          peer.stream_state === 'gone' && now_ms - since >= leftGraceMs;
         if (!unattachedExpired && !leftExpired) continue;
         visitors.delete(vid);
         this.peers.delete(vid);
@@ -876,8 +922,8 @@ export class SurfaceRoom {
   /** Ensures a returning shared-link visitor holds a slot within the per-link limit (after pruning inactive ones). */
   reclaimVisitorSlot(claims, { now_ms = Date.now(), open_actors = null } = {}) {
     this.ensureSharedState();
-    if (!claims?.via_actor || !this.shared_visitors_enabled) return;
-    this.pruneInactiveVisitors({ now_ms, open_actors });
+    if (!claims?.via_actor || !this.shared_visitors_enabled) return [];
+    const pruned = this.pruneInactiveVisitors({ now_ms, open_actors });
     const maxVisitors = Number(this.policy.token_defaults?.max_visitors_per_shared_link ?? 64);
     const visitors = this.shared_visitors.get(claims.via_actor) ?? new Set();
     if (!visitors.has(claims.actor_id)) {
@@ -887,6 +933,7 @@ export class SurfaceRoom {
       visitors.add(claims.actor_id);
       this.shared_visitors.set(claims.via_actor, visitors);
     }
+    return pruned;
   }
 
   joinPeer(
@@ -903,9 +950,10 @@ export class SurfaceRoom {
   ) {
     this.ensureSharedState();
     const claims = this.verifyToken(token, { now_ms });
+    const pruned = [];
     if (this.shared_visitors_enabled && isSharedPass(claims)) {
       const parent = claims.actor_id;
-      this.pruneInactiveVisitors({ now_ms, open_actors });
+      pruned.push(...this.pruneInactiveVisitors({ now_ms, open_actors }));
       if (client_id && this.revoked_clients.has(client_id)) {
         throw new SurfaceAccessError('You were removed from this room', 'ACTOR_REVOKED');
       }
@@ -927,9 +975,10 @@ export class SurfaceRoom {
           const parentAcl = this.acl_overrides.get(parent) ?? claims.acl_mode;
           const ownOverride = this.acl_overrides.get(rec.visitor_id);
           const effectiveAcl = ownOverride ? minAclMode(parentAcl, ownOverride) : parentAcl;
+          const hasOpenStream = Boolean(open_actors && open_actors.has(rec.visitor_id));
           existingPeer.joined_at = now_ms;
-          existingPeer.left = false;
-          existingPeer.left_at = null;
+          existingPeer.stream_state = hasOpenStream ? 'open' : 'waiting';
+          existingPeer.stream_state_at = now_ms;
           existingPeer.acl_mode = effectiveAcl;
           if (client_id && !this.visitor_clients.has(rec.visitor_id)) {
             this.visitor_clients.set(rec.visitor_id, client_id);
@@ -961,6 +1010,7 @@ export class SurfaceRoom {
             token: visitorMint.token,
             shared_parent: parent,
             reused: true,
+            pruned,
             client_id: this.visitor_clients.get(rec.visitor_id) ?? client_id,
             snapshot: this.getSnapshotFor(visitorMint.claims),
           };
@@ -1028,9 +1078,8 @@ export class SurfaceRoom {
         allowed_surfaces: claims.allowed_surfaces,
         active_surface_id: this.active_surface_id,
         joined_at: now_ms,
-        stream_opened: false,
-        left: false,
-        left_at: null,
+        stream_state: 'waiting',
+        stream_state_at: now_ms,
         ...(visitKey ? { visit_key: visitKey } : {}),
       };
       this.peers.set(visitorId, peer);
@@ -1040,6 +1089,7 @@ export class SurfaceRoom {
         token: visitorMint.token,
         shared_parent: parent,
         reused: false,
+        pruned,
         client_id,
         snapshot: this.getSnapshotFor(visitorMint.claims),
       };
@@ -1047,10 +1097,11 @@ export class SurfaceRoom {
 
     if (claims.via_actor) {
       this.markVisitorBound(claims.via_actor, claims.actor_id);
-      this.reclaimVisitorSlot(claims, { now_ms, open_actors });
+      pruned.push(...this.reclaimVisitorSlot(claims, { now_ms, open_actors }));
     }
     const existing = this.peers.get(claims.actor_id);
     const effectiveAcl = this.effectiveAclFor(claims);
+    const hasOpenStream = Boolean(open_actors && open_actors.has(claims.actor_id));
     const peer = {
       actor_id: claims.actor_id,
       actor_kind: claims.actor_kind,
@@ -1063,13 +1114,12 @@ export class SurfaceRoom {
       allowed_surfaces: claims.allowed_surfaces,
       active_surface_id: this.active_surface_id,
       joined_at: now_ms,
-      stream_opened: existing?.stream_opened ?? false,
-      left: false,
-      left_at: null,
+      stream_state: hasOpenStream ? 'open' : 'waiting',
+      stream_state_at: now_ms,
       ...(existing?.visit_key ? { visit_key: existing.visit_key } : {}),
     };
     this.peers.set(claims.actor_id, peer);
-    return { claims, peer, snapshot: this.getSnapshotFor(claims) };
+    return { claims, peer, pruned, snapshot: this.getSnapshotFor(claims) };
   }
 
   publishSurface(token, spec, { now_ms = Date.now() } = {}) {
@@ -1690,7 +1740,7 @@ export class SurfaceRoom {
       allow_default_copy_link: this.allow_default_copy_link,
       active_surface_id: this.active_surface_id,
       surfaces,
-      peers: [...this.peers.values()].filter((peer) => !peer.left),
+      peers: [...this.peers.values()].filter((peer) => peer.stream_state !== 'gone'),
       last_cursor_handoff: this.last_cursor_handoff,
       transport: this.transport,
       layers: Object.fromEntries(surfaces.map((s) => [s.surface_id, this.getSurfaceLayers(s.surface_id)])),

@@ -735,12 +735,10 @@ test('visitor limit counts active and recently-left visitors; long-gone and indi
       // Full again at 2 (v2 + v3).
       assert.equal((await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } })).status, 429);
 
-      // Simulate visitor 2 leaving: markLeft runs after disconnect, setting left + left_at.
+      // Simulate visitor 2 leaving: markLeft transitions it to gone at now_ms.
       s2.req.destroy();
       const room = signal.rooms.get(roomId);
-      const p2 = room.peers.get(v2.peer.actor_id);
-      p2.left = true;
-      p2.left_at = Date.now();
+      room.markPeerGone(v2.peer.actor_id, { now_ms: Date.now() });
 
       // Within grace period (10s < 30s): v2's place is still held so v2 can come back, and a 4th visitor is still refused.
       clock.advance(10_000);

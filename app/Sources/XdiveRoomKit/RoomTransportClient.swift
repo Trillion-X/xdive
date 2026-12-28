@@ -497,8 +497,11 @@ public final class RoomTransportClient: ObservableObject {
         var isHere = false
         for path in ["health", "healthz"] where !isHere { isHere = (try? await call(route, path)) != nil }
         guard isHere else { throw RoomTransportError.invalidEndpoint }
-        if needsVisitorPass, let relay = routes.first(where: { $0.kind != .lan }) {
-            _ = try? await adoptVisitorPass(on: relay)
+        if needsVisitorPass {
+            guard let relay = routes.first(where: { $0.kind != .lan }) else {
+                throw RoomTransportError.invalidEndpoint
+            }
+            guard try await adoptVisitorPass(on: relay) else { return }
         }
         if activeRoomURL == nil { activeRoomURL = activeLink?.pageURL }
         arrived(by: route)
