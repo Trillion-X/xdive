@@ -58,6 +58,15 @@ import Testing
         #expect(abs(ch[expectedSamples - 1] - 0.0) < 1e-6)
     }
 
+    @Test func theEchoFilterPlaysAtTheRateItHears() {
+        let engine = AVAudioEngine()
+        for rate in [48_000.0, 24_000, 44_100] {
+            MicStreamer.plays(engine, at: rate)
+            #expect(engine.mainMixerNode.outputFormat(forBus: 0).sampleRate == rate)
+            #expect(engine.outputNode.inputFormat(forBus: 0).sampleRate == rate)
+        }
+    }
+
     @Test func vpioAudioProtectionDisablesAdvancedDuckingAndProtectsSystemAndObsAudio() {
         let policy = VoiceProcessingPolicy.aec
         let protection = policy.protectionConfig

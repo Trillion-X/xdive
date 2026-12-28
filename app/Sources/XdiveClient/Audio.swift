@@ -584,7 +584,7 @@ public extension MicrophoneStreaming {
 /// Microphone -> 24 kHz mono PCM16 chunks with Apple VoiceProcessingIO hardware AEC and safe fallback.
 /// Starting it opens the mic (and may prompt for permission); nothing starts it until the user holds the talk key.
 public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
-    let engine = AVAudioEngine()
+    private(set) var engine = AVAudioEngine()  // used only on `engineQueue`
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
@@ -807,6 +807,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
             }
             let fmt = input.outputFormat(forBus: 0)
             guard Self.hasSound(fmt), Self.hasSound(input.inputFormat(forBus: 0)) else { throw Self.noMicrophone }
+            Self.plays(engine, at: fmt.sampleRate)
             converter = PCMConverter(from: fmt)
             // Use `format: nil` under VoiceProcessingIO so Core Audio matches the active VPIO bus format cleanly.
             input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buf, _ in self?.handle(buf) }
@@ -829,6 +830,12 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
             input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
             try engine.start()
         }
+    }
+
+    /// The echo filter refuses to start (-10875) unless what it plays and what it hears run at one rate. A new engine plays
+    /// at 44,100 and a MacBook hears at 48,000, so the first press after xDive opened said that the microphone didn't open.
+    static func plays(_ engine: AVAudioEngine, at rate: Double) {
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
     }
 
     private func applyVoiceProcessingKnobs(to input: AVAudioInputNode) {
@@ -879,6 +886,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
         if input.isVoiceProcessingEnabled {
             try? input.setVoiceProcessingEnabled(false)
         }
+        engine = AVAudioEngine()  // the next way of hearing starts with nothing of the one that failed
     }
 
     /// Read-only Core Audio query to detect Bluetooth input/output routes without mutating any OS/OBS routing.
