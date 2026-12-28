@@ -65,6 +65,8 @@ struct Line<'a> {
     voice: Option<&'a str>,
     volume: f64,
     speed: Option<f64>,
+    /// Whether the microphone is open. macOS turns other programs down then, and our voices come from one.
+    while_listening: bool,
     /// Only makes the sound.
     silently: bool,
     /// How often everybody had been stopped when it was asked for.
@@ -266,7 +268,14 @@ impl Engine {
             if let Some(speed) = line.speed {
                 what["speed"] = json!(speed);
             }
-            if path == "/audio/say" { what["volume"] = json!(line.volume) } else { what["response_format"] = json!("wav") }
+            if path == "/audio/say" {
+                what["volume"] = json!(line.volume);
+                if line.while_listening {
+                    what["while_listening"] = json!(true);
+                }
+            } else {
+                what["response_format"] = json!("wav");
+            }
             let answer = request(&format!("{server}{path}"), "POST", Some(("application/json", what.to_string().as_bytes())), &[], most);
             let why = match answer {
                 Ok((200..=299, body)) => return Ok(body),
@@ -382,7 +391,7 @@ impl Speaker {
     /// Names are learned on this Mac, without playback.
     pub(super) fn says_into_memory(&self, text: &str, voice: &str) -> Option<Vec<u8>> {
         let engine = self.engines.iter().find(|engine| engine.company.is_none())?;
-        let line = Line { text, voice: Some(voice), volume: 1.0, speed: None, silently: true, stops: 0 };
+        let line = Line { text, voice: Some(voice), volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0 };
         engine.ask(&engine.server, "/audio/speech", &line, Duration::from_secs(20)).ok()
     }
 
@@ -406,7 +415,7 @@ impl Speaker {
         for engine in &self.engines {
             let first = why.as_ref().map(|why| format!("{why}, so you hear another voice.")).filter(|news| !silently && self.is_news(news));
             let text = first.map_or_else(|| words.to_string(), |news| format!("{news} {words}"));
-            let line = Line { text: &text, voice, volume, speed: self.speed, silently, stops };
+            let line = Line { text: &text, voice, volume, speed: self.speed, while_listening: self.echo.microphone_is_open(), silently, stops };
             match self.ask_until_back(engine, &line) {
                 Ok(bytes) => {
                     if why.is_none() && !silently {
@@ -698,7 +707,7 @@ pub fn own_server(row: &Map<String, Value>, all: &Value) -> Result<Map<String, V
         kept.insert("default_voice".to_string(), Value::String(voice.clone()));
         engine.voice = Some(voice);
     }
-    let line = Line { text: "Hello.", voice: None, volume: 1.0, speed: None, silently: true, stops: 0 };
+    let line = Line { text: "Hello.", voice: None, volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0 };
     let answer = engine.ask(&address, "/audio/speech", &line, Duration::from_secs(20)).map_err(|it| it.trouble);
     match answer.and_then(|sound| kind_of(&sound).ok_or(Trouble::NoSound)) {
         Ok(_) => Ok(kept),
