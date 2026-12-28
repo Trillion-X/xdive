@@ -13,7 +13,7 @@ import http from 'node:http';
 import { decryptDataEnvelope, deriveRoomKeys } from '../do-work/e2ee_crypto.mjs';
 import { createSignalServer } from '../do-work/signal_server.mjs';
 
-const PORT = 8898;
+const PORT = 0;
 
 async function call(base, method, path, { token = null, body = undefined } = {}) {
   const headers = { 'content-type': 'application/json' };

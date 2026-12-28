@@ -789,6 +789,39 @@ mod tests {
     }
 
     #[test]
+    fn shared_link_visitors_inherit_link_acl_and_can_be_revoked_singly_or_all_at_once() {
+        let mut t = fixture_translator();
+        t.roster.insert("link".into(), "draw".into());
+        let key = crate::room_crypto::RoomDataKey::derive(FIXTURE_ROOT, FIXTURE_ROOM).unwrap();
+        let mut sealer = crate::room_crypto::EnvelopeSealer::new(key);
+
+        let v1 = "link~visitor1abcdef01";
+        let v2 = "link~visitor2abcdef02";
+        let cursor = |who: &str| json!({"type": "overlay.event", "event": {"kind": "cursor", "u": 0.4, "v": 0.6, "surface_id": "surf-1", "actor_id": who}});
+
+        // Both visitors inherit "link"'s draw access without being listed one by one in roster.
+        let w1 = sealer.seal_text("surf-1", v1, &cursor(v1)).unwrap();
+        let w2 = sealer.seal_text("surf-1", v2, &cursor(v2)).unwrap();
+        assert_eq!(t.accept_room_message(v1, &w1, None).unwrap()[0].actor_id, v1);
+        assert_eq!(t.accept_room_message(v2, &w2, None).unwrap()[0].actor_id, v2);
+
+        // Downgrading "link" to view blocks both visitors immediately.
+        t.roster.insert("link".into(), "view".into());
+        assert_eq!(t.accept_room_message(v1, &w1, None).unwrap_err().acl_code, "ACL_CURSOR_REFUSED");
+        assert_eq!(t.accept_room_message(v2, &w2, None).unwrap_err().acl_code, "ACL_CURSOR_REFUSED");
+
+        // Restoring "link" to draw and revoking only v1 keeps v2 working while refusing v1.
+        t.roster.insert("link".into(), "draw".into());
+        t.revoke_actor(v1);
+        assert_eq!(t.accept_room_message(v1, &w1, None).unwrap_err().acl_code, "ROOM_PEER_UNKNOWN");
+        assert_eq!(t.accept_room_message(v2, &w2, None).unwrap()[0].actor_id, v2);
+
+        // Removing "link" refuses every remaining visitor who came by it.
+        t.revoke_actor("link");
+        assert_eq!(t.accept_room_message(v2, &w2, None).unwrap_err().acl_code, "ROOM_PEER_UNKNOWN");
+    }
+
+    #[test]
     fn erase_undo_and_hide_all_name_the_senders_own_items() {
         let erase = json!({"id": "erase:x", "tool_ref": "tool:erase", "body": {"coordinate_sets": [], "effects": {"hide_refs": ["a", "b"]}}});
         let events = mark_events(&erase, "friend", "surf-1");

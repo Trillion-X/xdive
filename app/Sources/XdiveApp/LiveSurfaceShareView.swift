@@ -1014,10 +1014,12 @@ final class LiveSurfaceShareController: ObservableObject {
             self?.leaveRoom()
             self?.joinError = "This isn't the person your link came from. Ask them for a new link."
         }
-        guestRoom.join(link) { [weak self] _ in
+        guestRoom.join(link) { [weak self] why in
             Task { @MainActor in
                 self?.leaveRoom()
-                self?.joinError = "That room is closed. Ask for a new link."
+                self?.joinError = why == RoomVideoSender.roomFull
+                    ? "This room is full. Try again later."
+                    : "That room is closed. Ask for a new link."
             }
         }
         isInFriendsRoom = true

@@ -47,8 +47,11 @@ public enum RoomEnd: String, Sendable, Equatable {
 /// What is true in one room now, kept from the room server's own events. It decides nothing about the network, so it can be
 /// tried without one.
 struct RoomFacts {
-    /// This phone's own id in the room, from its token. Its permission is the room's word, not the link's.
-    let me: String?
+    /// This phone's own id in the room, from its token (or updated once the room page adopts a shared-link visitor id).
+    private(set) var me: String?
+    /// True when the link's token is a shared pass ("link") whose own visitor id comes from the room page's join.
+    private let isSharedPass: Bool
+    private let sharedParentID: String?
     private(set) var snapshot: RoomSnapshot
     /// Whose voice each of the room page's connections carries, by that connection's own short name (its ICE user name).
     private(set) var voices: [String: String] = [:]
@@ -58,8 +61,32 @@ struct RoomFacts {
     /// This phone is in its own room from the start. The server never tells it that it came.
     init(roomID: String, token: String) {
         let claims = Claims.read(token)
+        let shared = claims?.isSharedPass ?? false
+        isSharedPass = shared
+        sharedParentID = shared ? claims?.actor_id : nil
         me = claims?.actor_id
-        snapshot = RoomSnapshot(roomID: roomID, wakeState: .offline, myPermission: claims?.permission ?? .view, peers: claims.map { [$0.peer] } ?? [])
+        snapshot = RoomSnapshot(
+            roomID: roomID,
+            wakeState: .offline,
+            myPermission: claims?.permission ?? .view,
+            peers: shared ? [] : (claims.map { [$0.peer] } ?? [])
+        )
+    }
+
+    /// The room page joined a shared link and received this phone's real visitor id.
+    mutating func useVisitorID(_ id: String) {
+        guard !id.isEmpty, id != me else { return }
+        let old = me
+        me = id
+        if let parent = sharedParentID {
+            snapshot.peers.removeAll { $0.id == parent }
+        }
+        if let old, old != sharedParentID {
+            snapshot.peers.removeAll { $0.id == old }
+        }
+        if let found = snapshot.peers.first(where: { $0.id == id }) {
+            snapshot.myPermission = found.permission
+        }
     }
 
     mutating func take(_ event: RoomEvent) -> [RoomNews] {
@@ -107,7 +134,9 @@ struct RoomFacts {
         guard var now = read(RoomSnapshot.self, data) else { return [] }
         let before = snapshot, isFirst = !isKnown
         isKnown = true
-        if let me, !now.peers.contains(where: { $0.id == me }) { now.peers += before.peers.filter { $0.id == me } }
+        if let me, !(isSharedPass && me == sharedParentID), !now.peers.contains(where: { $0.id == me }) {
+            now.peers += before.peers.filter { $0.id == me }
+        }
         for index in now.peers.indices {
             // The room keeps no list of open microphones, so what was known stays.
             if let known = before.peers.first(where: { $0.id == now.peers[index].id }) { now.peers[index].presence = known.presence }
@@ -187,6 +216,12 @@ struct RoomFacts {
         let display_name: String?
         let acl_mode: String?
         let is_host: Bool?
+        let shared: Bool?
+        let via_actor: String?
+        var isSharedPass: Bool {
+            if is_host == true || via_actor != nil { return false }
+            return shared ?? (actor_id == "link")
+        }
         var permission: RoomPermission { is_host == true ? .host : RoomPermission(word: acl_mode) }
         var peer: RoomPeer { RoomPeer(id: actor_id, displayName: display_name ?? actor_id, kind: actor_kind.map(PeerKind.init(rawValue:)) ?? .human, permission: permission) }
 

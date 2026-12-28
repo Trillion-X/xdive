@@ -84,9 +84,14 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
 private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var all: [String] = []
+    private var joinBodiesStorage: [[String: Any]] = []
     var gone = false
+    var full = false
+    /// Number of transient join failures before succeeding (simulates a lost answer).
+    var failJoins = 0
     /// Several can come at the same time.
     var calls: [String] { lock.withLock { all } }
+    var joinBodies: [[String: Any]] { lock.withLock { joinBodiesStorage } }
     var peer: [String: Any] = [:]
     var ways: [String: Any] = [:]
     /// How long the answer to a join takes.
@@ -95,8 +100,20 @@ private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
     var say: @Sendable (String, [String: Any]) -> Void { lock.withLock { tell } }
 
     func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
-        lock.withLock { all.append("\(method) \(path)") }
+        let shouldFailJoin: Bool = lock.withLock {
+            all.append("\(method) \(path)")
+            if path.hasSuffix("/join") {
+                joinBodiesStorage.append(body ?? [:])
+                if failJoins > 0 {
+                    failJoins -= 1
+                    return true
+                }
+            }
+            return false
+        }
+        if full { throw RoomVideoRoomFull() }
         if gone { throw RoomVideoRoomGone() }
+        if shouldFailJoin { throw URLError(.networkConnectionLost) }
         if path.hasSuffix("/join"), joinTakes > 0 { try await Task.sleep(for: .seconds(joinTakes)) }
         return path.hasSuffix("/join") ? ["peer": peer] : path.hasSuffix("/ice-credentials") ? ways : [:]
     }
@@ -549,6 +566,68 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     _ = await sender.start(target: target(), onStopped: { reasons.values.append($0) })
     #expect(await roomSettles { !sender.isRunning })
     #expect(reasons.values == [RoomVideoSender.roomClosed])
+}
+
+@MainActor
+@Test func aFullRoomStopsTheGuestAndSaysSo() async throws {
+    let capture = FakeBufferCapture()
+    let room = FakeRoom()
+    room.full = true
+    let sender = RoomVideoSender(captureBackend: capture, room: room)
+    let reasons = Reasons()
+    let link = try RoomFragmentLink.parse("https://room.example/r/room-1#t=pass&k=\(vectorRootKey)")
+    sender.join(link, onStopped: { reasons.values.append($0) })
+    #expect(await roomSettles { !sender.isRunning })
+    #expect(reasons.values == [RoomVideoSender.roomFull])
+    #expect(room.calls.filter { $0.hasSuffix("/join") }.count == 1, "stops asking after meeting a full room")
+}
+
+@MainActor
+@Test func aLostJoinAnswerRetriesWithTheSameVisitID() async throws {
+    let capture = FakeBufferCapture()
+    let room = FakeRoom()
+    room.peer = ["actor_id": "link~abc1234567890123", "acl_mode": "draw"]
+    room.failJoins = 1
+    let sender = RoomVideoSender(captureBackend: capture, room: room)
+    let link = try RoomFragmentLink.parse("https://room.example/r/room-1#t=pass&k=\(vectorRootKey)")
+    sender.join(link, onStopped: { _ in })
+    #expect(await roomSettles { sender.ready })
+    let bodies = room.joinBodies
+    #expect(bodies.count == 2)
+    let firstID = try #require(bodies[0]["visit_id"] as? String)
+    let secondID = try #require(bodies[1]["visit_id"] as? String)
+    #expect(!firstID.isEmpty && firstID == secondID, "retry carries the same visit_id")
+    sender.stop()
+}
+
+@MainActor
+@Test func aSnapshotAfterANetworkBreakUpdatesWhatThisGuestMayDo() async throws {
+    let capture = FakeBufferCapture()
+    let room = FakeRoom()
+    room.peer = ["actor_id": "link~abc1234567890123", "acl_mode": "draw"]
+    let sender = RoomVideoSender(captureBackend: capture, room: room)
+    let link = try RoomFragmentLink.parse("https://room.example/r/room-1#t=pass&k=\(vectorRootKey)")
+    sender.join(link, onStopped: { _ in })
+    #expect(await roomSettles { sender.ready })
+    #expect(sender.mayPoint)
+
+    // Host changed ACL during a network break: the guest learns it from room.snapshot on reconnect.
+    room.say("room.snapshot", [
+        "peers": [
+            ["actor_id": "host", "acl_mode": "control", "is_host": true],
+            ["actor_id": "link~abc1234567890123", "acl_mode": "view", "is_host": false],
+        ],
+    ])
+    #expect(await roomSettles { !sender.mayPoint })
+
+    room.say("room.snapshot", [
+        "peers": [
+            ["actor_id": "host", "acl_mode": "control", "is_host": true],
+            ["actor_id": "link~abc1234567890123", "acl_mode": "draw", "is_host": false],
+        ],
+    ])
+    #expect(await roomSettles { sender.mayPoint })
+    sender.stop()
 }
 
 /// A guest who may draw shares screens of their own. Each one ends by itself, and the call goes on.

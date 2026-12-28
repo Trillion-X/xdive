@@ -14,8 +14,8 @@ const HOUR_MS = 3600_000;
 const DAY_S = 86400;
 const START_MS = Date.UTC(2026, 11, 23, 12, 0, 0);
 
-// Ports 8890 to 8894 (each test takes one; servers close before the next test starts).
-const PORT = { day: 8890, sweep: 8891, defaults: 8892, invalid: 8893, presence: 8894, end: 8890, guest: 8891, removal: 8892, times: 8893, silence: 8895, screens: 8897, leaving: 8898 };
+// Each test takes a free OS-assigned port so nothing collides with local services.
+const PORT = { day: 0, sweep: 0, defaults: 0, invalid: 0, presence: 0, end: 0, guest: 0, removal: 0, times: 0, silence: 0, screens: 0, leaving: 0 };
 
 async function withClock(run) {
   const realNow = Date.now;

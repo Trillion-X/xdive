@@ -412,6 +412,11 @@ public struct RoomVideoRoomGone: Error, Equatable, Sendable {
     public init() {}
 }
 
+/// The room's shared link has reached its visitor limit.
+public struct RoomVideoRoomFull: Error, Equatable, Sendable {
+    public init() {}
+}
+
 /// The room's HTTP and event routes. The app uses URLSessionRoomVideoTransport; tests use their own.
 public protocol RoomVideoRoomTransport: Sendable {
     /// One JSON call with the host token as a Bearer header. 403, 404 and 410 throw RoomVideoRoomGone.
@@ -440,6 +445,7 @@ public struct URLSessionRoomVideoTransport: RoomVideoRoomTransport {
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 429 { throw RoomVideoRoomFull() }
         if [403, 404, 410].contains(status) { throw RoomVideoRoomGone() }
         guard (200..<300).contains(status) else { throw URLError(.badServerResponse) }
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
@@ -460,6 +466,7 @@ public struct URLSessionRoomVideoTransport: RoomVideoRoomTransport {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 429 { throw RoomVideoRoomFull() }
         if [403, 404, 410].contains(status) { throw RoomVideoRoomGone() }
         guard (200..<300).contains(status) else { throw URLError(.badServerResponse) }
         onOpen()
@@ -547,6 +554,8 @@ public final class RoomVideoSender {
 
     /// What onStopped says when the room is closed or this person was removed from it.
     public static let roomClosed = "room closed"
+    /// What onStopped says when the room's shared link is full.
+    public static let roomFull = "room full"
     /// What it says when macOS gives no picture of the shared display any more.
     public static let noPicture = "no picture"
     /// How long after macOS ended a recording it is asked for again.
@@ -599,6 +608,7 @@ public final class RoomVideoSender {
 
     private var run: UUID?
     private var target: Target?
+    private var activeToken = ""
     private var onStopped: (@Sendable (String) -> Void)?
     private var selfID = ""
     /// The host, and the key they must prove to hold: only when this Mac joined from a link that names it.
@@ -662,6 +672,7 @@ public final class RoomVideoSender {
         let run = UUID()
         self.run = run
         self.target = target
+        self.activeToken = target.hostToken
         self.onStopped = onStopped
         isRunning = true
         let started = await capture(target.surfaceID, scopeID: target.scopeID, scopeTarget: target.scopeTarget, keepOut: target.keepOut) { [weak self] why in
@@ -720,8 +731,8 @@ public final class RoomVideoSender {
             if let sender = link.videoSenders.removeValue(forKey: surfaceID) { _ = link.pc.removeTrack(sender) }
         }
         guard let target else { return }
-        let room = self.room
-        Task { _ = try? await room.call(origin: target.signalOrigin, method: "DELETE", path: Self.path(target, "surfaces/\(surfaceID)"), token: target.hostToken, body: nil) }
+        let room = self.room, token = activeToken
+        Task { _ = try? await room.call(origin: target.signalOrigin, method: "DELETE", path: Self.path(target, "surfaces/\(surfaceID)"), token: token, body: nil) }
     }
 
     /// Kept in `shares` from the start, so a stop or a keep-out choice made while the capture starts reaches it.
@@ -744,6 +755,7 @@ public final class RoomVideoSender {
             e2eeKey: link.keyBase64URL, scopeID: "", scopeTarget: nil
         )
         self.target = target
+        self.activeToken = target.hostToken
         self.onStopped = onStopped
         hostFingerprint = link.hostFingerprint
         personKey = Task.detached { [guestKeys] in
@@ -769,6 +781,7 @@ public final class RoomVideoSender {
         run = nil
         isRunning = false
         target = nil
+        activeToken = ""
         onStopped = nil
         shares.values.forEach { $0.stop() }
         shares = [:]
@@ -911,11 +924,12 @@ public final class RoomVideoSender {
         let room = self.room
         roomTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
+                guard let token = self?.activeToken else { return }
                 do {
                     try await room.readEvents(
                         origin: target.signalOrigin,
                         roomID: target.roomID,
-                        token: target.hostToken,
+                        token: token,
                         onOpen: { Task { @MainActor in
                             self?.streamOpened(target, run: run)
                             self?.reconnectWait = 0.25
@@ -929,6 +943,9 @@ public final class RoomVideoSender {
                             }
                         }
                     )
+                } catch is RoomVideoRoomFull {
+                    self?.end(run, because: Self.roomFull)
+                    return
                 } catch is RoomVideoRoomGone {
                     self?.end(run, because: Self.roomClosed)
                     return
@@ -949,13 +966,48 @@ public final class RoomVideoSender {
 
     private func joinRoom(_ target: Target, run: UUID) async {
         var attempt = 0.0
+        let visitID = UUID().uuidString.lowercased()
         while run == self.run, !ready {
             do {
+                let joinBody: [String: Any] = isGuest ? ["visitor_pass": true, "visit_id": visitID] : [:]
                 let joined = try await room.call(
                     origin: target.signalOrigin, method: "POST", path: Self.path(target, "join"),
-                    token: target.hostToken, body: [:]
+                    token: activeToken, body: joinBody
                 )
                 guard run == self.run else { return }
+                // A shared pass ("link") hands back a personal pass for this visit; use it for all requests after join.
+                if let visitorToken = joined["token"] as? String, !visitorToken.isEmpty, visitorToken != activeToken {
+                    activeToken = visitorToken
+                    roomTask?.cancel()
+                    let room = self.room, continuation = eventContinuation
+                    roomTask = Task { @MainActor [weak self] in
+                        while !Task.isCancelled {
+                            guard let token = self?.activeToken else { return }
+                            do {
+                                try await room.readEvents(
+                                    origin: target.signalOrigin, roomID: target.roomID, token: token,
+                                    onOpen: { Task { @MainActor in self?.reconnectWait = 0.25 } },
+                                    onEvent: { name, data in
+                                        if Self.isRemoval(name, data) {
+                                            Task { @MainActor in self?.removeNow(name, data, run: run) }
+                                        } else {
+                                            continuation?.yield(RoomEvent(name: name, data: data))
+                                        }
+                                    }
+                                )
+                            } catch is RoomVideoRoomFull {
+                                self?.end(run, because: Self.roomFull)
+                                return
+                            } catch is RoomVideoRoomGone {
+                                self?.end(run, because: Self.roomClosed)
+                                return
+                            } catch {}
+                            guard let self, !Task.isCancelled else { return }
+                            try? await Task.sleep(for: .milliseconds(Int(self.reconnectWait * 1000)))
+                            self.reconnectWait = min(self.reconnectWait * 2, 4)
+                        }
+                    }
+                }
                 let snapshot = joined["snapshot"] as? [String: Any] ?? [:]
                 let transport = snapshot["transport"] as? [String: Any] ?? [:]
                 selfID = (joined["peer"] as? [String: Any])?["actor_id"] as? String ?? target.actorID
@@ -971,6 +1023,9 @@ public final class RoomVideoSender {
                 let queued = pendingEvents
                 pendingEvents = []
                 for event in queued { await receive(event, run: run) }
+                return
+            } catch is RoomVideoRoomFull {
+                end(run, because: Self.roomFull)
                 return
             } catch is RoomVideoRoomGone {
                 end(run, because: Self.roomClosed)
@@ -997,7 +1052,7 @@ public final class RoomVideoSender {
                 do {
                     let given = try await room.call(
                         origin: target.signalOrigin, method: "GET", path: Self.path(target, "ice-credentials"),
-                        token: target.hostToken, body: nil
+                        token: self?.activeToken ?? target.hostToken, body: nil
                     )
                     guard let self, run == self.run else { return }
                     self.useWays(given)
@@ -1042,6 +1097,9 @@ public final class RoomVideoSender {
             // Whoever left while our own line was down is not on the list, and nobody told us.
             let here = Set(peers.compactMap { $0["actor_id"] as? String })
             for link in links.values where !here.contains(link.remoteID) { personLeft(link.remoteID, session: link.session) }
+            if let me = peers.first(where: { ($0["actor_id"] as? String) == selfID }) {
+                applySelfAcl(me)
+            }
             for peer in peers { announce(peer) }
         case "peer.joined":
             if let peer = data["peer"] as? [String: Any] { announce(peer) }
@@ -1049,11 +1107,16 @@ public final class RoomVideoSender {
             if let id = data["actor_id"] as? String { personLeft(id, session: data["session_id"] as? String) }
         case "acl.updated":
             guard let id = data["actor_id"] as? String else { break }
-            if id == selfID { mayPoint = Self.mayPoint(data) } else { others.people[id]?.mayPoint = Self.mayPoint(data) }
-            if !mayPoint, isGuest { setTalking(false) }
+            if id == selfID { applySelfAcl(data) } else { others.people[id]?.mayPoint = Self.mayPoint(data) }
         default:
             break
         }
+    }
+
+    /// Applies what this Mac may do now, whether learned live from `acl.updated` or from `room.snapshot` after a break.
+    private func applySelfAcl(_ data: [String: Any]) {
+        mayPoint = Self.mayPoint(data)
+        if !mayPoint, isGuest { setTalking(false) }
     }
 
     /// One person's offer, answer or candidate, applied in the order it arrived for that person.
@@ -1809,7 +1872,7 @@ public final class RoomVideoSender {
 
     private func post(_ target: Target, _ route: String, _ body: [String: Any]) async throws -> [String: Any] {
         try await room.call(origin: target.signalOrigin, method: "POST", path: Self.path(target, route),
-                            token: target.hostToken, body: body)
+                            token: activeToken, body: body)
     }
 
     // MARK: Helpers

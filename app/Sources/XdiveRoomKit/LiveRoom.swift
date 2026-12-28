@@ -62,6 +62,7 @@ public final class LiveRoom: ObservableObject {
         self.transport = transport
         page.person = { [weak transport] in transport?.person(ofConnection: $0) }
         page.me = { [weak transport] in transport?.myID }
+        page.onMe = { [weak transport] in transport?.useVisitorID($0) }
         transport.onNews = { [weak self] in self?.take($0) }
         transport.onHandoffReceived = { [weak self] in self?.cross($0) }
         // Whoever watches the room also sees what changes on the line to it: who is there, what this person may do, the microphone.

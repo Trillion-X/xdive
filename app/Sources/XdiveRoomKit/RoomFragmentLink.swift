@@ -61,6 +61,18 @@ public struct RoomFragmentLink: Sendable, Equatable {
     /// What the room page is loaded with: the link as it was given, and the same link as a web address when an app opened it.
     public var pageURL: URL { given ?? buildURL() }
 
+    /// The same room link carrying a different pass (for example a shared-link visitor's own pass).
+    public func withToken(_ newToken: String) -> RoomFragmentLink {
+        (try? RoomFragmentLink(
+            roomID: roomID,
+            token: newToken,
+            keyData: keyData,
+            hostFingerprint: hostFingerprint,
+            origin: origin,
+            scheme: scheme
+        )) ?? self
+    }
+
     public init(
         roomID: String,
         token: String,
