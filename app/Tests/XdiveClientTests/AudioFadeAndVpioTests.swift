@@ -86,6 +86,14 @@ import Testing
         try engine.start()
     }
 
+    @Test func afterAStopTheNextStartGetsANewEngine() throws {
+        let mic = MicStreamer(), old = try engine(speakers: 2)
+        mic.engine = old
+        MicStreamer.plays(old, at: 48_000)
+        mic.letGoOfEngine()
+        #expect(mic.engine !== old)
+    }
+
     @Test func vpioAudioProtectionDisablesAdvancedDuckingAndProtectsSystemAndObsAudio() {
         let policy = VoiceProcessingPolicy.aec
         let protection = policy.protectionConfig

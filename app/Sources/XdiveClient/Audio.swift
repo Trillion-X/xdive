@@ -586,7 +586,7 @@ public extension MicrophoneStreaming {
 /// Microphone -> 24 kHz mono PCM16 chunks with Apple VoiceProcessingIO hardware AEC and safe fallback.
 /// Starting it opens the mic (and may prompt for permission); nothing starts it until the user holds the talk key.
 public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
-    private(set) var engine = AVAudioEngine()  // used only on `engineQueue`
+    var engine = AVAudioEngine()  // used only on `engineQueue`
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
@@ -773,7 +773,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
                 return
             } catch {
                 lastError = error
-                tearDownFailedStart()
+                letGoOfEngine()
             }
         }
         stateLock.lock()
@@ -882,15 +882,17 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
         input.isVoiceProcessingBypassed = voiceProcessingPolicy.bypass
     }
 
-    private func tearDownFailedStart() {
+    /// Takes the echo filter out at once, so macOS turns nobody down while the microphone is closed. The next start gets a new
+    /// engine: this one would go on playing at the rate, and on the speakers, it was opened with.
+    func letGoOfEngine() {
         let input = engine.inputNode
         input.removeTap(onBus: 0)
-        if engine.isRunning { engine.stop() }
-        engine.reset()
+        engine.stop()
         if input.isVoiceProcessingEnabled {
             try? input.setVoiceProcessingEnabled(false)
         }
-        engine = AVAudioEngine()  // the next way of hearing starts with nothing of the one that failed
+        engine.reset()
+        engine = AVAudioEngine()
     }
 
     /// Read-only Core Audio query to detect Bluetooth input/output routes without mutating any OS/OBS routing.
@@ -976,15 +978,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
 
     private func stopOnEngineQueue() {
         guard running else { return }
-        let input = engine.inputNode
-        input.removeTap(onBus: 0)
-        engine.stop()
-        // Release VoiceProcessingIO immediately on stop and reset the engine so macOS HAL
-        // drops the voice-processing aggregate and never ducks other apps while idle.
-        if input.isVoiceProcessingEnabled {
-            try? input.setVoiceProcessingEnabled(false)
-        }
-        engine.reset()
+        letGoOfEngine()
         stateLock.lock()
         _running = false
         stateLock.unlock()
