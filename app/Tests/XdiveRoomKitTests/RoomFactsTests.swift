@@ -239,6 +239,39 @@ final class RoomFactsTests: XCTestCase {
         XCTAssertEqual(server.auths(for: "/rooms/r1/signal"), ["Bearer \(visitorPass)"], "signals use the visitor pass")
         await client.disconnect()
     }
+
+    /// Over the local network, if exchanging the shared pass at the relay fails (e.g. 429 room full or 500),
+    /// the client must not report connected — same condition as on the usual relay path.
+    func testLocalNetworkRouteDoesNotReportConnectedWhenRelayJoinFails() async throws {
+        let sharedPass = token(#"{"actor_id":"link","acl_mode":"draw","is_host":false}"#)
+        let key = RoomFragmentLink.base64URLEncode(Data(repeating: 7, count: 32))
+
+        // 429 Room Full from relay while LAN healthz responds 200.
+        let lan = try await RoomServer()
+        let fullRelay = try await RoomServer(joinStatus: 429)
+        let fullClient = await RoomTransportClient(actionQueue: SurfaceActionQueue(storageKey: "room.test.\(UUID().uuidString)"))
+        try await fullClient.join(linkString: "\(fullRelay.origin.absoluteString)/r/r1#t=\(sharedPass)&k=\(key)", lanOrigin: lan.origin)
+        let fullPhase = await fullClient.phase
+        let fullEnd = await fullClient.end
+        let fullMessage = await fullClient.lastErrorMessage
+        let fullRoute = await fullClient.activeRoute
+        XCTAssertNotEqual(fullPhase, .connected, "LAN route must not report connected when relay join returned 429")
+        XCTAssertEqual(fullPhase, .revoked)
+        XCTAssertEqual(fullEnd, .gone)
+        XCTAssertEqual(fullMessage, "This room is full.")
+        XCTAssertNil(fullRoute)
+        await fullClient.disconnect()
+
+        // 500 error from relay while LAN healthz responds 200: must not report connected either.
+        let brokenRelay = try await RoomServer(joinStatus: 500)
+        let brokenClient = await RoomTransportClient(actionQueue: SurfaceActionQueue(storageKey: "room.test.\(UUID().uuidString)"))
+        try await brokenClient.join(linkString: "\(brokenRelay.origin.absoluteString)/r/r1#t=\(sharedPass)&k=\(key)", lanOrigin: lan.origin)
+        let brokenPhase = await brokenClient.phase
+        let brokenRoute = await brokenClient.activeRoute
+        XCTAssertNotEqual(brokenPhase, .connected, "LAN route must not report connected when relay join threw an error")
+        XCTAssertNil(brokenRoute)
+        await brokenClient.disconnect()
+    }
 }
 
 /// A room server that lives in the test: it opens the stream with one snapshot, takes signals, and refuses a cursor.
@@ -248,12 +281,14 @@ private final class RoomServer: @unchecked Sendable {
     private let lock = NSLock()
     private let visitorToken: String?
     private let visitorActorID: String?
+    private let joinStatus: Int
     private var asked: [(path: String, auth: String?, body: Data)] = []
     private var streams: [NWConnection] = []
 
-    init(visitorToken: String? = nil, visitorActorID: String? = nil) async throws {
+    init(visitorToken: String? = nil, visitorActorID: String? = nil, joinStatus: Int = 200) async throws {
         self.visitorToken = visitorToken
         self.visitorActorID = visitorActorID
+        self.joinStatus = joinStatus
         let door = try NWListener(using: .tcp, on: .any)
         let port: UInt16 = await withCheckedContinuation { next in
             door.stateUpdateHandler = { if case .ready = $0 { door.stateUpdateHandler = nil; next.resume(returning: door.port!.rawValue) } }
@@ -304,6 +339,9 @@ private final class RoomServer: @unchecked Sendable {
         if path.hasSuffix("/events") {
             lock.withLock { streams.append(line) }
             line.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: room.snapshot\ndata: {\"room_id\":\"r1\",\"peers\":[],\"surfaces\":[]}\n\n".utf8), completion: .idempotent)
+        } else if path.hasSuffix("/join"), joinStatus != 200 {
+            let words = joinStatus == 429 ? #"{"error":"This link has reached the room limit","code":"VISITOR_LIMIT"}"# : #"{"error":"join failed"}"#
+            line.send(content: Data("HTTP/1.1 \(joinStatus) Error\r\nContent-Type: application/json\r\nContent-Length: \(words.utf8.count)\r\nConnection: close\r\n\r\n\(words)".utf8), completion: .contentProcessed { _ in line.cancel() })
         } else if path.hasSuffix("/join"), let visitorToken, let visitorActorID {
             let words = #"{"ok":true,"token":"\#(visitorToken)","peer":{"actor_id":"\#(visitorActorID)","actor_kind":"person","display_name":"Guest","acl_mode":"draw","is_host":false,"session_id":"s1"},"snapshot":{"room_id":"r1","peers":[],"surfaces":[]}}"#
             line.send(content: Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(words.utf8.count)\r\nConnection: close\r\n\r\n\(words)".utf8), completion: .contentProcessed { _ in line.cancel() })

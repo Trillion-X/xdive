@@ -3495,3 +3495,180 @@ test('one link with webkit: a phone, a tablet and a computer join the same link 
     await relay.close();
   }
 });
+
+test('one link: Live waits for first snapshot from /events, and stream 429 says room is full and stops asking', { timeout: 180000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay, { hostName: 'Host Mac', sharedVisitors: true });
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const { url: sharedUrl } = await sharedLinkForRoom(env.relay, room, host);
+
+    // Live is only shown after the first room.snapshot from /events, never right after /join.
+    const waitSnapGuest = await newPerson(env.browser, env.relay, 'wait-snap', COMPUTER);
+    people.push(waitSnapGuest);
+    let releaseEvents;
+    const eventsHeld = new Promise((resolve) => { releaseEvents = resolve; });
+    let eventsReached = false;
+    await waitSnapGuest.page.route('**/events', async (route) => {
+      eventsReached = true;
+      await eventsHeld;
+      await route.continue();
+    });
+    await waitSnapGuest.page.goto(sharedUrl);
+    assert.ok(await until(() => eventsReached, { timeout: 10000 }), 'guest reached /events after /join');
+    await sleep(400);
+    const badgeBeforeSnapshot = await waitSnapGuest.page.textContent('#statusBadge');
+    assert.notEqual(badgeBeforeSnapshot.trim(), 'Live', 'page must not show Live before first room.snapshot from /events');
+    releaseEvents();
+    assert.ok(
+      await until(async () => (await waitSnapGuest.page.textContent('#statusBadge')).trim() === 'Live', { timeout: 10000 }),
+      'page shows Live once first room.snapshot arrives',
+    );
+    await waitSnapGuest.context.close();
+    people.pop();
+
+    // When /events answers 429 (place is gone / room full), page never shows Live, says the room is full, and stops asking.
+    const fullGuest = await newPerson(env.browser, env.relay, 'full-429', COMPUTER);
+    people.push(fullGuest);
+    let events429Count = 0;
+    await fullGuest.page.route('**/events', async (route) => {
+      events429Count += 1;
+      await route.fulfill({
+        status: 429,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'This link has reached the room limit', code: 'VISITOR_LIMIT' }),
+      });
+    });
+    await fullGuest.page.goto(sharedUrl);
+    assert.ok(
+      await until(async () => /full/i.test(await fullGuest.page.textContent('#emptyTitle')), { timeout: 10000 }),
+      'on 429 from /events, page tells the guest the room is full',
+    );
+    const fullBadge = (await fullGuest.page.textContent('#statusBadge')).trim();
+    assert.notEqual(fullBadge, 'Live', '429 page never shows Live');
+    await sleep(1500);
+    assert.equal(events429Count, 1, `on 429, page must stop asking /events (asked ${events429Count} times)`);
+    await fullGuest.context.close();
+    people.pop();
+
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('one link: without Web Locks, two tabs duplicated at the same moment settle to two distinct visitors', { timeout: 180000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay, { hostName: 'Host Mac', sharedVisitors: true });
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const { url: sharedUrl } = await sharedLinkForRoom(env.relay, room, host);
+
+    const noLocksCtx = await env.browser.newContext({ viewport: COMPUTER, ignoreHTTPSErrors: true });
+    await noLocksCtx.addInitScript(spyInit);
+    await noLocksCtx.addInitScript(() => {
+      Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+    });
+    const seedTab = await noLocksCtx.newPage();
+    people.push({ name: 'no-locks-race', context: noLocksCtx, page: seedTab, errors: [] });
+    await seedTab.goto(sharedUrl);
+    assert.ok(await until(() => seedTab.evaluate(() => /^link~/.test(document.body.dataset.actorId || '')), { timeout: 10000 }), 'seed tab joined');
+    const seedSession = await seedTab.evaluate(() => Object.entries(sessionStorage));
+    await seedTab.close();
+
+    const [raceA, raceB] = await Promise.all([noLocksCtx.newPage(), noLocksCtx.newPage()]);
+    for (const p of [raceA, raceB]) {
+      await p.addInitScript((entries) => {
+        if (!sessionStorage.length) for (const [k, v] of entries) sessionStorage.setItem(k, v);
+      }, seedSession);
+    }
+    const cleanUrl = `${env.relay.origin}/r/${encodeURIComponent(room.roomId)}`;
+    await Promise.all([raceA.goto(cleanUrl), raceB.goto(cleanUrl)]);
+    assert.ok(
+      await until(async () => {
+        const a = await raceA.evaluate(() => document.body.dataset.actorId || '');
+        const b = await raceB.evaluate(() => document.body.dataset.actorId || '');
+        return /^link~/.test(a) && /^link~/.test(b);
+      }, { timeout: 10000 }),
+      'both simultaneous tabs joined',
+    );
+    const raceAId = await raceA.evaluate(() => document.body.dataset.actorId || '');
+    const raceBId = await raceB.evaluate(() => document.body.dataset.actorId || '');
+    assert.notEqual(raceAId, raceBId, `simultaneous no-locks duplicate tabs must settle to two distinct visitors (both got ${raceAId})`);
+
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('one link: reloading while the old page holds its Web Lock for 350ms keeps the same visitor', { timeout: 180000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay, { hostName: 'Host Mac', sharedVisitors: true });
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const { url: sharedUrl } = await sharedLinkForRoom(env.relay, room, host);
+
+    const lockCtx = await env.browser.newContext({ viewport: COMPUTER, ignoreHTTPSErrors: true });
+    await lockCtx.addInitScript(spyInit);
+    const origTab = await lockCtx.newPage();
+    people.push({ name: 'reload-lock-350ms', context: lockCtx, page: origTab, errors: [] });
+    await origTab.goto(sharedUrl);
+    assert.ok(await until(() => origTab.evaluate(() => /^link~/.test(document.body.dataset.actorId || '')), { timeout: 10000 }), 'orig tab joined');
+    const origId = await origTab.evaluate(() => document.body.dataset.actorId || '');
+    const origSession = await origTab.evaluate(() => Object.entries(sessionStorage));
+    await origTab.close();
+
+    // A helper page on the same origin holds the visit lock until 350ms AFTER the reloaded page asks for it,
+    // reproducing an old page that is still unloading on a slow phone when the reloaded page starts.
+    const holderPage = await lockCtx.newPage();
+    await holderPage.goto(`${env.relay.origin}/healthz`);
+    await holderPage.evaluate(([rid, aid]) => new Promise((acquired) => {
+      navigator.locks.request(`xdive:visit:${rid}:${aid}`, () => new Promise((release) => {
+        window.__releaseVisitLock = release;
+        acquired();
+      }));
+    }), [room.roomId, origId]);
+
+    const cleanUrl = `${env.relay.origin}/r/${encodeURIComponent(room.roomId)}`;
+    const reloadedTab = await lockCtx.newPage();
+    let releaseScheduled = false;
+    await reloadedTab.exposeFunction('__onVisitLockAsked', () => {
+      if (releaseScheduled) return;
+      releaseScheduled = true;
+      setTimeout(() => { holderPage.evaluate(() => window.__releaseVisitLock?.()).catch(() => {}); }, 350);
+    });
+    await reloadedTab.addInitScript(([entries, targetLock]) => {
+      if (!sessionStorage.length) for (const [k, v] of entries) sessionStorage.setItem(k, v);
+      const origReq = navigator.locks.request.bind(navigator.locks);
+      navigator.locks.request = function wrappedRequest(name, ...rest) {
+        if (name === targetLock) window.__onVisitLockAsked?.();
+        return origReq(name, ...rest);
+      };
+    }, [origSession, `xdive:visit:${room.roomId}:${origId}`]);
+
+    await reloadedTab.goto(cleanUrl);
+    assert.ok(await until(() => reloadedTab.evaluate(() => /^link~/.test(document.body.dataset.actorId || '')), { timeout: 10000 }), 'reloaded tab joined');
+    const reloadedId = await reloadedTab.evaluate(() => document.body.dataset.actorId || '');
+    assert.equal(reloadedId, origId, `reload while old page held lock for 350ms must keep ${origId}, not become ${reloadedId}`);
+
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});

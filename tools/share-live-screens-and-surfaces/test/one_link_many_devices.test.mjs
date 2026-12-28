@@ -837,3 +837,171 @@ test('adversarial: two tabs sharing one browser cookie are two people; revoking 
     }
   });
 });
+
+test('returning visitor whose new session never opens a stream is cleaned up and frees its place', async () => {
+  const fastPolicy = structuredClone(DEFAULT_POLICIES);
+  fastPolicy.token_defaults.max_visitors_per_shared_link = 1;
+  fastPolicy.token_defaults.unattached_visitor_ms = 120;
+
+  await withServer({ policy: fastPolicy }, async ({ url, streams }) => {
+    const { roomId, hostToken, linkToken } = await createMacAppRoom(url);
+    const hostStream = await openStream(url, roomId, hostToken, streams);
+    await waitFor(() => hostStream.events.some((e) => e.name === 'room.snapshot'), 'host stream open');
+
+    // Visitor 1 joins and opens its stream (first visit was connected).
+    const v1 = (await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } })).json;
+    const s1 = await openStream(url, roomId, v1.token, streams);
+    await waitFor(() => s1.events.some((e) => e.name === 'room.snapshot'), 'v1 stream open');
+
+    // Visitor 1's old stream closes, then visitor 1 starts a new session via /join with its visitor pass,
+    // and NEVER opens /events for this new session.
+    s1.req.destroy();
+    await new Promise((r) => setTimeout(r, 40));
+    const rejoin = await call(url, 'POST', `/rooms/${roomId}/join`, { token: v1.token, body: {} });
+    assert.equal(rejoin.status, 200);
+    const newSessionId = rejoin.json.peer.session_id;
+    assert.notEqual(newSessionId, v1.peer.session_id);
+
+    // After unattached_visitor_ms, the unattached new session is cleaned up, host hears peer.left, and the slot frees.
+    await waitFor(
+      () => hostStream.events.some((e) => e.name === 'peer.left' && e.data.actor_id === v1.peer.actor_id && e.data.session_id === newSessionId),
+      'host hears returning visitor new session left when its stream never opened',
+      1500,
+    );
+    const snap = await call(url, 'GET', `/rooms/${roomId}/snapshot`, { token: hostToken });
+    assert.equal(snap.json.snapshot.peers.some((p) => p.actor_id === v1.peer.actor_id), false, 'unattached returning visitor removed');
+
+    const v2 = await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } });
+    assert.equal(v2.status, 200, 'freed place admits a new visitor');
+  });
+});
+
+test('join retry window outlasts the page 20s timeout, and synchronous unattached cleanup notifies the room', async () => {
+  assert.ok(
+    DEFAULT_POLICIES.token_defaults.unattached_visitor_ms > 20_000,
+    `unattached_visitor_ms (${DEFAULT_POLICIES.token_defaults.unattached_visitor_ms}) must exceed viewer.js 20s timeout`,
+  );
+
+  await withClock(async (clock) => {
+    await withServer(async ({ url, streams }) => {
+      const { roomId, hostToken, linkToken } = await createMacAppRoom(url);
+      const hostStream = await openStream(url, roomId, hostToken, streams);
+      await waitFor(() => hostStream.events.some((e) => e.name === 'room.snapshot'), 'host stream open');
+
+      // Retry after 21 s (past old 15 s and past the page's 20 s timeout) still returns the same guest.
+      const visitId = 'visit-retry-past-20s-timeout';
+      const first = await call(url, 'POST', `/rooms/${roomId}/join`, {
+        token: linkToken,
+        body: { visitor_pass: true, visit_id: visitId },
+      });
+      assert.equal(first.status, 200);
+      clock.advance(21_000);
+      const retry = await call(url, 'POST', `/rooms/${roomId}/join`, {
+        token: linkToken,
+        body: { visitor_pass: true, visit_id: visitId },
+      });
+      assert.equal(retry.status, 200);
+      assert.equal(retry.json.peer.actor_id, first.json.peer.actor_id, 'retry at 21s gets the same visitor');
+      assert.equal(retry.json.peer.display_name, first.json.peer.display_name);
+
+      // Now advance past the full unattached_visitor_ms without any timer firing: the next join cleans up the first
+      // synchronously and MUST emit peer.left for the first before/with the second arrival.
+      clock.advance(DEFAULT_POLICIES.token_defaults.unattached_visitor_ms + 5_000);
+      const second = await call(url, 'POST', `/rooms/${roomId}/join`, {
+        token: linkToken,
+        body: { visitor_pass: true, visit_id: visitId },
+      });
+      assert.equal(second.status, 200);
+      assert.notEqual(second.json.peer.actor_id, first.json.peer.actor_id);
+
+      await waitFor(
+        () => hostStream.events.some((e) => e.name === 'peer.left' && e.data.actor_id === first.json.peer.actor_id),
+        'host receives peer.left when join synchronously prunes an expired unattached visitor',
+      );
+    });
+  });
+});
+
+test('server restart keeps a connected guest as opened and preserves its session_id during restart grace', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdive-restart-session-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const fastPolicy = structuredClone(DEFAULT_POLICIES);
+  fastPolicy.token_defaults.unattached_visitor_ms = 120;
+  fastPolicy.token_defaults.max_visitors_per_shared_link = 2;
+
+  let roomId;
+  let hostToken;
+  let linkToken;
+  let v1;
+
+  await withServer({ policy: fastPolicy, env: { ...process.env, STATE_DIRECTORY: dir } }, async ({ url, streams }) => {
+    ({ roomId, hostToken, linkToken } = await createMacAppRoom(url));
+    v1 = (await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } })).json;
+    const s1 = await openStream(url, roomId, v1.token, streams);
+    await waitFor(() => s1.events.some((e) => e.name === 'room.snapshot'), 'v1 stream opened before restart');
+    // Wait longer than unattached_visitor_ms so an unpersisted stream_opened would look expired after restart.
+    await new Promise((r) => setTimeout(r, 180));
+  });
+
+  // Server restarts from disk.
+  await withServer({ policy: fastPolicy, env: { ...process.env, STATE_DIRECTORY: dir } }, async ({ url, streams }) => {
+    // Another guest joins right after restart, BEFORE v1 has reconnected its stream: must not prune v1.
+    const v2 = await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } });
+    assert.equal(v2.status, 200);
+
+    // v1 reconnects its stream within the restart grace period: its session_id must NOT change.
+    const s1After = await openStream(url, roomId, v1.token, streams);
+    await waitFor(() => s1After.events.some((e) => e.name === 'room.snapshot'), 'v1 stream reopens after restart');
+    const snap = s1After.events.find((e) => e.name === 'room.snapshot').data;
+    const me = snap.peers.find((p) => p.actor_id === v1.peer.actor_id);
+    assert.ok(me, 'v1 is still in the room after restart');
+    assert.equal(me.session_id, v1.peer.session_id, 'v1 keeps the exact same session_id across server restart');
+
+    // Room is still at limit 2 (v1 + v2), so a 3rd visitor is refused.
+    const v3 = await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } });
+    assert.equal(v3.status, 429, 'v1 slot was respected during restart grace');
+    void hostToken;
+  });
+});
+
+test('a stream that comes back cancels older disconnect timers so a later break gets the full 5s grace', { timeout: 20000 }, async () => {
+  await withServer(async ({ url, streams }) => {
+    const { roomId, hostToken, linkToken } = await createMacAppRoom(url);
+    const hostStream = await openStream(url, roomId, hostToken, streams);
+    await waitFor(() => hostStream.events.some((e) => e.name === 'room.snapshot'), 'host stream open');
+
+    const v1 = (await call(url, 'POST', `/rooms/${roomId}/join`, { token: linkToken, body: { visitor_pass: true } })).json;
+    const s1 = await openStream(url, roomId, v1.token, streams);
+    await waitFor(() => s1.events.some((e) => e.name === 'room.snapshot'), 'stream 1 open');
+
+    // Break 1 at t = 0: arms a 5s disconnect timer.
+    const tBreak1 = Date.now();
+    s1.req.destroy();
+
+    // Stream 2 comes back at t = 2.0s: must cancel Break 1's timer.
+    await new Promise((r) => setTimeout(r, 2000));
+    const s2 = await openStream(url, roomId, v1.token, streams);
+    await waitFor(() => s2.events.some((e) => e.name === 'room.snapshot'), 'stream 2 open');
+
+    // Break 2 at t = 3.7s: should get a fresh 5s grace (until ~8.7s), NOT fire at t = 5.0s (1.3s later).
+    await new Promise((r) => setTimeout(r, 1700));
+    const tBreak2 = Date.now();
+    s2.req.destroy();
+
+    // At t = 5.5s (1.8s after Break 2, 0.5s past Break 1's old 5s mark), v1 must NOT have been announced left.
+    const waitPastOldTimer = Math.max(0, tBreak1 + 5600 - Date.now());
+    await new Promise((r) => setTimeout(r, waitPastOldTimer));
+    const earlyLeft = hostStream.events.filter((e) => e.name === 'peer.left' && e.data.actor_id === v1.peer.actor_id);
+    assert.equal(earlyLeft.length, 0, 'earlier break timer must not announce peer.left 1.3s after a newer break');
+
+    // After the full 5s from Break 2, peer.left arrives.
+    await waitFor(
+      () => hostStream.events.some((e) => e.name === 'peer.left' && e.data.actor_id === v1.peer.actor_id),
+      'peer.left announced after full 5s grace from second break',
+      6000,
+    );
+    const elapsedAfterBreak2 = Date.now() - tBreak2;
+    assert.ok(elapsedAfterBreak2 >= 4500, `peer.left arrived after ${elapsedAfterBreak2}ms (expected ~5000ms after break 2)`);
+  });
+});
