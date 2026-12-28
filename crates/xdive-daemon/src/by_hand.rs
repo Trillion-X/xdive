@@ -85,6 +85,7 @@ fn takes(field: &Value, kind: &str) -> bool {
 /// A word as the field takes it: `true`, `12` and `["a"]` are what they look like only where that is asked for.
 fn value(field: &Value, word: &str) -> Value {
     let kind = |read: &Value| match read {
+        Value::Null => Some("null"),
         Value::Bool(_) => Some("boolean"),
         Value::Number(_) if takes(field, "integer") => Some("integer"),
         Value::Number(_) => Some("number"),
@@ -252,6 +253,19 @@ mod tests {
         assert_eq!(read("cursor", &["--who", "Juno", "--parts", "face", "--parts", "name"]).unwrap(), json!({ "who": "Juno", "parts": ["face", "name"] }));
         assert_eq!(read("decisions", &["{\"title\": \"Now?\", \"choices\": [\"Yes\", \"No\"]}"]).unwrap(), json!({ "title": "Now?", "choices": ["Yes", "No"] }));
         assert_eq!(read("actors", &[]).unwrap(), json!({}));
+        assert_eq!(read("voice__list_stack", &[]).unwrap(), json!({}));
+        assert_eq!(
+            read("voice__register_engine", &["--kind", "maker", "--id", "box", "--base_url", "https://10.0.0.4/v1", "--select"]).unwrap(),
+            json!({ "kind": "maker", "id": "box", "base_url": "https://10.0.0.4/v1", "select": true })
+        );
+        assert_eq!(
+            read("voice__register_engine", &["--kind", "maker", "--id", "box", "--remove"]).unwrap(),
+            json!({ "kind": "maker", "id": "box", "remove": true })
+        );
+        assert_eq!(
+            read("voice__configure_stack", &["--thinks_with", "null"]).unwrap(),
+            json!({ "thinks_with": null })
+        );
     }
 
     #[test]

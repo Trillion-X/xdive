@@ -516,7 +516,7 @@ struct NoticePill: View {
         HStack(spacing: Theme.Space.s8) {
             XdiveLogoShape().fill(Theme.Palette.ink).frame(width: 17, height: 17)
             Text(notice.text).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Button("Not now") { answer(false) }.buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
+            Button(notice.close) { answer(false) }.buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
             Button(notice.button) { answer(true) }.buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
         }
         .padding(.leading, 14)

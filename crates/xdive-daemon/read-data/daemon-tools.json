@@ -1307,28 +1307,28 @@
       "id": "voice__configure_stack",
       "daemon_op": "voice_configure_stack",
       "mcp_exposed": true,
-      "description": "Changes how xDive hears and speaks: the engines, the voice, its tone, when an AI may speak up, and the language model. Leave out what stays as it is. It counts at once.",
+      "description": "Changes who hears, speaks, talks live or answers for xDive: the engines, the voice, its tone, when an AI may speak up, and the language model. Leave out what stays as it is. It counts at once.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "voice_engine_id": {
-            "type": "string",
-            "description": "Which voice engine, by its id from voice__list_stack."
+            "type": ["string", "null"],
+            "description": "Which live voice engine, by its id from voice__list_stack, or null for this Mac."
           },
           "stt_engine_id": {
-            "type": "string",
-            "description": "What turns speech into text, by its id from voice__list_stack."
+            "type": ["string", "null"],
+            "description": "What turns speech into text, by its id from voice__list_stack, or null for the usual one."
           },
           "tts_engine_id": {
-            "type": "string",
-            "description": "What turns text into speech, by its id from voice__list_stack."
+            "type": ["string", "null"],
+            "description": "What turns text into speech, by its id from voice__list_stack, or null for the usual one."
           },
           "tts_voice": {
-            "type": "string",
+            "type": ["string", "null"],
             "description": "Which voice. It must be one of that engine."
           },
           "tts_tone": {
-            "type": "string",
+            "type": ["string", "null"],
             "description": "Which tone, when that engine has some."
           },
           "ai_interruption_mode": {
@@ -1336,8 +1336,8 @@
             "description": "When an AI may speak up while somebody talks, like polite, watchful or banter."
           },
           "thinks_with": {
-            "type": "string",
-            "description": "Which language model answers, like ollama:qwen3:8b. Only the person can pick it, so ask them to do it in Settings."
+            "type": ["string", "null"],
+            "description": "Which language model answers, like ollama:qwen3:8b, or null for the model on this Mac."
           }
         }
       }
@@ -1346,7 +1346,7 @@
       "id": "voice__register_engine",
       "daemon_op": "voice_register_engine",
       "mcp_exposed": true,
-      "description": "Adds an engine of your own to xDive, for hearing, speaking or answering, or changes one. With select true it is in use at once.",
+      "description": "Adds a server of your own to xDive, for hearing, speaking, talking live or answering, changes one, or takes it away with remove true. With select true it is in use at once.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -1384,9 +1384,32 @@
             "type": "string",
             "description": "How it is spoken to. local_cascade_inproc without it."
           },
+          "transport_adapter_id": {
+            "type": "string",
+            "description": "Short name for a live voice server."
+          },
+          "default_voice": {
+            "type": "string",
+            "description": "The usual voice for a speech server."
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Languages a hearing server understands, like [\"en\"]."
+          },
+          "has_key": {
+            "type": "boolean",
+            "description": "true when this server uses a saved key."
+          },
           "select": {
             "type": "boolean",
             "description": "true puts it in use now."
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "true takes this server away again."
           }
         }
       }

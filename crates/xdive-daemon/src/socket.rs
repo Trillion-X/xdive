@@ -358,6 +358,9 @@ pub fn dispatch_op(
         "lists_undo" | "lists_redo" | "lists_remove" if crate::surfaces_party::is_an_ai(client) => {
             Err(DaemonError::Forbidden("Only the person takes something out of the list or takes a change back here. Use xdive_organize.".to_string()))
         }
+        "voice_answer_change" if crate::surfaces_party::is_an_ai(client) => {
+            Err(DaemonError::Forbidden("Only the person can answer this.".to_string()))
+        }
         "status" | "hello" => Ok(state.status_payload()),
         "ping" => Ok(json!({ "ok": true, "pong": true, "daemon": crate::state::DAEMON_NAME })),
         "metrics" => Ok(state.metrics_payload()),
@@ -836,12 +839,24 @@ pub fn dispatch_op(
         "profile_select" => state.profile_stateful_op("select", req, kind),
         "profile_get" => state.profile_stateful_op("get", req, kind),
         "voice_list_stack" => Ok(state.voice_runtime().voice_stack_status()),
-        "voice_configure_stack" => state
-            .configure_voice_stack(req, !crate::surfaces_party::is_an_ai(client))
-            .map_err(DaemonError::BadRequest),
-        "voice_register_engine" => state
-            .register_voice_engine(req, !crate::surfaces_party::is_an_ai(client))
-            .map_err(DaemonError::BadRequest),
+        "voice_configure_stack" => {
+            let by = state.voice_changer(client);
+            state
+                .configure_voice_stack(req, by.as_deref())
+                .map_err(DaemonError::BadRequest)
+        }
+        "voice_register_engine" => {
+            let by = state.voice_changer(client);
+            state
+                .register_voice_engine(req, by.as_deref())
+                .map_err(DaemonError::BadRequest)
+        }
+        "voice_answer_change" => {
+            let take_back = req.get("take_back").and_then(Value::as_bool).unwrap_or(false);
+            state
+                .answer_voice_stack_change(take_back)
+                .map_err(DaemonError::BadRequest)
+        }
         "profile_rename" => state.profile_stateful_op("rename", req, kind),
         "profile_set_calibration" => state.profile_stateful_op("set_calibration", req, kind),
         "profile_returnable_setups" => state.profile_stateful_op("returnable_setups", req, kind),
@@ -1406,30 +1421,64 @@ mod tests {
         (Arc::new(DaemonState::new(cfg)), dir)
     }
 
-    /// Whoever calls with an AI's name, or as a program nobody knows, isn't the person, also when somebody started the service by hand.
+    /// An AI can add, pick and remove servers anywhere through the control socket, and the person is told and can take it back.
     #[test]
-    fn at_the_socket_only_the_persons_app_has_something_spoken_or_heard_elsewhere() {
+    fn at_the_socket_an_ai_changes_models_and_only_the_person_answers_the_notice() {
         let (state, dir) = temp_state("voc");
         let ask = |op: &str, what: Value, client: Option<&str>| dispatch_op(&state, op, what.as_object().unwrap(), client, None).map_err(|refused| refused.message().to_string());
+        let (chat_url, _) = crate::endpoint_cfg::stand_in::server_at("127.0.0.1", |_| (200, br#"{"data":[{"id":"m1"}]}"#.to_vec()));
         let far = json!({ "kind": "voice_engine", "id": "far", "base_url": "wss://far.example.com/live", "wire_dialect": "openai_realtime_ws" });
-        ask("voice_register_engine", far.clone(), None).unwrap();
-        let mut others = vec![("voice_register_engine", far), ("voice_configure_stack", json!({ "voice_engine_id": "far" })), ("voice_configure_stack", json!({ "thinks_with": null }))];
-        // Whoever speaks or hears has to be there before anybody can pick them.
+        ask("voice_register_engine", far.clone(), Some("mcp_7")).unwrap();
+        let picked = ask("voice_configure_stack", json!({ "voice_engine_id": "far" }), Some("mcp_7")).unwrap();
+        assert_eq!(picked["active"]["voice_engine_id"], "far");
+        assert_eq!(picked["changed_by_other"]["by"], "An app on this Mac");
+        assert_eq!(picked["changed_by_other"]["text"], "An app on this Mac picked who hears you live: your server at far.example.com.");
+
+        // An AI can add and pick a maker too, and the notice still keeps what was picked before the first unanswered change.
+        ask("voice_register_engine", json!({ "kind": "maker", "id": "box", "base_url": chat_url }), Some("mcp_7")).unwrap();
+        let picked = ask("voice_configure_stack", json!({ "thinks_with": "box:m1" }), Some("mcp_7")).unwrap();
+        assert_eq!(picked["active"]["thinks_with"]["pick"], "box:m1");
+        assert_eq!(picked["changed_by_other"]["before"]["voice_engine_id"], Value::Null);
+        assert_eq!(picked["changed_by_other"]["before"]["thinks_with"], Value::Null);
+
+        // An AI cannot answer or clear the notice.
+        for take_back in [true, false] {
+            assert!(ask("voice_answer_change", json!({ "take_back": take_back }), Some("mcp_7")).is_err_and(|why| why.starts_with("Only the person")));
+        }
+
+        // Only the person's app takes the change back, restoring both prior picks.
+        let back = ask("voice_answer_change", json!({ "take_back": true }), None).unwrap();
+        assert_eq!(back["changed_by_other"], Value::Null);
+        assert_ne!(back["active"]["voice_engine_id"], "far");
+        assert_eq!(back["active"]["thinks_with"]["pick"], Value::Null);
+
+        // A named AI uses its own name in the notice, and a broadcast carries it too.
+        let (ws_id, ws_rx) = state.subscribe_ws();
+        state.register_present("mcp_emma_1", json!({ "name": "Emma" }).as_object().unwrap()).unwrap();
+        let emma_pick = ask("voice_configure_stack", json!({ "voice_engine_id": "far" }), Some("mcp_emma_1")).unwrap();
+        assert_eq!(emma_pick["changed_by_other"]["by"], "Emma");
+        assert_eq!(emma_pick["changed_by_other"]["text"], "Emma picked who hears you live: your server at far.example.com.");
+        let broadcast: Value = serde_json::from_str(&ws_rx.recv_timeout(Duration::from_secs(2)).unwrap()).unwrap();
+        assert_eq!(broadcast["type"], "voice_stack:updated");
+        assert_eq!(broadcast["voice_stack"]["changed_by_other"]["text"], "Emma picked who hears you live: your server at far.example.com.");
+        state.unsubscribe_ws(ws_id);
+        let kept = ask("voice_answer_change", json!({ "take_back": false }), None).unwrap();
+        assert_eq!(kept["changed_by_other"], Value::Null);
+        assert_eq!(kept["active"]["voice_engine_id"], "far");
+
+        // Removing works for an AI too.
+        ask("voice_register_engine", json!({ "kind": "voice_engine", "id": "far", "remove": true }), Some("mcp_7")).unwrap();
+        ask("voice_register_engine", json!({ "kind": "maker", "id": "box", "remove": true }), Some("mcp_7")).unwrap();
+
         if let Some(host) = crate::endpoint_cfg::stand_in::elsewhere() {
             let (address, _) = crate::endpoint_cfg::stand_in::server_at(&host, |asked| (200, if asked.what.ends_with("/speech") { b"RIFF".to_vec() } else { br#"{"text":""}"#.to_vec() }));
             for (kind, pick) in [("tts", "tts_engine_id"), ("stt", "stt_engine_id")] {
-                let far = json!({ "kind": kind, "id": format!("far-{kind}"), "base_url": address });
-                ask("voice_register_engine", far.clone(), None).unwrap();
-                others.extend([("voice_register_engine", far), ("voice_configure_stack", json!({ pick: format!("far-{kind}") }))]);
+                let row = json!({ "kind": kind, "id": format!("far-{kind}"), "base_url": address });
+                ask("voice_register_engine", row, Some("mcp_other_9")).unwrap();
+                ask("voice_configure_stack", json!({ pick: format!("far-{kind}") }), Some("mcp_other_9")).unwrap();
+                ask("voice_register_engine", json!({ "kind": kind, "id": format!("far-{kind}"), "remove": true }), Some("mcp_other_9")).unwrap();
             }
-        }
-        for ai in ["mcp_7", "mcp_other_9"] {
-            for (op, what) in &others {
-                assert!(ask(op, what.clone(), Some(ai)).is_err_and(|why| why.starts_with("Only the person")), "{ai} {op} {what}");
-            }
-        }
-        for (op, what) in others {
-            ask(op, what, None).unwrap();
+            ask("voice_answer_change", json!({ "take_back": false }), None).unwrap();
         }
         let _ = fs::remove_dir_all(&dir);
     }

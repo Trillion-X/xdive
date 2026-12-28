@@ -2631,8 +2631,25 @@ impl DaemonState {
         self.voice_runtime.hear(&self.chats().names_of_listener(called, client), most, stop)
     }
 
-    pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
-        let updated = self.voice_runtime.configure_voice_stack(patch, by_person)?;
+    /// Who made a change on the control socket: None for the person's own app, else the AI's name or "An app on this Mac".
+    pub fn voice_changer(&self, client: Option<&str>) -> Option<String> {
+        if !crate::surfaces_party::is_an_ai(client) {
+            return None;
+        }
+        let name = client
+            .and_then(|c| {
+                self.chats
+                    .name_of(c)
+                    .or_else(|| self.chats.key_of(c).and_then(|k| self.identities.get_identity(&k)).map(|w| w.call_name))
+                    .or_else(|| self.who(c).map(|w| w.call_name))
+            })
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Some(name.unwrap_or_else(|| crate::voice::UNKNOWN_CALLER.to_string()))
+    }
+
+    pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by: Option<&str>) -> Result<Value, String> {
+        let updated = self.voice_runtime.configure_voice_stack(patch, by)?;
         self.broadcast_ws(&json!({
             "type": "voice_stack:updated",
             "voice_stack": updated,
@@ -2640,8 +2657,17 @@ impl DaemonState {
         Ok(updated)
     }
 
-    pub fn register_voice_engine(&self, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
-        let updated = self.voice_runtime.register_custom_voice_engine(payload, by_person)?;
+    pub fn register_voice_engine(&self, payload: &Map<String, Value>, by: Option<&str>) -> Result<Value, String> {
+        let updated = self.voice_runtime.register_custom_voice_engine(payload, by)?;
+        self.broadcast_ws(&json!({
+            "type": "voice_stack:updated",
+            "voice_stack": updated,
+        }));
+        Ok(updated)
+    }
+
+    pub fn answer_voice_stack_change(&self, take_back: bool) -> Result<Value, String> {
+        let updated = self.voice_runtime.answer_external_change(take_back)?;
         self.broadcast_ws(&json!({
             "type": "voice_stack:updated",
             "voice_stack": updated,

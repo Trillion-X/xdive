@@ -9,7 +9,6 @@
 
 use crate::endpoint_cfg::{
     ask_all, is_loopback_host, nobody_there, own_server_address, parse_http_or_https_url, simple_json_request, your_server_elsewhere, NoAnswer,
-    ONLY_THE_PERSON,
 };
 use crate::litert_coreai::LiteRtHandle;
 use crate::state::DaemonState;
@@ -375,7 +374,7 @@ fn own_ones(own: &Path) -> Vec<Value> {
 }
 
 fn why_not(row: &Value) -> Option<String> {
-    own_server(row.as_object().unwrap_or(&Map::new()), true).err()
+    own_server(row.as_object().unwrap_or(&Map::new())).err()
 }
 
 fn offers(makers: Vec<Maker>, pick: Option<&str>) -> Vec<Value> {
@@ -462,11 +461,11 @@ pub(super) fn saved_key(name: &str) -> Option<String> {
     if name.starts_with(KEY_OF_A_SERVER) { keys_of_servers().get(name).cloned() } else { std::env::var(name).ok() }
 }
 
-/// The person's own server, ready to be saved. An AI can only add one that runs on this Mac, and that one never gets a key.
-pub fn own_server(row: &Map<String, Value>, by_person: bool) -> Result<Map<String, Value>, String> {
+/// A server of one's own, ready to be saved.
+pub fn own_server(row: &Map<String, Value>) -> Result<Map<String, Value>, String> {
     let mut kept: Map<String, Value> =
         row.iter().filter(|(key, _)| ["id", "label", "has_key", "api_style"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect();
-    let address = own_server_address(row.get("base_url").and_then(Value::as_str).unwrap_or_default(), by_person)?;
+    let address = own_server_address(row.get("base_url").and_then(Value::as_str).unwrap_or_default())?;
     kept.insert("base_url".to_string(), Value::String(address));
     let row = Value::Object(kept.clone());
     let has_key = row["has_key"] == true;
@@ -477,9 +476,6 @@ pub fn own_server(row: &Map<String, Value>, by_person: bool) -> Result<Map<Strin
     }
     if let Some(style) = row["api_style"].as_str().filter(|style| *style != "openai-compatible") {
         return Err(format!("It speaks {}'s way. xdive needs an address that is OpenAI compatible.", known["vendors"][style]["label"].as_str().unwrap_or(style)));
-    }
-    if has_key && !by_person {
-        return Err(ONLY_THE_PERSON.to_string());
     }
     if has_key && Maker::of(id, &row, &[], Some("/chat/completions")).is_none_or(|maker| maker.key_names.is_empty()) {
         return Err("A key only goes to an address that starts with https.".to_string());
@@ -1025,9 +1021,9 @@ mod tests {
         assert!(there().is_empty(), "a server the person took away doesn't come back");
     }
 
-    /// Who gets the person's words, only the person decides.
+    /// An AI can add a server anywhere, like the person, while keys stay tied to https and never come from key_env.
     #[test]
-    fn an_ai_cannot_send_the_persons_words_away() {
+    fn an_ai_can_add_a_server_anywhere_without_stealing_a_key() {
         let (url, _) = server(|_, _| has(&["a", "b"]));
         let config = settings("ai", &[("one", &url), ("anthropic", &url), ("away", "https://models.example.com/v1")]);
         let own = custom_voice_engines_path_for(&config);
@@ -1036,15 +1032,14 @@ mod tests {
         assert!(Maker::all(&own).iter().any(|m| m.id == "anthropic" && m.chat.contains("api.anthropic.com")), "nobody stands in for a company");
 
         let server = |id: &str, url: &str| json!({ "id": id, "label": "Mine", "base_url": url, "key_env": ["OPENAI_API_KEY"] }).as_object().unwrap().clone();
-        let mine = own_server(&server("mine", "http://127.0.0.1:9/v1"), false).unwrap();
+        let mine = own_server(&server("mine", "http://127.0.0.1:9/v1")).unwrap();
         assert!(mine.get("key_env").is_none(), "or an AI could have a key sent to itself");
-        assert!(own_server(&server("mine", "https://models.example.com/v1"), false).is_err());
-        assert!(own_server(&server("mine", "https://models.example.com/v1"), true).is_ok());
-        assert!(own_server(&server("anthropic", "http://127.0.0.1:9/v1"), true).is_err());
-        assert!(own_server(&server("mine", "not an address"), true).is_err());
+        assert!(own_server(&server("mine", "https://models.example.com/v1")).is_ok());
+        assert!(own_server(&server("anthropic", "http://127.0.0.1:9/v1")).is_err());
+        assert!(own_server(&server("mine", "not an address")).is_err());
         let with_a_key = |url: &str| json!({ "id": "mine", "base_url": url, "has_key": true }).as_object().unwrap().clone();
-        assert!(own_server(&with_a_key("http://models.example.com/v1"), true).unwrap_err().contains("https"));
-        assert_eq!(own_server(&with_a_key("https://models.example.com/v1"), true).unwrap()["has_key"], true);
-        assert!(own_server(&with_a_key("http://127.0.0.1:9/v1"), false).is_err(), "only the person gives a server a key");
+        assert!(own_server(&with_a_key("http://models.example.com/v1")).unwrap_err().contains("https"));
+        assert_eq!(own_server(&with_a_key("https://models.example.com/v1")).unwrap()["has_key"], true);
+        assert_eq!(own_server(&with_a_key("http://127.0.0.1:9/v1")).unwrap()["has_key"], true);
     }
 }

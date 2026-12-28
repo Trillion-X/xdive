@@ -114,15 +114,11 @@ pub fn nobody_there(elsewhere: Option<&str>) -> &'static str {
     if elsewhere.is_some() { "Can't be reached" } else { "Isn't running" }
 }
 
-/// What an AI hears when it wants to send something of the person's to another computer.
-pub const ONLY_THE_PERSON: &str = "Only the person can add a server outside this Mac, or one with a key. Ask them to add it in Settings.";
-
-/// Where a server is that somebody adds, tidied. One on this Mac anybody can add.
-pub fn own_server_address(raw: &str, by_person: bool) -> Result<String, String> {
+/// Where a server is that somebody adds, tidied.
+pub fn own_server_address(raw: &str) -> Result<String, String> {
     let address = raw.trim().trim_end_matches('/');
     let there = parse_http_or_https_url(address).filter(|_| !address.contains(['?', '#']));
-    let there = there.ok_or("That's not an address. One looks like http://127.0.0.1:8080/v1.")?;
-    if by_person || is_loopback_host(&there.host) { Ok(address.to_string()) } else { Err(ONLY_THE_PERSON.to_string()) }
+    there.map(|_| address.to_string()).ok_or_else(|| "That's not an address. One looks like http://127.0.0.1:8080/v1.".to_string())
 }
 
 pub fn chat_completions_url(base_url: &str) -> String {
@@ -621,11 +617,10 @@ mod tests {
         for (host, here) in [("127.0.0.1", true), ("127.9.9.9", true), ("LocalHost", true), ("::1", true), ("0.0.0.0", false), ("localhost.example.com", false), ("10.0.0.4", false)] {
             assert_eq!(is_loopback_host(host), here, "{host}");
         }
-        assert_eq!(own_server_address(" http://127.0.0.1:9/v1/ ", false), Ok("http://127.0.0.1:9/v1".to_string()));
-        assert_eq!(own_server_address("http://10.0.0.4:9/v1", false), Err(ONLY_THE_PERSON.to_string()));
-        assert_eq!(own_server_address("http://10.0.0.4:9/v1", true), Ok("http://10.0.0.4:9/v1".to_string()));
+        assert_eq!(own_server_address(" http://127.0.0.1:9/v1/ "), Ok("http://127.0.0.1:9/v1".to_string()));
+        assert_eq!(own_server_address("http://10.0.0.4:9/v1"), Ok("http://10.0.0.4:9/v1".to_string()));
         for url in ["", "somewhere", "http://127.0.0.1:9/v1?a=b", "http://127.0.0.1@a.example/v1"] {
-            assert!(own_server_address(url, true).unwrap_err().starts_with("That's not an address"), "{url:?}");
+            assert!(own_server_address(url).unwrap_err().starts_with("That's not an address"), "{url:?}");
         }
     }
 

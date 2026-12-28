@@ -154,8 +154,8 @@ fn kind_of(sound: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn speech_address(url: &str, by_person: bool) -> Result<String, String> {
-    let address = own_server_address(url, by_person)?;
+fn speech_address(url: &str) -> Result<String, String> {
+    let address = own_server_address(url)?;
     if !address.starts_with("http://") && !(address.starts_with("https://") && your_server_elsewhere(&address).is_some()) {
         return Err("Choose a speech server on this Mac.".into());
     }
@@ -168,7 +168,8 @@ pub(super) fn bring_earlier_pick(config: &std::path::Path, built_in: Value) -> R
     let _config = super::fast_reply::CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let current = super::settings_for_write(config)?;
     let Some(url) = current.get("tts_url").and_then(Value::as_str) else { return Ok(()) };
-    let Ok(address) = speech_address(url, false) else { return Ok(()) };
+    let Ok(address) = speech_address(url) else { return Ok(()) };
+    if your_server_elsewhere(&address).is_some() { return Ok(()); }
     let path = super::custom_voice_engines_path_for(config);
     let mut own = Value::Object(super::settings_for_write(&path)?);
     let all = with_own(built_in, &own);
@@ -199,7 +200,7 @@ impl Engine {
         if row["id"] == super::RETIRED_TTS || row["protocol"] == "native_macos_say" {
             return None;
         }
-        let server = speech_address(&text(row, "default_base_url")?, true).ok()?;
+        let server = speech_address(&text(row, "default_base_url")?).ok()?;
         let id = text(row, "id")?;
         // Only who has more than one tone knows the word.
         let has_tones = row["tones"].as_array().is_some_and(|tones| tones.len() > 1);
@@ -622,7 +623,7 @@ pub fn offered(all: &Value, settings: &Value) -> (Vec<Value>, Map<String, Value>
 }
 
 /// Makes a pick ready to be saved, or says why it can't be picked. It has to be there, and to have that voice and that tone.
-pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value, by_person: bool) -> Result<(), String> {
+pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value) -> Result<(), String> {
     let asked = |key: &str| pick.get(key).and_then(Value::as_str).map(String::from);
     let (id, voice, tone) = (asked("tts_engine_id"), asked("tts_voice"), asked("tts_tone"));
     if pick.contains_key("tts_engine_id") {
@@ -639,11 +640,6 @@ pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value, by_pe
     let nobody = || format!("Nobody who speaks is called {id}. There is {}.", rows(all).filter_map(|row| row["id"].as_str()).collect::<Vec<_>>().join(", "));
     let row = row_of(all, &id).ok_or_else(nobody)?;
     let engine = Engine::of(row, &Value::Null).ok_or_else(nobody)?;
-    let leaves = engine.company.is_some();
-    if is_new && !by_person && (leaves || row["requires_explicit_user_pick"] == true || super::needs_person(row)) {
-        let why = if leaves { ", because what xdive says then leaves this Mac" } else { "" };
-        return Err(format!("Only the person can pick this one{why}. Ask them to pick it in Settings."));
-    }
     if is_new && !engine.is_there() {
         return Err(format!("{}.", Trouble::NotThere.words(&engine)));
     }
@@ -660,14 +656,14 @@ pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value, by_pe
     Ok(())
 }
 
-/// A server of the person's own that speaks, ready to be saved. It is tried first, and nothing is heard of that.
-pub fn own_server(row: &Map<String, Value>, all: &Value, by_person: bool) -> Result<Map<String, Value>, String> {
+/// A server of one's own that speaks, ready to be saved. It is tried first, and nothing is heard of that.
+pub fn own_server(row: &Map<String, Value>, all: &Value) -> Result<Map<String, Value>, String> {
     let row = Value::Object(row.clone());
     let id = text(&row, "id").unwrap_or_default();
     if id.is_empty() || rows(all).any(|other| other["id"] == id && other["is_own"] != true) {
         return Err(format!("'{id}' can't be the id of your own server."));
     }
-    let address = speech_address(&text(&row, "base_url").or(text(&row, "default_base_url")).unwrap_or_default(), by_person)?;
+    let address = speech_address(&text(&row, "base_url").or(text(&row, "default_base_url")).unwrap_or_default())?;
     let mut kept: Map<String, Value> =
         ["id", "label", "model", "default_voice"].iter().filter_map(|key| Some((key.to_string(), Value::String(text(&row, key)?)))).collect();
     kept.insert("default_base_url".to_string(), Value::String(address.clone()));
@@ -851,31 +847,26 @@ mod tests {
     #[test]
     fn validate_tts_url_blocks_ssrf_and_crlf_injection() {
         for url in [
-            "http://169.254.169.254/latest/meta-data",
             "http://127.0.0.1:8183/v1\r\nX-Injected: 1",
             "http://127.0.0.1:8183/v1\0evil",
             "http://127.0.0.1@169.254.169.254/v1",
-            "http://api.example.com/v1",
-            "https://api.example.com/v1",
             "https://localhost:8183/v1",
+            "ws://127.0.0.1:8183/v1",
         ] {
-            assert!(speech_address(url, false).is_err());
-            assert!(Engine::of(&json!({"id":"bad", "default_base_url":url}), &Value::Null).is_none() || your_server_elsewhere(url).is_some());
+            assert!(speech_address(url).is_err(), "{url}");
+            assert!(Engine::of(&json!({"id":"bad", "default_base_url":url}), &Value::Null).is_none());
         }
 
-        // Valid loopback HTTP URLs accepted
-        assert_eq!(
-            speech_address("http://127.0.0.1:8183/v1/", false).unwrap(),
-            "http://127.0.0.1:8183/v1"
-        );
-        assert_eq!(
-            speech_address("http://[::1]:8183/v1", false).unwrap(),
-            "http://[::1]:8183/v1"
-        );
-        assert_eq!(
-            speech_address("http://localhost:8183/v1", false).unwrap(),
-            "http://localhost:8183/v1"
-        );
+        // Valid loopback and remote HTTP/HTTPS URLs accepted
+        for (raw, expected) in [
+            ("http://127.0.0.1:8183/v1/", "http://127.0.0.1:8183/v1"),
+            ("http://[::1]:8183/v1", "http://[::1]:8183/v1"),
+            ("http://localhost:8183/v1", "http://localhost:8183/v1"),
+            ("https://api.example.com/v1", "https://api.example.com/v1"),
+            ("http://10.0.0.4:8183/v1", "http://10.0.0.4:8183/v1"),
+        ] {
+            assert_eq!(speech_address(raw).unwrap(), expected, "{raw}");
+        }
     }
 
     #[test]
@@ -1137,12 +1128,10 @@ mod tests {
         assert_eq!(asked.lock().unwrap().iter().map(|it| it.what.as_str()).collect::<Vec<_>>(), ["POST /v1/audio/speech"], "this Mac plays it, so the rest is no business of theirs");
         assert_eq!(played().lines().count(), 1);
 
-        let pick = |id: &str, by_person: bool| check(&mut picked(id).as_object().unwrap().clone(), &engines, &json!({}), by_person);
-        assert!(pick("far", false).unwrap_err().starts_with("Only the person can pick this one"));
-        assert_eq!((pick("far", true), pick("off", true)), (Ok(()), Err("I can't reach Off.".to_string())));
+        let pick = |id: &str| check(&mut picked(id).as_object().unwrap().clone(), &engines, &json!({}));
+        assert_eq!((pick("far"), pick("off")), (Ok(()), Err("I can't reach Off.".to_string())));
         let mine = json!({ "id": "mine", "base_url": far });
-        assert!(own_server(mine.as_object().unwrap(), &engines, false).is_err(), "an AI can't send the words there");
-        assert!(own_server(mine.as_object().unwrap(), &engines, true).is_ok());
+        assert!(own_server(mine.as_object().unwrap(), &engines).is_ok());
         let offers = offered(&engines, &picked("off")).0;
         let missing = |id: &str| offers.iter().find(|it| it["id"] == id).map(|it| (it["reachable"].clone(), it["missing"].clone())).unwrap();
         assert_eq!((missing("far"), missing("off")), ((json!(true), json!(null)), (json!(false), json!("Can't be reached"))));
@@ -1156,7 +1145,7 @@ mod tests {
         let engines = all(&[("one", &one), ("two", &two), ("off", &nobody())]);
         let pick = |what: Value, before: Value| {
             let mut what = what.as_object().unwrap().clone();
-            check(&mut what, &engines, &before, false).map(|()| Value::Object(what))
+            check(&mut what, &engines, &before).map(|()| Value::Object(what))
         };
         let nothing = || json!({});
         assert_eq!(pick(picked("one"), nothing()), Ok(json!({ "tts_engine_id": "one", "tts_voice": null, "tts_tone": null })), "another engine has other voices");
@@ -1189,7 +1178,7 @@ mod tests {
             _ => (404, Vec::new()),
         });
         let engines = all(&[("one", &nobody())]);
-        let add = |row: Value| own_server(row.as_object().unwrap(), &engines, false).map(Value::Object);
+        let add = |row: Value| own_server(row.as_object().unwrap(), &engines).map(Value::Object);
         let kept = add(json!({ "id": "mine", "label": "Mine", "base_url": format!("{mine}/"), "enabled": true, "protocol": "native_macos_say" }));
         assert_eq!(kept, Ok(json!({ "id": "mine", "label": "Mine", "default_base_url": mine, "default_voice": "ann" })), "with a voice it has");
         assert_eq!(at("/audio/speech", &asked), [json!({ "input": "Hello.", "voice": "ann", "model": "some-model", "response_format": "wav" })]);
@@ -1215,7 +1204,7 @@ mod tests {
         assert!(speaker(&engines, picked("mine"), &Arc::default()).say("Hello.", None, 1.0, true).ok);
         assert_eq!(offered(&engines, &picked("mine")).0[1]["is_own"], true);
         let changed = json!({ "id": "mine", "base_url": mine, "default_voice": "ben" });
-        assert_eq!(own_server(changed.as_object().unwrap(), &engines, true).unwrap()["default_voice"], "ben", "the person changes their own");
+        assert_eq!(own_server(changed.as_object().unwrap(), &engines).unwrap()["default_voice"], "ben", "changing own server");
     }
 
     #[test]
@@ -1225,8 +1214,8 @@ mod tests {
         assert!(!speaker.engines.is_empty() && speaker.engines.iter().all(|engine| !engine.server.is_empty() && engine.company.is_none()), "{:?}", speaker.engines);
         for row in rows(&all) {
             let engine = Engine::of(row, &json!({})).unwrap_or_else(|| panic!("{} can't speak", row["id"]));
-            let by_an_ai = check(&mut picked(&engine.id).as_object().unwrap().clone(), &all, &json!({}), false);
-            assert_eq!(by_an_ai.is_err_and(|why| why.starts_with("Only the person can pick this one.")), row["requires_explicit_user_pick"] == true, "{}", engine.id);
+            let picked_engine = check(&mut picked(&engine.id).as_object().unwrap().clone(), &all, &json!({}));
+            assert!(!picked_engine.is_err_and(|why| why.starts_with("Only the person")), "{}", engine.id);
         }
         let mine = with_own(all, &json!({ "tts_engines": [{ "id": "mine", "default_base_url": "http://127.0.0.1:9/v1" }] }));
         assert_eq!(Engine::of(row_of(&mine, "mine").unwrap(), &json!({})).unwrap().model.as_deref(), Some("tts-1"));

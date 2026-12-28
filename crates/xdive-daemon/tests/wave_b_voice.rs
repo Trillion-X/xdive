@@ -354,7 +354,7 @@ fn wave_b_ws_session_handshake_hmac_clock_sync_reply_and_protocol_events() {
     let opened = ws_read_until_type(&mut ws, "mic.state", 4);
     assert_eq!(opened["data"]["state"], "open");
 
-    // An AI's session doesn't bring the person to a company. Their own app does, and then it's asked for its key.
+    // Requesting a different live recipient than the session opened with still ends with E_VOICE_CHANGED, for everyone.
     let hears_live = |ws: &mut TcpStream| {
         ws_send_json(ws, &json!({ "type": "live.start", "id": "evt_live_0", "ts": 2.25, "data": { "adapter": "gpt_live" } }));
         ws_read_until_type(ws, "live.state", 8)["data"].clone()
@@ -362,8 +362,8 @@ fn wave_b_ws_session_handshake_hmac_clock_sync_reply_and_protocol_events() {
     let mut other = ws_connect(handle.http_addr(), "/v1/session");
     ws_send_json(&mut other, &json!({ "type": "session.create", "id": "evt_other", "ts": 1.0, "data": { "client": "an ai", "mode": "background" } }));
     let _ = ws_read_until_type(&mut other, "session.created", 6);
-    assert_eq!(hears_live(&mut other)["error"], "E_ONLY_THE_PERSON");
-    assert_ne!(hears_live(&mut ws)["error"], "E_ONLY_THE_PERSON");
+    assert_eq!(hears_live(&mut other)["error"], "E_VOICE_CHANGED");
+    assert_eq!(hears_live(&mut ws)["error"], "E_VOICE_CHANGED");
 
     // 4. live.start / live.stop -> live.state
     ws_send_json(

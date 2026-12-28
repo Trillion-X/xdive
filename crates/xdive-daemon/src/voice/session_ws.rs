@@ -2314,10 +2314,6 @@ fn handle_text_frame(
                 send_envelope(tx, "live.state", Some(&sess.session_id), started,
                     json!({ "on": false, "error": code, "message": why, "permanent": true }));
             };
-            let remote = requested.or(chosen).and_then(|id| catalog.adapters.get(id)).is_none_or(|desc| desc.kind != "cascaded_duplex");
-            if remote && !sess.is_owner && state.owner_token().is_some() {
-                return refuse("E_ONLY_THE_PERSON", "Only the person picks who hears them live. Ask them to do it in Settings.");
-            }
             // A stale client or a setting changed mid-session must not send speech to
             // someone other than the recipient named when this session opened.
             let changed = super::thinks_with::line("changed");
@@ -6308,7 +6304,7 @@ mod tests {
         let mut talk = Talk::new("Hello");
         let settings = json!({ "kind": "voice_engine", "id": "chosen", "base_url": url, "installed": true,
             "wire_dialect": "openai_realtime_ws", "select": true });
-        talk.state.voice_runtime().register_custom_voice_engine(settings.as_object().unwrap(), true).unwrap();
+        talk.state.voice_runtime().register_custom_voice_engine(settings.as_object().unwrap(), None).unwrap();
         talk.gets("session.create", json!({}));
         let hello = talk.sent("session.created");
         assert_eq!(hello[0]["live_adapter"], "chosen");
@@ -6329,19 +6325,26 @@ mod tests {
     fn live_and_disclosure_follow_the_same_pick() {
         let mut talk = Talk::new("Hello");
         let pick = |id: Value| json!({ "voice_engine_id": id }).as_object().unwrap().clone();
-        let voice = talk.state.voice_runtime();
-        voice.configure_voice_stack(&pick(json!("openai_realtime_gpt_live")), true).unwrap();
+        talk.state.voice_runtime().configure_voice_stack(&pick(json!("openai_realtime_gpt_live")), None).unwrap();
         let said = greeting(&talk.state, None, &[]).into_iter().find(|row| row["type"] == "session.created").unwrap();
         assert_eq!(said["data"]["goes_to"]["voice"], "OpenAI");
         assert_eq!(said["data"]["voice_local"], false);
         assert_eq!(said["voice_local"], false);
         assert_eq!(said["data"]["live_adapter"], "gpt_live");
-        voice.configure_voice_stack(&pick(Value::Null), true).unwrap();
+        talk.state.voice_runtime().configure_voice_stack(&pick(Value::Null), None).unwrap();
         let said = greeting(&talk.state, None, &[]).into_iter().find(|row| row["type"] == "session.created").unwrap();
         assert_eq!(said["data"]["voice_local"], true);
         assert_eq!(said["data"]["live_adapter"], "cascaded_duplex");
         talk.gets("live.start", json!({"provider": "gpt_live"}));
-        assert_eq!(talk.sent("live.state")[0]["on"], false);
+        let refused = talk.sent("live.state");
+        assert_eq!((&refused[0]["on"], &refused[0]["error"]), (&json!(false), &json!("E_VOICE_CHANGED")));
+
+        // An AI changing who hears live mid-session also ends live.start with E_VOICE_CHANGED.
+        talk.gets("session.create", json!({}));
+        talk.state.voice_runtime().configure_voice_stack(&pick(json!("openai_realtime_gpt_live")), Some("Emma")).unwrap();
+        talk.gets("live.start", json!({}));
+        let refused = talk.sent("live.state").pop().unwrap();
+        assert_eq!((&refused["on"], &refused["error"]), (&json!(false), &json!("E_VOICE_CHANGED")));
     }
 
     #[test]

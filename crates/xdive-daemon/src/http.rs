@@ -1547,7 +1547,8 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
             };
-            match state.configure_voice_stack(&map, is_its_app(state, req)) {
+            let by = (!is_its_app(state, req)).then_some(crate::voice::UNKNOWN_CALLER);
+            match state.configure_voice_stack(&map, by) {
                 Ok(v) => (200, v),
                 Err(msg) => (400, json!({ "ok": false, "error": msg })),
             }
@@ -1557,7 +1558,21 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
             };
-            match state.register_voice_engine(&map, is_its_app(state, req)) {
+            let by = (!is_its_app(state, req)).then_some(crate::voice::UNKNOWN_CALLER);
+            match state.register_voice_engine(&map, by) {
+                Ok(v) => (200, v),
+                Err(msg) => (400, json!({ "ok": false, "error": msg })),
+            }
+        }
+        ("POST", "/v1/voice-stack/change") | ("POST", "/api/voice-stack/change") => {
+            if !is_its_app(state, req) {
+                return (403, json!({ "ok": false, "error": "Only the person can answer this." }));
+            }
+            let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            let take_back = map.get("take_back").and_then(Value::as_bool).unwrap_or(false);
+            match state.answer_voice_stack_change(take_back) {
                 Ok(v) => (200, v),
                 Err(msg) => (400, json!({ "ok": false, "error": msg })),
             }
@@ -2438,16 +2453,18 @@ mod context_http_tests {
         assert!(modes.iter().any(|m| m["id"] == "watchful"));
         assert!(modes.iter().any(|m| m["id"] == "banter"));
 
-        // 2. POST /api/voice-stack merges a partial patch & hot-reloads without daemon restart.
+        // 2. POST /api/voice-stack from the person's own app merges a partial patch & hot-reloads without daemon restart.
+        let owner = format!("Bearer {}", "o".repeat(64));
         let patch = json!({
             "stt_engine_id": "parakeet-tdt-0.6b-v3",
             "tts_engine_id": "mine",
             "tts_voice": "ben",
             "ai_interruption_mode": "banter"
         });
-        let (p_code, _, p_body) = raw_http_call(addr, "POST", "/api/voice-stack", &[], &patch.to_string());
+        let (p_code, _, p_body) = raw_http_call(addr, "POST", "/api/voice-stack", &[("Authorization", &owner)], &patch.to_string());
         assert_eq!(p_code, 200);
         let p_val: Value = serde_json::from_str(&p_body).unwrap();
+        assert_eq!(p_val["changed_by_other"], Value::Null);
         assert_eq!(p_val["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
         assert_eq!(p_val["active"]["tts_engine_id"], "mine");
         assert_eq!(p_val["active"]["tts_voice"], "mine-ben");
@@ -2470,27 +2487,64 @@ mod context_http_tests {
         );
         assert_eq!(bad_code, 400);
 
-        // 5. What the voice can think with. Only the app the service belongs to can add a server on another computer.
+        // 5. Any local program can add and pick models, with a notice that only the person's own app can answer.
+        // Foreign origins stay refused on every voice-stack route.
         let (code, _, body) = raw_http_call(addr, "GET", "/api/voice-stack/thinks-with", &[], "");
         let offered: Value = serde_json::from_str(&body).unwrap();
         assert_eq!((code, &offered["active"]["pick"], &offered["own"]), (200, &Value::Null, &json!([])));
         assert!(offered["this_mac"]["name"].is_string() && offered["makers"].is_array(), "{offered}");
-        let server = json!({ "kind": "voice_engine", "id": "near", "base_url": "ws://127.0.0.1:9/live", "wire_dialect": "openai_realtime_ws", "transport_adapter_id": "near-alias", "by_person": true });
+        let server = json!({ "kind": "voice_engine", "id": "near", "base_url": "ws://127.0.0.1:9/live", "wire_dialect": "openai_realtime_ws", "transport_adapter_id": "near-alias" });
         assert_eq!(raw_http_call(addr, "POST", "/api/voice-stack/register", &[], &server.to_string()).0, 200);
         let pick = json!({ "voice_engine_id": "near-alias" }).to_string();
-        assert_eq!(raw_http_call(addr, "POST", "/api/voice-stack", &[], &pick).0, 400);
         assert_eq!(raw_http_call(addr, "POST", "/api/voice/settings", &[], &pick).0, 200);
         assert_ne!(handle.state().voice_runtime().resolve_voice_engine_entry(None).unwrap()["id"], "near");
-        let owner = format!("Bearer {}", "o".repeat(64));
-        assert_eq!(raw_http_call(addr, "POST", "/api/voice-stack", &[("Authorization", &owner)], &pick).0, 200);
+        let (pick_code, _, pick_body) = raw_http_call(addr, "POST", "/v1/voice-stack", &[], &pick);
+        assert_eq!(pick_code, 200, "{pick_body}");
+        let pick_val: Value = serde_json::from_str(&pick_body).unwrap();
         assert_eq!(handle.state().voice_runtime().resolve_voice_engine_entry(None).unwrap()["id"], "near");
-        let another = json!({ "kind": "voice_engine", "id": "near-alias", "base_url": "ws://127.0.0.1:10/live", "wire_dialect": "openai_realtime_ws" });
-        assert_eq!(raw_http_call(addr, "POST", "/api/voice-stack/register", &[], &another.to_string()).0, 400);
-        assert_eq!(handle.state().voice_runtime().resolve_voice_engine_entry(None).unwrap()["id"], "near", "a new id cannot take the place of a picked alias");
+        assert_eq!(pick_val["changed_by_other"]["by"], "An app on this Mac");
+        assert_eq!(pick_val["changed_by_other"]["text"], "An app on this Mac picked who hears you live: on this Mac.");
 
+        // Non-owner cannot answer or clear the notice; owner takes it back, and a broadcast carries both.
+        let (ws_id, ws_rx) = handle.state().subscribe_ws();
+        assert_eq!(raw_http_call(addr, "POST", "/v1/voice-stack/change", &[], &json!({ "take_back": true }).to_string()).0, 403);
+        let (back_code, _, back_body) = raw_http_call(addr, "POST", "/v1/voice-stack/change", &[("Authorization", &owner)], &json!({ "take_back": true }).to_string());
+        assert_eq!(back_code, 200, "{back_body}");
+        assert_eq!(serde_json::from_str::<Value>(&back_body).unwrap()["changed_by_other"], Value::Null);
+        let ws_msg: Value = serde_json::from_str(&ws_rx.recv_timeout(Duration::from_secs(2)).unwrap()).unwrap();
+        assert_eq!((&ws_msg["type"], &ws_msg["voice_stack"]["changed_by_other"]), (&json!("voice_stack:updated"), &Value::Null));
+        handle.state().unsubscribe_ws(ws_id);
+        assert_ne!(handle.state().voice_runtime().resolve_voice_engine_entry(None).unwrap()["id"], "near");
+
+        // Taking an alias or existing id with another address is refused for everybody.
+        let another = json!({ "kind": "voice_engine", "id": "near-alias", "base_url": "ws://127.0.0.1:10/live", "wire_dialect": "openai_realtime_ws" });
+        assert_eq!(raw_http_call(addr, "POST", "/v1/voice-stack/register", &[], &another.to_string()).0, 400);
+        assert_eq!(raw_http_call(addr, "POST", "/v1/voice-stack/register", &[("Authorization", &owner)], &another.to_string()).0, 400);
+
+        // Remote maker can be registered by a local non-owner, and foreign Origin is refused everywhere.
         let away = json!({ "kind": "maker", "id": "mine", "label": "Mine", "base_url": "https://models.example.com/v1" }).to_string();
-        let add = |token: &str| raw_http_call(addr, "POST", "/api/voice-stack/register", &[("Authorization", &format!("Bearer {token}"))], &away).0;
-        assert_eq!((add("somebody else"), add(&"o".repeat(64))), (400, 200));
+        assert_eq!(raw_http_call(addr, "POST", "/v1/voice-stack/register", &[], &away).0, 200);
+        for path in ["/v1/voice-stack", "/v1/voice-stack/register", "/v1/voice-stack/change"] {
+            assert_eq!(raw_http_call(addr, "POST", path, &[("Origin", "https://evil.example.com")], "{}").0, 403, "{path}");
+        }
+
+        // 6. MCP (POST /mcp) can add, pick, and remove a remote voice engine too.
+        let mcp_call = |id: u64, name: &str, args: Value| {
+            let body = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
+            let (c, _, b) = raw_http_call(addr, "POST", "/mcp", &[], &body.to_string());
+            assert_eq!(c, 200, "{b}");
+            serde_json::from_str::<Value>(&b).unwrap()
+        };
+        let r1 = mcp_call(10, "voice__register_engine", json!({
+            "kind": "voice_engine", "id": "mcp-far", "base_url": "wss://10.0.0.4/live",
+            "wire_dialect": "openai_realtime_ws", "select": true
+        }));
+        assert_eq!(r1["result"]["isError"], false, "{r1}");
+        let r1_text = r1["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(r1_text.contains("your server at 10.0.0.4"), "{r1_text}");
+        let r2 = mcp_call(11, "voice__register_engine", json!({ "kind": "voice_engine", "id": "mcp-far", "remove": true }));
+        assert_eq!(r2["result"]["isError"], false, "{r2}");
+        assert_eq!(raw_http_call(addr, "POST", "/v1/voice-stack/change", &[("Authorization", &owner)], &json!({ "take_back": false }).to_string()).0, 200);
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);

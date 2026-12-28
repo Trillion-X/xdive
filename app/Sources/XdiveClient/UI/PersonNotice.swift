@@ -4,16 +4,23 @@ import SwiftUI
 public struct PersonNotice: Equatable {
     public let text: String
     public let button: String
+    public let close: String
     let shown: Double
     let press: () -> Void
-    public static func == (a: Self, b: Self) -> Bool { a.text == b.text && a.button == b.button && a.shown == b.shown }
+    let dismiss: () -> Void
+    public static func == (a: Self, b: Self) -> Bool { a.text == b.text && a.button == b.button && a.close == b.close && a.shown == b.shown }
 }
 
 extension BuddyModel {
-    public func tell(_ text: String, button: String, press: @escaping () -> Void) {
-        notice = PersonNotice(text: text, button: button, shown: clock(), press: press)
+    public func tell(_ text: String, button: String, close: String = "Not now", dismiss: @escaping () -> Void = {}, press: @escaping () -> Void) {
+        notice = PersonNotice(text: text, button: button, close: close, shown: clock(), press: press, dismiss: dismiss)
         cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
         Announcer.shared.announce(text, high: true)
+    }
+
+    /// Clears a notice that was already answered elsewhere, without running its callbacks.
+    public func clearNotice(ifText text: String) {
+        if notice?.text == text { notice = nil }
     }
 
     /// Like an approval: only the person's own press counts, and never one that was already on its way.
@@ -23,8 +30,12 @@ extension BuddyModel {
             onLog?("notice \"\(told.button)\": press ignored: \(why)")
             return
         }
+        if !pressed, let why = injectedReason() {
+            onLog?("notice \"\(told.close)\": close ignored: \(why)")
+            return
+        }
         notice = nil
-        if pressed { told.press() }
+        if pressed { told.press() } else { told.dismiss() }
     }
 }
 

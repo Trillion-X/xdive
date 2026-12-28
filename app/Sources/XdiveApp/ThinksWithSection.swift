@@ -165,6 +165,7 @@ struct ThinksWithSection: View {
         .task { await load() }
         // A key was saved, so the service started again with it.
         .onChange(of: state.status) { _, now in if now == .connected { Task { await load() } } }
+        .onChange(of: store.snapshot?.generation) { _, _ in Task { await store.refreshThinkers() } }
     }
 
     private func load() async {

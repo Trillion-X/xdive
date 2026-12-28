@@ -89,11 +89,21 @@ struct VoiceStackSnapshot: Decodable, Equatable {
         var thinks_with: ThinksWith.Picked?
     }
 
+    struct ExternalChange: Decodable, Equatable {
+        var by: String
+        var parts: [String]
+        var places: [String: String]?
+        var text: String
+    }
+
+    var generation: Int?
     var voice_engines, stt_engines, tts_engines: [VoiceEngine]?
     var ai_interruption_modes: [InterruptionMode]?
     var active: Active
     /// What goes somewhere with what is picked now, and to whom.
     var goes_to: Disclosure.GoesTo?
+    /// An unanswered change made by an AI or another app on this Mac.
+    var changed_by_other: ExternalChange?
 
     func engines(_ part: VoicePart) -> [VoiceEngine] {
         switch part {
@@ -133,6 +143,7 @@ final class VoiceStackStore: ObservableObject {
                     onGoesTo(goesTo)
                 }
             }
+            onChangedByOther?(snapshot?.changed_by_other)
         }
     }
     @Published private(set) var thinkers: ThinksWith?
@@ -143,6 +154,7 @@ final class VoiceStackStore: ObservableObject {
     /// Told after every answer: whatever changes here can change who gets something.
     var onGoesTo: (Disclosure.GoesTo) -> Void = { _ in }
     var onLiveChange: ((Disclosure.GoesTo) -> Void)?
+    var onChangedByOther: ((VoiceStackSnapshot.ExternalChange?) -> Void)?
     private var lastChange: Task<String?, Never>?
     private var revision = 0
     private let daemonBaseURL: URL?
@@ -202,6 +214,17 @@ final class VoiceStackStore: ObservableObject {
             thinkers = now
             return
         }
+    }
+
+    func apply(_ now: VoiceStackSnapshot) {
+        revision += 1
+        snapshot = now
+    }
+
+    /// Takes back or keeps an unanswered change made by an AI or another app.
+    @discardableResult
+    func answerExternalChange(takeBack: Bool) async -> String? {
+        await change("change", ["take_back": takeBack])
     }
 
     /// Nil goes back to what the service does by itself. What went wrong comes back.

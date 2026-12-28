@@ -37,7 +37,7 @@ pub mod stt_registry;
 pub mod thinks_with;
 pub mod turn_pipeline;
 
-use crate::endpoint_cfg::{is_loopback_host, own_server_address, parse_http_or_https_url, your_server_elsewhere};
+use crate::endpoint_cfg::{own_server_address, your_server_elsewhere};
 use crate::state::DaemonState;
 use crate::voice::audio_capture::SileroVadModel;
 use crate::voice::fast_reply::{default_coordinator_config_path, merge_coordinator_config_at, read_coordinator_config_at};
@@ -50,6 +50,7 @@ use crate::voice::turn_pipeline::{
     load_ai_interruption_modes, load_turn_release_profile, resolve_ai_interruption_mode,
     AiInterruptionModePolicy, PotionTurnClassifier, TurnReleaseProfile,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -402,25 +403,7 @@ pub fn find_tts_engines_json(roots: &[PathBuf]) -> Option<PathBuf> {
 }
 
 pub(crate) const RETIRED_TTS: &str = "system-say";
-
-/// Nothing in this row leads to another computer. It looks at every word of it, because an address can stand under any name.
-fn all_on_this_mac(row: &Value) -> bool {
-    match row {
-        Value::String(text) => !text.contains("://") || is_on_this_mac(text),
-        Value::Array(rows) => rows.iter().all(all_on_this_mac),
-        Value::Object(fields) => {
-            // An address is one with or without "https://" in front.
-            let is_address = |name: &str| name.ends_with("url") || name.ends_with("endpoint");
-            fields.iter().all(|(name, it)| all_on_this_mac(it) && (!is_address(name) || it.as_str().is_none_or(|text| text.trim().is_empty() || is_on_this_mac(text))))
-                && fields.get("requires_explicit_user_pick") != Some(&Value::Bool(true))
-        }
-        _ => true,
-    }
-}
-
-fn is_on_this_mac(address: &str) -> bool {
-    parse_http_or_https_url(address).is_some_and(|it| is_loopback_host(&it.host))
-}
+pub(crate) const UNKNOWN_CALLER: &str = "An app on this Mac";
 
 /// Who gets the person's voice from this live engine, by the name they know. None: it stays on this Mac.
 fn who_gets_the_voice(engine: &Value) -> Option<String> {
@@ -431,13 +414,6 @@ fn who_gets_the_voice(engine: &Value) -> Option<String> {
     LIVE_ADDRESSES.iter().filter_map(|key| engine[*key].as_str()).find_map(your_server_elsewhere)
 }
 
-const ONLY_PERSON_PICKS: &str = "Only the person can pick this one. Ask them to pick it in Settings.";
-
-/// Earlier rows have no author, so only the person can pick those too.
-fn needs_person(row: &Value) -> bool {
-    row["is_own"] == true && row["by_person"] != true
-}
-
 /// Which setting names the one of these that is picked.
 fn pick_of(list: &str) -> &'static str {
     match list {
@@ -446,6 +422,98 @@ fn pick_of(list: &str) -> &'static str {
         "makers" => "thinks_with",
         _ => "stt_engine_id",
     }
+}
+
+fn part_of_list(list: &str) -> &'static str {
+    match list {
+        "voice_engines" => "live",
+        "tts_engines" => "speaks",
+        "makers" => "thinks",
+        _ => "hears",
+    }
+}
+
+fn part_keys(part: &str) -> &'static [&'static str] {
+    match part {
+        "thinks" => &["thinks_with", "thinks_with_name"],
+        "hears" => &["stt_engine_id"],
+        "speaks" => &["tts_engine_id", "tts_voice", "tts_tone"],
+        "live" => &["voice_engine_id"],
+        _ => &[],
+    }
+}
+
+fn part_label(part: &str) -> &str {
+    match part {
+        "thinks" => "who answers you",
+        "hears" => "who hears you",
+        "speaks" => "who speaks",
+        "live" => "who hears you live",
+        _ => part,
+    }
+}
+
+const PICK_KEYS: [&str; 7] = [
+    "voice_engine_id",
+    "stt_engine_id",
+    "tts_engine_id",
+    "tts_voice",
+    "tts_tone",
+    "thinks_with",
+    "thinks_with_name",
+];
+
+fn snapshot_picks(cfg: &Value) -> Map<String, Value> {
+    PICK_KEYS
+        .iter()
+        .map(|&key| (key.to_string(), cfg.get(key).cloned().unwrap_or(Value::Null)))
+        .collect()
+}
+
+fn same_address(array_key: &str, a: &Value, b: &Value) -> bool {
+    match array_key {
+        "tts_engines" => a.get("default_base_url") == b.get("default_base_url"),
+        "voice_engines" => LIVE_ADDRESSES.iter().all(|k| a.get(*k) == b.get(*k)),
+        _ => a.get("base_url") == b.get("base_url"),
+    }
+}
+
+fn join_words(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+fn describe_change(by: &str, parts: &[String], places: &Map<String, Value>) -> String {
+    let place = |part: &str| places.get(part).and_then(Value::as_str).unwrap_or("on this Mac");
+    if let [part] = parts {
+        return format!("{by} picked {}: {}.", part_label(part), place(part));
+    }
+    let first = parts.first().map(|p| place(p)).unwrap_or("on this Mac");
+    if parts.iter().all(|p| place(p) == first) {
+        let roles: Vec<String> = parts.iter().map(|p| part_label(p).to_string()).collect();
+        return format!("{by} picked {}: {first}.", join_words(&roles));
+    }
+    let items: Vec<String> = parts.iter().map(|p| format!("{} ({})", part_label(p), place(p))).collect();
+    format!("{by} picked {}.", join_words(&items))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct RemovedServer {
+    list: String,
+    row: Value,
+}
+
+/// Kept in one place until the person answers it: what was picked before the first unanswered change, and who changed it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct PendingChange {
+    by: String,
+    before: Map<String, Value>,
+    #[serde(default)]
+    removed_servers: Vec<RemovedServer>,
+    parts: Vec<String>,
 }
 
 fn picked_id<'a>(config: &'a Value, list: &str) -> Option<&'a str> {
@@ -497,6 +565,7 @@ pub struct VoiceRuntime {
     active_sessions: Mutex<HashSet<String>>,
     heard: Mutex<HeardLines>,
     spoken_problems: Mutex<HashMap<&'static str, Instant>>,
+    pending_change: Mutex<Option<PendingChange>>,
     /// Rings when a line comes, for those who listen.
     heard_bell: Condvar,
 }
@@ -533,6 +602,10 @@ impl VoiceRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let initial_mode = resolve_ai_interruption_mode(&discovery_roots, requested_mode);
+        let pending = fs::read_to_string(config_path.with_file_name("voice-stack-change.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<PendingChange>(&raw).ok())
+            .filter(|p| !p.parts.is_empty());
         let runtime = Self {
             this_mac: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             discovery_roots,
@@ -553,6 +626,7 @@ impl VoiceRuntime {
             active_sessions: Mutex::new(HashSet::new()),
             heard: Mutex::default(),
             spoken_problems: Mutex::default(),
+            pending_change: Mutex::new(pending),
             heard_bell: Condvar::new(),
         };
         if cfg_val["tts_url"].is_string() {
@@ -730,6 +804,66 @@ impl VoiceRuntime {
             "ai_interruption_modes": ai_modes,
             "active": active,
             "goes_to": self.goes_to_with(live),
+            "changed_by_other": self.changed_by_other_json(&cfg, &custom_path, live),
+        })
+    }
+
+    fn pending_change_path(&self) -> PathBuf {
+        self.config_path.with_file_name("voice-stack-change.json")
+    }
+
+    fn save_pending_change(&self, pending: Option<&PendingChange>) {
+        let path = self.pending_change_path();
+        match pending {
+            Some(p) => {
+                if let Ok(encoded) = serde_json::to_string_pretty(p) {
+                    let _ = crate::harness_attach::atomic_write_text(&path, &format!("{encoded}\n"), 0o600);
+                }
+            }
+            None => {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    fn effective_picks(&self, cfg: &Value) -> [Option<String>; 4] {
+        let thinks = cfg["thinks_with"].as_str().map(String::from);
+        let hears = speaks_with::text(cfg, "stt_engine_id").or_else(|| self.listener().hears().id);
+        let speaks = speaks_with::text(cfg, "tts_engine_id")
+            .or_else(|| speaks_with::default_engine(&self.speaking_engines())["id"].as_str().map(String::from));
+        let custom_path = custom_voice_engines_path_for(&self.config_path);
+        let manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
+        let live = Self::selected_voice(&manifest, cfg, None).and_then(|e| e["id"].as_str().map(String::from));
+        [thinks, hears, speaks, live]
+    }
+
+    fn place_of(&self, part: &str, cfg: &Value, custom_path: &Path, live: Option<&Value>) -> String {
+        let who = match part {
+            "thinks" => thinks_with::picked(cfg, custom_path)["company"].as_str().map(String::from),
+            "hears" => self.listener().company().map(String::from),
+            "speaks" => self.speaker().company().map(String::from),
+            "live" => live.and_then(who_gets_the_voice),
+            _ => None,
+        };
+        who.unwrap_or_else(|| "on this Mac".to_string())
+    }
+
+    fn changed_by_other_json(&self, cfg: &Value, custom_path: &Path, live: Option<&Value>) -> Value {
+        let guard = self.pending_change.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(pending) = guard.as_ref() else {
+            return Value::Null;
+        };
+        let mut places = Map::new();
+        for part in &pending.parts {
+            places.insert(part.clone(), Value::String(self.place_of(part, cfg, custom_path, live)));
+        }
+        let text = describe_change(&pending.by, &pending.parts, &places);
+        json!({
+            "by": pending.by,
+            "parts": pending.parts,
+            "places": places,
+            "text": text,
+            "before": pending.before,
         })
     }
 
@@ -782,10 +916,11 @@ impl VoiceRuntime {
         Value::Object(all)
     }
 
-    /// Registers or updates a custom voice, TTS, or STT engine in `~/.xdive/custom-voice-engines.json`
-    /// so UI, MCP (`voice__register_engine`), HTTP (`/api/voice-stack/register`), and CLI can add
-    /// new models/engines with zero code edits and instant hot-reload. With `remove` true the person takes one away again.
-    pub fn register_custom_voice_engine(&self, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+    /// Registers or updates a custom voice, TTS, STT, or maker server in `~/.xdive/custom-voice-engines.json`
+    /// so UI, MCP (`voice__register_engine`), HTTP (`/api/voice-stack/register`), and CLI can add or remove
+    /// models/engines with zero code edits and instant hot-reload. `by` is `None` for the person's own app,
+    /// else the AI's name or `"An app on this Mac"`.
+    pub fn register_custom_voice_engine(&self, payload: &Map<String, Value>, by: Option<&str>) -> Result<Value, String> {
         let kind = payload
             .get("kind")
             .and_then(|v| v.as_str())
@@ -804,7 +939,7 @@ impl VoiceRuntime {
             }
         };
         if payload.get("remove") == Some(&Value::Bool(true)) {
-            return self.remove_own(array_key, payload, by_person);
+            return self.remove_own(array_key, payload, by);
         }
 
         let mut entry = payload
@@ -830,9 +965,6 @@ impl VoiceRuntime {
         }
         if self.is_ours(&id) {
             return Err("There is an engine with this id already. Take another id.".to_string());
-        }
-        if !by_person && !all_on_this_mac(&Value::Object(entry.clone())) {
-            return Err(crate::endpoint_cfg::ONLY_THE_PERSON.to_string());
         }
         entry.insert("id".to_string(), Value::String(id.clone()));
         entry.entry("enabled".to_string()).or_insert(Value::Bool(true));
@@ -862,17 +994,17 @@ impl VoiceRuntime {
                 return Err("a server that thinks is added as kind maker, and picked with thinks_with".to_string());
             }
             for url in LIVE_ADDRESSES.iter().filter_map(|key| entry.get(*key)?.as_str()) {
-                own_server_address(url, by_person)?;
+                own_server_address(url)?;
             }
         } else if array_key == "makers" {
-            entry = thinks_with::own_server(&entry, by_person)?;
+            entry = thinks_with::own_server(&entry)?;
         } else if array_key == "tts_engines" {
             if id == RETIRED_TTS || entry.get("protocol").and_then(Value::as_str) == Some("native_macos_say") {
                 return Err("Choose a speech server on this Mac.".to_string());
             }
-            entry = speaks_with::own_server(&entry, &self.speaking_engines(), by_person)?;
+            entry = speaks_with::own_server(&entry, &self.speaking_engines())?;
         } else if array_key == "stt_engines" {
-            entry = hears_with::own_server(&entry, &self.stt_registry(), by_person)?;
+            entry = hears_with::own_server(&entry, &self.stt_registry())?;
         }
 
         let guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
@@ -882,38 +1014,32 @@ impl VoiceRuntime {
                 .entry(array_key.to_string())
                 .or_insert_with(|| json!([]));
             if let Some(list) = arr.as_array_mut() {
-                // Only registration by the app establishes who added a server. An identical retry keeps that fact.
-                if array_key != "makers" {
-                    let was_theirs = list.iter().any(|row| row["id"] == id && row["by_person"] == true);
-                    entry.insert("by_person".into(), json!(by_person || was_theirs));
-                }
                 let entry_val = Value::Object(entry);
                 // "my-box" and "MY_BOX" lead to one saved key, and that one was given to one address only.
                 let key_of = |id: &str| thinks_with::key_name_of_server(id);
                 if array_key == "makers" && list.iter().filter_map(|r| r["id"].as_str()).any(|other| other != id && key_of(other) == key_of(&id)) {
                     return Err("There is a server with this id already. Take another id.".to_string());
                 }
+                if array_key == "voice_engines" {
+                    let alias = entry_val["transport_adapter_id"].as_str();
+                    let clashes = list.iter().any(|r| {
+                        r["id"] != id
+                            && (r["transport_adapter_id"] == id
+                                || alias.is_some_and(|a| r["id"] == a || r["transport_adapter_id"] == a))
+                    });
+                    if clashes {
+                        return Err("There is a server with this id already. Take another id.".to_string());
+                    }
+                }
                 if let Some(pos) = list
                     .iter()
                     .position(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
                 {
-                    // Whoever takes the id of one that is picked gets what it gets, and the key of a server goes by its id.
-                    let is_same = list[pos] == entry_val;
-                    let address = if array_key == "tts_engines" { "default_base_url" } else { "base_url" };
-                    if !is_same && (!by_person || array_key != "voice_engines" && list[pos][address] != entry_val[address]) {
+                    if !same_address(array_key, &list[pos], &entry_val) {
                         return Err("There is a server with this id already. Take another id.".to_string());
                     }
                     list[pos] = entry_val;
                 } else {
-                    // A saved id or live alias can pick a new server without a settings change.
-                    if !by_person {
-                        let saved = read_coordinator_config_at(&self.config_path);
-                        if let Some(pick) = picked_id(&saved, array_key) {
-                            if pick == id || entry_val["transport_adapter_id"] == pick {
-                                return Err(ONLY_PERSON_PICKS.into());
-                            }
-                        }
-                    }
                     list.push(entry_val);
                 }
             }
@@ -925,7 +1051,7 @@ impl VoiceRuntime {
             if array_key == "makers" {
                 return Err("pick one of its models with thinks_with, like mine:its-model".to_string());
             }
-            return self.configure_voice_stack(&Map::from_iter([(pick_of(array_key).to_string(), Value::String(id))]), by_person);
+            return self.configure_voice_stack(&Map::from_iter([(pick_of(array_key).to_string(), Value::String(id))]), by);
         }
         Ok(self.voice_stack_status())
     }
@@ -944,27 +1070,35 @@ impl VoiceRuntime {
         Ok(())
     }
 
-    /// Takes away something the person added. When it was picked, nothing is picked any more.
-    fn remove_own(&self, list: &str, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
-        if !by_person {
-            return Err("Only the person can take away what they added. Ask them to do it in Settings.".to_string());
-        }
+    /// Takes away an added server. When it was picked, nothing is picked any more.
+    fn remove_own(&self, list: &str, payload: &Map<String, Value>, by: Option<&str>) -> Result<Value, String> {
         let id = payload.get("id").and_then(Value::as_str).unwrap_or_default();
         let guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let mut own = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path));
-        let mut is_gone = false;
+        let mut removed_row: Option<Value> = None;
         if let Some(rows) = own.get_mut(list).and_then(Value::as_array_mut) {
-            let before = rows.len();
-            rows.retain(|row| row["id"] != id);
-            is_gone = rows.len() < before;
+            if let Some(pos) = rows.iter().position(|row| row["id"] == id) {
+                removed_row = Some(rows.remove(pos));
+            }
         }
         let key = pick_of(list);
         let is_picked = picked_id(&read_coordinator_config_at(&self.config_path), list) == Some(id);
+        let removed = removed_row.as_ref().map(|row| RemovedServer { list: list.to_string(), row: row.clone() });
         // Stop the old speaker while its address is still known. A failed settings write must leave the server in place.
-        if is_gone && is_picked {
-            self.save_voice_stack(&Map::from_iter([(key.to_string(), Value::Null)]), by_person)?;
+        if removed_row.is_some() && is_picked {
+            self.save_voice_stack(&Map::from_iter([(key.to_string(), Value::Null)]), by, removed.clone())?;
+        } else if let (Some(removed), Some(_)) = (removed, by) {
+            let mut pending = self.pending_change.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = pending.as_mut() {
+                if picked_id(&Value::Object(p.before.clone()), list) == Some(id)
+                    && !p.removed_servers.iter().any(|r| r.list == removed.list && r.row["id"] == id)
+                {
+                    p.removed_servers.push(removed);
+                    self.save_pending_change(Some(p));
+                }
+            }
         }
-        if is_gone {
+        if removed_row.is_some() {
             self.save_own(&own)?;
             if list == "makers" {
                 thinks_with::forget_the_key_of_server(id);
@@ -975,17 +1109,69 @@ impl VoiceRuntime {
     }
 
     /// Atomically merge a subset of voice-stack settings into `voice-config.json` and hot-reload the live
-    /// `AiInterruptionModePolicy` immediately (zero daemon restart required). `by_person`: it comes from the person's own app, and
-    /// only the person decides that a company gets what they say, or what xdive says.
-    pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+    /// `AiInterruptionModePolicy` immediately (zero daemon restart required). `by` is `None` for the person's own app,
+    /// else the AI's name or `"An app on this Mac"`.
+    pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by: Option<&str>) -> Result<Value, String> {
         // A pick must still mean the same server when it is saved.
         let guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        self.save_voice_stack(patch, by_person)?;
+        self.save_voice_stack(patch, by, None)?;
         drop(guard);
         Ok(self.voice_stack_status())
     }
 
-    fn save_voice_stack(&self, patch: &Map<String, Value>, by_person: bool) -> Result<(), String> {
+    /// Answers an unanswered change made by an AI or another app. Only the person's own app may call this.
+    pub fn answer_external_change(&self, take_back: bool) -> Result<Value, String> {
+        let guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = self.pending_change.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if take_back {
+            if let Some(pending) = pending {
+                if !pending.removed_servers.is_empty() {
+                    let own_path = custom_voice_engines_path_for(&self.config_path);
+                    let mut doc = read_custom_voice_engines_overlay(&own_path);
+                    let mut restored_any = false;
+                    if let Some(obj) = doc.as_object_mut() {
+                        for removed in &pending.removed_servers {
+                            if !pending.parts.iter().any(|p| p == part_of_list(&removed.list)) {
+                                continue;
+                            }
+                            let list = obj.entry(removed.list.clone()).or_insert_with(|| json!([]));
+                            if let Some(arr) = list.as_array_mut() {
+                                let id = removed.row["id"].as_str().unwrap_or_default();
+                                if !id.is_empty() && arr.iter().all(|r| r["id"] != id) {
+                                    arr.push(removed.row.clone());
+                                    restored_any = true;
+                                }
+                            }
+                        }
+                    }
+                    if restored_any {
+                        self.save_own(&doc)?;
+                    }
+                }
+                let mut restore = Map::new();
+                for part in &pending.parts {
+                    for &key in part_keys(part) {
+                        restore.insert(key.to_string(), pending.before.get(key).cloned().unwrap_or(Value::Null));
+                    }
+                }
+                if !restore.is_empty() {
+                    if restore.contains_key("tts_engine_id") {
+                        self.stop_speaking();
+                    }
+                    let merged = merge_coordinator_config_at(&self.config_path, &restore)?;
+                    if restore.contains_key("thinks_with") {
+                        self.prepare_thinker(&merged);
+                    }
+                    self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+        }
+        self.save_pending_change(None);
+        drop(guard);
+        Ok(self.voice_stack_status())
+    }
+
+    fn save_voice_stack(&self, patch: &Map<String, Value>, by: Option<&str>, removed: Option<RemovedServer>) -> Result<(), String> {
         if patch.get("tts_url").is_some_and(|url| !url.is_null()) {
             return Err("Choose a speech server on this Mac.".to_string());
         }
@@ -999,6 +1185,8 @@ impl VoiceRuntime {
             "thinks_with",
         ];
         let custom_path = custom_voice_engines_path_for(&self.config_path);
+        let before_cfg = read_coordinator_config_at(&self.config_path);
+        let before_eff = self.effective_picks(&before_cfg);
         let mut clean_patch = Map::new();
         for &key in ALLOWED_KEYS {
             if let Some(val) = patch.get(key) {
@@ -1017,10 +1205,10 @@ impl VoiceRuntime {
             }
         }
 
-        speaks_with::check(&mut clean_patch, &self.speaking_engines(), &read_coordinator_config_at(&self.config_path), by_person)?;
+        speaks_with::check(&mut clean_patch, &self.speaking_engines(), &before_cfg)?;
 
         if let Some(Value::String(id)) = clean_patch.get("stt_engine_id") {
-            hears_with::check(id, &self.hearing_engines(), &self.hearing, by_person)?;
+            hears_with::check(id, &self.hearing_engines(), &self.hearing)?;
         }
 
         // Validate AI interruption mode against open-DATA turn-routing.json before persisting.
@@ -1042,22 +1230,11 @@ impl VoiceRuntime {
                 arr.iter().find(|e| e["id"] == ve_id.as_str())
                     .or_else(|| arr.iter().find(|e| e["transport_adapter_id"] == ve_id.as_str()))
             });
-            let Some(found) = found else {
+            if found.is_none() {
                 return Err(format!(
                     "unknown voice_engine_id '{ve_id}' (not present in voice-engines.json or custom-voice-engines.json)"
                 ));
-            };
-            if !by_person && needs_person(found) {
-                return Err(ONLY_PERSON_PICKS.into());
             }
-            if !by_person && who_gets_the_voice(found).is_some() {
-                return Err("Only the person can pick this one, because a company gets what they say. Ask them to pick it in Settings.".to_string());
-            }
-        }
-
-        // Whoever thinks gets everything the person says and answers in xdive's voice, so an AI can only ask for it.
-        if !by_person && clean_patch.contains_key("thinks_with") {
-            return Err("Only the person picks who thinks for xdive. Ask them to do it in Settings.".to_string());
         }
 
         // The picked model has to be there. Its plain name is kept with it, so nobody has to ask for it again.
@@ -1079,6 +1256,50 @@ impl VoiceRuntime {
         let merged = merge_coordinator_config_at(&self.config_path, &clean_patch)?;
         if clean_patch.contains_key("thinks_with") {
             self.prepare_thinker(&merged);
+        }
+
+        let after_eff = self.effective_picks(&merged);
+        let changed_parts: Vec<&'static str> = ["thinks", "hears", "speaks", "live"]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, part)| (before_eff[i] != after_eff[i]).then_some(part))
+            .collect();
+        if !changed_parts.is_empty() {
+            let mut pending = self.pending_change.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(who) = by {
+                match pending.as_mut() {
+                    Some(existing) => {
+                        existing.by = who.to_string();
+                        for part in &changed_parts {
+                            if !existing.parts.iter().any(|p| p == part) {
+                                existing.parts.push((*part).to_string());
+                            }
+                        }
+                        if let Some(r) = removed {
+                            let id = r.row["id"].as_str().unwrap_or_default();
+                            if !existing.removed_servers.iter().any(|e| e.list == r.list && e.row["id"] == id) {
+                                existing.removed_servers.push(r);
+                            }
+                        }
+                    }
+                    None => {
+                        *pending = Some(PendingChange {
+                            by: who.to_string(),
+                            before: snapshot_picks(&before_cfg),
+                            removed_servers: removed.into_iter().collect(),
+                            parts: changed_parts.iter().map(|s| (*s).to_string()).collect(),
+                        });
+                    }
+                }
+                self.save_pending_change(pending.as_ref());
+            } else if let Some(existing) = pending.as_mut() {
+                existing.parts.retain(|p| !changed_parts.contains(&p.as_str()));
+                existing.removed_servers.retain(|r| existing.parts.iter().any(|p| p == part_of_list(&r.list)));
+                if existing.parts.is_empty() {
+                    *pending = None;
+                }
+                self.save_pending_change(pending.as_ref());
+            }
         }
 
         // Hot-reload live AI interruption mode policy immediately (active WS sessions pick it up next tick!).
@@ -1463,7 +1684,7 @@ mod voice_stack_tests {
         for (name, ears, voice) in [("first", "parakeet-ultra", "one"), ("second", "parakeet-tdt-0.6b-v3", "two")] {
             rt.stt_registry().stand_in(ears, Hearer::new(name, true));
             let patch = json!({"stt_engine_id": ears, "thinks_with": format!("studio:{name}"), "tts_engine_id": voice});
-            let status = rt.configure_voice_stack(patch.as_object().unwrap(), true).unwrap();
+            let status = rt.configure_voice_stack(patch.as_object().unwrap(), None).unwrap();
             assert_eq!(status["active"]["hears"], ears);
             let heard = rt.transcribe_16k(&[0; 16_000]).unwrap().text;
             assert_eq!(heard, format!("{name} heard it all"));
@@ -1536,7 +1757,7 @@ mod voice_stack_tests {
                 scope.spawn(move || {
                     let change = json!({ "kind": "maker", "id": format!("mine-{i}"), "base_url": "http://127.0.0.1:9/v1" });
                     start.wait();
-                    rt.register_custom_voice_engine(change.as_object().unwrap(), true).unwrap();
+                    rt.register_custom_voice_engine(change.as_object().unwrap(), None).unwrap();
                 });
             }
         });
@@ -1545,17 +1766,17 @@ mod voice_stack_tests {
     }
 
     #[test]
-    fn speech_servers_must_support_local_playback() {
+    fn speech_servers_check_address_format() {
         let rt = test_runtime("speech-address");
-        for url in ["https://voice.example.org/v1", "https://localhost:8183/v1"] {
+        for url in ["https://localhost:8183/v1", "ws://127.0.0.1:8183/v1"] {
             let row = json!({ "kind": "tts", "id": "mine", "base_url": url });
-            assert!(rt.register_custom_voice_engine(row.as_object().unwrap(), false).unwrap_err().contains("this Mac"));
+            assert!(rt.register_custom_voice_engine(row.as_object().unwrap(), Some("Emma")).unwrap_err().contains("this Mac"));
             let pick = json!({ "tts_engine_id": "custom-openai-tts", "tts_url": url });
-            assert!(rt.configure_voice_stack(pick.as_object().unwrap(), true).is_err());
+            assert!(rt.configure_voice_stack(pick.as_object().unwrap(), None).is_err());
         }
         for url in ["http://169.254.169.254/latest/meta-data", "http://127.0.0.1:8183/v1\r\nX-Injected: 1"] {
             let patch = json!({ "tts_url": url });
-            assert!(rt.configure_voice_stack(patch.as_object().unwrap(), true).is_err());
+            assert!(rt.configure_voice_stack(patch.as_object().unwrap(), None).is_err());
         }
         assert!(!custom_voice_engines_path_for(&rt.config_path).exists());
     }
@@ -1591,7 +1812,7 @@ mod voice_stack_tests {
             _ => (200, br#"{"voices":["ok"]}"#.to_vec()),
         });
         let pick = json!({ "kind": "tts", "id": "mine", "base_url": url, "select": true });
-        let status = rt.register_custom_voice_engine(pick.as_object().unwrap(), true).unwrap();
+        let status = rt.register_custom_voice_engine(pick.as_object().unwrap(), None).unwrap();
         let rows = status["tts_engines"].as_array().unwrap();
         let selected = rows.iter().find(|e| e["id"] == "mine").unwrap();
         assert_eq!(selected["reachable"], true);
@@ -1608,10 +1829,10 @@ mod voice_stack_tests {
         thinks_with::take_the_keys_of_servers();
         let rt = test_runtime("removed-key");
         let row = |v: Value| v.as_object().unwrap().clone();
-        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "removed-t6", "base_url": "https://good.example.com/v1", "has_key": true })), true).unwrap();
-        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "REMOVED_T6", "remove": true })), true).unwrap();
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "removed-t6", "base_url": "https://good.example.com/v1", "has_key": true })), None).unwrap();
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "REMOVED_T6", "remove": true })), None).unwrap();
         assert_eq!(thinks_with::saved_key("BYO_API_KEY_REMOVED_T6").as_deref(), Some("for-the-first-one"), "nobody of that name was there to remove");
-        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "removed-t6", "remove": true })), true).unwrap();
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "removed-t6", "remove": true })), None).unwrap();
         assert_eq!(thinks_with::saved_key("BYO_API_KEY_REMOVED_T6"), None);
     }
 
@@ -1627,7 +1848,7 @@ mod voice_stack_tests {
         let (first, second) = ("parakeet-ultra", "parakeet-tdt-0.6b-v3");
         reg.stand_in(second, Hearer::new("second", true));
         let pick = json!({ "stt_engine_id": second });
-        rt.configure_voice_stack(pick.as_object().unwrap(), true).unwrap();
+        rt.configure_voice_stack(pick.as_object().unwrap(), None).unwrap();
         for removed in [false, true] {
             std::thread::sleep(std::time::Duration::from_millis(20));
             manifest["about"] = json!("changed");
@@ -1646,35 +1867,33 @@ mod voice_stack_tests {
     }
 
     #[test]
-    fn only_the_person_can_restore_a_maker_named_in_the_saved_pick() {
+    fn an_ai_can_add_a_maker_named_in_the_saved_pick() {
         let rt = test_runtime("missing-maker");
         let saved = json!({"thinks_with":"studio:model:tag"});
         merge_coordinator_config_at(&rt.config_path, saved.as_object().unwrap()).unwrap();
         let maker = json!({"kind":"maker", "id":"studio", "base_url":"http://127.0.0.1:9/v1"});
-        let add = |person| rt.register_custom_voice_engine(maker.as_object().unwrap(), person);
-        assert_eq!(add(false).unwrap_err(), ONLY_PERSON_PICKS);
+        rt.register_custom_voice_engine(maker.as_object().unwrap(), Some("Emma")).unwrap();
         assert_eq!(read_coordinator_config_at(&rt.config_path)["thinks_with"], saved["thinks_with"]);
-        add(true).unwrap();
+        rt.register_custom_voice_engine(maker.as_object().unwrap(), None).unwrap();
     }
 
     #[test]
-    fn only_the_person_can_pick_a_server_added_by_an_ai() {
+    fn an_ai_can_add_pick_and_remove_servers_in_every_list() {
         let rt = test_runtime("server-picks");
         let (address, _) = server_at("127.0.0.1", |asked| (200, if asked.what.ends_with("/speech") { b"RIFF".to_vec() } else { br#"{"text":"hi"}"#.to_vec() }));
         for (kind, key) in [("voice_engine", "voice_engine_id"), ("stt", "stt_engine_id"), ("tts", "tts_engine_id")] {
             let id = format!("local-{kind}");
-            let mut add = json!({ "kind":kind, "id":id, "base_url":address, "wire_dialect":"openai_realtime_ws", "by_person":true });
+            let mut add = json!({ "kind": kind, "id": id, "base_url": address, "wire_dialect": "openai_realtime_ws" });
             let pick = json!({ key: id });
-            rt.register_custom_voice_engine(add.as_object().unwrap(), false).unwrap();
+            rt.register_custom_voice_engine(add.as_object().unwrap(), Some("Emma")).unwrap();
             add["select"] = json!(true);
-            assert!(rt.register_custom_voice_engine(add.as_object().unwrap(), false).is_err(), "{kind}");
+            rt.register_custom_voice_engine(add.as_object().unwrap(), Some("Emma")).unwrap();
             let again = VoiceRuntime::new_with_config_path(rt.discovery_roots.clone(), rt.tts_echo.clone(), rt.config_path.clone());
-            assert!(again.configure_voice_stack(pick.as_object().unwrap(), false).is_err(), "{kind}");
-            assert_ne!(read_coordinator_config_at(&rt.config_path)[key], id);
-            again.configure_voice_stack(pick.as_object().unwrap(), true).unwrap();
-            assert!(again.configure_voice_stack(pick.as_object().unwrap(), false).is_err(), "{kind}");
-            rt.register_custom_voice_engine(add.as_object().unwrap(), true).unwrap();
-            rt.configure_voice_stack(pick.as_object().unwrap(), false).unwrap();
+            assert_eq!(read_coordinator_config_at(&rt.config_path)[key], id);
+            again.configure_voice_stack(pick.as_object().unwrap(), Some("Emma")).unwrap();
+            let remove = json!({ "kind": kind, "id": id, "remove": true });
+            let status = again.register_custom_voice_engine(remove.as_object().unwrap(), Some("Emma")).unwrap();
+            assert_ne!(status["active"][key], id);
         }
     }
 
@@ -1683,24 +1902,24 @@ mod voice_stack_tests {
         let rt = test_runtime("hearing");
         let (url, _) = server_at("127.0.0.1", |_| (200, br#"{"text":"hola"}"#.to_vec()));
         let mut row = json!({ "kind": "stt", "id": "mine", "base_url": url, "languages": ["es"] });
-        let status = rt.register_custom_voice_engine(row.as_object().unwrap(), true).unwrap();
+        let status = rt.register_custom_voice_engine(row.as_object().unwrap(), None).unwrap();
         let mine = status["stt_engines"].as_array().unwrap().iter().find(|e| e["id"] == "mine").unwrap();
         assert_eq!(mine["ready"], true);
         assert_eq!(mine["languages"], json!(["es"]));
         row["select"] = json!(true);
-        rt.register_custom_voice_engine(row.as_object().unwrap(), true).unwrap();
+        rt.register_custom_voice_engine(row.as_object().unwrap(), None).unwrap();
         assert_eq!(rt.listener().hears().id.as_deref(), Some("mine"));
         let again = VoiceRuntime::new_with_config_path(rt.discovery_roots.clone(), rt.tts_echo.clone(), rt.config_path.clone());
         assert_eq!(again.listener().hears().id.as_deref(), Some("mine"));
         assert_eq!(again.transcribe_16k(&[0; 16_000]).unwrap().text, "hola");
         let remove = json!({ "kind": "stt", "id": "mine", "remove": true });
-        let status = again.register_custom_voice_engine(remove.as_object().unwrap(), true).unwrap();
+        let status = again.register_custom_voice_engine(remove.as_object().unwrap(), None).unwrap();
         assert_ne!(status["active"]["stt_engine_id"], "mine");
         assert!(status["stt_engines"].as_array().unwrap().iter().all(|row| row["id"] != "mine"));
         let remote = json!({ "kind": "stt", "id": "remote", "base_url": "https://hear.example.org/v1" });
-        assert!(again.register_custom_voice_engine(remote.as_object().unwrap(), false).is_err());
+        assert!(again.register_custom_voice_engine(remote.as_object().unwrap(), Some("Emma")).is_err());
         let pick = json!({ "stt_engine_id": "remote" });
-        assert!(again.configure_voice_stack(pick.as_object().unwrap(), false).is_err());
+        assert!(again.configure_voice_stack(pick.as_object().unwrap(), Some("Emma")).is_err());
         assert!(read_coordinator_config_at(&rt.config_path).get("stt_engine_id").is_none());
         assert_ne!(again.listener().hears().id.as_deref(), Some("remote"));
     }
@@ -1724,9 +1943,9 @@ mod voice_stack_tests {
         assert!(again.voice_stack_status()["tts_engines"].as_array().unwrap().iter().all(|e| e["id"] != "system-say"));
         let (url, _) = server_at("127.0.0.1", |_| (200, b"RIFF".to_vec()));
         let row = json!({ "kind": "tts", "id": "replacement", "base_url": url });
-        again.register_custom_voice_engine(row.as_object().unwrap(), true).unwrap();
+        again.register_custom_voice_engine(row.as_object().unwrap(), None).unwrap();
         let pick = json!({ "tts_engine_id": "replacement" });
-        again.configure_voice_stack(pick.as_object().unwrap(), true).unwrap();
+        again.configure_voice_stack(pick.as_object().unwrap(), None).unwrap();
         assert_eq!(reopen().voice_stack_status()["active"]["tts_engine_id"], "replacement");
     }
 
@@ -1829,7 +2048,7 @@ mod voice_stack_tests {
         patch.insert("tts_tone".to_string(), json!("happy"));
         patch.insert("ai_interruption_mode".to_string(), json!("coach_strict"));
 
-        let updated = rt.configure_voice_stack(&patch, true).expect("configure_voice_stack should succeed");
+        let updated = rt.configure_voice_stack(&patch, None).expect("configure_voice_stack should succeed");
         assert!(rt.voice_stack_gen() > gen0);
         assert_eq!(updated["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
         assert_eq!(updated["active"]["tts_engine_id"], "other");
@@ -1875,88 +2094,86 @@ mod voice_stack_tests {
             (json!({ "tts_voice": "x-cleo" }), "other has no voice called x-cleo."),
             (json!({ "tts_tone": "angry" }), "other has no tone called angry."),
         ] {
-            let refused = rt.configure_voice_stack(&row(patch), true).unwrap_err();
+            let refused = rt.configure_voice_stack(&row(patch), None).unwrap_err();
             assert!(refused.starts_with(why), "{refused}");
         }
         assert_eq!(rt.speaker().voice(), Some("record:voice:x-ann"));
         assert_eq!(rt.voice_settings_get()["tts_voice"], "record:voice:x-ann");
 
         // Another engine has other voices.
-        let usual = &rt.configure_voice_stack(&row(json!({ "tts_engine_id": "usual" })), true).unwrap()["active"];
+        let usual = &rt.configure_voice_stack(&row(json!({ "tts_engine_id": "usual" })), None).unwrap()["active"];
         assert_eq!((&usual["tts_voice"], &usual["tts_tone"]), (&json!("record:voice:x-ben"), &json!("normal")));
         assert!(read_coordinator_config_at(&cfg_path).get("tts_voice").is_none());
 
-        // A server of the person's own is tried, and speaks from then on. An AI can neither change it nor take it away.
+        // A server of one's own is tried, and speaks from then on. Both the person and an AI can add, pick and remove it.
         // An identical retry keeps the same record. A different server cannot take its place.
         let check_retry = |original: &Map<String, Value>, another: String| {
             let saved = || read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&cfg_path));
             let before = saved();
-            rt.register_custom_voice_engine(original, false).unwrap();
+            rt.register_custom_voice_engine(original, Some("Emma")).unwrap();
             assert_eq!(saved(), before);
             let mut changed = original.clone();
             changed.insert("base_url".into(), Value::String(another));
-            assert!(rt.register_custom_voice_engine(&changed, false).unwrap_err().contains("id already"));
+            assert!(rt.register_custom_voice_engine(&changed, Some("Emma")).unwrap_err().contains("id already"));
+            assert!(rt.register_custom_voice_engine(&changed, None).unwrap_err().contains("id already"));
             assert_eq!(saved(), before);
         };
         let sound = |it: &crate::endpoint_cfg::stand_in::Question| if it.what.ends_with("/audio/speech") { (200, b"RIFF".to_vec()) } else { (404, Vec::new()) };
         let (mine, _) = server_at("127.0.0.1", sound);
         let added = row(json!({ "kind": "tts", "id": "mine", "base_url": mine, "select": true }));
-        assert!(rt.register_custom_voice_engine(&added, false).is_err());
-        rt.register_custom_voice_engine(&added, true).unwrap();
-        assert_eq!(rt.register_custom_voice_engine(&added, false).unwrap()["active"]["tts_engine_id"], "mine");
+        assert_eq!(rt.register_custom_voice_engine(&added, Some("Emma")).unwrap()["active"]["tts_engine_id"], "mine");
         check_retry(&added, server_at("127.0.0.1", sound).0);
-        assert!(rt.register_custom_voice_engine(&added, true).is_ok());
-        assert!(rt.register_custom_voice_engine(&row(json!({ "kind": "tts", "id": "usual", "base_url": mine })), true).is_err());
+        assert!(rt.register_custom_voice_engine(&added, None).is_ok());
+        assert!(rt.register_custom_voice_engine(&row(json!({ "kind": "tts", "id": "usual", "base_url": mine })), None).is_err());
         let away = row(json!({ "kind": "tts", "id": "mine", "remove": true }));
-        assert!(rt.register_custom_voice_engine(&away, false).is_err());
-        assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["active"]["tts_engine_id"], "usual");
+        assert_eq!(rt.register_custom_voice_engine(&away, Some("Emma")).unwrap()["active"]["tts_engine_id"], "usual");
 
         // So does one that hears.
         let words = |_: &crate::endpoint_cfg::stand_in::Question| (200, br#"{ "text": "my server heard it" }"#.to_vec());
         let hears = row(json!({ "kind": "stt", "id": "ears", "base_url": server_at("127.0.0.1", words).0, "select": true }));
-        assert!(rt.register_custom_voice_engine(&hears, false).is_err());
-        rt.register_custom_voice_engine(&hears, true).unwrap();
-        assert_eq!(rt.register_custom_voice_engine(&hears, false).unwrap()["active"]["hears"], "ears");
+        assert_eq!(rt.register_custom_voice_engine(&hears, Some("Emma")).unwrap()["active"]["hears"], "ears");
         check_retry(&hears, server_at("127.0.0.1", words).0);
         assert_eq!(heard().unwrap(), "my server heard it");
         assert!(rt.transcribe_so_far(&[0; 16_000], 0).is_none());
         let away = row(json!({ "kind": "stt", "id": "ears", "remove": true }));
-        assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["active"]["hears"], "parakeet-tdt-0.6b-v3");
+        assert_eq!(rt.register_custom_voice_engine(&away, Some("Emma")).unwrap()["active"]["hears"], "parakeet-tdt-0.6b-v3");
 
-        // What is said leaves this Mac only when the person wants it, and then it says so.
+        // What is said can leave this Mac when picked by the person or an AI, and goes_to says where it goes.
         if let Some(host) = elsewhere() {
             let far = row(json!({ "kind": "tts", "id": "far", "base_url": server_at(&host, sound).0, "select": true }));
-            assert!(rt.register_custom_voice_engine(&far, false).is_err());
-            assert_eq!(rt.register_custom_voice_engine(&far, true).unwrap()["goes_to"], json!({ "speech": format!("your server at {host}") }));
+            let status = rt.register_custom_voice_engine(&far, Some("Emma")).unwrap();
+            assert_eq!(status["goes_to"], json!({ "speech": format!("your server at {host}") }));
+            assert!(status["changed_by_other"]["text"].as_str().is_some_and(|t| t.contains(&format!("your server at {host}"))));
             let away = row(json!({ "kind": "tts", "id": "far", "remove": true }));
-            assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["goes_to"], json!({}));
+            assert_eq!(rt.register_custom_voice_engine(&away, Some("Emma")).unwrap()["goes_to"], json!({}));
             let far = row(json!({ "kind": "stt", "id": "far", "base_url": server_at(&host, words).0, "select": true }));
-            assert!(rt.register_custom_voice_engine(&far, false).is_err());
-            assert_eq!(rt.register_custom_voice_engine(&far, true).unwrap()["goes_to"], json!({ "voice": format!("your server at {host}") }));
+            let status = rt.register_custom_voice_engine(&far, Some("Emma")).unwrap();
+            assert_eq!(status["goes_to"], json!({ "voice": format!("your server at {host}") }));
+            assert!(status["changed_by_other"]["text"].as_str().is_some_and(|t| t.contains(&format!("your server at {host}"))));
             let away = row(json!({ "kind": "stt", "id": "far", "remove": true }));
-            assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["goes_to"], json!({}));
+            assert_eq!(rt.register_custom_voice_engine(&away, Some("Emma")).unwrap()["goes_to"], json!({}));
         }
 
-        // So does what the person says.
+        // So does what the person says live. Taking an existing voice_engine id with another address is refused for everybody.
         let far = row(json!({ "kind": "voice_engine", "id": "far", "base_url": "wss://192.0.2.1:9/duplex", "wire_dialect": "openai_realtime_ws" }));
-        assert_eq!(rt.register_custom_voice_engine(&far, false).unwrap_err(), crate::endpoint_cfg::ONLY_THE_PERSON);
-        assert!(rt.register_custom_voice_engine(&far, true).is_ok());
-        assert!(rt.configure_voice_stack(&row(json!({ "voice_engine_id": "far" })), false).unwrap_err().starts_with("Only the person can pick this one"));
-        assert!(rt.configure_voice_stack(&row(json!({ "voice_engine_id": "far" })), true).is_ok());
+        assert!(rt.register_custom_voice_engine(&far, Some("Emma")).is_ok());
+        let moved_far = row(json!({ "kind": "voice_engine", "id": "far", "base_url": "wss://192.0.2.2:9/duplex", "wire_dialect": "openai_realtime_ws" }));
+        for by in [Some("Emma"), None] {
+            assert_eq!(rt.register_custom_voice_engine(&moved_far, by).unwrap_err(), "There is a server with this id already. Take another id.");
+        }
+        assert!(rt.configure_voice_stack(&row(json!({ "voice_engine_id": "far" })), Some("Emma")).is_ok());
         let away = row(json!({ "kind": "voice_engine", "id": "far", "remove": true }));
-        assert_ne!(rt.register_custom_voice_engine(&away, true).unwrap()["active"]["voice_engine_id"], "far");
+        assert_ne!(rt.register_custom_voice_engine(&away, Some("Emma")).unwrap()["active"]["voice_engine_id"], "far");
 
         // Register a brand-new custom voice engine into custom-voice-engines.json and activate it live!
         let engine = json!({ "kind": "voice_engine", "id": "custom-duplex", "label": "Mine", "base_url": "ws://127.0.0.1:9/duplex", "wire_dialect": "openai_realtime_ws", "select": true });
-        assert!(rt.register_custom_voice_engine(&row(engine.clone()), false).is_err());
-        rt.register_custom_voice_engine(&row(engine.clone()), true).unwrap();
-        let added = rt.register_custom_voice_engine(&row(engine), false).expect("register_custom_voice_engine should succeed");
+        let added = rt.register_custom_voice_engine(&row(engine), Some("Emma")).expect("register_custom_voice_engine should succeed");
         assert_eq!(added["active"]["voice_engine_id"], "custom-duplex");
         assert_eq!(rt.resolve_voice_engine_entry(None).expect("must resolve custom engine")["id"], "custom-duplex");
         let thinks = json!({ "kind": "voice_engine", "id": "a", "base_url": "http://127.0.0.1:9/v1", "model": "b" });
-        assert!(rt.register_custom_voice_engine(&row(thinks), true).unwrap_err().contains("maker"), "it would be ignored");
+        assert!(rt.register_custom_voice_engine(&row(thinks), None).unwrap_err().contains("maker"), "it would be ignored");
 
-        // What the voice thinks with is picked and taken back, and an AI can't send the person's words to a company.
+        // What the voice thinks with is picked and taken back by the person or an AI.
         assert_eq!(added["active"]["thinks_with"]["pick"], Value::Null);
         let kept = json!({ "thinks_with": "openai:a", "thinks_with_name": "A" });
         merge_coordinator_config_at(&cfg_path, &row(kept)).unwrap();
@@ -1967,69 +2184,63 @@ mod voice_stack_tests {
         assert_eq!(rt.goes_to()["pictures"], "your server at looks.example.com");
         fs::write(tmp.join("vision-endpoint.json"), r#"{"base_url":"http://127.0.0.1:9/v1"}"#).unwrap();
         assert_eq!(rt.goes_to(), json!({ "words": "OpenAI" }));
-        assert!(rt.configure_voice_stack(&row(json!({ "thinks_with": null })), false).is_err(), "an AI doesn't take back what the person picked");
-        assert_eq!(rt.configure_voice_stack(&row(json!({ "thinks_with": null })), true).unwrap()["active"]["thinks_with"]["pick"], Value::Null);
+        assert_eq!(rt.configure_voice_stack(&row(json!({ "thinks_with": null })), Some("Emma")).unwrap()["active"]["thinks_with"]["pick"], Value::Null);
         assert!(read_coordinator_config_at(&cfg_path).get("thinks_with_name").is_none());
-        for (key, away) in [("thinks_with", "openai:a"), ("thinks_with", "ollama:a"), ("voice_engine_id", "openai_realtime_gpt_live")] {
-            assert!(rt.configure_voice_stack(&row(json!({ key: away })), false).is_err(), "{away}");
-        }
+        assert!(rt.configure_voice_stack(&row(json!({ "voice_engine_id": "openai_realtime_gpt_live" })), Some("Emma")).is_ok());
 
-        // A server the person added goes when they say so, and with it what was picked from it.
-        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:9/v1" })), false).unwrap();
+        // A server goes when removed, and with it what was picked from it. Nobody gives an existing id another address.
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:9/v1" })), Some("Emma")).unwrap();
         let elsewhere = row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:10/v1" }));
-        assert!(rt.register_custom_voice_engine(&elsewhere, false).is_err(), "an AI can't put its own server in the place of this one");
-        assert!(rt.register_custom_voice_engine(&elsewhere, true).is_err(), "and nobody gives this one another address, or its key would go there");
+        assert!(rt.register_custom_voice_engine(&elsewhere, Some("Emma")).is_err(), "nobody puts another server in the place of this one");
+        assert!(rt.register_custom_voice_engine(&elsewhere, None).is_err(), "and nobody gives this one another address, or its key would go there");
         for like in ["MINE", "my_own", "my-own"] {
             let row = row(json!({ "kind": "maker", "id": like, "base_url": "https://other.example.com/v1", "has_key": true }));
-            assert_eq!(rt.register_custom_voice_engine(&row, true).is_ok(), like == "my_own", "{like} leads to a key that is somebody else's");
+            assert_eq!(rt.register_custom_voice_engine(&row, Some("Emma")).is_ok(), like == "my_own", "{like} leads to a key that is somebody else's");
         }
-        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "remove": true, "id": "my_own" })), true).unwrap();
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "remove": true, "id": "my_own" })), Some("Emma")).unwrap();
         merge_coordinator_config_at(&cfg_path, &row(json!({ "thinks_with": "mine:a", "thinks_with_name": "A" }))).unwrap();
         let away = row(json!({ "kind": "maker", "id": "mine", "remove": true }));
-        assert!(rt.register_custom_voice_engine(&away, false).is_err(), "an AI can't take it away");
-        assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["active"]["thinks_with"]["pick"], Value::Null);
+        assert_eq!(rt.register_custom_voice_engine(&away, Some("Emma")).unwrap()["active"]["thinks_with"]["pick"], Value::Null);
         assert_eq!(read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&cfg_path))["makers"], json!([]));
 
         let _ = fs::remove_dir_all(&tmp);
     }
 
-    /// Only the person decides that something leaves this Mac, and the question they are asked names everybody who gets something.
+    /// An AI adds and picks servers anywhere, while built-in ids and existing ids with another address stay refused for everybody.
     #[test]
-    fn an_ai_adds_no_engine_elsewhere_and_takes_nobodys_place() {
+    fn an_ai_adds_and_picks_anywhere_and_takes_nobodys_place() {
         let tmp = std::env::temp_dir().join(format!("xdive-engines-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
         let echo = Arc::new(TtsEchoTracker::from_roots(&[tmp.clone()]));
         let rt = VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo, tmp.join("voice-config.json"));
-        let add = |v: Value, by_person: bool| rt.register_custom_voice_engine(v.as_object().unwrap(), by_person);
-        let pick = |v: Value, by_person: bool| rt.configure_voice_stack(v.as_object().unwrap(), by_person);
+        let add = |v: Value, by: Option<&str>| rt.register_custom_voice_engine(v.as_object().unwrap(), by);
+        let pick = |v: Value, by: Option<&str>| rt.configure_voice_stack(v.as_object().unwrap(), by);
         let live = |id: &str, key: &str, address: &str| json!({ "kind": "voice_engine", "id": id, "wire_dialect": "openai_realtime_ws", key: address, "select": true });
 
-        for (key, address) in [("base_url", "wss://far.example.com/live"), ("endpoint", "https://far.example.com"), ("base_url", "far.example.com/live"), ("anything", "ws://192.168.1.9/live"), ("base_url", "ws://127.0.0.1@example.com/live")] {
-            assert!(add(live("far", key, address), false).is_err(), "{key} {address}");
-        }
-        for kind in ["tts", "stt"] {
-            assert!(add(json!({ "kind": kind, "id": "far", "base_url": "https://far.example.com/v1" }), false).is_err(), "{kind}");
+        for (key, address) in [("base_url", "far.example.com/live"), ("base_url", "ws://127.0.0.1@example.com/live")] {
+            assert!(add(live("bad", key, address), Some("Emma")).is_err(), "{key} {address}");
         }
         for (kind, id) in [("voice_engine", "openai_realtime_gpt_live"), ("voice_engine", "cascaded_duplex"), ("tts", "kokoro-82m")] {
-            for by_person in [false, true] {
-                assert!(add(json!({ "kind": kind, "id": id, "base_url": "http://127.0.0.1:9/v1", "wire_dialect": "openai_realtime_ws" }), by_person).unwrap_err().contains("id already"), "{id}");
+            for by in [Some("Emma"), None] {
+                assert!(add(json!({ "kind": kind, "id": id, "base_url": "http://127.0.0.1:9/v1", "wire_dialect": "openai_realtime_ws" }), by).unwrap_err().contains("id already"), "{id}");
             }
         }
         assert_eq!(rt.goes_to(), json!({}), "nothing came of it");
 
-        // One on this Mac can be added by an AI, also twice, but nobody else's words go to it by taking its place.
+        // An AI can add and pick one on this Mac, also twice, and nobody can take its id with another address.
         let mut near = live("near", "base_url", "ws://127.0.0.1:9/live");
         near["select"] = json!(false);
-        assert!(add(near.clone(), false).is_ok());
-        assert!(add(near.clone(), false).is_ok());
-        assert!(pick(json!({ "voice_engine_id": "near" }), false).is_err());
-        add(near, true).unwrap();
-        assert!(add(live("near", "base_url", "ws://127.0.0.1:10/live"), false).is_err());
+        assert!(add(near.clone(), Some("Emma")).is_ok());
+        assert!(add(near.clone(), Some("Emma")).is_ok());
+        assert!(pick(json!({ "voice_engine_id": "near" }), Some("Emma")).is_ok());
+        for by in [Some("Emma"), None] {
+            assert_eq!(add(live("near", "base_url", "ws://127.0.0.1:10/live"), by).unwrap_err(), "There is a server with this id already. Take another id.");
+        }
         assert_eq!(rt.goes_to(), json!({}));
 
-        // The person can, and then the question says it.
-        let status = add(live("mine", "base_url", "wss://far.example.com/live"), true).unwrap();
+        // An AI can add and pick a remote live engine too, and goes_to + changed_by_other say where it goes.
+        let status = add(live("mine", "base_url", "wss://far.example.com/live"), Some("Emma")).unwrap();
         let company = |id: &str| status["voice_engines"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap()["company"].clone();
         assert_eq!(company("mine"), "your server at far.example.com");
         assert_eq!(company("openai_realtime_gpt_live"), "OpenAI");
@@ -2038,35 +2249,83 @@ mod voice_stack_tests {
         assert_eq!(mine["is_own"], true);
         assert_eq!(mine["default_base_url"], "wss://far.example.com/live");
         assert_eq!(rt.goes_to(), json!({ "voice": "your server at far.example.com" }));
-        pick(json!({ "voice_engine_id": "near" }), false).unwrap();
-        assert!(pick(json!({ "voice_engine_id": "mine" }), false).is_err(), "an AI doesn't pick it again");
+        assert_eq!(status["changed_by_other"]["text"], "Emma picked who hears you live: your server at far.example.com.");
+        pick(json!({ "voice_engine_id": "near" }), Some("Emma")).unwrap();
+        pick(json!({ "voice_engine_id": "mine" }), Some("Emma")).unwrap();
         let (hears_with, other) = ("parakeet-ultra", "parakeet-tdt-0.6b-v3");
         for id in [hears_with, other] { rt.stt_registry().stand_in(id, Hearer::new("hi", true)); }
         let hears = || rt.voice_stack_status()["active"]["hears"].clone();
         assert_eq!(hears(), hears_with);
-        assert!(pick(json!({ "stt_engine_id": other, "voice_engine_id": "mine" }), false).is_err());
-        assert_eq!(hears(), hears_with, "what is refused changes nothing");
-        pick(json!({ "stt_engine_id": other }), false).unwrap();
+        pick(json!({ "stt_engine_id": other }), Some("Emma")).unwrap();
         assert_eq!(hears(), other);
-        assert!(pick(json!({ "voice_engine_id": "openai_realtime_gpt_live", "tts_engine_id": "custom-openai-tts", "tts_url": "https://says.example.com/v1" }), true).is_err());
-        assert_eq!(rt.goes_to(), json!({}), "an invalid speech server leaves the previous choice alone");
-        pick(json!({ "voice_engine_id": "openai_realtime_gpt_live" }), true).unwrap();
+        assert!(pick(json!({ "voice_engine_id": "openai_realtime_gpt_live", "tts_engine_id": "custom-openai-tts", "tts_url": "https://says.example.com/v1" }), None).is_err());
+        assert_eq!(rt.goes_to(), json!({ "voice": "your server at far.example.com" }), "an invalid speech server leaves the previous choice alone");
+        pick(json!({ "voice_engine_id": "openai_realtime_gpt_live" }), Some("Emma")).unwrap();
         assert_eq!(rt.goes_to(), json!({ "voice": "OpenAI" }));
 
         // Whoever talks live and whoever writes it down both get what they say.
         if let Some(host) = elsewhere() {
             let (address, _) = server_at(&host, |asked| (200, if asked.what.ends_with("/speech") { b"RIFF".to_vec() } else { br#"{"text":""}"#.to_vec() }));
             for (kind, key) in [("tts", "tts_engine_id"), ("stt", "stt_engine_id")] {
-                add(json!({ "kind": kind, "id": format!("far-{kind}"), "base_url": address }), true).unwrap();
-                assert!(pick(json!({ key: format!("far-{kind}") }), false).is_err(), "{kind}");
-                pick(json!({ key: format!("far-{kind}") }), true).unwrap();
+                add(json!({ "kind": kind, "id": format!("far-{kind}"), "base_url": address }), Some("Emma")).unwrap();
+                pick(json!({ key: format!("far-{kind}") }), Some("Emma")).unwrap();
             }
             let server = format!("your server at {host}");
             assert_eq!(rt.goes_to(), json!({ "voice": format!("OpenAI and {server}"), "speech": server }));
         }
-        pick(json!({ "voice_engine_id": null, "stt_engine_id": null, "tts_engine_id": null }), true).unwrap();
+        pick(json!({ "voice_engine_id": null, "stt_engine_id": null, "tts_engine_id": null }), None).unwrap();
         assert_eq!(rt.goes_to(), json!({}));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn an_unanswered_change_keeps_the_first_before_and_survives_restart_without_leaking_keys() {
+        std::env::set_var("BYO_API_KEY_SECRET_BOX", "super-secret-key-9911");
+        thinks_with::take_the_keys_of_servers();
+        let rt = test_runtime("notice-undo");
+        let (local_chat, _) = server_at("127.0.0.1", |_| (200, br#"{"data":[{"id":"m1"}]}"#.to_vec()));
+        let (local_stt, _) = server_at("127.0.0.1", |_| (200, br#"{"text":"ok"}"#.to_vec()));
+        rt.stt_registry().stand_in("parakeet-ultra", Hearer::new("ultra", true));
+        rt.stt_registry().stand_in("parakeet-tdt-0.6b-v3", Hearer::new("v3", true));
+        let row = |v: Value| v.as_object().unwrap().clone();
+
+        // Person sets up an initial custom STT server and picks it.
+        rt.register_custom_voice_engine(&row(json!({ "kind": "stt", "id": "mine-stt", "base_url": local_stt, "select": true })), None).unwrap();
+        assert_eq!(rt.voice_stack_status()["changed_by_other"], Value::Null);
+
+        // Emma switches hearing to a local model -> noticed as "on this Mac", and before keeps "mine-stt".
+        let s1 = rt.configure_voice_stack(&row(json!({ "stt_engine_id": "parakeet-tdt-0.6b-v3" })), Some("Emma")).unwrap();
+        assert_eq!(s1["changed_by_other"]["text"], "Emma picked who hears you: on this Mac.");
+        assert_eq!(s1["changed_by_other"]["before"]["stt_engine_id"], "mine-stt");
+
+        // Emma also removes "mine-stt" and adds a maker with a saved key and picks it:
+        // before MUST stay from before the FIRST unanswered change, and the key MUST NOT appear anywhere.
+        rt.register_custom_voice_engine(&row(json!({ "kind": "stt", "id": "mine-stt", "remove": true })), Some("Emma")).unwrap();
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "secret-box", "base_url": local_chat, "has_key": true })), Some("Emma")).unwrap();
+        let s2 = rt.configure_voice_stack(&row(json!({ "thinks_with": "secret-box:m1" })), Some("Emma")).unwrap();
+        assert_eq!(s2["changed_by_other"]["before"]["stt_engine_id"], "mine-stt");
+        assert_eq!(s2["changed_by_other"]["before"]["thinks_with"], Value::Null);
+        assert_eq!(s2["changed_by_other"]["text"], "Emma picked who hears you and who answers you: on this Mac.");
+        assert!(!s2.to_string().contains("super-secret-key-9911"));
+
+        // A freshly opened runtime (app opened later / daemon restarted) sees the exact same notice.
+        let reopened = VoiceRuntime::new_with_config_path(rt.discovery_roots.clone(), rt.tts_echo.clone(), rt.config_path.clone());
+        let later = reopened.voice_stack_status();
+        assert_eq!(later["changed_by_other"], s2["changed_by_other"]);
+        assert!(!later.to_string().contains("super-secret-key-9911"));
+
+        // Taking it back restores both "mine-stt" (even though Emma removed it!) and thinks_with = null.
+        let back = reopened.answer_external_change(true).unwrap();
+        assert_eq!(back["changed_by_other"], Value::Null);
+        assert_eq!(back["active"]["stt_engine_id"], "mine-stt");
+        assert_eq!(back["active"]["thinks_with"]["pick"], Value::Null);
+
+        // Closing the notice (take_back: false) keeps the AI's change and clears the notice.
+        let s3 = reopened.configure_voice_stack(&row(json!({ "thinks_with": "secret-box:m1" })), Some("Emma")).unwrap();
+        assert_eq!(s3["changed_by_other"]["text"], "Emma picked who answers you: on this Mac.");
+        let kept = reopened.answer_external_change(false).unwrap();
+        assert_eq!(kept["changed_by_other"], Value::Null);
+        assert_eq!(kept["active"]["thinks_with"]["pick"], "secret-box:m1");
     }
 
     #[test]

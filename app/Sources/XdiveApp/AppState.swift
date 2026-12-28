@@ -501,7 +501,9 @@ final class AppState: ObservableObject {
             defaults.set(mode.rawValue, forKey: "mode")
             if mode.postsInput {
                 defaults.removeObject(forKey: Self.toldModeIsHeldKey)
-                overlay.model.answerNotice(false)
+                if overlay.model.notice?.text == Self.modeHeldNoticeText {
+                    overlay.model.answerNotice(false)
+                }
             }
             if mode != oldValue, let active = session {
                 active.close()
@@ -513,11 +515,12 @@ final class AppState: ObservableObject {
         }
     }
     private static let toldModeIsHeldKey = "toldModeIsHeld"
+    private static let modeHeldNoticeText = "Your AIs can't click or type right now."
     /// An AI was held back by Preview or Guide. The person hears it once, until they pick another mode.
     func modeHeld() {
         guard !mode.postsInput, !defaults.bool(forKey: Self.toldModeIsHeldKey) else { return }
         defaults.set(true, forKey: Self.toldModeIsHeldKey)
-        overlay.model.tell("Your AIs can't click or type right now.", button: "Let them") { [weak self] in
+        overlay.model.tell(Self.modeHeldNoticeText, button: "Let them") { [weak self] in
             guard let self, !pressedByAnAI() else { return }
             mode = .background
         }
@@ -776,8 +779,37 @@ final class AppState: ObservableObject {
         store.ownerConnection = { [weak self] in self?.brain.ownerConnection(for: $0) }
         store.onGoesTo = { [weak self] in self?.hear(goesTo: $0) }
         store.onLiveChange = { [weak self] in self?.liveVoiceChanged(goesTo: $0) }
+        store.onChangedByOther = { [weak self] in self?.voiceStackChangedByOther($0) }
         return store
     }()
+    private var shownVoiceChangeText: String?
+
+    @MainActor func voiceStackChangedByOther(_ change: VoiceStackSnapshot.ExternalChange?) {
+        guard let change else {
+            if let shown = shownVoiceChangeText {
+                shownVoiceChangeText = nil
+                overlay.model.clearNotice(ifText: shown)
+            }
+            return
+        }
+        guard overlay.model.notice?.text != change.text else { return }
+        shownVoiceChangeText = change.text
+        overlay.model.tell(
+            change.text,
+            button: "Take it back",
+            close: "Keep",
+            dismiss: { [weak self] in
+                guard let self, !self.pressedByAnAI() else { return }
+                self.shownVoiceChangeText = nil
+                Task { @MainActor in _ = await self.voiceStack.answerExternalChange(takeBack: false) }
+            },
+            press: { [weak self] in
+                guard let self, !self.pressedByAnAI() else { return }
+                self.shownVoiceChangeText = nil
+                Task { @MainActor in _ = await self.voiceStack.answerExternalChange(takeBack: true) }
+            }
+        )
+    }
     /// A voice setting the service didn't take.
     @Published var voiceProblem: String?
     static let notSaved = "That wasn't saved. Make sure xdive is running."
@@ -2294,6 +2326,7 @@ final class AppState: ObservableObject {
                 await self?.refreshActors()
                 await self?.bringBackWhomTheyPicked()
                 await self?.partyPresence.refresh()
+                await self?.voiceStack.refresh()
                 self?.holdStickers()
                 _ = await self?.refreshDropsInbox()
             }
@@ -2701,6 +2734,12 @@ final class AppState: ObservableObject {
 
         case "tours:changed":
             MainActor.assumeIsolated { tours.hear(payload) }
+
+        case "voice_stack:updated":
+            guard let raw = payload["voice_stack"],
+                  let data = try? JSONSerialization.data(withJSONObject: raw),
+                  let snap = try? JSONDecoder().decode(VoiceStackSnapshot.self, from: data) else { return }
+            MainActor.assumeIsolated { voiceStack.apply(snap) }
 
         case "ais:doing":
             let rows = AIAtWork.rows(in: payload)
@@ -3648,7 +3687,10 @@ final class AppState: ObservableObject {
     func hearWhoIsHere() {
         guard decisionsTransport == nil else { return }
         startDaemonActivityWebSocketIfNeeded()
-        Task { @MainActor [weak self] in await self?.refreshActors() }
+        Task { @MainActor [weak self] in
+            await self?.refreshActors()
+            await self?.voiceStack.refresh()
+        }
     }
 
     /// Keychain accounts read for the service we start: none while it only serves.

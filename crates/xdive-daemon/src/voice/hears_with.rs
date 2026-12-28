@@ -27,7 +27,6 @@ pub struct Engine {
     /// Whose server it is when it isn't on this Mac. It gets everything the person says.
     company: Option<String>,
     ears: Ears,
-    needs_person: bool,
 }
 
 #[derive(Clone)]
@@ -113,13 +112,12 @@ impl Server {
 impl Engine {
     /// A person's own row, with what most servers of that kind take for what it doesn't say.
     fn own(row: &Value, usual: &Value) -> Option<Self> {
-        let address = own_server_address(&text(row, "base_url")?, true).ok()?;
+        let address = own_server_address(&text(row, "base_url")?).ok()?;
         let id = text(row, "id")?;
         Some(Self {
             name: text(row, "label").unwrap_or_else(|| id.clone()),
             languages: serde_json::from_value(row["languages"].clone()).unwrap_or_default(),
             company: your_server_elsewhere(&address),
-            needs_person: row["by_person"] != true,
             ears: Ears::Server(Server { model: text(row, "model").or(text(usual, "model")), address }),
             id,
         })
@@ -162,7 +160,7 @@ impl Engine {
 /// which never stand in for one of those.
 pub fn everybody(registry: &SttRegistry, own: &Value) -> Vec<Engine> {
     let here = registry.engines().into_iter();
-    let mut all: Vec<Engine> = here.map(|it| Engine { id: it.id, name: it.name, languages: it.languages, company: None, needs_person: false, ears: Ears::OnThisMac(it.ears) }).collect();
+    let mut all: Vec<Engine> = here.map(|it| Engine { id: it.id, name: it.name, languages: it.languages, company: None, ears: Ears::OnThisMac(it.ears) }).collect();
     let usual = registry.own_server();
     for row in own["stt_engines"].as_array().into_iter().flatten().filter(|row| row["enabled"] != false) {
         all.extend(Engine::own(row, &usual).filter(|one| all.iter().all(|other| other.id != one.id)));
@@ -316,13 +314,9 @@ pub fn offered(all: Vec<Engine>) -> Vec<Value> {
 }
 
 /// Says why this one can't be picked. It has to be able to hear now, and it is tried anew.
-pub fn check(id: &str, all: &[Engine], now: &Now, by_person: bool) -> Result<(), String> {
+pub fn check(id: &str, all: &[Engine], now: &Now) -> Result<(), String> {
     let names = || all.iter().map(|engine| engine.id.as_str()).collect::<Vec<_>>().join(", ");
     let engine = all.iter().find(|engine| engine.id == id).ok_or_else(|| format!("Nobody who hears is called {id}. There is {}.", names()))?;
-    if engine.company.is_some() && !by_person {
-        return Err("Only the person can pick this one, because what they say then leaves this Mac. Ask them to pick it in Settings.".to_string());
-    }
-    if !by_person && engine.needs_person { return Err(super::ONLY_PERSON_PICKS.into()); }
     if let Some(trouble) = engine.missing() {
         return Err(format!("{}.", trouble.words(engine)));
     }
@@ -330,14 +324,14 @@ pub fn check(id: &str, all: &[Engine], now: &Now, by_person: bool) -> Result<(),
     Ok(())
 }
 
-/// A server of the person's own that hears, ready to be saved. It is tried first, with a second of silence.
-pub fn own_server(row: &Map<String, Value>, registry: &SttRegistry, by_person: bool) -> Result<Map<String, Value>, String> {
+/// A server of one's own that hears, ready to be saved. It is tried first, with a second of silence.
+pub fn own_server(row: &Map<String, Value>, registry: &SttRegistry) -> Result<Map<String, Value>, String> {
     let row = Value::Object(row.clone());
     let id = text(&row, "id").unwrap_or_default();
     if id.is_empty() || registry.engines().iter().any(|other| other.id == id) {
         return Err(format!("'{id}' can't be the id of your own server."));
     }
-    let address = own_server_address(&text(&row, "base_url").unwrap_or_default(), by_person)?;
+    let address = own_server_address(&text(&row, "base_url").unwrap_or_default())?;
     let mut kept: Map<String, Value> = ["id", "label", "model"].iter().filter_map(|key| Some((key.to_string(), Value::String(text(&row, key)?)))).collect();
     if let Ok(languages) = serde_json::from_value::<Vec<String>>(row["languages"].clone()) {
         kept.insert("languages".into(), json!(languages));
@@ -495,7 +489,7 @@ mod tests {
         data["stt_engines"].as_array_mut().unwrap().push(preview);
         let registry = SttRegistry::load_from_json_str(&data.to_string()).unwrap();
         let all = everybody(&registry, &Value::Null);
-        assert!(check("preview", &all, &Now::default(), true).is_err());
+        assert!(check("preview", &all, &Now::default()).is_err());
         for (pick, backend, variant) in [("", "fluidaudio_coreml", "coreml_ane_fluidaudio"), ("parakeet-tdt-0.6b-v3", "onnx_asr", "onnx_int8")] {
             let listener = Listener::of(all.clone(), &json!({ "stt_engine_id": pick }), Arc::default(), Arc::clone(registry.lexicon()));
             let Ears::OnThisMac(ears) = &listener.engines[0].ears else { panic!("expected local recognition") };
@@ -578,7 +572,7 @@ mod tests {
             assert_eq!(mac.writes("mine").unwrap(), "first heard it all");
             assert_eq!(mac.hears("mine"), by("first", &format!("{why}, so First writes down what you say.")));
             // Whoever picks it again wants it tried again.
-            assert!(check("mine", &mac.all(), &mac.now, true).is_ok());
+            assert!(check("mine", &mac.all(), &mac.now).is_ok());
             assert_eq!(mac.hears("mine"), by("mine", ""));
         }
     }
@@ -602,7 +596,7 @@ mod tests {
     fn settings_see_who_can_hear_and_what_the_others_lack() {
         let (url, _) = server_at(HERE, |_| (200, Vec::new()));
         let own = json!([
-            { "id": "mine", "label": "Mine", "base_url": url, "by_person": true },
+            { "id": "mine", "label": "Mine", "base_url": url },
             { "id": "off", "base_url": nobody() },
             { "id": "first", "label": "Not me", "base_url": url },
             { "id": "away", "base_url": url, "enabled": false },
@@ -615,17 +609,18 @@ mod tests {
         assert_eq!(short, [("first", None, true, false), ("second", Some("Isn't on this Mac yet"), false, false), ("mine", None, true, true), ("off", Some("Isn't running"), false, true)]);
 
         for (id, why) in [("second", "Second isn't on this Mac yet."), ("off", "off isn't running on this Mac."), ("nope", "Nobody who hears is called nope. There is first, second, mine, off.")] {
-            assert_eq!(check(id, &mac.all(), &mac.now, true).unwrap_err(), why);
+            assert_eq!(check(id, &mac.all(), &mac.now).unwrap_err(), why);
         }
-        assert!(check("mine", &mac.all(), &mac.now, false).is_ok());
+        assert!(check("mine", &mac.all(), &mac.now).is_ok());
     }
 
     #[test]
-    fn what_the_person_says_leaves_this_mac_only_when_they_want_it() {
+    fn a_server_elsewhere_can_be_picked_and_names_where_voice_goes() {
         let Some(host) = elsewhere() else { return };
-        let mac = Mac::with(true, true, mine(&server_at(&host, |_| (200, br#"{ "text": "far" }"#.to_vec())).0));
-        assert!(check("mine", &mac.all(), &mac.now, false).unwrap_err().starts_with("Only the person can pick this one"));
-        assert!(check("mine", &mac.all(), &mac.now, true).is_ok());
+        let url = server_at(&host, |_| (200, br#"{ "text": "far" }"#.to_vec())).0;
+        let mac = Mac::with(true, true, mine(&url));
+        assert!(check("mine", &mac.all(), &mac.now).is_ok());
+        assert!(own_server(json!({ "id": "other", "base_url": url }).as_object().unwrap(), &mac.registry).is_ok());
         let whose = format!("your server at {host}");
         assert_eq!((mac.listener("mine").company(), mac.listener("").company()), (Some(whose.as_str()), None));
         assert_eq!(offered(mac.all())[2]["company"], whose);
@@ -634,7 +629,7 @@ mod tests {
     #[test]
     fn a_server_that_does_not_hear_can_not_be_added() {
         let registry = Mac::with(false, false, json!([])).registry;
-        let add = |id: &str, url: &str| own_server(json!({ "id": id, "label": "Mine", "base_url": url, "spdx_license": "x" }).as_object().unwrap(), &registry, true);
+        let add = |id: &str, url: &str| own_server(json!({ "id": id, "label": "Mine", "base_url": url, "spdx_license": "x" }).as_object().unwrap(), &registry);
         let (good, asked) = server_at(HERE, |it: &Question| if it.what.ends_with("/audio/transcriptions") { (200, br#"{ "text": "" }"#.to_vec()) } else { (404, Vec::new()) });
         assert_eq!(Value::Object(add("mine", &good).unwrap()), json!({ "id": "mine", "label": "Mine", "base_url": good }));
         assert!(asked.lock().unwrap()[0].body.len() > 32_000, "it is tried with a second of silence");

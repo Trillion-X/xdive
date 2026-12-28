@@ -8,10 +8,11 @@ import Testing
 /// Settings > Voice: whoever is picked there hears and speaks, and nobody gets anything before the person has said yes.
 @MainActor @Suite struct VoiceStackTests {
     /// What the service answers. `isHere`: Parakeet has been downloaded.
-    nonisolated static func answer(hears: String = "mine", why: String? = nil, speaks: String = "kokoro-82m", kokoroLacks: String? = nil, isHere: Bool = true, goesTo: String = "{}") -> String {
+    nonisolated static func answer(hears: String = "mine", why: String? = nil, speaks: String = "kokoro-82m", kokoroLacks: String? = nil, isHere: Bool = true, goesTo: String = "{}", changedByOther: String = "null") -> String {
         func words(_ text: String?) -> String { text.map { #""\#($0)""# } ?? "null" }
         return """
         {"ok": true,
+         "generation": 1,
          "voice_engines": [{"id": "here", "label": "xdive on this Mac", "company": null, "missing": null}, {"id": "gemini", "label": "Gemini Live", "company": "Google", "missing": null, "billing_tier": "paid"}],
          "stt_engines": [
            {"id": "whisper", "label": "Whisper", "company": "OpenAI", "missing": "Needs a key", "download": null, "is_own": false},
@@ -26,7 +27,8 @@ import Testing
          "ai_interruption_modes": [{"id": "polite", "label": "Wait till I finish", "description": "Never talks over you."},
            {"id": "coach", "label": "Coach", "description": "Jumps in for corrections.", "allow_mid_sentence_interjection": true}],
          "active": {"voice_engine_id": "here", "stt_engine_id": "\(hears)", "hears_why": \(words(why)), "tts_engine_id": "\(speaks)", "tts_voice": "af_heart", "ai_interruption_mode": "polite"},
-         "goes_to": \(goesTo)}
+         "goes_to": \(goesTo),
+         "changed_by_other": \(changedByOther)}
         """
     }
 
@@ -269,5 +271,57 @@ import Testing
         #expect(options.map(\.isEnabled) == [true, false, false])
         #expect(options.map(\.subtitle) == [nil, "Needs a key (OPENAI_API_KEY)", "Its server is not running"])
         #expect(options.map(\.isDividerBefore) == [false, true, false])
+    }
+
+    @Test func anExternalVoiceChangeShowsANoticeAndTakeItBackOrCloseCallsTheOwnerRoute() async throws {
+        let changeJSON = #"{"by":"Emma","parts":["hears"],"places":{"hears":"your server at 10.0.0.4"},"text":"Emma picked who hears you: your server at 10.0.0.4."}"#
+        let service = try MadeUpService { request in
+            if request.line == "POST /api/voice-stack/change" {
+                let takeBack = request.body["take_back"] as? Bool ?? false
+                return (200, Self.answer(hears: takeBack ? "parakeet-tdt-0.6b-v3" : "mine"))
+            }
+            return (200, Self.answer(hears: "mine", changedByOther: changeJSON))
+        }
+        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.voice-notice.\(UUID().uuidString)")
+        var now = 100.0
+        state.overlay.model.clock = { now }
+        state.overlay.model.injectedReason = { nil }
+        state.pressedByAnAI = { false }
+        state.voiceStack.ownerConnection = { _ in (service.url, "owner-secret") }
+
+        // 1. An app opened later learns about the unanswered change from GET /api/voice-stack.
+        await state.voiceStack.refresh()
+        let first = try #require(state.overlay.model.notice)
+        #expect(first.text == "Emma picked who hears you: your server at 10.0.0.4.")
+        #expect(first.button == "Take it back")
+
+        // 2. An AI-injected click on either button is ignored and sends nothing.
+        now += 1
+        state.overlay.model.injectedReason = { "xdive was posting input" }
+        state.overlay.model.answerNotice(true)
+        state.overlay.model.answerNotice(false)
+        #expect(state.overlay.model.notice != nil)
+        #expect(!service.questions.contains { $0.line == "POST /api/voice-stack/change" })
+
+        // 3. The person presses "Take it back": sends POST /api/voice-stack/change with take_back: true and owner token.
+        state.overlay.model.injectedReason = { nil }
+        state.overlay.model.answerNotice(true)
+        await SpeechModelsTests.wait { state.voiceStack.snapshot?.picked(.hearing) == "parakeet-tdt-0.6b-v3" }
+        let takeBackReq = try #require(service.questions.last { $0.line == "POST /api/voice-stack/change" })
+        #expect(takeBackReq.body["take_back"] as? Bool == true)
+        #expect(takeBackReq.token == "Bearer owner-secret")
+        #expect(state.voiceStack.snapshot?.changed_by_other == nil)
+
+        // 4. A live broadcast ("voice_stack:updated") for a change on this Mac shows the notice, and closing it keeps the change.
+        let localChangeJSON = #"{"by":"Emma","parts":["hears"],"places":{"hears":"on this Mac"},"text":"Emma picked who hears you: on this Mac."}"#
+        let rawSnap = try JSONSerialization.jsonObject(with: Data(Self.answer(hears: "mine", changedByOther: localChangeJSON).utf8))
+        state.handleCoordinatorActivityEvent(type: "voice_stack:updated", payload: ["type": "voice_stack:updated", "voice_stack": rawSnap])
+        let second = try #require(state.overlay.model.notice)
+        #expect(second.text == "Emma picked who hears you: on this Mac.")
+        state.overlay.model.answerNotice(false)
+        await SpeechModelsTests.wait { state.voiceStack.snapshot?.changed_by_other == nil }
+        let keepReq = try #require(service.questions.last { $0.line == "POST /api/voice-stack/change" })
+        #expect(keepReq.body["take_back"] as? Bool == false)
+        #expect(state.voiceStack.snapshot?.picked(.hearing) == "mine")
     }
 }
