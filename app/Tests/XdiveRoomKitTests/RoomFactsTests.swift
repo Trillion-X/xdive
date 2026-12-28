@@ -228,7 +228,8 @@ final class RoomFactsTests: XCTestCase {
 
         let myID = await client.myID
         XCTAssertEqual(myID, "link~abc1234567890123")
-        let pageURL = try XCTUnwrap(await client.activeRoomURL)
+        let room = await client.activeRoomURL
+        let pageURL = try XCTUnwrap(room)
         let parsedPage = try RoomFragmentLink.parse(pageURL)
         XCTAssertEqual(parsedPage.token, visitorPass, "page URL carries the visitor pass so WebView reloads stay the same visitor")
         XCTAssertEqual(parsedPage.keyBase64URL, key)
