@@ -607,6 +607,8 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     private let opening = OpeningMicrophone()
     /// The app asked for the microphone and has not closed it.
     private var appWants = false
+    /// A test puts something else here, so no real microphone opens.
+    var opens: (MicStreamer, UInt32?) throws -> Void = { try $0.startOnEngineQueue(deviceID: $1) }
     /// One sound at a time through the converter output, level meter and chunker.
     private let deliverLock = NSLock()
     public var running: Bool {
@@ -693,12 +695,16 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
             }
             do {
                 if !self.running { self.hearWhileOpening(targetDeviceID) }  // it closed after this start was asked for
-                try self.startOnEngineQueue(deviceID: targetDeviceID)
+                try self.opens(self, targetDeviceID)
                 DispatchQueue.main.async { completion(nil) }
             } catch {
-                self.opening.stop()
-                self.stateLock.withLock { self.appWants = false }
-                DispatchQueue.main.async { completion(error) }
+                // When something newer was asked for meanwhile, this failure changes nothing any more.
+                let counts = self.stateLock.withLock {
+                    if self._opGeneration == gen { self.appWants = false }
+                    return self._opGeneration == gen
+                }
+                if counts { self.opening.stop() }
+                DispatchQueue.main.async { completion(counts ? error : nil) }
             }
         }
     }

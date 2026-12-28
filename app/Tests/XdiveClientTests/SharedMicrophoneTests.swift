@@ -19,6 +19,31 @@ struct SharedMicrophoneTests {
         #expect((0..<4).map { buffer.floatChannelData![0][$0] } == [0, 0.5, -0.5, Float(32_767) / 32_768])
     }
 
+    /// Off and on again while it still opens: the first start fails late, and the second one is what counts.
+    @Test func aStartThatFailsLateTakesNothingFromTheNextOne() async {
+        let mic = MicStreamer(), late = DispatchSemaphore(value: 0), (says, say) = AsyncStream<String>.makeStream()
+        mic.voiceProcessingPolicy = .plain
+        var tries = 0, levels = 0, next = says.makeAsyncIterator()
+        mic.opens = { _, _ in
+            tries += 1
+            guard tries == 1 else { return }
+            say.yield("it opens")
+            late.wait()
+            throw CocoaError(.featureUnsupported)
+        }
+        mic.onLevel = { _ in levels += 1 }
+        mic.startAsync { say.yield("first, \($0 == nil ? "nothing wrong" : "failed")") }
+        #expect(await next.next() == "it opens")
+        mic.startAsync { say.yield("second, \($0 == nil ? "nothing wrong" : "failed")") }
+        late.signal()
+        #expect(await next.next() == "first, nothing wrong", "nobody waits for that one any more")
+        #expect(await next.next() == "second, nothing wrong")
+        let done = mic.listen({ _ in }, failed: { _ in })  // dictation in a card hears it too
+        mic.handle(sound())
+        #expect(levels == 1 && tries == 2, "the app still hears")
+        done()
+    }
+
     @Test func withNobodyElseTheAppHearsAsBefore() {
         let mic = MicStreamer()
         var levels = 0
