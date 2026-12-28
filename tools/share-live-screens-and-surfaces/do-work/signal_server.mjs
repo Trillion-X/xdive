@@ -431,11 +431,31 @@ export function createSignalServer({
     if (keptDir) rmSync(keptFile(roomId), { force: true });
   }
 
+  function openActorSet(roomId) {
+    const out = new Set();
+    for (const client of sseClients.get(roomId) ?? []) out.add(client.actor_id);
+    return out;
+  }
+
+  function pruneRoomVisitors(roomId, nowMs = Date.now()) {
+    const room = rooms.get(roomId);
+    if (!room) return [];
+    const removed = room.pruneInactiveVisitors({ now_ms: nowMs, open_actors: openActorSet(roomId) });
+    for (const item of removed) {
+      if (item.reason === 'unattached') {
+        emitRoomEvent(roomId, 'peer.left', { actor_id: item.actor_id, session_id: item.session_id });
+      }
+    }
+    if (removed.length) keepRoom(room);
+    return removed;
+  }
+
   function sweepExpiredRooms(nowMs = Date.now()) {
     let ended = 0;
     for (const roomId of [...rooms.keys()]) {
       if (endIfExpired(roomId, nowMs)) ended += 1;
       else if (nowMs >= rooms.get(roomId).last_key_ends && insideNow(roomId).count === 0) forgetEmptyRoom(roomId);
+      else pruneRoomVisitors(roomId, nowMs);
     }
     return ended;
   }
@@ -443,11 +463,17 @@ export function createSignalServer({
   // Their last page closed and none came back. Told to everyone, so nobody goes on calling someone who isn't there.
   // Their invite is still good: opening the page again brings them back.
   function markLeft(roomId, actorId) {
-    const peer = rooms.get(roomId)?.peers.get(actorId);
+    const room = rooms.get(roomId);
+    const peer = room?.peers.get(actorId);
     if (!peer || peer.left) return;
     for (const client of sseClients.get(roomId) ?? []) if (client.actor_id === actorId) return;
     peer.left = true;
+    peer.left_at = Date.now();
     emitRoomEvent(roomId, 'peer.left', { actor_id: actorId, session_id: peer.session_id });
+    if (peer.via_actor) {
+      const leftGraceMs = Number(room.policy.token_defaults?.left_visitor_grace_ms ?? 60_000);
+      setTimeout(() => pruneRoomVisitors(roomId), leftGraceMs).unref();
+    }
   }
 
   /** Who has an open event stream on this room right now, named as the room shows them (display name, else actor id). */
@@ -499,6 +525,7 @@ export function createSignalServer({
       turn_servers: [...turnServers, ...(spec.turn_servers || [])],
       extra_ice_servers: [...extraIceServers, ...(spec.extra_ice_servers || [])],
       host_display_name: spec.display_name ?? null,
+      shared_visitors: Boolean(spec.shared_visitors),
       policy,
     });
     room.expires_at = spec.ttl_seconds == null ? null : nowMs + ttlSeconds * 1000;
@@ -695,6 +722,7 @@ export function createSignalServer({
           host_token: created.host_token,
           // The app puts the host's fingerprint in its links only where the proof is passed on.
           carries_person_proof: true,
+          shared_visitors: created.room.shared_visitors_enabled,
           host_url: created.host_url,
           status: created.link_status,
           guidance: created.guidance,
@@ -771,7 +799,28 @@ export function createSignalServer({
       if (req.method === 'GET' && subPath === 'events') {
         const token = extractToken(req);
         const claims = room.resolveToken(token);
-        const rawSharedParent = isSharedPass(claims) ? claims.actor_id : null;
+        if (claims.via_actor && room.shared_visitors_enabled) {
+          room.reclaimVisitorSlot(claims, { open_actors: openActorSet(roomId) });
+          if (!room.peers.has(claims.actor_id)) {
+            room.peers.set(claims.actor_id, {
+              actor_id: claims.actor_id,
+              actor_kind: claims.actor_kind,
+              computer_id: claims.computer_id,
+              display_name: claims.display_name ?? null,
+              via_actor: claims.via_actor,
+              session_id: crypto.randomBytes(8).toString('hex'),
+              acl_mode: room.effectiveAclFor(claims),
+              is_host: false,
+              allowed_surfaces: claims.allowed_surfaces,
+              active_surface_id: room.active_surface_id,
+              joined_at: Date.now(),
+              stream_opened: true,
+              left: false,
+              left_at: null,
+            });
+          }
+        }
+        const rawSharedParent = room.shared_visitors_enabled && isSharedPass(claims) ? claims.actor_id : null;
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
           'content-type': 'text/event-stream; charset=utf-8',
@@ -780,7 +829,11 @@ export function createSignalServer({
         });
         const set = sseClients.get(roomId);
         const back = room.peers.get(claims.actor_id);
-        if (back) back.left = false;
+        if (back) {
+          back.left = false;
+          back.left_at = null;
+          back.stream_opened = true;
+        }
         const client = {
           res,
           actor_id: claims.actor_id,
@@ -950,7 +1003,8 @@ export function createSignalServer({
         let clientId = null;
         let issueCookie = false;
         let personKeyFp = null;
-        if (isSharedPass(rawClaims)) {
+        const sharedActive = room.shared_visitors_enabled && isSharedPass(rawClaims);
+        if (sharedActive) {
           const existingCookie = readVisitorCookie(req);
           if (existingCookie) {
             clientId = existingCookie;
@@ -971,24 +1025,36 @@ export function createSignalServer({
           client_id: clientId,
           person_key_fingerprint: personKeyFp,
           visitor_pass: Boolean(body.visitor_pass),
+          visit_id: body.visit_id ?? null,
+          open_actors: openActorSet(roomId),
         });
-        if (joined.shared_parent && !body.visitor_pass) {
-          // Older pages open /events with the shared pass before /join and ignore joined.token:
-          // rebind that waiting stream so signals for joined.peer.actor_id reach it.
-          for (const client of sseClients.get(roomId) ?? []) {
-            if (client.raw_shared_parent === joined.shared_parent && client.actor_id === joined.shared_parent) {
-              client.actor_id = joined.peer.actor_id;
-              room.bindLegacySharedActor(joined.shared_parent, joined.peer.actor_id);
-              break;
+        if (joined.shared_parent) {
+          if (!body.visitor_pass) {
+            // Older pages open /events with the shared pass before /join and ignore joined.token:
+            // rebind that waiting stream so signals for joined.peer.actor_id reach it.
+            for (const client of sseClients.get(roomId) ?? []) {
+              if (client.raw_shared_parent === joined.shared_parent && client.actor_id === joined.shared_parent) {
+                client.actor_id = joined.peer.actor_id;
+                joined.peer.stream_opened = true;
+                room.bindLegacySharedActor(joined.shared_parent, joined.peer.actor_id);
+                break;
+              }
             }
+          }
+          if (!joined.peer.stream_opened) {
+            const unattachedMs = Number(room.policy.token_defaults?.unattached_visitor_ms ?? 15_000);
+            setTimeout(() => pruneRoomVisitors(roomId), unattachedMs).unref();
           }
         }
         keepRoom(room);
-        emitRoomEvent(roomId, 'peer.joined', { peer: joined.peer }, { excludeActorId: joined.peer.actor_id });
+        if (!joined.reused) {
+          emitRoomEvent(roomId, 'peer.joined', { peer: joined.peer }, { excludeActorId: joined.peer.actor_id });
+        }
         const extraHeaders = {};
-        if (issueCookie && clientId) {
+        const cookieId = joined.client_id || clientId;
+        if (issueCookie && cookieId) {
           const secure = effectiveOrigin(req).startsWith('https://') ? '; Secure' : '';
-          extraHeaders['set-cookie'] = `xdive_c=${clientId}; HttpOnly; SameSite=Lax; Path=/rooms/${encodeURIComponent(roomId)}${secure}`;
+          extraHeaders['set-cookie'] = `xdive_c=${cookieId}; HttpOnly; SameSite=Lax; Path=/rooms/${encodeURIComponent(roomId)}${secure}`;
         }
         sendJson(
           res,

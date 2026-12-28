@@ -1695,6 +1695,7 @@ impl SurfacesPartyStore {
                 "host_actor": host_actor,
                 "host_actor_kind": "person",
                 "signaling_origin": signal_origin,
+                "shared_visitors": true,
                 "invites": [{
                     "actor_id": peer_actor,
                     "acl_mode": peer_acl,

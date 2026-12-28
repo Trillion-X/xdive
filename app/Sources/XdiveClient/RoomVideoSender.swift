@@ -412,6 +412,11 @@ public struct RoomVideoRoomGone: Error, Equatable, Sendable {
     public init() {}
 }
 
+/// The room's shared link has reached its visitor limit.
+public struct RoomVideoRoomFull: Error, Equatable, Sendable {
+    public init() {}
+}
+
 /// The room's HTTP and event routes. The app uses URLSessionRoomVideoTransport; tests use their own.
 public protocol RoomVideoRoomTransport: Sendable {
     /// One JSON call with the host token as a Bearer header. 403, 404 and 410 throw RoomVideoRoomGone.
@@ -440,6 +445,7 @@ public struct URLSessionRoomVideoTransport: RoomVideoRoomTransport {
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 429 { throw RoomVideoRoomFull() }
         if [403, 404, 410].contains(status) { throw RoomVideoRoomGone() }
         guard (200..<300).contains(status) else { throw URLError(.badServerResponse) }
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
@@ -460,6 +466,7 @@ public struct URLSessionRoomVideoTransport: RoomVideoRoomTransport {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 429 { throw RoomVideoRoomFull() }
         if [403, 404, 410].contains(status) { throw RoomVideoRoomGone() }
         guard (200..<300).contains(status) else { throw URLError(.badServerResponse) }
         onOpen()
@@ -547,6 +554,8 @@ public final class RoomVideoSender {
 
     /// What onStopped says when the room is closed or this person was removed from it.
     public static let roomClosed = "room closed"
+    /// What onStopped says when the room's shared link is full.
+    public static let roomFull = "room full"
     /// What it says when macOS gives no picture of the shared display any more.
     public static let noPicture = "no picture"
     /// How long after macOS ended a recording it is asked for again.
@@ -934,6 +943,9 @@ public final class RoomVideoSender {
                             }
                         }
                     )
+                } catch is RoomVideoRoomFull {
+                    self?.end(run, because: Self.roomFull)
+                    return
                 } catch is RoomVideoRoomGone {
                     self?.end(run, because: Self.roomClosed)
                     return
@@ -954,9 +966,10 @@ public final class RoomVideoSender {
 
     private func joinRoom(_ target: Target, run: UUID) async {
         var attempt = 0.0
+        let visitID = UUID().uuidString.lowercased()
         while run == self.run, !ready {
             do {
-                let joinBody: [String: Any] = isGuest ? ["visitor_pass": true] : [:]
+                let joinBody: [String: Any] = isGuest ? ["visitor_pass": true, "visit_id": visitID] : [:]
                 let joined = try await room.call(
                     origin: target.signalOrigin, method: "POST", path: Self.path(target, "join"),
                     token: activeToken, body: joinBody
@@ -982,6 +995,9 @@ public final class RoomVideoSender {
                                         }
                                     }
                                 )
+                            } catch is RoomVideoRoomFull {
+                                self?.end(run, because: Self.roomFull)
+                                return
                             } catch is RoomVideoRoomGone {
                                 self?.end(run, because: Self.roomClosed)
                                 return
@@ -1007,6 +1023,9 @@ public final class RoomVideoSender {
                 let queued = pendingEvents
                 pendingEvents = []
                 for event in queued { await receive(event, run: run) }
+                return
+            } catch is RoomVideoRoomFull {
+                end(run, because: Self.roomFull)
                 return
             } catch is RoomVideoRoomGone {
                 end(run, because: Self.roomClosed)
@@ -1078,6 +1097,9 @@ public final class RoomVideoSender {
             // Whoever left while our own line was down is not on the list, and nobody told us.
             let here = Set(peers.compactMap { $0["actor_id"] as? String })
             for link in links.values where !here.contains(link.remoteID) { personLeft(link.remoteID, session: link.session) }
+            if let me = peers.first(where: { ($0["actor_id"] as? String) == selfID }) {
+                applySelfAcl(me)
+            }
             for peer in peers { announce(peer) }
         case "peer.joined":
             if let peer = data["peer"] as? [String: Any] { announce(peer) }
@@ -1085,11 +1107,16 @@ public final class RoomVideoSender {
             if let id = data["actor_id"] as? String { personLeft(id, session: data["session_id"] as? String) }
         case "acl.updated":
             guard let id = data["actor_id"] as? String else { break }
-            if id == selfID { mayPoint = Self.mayPoint(data) } else { others.people[id]?.mayPoint = Self.mayPoint(data) }
-            if !mayPoint, isGuest { setTalking(false) }
+            if id == selfID { applySelfAcl(data) } else { others.people[id]?.mayPoint = Self.mayPoint(data) }
         default:
             break
         }
+    }
+
+    /// Applies what this Mac may do now, whether learned live from `acl.updated` or from `room.snapshot` after a break.
+    private func applySelfAcl(_ data: [String: Any]) {
+        mayPoint = Self.mayPoint(data)
+        if !mayPoint, isGuest { setTalking(false) }
     }
 
     /// One person's offer, answer or candidate, applied in the order it arrived for that person.

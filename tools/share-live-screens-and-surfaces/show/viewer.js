@@ -165,7 +165,8 @@ function isSharedToken(tok) {
 }
 
 // A reloaded page has no fragment (it is removed on first load), so the token and the room key
-// are kept for this tab only, in sessionStorage, until the room ends.
+// are kept for this tab only, in sessionStorage, until the room ends. For a shared-link visitor,
+// the original shared pass (`st`) is also kept so a duplicated tab can start a visit of its own.
 function readRoomSession(roomId) {
   try {
     const v = JSON.parse(globalThis.sessionStorage.getItem(`xdive:room:${roomId}`) || 'null');
@@ -175,9 +176,12 @@ function readRoomSession(roomId) {
   }
 }
 
-function writeRoomSession(roomId, t, k, f) {
+function writeRoomSession(roomId, t, k, f, st = '') {
   try {
-    globalThis.sessionStorage.setItem(`xdive:room:${roomId}`, JSON.stringify({ t, k: k || '', f: f || '' }));
+    globalThis.sessionStorage.setItem(
+      `xdive:room:${roomId}`,
+      JSON.stringify({ t, k: k || '', f: f || '', ...(st ? { st } : {}) }),
+    );
   } catch {}
 }
 
@@ -185,6 +189,109 @@ function clearRoomSession(roomId) {
   try {
     globalThis.sessionStorage.removeItem(`xdive:room:${roomId}`);
   } catch {}
+}
+
+function newVisitId() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  globalThis.crypto?.getRandomValues?.(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Holds a visitor identity exclusively for one living tab so a duplicated tab (which inherits
+// sessionStorage) starts a visit of its own, while a reload keeps the same visitor.
+function createVisitHolder() {
+  let release = null;
+  let heldKey = '';
+
+  const drop = () => {
+    heldKey = '';
+    if (release) {
+      const fn = release;
+      release = null;
+      try { fn(); } catch {}
+    }
+  };
+
+  function tryWebLock(name) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (!settled) {
+          settled = true;
+          resolve(ok);
+        }
+      };
+      navigator.locks.request(name, { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          done(false);
+          return;
+        }
+        return new Promise((unlock) => {
+          release = unlock;
+          done(true);
+        });
+      }).catch(() => done(false));
+    });
+  }
+
+  function tryBroadcastChannel(roomId, actorId) {
+    return new Promise((resolve) => {
+      if (typeof BroadcastChannel !== 'function') {
+        resolve(true);
+        return;
+      }
+      const tabId = newVisitId();
+      const ch = new BroadcastChannel(`xdive:visit:${roomId}`);
+      let claimedByOther = false;
+      let settled = false;
+      let timer = null;
+      ch.onmessage = (ev) => {
+        const msg = ev?.data;
+        if (!msg || msg.actorId !== actorId) return;
+        if (msg.type === 'held' && msg.to === tabId && !settled) {
+          claimedByOther = true;
+          settled = true;
+          clearTimeout(timer);
+          try { ch.close(); } catch {}
+          resolve(false);
+        } else if (msg.type === 'who' && msg.from && msg.from !== tabId && settled && !claimedByOther) {
+          try { ch.postMessage({ type: 'held', actorId, to: msg.from }); } catch {}
+        }
+      };
+      try { ch.postMessage({ type: 'who', actorId, from: tabId }); } catch {}
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        release = () => { try { ch.close(); } catch {} };
+        resolve(true);
+      }, 120);
+    });
+  }
+
+  return {
+    async claim(roomId, actorId) {
+      if (!roomId || !actorId) return true;
+      const key = `${roomId}:${actorId}`;
+      if (heldKey === key && release) return true;
+      drop();
+      if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
+        const lockName = `xdive:visit:${key}`;
+        let ok = await tryWebLock(lockName);
+        if (!ok) {
+          // A reload may still be finishing unload; one short retry lets it release cleanly.
+          await sleep(80);
+          ok = await tryWebLock(lockName);
+        }
+        if (ok) heldKey = key;
+        return ok;
+      }
+      const ok = await tryBroadcastChannel(roomId, actorId);
+      if (ok) heldKey = key;
+      return ok;
+    },
+    release: drop,
+  };
 }
 
 export function extractRoomAndFragmentSecrets(loc = globalThis.location, hist = globalThis.history) {
@@ -213,18 +320,22 @@ function initViewer() {
   const roomId = secrets.roomId;
   const cleanPathname = window.location.pathname;
   let token = secrets.token;
+  let sharedPass = isSharedToken(token) ? token : '';
   let e2eeKey = secrets.e2eeKey;
   // The host's key as the link names it: whoever is the host here must sign with it.
   let hostFingerprint = secrets.hostFingerprint;
   let hostId = null;
   // This person's own key. A browser that cannot make one still gets in, unproved.
   let myKey = null;
+  const visitHolder = createVisitHolder();
+  window.addEventListener('pagehide', () => visitHolder.release());
   const mode = secrets.mode;
   const origin = window.location.origin;
   if (!token && roomId) {
     const saved = readRoomSession(roomId);
     if (saved) {
       token = saved.t;
+      sharedPass = saved.st || (isSharedToken(saved.t) ? saved.t : '');
       e2eeKey = saved.k || '';
       hostFingerprint = saved.f || '';
     }
@@ -1136,8 +1247,10 @@ function initViewer() {
     renderSurfaceSwitcher();
     if (btnDockPullCursor) btnDockPullCursor.disabled = true;
     if (btnPullCursorDesktop) btnPullCursorDesktop.disabled = true;
+    visitHolder.release();
     clearRoomSession(roomId);
     token = '';
+    sharedPass = '';
     e2eeKey = '';
     roomKeys = null;
     clearAiPanelSecrets();
@@ -3000,7 +3113,7 @@ function initViewer() {
     if (roomKeys) return roomKeys;
     if (!e2eeKey) e2eeKey = generateE2eeRootKey();
     roomKeys = await deriveRoomKeys(e2eeKey, roomId);
-    writeRoomSession(roomId, token, e2eeKey, hostFingerprint);
+    writeRoomSession(roomId, token, e2eeKey, hostFingerprint, sharedPass);
     if (securityBadge) securityBadge.textContent = 'End-to-end encrypted';
     return roomKeys;
   }
@@ -3048,7 +3161,14 @@ function initViewer() {
       if (known.has(entry.remoteId)) roomPeers.set(entry.remoteId, known.get(entry.remoteId));
       personLeft({ actor_id: entry.remoteId, session_id: entry.session });
     }
-    if (selfPeer?.actor_id) roomPeers.set(selfPeer.actor_id, selfPeer);
+    const meInSnap = selfId ? roomPeers.get(selfId) : null;
+    if (selfPeer?.actor_id) {
+      if (meInSnap?.acl_mode && meInSnap.acl_mode !== selfPeer.acl_mode) {
+        applySelfAcl(meInSnap.acl_mode);
+      } else {
+        roomPeers.set(selfPeer.actor_id, selfPeer);
+      }
+    }
     renderPeerPresenceStrip();
     surfaces.clear();
     for (const s of snap.surfaces || []) surfaces.set(s.surface_id, s);
@@ -3132,7 +3252,16 @@ function initViewer() {
     }
   }
 
-  // At the start, and again when the host changes what this person may do.
+  // At the start, and again when the host changes what this person may do (live or via snapshot after a break).
+  function applySelfAcl(aclMode) {
+    if (!selfPeer || !aclMode) return;
+    if (selfPeer.acl_mode !== aclMode) {
+      selfPeer = { ...selfPeer, acl_mode: aclMode };
+    }
+    if (selfPeer.actor_id) roomPeers.set(selfPeer.actor_id, selfPeer);
+    showWhatIMayDo();
+  }
+
   function showWhatIMayDo() {
     const mayDraw = selfPeer.acl_mode !== 'view';
     bridge?.setInteractive(mayDraw);
@@ -3175,10 +3304,7 @@ function initViewer() {
           dropRemovedPerson(data.actor_id);
         } else if (roomPeers.has(data.actor_id) && data.acl_mode) {
           roomPeers.set(data.actor_id, { ...roomPeers.get(data.actor_id), acl_mode: data.acl_mode });
-          if (data.actor_id === selfId && selfPeer) {
-            selfPeer = roomPeers.get(selfId);
-            showWhatIMayDo();
-          }
+          if (data.actor_id === selfId && selfPeer) applySelfAcl(data.acl_mode);
         }
         renderPeerPresenceStrip();
       }
@@ -3225,13 +3351,23 @@ function initViewer() {
       return;
     }
 
+    // If this tab inherited a shared-link visitor pass from sessionStorage (reload or Duplicate Tab),
+    // claim exclusive ownership for this tab. If another living tab already holds it, start a fresh visit.
+    const initialClaims = parseTokenClaims(token);
+    if (!isSharedToken(token) && initialClaims?.via_actor && sharedPass) {
+      const mine = await visitHolder.claim(roomId, tokenActorId(token));
+      if (!mine) {
+        token = sharedPass;
+      }
+    }
+
     selfId = tokenActorId(token);
     if (e2eeKey) {
       await ensureRoomKeys();
     } else if (securityBadge) {
       securityBadge.textContent = 'Encrypted in transit';
     }
-    writeRoomSession(roomId, token, e2eeKey, hostFingerprint);
+    writeRoomSession(roomId, token, e2eeKey, hostFingerprint, sharedPass);
     myKey = await myKeyFor(hostFingerprint || `room:${roomId}`).catch(() => null);
 
     // When joining with a shared pass, wait for join to hand back this visitor's own pass
@@ -3239,7 +3375,8 @@ function initViewer() {
     const joiningViaShared = isSharedToken(token);
     if (!joiningViaShared) runRoomEvents();
 
-    const joinBody = joiningViaShared ? { visitor_pass: true } : {};
+    const visitId = joiningViaShared ? newVisitId() : null;
+    const joinBody = joiningViaShared ? { visitor_pass: true, visit_id: visitId } : {};
     if (joiningViaShared && myKey) {
       const jti = String(parseTokenClaims(token)?.jti || '');
       try {
@@ -3263,7 +3400,8 @@ function initViewer() {
     }
     if (joined.token) {
       token = joined.token;
-      writeRoomSession(roomId, token, e2eeKey, hostFingerprint);
+      writeRoomSession(roomId, token, e2eeKey, hostFingerprint, sharedPass);
+      await visitHolder.claim(roomId, joined.peer.actor_id);
     }
     selfPeer = joined.peer;
     selfId = selfPeer.actor_id || selfId;

@@ -155,6 +155,8 @@
     "clock_skew_seconds": 60,
     "max_surfaces_per_room": 64,
     "max_overlay_items_per_actor_per_surface": 256,
-    "max_visitors_per_shared_link": 64
+    "max_visitors_per_shared_link": 64,
+    "unattached_visitor_ms": 15000,
+    "left_visitor_grace_ms": 60000
   }
 }
