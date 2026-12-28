@@ -31,7 +31,7 @@ import {
   signSdpMessage,
   verifySdpMessage,
 } from '/assets/e2ee_crypto.mjs';
-import { checkConnectionProof, connectionProof, myKeyFor } from '/assets/person_key.mjs';
+import { checkConnectionProof, connectionProof, myKeyFor, signAsPerson } from '/assets/person_key.mjs';
 
 // The kind this page opens every connection as. Direct links (a TURN relay included) are "p2p".
 const LOCAL_CONNECTION_KIND = 'p2p';
@@ -141,16 +141,27 @@ function makeRoomJoiner(onWhole, setTimer = setTimeout, clearTimer = clearTimeou
 // </room-parts>
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// The signed room token carries the actor id in its payload. The viewer reads that id to pick the
-// polite side of each pair and to sign its own SDP; the server verifies the token itself.
-function tokenActorId(tok) {
+// The signed room token carries its claims in its payload. The viewer reads them to pick the
+// polite side of each pair, sign its own SDP, and tell a shared pass apart from a personal one.
+function parseTokenClaims(tok) {
   try {
     const part = String(tok || '').split('.')[1] || '';
     const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
-    return String(JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))).actor_id || '');
+    return JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)));
   } catch {
-    return '';
+    return null;
   }
+}
+
+function tokenActorId(tok) {
+  return String(parseTokenClaims(tok)?.actor_id || '');
+}
+
+function isSharedToken(tok) {
+  const claims = parseTokenClaims(tok);
+  if (!claims || claims.is_host || claims.via_actor) return false;
+  if (typeof claims.shared === 'boolean') return claims.shared;
+  return claims.actor_id === 'link';
 }
 
 // A reloaded page has no fragment (it is removed on first load), so the token and the room key
@@ -381,7 +392,22 @@ function initViewer() {
 
   function peerInitials(peer) {
     const raw = String(peer?.display_name || peer?.actor_id || '?').trim();
+    const numbered = raw.match(/^([A-Za-z]).*\s+(\d+)$/);
+    if (numbered && numbered[2].length <= 2) return `${numbered[1].toUpperCase()}${numbered[2]}`;
     return raw.slice(0, 1).toUpperCase();
+  }
+
+  function syncBridgeMakers() {
+    if (!bridge || typeof bridge.setMakers !== 'function') return;
+    const prev = bridge.getState?.()?.makers || { others: true, by: {} };
+    const names = {};
+    const people = [];
+    for (const peer of roomPeers.values()) {
+      const label = peer.display_name || peer.actor_id;
+      names[peer.actor_id] = label;
+      people.push({ id: peer.actor_id, name: label, isYou: peer.actor_id === selfId, makers: [peer.actor_id] });
+    }
+    bridge.setMakers({ others: prev.others ?? true, by: prev.by || {}, names, people });
   }
 
   function peerToneClass(peer) {
@@ -393,6 +419,7 @@ function initViewer() {
   }
 
   function renderPeerPresenceStrip() {
+    syncBridgeMakers();
     moments?.then(tellMomentsWhoIsHere).catch(() => {});
     if (!peerPresenceStrip) return;
     if (peopleSheet.open) renderPeople();
@@ -481,7 +508,9 @@ function initViewer() {
     const stretch = velocity > 900 ? Math.min(1.34, 1 + (velocity - 900) / 3600) : 1.08;
     const squash = velocity > 900 ? Math.max(0.84, 1 - (velocity - 900) / 9000) : 0.96;
 
-    const label = String(event.label || event.peer_id || event.actor_id || 'Cursor').slice(0, 18);
+    const label = String(
+      event.label || roomPeers.get(event.peer_id || event.actor_id)?.display_name || event.peer_id || event.actor_id || 'Cursor',
+    ).slice(0, 18);
     if (handoffCursorLabel) handoffCursorLabel.textContent = label;
 
     let startX = 0;
@@ -1459,6 +1488,7 @@ function initViewer() {
     });
 
     bridge.setInteractive(selfPeer?.acl_mode !== 'view');
+    syncBridgeMakers();
     settleInk();
     flushPendingRemote();
     return true;
@@ -3204,14 +3234,25 @@ function initViewer() {
     writeRoomSession(roomId, token, e2eeKey, hostFingerprint);
     myKey = await myKeyFor(hostFingerprint || `room:${roomId}`).catch(() => null);
 
-    // The event stream opens before the join, so nothing announced during the join is missed.
-    runRoomEvents();
+    // When joining with a shared pass, wait for join to hand back this visitor's own pass
+    // before opening the event stream, so the stream registers under our visitor id.
+    const joiningViaShared = isSharedToken(token);
+    if (!joiningViaShared) runRoomEvents();
+
+    const joinBody = joiningViaShared ? { visitor_pass: true } : {};
+    if (joiningViaShared && myKey) {
+      const jti = String(parseTokenClaims(token)?.jti || '');
+      try {
+        joinBody.person_key = myKey.publicKey;
+        joinBody.person_sig = await signAsPerson(myKey, 'join', [roomId, jti]);
+      } catch {}
+    }
 
     // Only the server's own no ends this. A network that is away for a moment, or a server that restarts, is asked again.
     let joined = null;
     for (let wait = 250; !joined; wait = Math.min(wait * 2, 4000)) {
       try {
-        joined = await api(`/rooms/${encodeURIComponent(roomId)}/join`, {});
+        joined = await api(`/rooms/${encodeURIComponent(roomId)}/join`, joinBody);
         if (!joined.peer) throw new Error('the answer broke off');
       } catch (err) {
         joined = null;
@@ -3220,8 +3261,14 @@ function initViewer() {
         if (ended) return;
       }
     }
+    if (joined.token) {
+      token = joined.token;
+      writeRoomSession(roomId, token, e2eeKey, hostFingerprint);
+    }
     selfPeer = joined.peer;
     selfId = selfPeer.actor_id || selfId;
+    document.body.dataset.actorId = selfId;
+    if (joiningViaShared) runRoomEvents();
     hostId = joined.snapshot.host_actor;
     dataChannelCfg = joined.snapshot.transport?.data_channels || dataChannelCfg;
     iceServers = joined.snapshot.transport?.ice_servers || [];

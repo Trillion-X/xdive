@@ -84,6 +84,7 @@ enum RoomPageScript {
         const { w, h } = picture();
         const now = {
           line: at('statusBadge')?.textContent || '', words: at('emptyTitle')?.textContent || '', w, h, voice: voiceOn(),
+          me: document.body?.dataset?.actorId || '',
           screens: [...document.querySelectorAll('.surface-btn')].map((b) => ({ name: b.textContent, on: b.classList.contains('active') })),
         };
         const text = JSON.stringify(now);

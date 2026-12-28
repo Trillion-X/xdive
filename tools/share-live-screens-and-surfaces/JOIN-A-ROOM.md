@@ -27,6 +27,8 @@ base64url here is always without `=` at the end.
 1. `POST /rooms/<room id>/join` with `{}`. You get `peer` (you) and `snapshot` (the room now).
    - `peer.actor_id` is your id. `peer.acl_mode` is what you may do: `view` watches and listens, `draw` also points, draws
      and shares, `control` is `draw` plus control the host allows one step at a time.
+   - If the reply also carries `token`, the link was a shared pass and the room gave you an id and pass of your own: use that
+     `token` in `Authorization: Bearer` for every request after `join` (and keep it for this tab across reloads).
    - `snapshot.host_actor` is the host's id. `snapshot.peers` are the people here, **you too**: leave out your own id.
    - `snapshot.surfaces` are the shared screens. `snapshot.active_surface_id` is the one the room is looking at, or `null`.
    - `snapshot.transport.data_channels` has the two message lanes, `cursors` and `control` (step 6).

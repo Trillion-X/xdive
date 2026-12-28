@@ -4241,7 +4241,9 @@ fn has_valid_party_or_share_grant_locked(
     let share = g.grants.values().filter_map(|rec| {
         let owned_by_recipient = rec.target_type == "surface-room"
             && g.rooms.get(&rec.target_id).is_some_and(|room| recipient == OWNER || room.host_actor == recipient);
-        let names_sender = rec.principals.iter().any(|p| p == sender);
+        let names_sender = rec.principals.iter().any(|p| {
+            p == sender || sender.strip_prefix(p.as_str()).is_some_and(|rest| rest.starts_with('~') && rest.len() > 1)
+        });
         (rec.active && names_sender && owned_by_recipient && not_run_out(rec.until.as_deref()))
             .then(|| rec.grant.clone())
     });

@@ -29,10 +29,12 @@ import {
   SurfaceAccessError,
   SurfaceRoom,
   SurfaceValidationError,
+  isSharedPass,
 } from './surface_room.mjs';
 import { DEFAULT_SHARE_TRANSPORTS, classifyOriginReachScope } from './reachability_ladder.mjs';
 import { makeLastWayIn, resolveRoomIceCredentials } from './turn_credentials.mjs';
 import { checkRoomPass, mayOpenRoom, readRoomPassRules } from './room_pass.mjs';
+import { fingerprintOf, personSigned } from './person_key.mjs';
 
 const VIEWER_HTML_PATH = new URL('../show/viewer.html', import.meta.url);
 const VIEWER_JS_PATH = new URL('../show/viewer.js', import.meta.url);
@@ -259,6 +261,18 @@ function extractToken(req, body = null) {
   if (auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim();
   if (body && typeof body.token === 'string') return body.token.trim();
   return '';
+}
+
+function readVisitorCookie(req) {
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() !== 'xdive_c') continue;
+    const val = part.slice(idx + 1).trim();
+    if (/^[A-Za-z0-9_-]{8,64}$/.test(val)) return val;
+  }
+  return null;
 }
 
 export function createSignalServer({
@@ -756,7 +770,8 @@ export function createSignalServer({
       // SSE room event stream: GET /rooms/:id/events (Authorization: Bearer ONLY)
       if (req.method === 'GET' && subPath === 'events') {
         const token = extractToken(req);
-        const claims = room.verifyToken(token);
+        const claims = room.resolveToken(token);
+        const rawSharedParent = isSharedPass(claims) ? claims.actor_id : null;
         res.writeHead(200, {
           ...BASE_SECURITY_HEADERS,
           'content-type': 'text/event-stream; charset=utf-8',
@@ -769,6 +784,7 @@ export function createSignalServer({
         const client = {
           res,
           actor_id: claims.actor_id,
+          raw_shared_parent: rawSharedParent,
           is_host: claims.is_host || claims.actor_id === room.host_actor,
           keepalive: null,
         };
@@ -790,7 +806,7 @@ export function createSignalServer({
         req.on('close', () => {
           clearInterval(client.keepalive);
           set.delete(client);
-          setTimeout(() => markLeft(roomId, claims.actor_id), LEFT_AFTER_MS).unref();
+          setTimeout(() => markLeft(roomId, client.actor_id), LEFT_AFTER_MS).unref();
         });
         logFinish(200);
         return;
@@ -799,7 +815,7 @@ export function createSignalServer({
       // Ephemeral 600s ICE / TURN credentials: GET /rooms/:id/ice-credentials
       if (req.method === 'GET' && subPath === 'ice-credentials') {
         const token = extractToken(req);
-        const claims = room.verifyToken(token);
+        const claims = room.resolveToken(token);
         // Only a page whose connection failed asks for this (JOIN-A-ROOM.md).
         if (url.searchParams.has('last_way')) {
           sendJson(res, 200, { ok: true, ice_servers: await lastWayIn.ask(roomId) });
@@ -824,7 +840,7 @@ export function createSignalServer({
       // Room snapshot: GET /rooms/:id/snapshot (merged from share-anything)
       if (req.method === 'GET' && subPath === 'snapshot') {
         const token = extractToken(req);
-        const claims = room.verifyToken(token);
+        const claims = room.resolveToken(token);
         sendJson(res, 200, { ok: true, snapshot: { ...room.getSnapshotFor(claims), inside_now: insideNow(roomId) } });
         logFinish(200);
         return;
@@ -930,14 +946,61 @@ export function createSignalServer({
       if (req.method === 'POST' && subPath === 'join') {
         const body = await readJson(req);
         const token = extractToken(req, body);
-        const joined = room.joinPeer(token);
+        const rawClaims = room.verifyToken(token);
+        let clientId = null;
+        let issueCookie = false;
+        let personKeyFp = null;
+        if (isSharedPass(rawClaims)) {
+          const existingCookie = readVisitorCookie(req);
+          if (existingCookie) {
+            clientId = existingCookie;
+          } else {
+            clientId = crypto.randomBytes(16).toString('base64url');
+            issueCookie = true;
+          }
+          if (body.person_key || body.person_sig) {
+            const ok = await personSigned(body.person_key, 'join', [roomId, rawClaims.jti || ''], body.person_sig);
+            if (!ok) {
+              throw new SurfaceAccessError('invalid person signature', 'PERSON_SIGNATURE_WRONG');
+            }
+            personKeyFp = await fingerprintOf(body.person_key);
+          }
+        }
+        const joined = room.joinPeer(token, {
+          display_name: body.display_name ?? null,
+          client_id: clientId,
+          person_key_fingerprint: personKeyFp,
+          visitor_pass: Boolean(body.visitor_pass),
+        });
+        if (joined.shared_parent && !body.visitor_pass) {
+          // Older pages open /events with the shared pass before /join and ignore joined.token:
+          // rebind that waiting stream so signals for joined.peer.actor_id reach it.
+          for (const client of sseClients.get(roomId) ?? []) {
+            if (client.raw_shared_parent === joined.shared_parent && client.actor_id === joined.shared_parent) {
+              client.actor_id = joined.peer.actor_id;
+              room.bindLegacySharedActor(joined.shared_parent, joined.peer.actor_id);
+              break;
+            }
+          }
+        }
         keepRoom(room);
         emitRoomEvent(roomId, 'peer.joined', { peer: joined.peer }, { excludeActorId: joined.peer.actor_id });
-        sendJson(res, 200, {
-          ok: true,
-          peer: joined.peer,
-          snapshot: joined.snapshot,
-        });
+        const extraHeaders = {};
+        if (issueCookie && clientId) {
+          const secure = effectiveOrigin(req).startsWith('https://') ? '; Secure' : '';
+          extraHeaders['set-cookie'] = `xdive_c=${clientId}; HttpOnly; SameSite=Lax; Path=/rooms/${encodeURIComponent(roomId)}${secure}`;
+        }
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            peer: joined.peer,
+            ...(joined.token ? { token: joined.token } : {}),
+            snapshot: joined.snapshot,
+          },
+          extraHeaders,
+        );
         logFinish(200);
         return;
       }
@@ -984,7 +1047,7 @@ export function createSignalServer({
       if (req.method === 'POST' && (subPath === 'offer' || subPath === 'answer' || subPath === 'ice')) {
         const body = await readJson(req);
         const token = extractToken(req, body);
-        const claims = room.verifyToken(token);
+        const claims = room.resolveToken(token);
         const targetActorId = body.to_actor || null;
         const payload = {
           room_id: roomId,
@@ -1077,7 +1140,7 @@ export function createSignalServer({
           logFinish(200);
           return;
         }
-        const claims = room.verifyToken(token);
+        const claims = room.resolveToken(token);
         const targetActorId = body.to_actor || null;
         const relayPayload = {
           room_id: roomId,
@@ -1116,11 +1179,15 @@ export function createSignalServer({
         keepRoom(room);
         if (updated.revoked) {
           const ended = { room_id: roomId, revoked: true, reason: 'removed_by_host' };
-          emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: updated.actor_id });
-          // Out of the broadcast set at once: nothing sent to the room after this reaches the removed person.
+          const revokedIds = updated.revoked_actors || [updated.actor_id];
+          const revokedSet = new Set(revokedIds);
+          for (const id of revokedIds) {
+            emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: id });
+          }
+          // Out of the broadcast set at once: nothing sent to the room after this reaches a removed person.
           const set = sseClients.get(roomId);
           for (const client of [...(set ?? [])]) {
-            if (client.actor_id !== updated.actor_id) continue;
+            if (!revokedSet.has(client.actor_id) && !revokedSet.has(client.raw_shared_parent)) continue;
             clearInterval(client.keepalive);
             set.delete(client);
             try { client.res.end(); } catch {}
@@ -1128,8 +1195,15 @@ export function createSignalServer({
           for (const surfaceId of updated.surfaces_removed) {
             emitRoomEvent(roomId, 'surface.removed', { surface_id: surfaceId });
           }
+          for (const id of revokedIds) {
+            emitRoomEvent(roomId, 'acl.updated', { actor_id: id, revoked: true });
+          }
+        } else {
+          emitRoomEvent(roomId, 'acl.updated', updated);
+          for (const childUpdate of updated.affected_updates || []) {
+            emitRoomEvent(roomId, 'acl.updated', childUpdate);
+          }
         }
-        emitRoomEvent(roomId, 'acl.updated', updated, { excludeActorId: updated.revoked ? updated.actor_id : null });
         sendJson(res, 200, { ok: true, ...updated });
         logFinish(200);
         return;
@@ -1149,7 +1223,7 @@ export function createSignalServer({
       logFinish(404);
     } catch (err) {
       if (err instanceof SurfaceAccessError) {
-        const code = err.code === 'ROOM_REVOKED' ? 410 : 403;
+        const code = err.code === 'ROOM_REVOKED' ? 410 : err.code === 'VISITOR_LIMIT' ? 429 : 403;
         sendJson(res, code, { error: err.message, code: err.code });
         logFinish(code);
         return;

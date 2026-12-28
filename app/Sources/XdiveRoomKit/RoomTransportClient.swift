@@ -197,8 +197,16 @@ public final class RoomTransportClient: ObservableObject {
         pathMonitor?.cancel()
     }
 
-    /// This phone's own id in the room, from its link.
+    /// This phone's own id in the room, from its link (or its visitor id once the page joins a shared link).
     public var myID: String? { facts?.me }
+
+    /// Records the visitor id the room page received after joining with a shared link.
+    public func useVisitorID(_ id: String) {
+        guard var facts else { return }
+        facts.useVisitorID(id)
+        self.facts = facts
+        if snapshot != facts.snapshot { snapshot = facts.snapshot }
+    }
 
     /// Whose voice one of the room page's connections carries.
     func person(ofConnection name: String) -> String? { facts?.voices[name] }

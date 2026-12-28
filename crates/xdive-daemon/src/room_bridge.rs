@@ -106,7 +106,9 @@ impl RoomBridge {
 
     /// Changes what an invited person may do. Applies from the next message.
     pub fn set_peer_acl(&self, actor: &str, acl_mode: &str) {
-        lock(&self.shared.translator).roster.insert(actor.to_string(), acl_mode.to_string());
+        let mut t = lock(&self.shared.translator);
+        t.revoked_actors.remove(actor);
+        t.roster.insert(actor.to_string(), acl_mode.to_string());
     }
 
     /// Private layers: an AI or window the owner keeps private is never sent to the room.
@@ -185,9 +187,9 @@ impl RoomBridge {
         Ok(out)
     }
 
-    /// True when the person is one of the friends invited to this room.
+    /// True when the person is one of the friends invited to this room (including visitors via a shared pass).
     pub fn is_friend(&self, actor: &str) -> bool {
-        lock(&self.shared.translator).roster.contains_key(actor)
+        lock(&self.shared.translator).acl_for_actor(actor).is_some()
     }
 
     fn remember(&self, out: &OutMessage) {
@@ -235,10 +237,27 @@ impl RoomBridge {
         Ok(shown)
     }
 
-    /// A removed person loses their invite as well as their items.
+    /// A removed person (or shared pass) loses their invite as well as their items.
     pub fn remove_actor(&self, actor: &str) {
-        lock(&self.shared.translator).roster.remove(actor);
+        lock(&self.shared.translator).revoke_actor(actor);
+        let prefix = format!("{actor}~");
+        let children: Vec<String> = {
+            let mut ids: BTreeSet<String> = lock(&self.shared.friend_cursors)
+                .iter()
+                .filter(|id| id.starts_with(&prefix))
+                .cloned()
+                .collect();
+            for id in lock(&self.shared.owner_items).keys() {
+                if id.starts_with(&prefix) {
+                    ids.insert(id.clone());
+                }
+            }
+            ids.into_iter().collect()
+        };
         self.forget_actor(actor);
+        for child in children {
+            self.forget_actor(&child);
+        }
     }
 
     /// A person left: their cursor and drawings go from the owner's screen. Their invite stays, so they can rejoin.
