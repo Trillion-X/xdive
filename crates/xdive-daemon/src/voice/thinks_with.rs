@@ -191,12 +191,16 @@ impl Maker {
 
     /// Everybody who can be asked: first who runs on this Mac, then the companies.
     fn all(own: &Path) -> Vec<Self> {
+        Self::all_with(&read_coordinator_config_at(own))
+    }
+
+    fn all_with(own: &Value) -> Vec<Self> {
         let known: Value = serde_json::from_str(MAKERS).unwrap_or_default();
         let cannot_talk = words(&known["cannot_talk"]);
         let mut rows: Vec<(&String, &Value)> = known["vendors"].as_object().into_iter().flatten().collect();
         rows.sort_by_key(|(_, row)| row["app_order"].as_u64().unwrap_or(u64::MAX));
         let mut all: Vec<Self> = rows.into_iter().filter_map(|(id, row)| Self::of(id, row, &cannot_talk, None)).collect();
-        for row in own_ones(own).iter().filter(|row| row["why"].is_null() && row["is_off"] != true) {
+        for row in own_ones_from(own).iter().filter(|row| row["why"].is_null() && row["is_off"] != true) {
             let id = row["id"].as_str().unwrap_or_default();
             // The person's own servers never stand in for somebody we know.
             if all.iter().all(|m| m.id != id) {
@@ -343,10 +347,14 @@ pub(super) fn answer(config: &Path, this_mac: &LiteRtHandle, instructions: &str,
 
 /// What is picked and who gets the words, without asking anybody.
 pub fn picked(config: &Value, own: &Path) -> Value {
+    picked_with(config, &read_coordinator_config_at(own))
+}
+
+pub(super) fn picked_with(config: &Value, own: &Value) -> Value {
     let Some(pick) = Pick::of(config) else {
         return json!({ "pick": null, "name": on_this_mac()["label"], "company": null });
     };
-    let company = Maker::all(own).into_iter().find(|m| m.id == pick.maker).and_then(|m| m.who_gets(&pick.model));
+    let company = Maker::all_with(own).into_iter().find(|m| m.id == pick.maker).and_then(|m| m.who_gets(&pick.model));
     json!({ "pick": format!("{}:{}", pick.maker, pick.model), "name": pick.name, "company": company })
 }
 
@@ -367,7 +375,11 @@ pub fn offered(state: &DaemonState) -> Value {
 
 /// The person's own servers. `why`: what keeps xdive from asking one, for its line in Settings.
 fn own_ones(own: &Path) -> Vec<Value> {
-    let mut rows = read_coordinator_config_at(own)["makers"].as_array().cloned().unwrap_or_default();
+    own_ones_from(&read_coordinator_config_at(own))
+}
+
+fn own_ones_from(own: &Value) -> Vec<Value> {
+    let mut rows = own["makers"].as_array().cloned().unwrap_or_default();
     rows.retain(Value::is_object);
     for row in &mut rows {
         row["why"] = json!(why_not(row));

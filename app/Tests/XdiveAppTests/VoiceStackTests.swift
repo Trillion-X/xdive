@@ -340,6 +340,7 @@ import Testing
         state.handleCoordinatorActivityEvent(type: "voice_stack:updated", payload: ["type": "voice_stack:updated", "voice_stack": rawSnap])
         let second = try #require(state.overlay.model.notice)
         #expect(second.text == "Emma picked who hears you: on this Mac.")
+        now += 1
         state.overlay.model.answerNotice(false)
         await SpeechModelsTests.wait { state.overlay.model.notice == nil }
         let keepReq = try #require(service.questions.last { $0.line == "POST /api/voice-stack/change" })
@@ -418,6 +419,7 @@ import Testing
         state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 2, hears: "mine", changedByOther: changeJSON)))
         #expect(state.overlay.model.notice?.text == "Your AIs can't click or type right now.", "second notice must wait")
 
+        now += 1
         state.overlay.model.answerNotice(false)
         #expect(state.overlay.model.notice?.text == "Emma picked who hears you: on this Mac.")
 
@@ -621,6 +623,14 @@ import Testing
             .deletingLastPathComponent().appendingPathComponent("Sources/XdiveApp/WhoDoesIt.swift")
         let source = try String(contentsOf: whoDoesIt, encoding: .utf8)
         #expect(source.contains("openai_realtime_ws"))
+
+        let result = await liveRow.addServer("Studio Live", "wss://192.168.1.20:8790/live", "live-1")
+        #expect(result.problem == nil && result.pick != nil)
+        let req = try #require(service.questions.last { $0.line == "POST /api/voice-stack/register" })
+        #expect(req.body["kind"] as? String == "voice")
+        #expect(req.body["wire_dialect"] as? String == "openai_realtime_ws")
+        #expect(req.body["base_url"] as? String == "wss://192.168.1.20:8790/live")
+        #expect(req.body["model"] as? String == "live-1")
     }
 }
 

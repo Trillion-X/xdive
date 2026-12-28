@@ -19,6 +19,7 @@ struct WhoDoesIt<Beneath: View>: View {
     /// What is on its way for this, and how to stop it.
     var coming: (words: String, stop: () -> Void)?
     let own: [ThinksWith.Own]
+    var addressHint = "Address (e.g. http://192.168.1.20:8080/v1)"
     /// What a server can have besides its name and address.
     var extra = (name: "Which AI on it (optional)", isSecret: false)
     /// Who has to be allowed before this one can be picked.
@@ -87,7 +88,7 @@ struct WhoDoesIt<Beneath: View>: View {
                 SettingsAddForm(canAdd: canAdd, isTrying: isTrying, problem: problem, cancel: { (isAdding, problem) = (false, nil) }, add: addServer) {
                     HStack(spacing: Theme.Space.s8) {
                         ScreenLookTextField(placeholder: "Name (e.g. Studio Mac)", text: $name).frame(width: 176)
-                        ScreenLookTextField(placeholder: "Address (e.g. http://192.168.1.20:8080/v1)", text: $address, onSubmit: addServer)
+                        ScreenLookTextField(placeholder: addressHint, text: $address, onSubmit: addServer)
                     }
                     ScreenLookTextField(placeholder: extra.name, text: $more, isSecure: extra.isSecret, onSubmit: addServer)
                 }
@@ -158,7 +159,6 @@ struct WhoHearsOrSpeaks: View {
     var body: some View {
         WhoDoesIt(
             title: part.title,
-            canAddServer: part != .live,
             verb: part == .live ? "Talk live" : part == .hearing ? "Hear" : "Speak",
             gives: part == .speaking ? .speech : .voice,
             state: state,
@@ -168,18 +168,23 @@ struct WhoHearsOrSpeaks: View {
             trouble: store.snapshot == nil || store.errorMessage == AppState.noService ? store.errorMessage : store.snapshot?.trouble(part),
             coming: coming,
             own: engines.filter { $0.is_own == true }.map { .init(id: $0.id, label: $0.label, base_url: $0.default_base_url) },
+            addressHint: part == .live ? "Address (e.g. wss://192.168.1.20:8790/live)" : "Address (e.g. http://192.168.1.20:8080/v1)",
             asksFor: asksFor,
             load: store.refresh,
             pick: pick,
-            add: { name, address, model in
-                let id = await store.addServer(part.rawValue, name: name, address: address, model.isEmpty ? [:] : ["model": model])
-                return (id, id == nil ? store.errorMessage : nil)
-            },
+            add: { await addServer($0, $1, $2) },
             remove: { await store.removeServer(part.rawValue, $0) ? nil : store.errorMessage },
             isAdding: isAdding
         ) {
             if part == .hearing { ForEach(models.here, id: \.self, content: downloaded) }
         }
+    }
+
+    func addServer(_ name: String, _ address: String, _ model: String = "") async -> (pick: String?, problem: String?) {
+        var more: [String: Any] = model.isEmpty ? [:] : ["model": model]
+        if part == .live { more["wire_dialect"] = "openai_realtime_ws" }
+        let id = await store.addServer(part.rawValue, name: name, address: address, more)
+        return (id, id == nil ? store.errorMessage : nil)
     }
 
     func asksFor(_ id: String) -> String? {

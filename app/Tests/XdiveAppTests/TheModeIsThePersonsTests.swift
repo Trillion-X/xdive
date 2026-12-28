@@ -114,6 +114,7 @@ import Testing
         let (state, _) = app(.guide)
         state.modeHeld()
         #expect(state.overlay.model.notice != nil)
+        state.overlay.model.clock = { BuddyModel.now + 1 }
         state.overlay.model.answerNotice(false)
         #expect(state.mode == .guide)
         for _ in 0..<3 { state.modeHeld() }

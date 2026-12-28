@@ -141,9 +141,10 @@ impl DaemonState {
             return Takers { who: named, room, called_by_name: true };
         }
         if here.iter().any(|who| who == crate::hub_ops::NOBODY) { return Takers { who: here.clone(), room: here, ..Default::default() }; }
-        // "Everybody, stop" is for more than the one they talk with, or for more than nobody. "Everybody knows that" is not.
-        let all = is("broadcast") && (here.len() > 1 || route["reason"] == "everybody_called_out_loud");
-        let mut who = self.newest_first(if here.is_empty() || (all && here.len() == 1) { last_at_work_first(rows, &here) } else { here.clone() });
+        // "Everybody, stop" is for everybody who is awake, however many are chosen. "Everybody knows that" is not.
+        let called_all = is("broadcast") && route["reason"] == "everybody_called_out_loud";
+        let all = called_all || (is("broadcast") && here.len() > 1);
+        let mut who = self.newest_first(if here.is_empty() || called_all { last_at_work_first(rows, &here) } else { here.clone() });
         // Everybody is everybody. Else it is one.
         if !all && !here.is_empty() {
             who.truncate(1);

@@ -261,5 +261,22 @@ import Testing
         let card = try #require(source.components(separatedBy: "NoticePill(").last)
         let snippet = String(card.prefix(320))
         #expect(snippet.contains(".id(") && snippet.contains("notice.mark"))
+
+        var secondAnswers: [Bool] = []
+        model.tell("Emma picked who hears you: on this Mac.", id: "voice", mark: "m1", button: "Take it back", close: "Keep") {
+            secondAnswers.append($0)
+            return nil
+        }
+        model.tell("Juno picked who speaks: on this Mac.", id: "voice", mark: "m2", button: "Take it back", close: "Keep") {
+            secondAnswers.append($0)
+            return nil
+        }
+        heard.now += 1
+        model.answerNotice(true, to: "voice", mark: "m1")
+        model.answerNotice(false, to: "voice", mark: "m1")
+        #expect(model.notice?.mark == "m2" && secondAnswers.isEmpty)
+        model.clearNotice(id: "voice")
+        model.answerNotice(true, to: "voice", mark: "m2")
+        #expect(model.notice == nil && secondAnswers.isEmpty)
     }
 }

@@ -12,6 +12,7 @@ public struct PersonNotice: Equatable {
     let shown: Double
     let handle: (Bool) -> Void
     let asyncHandle: (@MainActor (Bool) async -> String?)?
+    var identity: String { "\(id)\0\(mark ?? "")" }
     public static func == (a: Self, b: Self) -> Bool {
         a.id == b.id && a.text == b.text && a.button == b.button && a.close == b.close
             && a.mark == b.mark && a.problem == b.problem && a.busy == b.busy && a.shown == b.shown
@@ -74,14 +75,12 @@ extension BuddyModel {
     }
 
     /// Like an approval: only the person's own press counts, and never one that was already on its way.
-    public func answerNotice(_ pressed: Bool) {
+    public func answerNotice(_ pressed: Bool, to id: String? = nil, mark: String? = nil) {
         guard let told = notices.first, !told.busy else { return }
-        if pressed, let why = Self.approvalRefusal(sinceShown: clock() - told.shown, injected: injectedReason()) {
-            onLog?("notice \"\(told.button)\": press ignored: \(why)")
-            return
-        }
-        if !pressed, let why = injectedReason() {
-            onLog?("notice \"\(told.close)\": close ignored: \(why)")
+        if let id, told.id != id || told.mark != mark { return }
+        if id == nil, let mark, told.mark != mark { return }
+        if let why = Self.approvalRefusal(sinceShown: clock() - told.shown, injected: injectedReason()) {
+            onLog?("notice \"\(pressed ? told.button : told.close)\": press ignored: \(why)")
             return
         }
         if let asyncHandle = told.asyncHandle {

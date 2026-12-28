@@ -469,6 +469,15 @@ fn pick_of(list: &str) -> &'static str {
     }
 }
 
+fn part_of_list(list: &str) -> &'static str {
+    match list {
+        "makers" => "thinks",
+        "stt_engines" => "hears",
+        "tts_engines" => "speaks",
+        _ => "live",
+    }
+}
+
 const PARTS: [&str; 4] = ["thinks", "hears", "speaks", "live"];
 
 fn part_keys(part: &str) -> &'static [&'static str] {
@@ -640,7 +649,14 @@ fn describe_change(pending: &PendingChange, places: &Map<String, Value>, names: 
 struct PartTarget {
     id: Option<String>,
     place: Option<String>,
+    detail: Vec<Option<String>>,
     resolved_pick: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct SavedRow {
+    list: String,
+    row: Value,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -648,6 +664,8 @@ struct PartChange {
     part: String,
     by: String,
     before: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_row: Option<SavedRow>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -791,7 +809,7 @@ impl VoiceRuntime {
             speaking: Arc::default(),
             hearing: Arc::default(),
             ai_interruption_mode: RwLock::new(initial_mode),
-            voice_stack_gen: AtomicU64::new(1),
+            voice_stack_gen: AtomicU64::new(crate::state::now_epoch_ms().max(1) as u64),
             silero: OnceLock::new(),
             stt_registry: OnceLock::new(),
             smart_turn: OnceHere::default(),
@@ -913,13 +931,11 @@ impl VoiceRuntime {
         prof
     }
 
-    /// Return the full Open-DATA Voice & Ears Stack snapshot (`GET /api/voice-stack`).
-    pub fn voice_stack_status(&self) -> Value {
-        let custom_path = custom_voice_engines_path_for(&self.config_path);
-        let mut stt_engines = hears_with::offered(self.hearing_engines());
-
-        let voice_manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
-        let voice_engines: Vec<Value> = voice_manifest
+    fn voice_engine_rows(
+        voice_manifest: &Value,
+        cached_missing: Option<&HashMap<(String, Option<String>), Option<String>>>,
+    ) -> Vec<Value> {
+        voice_manifest
             .get("engines")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -933,6 +949,10 @@ impl VoiceRuntime {
                             .and_then(|v| v.as_str())
                             .unwrap_or(&id)
                             .to_string();
+                        let default_base_url = LIVE_ADDRESSES.iter().find_map(|key| e[*key].as_str());
+                        let missing = cached_missing
+                            .and_then(|cache| cache.get(&(id.clone(), default_base_url.map(String::from))).cloned())
+                            .unwrap_or_else(|| crate::state::DaemonState::voice_engine_missing(e));
                         json!({
                             "id": id,
                             "label": e.get("label").and_then(|v| v.as_str()).unwrap_or(&display),
@@ -944,52 +964,117 @@ impl VoiceRuntime {
                             "billing_tier": e.get("billing_tier").cloned().unwrap_or_else(|| json!("free_local")),
                             "base_url": e.get("base_url").cloned().unwrap_or(Value::Null),
                             "is_own": e["is_own"] == true,
-                            "default_base_url": LIVE_ADDRESSES.iter().find_map(|key| e[*key].as_str()),
+                            "default_base_url": default_base_url,
                             "model": e.get("model").or_else(|| e.get("default_model")).cloned().unwrap_or(Value::Null),
                             "status": e.get("status").cloned().unwrap_or_else(|| json!("available")),
-                            "missing": crate::state::DaemonState::voice_engine_missing(e),
+                            "missing": missing,
                         })
                     })
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
 
+    /// Return the full Open-DATA Voice & Ears Stack snapshot (`GET /api/voice-stack`).
+    pub fn voice_stack_status(&self) -> Value {
+        let custom_path = custom_voice_engines_path_for(&self.config_path);
         let (default_int_mode_id, ai_modes) = load_ai_interruption_modes(&self.discovery_roots);
-        let cfg = read_coordinator_config_at(&self.config_path);
-        let (mut tts_engines, mut active) = speaks_with::offered(&self.speaking_engines(), &cfg);
-        for (engines, whose) in [(&mut stt_engines, "hears"), (&mut tts_engines, "speaks")] {
-            for engine in engines {
-                engine["download"] = model_files::download(whose, engine["id"].as_str().unwrap_or_default());
+        let built_in_tts = self.built_in_speaking_engines();
+        let snapshot = || {
+            let _guard = CUSTOM_ENGINES_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                self.voice_stack_gen(),
+                read_coordinator_config_at(&self.config_path),
+                read_custom_voice_engines_overlay(&custom_path),
+                self.pending_change.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            )
+        };
+
+        for attempt in 0..3 {
+            let (mut gen, mut cfg, mut own, mut pending) = snapshot();
+            let registry = self.stt_registry();
+            let _ = registry.reload_if_changed();
+            let mut stt_all = hears_with::everybody(&registry, &own);
+            let mut stt_engines = hears_with::offered(stt_all.clone());
+            let mut voice_manifest = voice_engines_manifest_with(&self.discovery_roots, &own);
+            let mut voice_engines = Self::voice_engine_rows(&voice_manifest, None);
+            let mut tts_all = speaks_with::with_own(built_in_tts.clone(), &own);
+            let (mut tts_engines, _) = speaks_with::offered(&tts_all, &cfg);
+            let mut hears = hears_with::Listener::of(
+                stt_all.clone(),
+                &cfg,
+                Arc::clone(&self.hearing),
+                Arc::clone(registry.lexicon()),
+            )
+            .hears();
+
+            if self.voice_stack_gen() != gen {
+                if attempt < 2 {
+                    continue;
+                }
+                let cached_missing: HashMap<(String, Option<String>), Option<String>> = voice_engines
+                    .iter()
+                    .map(|row| {
+                        (
+                            (
+                                row["id"].as_str().unwrap_or_default().to_string(),
+                                row["default_base_url"].as_str().map(String::from),
+                            ),
+                            row["missing"].as_str().map(String::from),
+                        )
+                    })
+                    .collect();
+                (gen, cfg, own, pending) = snapshot();
+                stt_all = hears_with::everybody(&registry, &own);
+                voice_manifest = voice_engines_manifest_with(&self.discovery_roots, &own);
+                voice_engines = Self::voice_engine_rows(&voice_manifest, Some(&cached_missing));
+                tts_all = speaks_with::with_own(built_in_tts.clone(), &own);
+                hears = hears_with::Listener::of(
+                    stt_all.clone(),
+                    &cfg,
+                    Arc::clone(&self.hearing),
+                    Arc::clone(registry.lexicon()),
+                )
+                .hears();
             }
+
+            let mut active = speaks_with::active_of(&tts_all, &tts_engines, &cfg);
+            for (engines, whose) in [(&mut stt_engines, "hears"), (&mut tts_engines, "speaks")] {
+                for engine in engines {
+                    engine["download"] = model_files::download(whose, engine["id"].as_str().unwrap_or_default());
+                }
+            }
+            let active_int_mode = cfg
+                .get("ai_interruption_mode")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty() && ai_modes.iter().any(|m| m.id == s.trim()))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| default_int_mode_id.clone());
+            let live = Self::selected_voice(&voice_manifest, &cfg, None);
+            let speaker = speaks_with::Speaker::of(&tts_all, &cfg, Arc::clone(&self.tts_echo), Arc::clone(&self.speaking));
+            let listener = hears_with::Listener::of(stt_all, &cfg, Arc::clone(&self.hearing), Arc::clone(registry.lexicon()));
+            active.extend([
+                ("voice_engine_id".to_string(), json!(live.map(|engine| &engine["id"]))),
+                ("stt_engine_id".to_string(), json!(speaks_with::text(&cfg, "stt_engine_id").or(hears.id.clone()))),
+                ("hears".to_string(), json!(hears.id)),
+                ("hears_why".to_string(), json!(hears.why)),
+                ("ai_interruption_mode".to_string(), json!(active_int_mode)),
+                ("thinks_with".to_string(), thinks_with::picked_with(&cfg, &own)),
+            ]);
+            return json!({
+                "ok": true,
+                "generation": gen,
+                "custom_registry_path": custom_path.display().to_string(),
+                "voice_engines": voice_engines,
+                "stt_engines": stt_engines,
+                "tts_engines": tts_engines,
+                "ai_interruption_modes": ai_modes,
+                "active": active,
+                "goes_to": self.goes_to_from(&cfg, &own, &speaker, &listener, live),
+                "changed_by_other": self.changed_by_other_from(pending.as_ref(), &cfg, &own, &speaker, &listener, live),
+            });
         }
-        let hears = self.listener().hears();
-        let active_int_mode = cfg
-            .get("ai_interruption_mode")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty() && ai_modes.iter().any(|m| m.id == s.trim()))
-            .map(|s| s.trim().to_string())
-            .unwrap_or(default_int_mode_id);
-        let live = Self::selected_voice(&voice_manifest, &cfg, None);
-        active.extend([
-            ("voice_engine_id".to_string(), json!(live.map(|engine| &engine["id"]))),
-            ("stt_engine_id".to_string(), json!(speaks_with::text(&cfg, "stt_engine_id").or(hears.id.clone()))),
-            ("hears".to_string(), json!(hears.id)),
-            ("hears_why".to_string(), json!(hears.why)),
-            ("ai_interruption_mode".to_string(), json!(active_int_mode)),
-            ("thinks_with".to_string(), thinks_with::picked(&cfg, &custom_path)),
-        ]);
-        json!({
-            "ok": true,
-            "generation": self.voice_stack_gen(),
-            "custom_registry_path": custom_path.display().to_string(),
-            "voice_engines": voice_engines,
-            "stt_engines": stt_engines,
-            "tts_engines": tts_engines,
-            "ai_interruption_modes": ai_modes,
-            "active": active,
-            "goes_to": self.goes_to_with(live),
-            "changed_by_other": self.changed_by_other_json(&cfg, &custom_path, live),
-        })
+        unreachable!()
     }
 
     fn pending_change_path(&self) -> PathBuf {
@@ -1012,13 +1097,23 @@ impl VoiceRuntime {
         }
     }
 
-    /// Resolved `(id, place)` for each of the four parts given `(cfg, own)`, plus whether any explicit pick resolved.
+    /// Resolved `(id, place, detail)` for each of the four parts given `(cfg, own)`, plus whether any explicit pick resolved.
     fn effective_state(&self, cfg: &Value, own: &Value) -> [PartTarget; 4] {
         let thinks = match cfg["thinks_with"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-            None => PartTarget { id: None, place: Some("this Mac".to_string()), resolved_pick: true },
+            None => PartTarget { id: None, place: Some("this Mac".to_string()), detail: Vec::new(), resolved_pick: true },
             Some(pick) => {
-                let place = pick.split_once(':').and_then(|(id, _)| thinks_with::maker_chat_url(id, own));
-                PartTarget { id: Some(pick.to_string()), resolved_pick: place.is_some(), place }
+                let maker_id = pick.split_once(':').map(|(id, _)| id);
+                let place = maker_id.and_then(|id| thinks_with::maker_chat_url(id, own));
+                let detail = maker_id
+                    .and_then(|id| own_row_by_id(own, "makers", id))
+                    .map(|row| {
+                        vec![
+                            row["api_style"].as_str().map(String::from),
+                            Some((row["has_key"] == true).to_string()),
+                        ]
+                    })
+                    .unwrap_or_default();
+                PartTarget { id: Some(pick.to_string()), resolved_pick: place.is_some(), place, detail }
             }
         };
 
@@ -1027,19 +1122,33 @@ impl VoiceRuntime {
         let stt_all = hears_with::everybody(&registry, own);
         let stt_pick = speaks_with::text(cfg, "stt_engine_id");
         let hears = if let Some(found) = stt_pick.as_deref().and_then(|id| stt_all.iter().find(|e| e.id() == id)) {
-            PartTarget { id: Some(found.id().to_string()), place: Some(found.place().to_string()), resolved_pick: true }
+            PartTarget {
+                id: Some(found.id().to_string()),
+                place: Some(found.place().to_string()),
+                detail: vec![found.model().map(String::from)],
+                resolved_pick: true,
+            }
         } else {
             let listener = hears_with::Listener::of(stt_all, cfg, Arc::clone(&self.hearing), Arc::clone(registry.lexicon()));
             let fallback = listener.hears().id;
-            PartTarget { place: fallback.is_some().then(|| "this Mac".to_string()), id: fallback, resolved_pick: stt_pick.is_none() }
+            PartTarget {
+                place: fallback.is_some().then(|| "this Mac".to_string()),
+                id: fallback,
+                detail: Vec::new(),
+                resolved_pick: stt_pick.is_none(),
+            }
         };
 
         let tts_all = speaks_with::with_own(self.built_in_speaking_engines(), own);
         let (tts_target, tts_resolved) = speaks_with::target_of(&tts_all, cfg);
-        let speaks = PartTarget {
-            id: tts_target.as_ref().map(|(id, _)| id.clone()),
-            place: tts_target.map(|(_, url)| url),
-            resolved_pick: tts_resolved,
+        let speaks = match tts_target {
+            Some(t) => PartTarget {
+                id: Some(t.id),
+                place: Some(t.server),
+                detail: vec![t.model, t.voice, t.tone],
+                resolved_pick: tts_resolved,
+            },
+            None => PartTarget { id: None, place: None, detail: Vec::new(), resolved_pick: tts_resolved },
         };
 
         let manifest = voice_engines_manifest_with(&self.discovery_roots, own);
@@ -1059,6 +1168,15 @@ impl VoiceRuntime {
                     .or_else(|| who_gets_the_voice(e))
                     .unwrap_or_else(|| "this Mac".to_string())
             }),
+            detail: live_row
+                .map(|e| {
+                    vec![
+                        e["wire_dialect"].as_str().map(String::from),
+                        e.get("model").or_else(|| e.get("default_model")).and_then(Value::as_str).map(String::from),
+                        e["transport_adapter_id"].as_str().map(String::from),
+                    ]
+                })
+                .unwrap_or_default(),
             resolved_pick: live_resolved,
         };
 
@@ -1090,23 +1208,34 @@ impl VoiceRuntime {
         after_own: &Value,
         by: Option<&str>,
         removed: Option<RemovedServer>,
-        readded: Option<(&str, &str)>,
+        readded: Option<(&str, &Value)>,
+        replaced: Option<(&str, &Value)>,
     ) -> Option<PendingChange> {
         let before_eff = self.effective_state(before_cfg, before_own);
         let after_eff = self.effective_state(after_cfg, after_own);
         let mut next = current.cloned().unwrap_or_default();
         let mut mutated = false;
         for (i, &part) in PARTS.iter().enumerate() {
-            if before_eff[i].id != after_eff[i].id || before_eff[i].place != after_eff[i].place {
+            if before_eff[i].id != after_eff[i].id
+                || before_eff[i].place != after_eff[i].place
+                || before_eff[i].detail != after_eff[i].detail
+            {
                 if let Some(who) = by {
                     let who = clean_name(who, UNKNOWN_CALLER);
+                    let old_row = replaced
+                        .filter(|(list, _)| part_of_list(list) == part)
+                        .map(|(list, row)| SavedRow { list: list.to_string(), row: row.clone() });
                     if let Some(existing) = next.parts.iter_mut().find(|p| p.part == part) {
                         existing.by = who;
+                        if existing.before_row.is_none() {
+                            existing.before_row = old_row;
+                        }
                     } else {
                         next.parts.push(PartChange {
                             part: part.to_string(),
                             by: who,
                             before: Self::part_before(before_cfg, part, before_eff[i].resolved_pick),
+                            before_row: old_row,
                         });
                     }
                     mutated = true;
@@ -1119,26 +1248,80 @@ impl VoiceRuntime {
                 }
             }
         }
+        if let Some((list, old_row)) = replaced {
+            let id = old_row["id"].as_str().unwrap_or_default();
+            if by.is_none() {
+                for p in &mut next.parts {
+                    if p.before_row.as_ref().is_some_and(|r| r.list == list && r.row["id"] == id) {
+                        p.before_row = None;
+                        mutated = true;
+                    }
+                }
+            } else {
+                let alias = (list == "voice_engines").then(|| old_row["transport_adapter_id"].as_str()).flatten();
+                for p in &mut next.parts {
+                    if p.part == part_of_list(list) && p.before_row.is_none() {
+                        let before_val = Value::Object(p.before.clone());
+                        let points = picked_id(&before_val, list) == Some(id)
+                            || alias.is_some_and(|a| picked_id(&before_val, list) == Some(a));
+                        if points {
+                            p.before_row = Some(SavedRow { list: list.to_string(), row: old_row.clone() });
+                            mutated = true;
+                        }
+                    }
+                }
+            }
+        }
         if let Some(mut rem) = removed {
             if let Some(who) = by {
                 rem.by = clean_name(who, UNKNOWN_CALLER);
-                if let Some(existing) = next.removed.iter_mut().find(|r| r.list == rem.list && r.row["id"] == rem.row["id"]) {
+                let id = rem.row["id"].as_str().unwrap_or_default().to_string();
+                if let Some(saved) = next.parts.iter().find_map(|p| {
+                    p.before_row
+                        .as_ref()
+                        .filter(|r| r.list == rem.list && r.row["id"] == id.as_str())
+                        .map(|r| r.row.clone())
+                }) {
+                    rem.row = saved;
+                }
+                if let Some(existing) = next.removed.iter_mut().find(|r| r.list == rem.list && r.row["id"] == id.as_str()) {
                     existing.by = rem.by;
                 } else {
                     next.removed.push(rem);
                 }
                 mutated = true;
             } else {
+                let id = rem.row["id"].as_str().unwrap_or_default();
+                let alias = (rem.list == "voice_engines").then(|| rem.row["transport_adapter_id"].as_str()).flatten();
                 let before_len = next.removed.len();
-                next.removed.retain(|r| !(r.list == rem.list && r.row["id"] == rem.row["id"]));
+                next.removed.retain(|r| !(r.list == rem.list && r.row["id"] == id));
                 if next.removed.len() != before_len {
                     mutated = true;
                 }
+                // Never leave a waiting change pointing back to a server the person removed.
+                for p in &mut next.parts {
+                    if p.before_row.as_ref().is_some_and(|r| r.list == rem.list && r.row["id"] == id) {
+                        p.before_row = None;
+                        mutated = true;
+                    }
+                    if p.part == part_of_list(&rem.list) {
+                        let before_val = Value::Object(p.before.clone());
+                        let points = picked_id(&before_val, &rem.list) == Some(id)
+                            || alias.is_some_and(|a| picked_id(&before_val, &rem.list) == Some(a));
+                        if points {
+                            for &key in part_keys(&p.part) {
+                                p.before.insert(key.to_string(), Value::Null);
+                            }
+                            mutated = true;
+                        }
+                    }
+                }
             }
         }
-        if let (None, Some((list, id))) = (by, readded) {
+        if let Some((list, row)) = readded {
+            let id = row["id"].as_str().unwrap_or_default();
             let before_len = next.removed.len();
-            next.removed.retain(|r| !(r.list == list && r.row["id"] == id));
+            next.removed.retain(|r| !(r.list == list && r.row["id"] == id && (by.is_none() || r.row == *row)));
             if next.removed.len() != before_len {
                 mutated = true;
             }
@@ -1153,29 +1336,39 @@ impl VoiceRuntime {
     }
 
     /// The name of the one that does this part now, and where it is.
-    fn who_does(&self, part: &str, cfg: &Value, custom_path: &Path, live: Option<&Value>) -> (Option<String>, String) {
-        let own = |it: Option<&str>| it.map(String::from);
+    fn who_does_from(
+        &self,
+        part: &str,
+        cfg: &Value,
+        own: &Value,
+        speaker: &speaks_with::Speaker,
+        listener: &hears_with::Listener,
+        live: Option<&Value>,
+    ) -> (Option<String>, String) {
+        let own_str = |it: Option<&str>| it.map(String::from);
         let (name, place) = match part {
             "thinks" => {
-                let now = thinks_with::picked(cfg, custom_path);
-                (own(now["name"].as_str()), own(now["company"].as_str()))
+                let now = thinks_with::picked_with(cfg, own);
+                (own_str(now["name"].as_str()), own_str(now["company"].as_str()))
             }
-            "hears" => {
-                let now = self.listener();
-                (own(now.name()), own(now.company()))
-            }
-            "speaks" => {
-                let now = self.speaker();
-                (own(now.name()), own(now.company()))
-            }
-            "live" => (own(live.and_then(|it| it["display_name"].as_str())), live.and_then(who_gets_the_voice)),
+            "hears" => (own_str(listener.name()), own_str(listener.company())),
+            "speaks" => (own_str(speaker.name()), own_str(speaker.company())),
+            "live" => (own_str(live.and_then(|it| it["display_name"].as_str())), live.and_then(who_gets_the_voice)),
             _ => (None, None),
         };
         (name, place.unwrap_or_else(|| ON_THIS_MAC.to_string()))
     }
 
-    fn changed_by_other_json(&self, cfg: &Value, custom_path: &Path, live: Option<&Value>) -> Value {
-        let Some(pending) = self.pending_change.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+    fn changed_by_other_from(
+        &self,
+        pending: Option<&PendingChange>,
+        cfg: &Value,
+        own: &Value,
+        speaker: &speaks_with::Speaker,
+        listener: &hears_with::Listener,
+        live: Option<&Value>,
+    ) -> Value {
+        let Some(pending) = pending else {
             return Value::Null;
         };
         let mut places = Map::new();
@@ -1183,7 +1376,7 @@ impl VoiceRuntime {
         let mut before = Map::new();
         let mut part_names = Vec::new();
         for p in &pending.parts {
-            let (name, place) = self.who_does(&p.part, cfg, custom_path, live);
+            let (name, place) = self.who_does_from(&p.part, cfg, own, speaker, listener, live);
             places.insert(p.part.clone(), Value::String(place));
             names.extend(name.map(|name| (p.part.clone(), Value::String(name))));
             part_names.push(p.part.clone());
@@ -1198,7 +1391,7 @@ impl VoiceRuntime {
             .or_else(|| pending.removed.last().map(|r| r.by.as_str()))
             .map(|raw| clean_name(raw, UNKNOWN_CALLER))
             .unwrap_or_else(|| UNKNOWN_CALLER.to_string());
-        let text = describe_change(&pending, &places, &names);
+        let text = describe_change(pending, &places, &names);
         json!({
             "mark": pending.mark,
             "by": by,
@@ -1236,8 +1429,28 @@ impl VoiceRuntime {
     }
 
     fn goes_to_with(&self, live: Option<&Value>) -> Value {
+        let custom_path = custom_voice_engines_path_for(&self.config_path);
+        let cfg = read_coordinator_config_at(&self.config_path);
+        let own = read_custom_voice_engines_overlay(&custom_path);
+        let tts_all = speaks_with::with_own(self.built_in_speaking_engines(), &own);
+        let speaker = speaks_with::Speaker::of(&tts_all, &cfg, Arc::clone(&self.tts_echo), Arc::clone(&self.speaking));
+        let registry = self.stt_registry();
+        let _ = registry.reload_if_changed();
+        let stt_all = hears_with::everybody(&registry, &own);
+        let listener = hears_with::Listener::of(stt_all, &cfg, Arc::clone(&self.hearing), Arc::clone(registry.lexicon()));
+        self.goes_to_from(&cfg, &own, &speaker, &listener, live)
+    }
+
+    fn goes_to_from(
+        &self,
+        cfg: &Value,
+        own: &Value,
+        speaker: &speaks_with::Speaker,
+        listener: &hears_with::Listener,
+        live: Option<&Value>,
+    ) -> Value {
         let mut all = Map::new();
-        let picked = thinks_with::picked(&read_coordinator_config_at(&self.config_path), &custom_voice_engines_path_for(&self.config_path));
+        let picked = thinks_with::picked_with(cfg, own);
         if picked["company"].is_string() {
             all.insert("words".to_string(), picked["company"].clone());
         }
@@ -1245,12 +1458,12 @@ impl VoiceRuntime {
         if let Some(server) = looks_with.as_deref().and_then(your_server_elsewhere) {
             all.insert("pictures".to_string(), Value::String(server));
         }
-        if let Some(server) = self.speaker().company() {
+        if let Some(server) = speaker.company() {
             all.insert("speech".to_string(), Value::String(server.to_string()));
         }
         // Two can get it: whoever talks live, and whoever writes it down.
         let talks = live.and_then(who_gets_the_voice);
-        let writes = self.listener().company().filter(|server| talks.as_deref() != Some(server)).map(String::from);
+        let writes = listener.company().filter(|server| talks.as_deref() != Some(server)).map(String::from);
         let both: Vec<String> = talks.into_iter().chain(writes).collect();
         if !both.is_empty() {
             all.insert("voice".to_string(), Value::String(both.join(" and ")));
@@ -1345,6 +1558,7 @@ impl VoiceRuntime {
             .map(|r| &r.row)
             .collect();
 
+        let mut replaced_row: Option<Value> = None;
         if let Some(obj) = after_own.as_object_mut() {
             let arr = obj.entry(array_key.to_string()).or_insert_with(|| json!([]));
             if let Some(list) = arr.as_array_mut() {
@@ -1368,9 +1582,12 @@ impl VoiceRuntime {
                     }
                 }
                 if let Some(pos) = list.iter().position(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str())) {
-                    list[pos] = entry_val;
+                    if list[pos] != entry_val {
+                        replaced_row = Some(list[pos].clone());
+                    }
+                    list[pos] = entry_val.clone();
                 } else {
-                    list.push(entry_val);
+                    list.push(entry_val.clone());
                 }
             }
         }
@@ -1383,7 +1600,8 @@ impl VoiceRuntime {
             &after_own,
             by,
             None,
-            Some((array_key, &id)),
+            Some((array_key, &entry_val)),
+            replaced_row.as_ref().map(|r| (array_key, r)),
         );
         if next_pending != current_pending {
             self.write_pending_change(next_pending.as_ref())?;
@@ -1464,6 +1682,7 @@ impl VoiceRuntime {
             &after_own,
             by,
             Some(rem),
+            None,
             None,
         );
         if next_pending != current_pending {
@@ -1694,12 +1913,20 @@ impl VoiceRuntime {
                 let found = voice_manifest.get("engines").and_then(|v| v.as_array()).and_then(|arr| {
                     arr.iter()
                         .find(|e| e["id"] == ve_id.as_str())
+                        .or_else(|| arr.iter().find(|e| e["enabled"] != false && e["transport_adapter_id"] == ve_id.as_str()))
                         .or_else(|| arr.iter().find(|e| e["transport_adapter_id"] == ve_id.as_str()))
                 });
-                if found.is_none() {
+                let Some(engine) = found else {
                     return Err(format!(
                         "unknown voice_engine_id '{ve_id}' (not present in voice-engines.json or custom-voice-engines.json)"
                     ));
+                };
+                if engine["enabled"] == false {
+                    let name = engine["display_name"]
+                        .as_str()
+                        .or(engine["label"].as_str())
+                        .unwrap_or(ve_id.as_str());
+                    return Err(format!("{name} isn't available."));
                 }
             }
 
@@ -1712,6 +1939,7 @@ impl VoiceRuntime {
                 &after_cfg,
                 &own,
                 by,
+                None,
                 None,
                 None,
             );
@@ -1787,18 +2015,29 @@ impl VoiceRuntime {
         let mut merged_for_thinker: Option<Value> = None;
         if take_back {
             if let Some(pending) = &pending {
-                if !pending.removed.is_empty() {
+                let rows_to_restore: Vec<(&str, &Value)> = pending
+                    .removed
+                    .iter()
+                    .map(|r| (r.list.as_str(), &r.row))
+                    .chain(
+                        pending
+                            .parts
+                            .iter()
+                            .filter_map(|p| p.before_row.as_ref().map(|r| (r.list.as_str(), &r.row))),
+                    )
+                    .collect();
+                if !rows_to_restore.is_empty() {
                     let mut doc = before_own.clone();
                     if let Some(obj) = doc.as_object_mut() {
-                        for removed in &pending.removed {
-                            let list = obj.entry(removed.list.clone()).or_insert_with(|| json!([]));
+                        for (list_name, row) in rows_to_restore {
+                            let list = obj.entry(list_name.to_string()).or_insert_with(|| json!([]));
                             if let Some(arr) = list.as_array_mut() {
-                                let id = removed.row["id"].as_str().unwrap_or_default();
+                                let id = row["id"].as_str().unwrap_or_default();
                                 if !id.is_empty() {
                                     if let Some(pos) = arr.iter().position(|r| r["id"] == id) {
-                                        arr[pos] = removed.row.clone();
+                                        arr[pos] = row.clone();
                                     } else {
-                                        arr.push(removed.row.clone());
+                                        arr.push(row.clone());
                                     }
                                     wrote_own = true;
                                 }

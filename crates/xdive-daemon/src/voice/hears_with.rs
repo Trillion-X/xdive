@@ -138,6 +138,13 @@ impl Engine {
         }
     }
 
+    pub(super) fn model(&self) -> Option<&str> {
+        match &self.ears {
+            Ears::OnThisMac(_) => None,
+            Ears::Server(server) => server.model.as_deref(),
+        }
+    }
+
     /// What it lacks to hear now.
     fn missing(&self) -> Option<Trouble> {
         match &self.ears {

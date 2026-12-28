@@ -101,14 +101,28 @@ pub(super) fn default_engine(all: &Value) -> &Value {
     usual(all).and_then(|id| row_of(all, &id)).unwrap_or(&Value::Null)
 }
 
-/// Active speaking engine's `(id, server_address)` and whether the configured pick resolved directly.
-pub(super) fn target_of(all: &Value, settings: &Value) -> (Option<(String, String)>, bool) {
+pub(super) struct Target {
+    pub id: String,
+    pub server: String,
+    pub model: Option<String>,
+    pub voice: Option<String>,
+    pub tone: Option<String>,
+}
+
+/// Active speaking engine and whether the configured pick resolved directly.
+pub(super) fn target_of(all: &Value, settings: &Value) -> (Option<Target>, bool) {
     let find = |id: Option<String>| Engine::of(row_of(all, &id?)?, settings);
     let pick = text(settings, "tts_engine_id");
     let picked = find(pick.clone().or_else(|| usual(all)));
     let resolved_pick = pick.is_none() || picked.is_some();
     let other = find(text(&all["default_selection_policy"], "fallback_engine_id"));
-    let active = picked.or(other).map(|e| (e.id, e.server));
+    let active = picked.or(other).map(|e| Target {
+        id: e.id,
+        server: e.server,
+        model: e.model,
+        voice: e.voice,
+        tone: e.tone,
+    });
     (active, resolved_pick)
 }
 
@@ -610,6 +624,17 @@ impl Drop for Speaking<'_> {
     }
 }
 
+pub(super) fn active_of(all: &Value, offers: &[Value], settings: &Value) -> Map<String, Value> {
+    let id = text(settings, "tts_engine_id").or(usual(all));
+    let now = offers.iter().find(|offer| offer["id"].as_str() == id.as_deref()).cloned().unwrap_or_default();
+    let picked = [
+        ("tts_engine_id", id),
+        ("tts_voice", text(settings, "tts_voice").or(text(&now, "default_voice"))),
+        ("tts_tone", text(settings, "tts_tone").or(text(&now, "default_tone"))),
+    ];
+    picked.into_iter().map(|(key, value)| (key.to_string(), json!(value))).collect()
+}
+
 /// Everybody who can be picked, and what is picked now. All are asked at once.
 pub fn offered(all: &Value, settings: &Value) -> (Vec<Value>, Map<String, Value>) {
     let engines: Vec<(Value, Engine)> = rows(all).filter_map(|row| Some((row.clone(), Engine::of(row, &Value::Null)?))).collect();
@@ -636,21 +661,16 @@ pub fn offered(all: &Value, settings: &Value) -> (Vec<Value>, Map<String, Value>
             })
         })
         .collect();
-    let id = text(settings, "tts_engine_id").or(usual(all));
-    let now = offers.iter().find(|offer| offer["id"].as_str() == id.as_deref()).cloned().unwrap_or_default();
-    let picked = [
-        ("tts_engine_id", id),
-        ("tts_voice", text(settings, "tts_voice").or(text(&now, "default_voice"))),
-        ("tts_tone", text(settings, "tts_tone").or(text(&now, "default_tone"))),
-    ];
-    (offers, picked.into_iter().map(|(key, value)| (key.to_string(), json!(value))).collect())
+    let active = active_of(all, &offers, settings);
+    (offers, active)
 }
 
 /// Makes a pick ready to be saved, or says why it can't be picked. It has to be there, and to have that voice and that tone.
 pub fn check(pick: &mut Map<String, Value>, all: &Value, settings: &Value) -> Result<(), String> {
     let asked = |key: &str| pick.get(key).and_then(Value::as_str).map(String::from);
     let (id, voice, tone) = (asked("tts_engine_id"), asked("tts_voice"), asked("tts_tone"));
-    if pick.contains_key("tts_engine_id") {
+    let current_id = text(settings, "tts_engine_id").or_else(|| usual(all));
+    if pick.contains_key("tts_engine_id") && id.clone().or_else(|| usual(all)) != current_id {
         // What was picked for another engine doesn't fit this one.
         for key in ["tts_voice", "tts_tone"] {
             pick.entry(key).or_insert(Value::Null);
@@ -1195,7 +1215,8 @@ mod tests {
             check(&mut what, &engines, &before).map(|()| Value::Object(what))
         };
         let nothing = || json!({});
-        assert_eq!(pick(picked("one"), nothing()), Ok(json!({ "tts_engine_id": "one", "tts_voice": null, "tts_tone": null })), "another engine has other voices");
+        assert_eq!(pick(picked("two"), nothing()), Ok(json!({ "tts_engine_id": "two", "tts_voice": null, "tts_tone": null })), "another engine has other voices");
+        assert_eq!(pick(picked("one"), nothing()), Ok(json!({ "tts_engine_id": "one" })), "the same engine keeps voice and tone");
         let whole = json!({ "tts_engine_id": "one", "tts_voice": "Cleo", "tts_tone": "normal" });
         assert_eq!(pick(whole, nothing()), Err("ONE has no voice called Cleo.".to_string()));
         assert_eq!(pick(json!({ "tts_voice": "one-ann" }), nothing()), Ok(json!({ "tts_voice": "record:voice:one-ann" })), "of who speaks now");
@@ -1203,7 +1224,8 @@ mod tests {
         assert_eq!(pick(json!({ "tts_tone": "happy" }), nothing()), Err("ONE has no tone called happy.".to_string()));
         assert_eq!(pick(picked("off"), nothing()), Err("OFF isn't running on this Mac.".to_string()));
         assert_eq!(pick(picked("three"), nothing()), Err("Nobody who speaks is called three. There is one, two, off.".to_string()));
-        assert_eq!(pick(json!({ "tts_engine_id": null }), picked("one")), Ok(json!({ "tts_engine_id": null, "tts_voice": null, "tts_tone": null })));
+        assert_eq!(pick(json!({ "tts_engine_id": null }), picked("two")), Ok(json!({ "tts_engine_id": null, "tts_voice": null, "tts_tone": null })));
+        assert_eq!(pick(json!({ "tts_engine_id": null }), picked("one")), Ok(json!({ "tts_engine_id": null })));
         assert_eq!(pick(json!({ "stt_engine_id": "any" }), picked("three")), Ok(json!({ "stt_engine_id": "any" })), "somebody else's business");
 
         let (offers, active) = offered(&engines, &nothing());
