@@ -127,12 +127,21 @@ struct RoomLinkShareListTests {
         #expect(RoomLinkShareList.items("") == nil)
     }
 
+    /// Copying the link or showing its code shares the screen. That stands in the box before they press, not only under a resting pointer.
+    @Test func theInviteViewSaysWhatTheLinkShows() async {
+        let share = LiveSurfaceShareController(transport: { _ in ["ok": true] })
+        #expect(!share.isSeen && share.whatTheLinkShows == "Whoever gets the link sees your whole main screen.")
+        (share.isSharing, share.shareLink) = (true, link)
+        #expect(share.isSeen && share.whatTheLinkShows == "Whoever has the link sees your whole main screen now.")
+        #expect(LiveSurfaceShareController.whatTheLinkShows(scope: "window", app: "Safari", isSeen: false) == "Whoever gets the link sees one window of Safari.")
+    }
+
     /// Set XDIVE_SHOTS to a folder to look at the pictures.
     @Test func theInviteViewFitsWithAndWithoutALink() throws {
-        for (state, now) in [("link", link), ("starting", nil)] as [(String, String?)] {
+        for (state, now) in [("link", link), ("starting", nil), ("seen", link)] as [(String, String?)] {
             for (name, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 let share = LiveSurfaceShareController(transport: { _ in ["ok": true] })
-                share.shareLink = now
+                (share.shareLink, share.isSharing) = (now, state == "seen")
                 let host = NSHostingView(rootView: InviteHoverPopoverView(
                     surfaceShare: share, roomDisplayName: "Studio", controlSocketPort: 1,
                     inviteCopied: .constant(false), showShareQRPopover: .constant(false)

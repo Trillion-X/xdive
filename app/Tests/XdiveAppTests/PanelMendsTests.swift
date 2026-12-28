@@ -74,6 +74,13 @@ extension PanelMendsTests {
         state.isMicMuted = true
         #expect(panel.hearingProblem != nil)
     }
+
+    /// Somebody without any AI talks to xdive itself, and it answers. The panel said that nobody hears them.
+    @Test func withNobodyHereXdiveItselfHearsYou() {
+        let state = onboardingState()
+        (state.status, state.actors, state.voiceCaptureMode) = (.connected, [], .liveDuplex)
+        #expect(PopoverView(state: state).hearingProblem == nil)
+    }
 }
 
 extension PanelMendsTests {

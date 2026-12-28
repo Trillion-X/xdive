@@ -618,6 +618,17 @@ final class LiveSurfaceShareController: ObservableObject {
         return !isLoopbackRefused && shareLink?.isEmpty == false
     }
 
+    /// The link is with somebody: what they share can be seen.
+    var isSeen: Bool { isSharing && !isLinkOnly }
+
+    /// What somebody with the link sees, said before it's handed out and as long as it's shared.
+    var whatTheLinkShows: String { Self.whatTheLinkShows(scope: selectedScopeID, app: friendFacingTarget, isSeen: isSeen) }
+
+    static func whatTheLinkShows(scope: String, app: String?, isSeen: Bool) -> String {
+        let what = scope == "window" ? app.map { "one window of \($0)" } ?? "the window you picked" : scope == "display" ? "the screen you picked" : "your whole main screen"
+        return isSeen ? "Whoever has the link sees \(what) now." : "Whoever gets the link sees \(what)."
+    }
+
     /// Someone may open the link now, so the screen is sent from here on.
     func linkHandedOut() {
         guard isLinkOnly, !isLoopbackRefused else { return }

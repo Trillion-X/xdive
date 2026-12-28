@@ -2039,7 +2039,8 @@ struct PopoverView: View {
         if state.getsReadyToHear { return "One moment, getting ready to hear you…" }
         if let absent = aiList.nobodyHears { return absent }
         let recipients = targetedActorIDs.isEmpty ? liveAgents.visible : targetedActors
-        if mode == .liveDuplex, !recipients.contains(where: { ActorCapabilities.supportsLiveStream($0) }) {
+        // With nobody here xdive itself hears them and answers.
+        if mode == .liveDuplex, !recipients.isEmpty, !recipients.contains(where: { ActorCapabilities.supportsLiveStream($0) }) {
             return targetedActorIDs.isEmpty ? "Nobody here can hear you live." : "None of the AIs you chose can hear you live."
         }
         return nil
@@ -2989,6 +2990,20 @@ struct InviteHoverPopoverView: View {
                     }
                 }
                 .disabled(link.isEmpty || surfaceShare.isLoopbackRefused)
+                if !surfaceShare.isLoopbackRefused {
+                    Text(surfaceShare.whatTheLinkShows).font(T.caption).foregroundStyle(P.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if surfaceShare.isSeen {
+                        MenuCardLines {
+                            ScreenLookMenuRow(label: "Stop sharing", symbol: "stop.circle") {
+                                Task {
+                                    await surfaceShare.stopSharing()
+                                    await surfaceShare.ensureShareLink()
+                                }
+                            }
+                        }
+                    }
+                }
                 if surfaceShare.isLoopbackRefused {
                     Text(surfaceShare.refusal).font(T.caption).foregroundStyle(P.ink2)
                         .fixedSize(horizontal: false, vertical: true)
