@@ -905,7 +905,7 @@ export class SurfaceRoom {
         if (!unattachedExpired && !leftExpired) continue;
         visitors.delete(vid);
         this.peers.delete(vid);
-        if (peer.visit_key) this.visitor_by_visit.delete(peer.visit_key);
+        this._forgetVisit(vid);
         if (this.legacy_shared_actor.get(parent) === vid) this.legacy_shared_actor.delete(parent);
         this.markVisitorBound(parent, vid);
         removed.push({
@@ -1080,7 +1080,6 @@ export class SurfaceRoom {
         joined_at: now_ms,
         stream_state: 'waiting',
         stream_state_at: now_ms,
-        ...(visitKey ? { visit_key: visitKey } : {}),
       };
       this.peers.set(visitorId, peer);
       return {
@@ -1116,7 +1115,6 @@ export class SurfaceRoom {
       joined_at: now_ms,
       stream_state: hasOpenStream ? 'open' : 'waiting',
       stream_state_at: now_ms,
-      ...(existing?.visit_key ? { visit_key: existing.visit_key } : {}),
     };
     this.peers.set(claims.actor_id, peer);
     return { claims, peer, pruned, snapshot: this.getSnapshotFor(claims) };
@@ -1197,15 +1195,19 @@ export class SurfaceRoom {
     };
   }
 
+  /** A visit number brings back the pass of its visitor, so it stays in here and never stands on a peer, which everybody in the room receives. */
+  _forgetVisit(visitorId) {
+    for (const [key, rec] of this.visitor_by_visit) if (rec.visitor_id === visitorId) this.visitor_by_visit.delete(key);
+  }
+
   _revokeSingleActor(target) {
-    const existingPeer = this.peers.get(target);
     this.revoked_actors.add(target);
     for (const jti of this.minted_jtis.get(target) ?? []) this.revoked_jtis.add(jti);
     this.minted_jtis.delete(target);
     this.acl_overrides.delete(target);
     this.control_approvals.delete(target);
     this.peers.delete(target);
-    if (existingPeer?.visit_key) this.visitor_by_visit.delete(existingPeer.visit_key);
+    this._forgetVisit(target);
     const clientId = this.visitor_clients.get(target);
     if (clientId) {
       this.revoked_clients.add(clientId);
