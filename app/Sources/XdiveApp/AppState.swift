@@ -4089,14 +4089,17 @@ final class AppState: ObservableObject {
 
     /// A press on one AI in the list opens the microphone now.
     var aPressOpensTheMicrophone: Bool {
-        !live && !listening && voiceCaptureMode != .turnDictate && !isMicMuted && !listeningOff && status == .connected && !pressedByAnAI()
+        !live && !listening && voiceCaptureMode != .turnDictate && !isMicMuted && !listeningOff && status == .connected && !pressedByAnAI() && !stayedClosed
     }
+    /// The last press on an AI didn't open it, so the next one lets them go.
+    private var stayedClosed = false
 
     /// The person pressed on somebody in the list, and these are chosen now. One AI: the microphone opens, and they can talk.
     /// Nobody: it closes. Several, or a group, however many are in it: nothing changes.
     func talk(with ids: [String], pressedAFace: Bool = true) {
         whoGotIt = nil
         guard voiceCaptureMode != .turnDictate else { return }  // a message being dictated goes on
+        if ids.isEmpty { stayedClosed = false }
         if ids.isEmpty, voiceCaptureMode == .turnTalk {
             closedByHand()
             return stopTalking(keepsLastWords: true)
@@ -4108,6 +4111,7 @@ final class AppState: ObservableObject {
         guard !live else { return }
         let before = listening && handsFree
         setLive(true)
+        stayedClosed = !live
         if live { listenedBeforeTheClick = before }
     }
 
@@ -4386,6 +4390,7 @@ final class AppState: ObservableObject {
                 self.sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("idle")]))
                 self.session?.stopLive()
                 self.overlay.model.showError("Microphone unavailable")
+                self.stayedClosed = true
                 self.sayLiveStopped("The microphone didn't open, so nobody can hear you.")
                 return
             }

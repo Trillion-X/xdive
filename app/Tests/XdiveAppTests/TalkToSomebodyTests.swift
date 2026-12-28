@@ -204,7 +204,13 @@ import Testing
         desk.state.setLive(false)
         press()
         #expect(list.picked == ["ai:ada"] && desk.isListening, "it was closed with Stop, and she was still picked")
-        desk.state.setLive(false)
+        press()
+        desk.microphone = .denied
+        press()
+        #expect(list.picked == ["ai:ada"] && !desk.mic.isOpen, "it may not open")
+        press()
+        #expect(list.picked.isEmpty, "and that keeps nobody picked for good")
+        desk.microphone = .allowed
         desk.state.pressedByAnAI = { true }
         #expect(!desk.state.aPressOpensTheMicrophone, "an AI's press opens nothing")
     }
