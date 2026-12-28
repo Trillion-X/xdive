@@ -189,6 +189,8 @@ struct ShowNow {
 
     /// Where the film is, and how long everything has been breathing: that goes on while the film waits.
     var time, alive: Double
+    /// How long it has waited for their click.
+    var waited: Double?
     var stage: ShowStage
     var light: Show.LightNow
     var metal: Show.MetalNow

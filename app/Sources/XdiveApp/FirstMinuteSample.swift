@@ -168,13 +168,15 @@ import XdiveCore
         })
     }
 
-    /// One moment of the film before the steps, over their desktop.
-    static func film(at time: Double, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
+    /// One moment of the film before the steps, over their desktop. `waited`: so long it has waited there for their click.
+    static func film(at time: Double, waited: Double? = nil, isCalm: Bool = false, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
         guard let sheet = Sheet(size, desk: desk, isDark: isDark, scale: scale) else { return nil }
-        let now = ShowNow(sheet.show, at: time, on: sheet.stage, name: "Sam")
+        var now = ShowNow(sheet.show, at: time, on: sheet.stage, name: "Sam")
+        now.waited = waited
         if now.hall != nil { sheet.light.hang(ShowDesks.pictures(sheet.show, stage: sheet.stage, wallpaper: desk, windows: [], isDark: isDark)) }
         return sheet.picture(now, soft: LightOnNow(share: now.light.soft), atLeast: 0, shade: 0, ZStack {
             ShowPicture(show: sheet.show, now: now, isStill: true)
+            ShowCue(cue: sheet.show.cue, now: now, isCalm: isCalm)
             ShowButton(button: sheet.show.button, now: now) {}
         }.environment(\.macLook, .stage).environment(\.colorScheme, .dark))
     }

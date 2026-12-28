@@ -127,6 +127,7 @@
     { "at": 58.75, "until": 60.35, "say": "Now it's your turn.", "y": 0.81, "size": 72 }
   ],
   "button": { "at": 59.375, "until": 60.35, "say": "Bring in my AIs", "y": 0.905, "size": 22 },
+  "cue": { "after": 1, "say": "Click here", "size": 40, "up": 92, "every": 1.8, "far": 96 },
   "page": {
     "at": 35.0, "until": 46.0, "on": { "x": 0.5, "y": 0.46 }, "size": [400, 502],
     "parts": [

@@ -132,6 +132,31 @@ struct ShowButton: View {
     }
 }
 
+/// Where to click, for somebody who waits and wonders: the middle of the ring everybody drew around them. It goes with their click.
+struct ShowCue: View {
+    let cue: Show.Cue
+    let now: ShowNow
+    /// Less motion: one circle that stands.
+    var isCalm = false
+
+    var body: some View {
+        let shown = cue.shown(waited: now.waited), unit = now.stage.unit, middle = now.stage.gather
+        if let waited = now.waited, shown > 0 {
+            ZStack {
+                ForEach(Array((isCalm ? [0.5] : cue.circles(waited: waited)).enumerated()), id: \.offset) { _, part in
+                    let far = cue.far * unit * (0.16 + 0.84 * ShowEase.out(part))
+                    Circle().strokeBorder(.white.opacity((1 - part) * 0.85), lineWidth: 3 * unit).frame(width: far * 2, height: far * 2)
+                }
+                Text(cue.say).font(ShowType.display(cue.size * unit)).foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.6), radius: 12 * unit)
+                    .fixedSize().offset(y: -cue.up * unit)
+            }
+            .opacity(shown).position(middle)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
 /// A player's face: a friend's picture, or a product's logo.
 struct ShowFace: View {
     var logo: String?

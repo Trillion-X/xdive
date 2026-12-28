@@ -32,6 +32,12 @@ struct ShowClock: Equatable {
     /// Seconds since it began, which go on while it waits: everybody breathes.
     func alive(at now: Double) -> Double { max(now - began, 0) }
 
+    /// How long it has waited for them. Nothing while it plays, and nothing from their click on.
+    func waited(at now: Double) -> Double? {
+        guard part(at: now) == .waits else { return nil }
+        return now - (skipped.map { min($0 + Self.dark, began + holds) } ?? began + holds)
+    }
+
     /// Its first moment is known now. Before that it stands at the first picture, and a skip counts already.
     mutating func begin(at now: Double) { began = now }
 

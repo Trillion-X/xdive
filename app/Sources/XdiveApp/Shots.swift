@@ -132,11 +132,11 @@ enum Shots {
             }
             exit(0)
         case "show":
-            // Moments of the film before the steps, into the folder `--out`: `--at 43,60`. `--desk` and `--size` as above.
+            // Moments of the film before the steps, into the folder `--out`: `--at 43,60`. `--waited 2`: so long it has waited there for their click. `--desk` and `--size` as above.
             let sides = option("--size")?.split(separator: "x").compactMap { Double($0) } ?? [1470, 956]
             let desk = option("--desk").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }
             for time in option("--at")?.split(separator: ",").compactMap({ Double($0) }) ?? [] {
-                let picture = SampleFirstMinute.film(at: time, on: CGSize(width: sides[0], height: sides[1]), desk: desk, isDark: isDark, scale: option("--scale").flatMap(Double.init) ?? 1)
+                let picture = SampleFirstMinute.film(at: time, waited: option("--waited").flatMap(Double.init), on: CGSize(width: sides[0], height: sides[1]), desk: desk, isDark: isDark, scale: option("--scale").flatMap(Double.init) ?? 1)
                 save(picture.map(NSBitmapImageRep.init(cgImage:)), to: out.appendingPathComponent("show-\(time).png"))
             }
             exit(0)

@@ -78,6 +78,23 @@ public struct Show: Codable, Sendable, Equatable {
         public var brand: Bool?
     }
 
+    /// Where they click, when they haven't after a while: words in the middle of the ring everybody drew around them, and circles that go
+    /// out from there. `after`: seconds of waiting. `every`: how often a circle begins, and `far`: how far it goes. `up`: the words stand so
+    /// far above the middle, where their own pointer and its card leave room.
+    public struct Cue: Codable, Sendable, Equatable {
+        public var after, size, up, every, far: Double
+        public var say: String
+
+        /// How much of it is there after so long a wait. Nobody waits: nothing.
+        public func shown(waited: Double?) -> Double { waited.map { min(max(($0 - after) / 0.4, 0), 1) } ?? 0 }
+
+        /// The circles on their way, each by how far it has come, 0 to 1.
+        public func circles(waited: Double) -> [Double] {
+            let since = (waited - after) / every
+            return since < 0 ? [] : [since, since - 0.5].filter { $0 >= 0 }.map { $0.truncatingRemainder(dividingBy: 1) }
+        }
+    }
+
     /// The page everybody works on, and when each part of it is there.
     public struct Page: Codable, Sendable, Equatable {
         public struct Part: Codable, Sendable, Equatable {
@@ -178,6 +195,7 @@ public struct Show: Codable, Sendable, Equatable {
     public var hall: Hall
     /// The one button, and what it says.
     public var button: Words
+    public var cue: Cue
 }
 
 /// How a thing gets from one place to another: a share of the time in, a share of the way out.

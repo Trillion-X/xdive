@@ -173,6 +173,40 @@ import Testing
 
     // MARK: Ways through it
 
+    /// Somebody who has never seen it doesn't know that the gap in the ring is theirs. After a second the middle of the ring says it.
+    @Test func `who waits and wonders is shown where to click, until they do`() {
+        let cue = show.cue
+        var clock = ShowClock(show, began: 100)
+        let waits = 100 + show.holds
+        #expect(clock.waited(at: waits - 0.1) == nil && cue.shown(waited: clock.waited(at: waits - 0.1)) == 0, "nothing while it plays")
+        #expect(cue.shown(waited: clock.waited(at: waits + 0.9)) == 0 && cue.circles(waited: 0.9).isEmpty, "whoever clicks at once never sees it")
+        #expect(cue.shown(waited: clock.waited(at: waits + 1.5)) == 1 && cue.shown(waited: clock.waited(at: waits + 300)) == 1, "and it stays")
+        #expect(cue.circles(waited: 1.5).count == 1 && cue.circles(waited: 300).count == 2)
+        let went = clock.press(at: waits + 2)
+        #expect(went && clock.waited(at: waits + 2) == nil, "gone with their click")
+        var skips = ShowClock(show, began: 0)
+        let skipped = skips.press(at: 12), wait = skips.waited(at: 12 + ShowClock.dark + 1.5) ?? 0
+        #expect(skipped && abs(wait - 1.5) < 0.001, "after a skip it counts from there: \(wait)")
+    }
+
+    @Test(arguments: screens) @MainActor func `where to click stands in the middle of the ring, clear of its line`(size: CGSize) throws {
+        let cue = show.cue, stage = stage(size), ring = show.ink(at: show.holds, on: stage).flatMap(\.points)
+        let inside = ring.map { hypot($0.x - stage.gather.x, $0.y - stage.gather.y) }.min() ?? 0
+        let font = try #require(NSFont(name: "CalSans-Regular", size: cue.size * stage.unit)), words = (cue.say as NSString).size(withAttributes: [.font: font])
+        #expect(ShowType.isHere && cue.far * stage.unit < inside - 20 * stage.unit)
+        #expect(hypot(words.width / 2, cue.up * stage.unit + words.height / 2) < inside - 10 * stage.unit)
+    }
+
+    @Test @MainActor func `where to click is drawn, and only after a while`() throws {
+        func light(_ waited: Double, isCalm: Bool = false) throws -> Int {
+            let size = CGSize(width: 1470, height: 956), drawn = try #require(SampleFirstMinute.film(at: show.holds, waited: waited, isCalm: isCalm, on: size)), seen = try #require(drawn.dataProvider?.data as Data?)
+            // The pointer of the sample is at 0.4 and 0.42 of the stage.
+            return (300..<500).reduce(0) { sum, y in sum + (490..<686).filter { x in (0..<3).allSatisfy { seen[y * drawn.bytesPerRow + x * 4 + $0] > 200 } }.count }
+        }
+        let before = try light(0.5), after = try light(2.2), calm = try light(2.2, isCalm: true)
+        #expect(after > before + 400 && calm > before + 400, "\(before), \(after), \(calm)")
+    }
+
     @Test func `it plays, waits for them, and goes on after their click`() {
         var clock = ShowClock(show, began: 100)
         #expect(clock.time(at: 90) == 0 && clock.time(at: 110) == 10 && clock.part(at: 110) == .plays)
