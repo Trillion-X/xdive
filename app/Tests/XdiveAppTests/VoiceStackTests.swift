@@ -632,6 +632,81 @@ import Testing
         #expect(req.body["base_url"] as? String == "wss://192.168.1.20:8790/live")
         #expect(req.body["model"] as? String == "live-1")
     }
+
+    @Test func changingLiveServerConnectionDetailsReconnectsAndUnchangedLiveDoesNot() async throws {
+        func liveJSON(
+            generation: Int,
+            address: String = "wss://10.0.0.4/live",
+            dialect: String = "openai_realtime_ws",
+            model: String = "live-v1",
+            adapter: String = "custom_a",
+            label: String = "Box",
+            hears: String = "mine",
+            changedByOther: String = "null"
+        ) -> String {
+            """
+            {"ok": true,
+             "generation": \(generation),
+             "voice_engines": [{
+               "id": "mine-live",
+               "label": "\(label)",
+               "company": "your server at 10.0.0.4",
+               "base_url": "\(address)",
+               "default_base_url": "\(address)",
+               "wire_dialect": "\(dialect)",
+               "model": "\(model)",
+               "transport_adapter_id": "\(adapter)",
+               "is_own": true,
+               "missing": null
+             }],
+             "stt_engines": [],
+             "tts_engines": [],
+             "ai_interruption_modes": [],
+             "active": {"voice_engine_id": "mine-live", "stt_engine_id": "\(hears)", "tts_engine_id": "kokoro-82m"},
+             "goes_to": {"voice": "your server at 10.0.0.4"},
+             "changed_by_other": \(changedByOther)}
+            """
+        }
+
+        let restoredJSON = liveJSON(generation: 7)
+        let service = try MadeUpService { request in
+            if request.line == "POST /api/voice-stack/change" {
+                return (200, restoredJSON)
+            }
+            return (200, restoredJSON)
+        }
+        let store = VoiceStackStore(daemonBaseURL: service.url)
+        var liveChanges = 0
+        var goesToChanges = 0
+        store.onLiveChange = { _ in liveChanges += 1 }
+        store.onGoesTo = { _ in goesToChanges += 1 }
+
+        // First snapshot sets state without reconnecting.
+        store.apply(try Self.snapshot(liveJSON(generation: 1)))
+        #expect(liveChanges == 0 && goesToChanges == 1)
+
+        // Changing model, dialect, address, or adapter on the same picked id reconnects each time.
+        let notice = #"{"mark":"m1","by":"Emma","parts":["live"],"places":{"live":"your server at 10.0.0.4"},"text":"Emma picked who hears you live: Box on your server at 10.0.0.4."}"#
+        store.apply(try Self.snapshot(liveJSON(generation: 2, model: "live-v2", changedByOther: notice)))
+        #expect(liveChanges == 1)
+
+        store.apply(try Self.snapshot(liveJSON(generation: 3, dialect: "gemini_bidi_ws", model: "live-v2", changedByOther: notice)))
+        #expect(liveChanges == 2)
+
+        store.apply(try Self.snapshot(liveJSON(generation: 4, address: "wss://10.0.0.5/live", dialect: "gemini_bidi_ws", model: "live-v2", changedByOther: notice)))
+        #expect(liveChanges == 3)
+
+        store.apply(try Self.snapshot(liveJSON(generation: 5, address: "wss://10.0.0.5/live", dialect: "gemini_bidi_ws", model: "live-v2", adapter: "custom_b", changedByOther: notice)))
+        #expect(liveChanges == 4)
+
+        // Unrelated changes (hearing pick or label) must not reconnect.
+        store.apply(try Self.snapshot(liveJSON(generation: 6, address: "wss://10.0.0.5/live", dialect: "gemini_bidi_ws", model: "live-v2", adapter: "custom_b", label: "Renamed Box", hears: "scribe", changedByOther: notice)))
+        #expect(liveChanges == 4 && goesToChanges == 2)
+
+        // Taking it back restores the original live row and reconnects.
+        let problem = await store.answerExternalChange(takeBack: true, mark: "m1")
+        #expect(problem == nil && liveChanges == 5)
+    }
 }
 
 /// Loopback WebSocket endpoint for activity reconnect tests.

@@ -4165,4 +4165,236 @@ mod voice_stack_tests {
         assert!(text.contains("OpenAI") && !text.contains("off your list"), "{text}");
         let _ = fs::remove_dir_all(&rt.discovery_roots[0]);
     }
+
+    #[test]
+    fn taking_back_restores_every_replaced_server_and_reads_old_single_slot_files() {
+        let rt = test_runtime("before-rows-all");
+        let row = |v: Value| v.as_object().unwrap().clone();
+        let own_path = custom_voice_engines_path_for(&rt.config_path);
+        let (stt_a_url, _) = server_at("127.0.0.1", |_| (200, br#"{"text":"ok"}"#.to_vec()));
+        let (stt_b_url, _) = server_at("127.0.0.1", |_| (200, br#"{"text":"ok"}"#.to_vec()));
+
+        // Person registers A and B and picks A.
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "stt", "id": "stt-a", "base_url": stt_a_url, "model": "a-v1", "select": true })),
+            None,
+        )
+        .unwrap();
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "stt", "id": "stt-b", "base_url": stt_b_url, "model": "b-v1" })),
+            None,
+        )
+        .unwrap();
+
+        // AI picks B, replaces B twice, then replaces A twice before the person answers.
+        rt.configure_voice_stack(&row(json!({ "stt_engine_id": "stt-b" })), Some("Emma"))
+            .unwrap();
+        for model in ["b-v2", "b-v3"] {
+            rt.register_custom_voice_engine(
+                &row(json!({ "kind": "stt", "id": "stt-b", "base_url": stt_b_url, "model": model })),
+                Some("Emma"),
+            )
+            .unwrap();
+        }
+        for model in ["a-v2", "a-v3"] {
+            rt.register_custom_voice_engine(
+                &row(json!({ "kind": "stt", "id": "stt-a", "base_url": stt_a_url, "model": model })),
+                Some("Emma"),
+            )
+            .unwrap();
+        }
+
+        // Take it back restores A with a-v1 and B with b-v1, each once.
+        let back = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
+        assert_eq!(back["changed_by_other"], Value::Null);
+        assert_eq!(back["active"]["stt_engine_id"], "stt-a");
+        let saved = read_custom_voice_engines_overlay(&own_path);
+        let stt_list = saved["stt_engines"].as_array().unwrap();
+        assert_eq!(stt_list.iter().filter(|r| r["id"] == "stt-a").count(), 1);
+        assert_eq!(stt_list.iter().filter(|r| r["id"] == "stt-b").count(), 1);
+        assert_eq!(stt_list.iter().find(|r| r["id"] == "stt-a").unwrap()["model"], "a-v1");
+        assert_eq!(stt_list.iter().find(|r| r["id"] == "stt-b").unwrap()["model"], "b-v1");
+
+        // A file written with the old single before_row slot is still read and restored.
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "stt", "id": "stt-a", "base_url": stt_a_url, "model": "a-new" })),
+            None,
+        )
+        .unwrap();
+        let old_slot = json!({
+            "mark": "m-old-slot",
+            "parts": [{
+                "part": "hears",
+                "by": "Emma",
+                "before": { "stt_engine_id": "stt-a" },
+                "before_row": {
+                    "list": "stt_engines",
+                    "row": { "id": "stt-a", "base_url": stt_a_url, "model": "a-v1" }
+                }
+            }],
+            "removed": []
+        });
+        fs::write(rt.pending_change_path(), old_slot.to_string()).unwrap();
+        let reopened = VoiceRuntime::new_with_config_path(
+            rt.discovery_roots.clone(),
+            rt.tts_echo.clone(),
+            rt.config_path.clone(),
+        );
+        reopened.answer_external_change(true, Some("m-old-slot")).unwrap();
+        let after_old = read_custom_voice_engines_overlay(&own_path);
+        assert_eq!(
+            after_old["stt_engines"].as_array().unwrap().iter().find(|r| r["id"] == "stt-a").unwrap()["model"],
+            "a-v1"
+        );
+
+        // What the person removes themselves is still never brought back.
+        reopened.configure_voice_stack(&row(json!({ "stt_engine_id": "stt-b" })), Some("Emma")).unwrap();
+        reopened
+            .register_custom_voice_engine(
+                &row(json!({ "kind": "stt", "id": "stt-b", "base_url": stt_b_url, "model": "b-v2" })),
+                Some("Emma"),
+            )
+            .unwrap();
+        reopened
+            .register_custom_voice_engine(
+                &row(json!({ "kind": "stt", "id": "stt-a", "base_url": stt_a_url, "model": "a-v2" })),
+                Some("Emma"),
+            )
+            .unwrap();
+        reopened
+            .register_custom_voice_engine(&row(json!({ "kind": "stt", "id": "stt-a", "remove": true })), None)
+            .unwrap();
+        reopened.answer_external_change(true, Some(&pending_mark(&reopened))).unwrap();
+        let final_own = read_custom_voice_engines_overlay(&own_path);
+        let final_stt = final_own["stt_engines"].as_array().unwrap();
+        assert!(final_stt.iter().all(|r| r["id"] != "stt-a"), "person-removed server must stay gone: {final_own}");
+        assert_eq!(final_stt.iter().find(|r| r["id"] == "stt-b").unwrap()["model"], "b-v1");
+        assert!(read_coordinator_config_at(&rt.config_path).get("stt_engine_id").is_none());
+        let _ = fs::remove_dir_all(&rt.discovery_roots[0]);
+    }
+
+    #[test]
+    fn picking_live_by_alias_saves_the_checked_enabled_id() {
+        let rt = test_runtime("live-alias");
+        let row = |v: Value| v.as_object().unwrap().clone();
+
+        let status = rt
+            .configure_voice_stack(&row(json!({ "voice_engine_id": "external_duplex" })), None)
+            .unwrap();
+        assert_eq!(
+            read_coordinator_config_at(&rt.config_path)["voice_engine_id"],
+            "minicpm_o_4_5_duplex"
+        );
+        assert_eq!(status["active"]["voice_engine_id"], "minicpm_o_4_5_duplex");
+        let resolved = rt.resolve_voice_engine_entry(None).unwrap();
+        assert_eq!(resolved["id"], "minicpm_o_4_5_duplex");
+        assert_ne!(resolved["enabled"], false);
+
+        // Resolving the alias directly also picks the enabled row, not the disabled one.
+        let by_alias = rt.resolve_voice_engine_entry(Some("external_duplex")).unwrap();
+        assert_eq!(by_alias["id"], "minicpm_o_4_5_duplex");
+        assert_ne!(by_alias["enabled"], false);
+        let _ = fs::remove_dir_all(&rt.discovery_roots[0]);
+    }
+
+    #[test]
+    fn voice_stack_status_after_three_changed_reads_drops_gone_servers_without_asking_again() {
+        use std::sync::atomic::AtomicBool;
+
+        let rt = Arc::new(test_runtime("status-three-changes"));
+        let rd = rt.discovery_roots[0].join("tools/talk-to-my-ais-by-voice/read-data");
+        fs::create_dir_all(&rd).unwrap();
+
+        let armed = Arc::new(AtomicBool::new(false));
+        let (hit_tx, hit_rx) = std::sync::mpsc::channel::<()>();
+        let (rel_tx, rel_rx) = std::sync::mpsc::channel::<()>();
+        let rel_rx = Mutex::new(rel_rx);
+        let armed_srv = Arc::clone(&armed);
+        let (tts_url, tts_asked) = server_at("127.0.0.1", move |q| {
+            if q.what.ends_with("/audio/voices")
+                && armed_srv.compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire).is_ok()
+            {
+                let _ = hit_tx.send(());
+                let _ = rel_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            }
+            (200, br#"{"voices":[{"id":"record:voice:x-ann","default":true}]}"#.to_vec())
+        });
+        let (stt_url, _) = server_at("127.0.0.1", |_| (200, br#"{"text":"ok"}"#.to_vec()));
+        let (extra_tts_url, _) = server_at("127.0.0.1", |q| {
+            if q.what.ends_with("/audio/speech") {
+                (200, b"RIFF".to_vec())
+            } else {
+                (200, br#"{"voices":[{"id":"extra-ann","default":true}]}"#.to_vec())
+            }
+        });
+        let engines = json!({
+            "default_selection_policy": { "desktop_macos_arm64": "usual", "fallback_engine_id": "usual" },
+            "own_server": { "protocol": "openai_audio_speech" },
+            "engines": [{ "id": "usual", "protocol": "openai_audio_speech", "default_base_url": tts_url }],
+        });
+        fs::write(rd.join("tts-engines.json"), engines.to_string()).unwrap();
+
+        let row = |v: Value| v.as_object().unwrap().clone();
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "stt", "id": "gone-stt", "base_url": stt_url })),
+            None,
+        )
+        .unwrap();
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "tts", "id": "gone-tts", "base_url": extra_tts_url })),
+            None,
+        )
+        .unwrap();
+
+        armed.store(true, Ordering::Release);
+        let rt_bg = Arc::clone(&rt);
+        let reader = std::thread::spawn(move || rt_bg.voice_stack_status());
+
+        // Attempt 0: change live pick while reader is mid-probe.
+        hit_rx.recv_timeout(Duration::from_secs(2)).expect("attempt 0 probe");
+        rt.configure_voice_stack(&row(json!({ "voice_engine_id": "openai_realtime_gpt_live" })), None)
+            .unwrap();
+        armed.store(true, Ordering::Release);
+        rel_tx.send(()).unwrap();
+
+        // Attempt 1: change live pick again while reader is mid-probe.
+        hit_rx.recv_timeout(Duration::from_secs(2)).expect("attempt 1 probe");
+        rt.configure_voice_stack(&row(json!({ "voice_engine_id": "cascaded_local_splash_kokoro" })), None)
+            .unwrap();
+        armed.store(true, Ordering::Release);
+        rel_tx.send(()).unwrap();
+
+        // Attempt 2: remove both gone-stt and gone-tts while reader is mid-probe.
+        hit_rx.recv_timeout(Duration::from_secs(2)).expect("attempt 2 probe");
+        rt.register_custom_voice_engine(&row(json!({ "kind": "stt", "id": "gone-stt", "remove": true })), None)
+            .unwrap();
+        rt.register_custom_voice_engine(&row(json!({ "kind": "tts", "id": "gone-tts", "remove": true })), None)
+            .unwrap();
+        let asks_before_final = tts_asked.lock().unwrap().len();
+        rel_tx.send(()).unwrap();
+
+        let status = reader.join().unwrap();
+        assert_eq!(status["generation"].as_u64(), Some(rt.voice_stack_gen()));
+        let stt_ids: Vec<&str> = status["stt_engines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["id"].as_str())
+            .collect();
+        let tts_ids: Vec<&str> = status["tts_engines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["id"].as_str())
+            .collect();
+        assert!(!stt_ids.contains(&"gone-stt"), "gone hearing server still listed: {stt_ids:?}");
+        assert!(!tts_ids.contains(&"gone-tts"), "gone speaking server still listed: {tts_ids:?}");
+        assert!(tts_ids.contains(&"usual"), "remaining speaking server missing: {tts_ids:?}");
+        assert_eq!(
+            tts_asked.lock().unwrap().len(),
+            asks_before_final,
+            "final fallback must not ask servers again"
+        );
+        let _ = fs::remove_dir_all(&rt.discovery_roots[0]);
+    }
 }

@@ -615,4 +615,36 @@ mod tests {
             assert_eq!(says(state, "Everybody, stop.", Instant::now()).len(), ids.len());
         });
     }
+
+    #[test]
+    fn everybody_called_out_loud_reaches_everyone_awake_even_in_an_empty_group() {
+        with_five(|state, ids| {
+            let mut rows = state.list_actors(None)["actors"].as_array().unwrap().clone();
+            rows.iter_mut()
+                .find(|row| row["id"] == ids[4].as_str())
+                .unwrap()["rests"] = json!(true);
+            let nobody = ["nobody".to_string()];
+            let everybody = json!({ "kind": "broadcast", "reason": "everybody_called_out_loud" });
+            let got = state.takers(&rows, &nobody, Some(&everybody));
+            assert_eq!(got.who.len(), 4, "everybody awake hears it: {:?}", got.who);
+            assert!(ids[..4].iter().all(|id| got.who.contains(id)), "{:?}", got.who);
+            assert!(!got.who.contains(&ids[4]), "a resting AI is not woken");
+            assert!(
+                !got.room.iter().any(|one| one == crate::hub_ops::NOBODY),
+                "room must not keep nobody: {:?}",
+                got.room
+            );
+
+            // Ordinary words and other broadcasts into an empty group still reach nobody.
+            assert_eq!(state.takers(&rows, &nobody, None).who, nobody);
+            let other = json!({ "kind": "broadcast", "targets": ids });
+            assert_eq!(state.takers(&rows, &nobody, Some(&other)).who, nobody);
+
+            picks(state, &nobody);
+            assert_eq!(says(state, "Everybody, stop.", Instant::now()).len(), ids.len());
+            assert_eq!(says(state, "Everybody knows that.", Instant::now()), nobody);
+            assert_eq!(says(state, "Any news?", Instant::now()), nobody);
+            assert_eq!(state.targeted_actor_ids_snapshot(), nobody);
+        });
+    }
 }
