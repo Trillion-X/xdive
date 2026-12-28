@@ -1972,7 +1972,7 @@ struct PopoverView: View {
                     },
                     onSelectTargets: { nextTargets in
                         syncTargetedActorsToBrain(nextTargets)
-                        talk(with: nextTargets, pressedAFace: aiList.picked.count == 1)
+                        talk(with: aiList.letGoOfTheLast ? [] : nextTargets, pressedAFace: aiList.picked.count == 1)
                     },
                     opensMicrophone: { inlineChatDraft.isEmpty && state.aPressOpensTheMicrophone },
                     onFollow: { syncTargetedActorsToBrain($0) },

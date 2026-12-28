@@ -407,6 +407,22 @@ extension ActorListScrollTests {
         #expect(stage.targets == [[Made.ai(1).id], []])
     }
 
+    /// The press that let her go left the microphone open, and the whole group heard what came next.
+    @Test func lettingOneOfAGroupGoClosesTheMicrophone() async throws {
+        let stage = try await Stage(Made.ais(7)) { twoGroups($0) }
+        defer { stage.close() }
+        let state = stage.state
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients))
+        state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
+        state.pressedByAnAI = { false }
+        try await stage.press(try stage.point("g100"))
+        #expect(!state.live, "a group only chooses")
+        try await stage.press(try stage.point(key(4)))
+        #expect(stage.list.picked == [key(4)] && state.live)
+        try await stage.press(try stage.point(key(4)))
+        #expect(stage.list.picked.isEmpty && stage.list.inside == "g100" && !state.live)
+    }
+
     @Test func onePressOpensTheGroupAndTheNextLetsEverybodyHear() async throws {
         let stage = try await Stage(Made.ais(7), listen: true) { twoGroups($0) }
         defer { stage.close() }

@@ -964,6 +964,7 @@ enum WhoHears: Equatable {
     /// One press goes into a group, and everybody in it hears you. The same press goes out again.
     func press(group: String) {
         pressedAt = ProcessInfo.processInfo.systemUptime
+        letGoOfTheLast = false
         if inside == group, picked.isEmpty { return goOut() }
         search = nil
         inside = group
@@ -977,7 +978,7 @@ enum WhoHears: Equatable {
     /// A press picks one, or lets the only one go. Whoever was looked for is picked, never let go. With Command it adds or takes away, with Shift it takes everybody between
     /// the first one and this. `shown` is who stands there, as it reads. `opens`: this press opens the microphone, so whoever is picked stays picked.
     func press(ai key: String, adding: Bool = false, through: Bool = false, of shown: [String] = [], opens: Bool = false) {
-        pressedAt = ProcessInfo.processInfo.systemUptime
+        (pressedAt, letGoOfTheLast) = (ProcessInfo.processInfo.systemUptime, false)
         if through, let from = firstPicked.flatMap(shown.firstIndex), let to = shown.firstIndex(of: key) {
             picked = Array(shown[min(from, to)...max(from, to)])
             return
@@ -988,7 +989,10 @@ enum WhoHears: Equatable {
             if let group = inside, !arrangement.inside(group).contains(where: { $0.key == key }) { inside = nil }
             picked = picked == [key] && search == nil && !opens ? [] : [key]
         }
+        letGoOfTheLast = picked.isEmpty
     }
+    /// The last press let the only one go. In a group everybody in it is chosen again then, but nobody was pressed to talk with.
+    private(set) var letGoOfTheLast = false
 
     /// Everybody hears you again.
     func letGo() {
