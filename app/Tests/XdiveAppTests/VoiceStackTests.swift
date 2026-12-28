@@ -602,6 +602,26 @@ import Testing
         #expect(await state.voiceStack.removeServer("maker", "own-mine"))
         #expect(deleted == ["BYO_API_KEY_OWN_BOX", "BYO_API_KEY_OWN_MINE"])
     }
+
+    @Test func liveSettingsLetsThePersonAddALiveServerWithWsHintAndDialect() async throws {
+        let service = try MadeUpService { _ in (200, Self.answer()) }
+        let hearing = try await Self.row(service)
+        let liveRow = WhoHearsOrSpeaks(part: .live, state: hearing.state, store: hearing.store, models: hearing.models, isAdding: true)
+        let canAdd = Mirror(reflecting: liveRow.body).children.first { $0.label == "canAddServer" }?.value as? Bool
+        #expect(canAdd == true)
+
+        let window = hidden(liveRow, size: CGSize(width: 820, height: 420))
+        try await withAScreenReader {
+            try await settle(window, 12)
+            let words = labels(in: window.contentView)
+            #expect(words.contains { $0.hasPrefix("Address (e.g. ws") }, "expected ws/wss hint in \(words)")
+        }
+
+        let whoDoesIt = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/XdiveApp/WhoDoesIt.swift")
+        let source = try String(contentsOf: whoDoesIt, encoding: .utf8)
+        #expect(source.contains("openai_realtime_ws"))
+    }
 }
 
 /// Loopback WebSocket endpoint for activity reconnect tests.

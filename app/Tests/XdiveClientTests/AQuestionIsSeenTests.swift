@@ -237,4 +237,29 @@ import Testing
         #expect(longCard.height > 44, "long notice must wrap to multiple lines: \(longCard)")
         #expect(longCard.width <= narrow.width && CGRect(origin: .zero, size: narrow).contains(longCard), "must fit inside screen: \(longCard)")
     }
+
+    @Test func keepWaitsAfterNoticeAppearsAndOverlayBindsNoticeIdentity() async throws {
+        let (model, heard) = model()
+        var answers: [Bool] = []
+        model.tell("Emma picked who hears you: on this Mac.", id: "voice", mark: "m1", button: "Take it back", close: "Keep") {
+            answers.append($0)
+            return nil
+        }
+        model.answerNotice(false)
+        #expect(model.notice != nil && answers.isEmpty, "Keep must wait after the notice appears")
+        heard.now += 1
+        model.answerNotice(false)
+        let end = Date() + 5
+        while model.notice != nil && Date() < end {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.notice == nil && answers == [false])
+
+        let overlay = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/XdiveClient/UI/Overlay.swift")
+        let source = try String(contentsOf: overlay, encoding: .utf8)
+        let card = try #require(source.components(separatedBy: "NoticePill(").last)
+        let snippet = String(card.prefix(320))
+        #expect(snippet.contains(".id(") && snippet.contains("notice.mark"))
+    }
 }

@@ -593,4 +593,25 @@ mod tests {
             });
         });
     }
+
+    #[test]
+    fn everybody_called_out_loud_reaches_everyone_awake_even_with_several_chosen() {
+        with_five(|state, ids| {
+            let mut rows = state.list_actors(None)["actors"].as_array().unwrap().clone();
+            rows.iter_mut()
+                .find(|row| row["id"] == ids[4].as_str())
+                .unwrap()["rests"] = json!(true);
+            let everybody = json!({ "kind": "broadcast", "reason": "everybody_called_out_loud" });
+            let got = state.takers(&rows, &ids[..2], Some(&everybody)).who;
+            assert_eq!(got.len(), 4, "everybody awake hears it: {got:?}");
+            assert!(ids[..4].iter().all(|id| got.contains(id)), "{got:?}");
+            assert!(!got.contains(&ids[4]), "a resting AI is not woken");
+
+            let other = json!({ "kind": "broadcast", "targets": ids });
+            assert_eq!(state.takers(&rows, &ids[..2], Some(&other)).who, ids[..2]);
+
+            picks(state, &ids[..2]);
+            assert_eq!(says(state, "Everybody, stop.", Instant::now()).len(), ids.len());
+        });
+    }
 }

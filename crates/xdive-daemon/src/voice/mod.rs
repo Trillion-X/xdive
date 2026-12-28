@@ -3571,4 +3571,359 @@ mod voice_stack_tests {
         assert!(rt.hear(&["t3:one".to_string()], Duration::from_secs(20), || true).is_none(), "it stops when it is told to");
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn voice_stack_status_never_mixes_an_older_pick_with_a_newer_mark() {
+        let rt = Arc::new(test_runtime("status-mix"));
+        let rd = rt.discovery_roots[0].join("tools/talk-to-my-ais-by-voice/read-data");
+        fs::create_dir_all(&rd).unwrap();
+        let (hit_tx, hit_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let hit_tx = Mutex::new(Some(hit_tx));
+        let release_rx = Mutex::new(Some(release_rx));
+        let (tts_url, _) = server_at("127.0.0.1", move |_| {
+            if let Some(tx) = hit_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+                if let Some(rx) = release_rx.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+            }
+            (200, br#"{"voices":[{"id":"record:voice:x-ann","default":true}]}"#.to_vec())
+        });
+        let engines = json!({
+            "default_selection_policy": { "desktop_macos_arm64": "usual", "fallback_engine_id": "usual" },
+            "own_server": { "protocol": "openai_audio_speech" },
+            "engines": [{ "id": "usual", "protocol": "openai_audio_speech", "default_base_url": tts_url }],
+        });
+        fs::write(rd.join("tts-engines.json"), engines.to_string()).unwrap();
+
+        let row = |v: Value| v.as_object().unwrap().clone();
+        rt.stt_registry().stand_in("parakeet-ultra", Hearer::new("ultra", true));
+        rt.stt_registry().stand_in("parakeet-tdt-0.6b-v3", Hearer::new("v3", true));
+        rt.configure_voice_stack(&row(json!({ "stt_engine_id": "parakeet-tdt-0.6b-v3" })), Some("Emma"))
+            .unwrap();
+
+        let rt_bg = Arc::clone(&rt);
+        let reader = std::thread::spawn(move || rt_bg.voice_stack_status());
+        hit_rx.recv_timeout(Duration::from_secs(2)).expect("slow server must be queried");
+
+        let second = rt
+            .configure_voice_stack(&row(json!({ "voice_engine_id": "openai_realtime_gpt_live" })), Some("Juno"))
+            .unwrap();
+        let m2 = second["changed_by_other"]["mark"].as_str().unwrap().to_string();
+        let _ = release_tx.send(());
+
+        let status = reader.join().unwrap();
+        assert_eq!(status["changed_by_other"]["mark"], m2.as_str());
+        assert_eq!(status["active"]["voice_engine_id"], "openai_realtime_gpt_live");
+        assert_eq!(status["goes_to"]["voice"], "OpenAI");
+        assert!(
+            status["changed_by_other"]["text"].as_str().unwrap_or("").contains("OpenAI"),
+            "{}",
+            status["changed_by_other"]
+        );
+        let _ = fs::remove_dir_all(&rt.discovery_roots[0]);
+    }
+
+    #[test]
+    fn voice_stack_generation_grows_across_a_restart() {
+        let rt1 = test_runtime("gen-restart");
+        let row = |v: Value| v.as_object().unwrap().clone();
+        rt1.configure_voice_stack(&row(json!({ "voice_engine_id": "openai_realtime_gpt_live" })), None)
+            .unwrap();
+        let gen1 = rt1.voice_stack_gen();
+        assert_eq!(rt1.voice_stack_status()["generation"].as_u64(), Some(gen1));
+        std::thread::sleep(Duration::from_millis(5));
+        let rt2 = VoiceRuntime::new_with_config_path(
+            rt1.discovery_roots.clone(),
+            rt1.tts_echo.clone(),
+            rt1.config_path.clone(),
+        );
+        assert!(rt2.voice_stack_gen() > gen1, "generation after restart must exceed {gen1}");
+        assert!(rt2.voice_stack_status()["generation"].as_u64().unwrap() > gen1);
+        let _ = fs::remove_dir_all(&rt1.discovery_roots[0]);
+    }
+
+    #[test]
+    fn reregistering_a_picked_server_with_another_model_voice_or_dialect_is_noticed_and_taken_back() {
+        let rt = test_runtime("reregister-fields");
+        let row = |v: Value| v.as_object().unwrap().clone();
+        let own_path = custom_voice_engines_path_for(&rt.config_path);
+        let (stt_url, stt_asked) = server_at("127.0.0.1", |_| (200, br#"{"text":"ok"}"#.to_vec()));
+        let (tts_url, _) = server_at("127.0.0.1", |q| {
+            if q.what.ends_with("/audio/speech") {
+                (200, b"RIFF".to_vec())
+            } else {
+                (404, Vec::new())
+            }
+        });
+
+        // STT: changing model on the picked server is noticed and Take it back restores the old row.
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "stt", "id": "mine-stt", "base_url": stt_url, "model": "whisper-small", "select": true })),
+            None,
+        )
+        .unwrap();
+        let s1 = rt
+            .register_custom_voice_engine(
+                &row(json!({ "kind": "stt", "id": "mine-stt", "base_url": stt_url, "model": "whisper-large" })),
+                Some("Emma"),
+            )
+            .unwrap();
+        assert_eq!(s1["changed_by_other"]["parts"], json!(["hears"]));
+        let back1 = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
+        assert_eq!(back1["changed_by_other"], Value::Null);
+        let saved_stt = read_custom_voice_engines_overlay(&own_path);
+        let stt_row = saved_stt["stt_engines"].as_array().unwrap().iter().find(|r| r["id"] == "mine-stt").unwrap();
+        assert_eq!(stt_row["model"], "whisper-small");
+        let before_calls = stt_asked.lock().unwrap().len();
+        assert_eq!(rt.transcribe_16k(&[0; 16_000]).unwrap().text, "ok");
+        let sent = String::from_utf8_lossy(&stt_asked.lock().unwrap()[before_calls].body).into_owned();
+        assert!(sent.contains("whisper-small"), "{sent}");
+
+        // TTS: changing model or default_voice on the picked server is noticed and restored.
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "tts", "id": "mine-tts", "base_url": tts_url, "model": "tts-1", "default_voice": "ann", "select": true })),
+            None,
+        )
+        .unwrap();
+        let s2 = rt
+            .register_custom_voice_engine(
+                &row(json!({ "kind": "tts", "id": "mine-tts", "base_url": tts_url, "model": "tts-1-hd", "default_voice": "ben" })),
+                Some("Emma"),
+            )
+            .unwrap();
+        assert_eq!(s2["changed_by_other"]["parts"], json!(["speaks"]));
+        let back2 = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
+        assert_eq!(back2["changed_by_other"], Value::Null);
+        let saved_tts = read_custom_voice_engines_overlay(&own_path);
+        let tts_row = saved_tts["tts_engines"].as_array().unwrap().iter().find(|r| r["id"] == "mine-tts").unwrap();
+        assert_eq!((&tts_row["model"], &tts_row["default_voice"]), (&json!("tts-1"), &json!("ann")));
+
+        // Live: changing wire_dialect or model on the picked server is noticed and restored.
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "voice_engine", "id": "mine-live", "base_url": "ws://127.0.0.1:9/live", "wire_dialect": "openai_realtime_ws", "model": "live-v1", "select": true })),
+            None,
+        )
+        .unwrap();
+        let s3 = rt
+            .register_custom_voice_engine(
+                &row(json!({ "kind": "voice_engine", "id": "mine-live", "base_url": "ws://127.0.0.1:9/live", "wire_dialect": "gemini_bidi_ws", "model": "live-v2" })),
+                Some("Emma"),
+            )
+            .unwrap();
+        assert_eq!(s3["changed_by_other"]["parts"], json!(["live"]));
+        let back3 = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
+        assert_eq!(back3["changed_by_other"], Value::Null);
+        let saved_live = read_custom_voice_engines_overlay(&own_path);
+        let live_row = saved_live["voice_engines"].as_array().unwrap().iter().find(|r| r["id"] == "mine-live").unwrap();
+        assert_eq!(
+            (&live_row["wire_dialect"], &live_row["model"]),
+            (&json!("openai_realtime_ws"), &json!("live-v1"))
+        );
+        let _ = fs::remove_dir_all(&rt.discovery_roots[0]);
+    }
+
+    #[test]
+    fn same_tts_engine_keeps_voice_and_tone_while_voice_or_tone_change_is_noticed() {
+        let rt = test_runtime("tts-voice-tone");
+        let rd = rt.discovery_roots[0].join("tools/talk-to-my-ais-by-voice/read-data");
+        fs::create_dir_all(&rd).unwrap();
+        let has = json!({ "voices": [{ "id": "record:voice:x-ann" }, { "id": "record:voice:x-ben", "default": true }] }).to_string();
+        let (voices, _) = server_at("127.0.0.1", move |_| (200, has.clone().into_bytes()));
+        let speaks = |id: &str| {
+            json!({ "id": id, "protocol": "openai_audio_speech", "default_base_url": voices, "tones": ["normal", "happy"], "default_tone": "normal" })
+        };
+        let engines = json!({
+            "default_selection_policy": { "desktop_macos_arm64": "usual", "fallback_engine_id": "usual" },
+            "own_server": { "protocol": "openai_audio_speech" },
+            "engines": [speaks("usual"), speaks("other")],
+        });
+        fs::write(rd.join("tts-engines.json"), engines.to_string()).unwrap();
+
+        let row = |v: Value| v.as_object().unwrap().clone();
+        rt.configure_voice_stack(
+            &row(json!({ "tts_engine_id": "other", "tts_voice": "x-ann", "tts_tone": "happy" })),
+            None,
+        )
+        .unwrap();
+
+        // Giving the same tts_engine_id again keeps tts_voice and tts_tone and raises no notice.
+        let same = rt
+            .configure_voice_stack(&row(json!({ "tts_engine_id": "other" })), Some("Emma"))
+            .unwrap();
+        assert_eq!(same["active"]["tts_voice"], "record:voice:x-ann");
+        assert_eq!(same["active"]["tts_tone"], "happy");
+        assert_eq!(same["changed_by_other"], Value::Null);
+
+        // Changing tts_voice alone is noticed and can be taken back.
+        let v_changed = rt
+            .configure_voice_stack(&row(json!({ "tts_voice": "x-ben" })), Some("Emma"))
+            .unwrap();
+        assert_eq!(v_changed["changed_by_other"]["parts"], json!(["speaks"]));
+        let v_back = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
+        assert_eq!(v_back["changed_by_other"], Value::Null);
+        assert_eq!(v_back["active"]["tts_voice"], "record:voice:x-ann");
+        assert_eq!(v_back["active"]["tts_tone"], "happy");
+
+        // Changing tts_tone alone is noticed and can be taken back.
+        let t_changed = rt
+            .configure_voice_stack(&row(json!({ "tts_tone": "normal" })), Some("Emma"))
+            .unwrap();
+        assert_eq!(t_changed["changed_by_other"]["parts"], json!(["speaks"]));
+        let t_back = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
+        assert_eq!(t_back["changed_by_other"], Value::Null);
+        assert_eq!(t_back["active"]["tts_tone"], "happy");
+        assert_eq!(t_back["active"]["tts_voice"], "record:voice:x-ann");
+
+        // Switching to a different engine still clears tts_voice and tts_tone.
+        let switched = rt
+            .configure_voice_stack(&row(json!({ "tts_engine_id": "usual" })), None)
+            .unwrap();
+        assert_eq!(switched["active"]["tts_engine_id"], "usual");
+        let saved = read_coordinator_config_at(&rt.config_path);
+        assert!(saved.get("tts_voice").is_none() && saved.get("tts_tone").is_none());
+        let _ = fs::remove_dir_all(&rt.discovery_roots[0]);
+    }
+
+    #[test]
+    fn removing_a_server_in_settings_never_leaves_take_it_back_pointing_to_it() {
+        let rt = test_runtime("remove-before-take-back");
+        let rd = rt.discovery_roots[0].join("tools/talk-to-my-ais-by-voice/read-data");
+        fs::create_dir_all(&rd).unwrap();
+        let (chat, _) = server_at("127.0.0.1", |q| {
+            if q.what.ends_with("/models") {
+                (200, br#"{"data":[{"id":"m1"}]}"#.to_vec())
+            } else {
+                (200, b"{}".to_vec())
+            }
+        });
+        let (stt, _) = server_at("127.0.0.1", |_| (200, br#"{"text":"ok"}"#.to_vec()));
+        let (tts, _) = server_at("127.0.0.1", |q| {
+            (200, if q.what.ends_with("/audio/speech") { b"RIFF".to_vec() } else { b"{}".to_vec() })
+        });
+        let engines = json!({
+            "default_selection_policy": { "desktop_macos_arm64": "usual", "fallback_engine_id": "usual" },
+            "own_server": { "protocol": "openai_audio_speech" },
+            "engines": [{ "id": "usual", "protocol": "openai_audio_speech", "default_base_url": tts }],
+        });
+        fs::write(rd.join("tts-engines.json"), engines.to_string()).unwrap();
+        rt.stt_registry().stand_in("parakeet-ultra", Hearer::new("ultra", true));
+        rt.stt_registry().stand_in("parakeet-tdt-0.6b-v3", Hearer::new("v3", true));
+        let row = |v: Value| v.as_object().unwrap().clone();
+
+        // Person adds and picks servers A for all four parts.
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "maker-a", "base_url": chat })), None).unwrap();
+        rt.configure_voice_stack(&row(json!({ "thinks_with": "maker-a:m1" })), None).unwrap();
+        rt.register_custom_voice_engine(&row(json!({ "kind": "stt", "id": "stt-a", "base_url": stt, "select": true })), None).unwrap();
+        rt.register_custom_voice_engine(&row(json!({ "kind": "tts", "id": "tts-a", "base_url": tts, "select": true })), None).unwrap();
+        rt.register_custom_voice_engine(
+            &row(json!({ "kind": "voice_engine", "id": "live-a", "base_url": "ws://127.0.0.1:9/live", "wire_dialect": "openai_realtime_ws", "select": true })),
+            None,
+        )
+        .unwrap();
+
+        // Emma switches all four parts away from A.
+        rt.configure_voice_stack(
+            &row(json!({
+                "thinks_with": null,
+                "stt_engine_id": "parakeet-tdt-0.6b-v3",
+                "tts_engine_id": "usual",
+                "voice_engine_id": "openai_realtime_gpt_live"
+            })),
+            Some("Emma"),
+        )
+        .unwrap();
+
+        // Person removes all four servers A in Settings while Emma's change is still unanswered.
+        for (kind, id) in [("maker", "maker-a"), ("stt", "stt-a"), ("tts", "tts-a"), ("voice_engine", "live-a")] {
+            rt.register_custom_voice_engine(&row(json!({ "kind": kind, "id": id, "remove": true })), None).unwrap();
+        }
+        let waiting = rt.voice_stack_status();
+        for key in ["thinks_with", "stt_engine_id", "tts_engine_id", "voice_engine_id"] {
+            assert_eq!(waiting["changed_by_other"]["before"][key], Value::Null, "{key}: {waiting}");
+        }
+
+        // Take it back restores null (no pick) instead of any missing id.
+        let back = rt.answer_external_change(true, Some(&pending_mark(&rt))).unwrap();
+        assert_eq!(back["changed_by_other"], Value::Null);
+        let saved = read_coordinator_config_at(&rt.config_path);
+        for key in ["thinks_with", "stt_engine_id", "tts_engine_id", "voice_engine_id"] {
+            assert!(saved.get(key).is_none(), "{key} should be unset: {saved}");
+        }
+        assert_eq!(back["active"]["thinks_with"]["pick"], Value::Null);
+        assert_ne!(back["active"]["stt_engine_id"], "stt-a");
+        assert_ne!(back["active"]["tts_engine_id"], "tts-a");
+        assert_ne!(back["active"]["voice_engine_id"], "live-a");
+        let _ = fs::remove_dir_all(&rt.discovery_roots[0]);
+    }
+
+    #[test]
+    fn picking_a_disabled_live_engine_is_refused_while_an_existing_pick_stays_untouched() {
+        let rt = test_runtime("disabled-live");
+        let row = |v: Value| v.as_object().unwrap().clone();
+        rt.configure_voice_stack(&row(json!({ "voice_engine_id": "openai_realtime_gpt_live" })), None)
+            .unwrap();
+
+        for by in [None, Some("Emma")] {
+            let err = rt
+                .configure_voice_stack(&row(json!({ "voice_engine_id": "xdive_duplex_2b_local" })), by)
+                .unwrap_err();
+            assert!(err.ends_with('.') && !err.contains('\n'), "expected one plain sentence: {err}");
+        }
+        assert_eq!(read_coordinator_config_at(&rt.config_path)["voice_engine_id"], "openai_realtime_gpt_live");
+        assert_eq!(rt.voice_stack_status()["changed_by_other"], Value::Null);
+
+        // A pick that is already saved stays untouched.
+        merge_coordinator_config_at(&rt.config_path, &row(json!({ "voice_engine_id": "xdive_duplex_2b_local" }))).unwrap();
+        let reopened = VoiceRuntime::new_with_config_path(
+            rt.discovery_roots.clone(),
+            rt.tts_echo.clone(),
+            rt.config_path.clone(),
+        );
+        reopened.stt_registry().stand_in("parakeet-tdt-0.6b-v3", Hearer::new("v3", true));
+        reopened
+            .configure_voice_stack(&row(json!({ "stt_engine_id": "parakeet-tdt-0.6b-v3" })), None)
+            .unwrap();
+        assert_eq!(read_coordinator_config_at(&rt.config_path)["voice_engine_id"], "xdive_duplex_2b_local");
+        let _ = fs::remove_dir_all(&rt.discovery_roots[0]);
+    }
+
+    #[test]
+    fn putting_back_an_identical_removed_server_clears_that_part_of_the_notice() {
+        let rt = test_runtime("readd-identical");
+        let row = |v: Value| v.as_object().unwrap().clone();
+        let box_row = json!({ "kind": "maker", "id": "box", "label": "Box", "base_url": "http://127.0.0.1:9/v1" });
+        rt.register_custom_voice_engine(&row(box_row.clone()), None).unwrap();
+
+        // Removing and putting back an altered row keeps the removal notice; putting back the identical row clears it.
+        let removed = rt
+            .register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "box", "remove": true })), Some("Emma"))
+            .unwrap();
+        assert_eq!(removed["changed_by_other"]["text"], "Emma took Box off your list.");
+        let altered = rt
+            .register_custom_voice_engine(
+                &row(json!({ "kind": "maker", "id": "box", "label": "Other Box", "base_url": "http://127.0.0.1:9/v1" })),
+                Some("Juno"),
+            )
+            .unwrap();
+        assert!(altered["changed_by_other"]["text"].as_str().unwrap_or("").contains("off your list"));
+        let restored = rt.register_custom_voice_engine(&row(box_row.clone()), Some("Emma")).unwrap();
+        assert_eq!(restored["changed_by_other"], Value::Null);
+        assert!(!rt.pending_change_path().exists());
+
+        // When another change is also waiting, putting back the identical row clears only the removal part.
+        rt.configure_voice_stack(&row(json!({ "voice_engine_id": "openai_realtime_gpt_live" })), Some("Emma"))
+            .unwrap();
+        let both = rt
+            .register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "box", "remove": true })), Some("Emma"))
+            .unwrap();
+        let both_text = both["changed_by_other"]["text"].as_str().unwrap();
+        assert!(both_text.contains("OpenAI") && both_text.contains("off your list"), "{both_text}");
+
+        let only_live = rt.register_custom_voice_engine(&row(box_row), Some("Juno")).unwrap();
+        let text = only_live["changed_by_other"]["text"].as_str().unwrap();
+        assert!(text.contains("OpenAI") && !text.contains("off your list"), "{text}");
+        let _ = fs::remove_dir_all(&rt.discovery_roots[0]);
+    }
 }
