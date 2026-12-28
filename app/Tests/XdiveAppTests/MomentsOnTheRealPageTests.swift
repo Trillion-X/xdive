@@ -110,8 +110,12 @@ import XdiveCore
         around.still = { display in
             taken.append(display)
             guard let paint = paints.removeFirst() else { return nil }
-            let page = NSImage(size: CGSize(width: 2880, height: 1800), flipped: false) { paint.setFill(); $0.fill(); return true }
-            return page.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?.representation(using: .jpeg, properties: [:])
+            // In sRGB by name: an NSImage takes the colors of whatever screen is there, and then the magenta is another one.
+            let page = CGContext(data: nil, width: 2880, height: 1800, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+            page?.setFillColor(paint.cgColor)
+            page?.fill(CGRect(x: 0, y: 0, width: 2880, height: 1800))
+            return page?.makeImage().map(NSBitmapImageRep.init(cgImage:))?.representation(using: .jpeg, properties: [:])
         }
         let (moments, stage) = try Self.real(app, around: around)
         defer { stage.shutDown() }
@@ -122,9 +126,10 @@ import XdiveCore
             #expect(await app.until(15) { taken.count == nth }, "\(nth): the page never asked")
             try? await Task.sleep(for: .milliseconds(600))
             let web = try #require(stage.live.first?.webView)
-            let bits = try await Self.shot(web, as: "real-still-\(nth)")
+            // colorAt calls every colour a calibrated one, whatever the picture says. So the picture is sRGB first, and its numbers are read as they are.
+            let bits = try #require(try await Self.shot(web, as: "real-still-\(nth)").converting(to: .sRGB, renderingIntent: .default))
             for (across, down) in [(0.5, 0.5), (0.02, 0.03), (0.98, 0.97)] {
-                let spot = try #require(bits.colorAt(x: Int(CGFloat(bits.pixelsWide) * across), y: Int(CGFloat(bits.pixelsHigh) * down))?.usingColorSpace(.sRGB))
+                let spot = try #require(bits.colorAt(x: Int(CGFloat(bits.pixelsWide) * across), y: Int(CGFloat(bits.pixelsHigh) * down)))
                 guard let expected else { #expect(spot.alphaComponent < 0.01, "nothing stands in for it"); continue }
                 let off = max(abs(spot.redComponent - expected.0), abs(spot.greenComponent - expected.1), abs(spot.blueComponent - expected.2))
                 #expect(off < 0.12 && spot.alphaComponent > 0.98, "\(nth) at \(across), \(down): \(spot)")
