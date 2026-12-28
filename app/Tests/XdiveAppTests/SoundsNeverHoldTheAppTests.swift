@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import ScreenLookMacChrome
 import XCTest
 
@@ -32,6 +33,47 @@ final class SoundsNeverHoldTheAppTests: XCTestCase {
         began = Date()
         player.selectOutputDevice(uid: "")  // as when the output changes: everything stops first
         XCTAssertLessThan(-began.timeIntervalSinceNow, 5, "stopping every sound waited for a free worker")
+    }
+
+    /// Headphones that are pulled out while the main thread is busy: macOS tells everybody who listens, one after the other, and
+    /// waits for each. If xDive answered on the main thread, whoever comes after it would hear nothing until that is free, and a
+    /// main thread that changes the output just then would never be free again.
+    @MainActor func testAnOutputThatGoesAwayNeverWaitsForTheMainThread() throws {
+        var output = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var which = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
+        AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &which, 0, nil, &size, &output)
+        var name: Unmanaged<CFString>?
+        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        which = Self.address(kAudioDevicePropertyDeviceUID)
+        guard output != 0, AudioObjectGetPropertyData(output, &which, 0, nil, &size, &name) == noErr,
+              let speaker = name?.takeRetainedValue() else { throw XCTSkip("There is no sound output here.") }
+
+        // An output only this test can see, made of the real one.
+        let uid = "made-up-\(UUID().uuidString)"
+        var madeUp = AudioDeviceID(0)
+        let made: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "Made-up headphones", kAudioAggregateDeviceUIDKey: uid, kAudioAggregateDeviceIsPrivateKey: 1,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: speaker]],
+        ]
+        guard AudioHardwareCreateAggregateDevice(made as CFDictionary, &madeUp) == noErr else { throw XCTSkip("No made-up output here.") }
+        let gone = madeUp
+        let folder = FileManager.default.temporaryDirectory
+        let player = SoundPlayer(settings: SoundPlayerSettings(
+            places: SoundPlaces(root: folder, customFolder: folder, packsFolder: folder, scans: []), chimeSet: "voice", fallbackFileName: ""))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        player.selectOutputDevice(uid: uid)
+
+        let heard = DispatchSemaphore(value: 0)
+        var alive = Self.address(kAudioDevicePropertyDeviceIsAlive)
+        AudioObjectAddPropertyListenerBlock(gone, &alive, DispatchQueue(label: "whoever comes after")) { _, _ in heard.signal() }
+        Thread.detachNewThread { AudioHardwareDestroyAggregateDevice(gone) }
+        XCTAssertEqual(heard.wait(timeout: .now() + 3), .success, "macOS waited for the main thread")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        player.selectOutputDevice(uid: "")
+    }
+
+    private static func address(_ what: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: what, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     }
 
     private static func hold(_ gate: DispatchSemaphore) { gate.wait() }

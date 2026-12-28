@@ -67,6 +67,10 @@ private final class OneShotAudioConverterInput: @unchecked Sendable {
 }
 
 private final class EngineListenerRegistry: @unchecked Sendable {
+    /// Where macOS says that an output came, went or died. Never the main queue: macOS waits until the listener has answered,
+    /// and a main thread that changes the output at that moment waits for macOS, so both would stand still for ever.
+    static let queue = DispatchQueue(label: "sound-player.outputs")
+
     var hardwareBlocks: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     var aliveBlock: (AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)?
     var configObserver: NSObjectProtocol?
@@ -74,7 +78,7 @@ private final class EngineListenerRegistry: @unchecked Sendable {
     func removeAliveListener() {
         guard let entry = aliveBlock else { return }
         var addr = entry.1
-        AudioObjectRemovePropertyListenerBlock(entry.0, &addr, DispatchQueue.main, entry.2)
+        AudioObjectRemovePropertyListenerBlock(entry.0, &addr, Self.queue, entry.2)
         aliveBlock = nil
     }
 
@@ -82,7 +86,7 @@ private final class EngineListenerRegistry: @unchecked Sendable {
         removeAliveListener()
         for entry in hardwareBlocks {
             var addr = entry.1
-            AudioObjectRemovePropertyListenerBlock(entry.0, &addr, DispatchQueue.main, entry.2)
+            AudioObjectRemovePropertyListenerBlock(entry.0, &addr, Self.queue, entry.2)
         }
         hardwareBlocks.removeAll()
         if let observer = configObserver {
@@ -1297,7 +1301,7 @@ public final class SoundPlayer: ObservableObject {
                     self?.refreshOutputDevices()
                 }
             }
-            let status = AudioObjectAddPropertyListenerBlock(systemObj, &address, DispatchQueue.main, block)
+            let status = AudioObjectAddPropertyListenerBlock(systemObj, &address, EngineListenerRegistry.queue, block)
             if status == noErr {
                 listenerRegistry.hardwareBlocks.append((systemObj, address, block))
             }
@@ -1318,7 +1322,7 @@ public final class SoundPlayer: ObservableObject {
                 self?.refreshOutputDevices()
             }
         }
-        let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, block)
+        let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, EngineListenerRegistry.queue, block)
         if status == noErr {
             listenerRegistry.aliveBlock = (deviceID, address, block)
         }

@@ -88,10 +88,13 @@ public enum MicrophoneUse {
 
 /// Calls back on the main queue whenever macOS changes its default input device.
 public enum DefaultMicrophoneWatch {
+    /// macOS waits until a listener has answered. On the main queue it would wait for a main thread that may be waiting for macOS.
+    private static let queue = DispatchQueue(label: "xdive.default-microphone")
+
     public static func start(_ changed: @escaping @Sendable () -> Void) {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal,
                                               mElement: kAudioObjectPropertyElementMain)
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, DispatchQueue.main) { _, _ in changed() }
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue) { _, _ in DispatchQueue.main.async(execute: changed) }
     }
 }
 
