@@ -422,9 +422,18 @@ import Testing
             }
             return probe.faces - before
         }
-        #expect(try await drawn(1, within: 30) == 1, "its first picture")
-        _ = try await drawn(within: 0.3)
-        let times = try await speaks ? drawn(4, within: 30) : drawn(within: 1)
-        #expect(speaks ? times > 3 : times == 0, "drawn \(times) times")
+        #expect(try await drawn(1, within: 30) >= 1, "its first picture")
+        if speaks {
+            #expect(try await drawn(4, within: 30) >= 4)
+            return
+        }
+        // Every face watches the one list of styles, and other tests change it meanwhile: each change is a new picture, rightly.
+        // A face that drew itself on every tick would never have a whole second without one.
+        var times = 0
+        for _ in 0..<20 {
+            times = try await drawn(within: 1)
+            if times == 0 { break }
+        }
+        #expect(times == 0, "drawn \(times) times in its last second")
     }
 }
