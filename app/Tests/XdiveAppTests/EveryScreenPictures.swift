@@ -503,6 +503,15 @@ struct EveryScreenPictures {
                 .frame(width: 560, height: 220).background(desk)
             }
         }
+        let voices = BuddyModel()
+        voices.tell("Drew and Priya changed how you and your AIs talk.", details: ["Drew picked AmphionLive 1.0 to talk with you live.", "Drew picked Pokka Mini to speak.", "Priya picked LFM3-VL-2B to answer you."],
+                    button: "Undo", close: "Keep") { _ in nil }
+        let changed = try #require(voices.notice)
+        for isOpen in [false, true] {
+            try await draw("screen-overlay--voices-\(isOpen ? "open" : "closed")", .none, size: CGSize(width: 640, height: 220)) {
+                NoticePill(notice: changed, isOpen: isOpen) { _ in }.frame(width: 640, height: 220).background(desk)
+            }
+        }
         let people = [Self.ada, Self.theo, Self.mina]
         let mac = PretendMac()
         let viewed = try state(people)

@@ -167,7 +167,7 @@ struct WhoHearsOrSpeaks: View {
             placeholder: store.snapshot?.picked(part).map(VoiceStackStore.friendlyVoiceLabel) ?? "",
             trouble: store.snapshot == nil || store.errorMessage == AppState.noService ? store.errorMessage : store.snapshot?.trouble(part),
             coming: coming,
-            own: engines.filter { $0.is_own == true }.map { .init(id: $0.id, label: $0.label, base_url: $0.default_base_url) },
+            own: engines.filter { $0.is_own == true }.map { .init(id: $0.id, label: $0.name, base_url: $0.default_base_url) },
             addressHint: part == .live ? "Address (e.g. wss://192.168.1.20:8790/live)" : "Address (e.g. http://192.168.1.20:8080/v1)",
             asksFor: asksFor,
             load: store.refresh,
@@ -194,12 +194,12 @@ struct WhoHearsOrSpeaks: View {
 
     private var coming: (words: String, stop: () -> Void)? {
         guard let coming = models.coming, let engine = engines.first(where: { $0.download?.group == coming.group }) else { return nil }
-        return ("Downloading \(engine.label), \(Int(coming.part * 100))%", models.cancel)
+        return ("Downloading \(engine.name), \(Int(coming.part * 100))%", models.cancel)
     }
 
     private func downloaded(_ model: String) -> some View {
         let about = models.about(model), problem = models.problems[model]
-        let name = engines.first { $0.id == about?.hears }?.label ?? model
+        let name = engines.first { $0.id == about?.hears }?.name ?? model
         return SettingsRow(title: name, subtitle: problem ?? about?.bytes.formatted(.byteCount(style: .file)), subtitleColor: problem == nil ? P.ink3 : P.cutaway) {
             ScreenLookTactileButton(symbol: "trash", variant: .destructive, tooltip: "Remove \(name)") {
                 guard !state.pressedByAnAI() else { return }

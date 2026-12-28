@@ -6,52 +6,10 @@ import SwiftUI
 typealias P = Theme.Palette
 typealias T = Theme.Typography
 
-/// Sculptural geometric `xdive` brand emblem: precision twin-chevron Dive-X
-/// set inside an obsidian optical jewel with a subtle prismatic specular rim.
+/// xDive's sign at the top of a page.
 struct XdiveMark: View {
     var size: CGFloat = 22
-    var body: some View {
-        let corner = max(5, round(size * 0.28))
-        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
-        let prismRim = AngularGradient(
-            colors: [
-                P.emblemInk.opacity(0.42),
-                P.hold.opacity(0.65),
-                P.canopy.opacity(0.75),
-                P.sky.opacity(0.70),
-                P.emblemInk.opacity(0.28),
-                P.emblemInk.opacity(0.42),
-            ],
-            center: .center,
-            angle: .degrees(-35)
-        )
-        ZStack {
-            shape.fill(P.emblemFill)
-            // Soft internal optical refraction sheen in the top-right corner
-            shape.fill(
-                RadialGradient(
-                    colors: [P.prismWarm.opacity(0.55), P.prismCobalt.opacity(0.25), Color.clear],
-                    center: .topTrailing,
-                    startRadius: 0,
-                    endRadius: size * 0.95
-                )
-            )
-            shape.fill(LinearGradient(colors: [P.buttonSheenTop, P.buttonSheenBottom], startPoint: .top, endPoint: .bottom))
-            shape.strokeBorder(prismRim, lineWidth: 0.75)
-            XdiveLogoShape()
-                .fill(
-                    LinearGradient(
-                        colors: [P.emblemInk, P.emblemInk.opacity(0.86)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .padding(size * 0.21)
-        }
-        .frame(width: size, height: size)
-        .shadow(color: P.buttonContact, radius: 1.5, y: 1)
-        .accessibilityHidden(true)
-    }
+    var body: some View { XdiveSign(size: size) }
 }
 
 /// How the AI may act. Taking over your mouse is off until you allowed it.

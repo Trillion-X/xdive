@@ -301,7 +301,7 @@ import Testing
         await SpeechModelsTests.wait { state.overlay.model.notice != nil }
         let first = try #require(state.overlay.model.notice)
         #expect(first.text == "Emma picked who hears you: your server at 10.0.0.4.")
-        #expect(first.button == "Take it back")
+        #expect(first.button == "Undo" && first.close == "Keep")
 
         // Also test the .work startup path (session.created on a wired session).
         let workState = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.voice-notice-work.\(UUID().uuidString)")
@@ -324,7 +324,7 @@ import Testing
         #expect(state.overlay.model.notice != nil)
         #expect(!service.questions.contains { $0.line == "POST /api/voice-stack/change" })
 
-        // 3. The person presses "Take it back": sends POST /api/voice-stack/change with take_back: true, mark, and owner token.
+        // 3. The person presses "Undo": sends POST /api/voice-stack/change with take_back: true, mark, and owner token.
         state.overlay.model.injectedReason = { nil }
         state.overlay.model.answerNotice(true)
         await SpeechModelsTests.wait { state.voiceStack.snapshot?.picked(.hearing) == "parakeet-tdt-0.6b-v3" && state.overlay.model.notice == nil }
@@ -393,7 +393,7 @@ import Testing
         state.overlay.model.answerNotice(true)
         await SpeechModelsTests.wait { state.overlay.model.notice?.problem != nil && state.overlay.model.notice?.busy == false }
         let failed = try #require(state.overlay.model.notice)
-        #expect(failed.problem == "Couldn't take it back. Try again.")
+        #expect(failed.problem == "Couldn't undo it. Try again.")
 
         // Pressing again sends a second request and clears the notice once the service takes it.
         state.overlay.model.answerNotice(true)
@@ -555,6 +555,14 @@ import Testing
         let secondPress = try #require(service.questions.last { $0.line == "POST /api/voice-stack/change" })
         #expect(secondPress.body["mark"] as? String == "m-juno" && secondPress.body["take_back"] as? Bool == true)
         #expect(state.voiceStack.snapshot?.picked(.live) == "here")
+    }
+
+    /// Sizes and licences are for whoever builds these. Two that are called the same keep what tells them apart.
+    @Test func anEngineIsCalledWhatPeopleCallIt() throws {
+        let rows = #"[{"id":"a","label":"Pokka Mini (162MB Apache-2.0 Streaming TTS)"},{"id":"b","label":"Basic hearing"},{"id":"c","label":"LFM3 (Q4)"},{"id":"d","label":"LFM3 (Q8)"}]"#
+        let engines = try JSONDecoder().decode([VoiceEngine].self, from: Data(rows.utf8))
+        #expect(engines.map(\.name) == ["Pokka Mini", "Basic hearing", "LFM3", "LFM3"])
+        #expect(VoiceEngine.options(engines).map(\.label) == ["Pokka Mini", "Basic hearing", "LFM3 (Q4)", "LFM3 (Q8)"])
     }
 
     /// Round 3, point 5: a removed server's key stays in Keychain while waiting and on Take it back,

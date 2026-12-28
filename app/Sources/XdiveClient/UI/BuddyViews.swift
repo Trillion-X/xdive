@@ -241,7 +241,7 @@ private struct PillFace: View {
         if let id {
             LivingActorAvatar(actorId: id, size: 20)
         } else {
-            XdiveLogoShape().fill(Theme.Palette.ink).frame(width: 17, height: 17).accessibilityHidden(true)
+            XdiveSign(size: 20)
         }
     }
 }
@@ -511,17 +511,32 @@ public struct ConfirmPill: View {
 struct NoticePill: View {
     let notice: PersonNotice
     var maxWidth: CGFloat = 520
+    @State var isOpen = false
     let answer: (Bool) -> Void
 
     var body: some View {
         HStack(spacing: Theme.Space.s8) {
-            XdiveLogoShape().fill(Theme.Palette.ink).frame(width: 17, height: 17)
+            XdiveSign(size: 20)
             CappedWidthLayout(maxWidth: maxWidth) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: notice.text)
-                        .font(Theme.Typography.label)
-                        .foregroundStyle(Theme.Palette.ink)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if notice.details.isEmpty { line } else {
+                        Button { isOpen.toggle() } label: {
+                            HStack(spacing: 6) {
+                                line
+                                Image(systemName: "chevron.down").font(Theme.Typography.callout).foregroundStyle(Theme.Palette.ink2)
+                                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(isOpen ? "Hides what changed" : "Shows what changed")
+                        if isOpen {
+                            ForEach(notice.details, id: \.self) { detail in
+                                Text(verbatim: detail).font(Theme.Typography.callout).foregroundStyle(Theme.Palette.ink2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
                     if let problem = notice.problem {
                         Text(verbatim: problem)
                             .font(Theme.Typography.callout)
@@ -546,6 +561,26 @@ struct NoticePill: View {
         .modifier(LiquidOverlaySurface(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), material: .ultraThinMaterial, radius: 18))
         .fixedSize()
         .accessibilityElement(children: .contain)
+    }
+
+    private var line: some View {
+        Text(verbatim: notice.text)
+            .font(Theme.Typography.label)
+            .foregroundStyle(Theme.Palette.ink)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// xDive's sign: three cursors, each in its own color (`mac-look-app/xdive-sign.png`).
+public struct XdiveSign: View {
+    private static let picture = Bundle.xdiveClient.file("xdive-sign.png", in: "mac-look-app").flatMap(NSImage.init(contentsOf:))
+    let size: CGFloat
+    public init(size: CGFloat) { self.size = size }
+
+    public var body: some View {
+        Image(nsImage: Self.picture ?? NSImage()).resizable().interpolation(.high).scaledToFit().frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
 

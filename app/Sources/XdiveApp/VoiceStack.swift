@@ -31,6 +31,9 @@ struct VoiceEngine: Decodable, Equatable, Identifiable {
     var model: String?
     var transport_adapter_id: String?
 
+    /// What people call it: "Pokka Mini", not "Pokka Mini (162MB Apache-2.0 Streaming TTS)".
+    var name: String { label.range(of: " (").map { String(label[..<$0.lowerBound]) }.flatMap { $0.isEmpty ? nil : $0 } ?? label }
+
     /// Why it can't do it now.
     var lacks: String? {
         missing.map { missing in download.map { "\($0.bytes.formatted(.byteCount(style: .file))) to download" } ?? missing }
@@ -41,12 +44,14 @@ struct VoiceEngine: Decodable, Equatable, Identifiable {
 
     /// Who can do it now, then who can be downloaded, then who can't.
     static func options(_ engines: [VoiceEngine], canDownload: Bool = true) -> [ScreenLookDropdownOption<String>] {
+        // Two that are called the same keep what tells them apart.
+        let called = Dictionary(grouping: engines, by: \.name)
         let kinds = Dictionary(grouping: engines) { $0.missing == nil ? 0 : $0.download != nil ? 1 : 2 }
         return kinds.sorted { $0.key < $1.key }.enumerated().flatMap { place, kind in
             kind.value.enumerated().map { row, engine in
                 ScreenLookDropdownOption(
                     value: engine.id,
-                    label: engine.label,
+                    label: called[engine.name]?.count == 1 ? engine.name : engine.label,
                     subtitle: engine.lacks ?? (engine.billing_tier == "paid" ? "On the internet, costs money" : nil),
                     isDividerBefore: place > 0 && row == 0,
                     isEnabled: kind.key == 0 || (kind.key == 1 && canDownload)
@@ -99,6 +104,7 @@ struct VoiceStackSnapshot: Decodable, Equatable {
         var parts: [String]
         var places: [String: String]?
         var text: String
+        var details: [String]?
     }
 
     var generation: Int?
@@ -150,7 +156,7 @@ struct VoiceStackSnapshot: Decodable, Equatable {
         if part == .hearing, let why = active.hears_why, !why.isEmpty { return why }
         guard let pick = picked(part) else { return nil }
         guard let engine = engine(part, pick) else { return "Its server is gone. Pick another one." }
-        return engine.missing.map { VoiceEngine.sentence(engine.label, $0) }
+        return engine.missing.map { VoiceEngine.sentence(engine.name, $0) }
     }
 }
 

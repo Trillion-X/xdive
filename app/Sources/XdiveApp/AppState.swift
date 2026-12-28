@@ -798,15 +798,16 @@ final class AppState: ObservableObject {
         let mark = change.mark
         overlay.model.tell(
             change.text,
+            details: change.details ?? [],
             id: Self.voiceChangeNoticeID,
             mark: mark,
-            button: "Take it back",
+            button: "Undo",
             close: "Keep"
         ) { [weak self] takeBack in
             guard let self else { return nil }
             guard !self.pressedByAnAI() else { return "Only you can answer this." }
             guard let problem = await self.voiceStack.answerExternalChange(takeBack: takeBack, mark: mark) else { return nil }
-            return problem == Self.noService ? problem : (takeBack ? "Couldn't take it back. Try again." : "Couldn't save that. Try again.")
+            return problem == Self.noService ? problem : (takeBack ? "Couldn't undo it. Try again." : "Couldn't save that. Try again.")
         }
     }
     /// A voice setting the service didn't take.
