@@ -144,11 +144,10 @@ impl DaemonState {
         // "Everybody, stop" is for more than the one they talk with, or for more than nobody. "Everybody knows that" is not.
         let all = is("broadcast") && (here.len() > 1 || route["reason"] == "everybody_called_out_loud");
         let mut who = self.newest_first(if here.is_empty() || (all && here.len() == 1) { last_at_work_first(rows, &here) } else { here.clone() });
-        if all {
-            who.truncate(3);
-        } else if !here.is_empty() {
+        // Everybody is everybody. Else it is one.
+        if !all && !here.is_empty() {
             who.truncate(1);
-        } else if let Some(last) = who.first() {
+        } else if let (false, Some(last)) = (all, who.first()) {
             let key = self.line_key(last, &mut None);
             let is_talking = self.room().talked.get(&key).is_some_and(|at| at.elapsed() < RECENT);
             if !is_talking {
@@ -300,7 +299,7 @@ mod tests {
             let kero = state.takers(rows, ids, Some(&named));
             assert_eq!((&kero.who[..], kero.called_by_name, kero.room.len()), (&ids[2..3], true, 5));
             let all = json!({ "kind": "broadcast", "targets": ids });
-            assert_eq!(state.takers(rows, ids, Some(&all)).who, [ids[4].clone(), ids[0].clone(), ids[1].clone()]);
+            assert_eq!(state.takers(rows, ids, Some(&all)).who, [&ids[4..], &ids[..4]].concat(), "everybody, and first whoever talked last");
             let (got, picked) = state.whom_it_reaches(&[], &state.capture_mode("turn_dictate"));
             assert!(!picked && got.len() == 3 && got[0] == ids[4]);
             let key = state.line_key(&ids[4], &mut None);
@@ -309,7 +308,7 @@ mod tests {
             for words in ["What did Emma say about it?", "Did Emma ask Kero?", "Emma is working on the logo.", "Emma is coming too?", "Wait, Emma already left?", "Emma can you see it?", "Everybody knows that."] {
                 assert_eq!(with(words), ["nobody"], "whoever is only talked about gets nothing: {words}");
             }
-            assert_eq!(with("Everybody, stop.").len(), 3);
+            assert_eq!(with("Everybody, stop.").len(), ids.len());
             let one = listed["actors"].as_array().unwrap()[..1].to_vec();
             assert_eq!(state.takers(&one, &[], None).who, [one[0]["id"].as_str().unwrap()], "the only AI there is");
             assert_eq!(state.who_takes(&[], "Any news?").who.len(), 1, "but what they dictated and sent is for somebody");
@@ -390,7 +389,7 @@ mod tests {
         with_five(|state, ids| {
             picks(state, &ids[..1]);
             assert_eq!(says(state, "Everybody knows that.", Instant::now()), ids[..1]);
-            assert_eq!(says(state, "Can all of you hear me?", Instant::now()).len(), 3);
+            assert_eq!(says(state, "Can all of you hear me?", Instant::now()).len(), ids.len(), "everybody is everybody");
             assert_eq!(state.targeted_actor_ids_snapshot(), ids[..1], "a word to everybody changes nobody's choice");
             picks(state, &["nobody".into()]);
             assert!(!crate::hub_ops::is_somebody(&says(state, "Any news?", Instant::now())));

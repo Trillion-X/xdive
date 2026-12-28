@@ -1,6 +1,30 @@
 // Drum pads, a snake, a mole and a monster.
 import { C, E, G, P, R, S, box, glint, heart, oval, poly, star, times, turn } from './kit.mjs';
 
+/** A snake's head. `of` are its colours. Only one that plays alone has parts that move. */
+function snakeHead(s, of, part = (own, does, x, y, ...inside) => inside.join('')) {
+  const head = 'M100 10C138 10 156 30 166 62C184 76 190 98 180 118C168 142 146 146 134 162C122 180 78 180 66 162C54 146 32 142 20 118C10 98 16 76 34 62C44 30 62 10 100 10z';
+  return [
+    part('tongue', 'flick', 100, 172, S('M100 160V184M100 183Q94 192 84 194M100 183Q106 192 116 194', '#f0466a', 8)),
+    s.solid(head, [of.light, of.base, of.dark], { rim: 24 }),
+    // the same diamonds its body wears
+    P(poly([[100, 22], [122, 46], [100, 72], [78, 46]], 12), s.lin([of.diamond, of.diamondDark], 0, 0, 1, 1)),
+    P(poly([[100, 80], [112, 93], [100, 108], [88, 93]], 7), of.small),
+    C(70, 24, 4, of.dots, 'opacity="0.5"'), C(130, 24, 4, of.dots, 'opacity="0.5"'), C(56, 40, 5, of.dots, 'opacity="0.5"'), C(144, 40, 5, of.dots, 'opacity="0.5"'),
+    E(100, 146, 38, 26, s.rad([`${of.chin}@0.85`, `${of.chinDark}@0.25`, `${of.chinDark}@0`], 0.5, 0.4, 0.55)),
+    part('eye-left', 'blink', 50, 90, s.eye(50, 90, 26, { look: [4, 4] })),
+    part('eye-right', 'blink', 150, 90, s.eye(150, 90, 26, { look: [-4, 4] })),
+    S('M26 68Q44 52 70 64M174 68Q156 52 130 64', of.brow, 7),
+    E(87, 138, 4, 6, of.line, turn(24, 87, 138)), E(113, 138, 4, 6, of.line, turn(-24, 113, 138)),
+    S('M68 152Q100 176 132 152', of.line, 5.5),
+    E(48, 128, 12, 8, '#ff7f8c', 'opacity="0.65"'), E(152, 128, 12, 8, '#ff7f8c', 'opacity="0.65"'),
+    s.shine(56, 46, 18, 12, 0.7, -40),
+  ].join('');
+}
+
+const GREEN = { light: '#b6f36b', base: '#56bd37', dark: '#247328', diamond: '#f4ffb8', diamondDark: '#c9ea6a', small: '#d9f58a', dots: '#2f8a2c', chin: '#d8ff8c', chinDark: '#8fdc4a', brow: '#2f7a22', line: '#1f5a14' };
+const FROZEN = { light: '#e6fbff', base: '#7fcdf5', dark: '#2f6fc4', diamond: '#ffffff', diamondDark: '#c9ecff', small: '#ffffff', dots: '#3f86d6', chin: '#ffffff', chinDark: '#bfe6ff', brow: '#2a5fae', line: '#1c4688' };
+
 /** The three pads are one pad: only the colour and the mark change. */
 function pad(s, [light, base, dark], mark) {
   return [
@@ -41,25 +65,13 @@ export default {
     E(127, 72, 9, 6, '#f5b21c', turn(20, 127, 72)), S('M128 82v7M138 82v7', '#c4510f', 3),
   ].join('')) },
 
-  'snake-head': { size: [200, 200], shape: 'round', draw(s) {
-    const head = 'M100 10C138 10 156 30 166 62C184 76 190 98 180 118C168 142 146 146 134 162C122 180 78 180 66 162C54 146 32 142 20 118C10 98 16 76 34 62C44 30 62 10 100 10z';
-    return [
-      s.part('tongue', 'flick', 100, 172, S('M100 160V184M100 183Q94 192 84 194M100 183Q106 192 116 194', '#f0466a', 8)),
-      s.solid(head, ['#b6f36b', '#56bd37', '#247328'], { rim: 24 }),
-      // the same diamonds its body wears
-      P(poly([[100, 22], [122, 46], [100, 72], [78, 46]], 12), s.lin(['#f4ffb8', '#c9ea6a'], 0, 0, 1, 1)),
-      P(poly([[100, 80], [112, 93], [100, 108], [88, 93]], 7), '#d9f58a'),
-      C(70, 24, 4, '#2f8a2c', 'opacity="0.5"'), C(130, 24, 4, '#2f8a2c', 'opacity="0.5"'), C(56, 40, 5, '#2f8a2c', 'opacity="0.5"'), C(144, 40, 5, '#2f8a2c', 'opacity="0.5"'),
-      E(100, 146, 38, 26, s.rad(['#d8ff8c@0.85', '#8fdc4a@0.25', '#8fdc4a@0'], 0.5, 0.4, 0.55)),
-      s.part('eye-left', 'blink', 50, 90, s.eye(50, 90, 26, { look: [4, 4] })),
-      s.part('eye-right', 'blink', 150, 90, s.eye(150, 90, 26, { look: [-4, 4] })),
-      S('M26 68Q44 52 70 64M174 68Q156 52 130 64', '#2f7a22', 7),
-      E(87, 138, 4, 6, '#1f5a14', turn(24, 87, 138)), E(113, 138, 4, 6, '#1f5a14', turn(-24, 113, 138)),
-      S('M68 152Q100 176 132 152', '#1f5a14', 5.5),
-      E(48, 128, 12, 8, '#ff7f8c', 'opacity="0.65"'), E(152, 128, 12, 8, '#ff7f8c', 'opacity="0.65"'),
-      s.shine(56, 46, 18, 12, 0.7, -40),
-    ].join('');
-  } },
+  'snake-head': { size: [200, 200], shape: 'round', draw: (s) => snakeHead(s, GREEN, s.part) },
+
+  // One plays in the other's ice.
+  'two-snakes': { size: [300, 220], draw: (s) => [
+    G('transform="translate(128 2) rotate(10 86 86) scale(0.86)"', snakeHead(s, FROZEN)),
+    G('transform="translate(0 22) rotate(-10 97 97) scale(0.97)"', snakeHead(s, GREEN)),
+  ].join('') },
 
   'snake-bead': { size: [200, 200], shape: 'round', draw(s) {
     return [

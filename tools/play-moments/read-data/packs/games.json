@@ -203,7 +203,7 @@
     "over": {"start": 0, "most": 2}},
    "ends": [{"on": "count", "if": {"over": 2}}],
    "how": {"again": "ignore", "quiet": "skip", "rest": 1000},
-   "still": "picture:❄️",
+   "still": "picture:two-snakes",
    "from": {"by": "xDive", "licence": "ours", "based_on": ["window-snake"]}},
   "marble-post": {"name": "Marble post",
    "words": "{name} posted you a marble. Move your windows to roll it into the glass.",
