@@ -3169,3 +3169,179 @@ test('moments 3. twenty at once are one card, a link makes no request, and someb
     await here.close();
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// One shared link ("link"): a phone, a tablet and a computer all join the same link at once.
+// ---------------------------------------------------------------------------------------------
+async function sharedLinkForRoom(relay, room, host) {
+  // Make sure the host has generated the room key (as the Mac app does before sharing the link).
+  const copy = await inviteByHost(host, 'Seed');
+  const roomKey = new URLSearchParams(new URL(copy).hash.slice(1)).get('k');
+  assert.ok(roomKey, 'room has an E2EE key');
+  const minted = room.room.mintToken({ actor_id: 'link', acl_mode: 'draw' });
+  return `${relay.origin}/r/${encodeURIComponent(room.roomId)}#t=${encodeURIComponent(minted.token)}&k=${encodeURIComponent(roomKey)}`;
+}
+
+test('one link: a phone, a tablet and a computer join the same link, see the picture and each other, draw and point with their names, and hear each other', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay, { hostName: 'Host Mac' });
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const sharedUrl = await sharedLinkForRoom(env.relay, room, host);
+
+    await shareScreen(host.page);
+    assert.ok(await waitLive(host.page, 10000), 'host shares its screen');
+    const dims = await pictureSize(host.page);
+
+    // Three devices open the EXACT SAME link, each with its own fake microphone.
+    const phone = await newPerson(await env.micBrowser(0), env.relay, 'phone', PHONE, { mobile: true });
+    const tablet = await newPerson(await env.micBrowser(1), env.relay, 'tablet', TABLET, { mobile: true });
+    const computer = await newPerson(await env.micBrowser(2), env.relay, 'computer', COMPUTER);
+    people.push(phone, tablet, computer);
+
+    await phone.page.goto(sharedUrl);
+    await tablet.page.goto(sharedUrl);
+    await computer.page.goto(sharedUrl);
+
+    // Everybody sees everybody (4 people: host + 3 shared-link visitors).
+    assert.ok(await waitPeers(host.page, 4, 20000), 'host sees all 3 shared-link guests');
+    assert.ok(await waitPeers(computer.page, 4, 20000), 'computer sees all 4 people');
+    assert.ok(await waitPeers(tablet.page, 3, 20000), 'tablet shows peers in bar');
+
+    // Open the People list on the phone and confirm all 4 names are shown without raw ids.
+    await phone.page.waitForSelector('.people-btn', { timeout: 10000 });
+    await phone.page.locator('.people-btn').click();
+    const phoneNames = await until(async () => {
+      const list = await phone.page.evaluate(() => [...document.querySelectorAll('#peopleList .person-name')].map((n) => n.textContent.trim()));
+      return list.length === 4 ? list : false;
+    }, { timeout: 10000 });
+    assert.ok(phoneNames, 'phone lists all 4 people');
+    assert.equal(phoneNames.some((n) => n.includes('link~') || n === 'link'), false, `phone never shows raw id: ${JSON.stringify(phoneNames)}`);
+    for (const expected of ['Host Mac', 'Guest', 'Guest 2', 'Guest 3']) {
+      assert.ok(phoneNames.includes(expected), `phone lists ${expected} (got ${JSON.stringify(phoneNames)})`);
+    }
+    await phone.page.click('#btnClosePeople');
+
+    // Each of the three devices receives the live shared picture.
+    for (const guest of [phone, tablet, computer]) {
+      assert.ok(await waitLive(guest.page, 20000), `${guest.name} sees the shared picture`);
+    }
+
+    // Cursors from all three guests reach the host carrying their plain Guest names, never raw ids.
+    const moveCursor = async (p, fracX, fracY) => {
+      const box = await p.page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+      for (let i = 0; i < 6; i += 1) {
+        await p.page.mouse.move(box.w * (fracX + i * 0.02), box.h * fracY);
+        await sleep(70);
+      }
+    };
+    await moveCursor(phone, 0.25, 0.45);
+    await moveCursor(tablet, 0.4, 0.5);
+    await moveCursor(computer, 0.55, 0.55);
+    const cursorLabels = await until(async () => {
+      const labels = await host.page.evaluate(() => [...document.querySelectorAll('[data-actor-cursor]')].map((g) => (g.textContent || '').trim()));
+      return ['Guest', 'Guest 2', 'Guest 3'].every((name) => labels.some((l) => l.includes(name))) ? labels : false;
+    }, { timeout: 10000, every: 250 });
+    assert.ok(cursorLabels, 'host sees all three guest cursors with Guest, Guest 2, Guest 3');
+    assert.equal(cursorLabels.some((l) => l.includes('link~')), false, `cursor labels never show raw id: ${JSON.stringify(cursorLabels)}`);
+
+    // Each guest draws on the shared picture and the host sees all three marks credited to the right guest names.
+    await sleep(1000);
+    await drawLine(phone.page, { x: 90, y: 390 }, { x: 260, y: 420 });
+    await drawLine(tablet.page, { x: 200, y: 500 }, { x: 520, y: 560 });
+    await drawLine(computer.page, { x: 420, y: 320 }, { x: 760, y: 420 });
+    const markMakers = await until(async () => {
+      const info = await host.page.evaluate(() => {
+        const st = window.xdiveLayerBridge?.getState?.();
+        const ops = (st?.operations || []).filter((op) => op.madeBy && op.madeBy !== st.actor);
+        const names = st?.makers?.names || {};
+        return [...new Set(ops.map((op) => names[op.madeBy] || op.madeBy))];
+      });
+      return info.length >= 3 ? info : false;
+    }, { timeout: 12000, every: 300 });
+    assert.ok(markMakers, 'host receives drawings from all three guests');
+    for (const expected of ['Guest', 'Guest 2', 'Guest 3']) {
+      assert.ok(markMakers.includes(expected), `drawings carry name ${expected} (got ${JSON.stringify(markMakers)})`);
+    }
+    assert.equal(markMakers.some((m) => m.includes('link~')), false, 'drawing makers never show raw id');
+
+    // Voice: phone, tablet and computer all turn on Voice and each hears the other two.
+    await pressVoice(phone.page);
+    await waitVoice(phone.page, true, 'phone Voice on');
+    await tablet.page.click('#btnVoiceDesktop');
+    await waitVoice(tablet.page, true, 'tablet Voice on', 'btnVoiceDesktop');
+    await computer.page.click('#btnVoiceDesktop');
+    await waitVoice(computer.page, true, 'computer Voice on', 'btnVoiceDesktop');
+
+    for (const guest of [phone, tablet, computer]) {
+      assert.ok(
+        await until(async () => (await loudCount(guest.page, 600)) >= 2, { timeout: 20000, every: 300 }),
+        `${guest.name} hears the other two guests`,
+      );
+    }
+
+    // Reloading the phone keeps it as the same person (still 4 people total, not 5) and restores the picture.
+    const phonePeerIdBefore = await phone.page.evaluate(() => document.body.dataset.actorId || '');
+    await phone.page.reload();
+    assert.ok(await waitLive(phone.page, 20000), 'reloaded phone gets the picture back');
+    const phonePeerIdAfter = await phone.page.evaluate(() => document.body.dataset.actorId || '');
+    if (phonePeerIdBefore) assert.equal(phonePeerIdAfter, phonePeerIdBefore, 'reloaded phone keeps the same visitor id');
+    const peerCountAfterReload = await host.page.evaluate(() => document.querySelectorAll('#peerPresenceStrip [data-peer-id]').length);
+    assert.equal(peerCountAfterReload, 4, 'reload did not create a fifth person');
+
+    assertNoPageErrors(people);
+    void dims;
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('one link with webkit: a phone, a tablet and a computer join the same link and see the picture and each other', { timeout: 300000, skip: SKIP }, async (t) => {
+  const webkit = loadBrowserType('webkit');
+  let browser = null;
+  try {
+    browser = await webkit.launch({ headless: true });
+  } catch (err) {
+    t.skip(`webkit is not installed here: ${String(err.message).split('\n')[0]}`);
+    return;
+  }
+  const relay = await startRelay();
+  const people = [];
+  const join = async (name, viewport, opts) => {
+    const p = await newPerson(browser, relay, name, viewport, opts);
+    people.push(p);
+    await p.context.addInitScript(syntheticMedia);
+    return p;
+  };
+  try {
+    const room = await openRoom(relay, { hostName: 'Host Mac' });
+    const host = await join('host', DESKTOP);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await host.page.evaluate(syntheticMedia);
+    const sharedUrl = await sharedLinkForRoom(relay, room, host);
+
+    await shareScreen(host.page);
+    const phone = await join('phone', PHONE, { mobile: true });
+    const tablet = await join('tablet', TABLET, { mobile: true });
+    const computer = await join('computer', COMPUTER);
+    for (const g of [phone, tablet, computer]) {
+      await g.page.goto(sharedUrl);
+      await g.page.evaluate(syntheticMedia);
+    }
+    assert.ok(await waitPeers(host.page, 4, 25000), 'host sees all three WebKit guests');
+    for (const g of [phone, tablet, computer]) {
+      assert.ok(await waitLive(g.page, 25000), `${g.name} sees the picture in WebKit`);
+    }
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await browser.close().catch(() => {});
+    await relay.close();
+  }
+});

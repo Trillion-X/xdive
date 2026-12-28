@@ -59,6 +59,24 @@ final class RoomFactsTests: XCTestCase {
         XCTAssertEqual(facts.snapshot.myPermission, .draw)
     }
 
+    func testASharedLinkAdoptsTheVisitorsOwnIdWithoutLeavingAPhantomLinkPeer() {
+        var facts = RoomFacts(roomID: "r1", token: token(#"{"actor_id":"link","acl_mode":"draw","is_host":false}"#))
+        let snap = #"""
+        {"room_id":"r1","peers":[
+          {"actor_id":"host","actor_kind":"person","display_name":"Mira","acl_mode":"control","is_host":true},
+          {"actor_id":"link~abc1234567890123","actor_kind":"person","display_name":"Guest","acl_mode":"draw","is_host":false},
+          {"actor_id":"link~def1234567890123","actor_kind":"person","display_name":"Guest 2","acl_mode":"draw","is_host":false}
+        ],"surfaces":[]}
+        """#
+        _ = facts.take(event("room.snapshot", snap))
+        XCTAssertFalse(facts.snapshot.peers.contains { $0.id == "link" }, "a shared link does not inject a phantom 'link' peer")
+        facts.useVisitorID("link~abc1234567890123")
+        XCTAssertEqual(facts.me, "link~abc1234567890123")
+        XCTAssertEqual(facts.snapshot.myPermission, .draw)
+        XCTAssertEqual(facts.take(event("acl.updated", #"{"actor_id":"link~abc1234567890123","acl_mode":"view","revoked":false}"#)), [.mayNow(.view)])
+        XCTAssertEqual(facts.snapshot.myPermission, .view)
+    }
+
     func testPeopleComeAndGoOnceEach() {
         var facts = guest
         _ = facts.take(event("room.snapshot", whole))

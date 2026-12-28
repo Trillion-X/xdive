@@ -465,6 +465,22 @@ mod tests {
         assert!(!lock(&b.shared.translator).roster.contains_key("ai-claude"));
     }
 
+    #[test]
+    fn shared_link_visitors_are_friends_until_removed_singly_or_via_link() {
+        let b = bridge();
+        b.set_peer_acl("link", "draw");
+        assert!(b.is_friend("link~v1abcdef12345678"));
+        assert!(b.is_friend("link~v2abcdef12345678"));
+        assert!(!b.is_friend("stranger~12345678"));
+
+        b.remove_actor("link~v1abcdef12345678");
+        assert!(!b.is_friend("link~v1abcdef12345678"));
+        assert!(b.is_friend("link~v2abcdef12345678"), "removing one visitor leaves others intact");
+
+        b.remove_actor("link");
+        assert!(!b.is_friend("link~v2abcdef12345678"), "removing link removes every visitor from it");
+    }
+
     /// A friend's sealed item of each kind goes through `receive`, the real route from the app.
     /// Only a drawing may reach `computer.commands`. The positive control (a circle) proves the
     /// command channel is watched, so the empty result for the attacks means something.
