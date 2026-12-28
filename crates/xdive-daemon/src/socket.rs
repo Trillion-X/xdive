@@ -1523,7 +1523,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pick2["changed_by_other"]["by"], "An app on this Mac");
-        assert_eq!(pick2["changed_by_other"]["text"], "An app on this Mac picked who hears you live: OpenAI GPT-Live 1.2.");
+        assert_eq!(pick2["changed_by_other"]["text"], "An app on this Mac picked who hears you live: OpenAI Realtime.");
 
         // Answering over the socket is refused for everybody: None, non-mcp_ name, mcp_ name, and real UnixStream.
         for client in [None, Some("local-tool"), Some("mcp_7")] {
