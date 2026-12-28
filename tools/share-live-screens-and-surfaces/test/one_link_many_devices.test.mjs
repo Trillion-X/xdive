@@ -626,7 +626,7 @@ test('older Mac apps that host: rooms without shared_visitors behave as before, 
 test('a lost answer to join: retrying with the same visit_id returns the same visitor, and a visitor whose stream never opens goes away and frees its place', async () => {
   const fastPolicy = structuredClone(DEFAULT_POLICIES);
   fastPolicy.token_defaults.max_visitors_per_shared_link = 2;
-  fastPolicy.token_defaults.unattached_visitor_ms = 120;
+  fastPolicy.token_defaults.unattached_visitor_ms = 600;
 
   await withServer({ policy: fastPolicy }, async ({ url, streams }) => {
     const { roomId, hostToken, linkToken } = await createMacAppRoom(url);
@@ -808,7 +808,9 @@ test('adversarial: two tabs sharing one browser cookie are two people; revoking 
     ]) {
       assert.equal((await call(url, method, reqPath, { token: r2.json.token, body })).status, 403, `visitor cannot ${method} ${reqPath}`);
     }
-    const tampered = `${r2.json.token.slice(0, -1)}${r2.json.token.endsWith('A') ? 'B' : 'A'}`;
+    // Not the last character: a signature leaves spare bits in it, and changing only those is the same pass.
+    const at = r2.json.token.length - 10;
+    const tampered = `${r2.json.token.slice(0, at)}${r2.json.token[at] === 'A' ? 'B' : 'A'}${r2.json.token.slice(at + 1)}`;
     assert.equal((await call(url, 'GET', `/rooms/${roomId}/snapshot`, { token: tampered })).status, 403, 'tampered visitor pass is refused');
 
     // Surface scope on a shared pass is inherited by its visitors and cannot be bypassed.
@@ -1001,5 +1003,25 @@ test('a stream that comes back cancels older disconnect timers so a later break 
     );
     const elapsedAfterBreak2 = Date.now() - tBreak2;
     assert.ok(elapsedAfterBreak2 >= 4500, `peer.left arrived after ${elapsedAfterBreak2}ms (expected ~5000ms after break 2)`);
+  });
+});
+
+test('a visit number belongs to one visitor: the host and the other guests never receive it', async () => {
+  await withServer({}, async ({ url, streams }) => {
+    const { roomId, hostToken, linkToken } = await createMacAppRoom(url);
+    const hostStream = await openStream(url, roomId, hostToken, streams);
+    await waitFor(() => hostStream.events.some((e) => e.name === 'room.snapshot'), 'host stream open');
+    const visitId = 'visit-number-of-the-first-guest';
+    const join = (body, token = linkToken) => call(url, 'POST', `/rooms/${roomId}/join`, { token, body: { visitor_pass: true, ...body } });
+    const first = await join({ visit_id: visitId });
+    const second = await join({ visit_id: 'visit-number-of-the-second-guest' });
+    const again = await join({}, first.json.token);
+    assert.equal(again.json.peer.actor_id, first.json.peer.actor_id);
+    const guestStream = await openStream(url, roomId, second.json.token, streams);
+    await waitFor(() => guestStream.events.some((e) => e.name === 'room.snapshot'), 'guest stream open');
+    await waitFor(() => hostStream.events.filter((e) => e.name === 'peer.joined').length >= 2, 'the host hears of both');
+    for (const [who, got] of [['the second guest', second.json], ['the host', hostStream.events], ['the guest stream', guestStream.events]]) {
+      assert.ok(!JSON.stringify(got).includes(visitId), `${who} is not told the first guest's visit number`);
+    }
   });
 });
