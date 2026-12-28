@@ -265,6 +265,17 @@ mod tests {
         let why = |mode: &str| state.why_not(&json!({ "actor_id": "bot-two", "mode": mode, "reason": "binary_not_found" }));
         assert_eq!(json!(why("inbox_only")), told["error"]);
         assert_eq!(why("setup_required"), "Two didn't get this: its command isn't on this computer.");
+        // One that speaks with xdive's own voice answers a spoken turn, and that answers it right there. Words that are written get no answer.
+        let peer = state.spawn_peer(json!({ "name": "Three", "adapter_id": "cascaded_duplex", "harness_kind": "stream" }).as_object().unwrap()).unwrap();
+        let three = [peer["peer"]["id"].as_str().unwrap().to_string()];
+        let tell = |event_id| {
+            let said = Said { speaker: None, called_by_name: false, room: &[], text: "Hello", modality: "text", from: None, event_id, for_all: false, wakes: true, answered: false };
+            let told = state.hand_over(&said, &three);
+            assert_eq!(told["dispatched"][0]["mode"], "local_cascade_inproc", "{told}");
+            (told["delivered"] == true, told["error"].as_str().unwrap_or("").to_string())
+        };
+        assert_eq!(tell(None), (false, "Three didn't get this: it answers only what is said to it out loud.".to_string()));
+        assert_eq!(tell(Some("turn-1")), (true, String::new()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
