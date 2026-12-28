@@ -75,7 +75,7 @@ final class Player: @unchecked Sendable {
     private static let slice = 2_400
     private let queue = DispatchQueue(label: "ai.xdive.voice.player")
     private let format = AVAudioFormat(standardFormatWithSampleRate: Player.rate, channels: 1)!
-    private let engine = AVAudioEngine()
+    let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
     /// A voice is made at around -20 LUFS and a video at around -14, so at the same volume of the Mac a voice was a whisper beside it. Every line
     /// goes out through this: louder, and never over the edge.
@@ -107,7 +107,7 @@ final class Player: @unchecked Sendable {
     func begin(volume: Float, whileListening: Bool) {
         queue.sync {
             drop()
-            node.volume = volume
+            node.volume = volume  // macOS applies it in the mixer, so after the limiter: half of it is half as loud
             let gain = Self.louderBy + (whileListening ? Self.turnedDownBy : 0)
             AudioUnitSetParameter(louder.audioUnit, kLimiterParam_PreGain, kAudioUnitScope_Global, 0, gain, 0)
         }

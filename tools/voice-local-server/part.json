@@ -13,6 +13,7 @@
     "do-work/xdive-voice/Sources/xdive-voice/Speaker.swift",
     "do-work/xdive-voice/Sources/xdive-voice/Voices.swift",
     "do-work/xdive-voice/Sources/xdive-voice/main.swift",
+    "do-work/xdive-voice/Tests/xdive-voiceTests/PlayerTests.swift",
     "part.json",
     "read-data/playback.json",
     "read-data/speech-speed.json",
