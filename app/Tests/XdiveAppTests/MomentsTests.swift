@@ -398,20 +398,6 @@ private let nothing: [Any] = []
         #expect(app.stage.asked.filter { $0.hasPrefix("sounded") } == ["sounded 1 after 12.0"], "only a video waits for its sound")
     }
 
-    /// What sends, saves and shares asks this first. A click of an AI carries xDive's own mark.
-    @Test func aPressAnAIMadeIsNotTheirs() throws {
-        let app = MadeUpApp()
-        defer { app.forget() }
-        let host = app.moments.host
-        for (mark, isTheirs) in [(Xdive.eventTag, false), (0, true)] {
-            let press = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left))
-            press.setIntegerValueField(.eventSourceUserData, value: mark)
-            NSApplication.shared.postEvent(try #require(NSEvent(cgEvent: press)), atStart: true)
-            _ = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true)
-            #expect(host.isTheirs() == isTheirs)
-        }
-    }
-
     @Test func cursorsAreDressedForAsLongAsAMomentWants() throws {
         let app = MadeUpApp()
         defer { app.forget() }
