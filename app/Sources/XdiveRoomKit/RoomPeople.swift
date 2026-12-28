@@ -80,14 +80,15 @@ struct PeerFace: View {
         voices = room.page.voices
     }
 
-    /// How loud they are at a moment.
-    private var loudness: (@MainActor (TimeInterval) -> Double)? {
+    /// How loud they are at a moment. nil while nobody hears them.
+    private var voice: (@MainActor (TimeInterval) -> Double)? {
         let voices = voices, id = peer.id
+        guard voices.speaking.contains(id) else { return nil }
         return { voices.level(of: id, at: $0) }
     }
 
     var body: some View {
-        RoomFace(id: peer.id, mood: mood, voice: voices.speaking.contains(peer.id) ? loudness : nil, gaze: room.gaze)
+        RoomFace(id: peer.id, mood: mood, voice: voice, gaze: room.gaze)
             .frame(width: size, height: size)
     }
 }
