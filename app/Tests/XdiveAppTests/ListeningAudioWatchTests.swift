@@ -496,3 +496,37 @@ private func runOverlayErrorReset(_ state: AppState) {
     guard case .object(let data)? = sent[end].data as JSONValue? else { Issue.record("no data"); return }
     #expect(data["mode"]?.string == "turn_dictate" && data["auto_send"]?.bool == true)
 }
+
+// MARK: - Live, and somebody else hears them from now on
+
+/// Live is on, and the service says that this engine hears them live from now on. `change`: what an AI changed and they haven't answered.
+@MainActor private func liveMovesTo(_ engine: String, goesTo: String = "{}", change: String = "null") throws -> AppState {
+    let state = watchState(FakeMic()), before = state.session
+    state.ensureBrain = { _, _ in }
+    state.voiceStack.apply(try VoiceStackTests.snapshot(VoiceStackTests.answer(generation: 1, live: "here")))
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients).union(["Google"]))
+    state.setLive(true)
+    state.voiceStack.apply(try VoiceStackTests.snapshot(VoiceStackTests.answer(generation: 2, live: engine, goesTo: goesTo, changedByOther: change)))
+    #expect(state.session !== before, "nothing goes on to the one who heard them before")
+    return state
+}
+
+private func byEmma(_ part: String, _ place: String) -> String { #"{"by":"Emma","parts":["\#(part)"],"places":{"\#(part)":"\#(place)"},"text":"Emma changed it."}"# }
+
+@MainActor @Test func liveGoesOnAfterAnotherEngineWasPicked() throws {
+    #expect(try liveMovesTo("other-local").live, "they picked it themselves")
+    #expect(try liveMovesTo("other-local", change: byEmma("speaks", "OpenAI")).live, "a question about something else doesn't close it")
+    #expect(try liveMovesTo("other-local", change: byEmma("live", "on this Mac")).live, "what they say stays on this Mac")
+}
+
+@MainActor @Test func whenAnAIMovesLiveToACompanyItWaitsForTheirAnswerAndGoesOnThen() throws {
+    let google = #"{"voice": "Google"}"#
+    for (seconds, goesOn) in [(20.0, true), (600.0, false)] {
+        let state = try liveMovesTo("gemini", goesTo: google, change: byEmma("live", "Google"))
+        #expect(!state.live && state.disclosureAccepted, "an AI picked who hears them, and they haven't said yes to that yet")
+        let now = state.audioClock()
+        state.audioClock = { now + seconds }
+        state.voiceStack.apply(try VoiceStackTests.snapshot(VoiceStackTests.answer(generation: 3, live: "gemini", goesTo: google)))
+        #expect(state.live == goesOn, "after \(seconds) s")
+    }
+}

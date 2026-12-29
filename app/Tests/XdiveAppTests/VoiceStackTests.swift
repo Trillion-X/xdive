@@ -349,24 +349,6 @@ import Testing
         #expect(state.voiceStack.snapshot?.picked(.hearing) == "mine")
     }
 
-    /// Point 8: a running live call ends when a broadcast names another live engine (even a local one).
-    @Test func aBroadcastNamingAnotherLiveEngineEndsARunningLiveCall() async throws {
-        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.live-broadcast.\(UUID().uuidString)")
-        state.consent = Disclosure.Consent(accepted: Set(state.recipients))
-        state.ensureBrain = { _, _ in }
-        let session = ClientSession(config: SessionConfig())
-        state.session = session
-        state.wire(session)
-        state.voiceStack.apply(try Self.snapshot(Self.answer(generation: 1, live: "here")))
-        state.live = true
-
-        let changeJSON = #"{"by":"Emma","parts":["live"],"places":{"live":"on this Mac"},"text":"Emma picked who hears you live: on this Mac."}"#
-        let rawSnap = try JSONSerialization.jsonObject(with: Data(Self.answer(generation: 2, live: "other-local", changedByOther: changeJSON).utf8))
-        state.handleCoordinatorActivityEvent(type: "voice_stack:updated", payload: ["type": "voice_stack:updated", "voice_stack": rawSnap])
-        #expect(!state.live, "a running live call must end when a broadcast switches the live engine")
-        #expect(state.voiceStack.snapshot?.picked(.live) == "other-local")
-    }
-
     /// Point 9: a notice goes only after the service takes the answer; on failure it stays with plain words and can be pressed again.
     @Test func aNoticeStaysWithAPlainErrorWhenTheServiceFailsAndCanBePressedAgain() async throws {
         let lock = NSLock()
