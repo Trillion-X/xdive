@@ -130,6 +130,8 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
     }
 
     @MainActor public var picture: CGImage? { live?.image ?? frameImage }
+    /// What it shows is from before: nobody takes a picture of it any more.
+    public var isOld: Bool { if case .noAttachedSurface = feedState.status { frameImage != nil } else { false } }
 
     public static func == (lhs: SurfaceTile, rhs: SurfaceTile) -> Bool {
         lhs.id == rhs.id

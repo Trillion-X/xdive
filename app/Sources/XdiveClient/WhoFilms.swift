@@ -16,7 +16,8 @@ public final class WhoFilms: ObservableObject {
 
     private let command: [String]
     private var reader: Process?
-    private var quits: AnyCancellable?
+    private let workspace: NotificationCenter
+    private var hears: Set<AnyCancellable> = []
     private var unfinished = Data()
 
     public nonisolated static let macOSTells = [
@@ -24,7 +25,9 @@ public final class WhoFilms: ObservableObject {
         #"subsystem == "com.apple.controlcenter" AND category == "sensor-indicators" AND eventMessage BEGINSWITH "Sorted active attributions""#,
     ]
 
-    public init(command: [String] = WhoFilms.macOSTells) { self.command = command }
+    public init(command: [String] = WhoFilms.macOSTells, workspace: NotificationCenter = NSWorkspace.shared.notificationCenter) {
+        (self.command, self.workspace) = (command, workspace)
+    }
 
     /// Reads on until xDive ends: macOS only tells what changes, and whoever stops listening no longer knows who films.
     public func start() {
@@ -44,7 +47,11 @@ public final class WhoFilms: ObservableObject {
             return NSLog("xdive: macOS can't be asked who films the screen: %@", "\(error)")
         }
         reader = process
-        quits = NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification).sink { [weak process] _ in process?.terminate() }
+        hears = [NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification).sink { [weak process] _ in process?.terminate() }]
+        // Who films may have changed while the Mac slept or somebody else used it. Nobody knows until macOS says it again.
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            workspace.publisher(for: name).sink { [weak self] _ in self?.apps = nil }.store(in: &hears)
+        }
     }
 
     deinit { reader?.terminate() }
@@ -52,7 +59,7 @@ public final class WhoFilms: ObservableObject {
     private func heard(_ bytes: Data) {
         // Only an administrator may read that log. For anybody else it ends at once.
         guard !bytes.isEmpty else {
-            (reader, unfinished, apps) = (nil, Data(), nil)
+            (reader, hears, unfinished, apps) = (nil, [], Data(), nil)
             return
         }
         unfinished.append(bytes)

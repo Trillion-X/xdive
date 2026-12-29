@@ -618,6 +618,7 @@ extension PlacedWindow {
         #expect(DesktopWall.keptOut(of: [.unknown], isShared: false)?.words == "Kept out of OBS")
         #expect(DesktopWall.keptOut(of: [.stream, .recording], isShared: false)?.words == "Kept out of your stream and your recording")
         #expect(DesktopWall.keptOut(of: [], isShared: true)?.words == "Kept out of what you share")
+        #expect(DesktopWall.keptOut(of: [], isShared: false, isSeenByAIs: true)?.words == "Kept out of what your AIs see")
         #expect(DesktopWall.keptOut(of: [.stream, .app("zoom.us"), .app("Google Chrome")], isShared: false)?.words == "Kept out of your stream, Google Chrome and zoom.us")
         #expect(DesktopWall.keptOut(of: [.nobodySays], isShared: false)?.words == "Kept out of screenshots")
         #expect(DesktopWall.keptOut(of: [.notYet], isShared: false) == nil, "Nothing is said about a moment nobody notices.")
@@ -646,7 +647,7 @@ extension PlacedWindow {
         try Data().write(to: log)
         let handle = try FileHandle(forWritingTo: log)
         defer { try? handle.close() }
-        let watch = RecordingWatch(logs: folder, isRunning: { true })
+        let watch = RecordingWatch(logs: folder, running: { [.distantPast] })
         let (state, wall, _, _, done) = make([])
         defer { done() }
         let viewer = SurfaceViewerWindowController(state: state, surfaceHub: wall.surfaceHub, recording: watch, saysAfter: .zero)
@@ -662,17 +663,37 @@ extension PlacedWindow {
         try handle.write(contentsOf: Data("18:32:04.390: ==== Recording Stop ====\n".utf8))
         try await until { watch.now.isEmpty }
         #expect(window.sharingType == .readOnly && viewer.controller.keptOut == nil)
+        state.letModelSeeXdive = true
+        try await until { viewer.controller.keptOut?.words == "Kept out of what your AIs see" }
+        #expect(window.sharingType == NSWindow.SharingType.none)
+        state.letModelSeeXdive = false
+        #expect(window.sharingType == .readOnly)
+
+        // Closed or set aside, it is off the screen before anybody stops watching who films. Back again, it is watched again.
+        try handle.write(contentsOf: Data("18:32:05.390: ==== Recording Start ====\n".utf8))
+        try await until { watch.now == [.recording] }
+        var seen: [Bool] = []
+        let unmarks = watch.$now.dropFirst().sink { if $0.isEmpty { seen.append(window.isVisible) } }
+        defer { unmarks.cancel() }
+        viewer.close()
+        viewer.show(actors: [])
+        #expect(watch.now == [.recording] && window.sharingType == NSWindow.SharingType.none)
+        viewer.stepAside()
+        #expect(!window.isVisible)
+        viewer.comeBack()
+        #expect(window.isVisible && watch.now == [.recording] && window.sharingType == NSWindow.SharingType.none)
+        #expect(!seen.isEmpty && !seen.contains(true))
     }
 
     /// macOS lists whoever takes a screenshot for a moment, like somebody who begins to film.
     @Test func aScreenshotMarksTheWindowButNothingIsSaid() async throws {
         _ = NSApplication.shared
         func line(_ list: String) -> String { #"echo '{"eventMessage":"Sorted active attributions from SystemStatus update: [\#(list)]"}'"# }
-        let script = [line(""), "sleep 0.3", line("[scr] zoom.us (us.zoom.xos)"), "sleep 0.3", line(""), "exec sleep 20"].joined(separator: "; ")
-        let watch = RecordingWatch(isRunning: { false }, films: WhoFilms(command: ["/bin/sh", "-c", script]), waits: .seconds(20))
+        let script = [line(""), "sleep 0.3", line("[scr] zoom.us (us.zoom.xos)"), "sleep 0.3", line(""), "exec sleep 600"].joined(separator: "; ")
+        let watch = RecordingWatch(running: { [] }, films: WhoFilms(command: ["/bin/sh", "-c", script]), waits: .seconds(600))
         let (state, wall, _, _, done) = make([])
         defer { done() }
-        let viewer = SurfaceViewerWindowController(state: state, surfaceHub: wall.surfaceHub, recording: watch, saysAfter: .seconds(15))
+        let viewer = SurfaceViewerWindowController(state: state, surfaceHub: wall.surfaceHub, recording: watch, saysAfter: .seconds(600))
         let hide = offscreen(viewer)
         defer { viewer.close(); hide.cancel() }
         var said = 0, marked = 0
@@ -695,7 +716,7 @@ extension PlacedWindow {
         let (state, wall, _, _, done) = make([])
         defer { done() }
         let viewer = SurfaceViewerWindowController(state: state, surfaceHub: wall.surfaceHub,
-                                                   recording: RecordingWatch(isRunning: { false }), pointer: { pointer })
+                                                   recording: RecordingWatch(running: { [] }), pointer: { pointer })
         let hide = offscreen(viewer) { placed = $0 }
         defer { viewer.close(); hide.cancel() }
         let group = ScreenLookHoverPopoverGroup(coldDwellMs: 15, leaveGraceMs: 150)
@@ -714,6 +735,44 @@ extension PlacedWindow {
         pointer = CGPoint(x: -20_000, y: -20_000)
         try await until { !viewer.isPeek && !panel.isVisible }
         #expect(group.activeID == nil && !viewer.controller.isVisible)
+        pointer = CGPoint(x: sign.midX, y: sign.midY)
+        group.beginHover(id: id)
+        try await until { viewer.isPeek && panel.isVisible }
+        viewer.stepAside()
+        #expect(!viewer.isPeek && !panel.isVisible && group.activeID == nil)
+        viewer.comeBack()
+        #expect(!panel.isVisible && !viewer.controller.isVisible, "A look in passing doesn't come back.")
+    }
+
+    @Test func aScreenOfThisMacThatNeverCameIsTriedAgainAndAnOldPictureIsPale() async throws {
+        @MainActor final class Tries { var count = 0, works = false }
+        let tries = Tries()
+        let screens = OwnScreens { _, _, _, _ in
+            await MainActor.run {
+                tries.count += 1
+                return tries.works ? ActorSurfaceStreamToken {} : nil
+            }
+        }
+        let mine = OwnScreen(id: 1, frame: first)
+        let (_, viewer, _, _, done) = make([], OwnComputers([OwnComputer(name: "Desk")], script: nil), screens: screens, mine: { [mine] })
+        defer { done() }
+        viewer.open(actors: [])
+        try await until { screens.hasEnded }
+        tries.works = true
+        viewer.stands(try #require(viewer.wallTiles().first), at: first, in: room, by: UUID())
+        try await until { tries.count == 2 && !screens.hasEnded }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!screens.hasEnded)
+        screens.areOld()
+        #expect(screens.hasEnded)
+
+        func tile(_ status: ActorSurfaceFeedState.Status, _ image: CGImage?) -> SurfaceTile {
+            .fromLocal(actor: ai("Nova"), feedState: ActorSurfaceFeedState(actorID: "n", providerID: "virtual_display", tierID: "live", status: status, isIsolatedDesktop: true),
+                       frame: image.map { ActorSurfaceFrame(actorID: "n", providerID: "virtual_display", image: $0, appName: "Inbox") }, attachment: nil)
+        }
+        let picture = PretendMac.picture("Inbox")
+        #expect(tile(.noAttachedSurface(reason: "It stopped"), picture).isOld && !tile(.streaming(fps: 5, width: 960, height: 600), picture).isOld)
+        #expect(!tile(.noAttachedSurface(reason: "No desktop yet"), nil).isOld)
     }
 
     @Test func anotherPanelClosesAPeekButAPressOrAnExplicitOpenKeepsIt() async throws {
@@ -724,7 +783,7 @@ extension PlacedWindow {
         let (state, wall, _, _, done) = make([])
         defer { done() }
         let viewer = SurfaceViewerWindowController(state: state, surfaceHub: wall.surfaceHub,
-                                                   recording: RecordingWatch(isRunning: { false }), pointer: { pointer })
+                                                   recording: RecordingWatch(running: { [] }), pointer: { pointer })
         let hide = offscreen(viewer)
         defer { viewer.close(); hide.cancel() }
         let group = ScreenLookHoverPopoverGroup(coldDwellMs: 0, leaveGraceMs: 100)

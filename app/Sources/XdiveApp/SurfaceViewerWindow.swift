@@ -349,6 +349,17 @@ final class SurfaceViewerController: ObservableObject {
     }
 
     private func bindActors(_ state: AppState) {
+        // This Mac's pictures begin anew then. That also makes macOS say again who films.
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.publisher(for: NSWorkspace.didWakeNotification).merge(with: workspace.publisher(for: NSWorkspace.sessionDidBecomeActiveNotification))
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                ownScreens.areOld()
+                if isVisible { syncActiveStreams() }
+            }
+            .store(in: &cancellables)
+
         state.$displayedActors
             .dropFirst()
             .receive(on: RunLoop.main)
@@ -913,12 +924,16 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         super.init()
         // At once, so a recording gets as little of it as macOS allows.
         let share = state.surfaceShare
-        keepsOut = recording.$now.combineLatest(share.$isSharing, share.$isLinkOnly, share.$sharedInRoom).sink { [weak self] uses, isSharing, isLinkOnly, inRoom in
+        // Whoever lets their AIs see xDive too still keeps the screens of their other computers to themselves.
+        let seenByAIs = state.$letModelSeeXdive.combineLatest(state.$captureMode, state.$privateApp).map { seesXdive, mode, app in
+            mode == .app ? Apps.find(app)?.processIdentifier == getpid() : seesXdive
+        }
+        let isShared = share.$isSharing.combineLatest(share.$isLinkOnly, share.$sharedInRoom).map { $0 && !$1 || $2 != nil }
+        keepsOut = recording.$now.combineLatest(isShared, seenByAIs).sink { [weak self] uses, isShared, isSeenByAIs in
             guard let self else { return }
-            let isShared = isSharing && !isLinkOnly || inRoom != nil
-            isOut = isShared || !uses.isEmpty
+            isOut = isShared || isSeenByAIs || !uses.isEmpty
             markWindow()
-            say(DesktopWall.keptOut(of: uses, isShared: isShared), after: saysAfter)
+            say(DesktopWall.keptOut(of: uses, isShared: isShared, isSeenByAIs: isSeenByAIs), after: saysAfter)
         }
         controller.windowFrame = { [weak self] in
             guard let window = self?.window, window.isVisible else { return nil }
@@ -975,9 +990,10 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
 
     func close() {
         endPeek()
-        recording.stop()
-        controller.stop()
+        // First it's gone from the screen, and only then does nobody watch who films it.
         window?.orderOut(nil)
+        controller.stop()
+        recording.stop()
     }
 
     // MARK: Opening from its sign
@@ -1049,8 +1065,11 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
     private var aside: (isShown: Bool, open: String?, chosen: Set<String>)?
 
     func stepAside() {
-        aside = (window?.isVisible == true, controller.openTileID, controller.chosenActorIDs)
+        // A look in passing is over, and doesn't come back.
+        aside = (window?.isVisible == true && !isPeek, controller.openTileID, controller.chosenActorIDs)
+        endPeek()
         window?.orderOut(nil)
+        recording.stop()
         controller.setWindowSeen(true)
     }
 
@@ -1058,9 +1077,10 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         guard let was = aside else { return }
         aside = nil
         guard was.isShown else { return controller.stop() }
+        let window = readyWindow()
         controller.chosenActorIDs = was.chosen
         controller.open(was.open)
-        window?.orderFront(nil)
+        window.orderFront(nil)
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {

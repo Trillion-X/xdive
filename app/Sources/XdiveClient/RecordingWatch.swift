@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Darwin
 import Foundation
+import XdiveCore
 
 /// Whether a window is seen by more people than the one in front of it. OBS films the screen all day for its own preview, so only its log says
 /// whether that goes anywhere. For every other program it is enough that it films.
@@ -32,7 +33,7 @@ public final class RecordingWatch: ObservableObject {
     private var ofOBS: Set<Use> = []
 
     private let logs: URL
-    private let isRunning: @MainActor () -> Bool
+    private let running: @MainActor () -> [Date]
     private var workspace: AnyCancellable?
     private var folder: Watch?
     private var file: Watch? {
@@ -46,15 +47,20 @@ public final class RecordingWatch: ObservableObject {
 
     public init(
         logs: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/obs-studio/logs"),
-        isRunning: @escaping @MainActor () -> Bool = {
-            !NSRunningApplication.runningApplications(withBundleIdentifier: "com.obsproject.obs-studio").isEmpty
-        },
+        running: @escaping @MainActor () -> [Date] = RecordingWatch.startsOfOBS,
         films: WhoFilms? = nil,
         waits patience: Duration = .seconds(3)
     ) {
         (self.films, self.patience) = (films, patience)
         self.logs = logs
-        self.isRunning = isRunning
+        self.running = running
+    }
+
+    /// When each OBS that runs now was started.
+    public static func startsOfOBS() -> [Date] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: obs).map { one in
+            ProcessIdentity.of(one.processIdentifier).map { Date(timeIntervalSince1970: Double($0.startSec) + Double($0.startUsec) / 1e6) } ?? .distantFuture
+        }
     }
 
     public func start() {
@@ -67,28 +73,36 @@ public final class RecordingWatch: ObservableObject {
         refresh()
         guard let films else { return }
         films.start()
-        hearsWhoFilms = films.$apps.sink { [weak self] in
-            self?.filming = $0
-            self?.tell()
+        hearsWhoFilms = films.$apps.sink { [weak self] in self?.hears($0) }
+    }
+
+    private func hears(_ apps: Set<WhoFilms.App>?) {
+        filming = apps
+        if apps != nil {
+            waits?.cancel()
+            (waits, waitedLong) = (nil, false)
+        } else if waits == nil {
+            waits = Task { [weak self, patience] in
+                try? await Task.sleep(for: patience)
+                guard !Task.isCancelled else { return }
+                self?.waitedLong = true
+                self?.tell()
+            }
         }
-        waits = Task { [weak self, patience] in
-            try? await Task.sleep(for: patience)
-            guard !Task.isCancelled else { return }
-            self?.waitedLong = true
-            self?.tell()
-        }
+        tell()
     }
 
     public func stop() {
         waits?.cancel()
-        (hearsWhoFilms, filming, waitedLong, ofOBS) = (nil, nil, false, [])
+        (hearsWhoFilms, waits, filming, waitedLong, ofOBS) = (nil, nil, nil, false, [])
         workspace = nil
         folder = nil
         file = nil
         if !now.isEmpty { now = [] }
     }
 
-    private func findLog(running: Bool) {
+    /// `started`: when the only OBS that runs was. Nil: none runs, or several, and nobody can say whose log is whose.
+    private func findLog(started: Date?) {
         // If OBS hasn't made its folder yet, notice when it does.
         var parent = logs
         while !FileManager.default.fileExists(atPath: parent.path), parent.path != "/" {
@@ -98,10 +112,7 @@ public final class RecordingWatch: ObservableObject {
             folder = Watch(parent, directory: true) { [weak self] in self?.refresh() }
         }
 
-        // OBS names its logs in year, month, day and time order.
-        if running, let names = try? FileManager.default.contentsOfDirectory(atPath: logs.path),
-           let newest = names.filter({ $0.hasSuffix(".txt") }).max() {
-            let url = logs.appendingPathComponent(newest)
+        if let started, let url = log(ofTheOneStarted: started) {
             if file?.matches(url) != true {
                 file = Watch(url, directory: false) { [weak self] in self?.refresh(wrote: true) }
             }
@@ -110,14 +121,24 @@ public final class RecordingWatch: ObservableObject {
         }
     }
 
+    /// Its log is the first one made after it was started. A newer one is of an OBS that has ended since.
+    private func log(ofTheOneStarted started: Date) -> URL? {
+        var found: (url: URL, made: Date)?
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: logs.path)) ?? [] where name.hasSuffix(".txt") {
+            let url = logs.appendingPathComponent(name)
+            guard let made = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.creationDate] as? Date, made >= started else { continue }
+            if found.map({ made < $0.made }) ?? true { found = (url, made) }
+        }
+        return found?.url
+    }
+
     private func refresh(wrote: Bool = false) {
         guard workspace != nil else { return }
-        let running = isRunning()
-        if !wrote || file?.stillOpen != true { findLog(running: running) }
+        let running = self.running()
+        if !wrote || running.count != 1 || file?.stillOpen != true { findLog(started: running.count == 1 ? running[0] : nil) }
 
         let result: Set<Use>
-        if !running {
-            file = nil
+        if running.isEmpty {
             result = []
         } else if let file {
             do {

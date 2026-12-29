@@ -134,10 +134,10 @@ enum DesktopWall {
     }
 
     /// Why this window can't be seen where the person looks for it. Nil: it is there like any other.
-    static func keptOut(of uses: Set<RecordingWatch.Use>, isShared: Bool) -> KeptOut? {
+    static func keptOut(of uses: Set<RecordingWatch.Use>, isShared: Bool, isSeenByAIs: Bool = false) -> KeptOut? {
         let apps = uses.compactMap { use in if case .app(let name) = use { name } else { nil } }.sorted()
         let places = [uses.contains(.stream) ? "your stream" : nil, uses.contains(.recording) ? "your recording" : nil,
-                      uses.contains(.camera) ? "your camera picture" : nil, isShared ? "what you share" : nil, uses.contains(.unknown) ? "OBS" : nil].compactMap { $0 } + apps
+                      uses.contains(.camera) ? "your camera picture" : nil, isShared ? "what you share" : nil, isSeenByAIs ? "what your AIs see" : nil, uses.contains(.unknown) ? "OBS" : nil].compactMap { $0 } + apps
         if !places.isEmpty {
             return KeptOut(words: "Kept out of " + list(places), why: "Nobody sees your screens there. Until it ends, your own screenshots don't have this window either.")
         }
@@ -449,6 +449,7 @@ struct DesktopPicture: View {
                 AnyPicture(make: shared.view).id(shared.id)
             } else if tile.frameImage != nil {
                 Group { if let live = tile.live { MovingPicture(live: live, fills: fills) } else if let image = tile.frameImage { StillPicture(image: image, fills: fills) } }
+                    .opacity(tile.isOld ? 0.45 : 1)
                     .overlay {
                         if let cursors, let displayID = tile.displayID, tile.desktop != nil, let image = tile.frameImage {
                             GeometryReader { place in

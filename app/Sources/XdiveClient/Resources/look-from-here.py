@@ -184,14 +184,16 @@ def at_work(before, now, apart):
 
 
 def address_in(words):
-    """Where ssh goes: its first word that is neither an option nor what an option takes."""
-    words = iter(words)
+    """Where ssh goes: its first word that is neither an option nor what an option takes, and the port when it isn't the usual one."""
+    words, port = iter(words), "22"
     for word in words:
         if not word.startswith("-"):
-            return word.removeprefix("ssh://").rsplit("@", 1)[-1].split("/")[0]
+            host = word.removeprefix("ssh://").rsplit("@", 1)[-1].split("/")[0]
+            return (host if ":" in host else host + ":" + port).removesuffix(":22")
         takes = next((at for at, letter in enumerate(word) if at and letter in "BbcDEeFIiJkLlmOoPpQRSWw"), None)
-        if takes == len(word) - 1:
-            next(words, None)
+        if takes:
+            taken = word[takes + 1:] or next(words, "")
+            port = taken if word[takes] == "p" else port
 
 
 def reached(now, ais):

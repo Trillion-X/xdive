@@ -33,9 +33,13 @@ public struct OwnComputer: Decodable, Equatable, Sendable {
         }
     }
 
-    /// This Mac is always one of them, and comes first when they didn't say where it stands.
+    /// This Mac is always one of them, and comes first when they didn't say where it stands. Another one with its name gets a number.
     public static func withThisMac(_ all: [OwnComputer]) -> [OwnComputer] {
-        all.contains(where: \.isThisMac) ? all : [OwnComputer(name: "This Mac")] + all
+        all.contains(where: \.isThisMac) ? all : [OwnComputer(name: "This Mac")] + all.map { one in
+            var one = one
+            if one.name == "This Mac" { one.name = "This Mac 2" }
+            return one
+        }
     }
 
     public var isThisMac: Bool { ssh == nil }
@@ -47,10 +51,13 @@ public struct OwnComputer: Decodable, Equatable, Sendable {
     /// What runs there. It is sent as text, so nothing has to be installed.
     static let script = Bundle.xdiveClient.file("look-from-here.py", in: "Resources").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
-    /// Where its line goes: ssh's last word, without who signs in there.
+    /// Where its line goes: ssh's last word without who signs in there, and the port when it isn't the usual one. look-from-here.py says it the same way.
     var address: String? {
         guard let ssh, ssh.count > 1, let last = ssh.last?.split(separator: "@").last else { return nil }
-        return String((last.hasPrefix("ssh://") ? last.dropFirst(6) : last).prefix { $0 != "/" })
+        let host = String((last.hasPrefix("ssh://") ? last.dropFirst(6) : last).prefix { $0 != "/" })
+        let port = ssh.lastIndex(of: "-p").flatMap { $0 + 1 < ssh.count ? ssh[$0 + 1] : nil } ?? ssh.last { $0.hasPrefix("-p") && Int($0.dropFirst(2)) != nil }.map { String($0.dropFirst(2)) }
+        guard let port, !host.contains(":") else { return host.hasSuffix(":22") ? String(host.dropLast(3)) : host }
+        return port == "22" ? host : "\(host):\(port)"
     }
 
     func command(_ script: String) -> [String] {

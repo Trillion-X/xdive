@@ -64,7 +64,7 @@ import Testing
 
     @Test func followsWritesIncludingOneLineInTwoParts() async throws {
         try Data(line("Recording Start").utf8).write(to: log)
-        let watch = RecordingWatch(logs: folder, isRunning: { true })
+        let watch = RecordingWatch(logs: folder, running: { [.distantPast] })
         watch.start()
         defer { watch.stop() }
         #expect(watch.now == [.recording])
@@ -85,29 +85,55 @@ import Testing
 
     @Test func aCrashLeavesAStartBehindAndTheNextRunHasItsOwnLog() async throws {
         try Data(line("Streaming Start").utf8).write(to: log)
-        var running = false
-        let watch = RecordingWatch(logs: folder, isRunning: { running })
+        var running: [Date] = []
+        let watch = RecordingWatch(logs: folder, running: { running })
         watch.start()
         defer { watch.stop() }
         #expect(watch.now.isEmpty)
 
-        running = true
+        running = [Date()]
         let next = folder.appendingPathComponent("2026-12-28 19-00-00.txt")
         try Data(line("Recording Start").utf8).write(to: next)
         try await wait(watch, for: [.recording])
-        running = false
+        running = []
         // Wake the watcher without posting a fake workspace notification to other tests.
         try FileManager.default.removeItem(at: log)
         try await wait(watch, for: [])
-        running = true
+        running = [Date()]
         let later = folder.appendingPathComponent("2026-12-28 20-00-00.txt")
         try Data(line("Virtual Camera Start").utf8).write(to: later)
         try await wait(watch, for: [.camera])
     }
 
+    /// The newest log is of the one that started last. The other one may record.
+    @Test func withTwoOfThemNobodyKnowsAndTheOneThatStaysHasItsOwnLog() async throws {
+        let first = Date()
+        try Data(line("Recording Start").utf8).write(to: log)
+        try await Task.sleep(for: .milliseconds(20))
+        let second = Date()
+        var running = [first, second]
+        let newest = folder.appendingPathComponent("2026-12-28 19-00-00.txt")
+        try Data(line("Virtual Camera Start").utf8).write(to: newest)
+        let watch = RecordingWatch(logs: folder, running: { running })
+        watch.start()
+        defer { watch.stop() }
+        #expect(watch.now == [.unknown])
+        // Wake the watcher without posting a fake workspace notification to other tests.
+        func wake() throws { try Data().write(to: folder.appendingPathComponent(UUID().uuidString)) }
+        running = [first]
+        try wake()
+        try await wait(watch, for: [.recording])
+        running = [second]
+        try wake()
+        try await wait(watch, for: [.camera])
+        running = [Date().addingTimeInterval(60)]
+        try wake()
+        try await wait(watch, for: [.unknown])
+    }
+
     @Test func followsTheFolderWhenItDisappearsAndComesBack() async throws {
         let logs = folder.appendingPathComponent("logs")
-        let watch = RecordingWatch(logs: logs, isRunning: { true })
+        let watch = RecordingWatch(logs: logs, running: { [.distantPast] })
         watch.start()
         defer { watch.stop() }
         #expect(watch.now == [.unknown])

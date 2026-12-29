@@ -75,6 +75,8 @@ import XdiveCore
         let here = OwnComputer(name: "This Mac")
         #expect(OwnComputer.withThisMac([]) == [here])
         #expect(OwnComputer.withThisMac([other]) == [here, other])
+        let named = OwnComputer(name: "This Mac", ssh: ["ssh", "studio"])
+        #expect(OwnComputer.withThisMac([named]) == [here, OwnComputer(name: "This Mac 2", ssh: ["ssh", "studio"])], "It isn't lost behind this one.")
         let written = [other, OwnComputer(name: "Desk", screen: true, jobs: "jobs")]
         #expect(OwnComputer.withThisMac(written) == written)
     }
@@ -148,15 +150,19 @@ import XdiveCore
             40: (1, 0, 0, 'agent'),
             41: (40, 0, 0, 'ssh desk echo studio'),
             42: (40, 0, 0, 'ssh -J studio far'),
+            43: (40, 0, 0, 'ssh -p 2201 me@far'),
+            44: (40, 0, 0, 'ssh -vp2202 far uptime'),
+            45: (40, 0, 0, 'ssh -p 22 near'),
             50: (1, 0, 0, 'ssh elsewhere')
             """
         let found = try await reached(table, ais: [11, 21, 31, 32, 40])
-        #expect(found == ["studio": [11], "prebuild": [11], "build-2": [11], "build": [21], "desk": [40], "far": [40]])
+        #expect(found == ["studio": [11], "prebuild": [11], "build-2": [11], "build": [21], "desk": [40], "far": [40], "far:2201": [40], "far:2202": [40], "near": [40]])
     }
 
     @Test func aComputerGoesByItsNameWhoeverSignsInThere() {
         func address(_ ssh: [String]?) -> String? { OwnComputer(name: "Studio Mac", ssh: ssh).address }
         #expect(address(["ssh", "me@studio"]) == "studio" && address(["/usr/bin/ssh", "-p", "22", "studio"]) == "studio")
+        #expect(address(["ssh", "-p", "2201", "me@far"]) == "far:2201" && address(["ssh", "-p2202", "far"]) == "far:2202" && address(["ssh", "ssh://far:2203"]) == "far:2203")
         #expect(address(["ssh", "ssh://me@studio"]) == "studio" && address(["ssh"]) == nil && address(nil) == nil)
     }
 

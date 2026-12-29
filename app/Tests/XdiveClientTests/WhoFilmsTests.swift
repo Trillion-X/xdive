@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import XdiveClient
 
@@ -11,7 +11,7 @@ import Testing
 
     /// Says these lists one after the other, each after so many seconds, and goes on reading.
     private func says(_ lists: [(after: Double, list: String)]) -> [String] {
-        ["/bin/sh", "-c", lists.map { "sleep \($0.after); printf '%s\\n' '\(line($0.list))'" }.joined(separator: "; ") + "; exec sleep 20"]
+        ["/bin/sh", "-c", lists.map { "sleep \($0.after); printf '%s\\n' '\(line($0.list))'" }.joined(separator: "; ") + "; exec sleep 600"]
     }
 
     private func until(_ done: () -> Bool) async throws {
@@ -54,6 +54,22 @@ import Testing
         #expect(heard == [nil, 2, 1] && films.apps?.map(\.name) == ["OBS Studio"])
     }
 
+    @Test(arguments: [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification])
+    func whatWasKnownBeforeTheMacSleptIsForgotten(_ name: Notification.Name) async throws {
+        let workspace = NotificationCenter(), sign = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: sign) }
+        // macOS speaks again only when the test says so, however busy the computer is.
+        let script = "echo '\(line(""))'; while [ ! -e '\(sign.path)' ]; do sleep 0.05; done; echo '\(line(zoom))'; exec sleep 600"
+        let watch = RecordingWatch(running: { [] }, films: WhoFilms(command: ["/bin/sh", "-c", script], workspace: workspace), waits: .seconds(600))
+        watch.start()
+        defer { watch.stop() }
+        try await until { watch.now.isEmpty }
+        workspace.post(name: name, object: nil)
+        #expect(watch.now == [.notYet])
+        try Data().write(to: sign)
+        try await until { watch.now == [.app("zoom.us")] }
+    }
+
     @Test func whenMacOSSaysNothingItIsAskedAgainTheNextTime() async throws {
         let films = WhoFilms(command: ["/bin/sh", "-c", "exit 64"])
         films.start()
@@ -67,7 +83,7 @@ import Testing
     @Test func everybodyWhoFilmsCountsButOBSAndXdive() async throws {
         let own = Bundle.main.bundleIdentifier.map { ", [scr] xdive (\($0))" } ?? ""
         let films = WhoFilms(command: says([(0.1, "\(obs), \(zoom)\(own)"), (0.2, "[scr] Screenshot (com.apple.screencaptureui)")]))
-        let watch = RecordingWatch(isRunning: { false }, films: films)
+        let watch = RecordingWatch(running: { [] }, films: films)
         #expect(watch.now.isEmpty)
         var heard: [Set<RecordingWatch.Use>] = []
         let hears = watch.$now.sink { heard.append($0) }
@@ -84,7 +100,7 @@ import Testing
     }
 
     @Test func aMacThatDoesNotSayItIsNotTakenForOneWhereNobodyFilms() async throws {
-        let watch = RecordingWatch(isRunning: { false }, films: WhoFilms(command: ["/bin/sh", "-c", "exit 64"]), waits: .milliseconds(100))
+        let watch = RecordingWatch(running: { [] }, films: WhoFilms(command: ["/bin/sh", "-c", "exit 64"]), waits: .milliseconds(100))
         watch.start()
         defer { watch.stop() }
         try await until { watch.now == [.nobodySays] }

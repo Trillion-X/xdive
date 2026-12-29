@@ -107,7 +107,7 @@ public final class OwnScreens: ObservableObject {
 
     /// The one you stepped back from comes first.
     @Published public private(set) var all: [OwnScreen] = []
-    /// One of them ended by itself, so what it shows is old until they are opened again.
+    /// One of them ended by itself or never began, so they have to be opened again.
     public private(set) var hasEnded = false
     private let show: Show
     private var running: [ActorSurfaceStreamToken] = []
@@ -131,6 +131,7 @@ public final class OwnScreens: ObservableObject {
                 if let token { running.append(token) } else {
                     objectWillChange.send()
                     screen.staysBlank()
+                    hasEnded = true
                 }
             }
         }
@@ -141,6 +142,9 @@ public final class OwnScreens: ObservableObject {
         running.forEach { $0.stop() }
         (running, all, hasEnded) = ([], [], false)
     }
+
+    /// The Mac slept, or somebody else used it: what they show may be from before.
+    public func areOld() { if !all.isEmpty { hasEnded = true } }
 
     public static let capture: Show = { screen, care, picture, ended in
         await ScreenCaptureKitSurfaceBackend.shared.startOwnScreen(screen, maxEdgePx: care.edge, maxFPS: care.fps, onBuffer: picture, onEnded: ended)
