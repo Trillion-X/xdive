@@ -2191,6 +2191,7 @@ mod tests {
         assert_eq!([say(&state, None, None), say(&state, None, Some("v2"))], ["x-af_ada", "x-af_ada"]);
         std::fs::write(engines.dir.join("voice-config.json"), json!({ "tts_engine_id": "one", "tts_voice": "v2" }).to_string()).unwrap();
         assert_eq!(say(&state, None, None), "x-af_ada");
+        assert_eq!(state.voice_runtime().voice_stack_status()["active"]["tts_voice"], "x-af_ada");
         engines.heard(0);
         // xdive starts again while the engine doesn't say what it has. What it said before counts.
         drop(state);

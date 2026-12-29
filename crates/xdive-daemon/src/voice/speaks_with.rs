@@ -656,9 +656,12 @@ impl Drop for Speaking<'_> {
 pub(super) fn active_of(all: &Value, offers: &[Value], settings: &Value) -> Map<String, Value> {
     let id = text(settings, "tts_engine_id").or(usual(all));
     let now = offers.iter().find(|offer| offer["id"].as_str() == id.as_deref()).cloned().unwrap_or_default();
+    // One that was picked with another engine isn't what is heard now.
+    let has: Vec<Value> = now["voice_names"].as_object().into_iter().flatten().map(|(id, _)| json!({ "id": id })).collect();
+    let voice = text(settings, "tts_voice").and_then(|voice| if has.is_empty() { Some(voice) } else { named(&voice, &has) });
     let picked = [
         ("tts_engine_id", id),
-        ("tts_voice", text(settings, "tts_voice").or(text(&now, "default_voice"))),
+        ("tts_voice", voice.or(text(&now, "default_voice"))),
         ("tts_tone", text(settings, "tts_tone").or(text(&now, "default_tone"))),
     ];
     picked.into_iter().map(|(key, value)| (key.to_string(), json!(value))).collect()
