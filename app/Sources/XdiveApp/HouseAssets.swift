@@ -25,7 +25,8 @@ import XdiveClient
     ]
 
     private static var cache: [String: NSImage] = [:]
-    private static var inFlight: Set<String> = []
+    /// Everybody who waits for a picture that is being decoded.
+    private static var waiting: [String: [@MainActor (NSImage?) -> Void]] = [:]
     private static var availabilityChecked: Bool?
 
     /// Cheap file-existence check only — never decodes any image bytes.
@@ -45,7 +46,6 @@ import XdiveClient
     /// Clears cached images (useful for tests or memory pressure).
     static func clearCache() {
         cache.removeAll()
-        inFlight.removeAll()
     }
 
     /// Returns a cached image immediately if already decoded. Never triggers disk I/O.
@@ -69,29 +69,25 @@ import XdiveClient
             completion(hit)
             return
         }
-        guard !inFlight.contains(name),
-              let url = Bundle.xdiveApp.file("\(name).png", in: folder) else {
+        if waiting[name] != nil {
+            waiting[name]?.append(completion)
             return
         }
-        inFlight.insert(name)
+        guard let url = Bundle.xdiveApp.file("\(name).png", in: folder) else { return }
+        waiting[name] = [completion]
         Task.detached(priority: .userInitiated) {
             let cg = Self.decodeOffThread(url: url, maxPixelSize: maxPixelSize)
             await MainActor.run {
-                inFlight.remove(name)
-                if let cg {
-                    let image = NSImage(cgImage: cg, size: NSSize(width: cg.width / 2, height: cg.height / 2))
-                    cache[name] = image
-                    completion(image)
-                } else {
-                    completion(nil)
-                }
+                let image = cg.map { NSImage(cgImage: $0, size: NSSize(width: $0.width / 2, height: $0.height / 2)) }
+                cache[name] = image
+                for tell in waiting.removeValue(forKey: name) ?? [] { tell(image) }
             }
         }
     }
 
     /// Prewarms a set of house assets off the main thread once the House look is chosen.
     static func prewarm(_ names: [String] = knownNames) {
-        for name in names where cache[name] == nil && !inFlight.contains(name) {
+        for name in names where cache[name] == nil && waiting[name] == nil {
             loadAsync(named: name) { _ in }
         }
     }
@@ -147,7 +143,7 @@ struct HouseImage: View {
             }
         }
         .onAppear {
-            if !shotStatic, loaded == nil, HouseAssets.cachedImage(named: name) == nil {
+            if !shotStatic, loaded == nil {
                 HouseAssets.loadAsync(named: name, maxPixelSize: maxPixelSize) { image in
                     loaded = image
                 }

@@ -329,6 +329,19 @@ struct HouseTests {
         #expect(HouseAssets.decodedCount == 0)
     }
 
+    /// The wall and a window can ask for the same picture almost at once, and the picture can be there before a part of the house appears.
+    @Test func aPictureReachesEveryPartOfTheHouseThatWaitsForIt() async throws {
+        HouseAssets.clearCache()
+        var got: [String] = []
+        HouseAssets.prewarm(["cloth"])
+        HouseAssets.loadAsync(named: "cloth") { if $0 != nil { got.append("first") } }
+        HouseAssets.loadAsync(named: "cloth") { if $0 != nil { got.append("second") } }
+        for _ in 0..<300 where got.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(got == ["first", "second"])
+        HouseAssets.loadAsync(named: "cloth") { if $0 != nil { got.append("later") } }
+        #expect(got.last == "later")
+    }
+
     @Test func speedComparisonStandardVsHouse() {
         func measure(lookID: String, count: Int) -> Double {
             let suite = "ai.xdive.house-speed.\(UUID().uuidString)"
