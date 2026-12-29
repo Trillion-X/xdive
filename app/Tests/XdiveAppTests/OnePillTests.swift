@@ -328,7 +328,7 @@ import Testing
         // An AI moves its own cursor: a button that has only just come under the pointer doesn't count.
         stage.now += 1.0
         let stood = drew.place.tip
-        drew.place.glide.glide(to: CGPoint(x: stood.x + 40, y: stood.y), at: stage.now)
+        cursors.pen("drew", at: CGPoint(x: stood.x + 40, y: stood.y), now: stage.now)
         stage.step(1.0 / 60)
         stage.step(1.0 / 60)
         #expect(stage.now - drew.movedAt < 0.1)
