@@ -34,6 +34,7 @@ for item in \
   route-model-calls/read-data/vendors.json \
   talk-to-my-ais-by-voice/read-data/peer-presets.json \
   share-cursors-between-people-and-computers/read-data/default-gestures.json \
+  share-cursors-between-people-and-computers/read-data/gesture-template-pool.json \
   operate-a-computer-screen/read-data/escalation-policy.json \
   tell-our-own-voice-from-what-was-heard/read-data/echo-suppression.json \
   tell-our-own-voice-from-what-was-heard/read-data/heard-echo.mjs \
