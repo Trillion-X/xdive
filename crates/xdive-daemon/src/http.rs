@@ -3170,7 +3170,7 @@ mod context_http_tests {
             "POST",
             "/v1/sources/lease",
             &[],
-            &json!({ "source_id": "own-computer:mac-2:screen", "use": "record" }).to_string(),
+            &json!({ "source_id": "own-computer:mac2-local:screen", "use": "record" }).to_string(),
         );
         assert_eq!(c_lease_noauth, 403);
 
@@ -3179,12 +3179,12 @@ mod context_http_tests {
         assert_eq!(c_ok, 200, "body={b_ok}");
         let j_ok: Value = serde_json::from_str(&b_ok).unwrap();
         assert_eq!(j_ok["ok"], true);
-        assert_eq!(j_ok["sources"][0]["source_id"], "own-computer:mac-2:screen");
+        assert_eq!(j_ok["sources"][0]["source_id"], "own-computer:mac2-local:screen");
 
         // 3. Stream endpoint without lease is rejected (401); wrong lease is rejected (403)
-        let (c_nolease, _, _) = raw_http_call(addr, "GET", "/v1/sources/own-computer%3Amac-2%3Ascreen/stream.mjpeg", &[], "");
+        let (c_nolease, _, _) = raw_http_call(addr, "GET", "/v1/sources/own-computer%3Amac2-local%3Ascreen/stream.mjpeg", &[], "");
         assert_eq!(c_nolease, 401);
-        let (c_badlease, _, _) = raw_http_call(addr, "GET", "/v1/sources/own-computer%3Amac-2%3Ascreen/stream.mjpeg?lease=bogus", &[], "");
+        let (c_badlease, _, _) = raw_http_call(addr, "GET", "/v1/sources/own-computer%3Amac2-local%3Ascreen/stream.mjpeg?lease=bogus", &[], "");
         assert_eq!(c_badlease, 403);
 
         // 4. Issue lease, renew it, and revoke it via DELETE /v1/sources/lease/{token}
@@ -3193,7 +3193,7 @@ mod context_http_tests {
             "POST",
             "/v1/sources/lease",
             &[("Authorization", auth.as_str())],
-            &json!({ "source_id": "own-computer:mac-2:screen", "use": "record" }).to_string(),
+            &json!({ "source_id": "own-computer:mac2-local:screen", "use": "record" }).to_string(),
         );
         assert_eq!(c_l, 200, "body={b_l}");
         let j_l: Value = serde_json::from_str(&b_l).unwrap();
@@ -3223,7 +3223,7 @@ mod context_http_tests {
         let (c_rev, _, _) = raw_http_call(
             addr,
             "GET",
-            &format!("/v1/sources/own-computer%3Amac-2%3Ascreen/stream.mjpeg?lease={tok}"),
+            &format!("/v1/sources/own-computer%3Amac2-local%3Ascreen/stream.mjpeg?lease={tok}"),
             &[],
             "",
         );

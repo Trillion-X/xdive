@@ -111,6 +111,23 @@ impl ComputerRpcHub {
         Some((f.seq, Arc::clone(&f.jpeg_bytes)))
     }
 
+    /// Wakes an AI desktop if sleeping and refreshes its activity timestamp so `rest_desks()`
+    /// does not rest it while an authorized visual source stream is actively reading frames.
+    pub fn keep_desk_awake(&self, id: &str) -> bool {
+        let needs_look = {
+            let mut desks = self.desks();
+            let Some(desk) = desks.iter_mut().find(|d| d.id == id) else {
+                return false;
+            };
+            desk.asked_at = Instant::now();
+            desk.hub.as_ref().is_none_or(|h| !h.has_active_session())
+        };
+        if needs_look && self.has_active_session() {
+            self.tell_app("desktop.look", json!({ "id": id }));
+        }
+        true
+    }
+
     /// The app looks at this desktop now, over a connection of its own.
     pub fn attach_desk(self: &Arc<Self>, id: &str, session_id: &str, tell: mpsc::Sender<String>) -> Option<Arc<ComputerRpcHub>> {
         let hub = Arc::new(ComputerRpcHub { person: Arc::downgrade(self), ..ComputerRpcHub::new() });

@@ -73,6 +73,8 @@ pub struct VisualSource {
 
 #[derive(Debug, Clone, Deserialize)]
 struct OwnComputerEntry {
+    #[serde(default)]
+    id: Option<String>,
     name: String,
     #[serde(default)]
     ssh: Option<Vec<String>>,
@@ -175,6 +177,21 @@ impl VisualSourceRegistry {
             .collect()
     }
 
+    fn computer_stable_key(comp: &OwnComputerEntry) -> String {
+        if let Some(id) = comp.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return Self::slug(id);
+        }
+        if let Some(ssh) = comp.ssh.as_ref() {
+            if let Some(target) = ssh.iter().skip(1).rev().find(|arg| !arg.starts_with('-')) {
+                let host = target.rsplit('@').next().unwrap_or(target);
+                if !host.trim().is_empty() {
+                    return Self::slug(host);
+                }
+            }
+        }
+        Self::slug(&comp.name)
+    }
+
     /// Discovers all allowed visual sources from xDive's live state + open DATA files.
     pub fn discover(&self, state: &DaemonState, data_dir: &Path) -> Vec<VisualSource> {
         let mut out = Vec::new();
@@ -189,7 +206,7 @@ impl VisualSourceRegistry {
                 continue;
             };
             let _ = ssh;
-            let slug = Self::slug(&comp.name);
+            let slug = Self::computer_stable_key(&comp);
             let source_id = format!("own-computer:{slug}:screen");
             let stream_path = format!("/v1/sources/{}/stream.mjpeg", percent_encode(&source_id));
             out.push(VisualSource {
@@ -285,7 +302,7 @@ impl VisualSourceRegistry {
                     }),
                     group: "ai-desktops".to_string(),
                     capabilities: vec![json!({ "modality": "video" })],
-                    tags: vec!["screen".to_string(), "ai_desktop".to_string(), "virtual".to_string()],
+                    tags: vec!["screen".to_string(), "ai_desktop".to_string()],
                     companion_of: None,
                     explanation: None,
                     consent: SourceConsent {
@@ -538,7 +555,7 @@ impl VisualSourceRegistry {
         let slug = source_id.strip_prefix("own-computer:")?.strip_suffix(":screen")?;
         Self::read_own_computers(data_dir)
             .into_iter()
-            .find(|c| c.screen == Some(true) && Self::slug(&c.name) == slug)
+            .find(|c| c.screen == Some(true) && Self::computer_stable_key(c) == slug)
     }
 }
 
@@ -679,12 +696,19 @@ pub fn handle_stream_mjpeg(
         return;
     }
 
-    // Stream branch 2: AI Virtual Desktop via ComputerRpcHub latest JPEG
+    // Stream branch 2: AI Virtual Desktop via ComputerRpcHub latest JPEG (with active keep-alive)
     if let Some(desk_id) = source_id.strip_prefix("ai-desktop:") {
         let mut last_seq: u32 = 0;
+        let mut last_keepalive = Instant::now() - Duration::from_secs(60);
         while !shutdown.load(Ordering::Relaxed) {
             if registry.validate_lease(&state, &data_dir, &source_id, &token).is_err() {
                 break;
+            }
+            if last_keepalive.elapsed() >= Duration::from_secs(15) {
+                if !state.computer_rpc().keep_desk_awake(desk_id) {
+                    break;
+                }
+                last_keepalive = Instant::now();
             }
             if let Some((seq, jpeg)) = state.computer_rpc().desk_latest_jpeg(desk_id) {
                 if seq != last_seq && !jpeg.is_empty() {
@@ -782,8 +806,8 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "own-computer:mac-2:screen",
-                "own-computer:windows:screen",
+                "own-computer:mac2-local:screen",
+                "own-computer:windows-pc:screen",
                 "ai-desktop:d-nova",
                 "catalog:studio-b:cam"
             ]
@@ -864,18 +888,18 @@ mod tests {
         assert_eq!(rec_err.1["basis"], "recording_consent_required");
 
         // Lease for Mac 2 cannot read Windows
-        let mac2_lease = reg.issue_lease(&state, &tmp, "own-computer:mac-2:screen", "record", None).unwrap();
+        let mac2_lease = reg.issue_lease(&state, &tmp, "own-computer:mac2-local:screen", "record", None).unwrap();
         let tok = mac2_lease["lease_token"].as_str().unwrap();
-        assert!(reg.validate_lease(&state, &tmp, "own-computer:mac-2:screen", tok).is_ok());
+        assert!(reg.validate_lease(&state, &tmp, "own-computer:mac2-local:screen", tok).is_ok());
         assert_eq!(
-            reg.validate_lease(&state, &tmp, "own-computer:windows:screen", tok).unwrap_err(),
+            reg.validate_lease(&state, &tmp, "own-computer:windows-pc:screen", tok).unwrap_err(),
             (403, "lease_source_mismatch")
         );
 
         // Revocation stops access immediately
         assert!(reg.revoke_lease(tok));
         assert_eq!(
-            reg.validate_lease(&state, &tmp, "own-computer:mac-2:screen", tok).unwrap_err().0,
+            reg.validate_lease(&state, &tmp, "own-computer:mac2-local:screen", tok).unwrap_err().0,
             403
         );
         let _ = std::fs::remove_dir_all(&tmp);
