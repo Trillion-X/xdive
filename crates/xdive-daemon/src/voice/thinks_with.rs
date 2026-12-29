@@ -132,6 +132,15 @@ pub(super) fn problem(cause: &'static str) -> Problem {
     Problem { cause, words: line(cause).into() }
 }
 
+/// Why a live voice answers nothing until the person does something about it, when its maker says so. It has no number, only words.
+pub(super) fn what_a_live_voice_needs(said: &str) -> Option<&'static str> {
+    match Trouble::of(429, said) {
+        Trouble::NoCredit => Some("credit"),
+        Trouble::BadKey => Some("bad_key"),
+        _ => None,
+    }
+}
+
 /// Why there is no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Trouble {
@@ -162,7 +171,7 @@ impl Trouble {
         let has = |words: &[&str]| words.iter().any(|w| said.contains(w));
         if status == 429 && has(&["retry in"]) {
             Self::TooMany
-        } else if status == 402 || has(&["exceeded your current quota", "credit balance", "insufficient balance"]) {
+        } else if status == 402 || has(&["exceeded your current quota", "insufficient_quota", "credit balance", "insufficient balance"]) {
             Self::NoCredit
         } else if status == 401 || has(&["api key", "api_key"]) {
             Self::BadKey

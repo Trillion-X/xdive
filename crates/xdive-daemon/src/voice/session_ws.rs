@@ -551,7 +551,8 @@ fn execute_queued_turn(
         eprintln!("[voice] turn={} action=trigger operation={operation}", job.turn_id);
         return;
     }
-    let is_answered_live = speaker.is_some() && a_live_voice_has_it(state, &job.capture_mode, peer_streams);
+    let waits = || each_wait(peer_streams, |waits| waits.asks(waits.said));
+    let live = (speaker.is_some() && a_live_voice_has_it(state, &job.capture_mode, peer_streams)).then_some(&waits as &dyn Fn());
     if let Some(promoted) = job.promoted_speculative {
         deliver_promoted_speculative_turn(
             state,
@@ -560,7 +561,7 @@ fn execute_queued_turn(
             promoted,
             heard,
             speaker,
-            is_answered_live,
+            live,
             job.turn_id,
             job.vad_end_ms,
             job.stt_ms,
@@ -584,7 +585,7 @@ fn execute_queued_turn(
             &job.text,
             heard,
             speaker,
-            is_answered_live,
+            live,
             job.turn_id,
             job.vad_end_ms,
             job.stt_ms,
@@ -884,6 +885,51 @@ pub struct LiveTransportSlot {
     live_on: bool,
     live_transport: Option<Arc<dyn RealtimeTransport>>,
     live_cancel: TurnCancelToken,
+    waits: Arc<Mutex<Waits>>,
+}
+
+/// How long somebody waits for a live voice until they're told that nothing comes.
+const LIVE_ANSWERS: Duration = if cfg!(test) { Duration::from_millis(1_500) } else { super::thinks_with::MOST };
+
+/// What somebody asked a live voice and still waits for. Not every maker says that it has heard a question, so xdive's own ears start the clock, too.
+#[derive(Default)]
+struct Waits {
+    since: Option<Instant>,
+    /// When they began to speak last, and when they began what they've just finished saying.
+    began: Option<Instant>,
+    said: Option<Instant>,
+    /// When something came back last: an answer, or why there is none.
+    got: Option<Instant>,
+    told: Option<&'static str>,
+}
+
+impl Waits {
+    /// They speak again. Whatever they still wait for has all its time once more.
+    fn speaks(&mut self) {
+        let now = Some(Instant::now());
+        (self.began, self.since) = (now, self.since.and(now));
+    }
+
+    /// They've asked something, and nothing has come back since they began to.
+    fn asks(&mut self, began: Option<Instant>) {
+        if self.got.is_none() || self.got < began { self.since = Some(Instant::now()); }
+    }
+
+    fn gets(&mut self, told: Option<&'static str>) {
+        (self.since, self.got, self.told) = (None, Some(Instant::now()), told);
+    }
+
+    /// The same reason twice for one question is once too often.
+    fn is_told(&self, cause: &'static str) -> bool {
+        self.told == Some(cause) && self.since.is_none() && self.began < self.got
+    }
+}
+
+/// With the clock of every live voice they talk with.
+fn each_wait(streams: &PeerStreamsMap, mut then: impl FnMut(&mut Waits)) {
+    for slot in streams.lock().unwrap_or_else(|e| e.into_inner()).values() {
+        then(&mut slot.waits.lock().unwrap_or_else(|e| e.into_inner()));
+    }
 }
 
 impl Default for LiveTransportSlot {
@@ -898,6 +944,7 @@ impl LiveTransportSlot {
             live_on: false,
             live_transport: None,
             live_cancel: TurnCancelToken::new(),
+            waits: Arc::default(),
         }
     }
 
@@ -918,6 +965,7 @@ impl LiveTransportSlot {
         let prev = self.live_transport.replace(transport);
         self.live_cancel = cancel;
         self.live_on = true;
+        self.waits = Arc::default();
         prev
     }
 
@@ -998,10 +1046,13 @@ fn stop_all_peer_streams(
         .collect()
 }
 
-/// A live voice they talk with hears this and answers over its own connection. So nobody else has to, and nobody has missed it.
+/// A live voice they talk with hears this and answers over its own connection, or has just said why it can't. So nobody else has to answer, and nobody has
+/// missed it.
 fn a_live_voice_has_it(state: &DaemonState, mode: &str, streams: &PeerStreamsMap) -> bool {
+    let mut has_said_why = false;
+    each_wait(streams, |waits| has_said_why |= waits.told.is_some() && waits.got > waits.said);
     state.capture_mode(mode)["route_only_to_live_stream_capable"] == true
-        && all_live_peer_transports(streams).iter().any(|live| live.is_connected() && live.descriptor().effective_dialect() != "local_cascade_inproc")
+        && (has_said_why || all_live_peer_transports(streams).iter().any(|live| live.is_connected() && live.descriptor().effective_dialect() != "local_cascade_inproc"))
 }
 
 fn any_peer_stream_live(streams: &PeerStreamsMap) -> bool {
@@ -1682,6 +1733,7 @@ fn thought_is_over(
         send_envelope(tx, "live.activity", Some(&sess.session_id), started, json!({ "who": "user", "active": false }));
     }
     let said = sess.hands_free.as_mut().and_then(|hands| hands.said.take());
+    each_wait(&sess.peer_streams, |waits| waits.said = waits.began);
     spawn_audio_turn_worker(
         Arc::clone(state),
         sess.session_id.clone(),
@@ -1860,6 +1912,7 @@ fn handle_binary_frame(
         }
     }
     for ev in events {
+        if matches!(ev, VadEvent::Start { .. } | VadEvent::BargeIn { .. }) { each_wait(&sess.peer_streams, Waits::speaks); }
         match ev {
             VadEvent::Start { during_tts, .. } => {
                 if state.capture_mode(audio_cap.capture_mode())["wakes_the_voice"] == true {
@@ -2410,14 +2463,17 @@ fn handle_text_frame(
                     let cancel_ev = live_cancel;
                     let synthesize_only = sess.synthesize_only_tts;
                     let state_ev = Arc::clone(state);
+                    let waits_ev = Arc::clone(&sess.peer_streams.lock().unwrap_or_else(|e| e.into_inner())[&stream_key].waits);
+                    let who = state.voice_runtime().goes_to()["voice"].as_str().unwrap_or("this voice").to_string();
                     let _ = thread::Builder::new()
                         .name(format!("xdive-live-ev-{adapter_id}"))
                         .spawn(move || {
                             let mut out_seq = 0u64;
-                            let mut deadline: Option<Instant> = None;
+                            let waits = || waits_ev.lock().unwrap_or_else(|e| e.into_inner());
                             let explain = |cause| {
-                                let words = super::thinks_with::line(cause);
-                                let speak = super::fast_reply::show_reply(&state_ev, "xdive", "xdive", words, Some(cause));
+                                waits().gets(Some(cause));
+                                let words = super::thinks_with::line(cause).replace("{who}", &who);
+                                let speak = super::fast_reply::show_reply(&state_ev, "xdive", "xdive", &words, Some(cause));
                                 send_envelope(&tx_ev, "live.transcript", Some(&sid_ev), started,
                                     json!({"role":"agent", "text":words, "partial":false, "final":true}));
                                 if speak && !cancel_ev.is_cancelled() {
@@ -2425,35 +2481,37 @@ fn handle_text_frame(
                                     let cancel = cancel_ev.clone();
                                     let _ = thread::Builder::new().name("xdive-live-reminder".into()).spawn(move || {
                                         if !cancel.is_cancelled() {
-                                            state.say_aloud(words, None, None, synthesize_only);
+                                            state.say_aloud(&words, None, None, synthesize_only);
                                         }
                                     });
                                 }
                             };
+                            let is_waiting = || waits().since.is_some();
+                            // What they can do something about, they hear at once: until then this voice answers nothing. Anything else only when they wait.
+                            let refuses = |why: &str| match super::thinks_with::what_a_live_voice_needs(why) {
+                                Some(cause) => if !waits().is_told(cause) { explain(cause) },
+                                None => if is_waiting() { explain("live") },
+                            };
                             while !cancel_ev.is_cancelled() {
-                                // Wait only when the server has heard a question. Idle Live,
+                                // Wait only when a question was heard, by the server or by xdive. Idle Live,
                                 // an interruption and a tool call are not failed answers.
-                                let next = match deadline {
-                                    Some(until) => ev_rx.recv_timeout(until.saturating_duration_since(Instant::now())),
-                                    None => ev_rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-                                };
+                                let is_too_long = waits().since.is_some_and(|since| since.elapsed() >= LIVE_ANSWERS);
+                                if is_too_long { explain("slow"); }
+                                let next = ev_rx.recv_timeout(Duration::from_millis(100));
                                 if cancel_ev.is_cancelled() { break; }
                                 let ev = match next {
                                     Ok(ev) => ev,
-                                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                                        deadline = None;
-                                        explain("slow");
-                                        continue;
-                                    }
+                                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
                                     Err(mpsc::RecvTimeoutError::Disconnected) => {
-                                        if deadline.is_some() { explain("live"); }
+                                        if is_waiting() { explain("live"); }
                                         break;
                                     }
                                 };
                                 match ev {
                                     RealtimeEvent::TranscriptIn { text, is_final } => {
                                         if is_final && !text.trim().is_empty() {
-                                            deadline.get_or_insert_with(|| Instant::now() + super::thinks_with::MOST);
+                                            let mut waits = waits();
+                                            if waits.since.is_none() { let began = waits.began; waits.asks(began); }
                                         }
                                         send_envelope(
                                             &tx_ev,
@@ -2464,7 +2522,7 @@ fn handle_text_frame(
                                         );
                                     }
                                     RealtimeEvent::TranscriptOut { text, is_final } => {
-                                        if !text.trim().is_empty() { deadline = None; }
+                                        if !text.trim().is_empty() { waits().gets(None); }
                                         send_envelope(
                                             &tx_ev,
                                             "live.transcript",
@@ -2474,12 +2532,12 @@ fn handle_text_frame(
                                         );
                                     }
                                     RealtimeEvent::AudioOut { pcm16_le, sample_rate_hz } => {
-                                        if !pcm16_le.is_empty() { deadline = None; }
+                                        if !pcm16_le.is_empty() { waits().gets(None); }
                                         out_seq = out_seq.wrapping_add(1);
                                         tx_ev.push_audio_out(pcm16_le, sample_rate_hz, out_seq);
                                     }
                                     RealtimeEvent::UserActivity { active } => {
-                                        deadline = (!active).then(|| Instant::now() + super::thinks_with::MOST);
+                                        if active { waits().speaks(); } else { waits().since = Some(Instant::now()); }
                                         send_envelope(
                                             &tx_ev,
                                             "live.activity",
@@ -2489,7 +2547,9 @@ fn handle_text_frame(
                                         );
                                     }
                                     RealtimeEvent::Interrupted { source } => {
-                                        deadline = None;
+                                        let mut waits = waits();
+                                        (waits.since, waits.got) = (None, None);
+                                        drop(waits);
                                         tx_ev.bump_playback_gen();
                                         pool_ev.cancel_all(&source);
                                         send_envelope(
@@ -2506,7 +2566,7 @@ fn handle_text_frame(
                                         }
                                     }
                                     RealtimeEvent::ToolCall { call_id, name, args } => {
-                                        deadline = None;
+                                        waits().gets(None);
                                         let t_res = Arc::clone(&t_ev);
                                         let state_tool = Arc::clone(&state_ev);
                                         pool_ev.dispatch(
@@ -2531,13 +2591,11 @@ fn handle_text_frame(
                                         );
                                     }
                                     RealtimeEvent::TurnComplete => {
-                                        if deadline.take().is_some() { explain("empty"); }
+                                        if is_waiting() { explain("empty"); }
                                     }
-                                    RealtimeEvent::Error { .. } => {
-                                        if deadline.take().is_some() { explain("live"); }
-                                    }
-                                    RealtimeEvent::Closed { .. } => {
-                                        if deadline.is_some() { explain("live"); }
+                                    RealtimeEvent::Error { code, message, .. } => refuses(&format!("{code} {message}")),
+                                    RealtimeEvent::Closed { reason, .. } => {
+                                        refuses(&reason);
                                         break;
                                     }
                                     _ => {}
@@ -2596,6 +2654,7 @@ fn handle_text_frame(
             for transport in all_live_peer_transports(&sess.peer_streams) {
                 let _ = transport.cancel_response(msg_type);
             }
+            each_wait(&sess.peer_streams, |waits| waits.since = None);
             if msg_type == "live.stop" {
                 let stopped_transport = stop_peer_stream(&sess.peer_streams, &stream_key, "client_stop");
                 if let Some(transport) = stopped_transport {
@@ -3958,7 +4017,7 @@ fn deliver_promoted_speculative_turn(
     // As in `run_routed_reply`.
     heard: Option<(&str, u64)>,
     speaker: Option<&Speaker>,
-    is_answered_live: bool,
+    live: Option<&dyn Fn()>,
     turn_id: u64,
     vad_end_ms: u64,
     stt_ms: f64,
@@ -4091,7 +4150,7 @@ fn deliver_promoted_speculative_turn(
                 &promoted.fallback_text,
                 heard,
                 speaker,
-                is_answered_live,
+                live,
                 turn_id,
                 vad_end_ms,
                 stt_ms,
@@ -4120,7 +4179,7 @@ fn run_routed_reply(
     // What the app has not been told yet of it, and the utterance it belongs to.
     heard: Option<(&str, u64)>,
     speaker: Option<&Speaker>,
-    is_answered_live: bool,
+    live: Option<&dyn Fn()>,
     turn_id: u64,
     vad_end_ms: u64,
     stt_ms: f64,
@@ -4142,7 +4201,7 @@ fn run_routed_reply(
         let is_for_nobody = match decision.action.as_str() {
             "mute_mic" => false,
             "stay_quiet" => true,
-            _ => !is_answered_live && matches!(crate::voice::fast_reply::who_has_it(state, &decision, capture_mode), (who, None) if who.is_empty()),
+            _ => live.is_none() && matches!(crate::voice::fast_reply::who_has_it(state, &decision, capture_mode), (who, None) if who.is_empty()),
         };
         emit_user_final_transcript(tx, session_id, started, if is_for_nobody { "" } else { words }, utterance_epoch, turn_id, turn_event_id, speaker);
     }
@@ -4287,7 +4346,7 @@ fn run_routed_reply(
         synthesize_only_tts,
         Some(turn_event_id),
         speaker,
-        is_answered_live,
+        live,
         capture_mode,
         move |clause| {
             send_envelope(
@@ -4877,7 +4936,7 @@ mod tests {
                 phrase,
                 None,
                 None,
-                false,
+                None,
                 1,
                 0,
                 0.0,
@@ -4929,7 +4988,7 @@ mod tests {
             phrase,
             None,
             None,
-            false,
+            None,
             42,
             0,
             0.0,
@@ -5280,7 +5339,7 @@ mod tests {
             delivery,
             Some(("Check the localhost tab.", 7)),
             None,
-            false,
+            None,
             77,
             100,
             12.0,
@@ -5336,7 +5395,7 @@ mod tests {
             err_delivery,
             None,
             None,
-            false,
+            None,
             78,
             0,
             0.0,
@@ -5368,7 +5427,7 @@ mod tests {
             cancelled,
             Some(("Check the localhost tab.", 8)),
             None,
-            false,
+            None,
             79,
             0,
             0.0,
@@ -6738,8 +6797,134 @@ mod tests {
             (told.iter().map(|said| said["error"].clone()).collect::<Vec<_>>(), talk.sent("live.transcript").pop().unwrap()["text"].clone())
         };
         assert_eq!(says_it(&mut talk), (vec![], json!("How late is it?")), "the live voice has it, and their words stay on the screen");
+        let emma = talk.comes("Emma", "turn");
+        talk.chooses(&[&emma]);
+        assert_eq!(says_it(&mut talk), (vec![], json!("How late is it?")), "also when they had picked somebody who can't hear them this way");
         stop_all_peer_streams(&talk.sess.peer_streams, "test");
-        assert_eq!(says_it(&mut talk), (vec![json!("Nobody got that. No AI is here yet.")], json!("")), "now nobody has it, and they're told");
+        assert_eq!(says_it(&mut talk), (vec![json!("Nobody got that. Say a name, or click somebody.")], json!("")), "now nobody has it, and they're told");
+    }
+
+    /// A live voice whose maker says exactly what the test wants, and nothing by itself.
+    fn talks_with_a_maker() -> (Talk, mpsc::Sender<Value>) {
+        let (says, to_say) = mpsc::channel::<Value>();
+        let (url, _) = realtime::tests::start_mock_ws(move |mut socket, _| {
+            let mut hears = socket.try_clone().unwrap();
+            thread::spawn(move || while realtime::tests::server_read_client_frame(&mut hears).is_ok() {});
+            for event in to_say {
+                let _ = match event["closes"].as_str() {
+                    Some(why) => crate::ws::write_ws_frame(&mut socket, 8, &[&1011u16.to_be_bytes(), why.as_bytes()].concat()),
+                    None => crate::ws::write_ws_frame(&mut socket, 1, event.to_string().as_bytes()),
+                };
+            }
+        });
+        let mut talk = Talk::new("How late is it?");
+        let chosen = json!({ "kind": "voice_engine", "id": "chosen", "base_url": url, "installed": true, "wire_dialect": "openai_realtime_ws", "select": true });
+        talk.state.voice_runtime().register_custom_voice_engine(chosen.as_object().unwrap(), None).unwrap();
+        talk.gets("session.create", json!({}));
+        talk.wants("live_duplex");
+        talk.gets("live.start", json!({}));
+        assert_eq!(talk.sent("live.state")[0]["on"], true);
+        (talk, says)
+    }
+
+    /// They say it, xdive understands it, and nobody else has it.
+    fn asks_it(talk: &mut Talk) {
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        let told = talk.hands_on(talk.is_over().pop().unwrap());
+        assert!(told.is_empty(), "the live voice has it: {told:?}");
+    }
+
+    /// What the person reads instead of an answer within this time.
+    fn reads(talk: &Talk, within_ms: u64) -> Vec<String> {
+        thread::sleep(Duration::from_millis(within_ms));
+        talk.sent("live.transcript").iter().filter(|said| said["role"] == "agent").map(|said| said["text"].as_str().unwrap().to_string()).collect()
+    }
+
+    fn sound() -> Value {
+        json!({ "type": "response.output_audio.delta", "delta": realtime::ws_client::base64_encode(&[1u8; 960]) })
+    }
+
+    const NOTHING: [&str; 0] = [];
+
+    /// The connection is open, but the maker answers nothing and never says that it has heard them. They're told why, once for each question.
+    #[test]
+    fn nobody_waits_in_vain_for_a_live_voice() {
+        let (mut talk, maker) = talks_with_a_maker();
+        let slow = crate::voice::thinks_with::line("slow");
+        asks_it(&mut talk);
+        assert_eq!(reads(&talk, 1_000), NOTHING, "it still has time");
+        assert_eq!(reads(&talk, 1_000), [slow]);
+        assert_eq!(reads(&talk, 2_000), NOTHING, "once is enough");
+        // It says why, before xdive has understood them or after, and then it leaves for the same reason.
+        let no_credit = crate::voice::thinks_with::line("credit").replace("{who}", "this voice");
+        let why = json!({ "code": "insufficient_quota", "message": "You exceeded your current quota, please check your plan and billing details." });
+        asks_it(&mut talk);
+        maker.send(json!({ "type": "response.done", "response": { "status": "failed", "status_details": { "error": why } } })).unwrap();
+        assert_eq!(reads(&talk, 700), [no_credit.clone()], "not that it took too long");
+        talk.hears(1_000, LOUD);
+        maker.send(json!({ "type": "error", "error": why })).unwrap();
+        maker.send(json!({ "closes": why["message"] })).unwrap();
+        assert_eq!(reads(&talk, 700), [no_credit], "it answers nothing until then, so they hear it at once");
+        talk.hears(3_000, 0.0);
+        let told = talk.hands_on(talk.is_over().pop().unwrap());
+        assert!(told.is_empty(), "and nobody tells them something else about the same question: {told:?}");
+        assert_eq!(reads(&talk, 2_000), NOTHING);
+    }
+
+    /// It takes its time, and it does answer.
+    #[test]
+    fn a_slow_answer_of_a_live_voice_is_an_answer() {
+        let (mut talk, maker) = talks_with_a_maker();
+        asks_it(&mut talk);
+        assert_eq!(reads(&talk, 1_000), NOTHING);
+        maker.send(sound()).unwrap();
+        maker.send(json!({ "type": "response.done" })).unwrap();
+        assert_eq!(reads(&talk, 2_500), NOTHING);
+        asks_it(&mut talk);
+        assert_eq!(reads(&talk, 2_000), [crate::voice::thinks_with::line("slow")], "the next one gets none");
+    }
+
+    /// Some answer with sound and never say what they've heard, or say it afterwards. And they can be faster than xdive's own ears.
+    #[test]
+    fn a_live_voice_that_only_speaks_has_answered() {
+        let (mut talk, maker) = talks_with_a_maker();
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        maker.send(sound()).unwrap();
+        assert_eq!(reads(&talk, 300), NOTHING);
+        let thought = talk.is_over().pop().unwrap();
+        talk.hands_on(thought);
+        maker.send(json!({ "type": "conversation.item.input_audio_transcription.completed", "transcript": "How late is it?" })).unwrap();
+        assert_eq!(reads(&talk, 2_500), NOTHING, "it had answered already");
+        asks_it(&mut talk);
+        maker.send(sound()).unwrap();
+        assert_eq!(reads(&talk, 2_500), NOTHING);
+        asks_it(&mut talk);
+        assert_eq!(reads(&talk, 2_000), [crate::voice::thinks_with::line("slow")], "the next one gets none");
+    }
+
+    /// They go on speaking, or press stop. Nothing is left of the first wait.
+    #[test]
+    fn whoever_speaks_again_or_stops_a_live_voice_waits_anew() {
+        let (mut talk, maker) = talks_with_a_maker();
+        asks_it(&mut talk);
+        assert_eq!(reads(&talk, 1_000), NOTHING);
+        talk.hears(1_000, LOUD);
+        assert_eq!(reads(&talk, 900), NOTHING, "the first one would be over by now, and they're speaking");
+        talk.hears(3_000, 0.0);
+        let thought = talk.is_over().pop().unwrap();
+        talk.hands_on(thought);
+        assert_eq!(reads(&talk, 1_000), NOTHING);
+        assert_eq!(reads(&talk, 1_000), [crate::voice::thinks_with::line("slow")], "one for both");
+        assert_eq!(reads(&talk, 1_700), NOTHING);
+        for stop in ["tts.stop", "interrupt"] {
+            asks_it(&mut talk);
+            assert_eq!(reads(&talk, 500), NOTHING);
+            talk.gets(stop, json!({}));
+            assert_eq!(reads(&talk, 1_800), NOTHING, "{stop}");
+        }
+        drop(maker);
     }
 
     /// They talk to each other in the room, and the microphone is open.

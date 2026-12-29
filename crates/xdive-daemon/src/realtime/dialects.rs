@@ -366,6 +366,17 @@ impl DialectCodec for OpenAiRealtimeDialect {
                     source: "server".to_string(),
                 }]
             }
+            // It has heard them and can't answer. Its maker says why, for example that the account has no credit.
+            "response.done" if v["response"]["status"] == "failed" => {
+                state.should_emit_turn_complete();
+                let why = &v["response"]["status_details"]["error"];
+                vec![RealtimeEvent::Error {
+                    code: why["code"].as_str().or(why["type"].as_str()).unwrap_or("E_UPSTREAM").to_string(),
+                    message: why["message"].as_str().unwrap_or("upstream error").to_string(),
+                    retryable: false,
+                    fatal: false,
+                }]
+            }
             "response.done" => {
                 if state.should_emit_turn_complete() {
                     let mut events = Vec::new();
