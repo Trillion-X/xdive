@@ -200,14 +200,7 @@ impl DialectCodec for OpenAiRealtimeDialect {
         };
         let tool_defs: Vec<Value> = tools
             .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters,
-                })
-            })
+            .map(|t| crate::shared_tools::format_live_tool_spec_for_dialect(t, desc))
             .collect();
         let mut session = json!({
             "instructions": system_prompt,
@@ -523,21 +516,9 @@ impl DialectCodec for GeminiBidiDialect {
         resume_handle: Option<&str>,
     ) -> Value {
         let model = desc.model_name();
-        let behavior = desc
-            .tool_policy
-            .declaration_behavior
-            .as_deref()
-            .unwrap_or("NON_BLOCKING");
         let decls: Vec<Value> = tools
             .iter()
-            .map(|t| {
-                json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters,
-                    "behavior": t.behavior.as_deref().unwrap_or(behavior),
-                })
-            })
+            .map(|t| crate::shared_tools::format_live_tool_spec_for_dialect(t, desc))
             .collect();
         let mut setup = json!({
             "model": if model.starts_with("models/") { model } else { format!("models/{model}") },
@@ -804,21 +785,9 @@ impl DialectCodec for GeminiInteractionsDialect {
         } else {
             desc.session_policy.setup_event_type.as_str()
         };
-        let behavior = desc
-            .tool_policy
-            .declaration_behavior
-            .as_deref()
-            .unwrap_or("NON_BLOCKING");
         let tool_defs: Vec<Value> = tools
             .iter()
-            .map(|t| {
-                json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters,
-                    "behavior": t.behavior.as_deref().unwrap_or(behavior),
-                })
-            })
+            .map(|t| crate::shared_tools::format_live_tool_spec_for_dialect(t, desc))
             .collect();
         json!({
             "type": ev,
@@ -1739,14 +1708,7 @@ impl DialectCodec for OpenAiLiveSessionsDialect {
         };
         let tool_defs: Vec<Value> = tools
             .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters,
-                })
-            })
+            .map(|t| crate::shared_tools::format_live_tool_spec_for_dialect(t, desc))
             .collect();
         let mut session = json!({
             "modalities": ["audio", "text"],
@@ -2004,7 +1966,7 @@ pub struct ToolWorkerPool {
     denial_epoch: Arc<AtomicU64>,
     dedup: Arc<ToolCallDedup>,
     active_tokens: Arc<Mutex<HashMap<String, TurnCancelToken>>>,
-    mutating_tools: Vec<String>,
+    mutating_tools: Arc<Mutex<Vec<String>>>,
     root_cancel: TurnCancelToken,
 }
 
@@ -2022,8 +1984,14 @@ impl ToolWorkerPool {
             denial_epoch: Arc::new(AtomicU64::new(0)),
             dedup: Arc::new(ToolCallDedup::new(dedup_cap)),
             active_tokens: Arc::new(Mutex::new(HashMap::new())),
-            mutating_tools,
+            mutating_tools: Arc::new(Mutex::new(mutating_tools)),
             root_cancel,
+        }
+    }
+
+    pub fn set_mutating_tools(&self, mutating_tools: Vec<String>) {
+        if let Ok(mut g) = self.mutating_tools.lock() {
+            *g = mutating_tools;
         }
     }
 
@@ -2085,7 +2053,11 @@ impl ToolWorkerPool {
             return;
         }
 
-        let is_mutating = self.mutating_tools.iter().any(|m| m == &name);
+        let is_mutating = self
+            .mutating_tools
+            .lock()
+            .map(|g| g.iter().any(|m| m == &name))
+            .unwrap_or(false);
         let my_epoch = self.denial_epoch.load(Ordering::Acquire);
         let mutating_ticket = if is_mutating {
             Some(self.mutating_fifo.take_ticket())

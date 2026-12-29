@@ -39,11 +39,7 @@
         "non_blocking_default": true,
         "supports_tool_cancel": true,
         "max_concurrent_tools": 8,
-        "idempotency_cache_size": 128,
-        "mutating_tools": [
-          "act",
-          "draw"
-        ]
+        "idempotency_cache_size": 128
       },
       "backpressure": {
         "control_queue_cap": 256,
@@ -151,11 +147,7 @@
         "declaration_behavior": "NON_BLOCKING",
         "supports_tool_cancel": false,
         "max_concurrent_tools": 8,
-        "idempotency_cache_size": 128,
-        "mutating_tools": [
-          "act",
-          "draw"
-        ]
+        "idempotency_cache_size": 128
       },
       "backpressure": {
         "control_queue_cap": 256,
@@ -233,11 +225,7 @@
         "declaration_behavior": "NON_BLOCKING",
         "supports_tool_cancel": true,
         "max_concurrent_tools": 8,
-        "idempotency_cache_size": 128,
-        "mutating_tools": [
-          "act",
-          "draw"
-        ]
+        "idempotency_cache_size": 128
       },
       "backpressure": {
         "control_queue_cap": 256,
@@ -301,11 +289,7 @@
         "non_blocking_default": true,
         "supports_tool_cancel": false,
         "max_concurrent_tools": 8,
-        "idempotency_cache_size": 128,
-        "mutating_tools": [
-          "act",
-          "draw"
-        ]
+        "idempotency_cache_size": 128
       },
       "backpressure": {
         "control_queue_cap": 256,
@@ -463,7 +447,10 @@
       "session_policy": {
         "setup_event_type": "session.update",
         "delegation_default": "client",
-        "delegation_modes": ["client", "responses"],
+        "delegation_modes": [
+          "client",
+          "responses"
+        ],
         "speech_eagerness_default": "medium",
         "supports_text_turns": true,
         "emits_server_interrupted": true,

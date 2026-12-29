@@ -624,18 +624,13 @@ pub fn tool_definitions() -> Vec<Value> {
 }
 
 fn definitions_for(we_run_it: bool) -> Vec<Value> {
-    let mut entries: Vec<_> = tools_for(we_run_it).collect();
-    entries.sort_by(|a, b| a.id.cmp(&b.id));
-    entries
-        .into_iter()
-        .map(|t| {
-            json!({
-                "name": t.id,
-                "description": t.description,
-                "inputSchema": t.input_schema,
-            })
-        })
-        .collect()
+    let fmt = crate::shared_tools::wire_format_by_name("mcp_jsonrpc");
+    let caller = crate::shared_tools::ToolCaller {
+        we_run_it,
+        ..crate::shared_tools::ToolCaller::default()
+    };
+    crate::shared_tools::format_tools(crate::shared_tools::catalog(), &fmt, &caller, None)
+        .wire_tools
 }
 
 #[cfg(test)]

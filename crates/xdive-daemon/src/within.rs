@@ -1,7 +1,8 @@
 //! An AI that lives in here, a live voice or the quick half of a chat, comes through the same door as every other AI. So it has
 //! the same tools with the same words, may do what the person lets an AI do, and goes by the name of the chat it talks for.
 
-use crate::mcp_stdio::{dispatch_tool_call, handle_jsonrpc_message, McpSessionContext, McpStdioConfig};
+use crate::mcp_stdio::{handle_jsonrpc_message, McpSessionContext, McpStdioConfig};
+use crate::shared_tools::{run_tool, ToolCaller, ToolRunOutcome};
 use crate::state::DaemonState;
 use serde_json::{json, Map, Value};
 use std::sync::{Arc, Weak};
@@ -16,6 +17,7 @@ pub(crate) fn is_one(client: &str) -> bool {
 
 pub(crate) struct Within {
     state: Weak<DaemonState>,
+    actor_key: String,
     door: McpSessionContext,
 }
 
@@ -34,7 +36,19 @@ impl Within {
             hold_present: false,
             where_map: json!({}),
         });
-        Self { state: Arc::downgrade(state), door }
+        Self { state: Arc::downgrade(state), actor_key: key.to_string(), door }
+    }
+
+    pub(crate) fn caller(&self) -> ToolCaller {
+        ToolCaller {
+            client_id: Some(self.door.config.client_id.clone()),
+            actor_key: Some(self.actor_key.clone()),
+            kind: self.door.client_kind.clone().or_else(|| Some("within".to_string())),
+            we_run_it: false,
+            turn_epoch: None,
+            allowed_tool_globs: None,
+            denied_tool_globs: Vec::new(),
+        }
     }
 
     /// A message as any program sends it that speaks MCP.
@@ -42,11 +56,41 @@ impl Within {
         handle_jsonrpc_message(message, &mut self.door.clone())
     }
 
+    pub(crate) fn run_outcome_with_epoch(
+        &self,
+        tool: &str,
+        asks: &Value,
+        turn_epoch: Option<u64>,
+    ) -> ToolRunOutcome {
+        let Some(state) = self.state.upgrade() else {
+            return ToolRunOutcome {
+                tool_name: tool.to_string(),
+                ok: false,
+                is_error: true,
+                is_policy_denial: false,
+                parts: vec![crate::shared_tools::ContentPart::Text(
+                    "xDive stopped before this tool could run.".to_string(),
+                )],
+                raw_value: json!({ "ok": false, "error": "service_stopped" }),
+                coerce_us: 0,
+                run_ms: 0,
+            };
+        };
+        let mut caller = self.caller();
+        caller.turn_epoch = turn_epoch;
+        state.touch_client(&self.door.config.client_id, caller.kind.as_deref(), None);
+        run_tool(&state, &caller, tool, asks)
+    }
+
+    /// Run any tool through the shared in-process gate, preserving structured text/image parts and denial status.
+    pub(crate) fn run_outcome(&self, tool: &str, asks: &Value) -> ToolRunOutcome {
+        self.run_outcome_with_epoch(tool, asks, None)
+    }
+
     /// One tool, for a voice that has a wire of its own. What comes back is in words, and says whether it worked.
     pub(crate) fn does(&self, tool: &str, asks: &Map<String, Value>) -> (String, bool) {
-        let said = dispatch_tool_call(&self.door, tool, asks);
-        let words: Vec<&str> = said["content"].as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).collect();
-        (words.join("\n"), said["isError"] != true)
+        let outcome = self.run_outcome(tool, &Value::Object(asks.clone()));
+        (outcome.joined_text(), outcome.ok)
     }
 }
 

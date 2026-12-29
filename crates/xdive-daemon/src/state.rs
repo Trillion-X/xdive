@@ -8580,7 +8580,17 @@ impl DaemonState {
                                 // A separately started session may still use its explicitly supplied address.
                                 let manual_url = local_session && !is_xdive_partner && std::env::var("XDIVE_LOCAL_LLM_URL").is_ok_and(|url| !url.trim().is_empty());
                                 let choice = (local_session && !manual_url).then(|| crate::voice::thinks_with::chosen_now(&voice_bg));
-                                let scoped_local_env = local_session.then(|| DaemonState::local_session_child_env_for(choice.as_ref(), &local_url, &data_dir_bg));
+                                let scoped_local_env = local_session.then(|| {
+                                    let mut envs = DaemonState::local_session_child_env_for(choice.as_ref(), &local_url, &data_dir_bg);
+                                    if let Some(owner) = service_bg.owner() {
+                                        envs.push(("XDIVE_CONTROL_SOCKET".into(), owner.socket_path().to_string_lossy().into_owned()));
+                                        if let Some(ref token) = owner.config().token {
+                                            envs.push(("XDIVE_CONTROL_TOKEN".into(), token.clone()));
+                                        }
+                                        envs.push(("XDIVE_CLIENT_ID".into(), format!("mcp_local_{}", &crate::state::sha256_hex(key_bg.as_bytes())[..12])));
+                                    }
+                                    envs
+                                });
                                 let asks = local_session.then(|| service_bg.owner().map_or_else(
                                     || crate::voice::thinks_with::asks_its_own_session(choice.as_ref(), crate::voice::thinks_with::HOW_IT_TALKS, &w, None),
                                     |state| state.asks_its_own_session(choice.as_ref(), &w, active_epoch),

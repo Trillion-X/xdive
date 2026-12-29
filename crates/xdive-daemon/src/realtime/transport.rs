@@ -104,6 +104,8 @@ pub struct LiveToolSpec {
     pub behavior: Option<String>,
     #[serde(default)]
     pub mutates_ui: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_declaration: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -398,7 +400,7 @@ fn default_dedup_cap() -> usize {
     128
 }
 fn default_mutating_tools() -> Vec<String> {
-    vec!["act".to_string(), "draw".to_string()]
+    crate::shared_tools::default_mutating_tool_names()
 }
 
 impl Default for ToolPolicy {
@@ -573,6 +575,8 @@ pub struct TransportAdapterDescriptor {
     pub video_policy: VideoPolicy,
     #[serde(default)]
     pub tool_policy: ToolPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_format: Option<crate::shared_tools::WireToolFormat>,
     #[serde(default)]
     pub backpressure: BackpressurePolicy,
     #[serde(default)]
@@ -795,6 +799,7 @@ impl TransportCatalog {
                 session_policy: SessionPolicy::default(),
                 video_policy: VideoPolicy::default(),
                 tool_policy: ToolPolicy::default(),
+                tool_format: None,
                 backpressure: BackpressurePolicy::default(),
                 circuit_breaker: CircuitBreakerConfig::default(),
                 pricing: PricingConfig::default(),

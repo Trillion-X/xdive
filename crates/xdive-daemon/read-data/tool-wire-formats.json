@@ -1,0 +1,128 @@
+{
+  "_what": "Declarative wire-format rules for formatting the shared tool catalog across every transport without per-model tool lists in code.",
+  "version": 1,
+  "default_format": "mcp_jsonrpc",
+  "dialect_defaults": {
+    "openai_realtime_ws": "openai_realtime",
+    "openai_live_sessions_v1": "openai_realtime",
+    "gemini_bidi_ws": "gemini_bidi",
+    "gemini_interactions_ws": "gemini_interactions",
+    "local_cascade_inproc": "openai_chat"
+  },
+  "formats": {
+    "mcp_jsonrpc": {
+      "wire_format": "mcp_jsonrpc",
+      "envelope": "mcp_jsonrpc",
+      "result_shape": "mcp_content",
+      "include_annotations": true,
+      "strict_flag": false,
+      "supports_tool_result_images": true,
+      "schema_lowering": {
+        "flatten_type_arrays": false,
+        "flatten_any_of": false,
+        "strip_additional_properties": false,
+        "strict_all_required": false,
+        "max_enum_budget_chars": null,
+        "coerce_stringified_scalars": false
+      }
+    },
+    "openai_realtime": {
+      "wire_format": "openai_realtime",
+      "envelope": "flat_function",
+      "result_shape": "json_object",
+      "include_annotations": false,
+      "strict_flag": false,
+      "supports_tool_result_images": false,
+      "schema_lowering": {
+        "flatten_type_arrays": false,
+        "flatten_any_of": false,
+        "strip_additional_properties": false,
+        "strict_all_required": false,
+        "max_enum_budget_chars": null,
+        "coerce_stringified_scalars": true
+      }
+    },
+    "openai_realtime_strict": {
+      "wire_format": "openai_realtime_strict",
+      "envelope": "flat_function",
+      "result_shape": "json_object",
+      "include_annotations": false,
+      "strict_flag": true,
+      "supports_tool_result_images": false,
+      "schema_lowering": {
+        "flatten_type_arrays": false,
+        "flatten_any_of": true,
+        "strip_additional_properties": false,
+        "strict_all_required": true,
+        "max_enum_budget_chars": null,
+        "coerce_stringified_scalars": true
+      }
+    },
+    "openai_chat": {
+      "wire_format": "openai_chat",
+      "envelope": "nested_function",
+      "result_shape": "chat_tool_message",
+      "include_annotations": false,
+      "strict_flag": false,
+      "supports_tool_result_images": true,
+      "schema_lowering": {
+        "flatten_type_arrays": false,
+        "flatten_any_of": false,
+        "strip_additional_properties": false,
+        "strict_all_required": false,
+        "max_enum_budget_chars": null,
+        "coerce_stringified_scalars": true
+      }
+    },
+    "gemini_bidi": {
+      "wire_format": "gemini_bidi",
+      "envelope": "declaration",
+      "result_shape": "json_object",
+      "include_annotations": false,
+      "strict_flag": false,
+      "default_behavior": "NON_BLOCKING",
+      "supports_tool_result_images": false,
+      "schema_lowering": {
+        "flatten_type_arrays": true,
+        "flatten_any_of": true,
+        "strip_additional_properties": true,
+        "strict_all_required": false,
+        "max_enum_budget_chars": 4096,
+        "coerce_stringified_scalars": true
+      }
+    },
+    "gemini_interactions": {
+      "wire_format": "gemini_interactions",
+      "envelope": "declaration",
+      "result_shape": "json_object",
+      "include_annotations": false,
+      "strict_flag": false,
+      "default_behavior": "NON_BLOCKING",
+      "supports_tool_result_images": false,
+      "schema_lowering": {
+        "flatten_type_arrays": true,
+        "flatten_any_of": true,
+        "strip_additional_properties": true,
+        "strict_all_required": false,
+        "max_enum_budget_chars": 4096,
+        "coerce_stringified_scalars": true
+      }
+    },
+    "compact_json_action": {
+      "wire_format": "compact_json_action",
+      "envelope": "compact_action",
+      "result_shape": "json_object",
+      "include_annotations": false,
+      "strict_flag": false,
+      "supports_tool_result_images": false,
+      "schema_lowering": {
+        "flatten_type_arrays": true,
+        "flatten_any_of": true,
+        "strip_additional_properties": true,
+        "strict_all_required": false,
+        "max_enum_budget_chars": 1024,
+        "coerce_stringified_scalars": true
+      }
+    }
+  }
+}

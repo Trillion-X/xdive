@@ -15,8 +15,10 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use xdive_daemon::endpoint_cfg::{simple_json_request, NoAnswer};
+use std::time::{SystemTime, UNIX_EPOCH};
+use xdive_daemon::shared_tools::{
+    run_chat_completions_turn_with_tools, wire_format_by_name, ChatTurnError,
+};
 
 fn now_epoch_ms() -> u128 {
     SystemTime::now()
@@ -93,31 +95,29 @@ struct NoReply {
 }
 
 impl NoReply {
-    fn broken(message: String) -> Self {
-        Self { message, why: "broke", status: None }
+    fn from_chat_err(err: ChatTurnError) -> Self {
+        Self {
+            message: err.message,
+            why: err.why,
+            status: err.status,
+        }
     }
 
     fn refuses_the_picture(&self) -> bool {
-        self.status.is_some_and(|status| xdive_daemon::voice::thinks_with::refuses_the_picture(status, &self.message))
+        self.status.is_some_and(|status| {
+            xdive_daemon::voice::thinks_with::refuses_the_picture(status, &self.message)
+        })
     }
 }
 
-/// Some servers send back what they were asked. A picture of somebody's screen is nothing for a log.
-fn without_pictures(said: &str) -> String {
-    let is_picture = |c: char| c.is_ascii_alphanumeric() || "/\\+=:;,".contains(c);
-    let mut parts = said.split("data:image");
-    let first = parts.next().unwrap_or_default().to_string();
-    parts.fold(first, |kept, part| kept + "(the picture)" + part.trim_start_matches(is_picture))
-}
-
-fn try_local_openai_chat(endpoint_url: &str, model: &str, messages: &[Value]) -> Result<String, NoReply> {
-    let body = serde_json::to_string(&json!({
-        "model": model,
-        "messages": messages,
-        "stream": false,
-    }))
-    .map_err(|e| NoReply::broken(format!("failed to serialize chat request: {e}")))?;
-
+fn try_local_openai_chat(
+    endpoint_url: &str,
+    model: &str,
+    messages: &[Value],
+    socket_path: Option<&Path>,
+    socket_token: Option<&str>,
+    client_id: &str,
+) -> Result<String, NoReply> {
     let mut owned_headers: Vec<(String, String)> = Vec::new();
     if let Ok(raw_headers) = env::var("XDIVE_LOCAL_LLM_HEADERS_JSON") {
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw_headers) {
@@ -134,44 +134,20 @@ fn try_local_openai_chat(endpoint_url: &str, model: &str, messages: &[Value]) ->
             owned_headers.push(("Authorization".to_string(), format!("Bearer {trimmed}")));
         }
     }
-    let header_refs: Vec<(&str, &str)> = owned_headers
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-
-    let (status_code, body_str) = simple_json_request(
-        endpoint_url.trim(),
-        "POST",
-        &body,
-        &header_refs,
-        Duration::from_secs(60),
+    let mut msgs = messages.to_vec();
+    let wire_fmt = wire_format_by_name("openai_chat");
+    run_chat_completions_turn_with_tools(
+        endpoint_url,
+        model,
+        &owned_headers,
+        &mut msgs,
+        socket_path,
+        socket_token,
+        client_id,
+        &wire_fmt,
+        8,
     )
-    .map_err(|err| NoReply {
-        why: match err { NoAnswer::NotThere(_) => "not_there", NoAnswer::TooSlow => "too_slow", NoAnswer::Broke(_) => "broke" },
-        message: format!("{err:?}"),
-        status: None,
-    })?;
-
-    if !(200..300).contains(&status_code) {
-        let error: Value = serde_json::from_str(&body_str).unwrap_or_default();
-        let why = match (error["error"]["type"].as_str(), error["error"]["code"].as_str()) {
-            (Some("xdive_local_model"), Some("missing")) => "missing",
-            (Some("xdive_local_model"), Some("load")) => "load",
-            (Some("xdive_local_model"), Some("local_answer")) => "local_answer",
-            (Some("xdive_local_model"), Some("empty")) => "empty",
-            _ => "refused",
-        };
-        return Err(NoReply { message: format!("local LLM HTTP {status_code}: {}", without_pictures(body_str.trim())), why, status: Some(status_code) });
-    }
-    let parsed: Value = serde_json::from_str(body_str.trim())
-        .map_err(|e| NoReply::broken(format!("invalid JSON from local LLM server: {e}")))?;
-    parsed
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .ok_or_else(|| NoReply { message: "local LLM response missing choices[0].message.content".to_string(), why: "empty", status: None })
+    .map_err(NoReply::from_chat_err)
 }
 
 fn main() {
@@ -179,6 +155,7 @@ fn main() {
     let mut session_arg: Option<String> = None;
     let mut title_arg: Option<String> = None;
     let mut dir_arg: Option<String> = None;
+    let mut socket_arg: Option<String> = None;
     let mut force_new = false;
 
     let mut i = 0;
@@ -199,6 +176,12 @@ fn main() {
             "--sessions-dir" => {
                 if i + 1 < args.len() {
                     dir_arg = Some(args[i + 1].clone());
+                    i += 1;
+                }
+            }
+            "--socket" => {
+                if i + 1 < args.len() {
+                    socket_arg = Some(args[i + 1].clone());
                     i += 1;
                 }
             }
@@ -296,10 +279,43 @@ fn main() {
         }
         all
     };
-    let mut answered = try_local_openai_chat(&llm_url, &model, &question(&asks["picture"]));
+    let control_socket: Option<PathBuf> = socket_arg
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            env::var("XDIVE_CONTROL_SOCKET")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .map(PathBuf::from);
+    let control_token = env::var("XDIVE_CONTROL_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let client_id = env::var("XDIVE_CLIENT_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("mcp_local_{}", session_id));
+
+    let mut answered = try_local_openai_chat(
+        &llm_url,
+        &model,
+        &question(&asks["picture"]),
+        control_socket.as_deref(),
+        control_token.as_deref(),
+        &client_id,
+    );
     let refused_picture = asks["picture"].is_object() && answered.as_ref().is_err_and(NoReply::refuses_the_picture);
     if refused_picture {
-        answered = try_local_openai_chat(&llm_url, &model, &question(&Value::Null));
+        answered = try_local_openai_chat(
+            &llm_url,
+            &model,
+            &question(&Value::Null),
+            control_socket.as_deref(),
+            control_token.as_deref(),
+            &client_id,
+        );
     }
     let reply = match answered {
         Ok(text) => text,

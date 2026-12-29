@@ -1586,6 +1586,68 @@ fn dispatch_op_inner(
                 "spawned": spawned,
             }))
         }
+        "tool_catalog" => {
+            let wire_name = req
+                .get("wire_format")
+                .and_then(Value::as_str)
+                .unwrap_or("mcp_jsonrpc");
+            let wire_fmt = crate::shared_tools::wire_format_by_name(wire_name);
+            let caller = crate::shared_tools::ToolCaller {
+                client_id: client.map(String::from),
+                actor_key: req.get("actor_id").and_then(Value::as_str).map(String::from),
+                kind: kind.map(String::from),
+                we_run_it: req.get("we_run_it").and_then(Value::as_bool).unwrap_or(false),
+                turn_epoch: req.get("turn_epoch").and_then(Value::as_u64),
+                allowed_tool_globs: None,
+                denied_tool_globs: Vec::new(),
+            };
+            let formatted = crate::shared_tools::format_tools(
+                crate::shared_tools::catalog(),
+                &wire_fmt,
+                &caller,
+                req.get("preamble").and_then(Value::as_str),
+            );
+            Ok(json!({
+                "ok": true,
+                "wire_format": wire_fmt.wire_format,
+                "tools": formatted.wire_tools,
+                "instructions": formatted.shared_instructions,
+                "mutating_tools": formatted.mutating_tool_names,
+                "progressive_discovery_active": formatted.progressive_discovery_active,
+                "total_permitted_tools": formatted.total_permitted_tools,
+                "inline_tools_count": formatted.inline_tools_count,
+                "format_us": formatted.format_us,
+                "wire_schema_bytes": formatted.wire_schema_bytes,
+            }))
+        }
+        "tool_exec" => {
+            let tool_name = req
+                .get("tool")
+                .or_else(|| req.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| DaemonError::BadRequest("missing tool name".to_string()))?;
+            let raw_args = req
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Map::new()));
+            let wire_name = req
+                .get("wire_format")
+                .and_then(Value::as_str)
+                .unwrap_or("mcp_jsonrpc");
+            let caller = crate::shared_tools::ToolCaller {
+                client_id: client.map(String::from),
+                actor_key: req.get("actor_id").and_then(Value::as_str).map(String::from),
+                kind: kind.map(String::from),
+                we_run_it: req.get("we_run_it").and_then(Value::as_bool).unwrap_or(false),
+                turn_epoch: req.get("turn_epoch").and_then(Value::as_u64),
+                allowed_tool_globs: None,
+                denied_tool_globs: Vec::new(),
+            };
+            let outcome = crate::shared_tools::run_tool(state, &caller, tool_name, &raw_args);
+            Ok(crate::shared_tools::format_tool_result(&outcome, wire_name))
+        }
         op if op.starts_with("moments_") || op.starts_with("moment:") => crate::moments::op(state, op, req, client),
         "" => Err(DaemonError::BadRequest("missing op".to_string())),
         other => {

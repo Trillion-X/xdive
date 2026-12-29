@@ -19,12 +19,29 @@
       "description": "For Claude Code's permission prompts only. Ask the person whether this one tool call may go ahead.",
       "inputSchema": {
         "type": "object",
-        "required": ["tool_name", "input", "tool_use_id"],
+        "required": [
+          "tool_name",
+          "input",
+          "tool_use_id"
+        ],
         "properties": {
-          "tool_name": { "type": "string", "description": "The tool Claude Code wants to use." },
-          "input": { "type": "object", "description": "Everything Claude Code would give the tool, unchanged." },
-          "tool_use_id": { "type": "string", "description": "The ID Claude Code gave this call." }
+          "tool_name": {
+            "type": "string",
+            "description": "The tool Claude Code wants to use."
+          },
+          "input": {
+            "type": "object",
+            "description": "Everything Claude Code would give the tool, unchanged."
+          },
+          "tool_use_id": {
+            "type": "string",
+            "description": "The ID Claude Code gave this call."
+          }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -67,7 +84,13 @@
             "description": "Seconds to wait for a change, from 0 to 60. 10 without it."
           }
         }
-      }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      },
+      "inline_priority": 10,
+      "returns_media": true
     },
     {
       "id": "xdive_act",
@@ -92,7 +115,12 @@
             "description": "One line for each step, like [\"click \\\"Search\\\"\", \"type \\\"hello\\\"\", \"press return\"]."
           }
         }
-      }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "inline_priority": 20
     },
     {
       "id": "xdive_mark",
@@ -186,7 +214,12 @@
             "description": "true takes all your marks away. An id like \"m3\" takes away that one."
           }
         }
-      }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
+      "inline_priority": 30
     },
     {
       "id": "xdive_cursor",
@@ -272,7 +305,12 @@
             "description": "A motion it makes now, once, like \"wave\" or \"cheer\"."
           }
         }
-      }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
+      "inline_priority": 50
     },
     {
       "id": "xdive_elements",
@@ -299,7 +337,12 @@
             "description": "Only this app, by name, like \"Safari\"."
           }
         }
-      }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      },
+      "inline_priority": 40
     },
     {
       "id": "xdive_mode",
@@ -320,6 +363,10 @@
             "description": "The mode to change to. Leave it out to only see which one it is."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -331,7 +378,12 @@
       "inputSchema": {
         "type": "object",
         "properties": {}
-      }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
+      "inline_priority": 60
     },
     {
       "id": "xdive_show",
@@ -341,7 +393,9 @@
       "description": "Puts the page you made right on the person's drawing. They can use it there. What you drew on that spot goes away when it comes. Call again with a new version and it stays where they put it. Your pictures of the screen leave it out. Give a page and its files a folder of their own. If you can't write files, give the page itself as HTML, name the pictures you got in it by their full paths, and they come along.",
       "inputSchema": {
         "type": "object",
-        "required": ["page"],
+        "required": [
+          "page"
+        ],
         "properties": {
           "page": {
             "type": "string",
@@ -356,7 +410,12 @@
             "description": "A few words for the page."
           }
         }
-      }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
+      "inline_priority": 80
     },
     {
       "id": "xdive_say",
@@ -391,7 +450,12 @@
             "description": "Set to true to make the audio without playing it out loud."
           }
         }
-      }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
+      "inline_priority": 70
     },
     {
       "id": "xdive_listen",
@@ -411,6 +475,10 @@
             "description": "Whose words to take, by name. Leave it out for your own."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
       }
     },
     {
@@ -425,7 +493,12 @@
       "inputSchema": {
         "type": "object",
         "properties": {}
-      }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      },
+      "inline_priority": 90
     },
     {
       "id": "xdive_change_ai",
@@ -448,6 +521,10 @@
             "description": "Like flat-cool-animals/fox or emoji/🦊. Just fox is enough too. \"\" takes it back."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -477,6 +554,10 @@
             "description": "How it is sent. Leave it out for plain text."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -508,6 +589,10 @@
             "description": "To list only some: \"pending\" for open ones, \"resolved\" for answered ones."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
       }
     },
     {
@@ -518,6 +603,10 @@
       "inputSchema": {
         "type": "object",
         "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -528,6 +617,10 @@
       "inputSchema": {
         "type": "object",
         "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
       }
     },
     {
@@ -538,6 +631,10 @@
       "inputSchema": {
         "type": "object",
         "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
       }
     },
     {
@@ -569,6 +666,10 @@
             "description": "Its height in pixels. 900 without it."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -596,6 +697,10 @@
             "description": "What they may do: view, draw or control. draw without it."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -631,6 +736,10 @@
             "description": "How far down, from 0 at the top to 1 at the bottom."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -668,6 +777,10 @@
             "description": "The permissions one by one, like view. Instead of preset."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -687,6 +800,10 @@
             "description": "Take out only this one. Leave it out to end the whole permission."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
       }
     },
     {
@@ -705,6 +822,10 @@
             "description": "The permission, as xdive_share_list shows it."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
       }
     },
     {
@@ -715,6 +836,10 @@
       "inputSchema": {
         "type": "object",
         "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
       }
     },
     {
@@ -730,6 +855,10 @@
             "description": "Whose room, by name or id. Leave it out to see all."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
       }
     },
     {
@@ -752,6 +881,10 @@
             "description": "open, knock, dnd or lock."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
       }
     },
     {
@@ -778,6 +911,10 @@
             "description": "A few words they see with it."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -805,6 +942,10 @@
             "description": "What they may do then. view_draw without it."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -839,6 +980,10 @@
             "description": "Where to try first. screen_layer puts it on their screen."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -862,6 +1007,10 @@
             "description": "true leaves out what was received already."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
       }
     },
     {
@@ -884,6 +1033,10 @@
             "description": "Who received it. Leave it out for yourself."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -902,6 +1055,10 @@
             "description": "What happened, in plain words, like \"Build failed\"."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -960,6 +1117,10 @@
             "description": "The questions. Each has a name, a kind (predicate, choice or score) and instructions."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -986,6 +1147,10 @@
             "description": "app shows only its window, screen the whole screen. app without it, when you name one."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -1030,6 +1195,10 @@
             "description": "Its height in pixels. 800 without it."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
       }
     },
     {
@@ -1083,12 +1252,16 @@
                 },
                 "also": {
                   "type": "array",
-                  "items": { "type": "string" },
+                  "items": {
+                    "type": "string"
+                  },
                   "description": "Show these AIs here too. They keep their other places."
                 },
                 "remove": {
                   "type": "array",
-                  "items": { "type": "string" },
+                  "items": {
+                    "type": "string"
+                  },
                   "description": "Take these AIs out of just this group. An AI with no other place goes back to the top level."
                 },
                 "colour": {
@@ -1134,6 +1307,10 @@
             "description": "true takes back what you did last. Send it alone."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -1205,6 +1382,10 @@
             "description": "The id of one of your own tours, to take it away."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -1291,6 +1472,10 @@
             "description": "change or forget: takes your last step back."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -1301,6 +1486,10 @@
       "inputSchema": {
         "type": "object",
         "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
       }
     },
     {
@@ -1312,23 +1501,38 @@
         "type": "object",
         "properties": {
           "voice_engine_id": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "Which live voice engine, by its id from voice__list_stack, or null for this Mac."
           },
           "stt_engine_id": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "What turns speech into text, by its id from voice__list_stack, or null for the usual one."
           },
           "tts_engine_id": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "What turns text into speech, by its id from voice__list_stack, or null for the usual one."
           },
           "tts_voice": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "Which voice. It must be one of that engine."
           },
           "tts_tone": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "Which tone, when that engine has some."
           },
           "ai_interruption_mode": {
@@ -1336,10 +1540,17 @@
             "description": "When an AI may speak up while somebody talks, like polite, watchful or banter."
           },
           "thinks_with": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "Which language model answers, like ollama:qwen3:8b, or null for the model on this Mac."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
       }
     },
     {
@@ -1412,6 +1623,10 @@
             "description": "true takes this server away again."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -1440,7 +1655,12 @@
             "description": "Current user turn epoch for barge-in fencing."
           }
         }
-      }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
+      "inline_priority": 100
     },
     {
       "id": "xdive_end_call",
@@ -1460,7 +1680,12 @@
             "description": "Current user turn epoch for barge-in fencing."
           }
         }
-      }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "inline_priority": 110
     },
     {
       "id": "xdive_mic",
@@ -1490,7 +1715,12 @@
             "description": "Current user turn epoch for barge-in fencing."
           }
         }
-      }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
+      "inline_priority": 120
     },
     {
       "id": "xdive_call_roster",
@@ -1533,6 +1763,10 @@
             "description": "Current user turn epoch for barge-in fencing."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
       }
     },
     {
@@ -1574,6 +1808,10 @@
             "description": "Current user turn epoch for barge-in fencing."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     },
     {
@@ -1602,6 +1840,10 @@
             "description": "Current user turn epoch for barge-in fencing."
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       }
     }
   ]

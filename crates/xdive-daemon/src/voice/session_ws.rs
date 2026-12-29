@@ -25,7 +25,7 @@ use crate::ws::{owner_proof, read_ws_frame_ex, send_ws_close, write_ws_frame, Ws
 use crate::voice::clause_fsm::TurnCancelToken;
 use realtime::{
     default_transport_registry, AudioChunk, AudioRing,
-    EnvCredentialProvider, LiveToolSpec, RealtimeEvent, RealtimeTransport,
+    EnvCredentialProvider, RealtimeEvent, RealtimeTransport,
     ToolWorkerPool, TransportCatalog, TxWakeup, VideoFrame,
 };
 use serde_json::{json, Map, Value};
@@ -1813,6 +1813,11 @@ fn select_live_route(catalog: &mut TransportCatalog, engine: &Value) -> Option<(
             return None;
         }
     }
+    if let Some(tf) = engine.get("tool_format").filter(|v| v.is_object()) {
+        if let Ok(parsed) = serde_json::from_value::<crate::shared_tools::WireToolFormat>(tf.clone()) {
+            desc.tool_format = Some(parsed);
+        }
+    }
     desc.fallback_adapter = None;
     desc.fallback_kind = None;
     Some(())
@@ -2057,7 +2062,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     let tool_pool = Arc::new(ToolWorkerPool::new(
         SESSION_TOOL_WORKERS,
         128,
-        vec!["act".to_string(), "draw".to_string()],
+        crate::shared_tools::default_mutating_tool_names(),
         session_cancel.clone(),
     ));
 
@@ -3633,10 +3638,23 @@ fn handle_text_frame(
                 let cancel = peer_streams_ev.lock().unwrap_or_else(|e| e.into_inner())
                     .get(&stream_key_ev).and_then(|slot| slot.pending_token(attempt_gen));
                 let Some(cancel_ev) = cancel else { return };
+                let within_ev = Arc::new(crate::within::Within::talks_for(&state_ev, &stream_key_ev));
+                let wire_format = registry
+                    .resolve_descriptor(Some(&adapter))
+                    .map(|desc| crate::shared_tools::wire_format_for_adapter(&desc))
+                    .unwrap_or_else(|_| crate::shared_tools::wire_format_by_name("openai_realtime"));
+                let formatted_tools = crate::shared_tools::format_tools(
+                    crate::shared_tools::catalog(),
+                    &wire_format,
+                    &within_ev.caller(),
+                    Some("You are xdive, a helpful real-time multimodal voice and screen assistant."),
+                );
+                pool_ev.set_mutating_tools(formatted_tools.mutating_tool_names.clone());
+                let wire_format_name = wire_format.wire_format.clone();
                 let (t_ev, ev_rx, fallback_from, fallback_reason) = match registry.connect_with_failover(
                     Some(&adapter),
-                    "You are xdive, a helpful real-time multimodal voice and screen assistant.",
-                    &declared_live_tools(),
+                    &formatted_tools.shared_instructions,
+                    &formatted_tools.live_specs,
                     Arc::new(EnvCredentialProvider),
                     cancel_ev.clone(),
                 ) {
@@ -3852,7 +3870,9 @@ fn handle_text_frame(
                         RealtimeEvent::ToolCall { call_id, name, args } => {
                             waits().gets(None);
                             let t_res = Arc::clone(&t_ev);
-                            let state_tool = Arc::clone(&state_ev);
+                            let t_img = Arc::clone(&t_ev);
+                            let within_tool = Arc::clone(&within_ev);
+                            let fmt_name = wire_format_name.clone();
                             pool_ev.dispatch(
                                 call_id,
                                 name,
@@ -3861,8 +3881,26 @@ fn handle_text_frame(
                                     if tok.is_cancelled() {
                                         return Err(("cancelled".to_string(), false));
                                     }
-                                    let map = tool_args.as_object().cloned().unwrap_or_default();
-                                    dispatch_live_tool(&state_tool, tool_name, &map)
+                                    let outcome = within_tool.run_outcome(tool_name, tool_args);
+                                    for part in &outcome.parts {
+                                        if let crate::shared_tools::ContentPart::Image {
+                                            mime_type,
+                                            base64_data,
+                                            ..
+                                        } = part
+                                        {
+                                            if let Ok(bytes) = realtime::ws_client::base64_decode(base64_data) {
+                                                let mut frame = VideoFrame::from_jpeg(bytes, 0, 0, 0);
+                                                frame.mime_type = mime_type.clone();
+                                                let _ = t_img.offer_frame(frame);
+                                            }
+                                        }
+                                    }
+                                    if outcome.is_error {
+                                        Err((outcome.joined_text(), outcome.is_policy_denial))
+                                    } else {
+                                        Ok(crate::shared_tools::format_tool_result(&outcome, &fmt_name))
+                                    }
                                 },
                                 move |outcome| {
                                     let _ = t_res.send_tool_result(
@@ -5776,157 +5814,6 @@ fn run_routed_reply(
     );
 }
 
-fn declared_live_tools() -> Vec<LiveToolSpec> {
-    vec![
-        LiveToolSpec {
-            name: "observe".to_string(),
-            description: "Observe the current screen snapshot and metadata.".to_string(),
-            parameters: json!({ "type": "object", "properties": {} }),
-            behavior: Some("NON_BLOCKING".to_string()),
-            mutates_ui: false,
-        },
-        LiveToolSpec {
-            name: "find".to_string(),
-            description: "Resolve a semantic screen target to an element handle/coordinates.".to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": { "query": { "type": "string" } },
-                "required": ["query"]
-            }),
-            behavior: Some("NON_BLOCKING".to_string()),
-            mutates_ui: false,
-        },
-        LiveToolSpec {
-            name: "check".to_string(),
-            description: "Verify a post-action screen predicate.".to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": { "question": { "type": "string" } },
-                "required": ["question"]
-            }),
-            behavior: Some("NON_BLOCKING".to_string()),
-            mutates_ui: false,
-        },
-        LiveToolSpec {
-            name: "resolve_ladder".to_string(),
-            description: "Preview the structured-first action execution ladder for a task.".to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "task": { "type": "string" },
-                    "available_rungs": { "type": "array", "items": { "type": "string" } }
-                }
-            }),
-            behavior: Some("NON_BLOCKING".to_string()),
-            mutates_ui: false,
-        },
-        LiveToolSpec {
-            name: "elements".to_string(),
-            description: "Query accessibility elements on the active window.".to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": { "role": { "type": "string" } }
-            }),
-            behavior: Some("NON_BLOCKING".to_string()),
-            mutates_ui: false,
-        },
-        LiveToolSpec {
-            name: "act".to_string(),
-            description: "Execute validated computer control command lines.".to_string(),
-            parameters: json!({
-                "type": "object",
-                "properties": { "lines": { "type": "array", "items": { "type": "string" } } },
-                "required": ["lines"]
-            }),
-            behavior: Some("NON_BLOCKING".to_string()),
-            mutates_ui: true,
-        },
-        LiveToolSpec {
-            name: "cancel".to_string(),
-            description: "Cancel active computer actions.".to_string(),
-            parameters: json!({ "type": "object", "properties": {} }),
-            behavior: Some("NON_BLOCKING".to_string()),
-            mutates_ui: false,
-        },
-    ]
-}
-
-fn is_policy_or_user_denial_value(val: &Value) -> bool {
-    if let Some(arr) = val.as_array() {
-        return arr.iter().any(|item| {
-            item.as_str()
-                .map(|s| {
-                    let lc = s.to_lowercase();
-                    ["(blocked:", "(declined:", "(not done: the person", "policy denied"].iter().any(|no| lc.contains(no))
-                })
-                .unwrap_or(false)
-        });
-    }
-    val.get("denied").and_then(|v| v.as_bool()) == Some(true)
-        || val
-            .get("reason")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_lowercase().contains("denied") || s.to_lowercase().contains("declined"))
-            .unwrap_or(false)
-}
-
-fn is_policy_or_user_denial_msg(msg: &str) -> bool {
-    let lc = msg.to_lowercase();
-    lc.contains("denied")
-        || lc.contains("declined")
-        || lc.contains("blocked:")
-        || msg == crate::computer_rpc::ONLY_THE_PERSON_ALLOWS_DRIVE
-        || lc.contains("taint_firewall")
-}
-
-fn dispatch_live_tool(
-    state: &Arc<DaemonState>,
-    tool_name: &str,
-    map: &Map<String, Value>,
-) -> Result<Value, (String, bool)> {
-    match tool_name {
-        "observe" => state
-            .computer_rpc()
-            .op_observe(state, map)
-            .map_err(|e| (e.message().to_string(), false)),
-        "find" => state
-            .computer_rpc()
-            .op_find(state, map)
-            .map_err(|e| (e.message().to_string(), false)),
-        "check" => state
-            .computer_rpc()
-            .op_check(state, map)
-            .map_err(|e| (e.message().to_string(), false)),
-        "resolve_ladder" => state
-            .computer_rpc()
-            .op_resolve_ladder(map)
-            .map_err(|e| (e.message().to_string(), false)),
-        "elements" => state
-            .computer_rpc()
-            .op_elements(map)
-            .map_err(|e| (e.message().to_string(), false)),
-        "act" => match state.computer_rpc().op_act(state, map) {
-            Ok(val) => {
-                if is_policy_or_user_denial_value(&val) {
-                    Err((format!("action denied: {val}"), true))
-                } else {
-                    Ok(val)
-                }
-            }
-            Err(e) => {
-                let msg = e.message().to_string();
-                let denied = is_policy_or_user_denial_msg(&msg);
-                Err((msg, denied))
-            }
-        },
-        "cancel" => state
-            .computer_rpc()
-            .op_cancel(map)
-            .map_err(|e| (e.message().to_string(), false)),
-        other => Err((format!("unknown tool: {other}"), false)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7421,33 +7308,38 @@ mod tests {
     }
 
     #[test]
-    fn live_tool_dispatch_rejects_unknown_tools_and_declares_all_handlers() {
+    fn live_tool_dispatch_uses_shared_catalog_and_detects_policy_denials() {
         let state = test_daemon_state();
-        let specs = declared_live_tools();
-        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
-        for required in ["observe", "find", "check", "resolve_ladder", "elements", "act", "cancel"] {
-            assert!(names.contains(&required), "missing declared LiveToolSpec '{required}'");
+        let within = crate::within::Within::talks_for(&state, "live-test-peer");
+        let fmt = crate::shared_tools::wire_format_by_name("openai_realtime");
+        let formatted = crate::shared_tools::format_tools(
+            crate::shared_tools::catalog(),
+            &fmt,
+            &within.caller(),
+            None,
+        );
+        let names: Vec<&str> = formatted.live_specs.iter().map(|s| s.name.as_str()).collect();
+        for required in [
+            "xdive_observe",
+            "xdive_act",
+            "xdive_mark",
+            "xdive_cursor",
+            "xdive_elements",
+            "xdive_cancel",
+            "xdive_leave_call",
+        ] {
+            assert!(names.contains(&required), "missing shared LiveToolSpec '{required}'");
         }
-        let err = dispatch_live_tool(&state, "nonexistent_tool", &Map::new())
-            .expect_err("unknown tool must NEVER return fake ok:true");
-        assert!(err.0.contains("unknown tool: nonexistent_tool"));
-        assert!(!err.1);
+        let err = within.run_outcome("nonexistent_tool", &json!({}));
+        assert!(err.is_error, "unknown tool must NEVER return fake ok:true");
+        assert!(err.joined_text().contains("nonexistent_tool"));
+        assert!(!err.is_policy_denial);
 
-        let ladder = dispatch_live_tool(
-            &state,
-            "resolve_ladder",
-            json!({ "action": "rename 20 files", "available_rungs": ["cli", "screen_pixel"] })
-                .as_object()
-                .unwrap(),
-        )
-        .expect("resolve_ladder should succeed");
-        assert_eq!(ladder["ordered_rungs"][0], "cli", "got {ladder}");
-
-        // Denial detection sets is_denial = true for denial_epoch bumping.
-        assert!(is_policy_or_user_denial_value(&json!(["press return (declined: the person was asked 'Press return?' and said no)"])));
-        assert!(is_policy_or_user_denial_value(&json!(["press return (not done: the person was asked 'Press return?' and did not answer)"])));
-        assert!(is_policy_or_user_denial_value(&json!(["rm -rf / (blocked: hard_deny)"])));
-        assert!(is_policy_or_user_denial_msg(crate::computer_rpc::ONLY_THE_PERSON_ALLOWS_DRIVE));
+        // Denial detection sets is_policy_denial = true for denial_epoch bumping.
+        assert!(crate::shared_tools::is_policy_or_user_denial_value(&json!(["press return (declined: the person was asked 'Press return?' and said no)"])));
+        assert!(crate::shared_tools::is_policy_or_user_denial_value(&json!(["press return (not done: the person was asked 'Press return?' and did not answer)"])));
+        assert!(crate::shared_tools::is_policy_or_user_denial_value(&json!(["rm -rf / (blocked: hard_deny)"])));
+        assert!(crate::shared_tools::is_policy_or_user_denial_msg(crate::computer_rpc::ONLY_THE_PERSON_ALLOWS_DRIVE));
     }
 
     #[test]
