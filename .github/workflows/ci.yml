@@ -1,7 +1,7 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, service,
-# swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
+# media, swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -80,6 +80,23 @@ jobs:
           persist-credentials: false
       - name: The service's engines, then its tests
         run: make ci-service
+
+  media:
+    name: media
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read sound lengths and try to cut a bad recording with the Mac's tools
+        working-directory: crates/xdive-daemon
+        run: |
+          test -x /usr/bin/avmediainfo
+          test -x /usr/bin/avconvert
+          cargo test --locked --lib -- \
+            moments::tests::a_file_of_theirs_is_a_piece_like_any_other \
+            moments::clip::tests::what_goes_wrong_is_one_sentence_and_leaves_nothing
 
   swift:
     name: swift

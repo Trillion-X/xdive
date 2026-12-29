@@ -351,14 +351,26 @@ fn a_file_of_theirs_is_a_piece_like_any_other() {
     };
     let dog = ask(&state, "moments_piece", file("my_dog-final.txt", b"\x89PNG\r\n\x1a\nand the rest"));
     assert_eq!((&dog["value"], &dog["name"]), (&json!("picture:my-dog-final"), &json!("My dog final")), "by what is in it");
-    let song = ask(&state, "moments_piece", file("My entrance.wav", &silence(2)));
-    assert_eq!((&song["value"], &song["row"]["takes"][0]["ms"]), (&json!("sound:my-entrance"), &json!(2000)));
-    for (name, bytes, why) in [("note.png", &b"just words"[..], "no picture, sound or video"), ("broken.mp3", b"ID3 and nothing", "can’t play"), ("long.wav", &silence(61), "61 seconds"), ("big.gif", &[b"GIF8".to_vec(), vec![0; 11 << 20]].concat(), "11 MB")] {
+    // Only macOS has avmediainfo to read the length of a sound.
+    let song = file("My entrance.wav", &silence(2));
+    let long = file("long.wav", &silence(61));
+    let kept = if cfg!(target_os = "macos") {
+        let song = ask(&state, "moments_piece", song);
+        assert_eq!((&song["value"], &song["row"]["takes"][0]["ms"]), (&json!("sound:my-entrance"), &json!(2000)));
+        assert!(refused(&state, "moments_piece", long, None).contains("61 seconds"));
+        2
+    } else {
+        for sound in [song, long] {
+            assert_eq!(refused(&state, "moments_piece", sound, None), "This Mac can’t play that sound.");
+        }
+        1
+    };
+    for (name, bytes, why) in [("note.png", &b"just words"[..], "no picture, sound or video"), ("broken.mp3", b"ID3 and nothing", "can’t play"), ("big.gif", &[b"GIF8".to_vec(), vec![0; 11 << 20]].concat(), "11 MB")] {
         let said = refused(&state, "moments_piece", file(name, bytes), None);
         assert!(said.contains(why), "{name}: {said}");
     }
     assert!(refused(&state, "moments_piece", json!({ "file": "my-dog.png" }), None).contains("no such file"));
-    assert_eq!(std::fs::read_dir(folder.join("moments-files")).unwrap().count(), 2, "what isn't taken isn't kept");
+    assert_eq!(std::fs::read_dir(folder.join("moments-files")).unwrap().count(), kept, "what isn't taken isn't kept");
     ask(&state, "moments_make", json!({ "row": { "id": "walk-on", "words": "I walk on.", "do": [{ "play": "picture:my-dog-final" }], "how": { "keep": true } } }));
     ask(&state, "moments_play", json!({ "id": "walk-on" }));
     let play = sent(&heard, "moment:play").remove(0);

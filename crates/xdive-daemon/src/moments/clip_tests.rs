@@ -227,16 +227,22 @@ fn what_goes_wrong_is_one_sentence_and_leaves_nothing() {
     std::fs::write(&words, "this is no video").unwrap();
     let nothing = json!({ "ok": true, "saved": false, "clip": { "source_file": null }, "words": "OBS holds no last seconds." }).to_string();
     let closed = format!("http://{}/api/clip", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
+    // Without ffmpeg or the Mac's avconvert, the file never reaches a cutter.
+    let long = video(&folder, "mp4");
+    let bad_file = if cfg!(target_os = "macos") || long.is_some() {
+        "no video that can be played"
+    } else {
+        "This Mac can’t cut an .mp4 file. Set the recording format to mp4."
+    };
     let mut cases = vec![
         (closed, "isn’t open"),
         (recorder(None), "didn’t answer"),
         (recorder(Some("<html>no".into())), "no video that can be played"),
         (recorder(Some(json!({ "ok": false }).to_string())), "no video that can be played"),
         (recorder(Some(nothing)), "Nothing is on air"),
-        (recorder(wrote(&words)), "no video that can be played"),
+        (recorder(wrote(&words)), bad_file),
         (recorder(wrote(Path::new("/nowhere/at/all.mp4"))), "no video that can be played"),
     ];
-    let long = video(&folder, "mp4");
     if let Some(long) = &long {
         cases.push((recorder(wrote(long)), "which is no clip"));
     }
