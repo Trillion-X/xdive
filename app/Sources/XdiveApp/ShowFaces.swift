@@ -3,17 +3,17 @@ import SwiftUI
 import XdiveCore
 import XdiveRoomKit
 
-/// How one of the three cursors lives from moment to moment, following `how-they-move.json` and the film's motion: it leans into the way
-/// it goes (at most `fly.lean.most` degrees, never turning around), bends a little like rubber, looks where it is going or at whoever it
-/// is told to, and lets its eyes wander when nothing happens. Its tip is always exactly where the scene wants it. Its blinks come from the
-/// scene (`Show.TrioNow.faceFor`), so that two never blink at once.
+/// How one of the three cursors lives from moment to moment, following `how-they-move.json` and the film's motion: its tip tracks
+/// `Doing.rest` (radially inward during the orbit & punch, and straight along the live spotlight beam at the top) with smooth
+/// shortest-angle damped tracking, bends a little like rubber, looks where it is going or at whoever it is told to, and lets its eyes
+/// wander when nothing happens. Its tip is always exactly where the scene wants it.
 struct FaceMotion {
     /// What the scene wants of it now.
     struct Doing {
         var tip: CGPoint
         /// From its tip to between its feet.
         var tall: Double
-        /// Where it points when nothing happens, in degrees clockwise from straight up.
+        /// Desired screen tip pointing angle in degrees (`0` = right, `+90` = down, `±180` = left, `-90` = up).
         var rest: Double
         var look: CGPoint?
         var shut = 0.0, wide = 0.0, laugh = 0.0
@@ -57,12 +57,20 @@ struct FaceMotion {
         let cut = hypot(v.dx, v.dy) > 14000
         if cut { v = .zero }
         (at, time) = (d.tip, time + dt)
-        let r = d.rest * .pi / 180, side = (v.dx * cos(r) + v.dy * sin(r)) / tall, along = (v.dx * sin(r) - v.dy * cos(r)) / tall
+        let currentRad = (fresh || cut ? d.rest : turn) * .pi / 180
+        let along = (v.dx * cos(currentRad) + v.dy * sin(currentRad)) / tall
+        let side = (-v.dx * sin(currentRad) + v.dy * cos(currentRad)) / tall
         let to = d.look.map { CGVector(dx: $0.x - d.tip.x, dy: $0.y - d.tip.y) }, far = to.map { hypot($0.dx, $0.dy) }.map { $0 > 0 ? $0 : 1 } ?? 1
-        let sway = motion.rest.sway * (0.7 * sin(time * 1.31) + 0.3 * sin(time * 2.17 + 1))
+        let sway = motion.rest.sway * 0.4 * (0.7 * sin(time * 1.31) + 0.3 * sin(time * 2.17 + 1))
         let leanAt = max(motion.fly.lean.at, 0.5)
-        let want = d.rest + sway + motion.fly.lean.most * Self.clamp(side / leanAt) + (to.map { motion.rest.tilt * Self.clamp($0.dx / 500) } ?? 0)
-        if fresh || cut { (turn, spin) = (want, 0) } else { spin += (200 * (want - turn) - 16 * spin) * dt; turn += spin * dt }
+        let want = Self.wrapAngle(d.rest + sway + motion.fly.lean.most * 0.25 * Self.clamp(side / leanAt))
+        if fresh || cut {
+            (turn, spin) = (want, 0)
+        } else {
+            let diff = Self.shortestAngle(want - turn)
+            spin += (180 * diff - 22 * spin) * dt
+            turn = Self.wrapAngle(turn + spin * dt)
+        }
         // Rubber: the feet come a moment later than the tip.
         let bent = Self.clamp(side / 11) * motion.fly.bend
         if fresh || cut { (bend, bending) = (still ? bent : 0, 0) } else { bending += (260 * (bent - bend) - 15 * bending) * dt; bend += bending * dt }
@@ -86,26 +94,34 @@ struct FaceMotion {
         gaze = CGVector(dx: gaze.dx + (goal.dx - gaze.dx) * eyeK, dy: gaze.dy + (goal.dy - gaze.dy) * eyeK)
     }
 
-    /// What there is to draw of it now. Its face stays upright (never turning past ring tilt plus flight lean).
+    /// What there is to draw of it now: rotates smoothly around its tip from its painted natural axis (`-90 + rest.turn`) to `turn`.
     func pose(_ who: CursorFaces.Who, _ d: Doing, motion: Show.LivingMotion) -> CursorFaces.Pose {
         var pose = CursorFaces.Pose(who: who, tip: d.tip, tall: d.tall)
-        let most = motion.ring.lean + motion.fly.lean.most
-        pose.turn = min(max(turn - motion.rest.turn, -most), most) * .pi / 180
+        let naturalDeg = -90.0 + motion.rest.turn
+        pose.turn = Self.shortestAngle(turn - naturalDeg) * .pi / 180
         pose.bend = bend
         (pose.across, pose.along) = (1 + 0.13 * press, stretch * (1 - 0.17 * press))
         (pose.shut, pose.wide, pose.laugh, pose.gaze) = (shut, wide, laugh, gaze)
         return pose
     }
 
-    /// With less motion it stands as the scene has it, upright, looking straight ahead, whole.
+    /// With Reduce Motion it points steadily right where the scene aims (`d.rest`), with zero sway or spring overshoot.
     static func calm(_ who: CursorFaces.Who, _ d: Doing, motion: Show.LivingMotion) -> CursorFaces.Pose {
         var pose = CursorFaces.Pose(who: who, tip: d.tip, tall: d.tall)
-        pose.turn = min(max(d.rest - motion.rest.turn, -motion.ring.lean), motion.ring.lean) * .pi / 180
+        let naturalDeg = -90.0 + motion.rest.turn
+        pose.turn = Self.shortestAngle(d.rest - naturalDeg) * .pi / 180
         (pose.wide, pose.laugh) = (d.wide, d.laugh)
         return pose
     }
 
     private static func clamp(_ v: Double) -> Double { min(max(v, -1), 1) }
+    private static func wrapAngle(_ deg: Double) -> Double {
+        var a = deg.truncatingRemainder(dividingBy: 360)
+        if a > 180 { a -= 360 }
+        if a < -180 { a += 360 }
+        return a
+    }
+    private static func shortestAngle(_ deg: Double) -> Double { wrapAngle(deg) }
 }
 
 /// Keeps each cursor's motion from one frame to the next. A picture of one moment, or a jump in time, starts each one afresh.
@@ -135,11 +151,10 @@ struct FaceMotion {
         }
     }
 
-    /// The scene's cursor as the motion wants it. Its tip tilts toward where the scene points while keeping the face upright.
+    /// The scene's cursor as the motion wants it: points its tip along `cursor.aimDeg`.
     static func doing(_ cursor: Show.TrioCursorNow, trio: Show.TrioNow, motion: Show.LivingMotion) -> FaceMotion.Doing {
-        let lean = Show.mix(motion.ring.lean, motion.rest.tilt, trio.lampFactor)
         return FaceMotion.Doing(
-            tip: cursor.tip, tall: Double(cursor.tall), rest: motion.rest.turn + lean * cos(cursor.aimDeg * .pi / 180), look: cursor.lookAt,
+            tip: cursor.tip, tall: Double(cursor.tall), rest: cursor.aimDeg, look: cursor.lookAt,
             shut: cursor.face == .shut ? 1 : 0, wide: cursor.face == .wide ? 1 : 0, laugh: cursor.face == .laugh ? 1 : 0,
             hop: trio.isCalm ? 0 : cursor.clickPulse, speed: cursor.speed
         )

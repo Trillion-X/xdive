@@ -462,7 +462,7 @@ import XdiveRoomKit
         for mood in [CursorFaces.Mood.open, .wide] {
             for step in 0..<24 {
                 let way = Double(step) / 24 * 2 * .pi, gaze = CGVector(dx: 1.6 * cos(way), dy: 1.6 * sin(way))
-                for turn in [-0.84, 0, 0.84] {
+                for turn in [-Double.pi, -2.1, -0.84, 0, 0.84, 2.1, Double.pi] {
                     let eyes = Self.faces.eyes(of: who, mood, gaze: gaze, turn: turn)
                     #expect(eyes.count == 2)
                     for eye in eyes { #expect(eye.hole.contains(eye.iris), "\(who) \(mood) looking \(step) at \(turn): \(eye.iris) outside \(eye.hole)") }
@@ -471,25 +471,74 @@ import XdiveRoomKit
         }
     }
 
-    @Test @MainActor func `their faces stay level all through the first minute and its steps`() {
-        let motion = LivingCursorAssets.motion, most = (motion.ring.lean + motion.fly.lean.most) * .pi / 180
+    @Test @MainActor func `tips point radially inward during orbit and aim along the spotlight beam at the top`() {
+        let motion = LivingCursorAssets.motion
+        func angleDiffDeg(_ a: Double, _ b: Double) -> Double {
+            var d = (a - b).truncatingRemainder(dividingBy: 360)
+            if d > 180 { d -= 360 }
+            if d < -180 { d += 360 }
+            return abs(d)
+        }
+        // 1. Tip anchor stays pinned at `pose.tip` across the entire first minute and steps at every 360° rotation.
         for size in Self.screens {
             let stage = stage(size), herd = FaceHerd()
             var time = 5.0
             while time < show.holds + 2 {
                 let trio = show.trio(at: time, alive: time, on: stage, light: show.light(at: time, on: stage), motion: motion, pointer: stage.pointer)
                 for pose in herd.poses(for: trio, motion: motion, isStill: false) + FaceHerd().poses(for: trio, motion: motion, isStill: true) {
-                    #expect(abs(pose.turn) <= most + 1e-9 && most < .pi / 6, "\(pose.who) at \(time) on \(size): turned \(pose.turn)")
                     let tip = Self.faces.tip(of: pose.who).applying(Self.faces.placement(pose))
                     #expect(hypot(tip.x - pose.tip.x, tip.y - pose.tip.y) < 0.5)
                 }
                 time += 1 / 30
             }
-            for burst in stride(from: 0.0, to: 1, by: 0.05) {
-                let lamp = Show.TrioNow.atLamp(middle: CGPoint(x: size.width / 2, y: 60), size: 46 * stage.unit, seen: 1, aimAt: CGPoint(x: size.width * 0.2, y: size.height * 0.8), alive: 70 + burst, unit: stage.unit, burstSince: burst, pointer: stage.pointer, motion: motion)
-                for pose in herd.poses(for: lamp, motion: motion, isStill: false) { #expect(abs(pose.turn) <= most + 1e-9, "\(pose.who) in a step: turned \(pose.turn)") }
+        }
+
+        // 2. Orbit & punch phase (`t = 7.6..13.5`): every cursor's rendered tip-axis vector points radially inward at circle center!
+        let stage = stage(Self.screens[0])
+        for time in [7.6, 8.2, 9.7, 9.95, 11.2, 12.6, 13.8] {
+            let trio = show.trio(at: time, alive: time, on: stage, light: show.light(at: time, on: stage), motion: motion)
+            let calmTrio = show.trio(at: time, alive: time, on: stage, light: show.light(at: time, on: stage), isCalm: true, motion: motion)
+            for pose in FaceHerd().poses(for: trio, motion: motion, isStill: true) {
+                let dir = Self.faces.tipDirection(pose)
+                let actualDeg = atan2(dir.dy, dir.dx) * 180 / .pi
+                let wantDeg = atan2(trio.middle.y - pose.tip.y, trio.middle.x - pose.tip.x) * 180 / .pi
+                #expect(angleDiffDeg(actualDeg, wantDeg) < 10.0, "\(pose.who) at \(time) should aim radially inward: got \(actualDeg)°, want \(wantDeg)°")
+            }
+            for pose in FaceHerd().poses(for: calmTrio, motion: motion, isStill: true) {
+                let dir = Self.faces.tipDirection(pose)
+                let actualDeg = atan2(dir.dy, dir.dx) * 180 / .pi
+                let wantDeg = atan2(calmTrio.middle.y - pose.tip.y, calmTrio.middle.x - pose.tip.x) * 180 / .pi
+                #expect(angleDiffDeg(actualDeg, wantDeg) < 2.0, "Reduce Motion \(pose.who) at \(time) should aim strictly inward: got \(actualDeg)°, want \(wantDeg)°")
             }
         }
+
+        // 3. Top perch shining the spotlight beam: all 3 cursor tips dynamically aim right along the beam at left, center, and right targets (including `step-eyes-on` switch).
+        let sampleStage = self.stage(CGSize(width: 1470, height: 956))
+        let perch = CGPoint(x: sampleStage.size.width / 2, y: sampleStage.size.height * 0.056)
+        let targets = [
+            ("left", CGPoint(x: sampleStage.size.width * 0.18, y: sampleStage.size.height * 0.48)),
+            ("center", CGPoint(x: sampleStage.size.width * 0.50, y: sampleStage.size.height * 0.55)),
+            ("right-switch", CGPoint(x: 918, y: 311)),
+        ]
+        var meanAngles: [String: Double] = [:]
+        for (label, target) in targets {
+            for isCalm in [false, true] {
+                let lamp = Show.TrioNow.atLamp(middle: perch, size: 46 * sampleStage.unit, seen: 1, aimAt: target, alive: 70, unit: sampleStage.unit, isCalm: isCalm, pointer: nil, motion: motion)
+                let poses = FaceHerd().poses(for: lamp, motion: motion, isStill: true)
+                var sum = 0.0
+                for pose in poses {
+                    let dir = Self.faces.tipDirection(pose)
+                    let actualDeg = atan2(dir.dy, dir.dx) * 180 / .pi
+                    let wantDeg = min(max(atan2(target.y - pose.tip.y, target.x - pose.tip.x) * 180 / .pi, 15), 165)
+                    let tol = isCalm ? 2.0 : 6.0
+                    #expect(angleDiffDeg(actualDeg, wantDeg) < tol, "\(pose.who) at top perch (\(label), calm=\(isCalm)) should aim along beam: got \(actualDeg)°, want \(wantDeg)°")
+                    sum += actualDeg
+                }
+                if !isCalm { meanAngles[label] = sum / Double(poses.count) }
+            }
+        }
+        #expect((meanAngles["left"] ?? 0) > (meanAngles["center"] ?? 0) + 20, "left target aims markedly further left than center: \(meanAngles)")
+        #expect((meanAngles["center"] ?? 0) > (meanAngles["right-switch"] ?? 0) + 20, "right switch target aims markedly further right than center: \(meanAngles)")
     }
 
     @Test @MainActor func `blue wears its sunglasses, and at the person's press all three laugh`() throws {

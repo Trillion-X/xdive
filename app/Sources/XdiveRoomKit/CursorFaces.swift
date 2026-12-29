@@ -80,6 +80,16 @@ public final class CursorFaces: @unchecked Sendable {
     /// Where the tip is on the canvas.
     public func tip(of who: Who) -> CGPoint { file?.who[who.rawValue].map { CGPoint(x: $0.tip[0], y: $0.tip[1]) } ?? .zero }
 
+    /// Unit vector in screen space along the cursor's pointing axis (from between its feet to its tip) as drawn by `placement(pose)`.
+    public func tipDirection(_ pose: Pose) -> CGVector {
+        guard let one = file?.who[pose.who.rawValue], one.feet.count == 2 else { return CGVector(dx: 0, dy: -1) }
+        let t = placement(pose)
+        let tip = CGPoint(x: one.tip[0], y: one.tip[1]).applying(t)
+        let feet = CGPoint(x: (one.feet[0][0] + one.feet[1][0]) / 2, y: (one.feet[0][1] + one.feet[1][1]) / 2).applying(t)
+        let dx = tip.x - feet.x, dy = tip.y - feet.y, len = max(hypot(dx, dy), 1e-6)
+        return CGVector(dx: dx / len, dy: dy / len)
+    }
+
     /// From the canvas, in its units, to the points where `pose` puts it. The tip stays where the pose wants it, whatever else changes.
     public func placement(_ pose: Pose) -> CGAffineTransform {
         guard let one = file?.who[pose.who.rawValue], one.feet.count == 2 else { return .identity }
