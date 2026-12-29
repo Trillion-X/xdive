@@ -183,6 +183,7 @@ struct ShowNow {
     var waited: Double?
     var stage: ShowStage
     var light: Show.LightNow
+    var spotlight: Show.SpotlightNow?
     var trio: Show.TrioNow
     var rings: [(from: CGPoint, far: CGFloat, strong: Double)]
     var seen: [Show.Seen]
@@ -201,6 +202,7 @@ struct ShowNow {
         (self.time, self.alive, self.stage, self.name) = (time, alive, stage, name)
         you = name.isEmpty ? nil : show.cards.last { $0.who == "you" && $0.at <= time && time < $0.until + 0.3 }
         let light = show.light(at: time, on: stage)
+        spotlight = show.spotlight(at: time, on: stage)
         (self.light, trio, rings, seen) = (light, show.trio(at: time, alive: alive, on: stage, light: light, isCalm: isCalm, motion: motion, pointer: pointer), show.rings(at: time, on: stage), show.seen(at: time, alive: alive, on: stage))
         // On a soft desktop no sharp edge of a window catches the light.
         if light.soft > 0 { self.stage.windows = [] }
@@ -237,6 +239,7 @@ struct ShowNow {
         veil = part
         light.dark = 1 - (1 - light.dark) * (1 - part)
         (light.beam, light.pool, trio.seen) = (light.beam * (1 - part), light.pool * (1 - part), trio.seen * (1 - part))
+        spotlight?.share *= 1 - part
         for at in glows.indices { glows[at].strong *= 1 - part }
         for at in rings.indices { rings[at].strong *= 1 - part }
         hall?.here *= 1 - part

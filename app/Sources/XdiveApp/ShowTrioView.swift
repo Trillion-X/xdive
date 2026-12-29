@@ -229,8 +229,8 @@ struct ShowSkyMaskedText: View {
     }
 }
 
-/// The Mac pointer silhouette torn out of the dark (`M0 0 L0 17.2 L3.9 13.6 L6.5 19.6 L9.3 18.4 L6.7 12.5 L12 12.3 Z`),
-/// with the slowly drifting painted sky behind it. In the hero ring this free 4th place IS the button (no pill button stuck on).
+/// The free fourth place torn out of the dark in the same stemless sculpted cursor shape as xDive's three pointers,
+/// with the slowly drifting painted sky behind it and a warm cloud-lit rim. In the hero ring this free place IS the button.
 struct ShowFreePlaceView: View {
     let slot: Show.TrioFreeSlotNow
     let unit: CGFloat
@@ -238,24 +238,28 @@ struct ShowFreePlaceView: View {
     var isCalm = false
     var onPress: (() -> Void)? = nil
 
-    /// Draws the exact Mac pointer silhouette transformed around its tip at the center of the local canvas so it NEVER clips at any angle!
+    /// Stemless sculpted pointer silhouette matching xDive's three cursors, rotated around its tip at the center of the canvas.
     private struct CenteredPointerCutout: Shape {
         let scale: CGFloat
         let rotRad: Double
 
         func path(in rect: CGRect) -> Path {
-            let pts: [(CGFloat, CGFloat)] = [
-                (0, 0), (0, 17.2), (3.9, 13.6), (6.5, 19.6), (9.3, 18.4), (6.7, 12.5), (12.0, 12.3),
-            ]
             let c = CGFloat(cos(rotRad)), s = CGFloat(sin(rotRad))
             let cx = rect.midX, cy = rect.midY
-            var p = Path()
-            for (i, pt) in pts.enumerated() {
-                let lx = pt.0 * scale, ly = pt.1 * scale
-                let rx = cx + lx * c - ly * s
-                let ry = cy + lx * s + ly * c
-                if i == 0 { p.move(to: CGPoint(x: rx, y: ry)) } else { p.addLine(to: CGPoint(x: rx, y: ry)) }
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                let lx = x * scale, ly = y * scale
+                return CGPoint(x: cx + lx * c - ly * s, y: cy + lx * s + ly * c)
             }
+            // Sculpted stemless arrowhead with soft rounded tip, curved corners, and concave notched base.
+            var p = Path()
+            p.move(to: pt(0.55, 1.3))
+            p.addQuadCurve(to: pt(1.5, 0.45), control: pt(0.0, 0.0))
+            p.addLine(to: pt(14.0, 9.8))
+            p.addQuadCurve(to: pt(13.6, 11.6), control: pt(15.1, 10.65))
+            p.addLine(to: pt(8.15, 12.15))
+            p.addQuadCurve(to: pt(7.05, 12.95), control: pt(7.45, 12.25))
+            p.addLine(to: pt(4.85, 17.85))
+            p.addQuadCurve(to: pt(3.25, 17.75), control: pt(4.0, 19.25))
             p.closeSubpath()
             return p
         }
@@ -263,11 +267,11 @@ struct ShowFreePlaceView: View {
 
     var body: some View {
         if slot.seen > 0.01 {
-            let pulse = isCalm ? 5.2 : 5.2 + 0.22 * sin(alive * 4.5)
+            let pulse = isCalm ? 4.8 : 4.8 + 0.18 * sin(alive * 4.5)
             let scale = CGFloat(pulse * (1 - pow(1 - slot.seen, 2))) * unit
             let box = max(scale * 44, 120)
-            let rotRad = slot.angleRad - .pi / 2 + 0.36
-            let glowR = CGFloat(isCalm ? 22 : 26 + 7 * sin(alive * 4.5)) * unit
+            let rotRad = slot.angleRad - .pi / 2 + 0.42
+            let glowR = CGFloat(isCalm ? 20 : 24 + 6 * sin(alive * 4.5)) * unit
 
             let shape = CenteredPointerCutout(scale: scale, rotRad: rotRad)
             let cutout = ZStack {
@@ -280,9 +284,8 @@ struct ShowFreePlaceView: View {
                             .aspectRatio(contentMode: .fill)
                             .frame(width: box * 3.4, height: box * 1.9)
                             .offset(x: -drift, y: -box * 0.18)
-                        // Subtle sunlit horizon warmth matching `first-start.mp4` 00:05-00:06.
                         LinearGradient(
-                            colors: [Color(hex: "#FFF7E2").opacity(0.24), Color(hex: "#FFD9A0").opacity(0.32)],
+                            colors: [Color(hex: "#FFF8E6").opacity(0.32), Color(hex: "#FFD9A0").opacity(0.34)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -292,19 +295,25 @@ struct ShowFreePlaceView: View {
                 }
             }
             .frame(width: box, height: box)
-            .mask {
-                shape
-                    .fill(.white)
-                    .overlay(shape.stroke(.white, style: StrokeStyle(lineWidth: max(1.6, 1.5 * scale), lineJoin: .round)))
+            .mask { shape.fill(.white) }
+            .overlay {
+                shape.stroke(
+                    LinearGradient(
+                        colors: [Color(hex: "#FFF8E6").opacity(0.95), Color(hex: "#FFD48A").opacity(0.75)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    style: StrokeStyle(lineWidth: max(2.0, 0.55 * scale), lineJoin: .round)
+                )
             }
-            .shadow(color: Color(hex: "#FFD68C").opacity(0.88), radius: glowR)
+            .shadow(color: Color(hex: "#FFD68C").opacity(0.84), radius: glowR)
             .opacity(slot.seen)
 
             if let onPress {
                 Button(action: onPress) {
                     cutout.contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactilePressStyle(isIcon: true))
                 .position(slot.tip)
                 .accessibilityLabel("Take your place")
             } else {
@@ -357,8 +366,21 @@ struct ShowTrioView: View {
                     )
                 }
 
-                // 3. The three, the one in front last.
-                ForEach(herd.poses(for: trio, motion: LivingCursorAssets.motion, isStill: isStill), id: \.who) { TrioFaceView(pose: $0) }
+                // 3. The three painted cursors, cross-fading cleanly into the canonical faceless mark on menu-bar fly-home.
+                if trio.markBlend < 0.995 {
+                    ForEach(herd.poses(for: trio, motion: LivingCursorAssets.motion, isStill: isStill), id: \.who) {
+                        TrioFaceView(pose: $0)
+                    }
+                    .opacity(1 - trio.markBlend)
+                }
+                if trio.markBlend > 0.005 {
+                    let side = max(trio.size * 0.95, 20)
+                    XdiveBrandMark(size: side)
+                        .shadow(color: Color(red: 8 / 255, green: 16 / 255, blue: 44 / 255).opacity(0.35), radius: side * 0.08, y: side * 0.04)
+                        .position(trio.middle)
+                        .opacity(trio.markBlend)
+                        .allowsHitTesting(false)
+                }
 
                 // 4. Warm daylight contact spark + pastel petal burst at tip-on-tip clicks (or soft change of light under Reduce Motion).
                 if let spark = trio.spark, spark.strength > 0.04 {

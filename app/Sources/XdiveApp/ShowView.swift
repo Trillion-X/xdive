@@ -11,6 +11,8 @@ struct ShowPicture: View {
     let now: ShowNow
     /// For a picture: motions are held where they are at this moment, and nothing runs by itself.
     var isStill = false
+    /// Wired in live playback so clicking the 4th free place responds directly with tactile feedback.
+    var onFreePlace: (() -> Void)? = nil
 
     private var unit: CGFloat { now.stage.unit }
 
@@ -18,31 +20,34 @@ struct ShowPicture: View {
         let look = MacLook.current
         let hallFade = 1 - (now.hall?.here ?? 0)
         let holeOpen = now.trio.holeOpen * hallFade
-        // Fade ground daylight shaft out cleanly at t >= 55 so the t = 60 waiting ring preserves the exact desktop-visibility calibration.
+        // Fade ground daylight shaft out cleanly at t >= 55 so the t = 60 waiting ring preserves the exact desktop-visibility calibration,
+        // and yield whenever `LightOn` spotlights an off-center subject so there is strictly one light.
         let waitFade = now.time > 54.0 ? max(0, 1 - (now.time - 54.0) / 1.5) : 1.0
-        let daylight = now.trio.daylight * hallFade * waitFade
+        let spotYield = 1 - 0.85 * (now.spotlight.map { $0.share * $0.yieldsDaylight } ?? 0)
+        let daylight = now.trio.daylight * hallFade * waitFade * spotYield
         ZStack(alignment: .topLeading) {
             // Painted warm daylight shaft + ground pool pouring down from the torn sky hole.
             ShowSkyHoleView(layer: .daylightGround, stageSize: now.stage.size, holeOpen: holeOpen, daylight: daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
             // In the hall these are on the person's screen there.
-            ShowWork(show: show, now: now).opacity(hallFade)
+            ShowWork(show: show, now: now).opacity(hallFade).allowsHitTesting(false)
             // Torn daylight sky hole at the top edge: drifting painted sky behind, the three cursors emerging from the middle, painted cloud wreath in front.
             ShowSkyHoleView(layer: .skyBehind, stageSize: now.stage.size, holeOpen: holeOpen, daylight: daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
-            ShowTrioView(trio: now.trio, stageSize: now.stage.size, unit: unit, isStill: isStill)
+            ShowTrioView(trio: now.trio, stageSize: now.stage.size, unit: unit, isStill: isStill, onFreePlace: onFreePlace)
             ShowSkyHoleView(layer: .edgeInFront, stageSize: now.stage.size, holeOpen: holeOpen, daylight: daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
-            if let hall = now.hall { names(hall) }
+            if let hall = now.hall { names(hall).allowsHitTesting(false) }
             ForEach(now.seen, id: \.who) { one in
-                if let player = show.cast[one.who] { cursor(one, player) }
+                if let player = show.cast[one.who] { cursor(one, player).allowsHitTesting(false) }
             }
-            if let you = now.you { yours(you) }
+            if let you = now.you { yours(you).allowsHitTesting(false) }
             ForEach(Array(show.words.enumerated()), id: \.offset) { _, words in
                 ShowWords(words: words, at: now.time, alive: now.alive, stage: now.stage, y: height(of: words), isCalm: now.trio.isCalm)
+                    .allowsHitTesting(false)
             }
         }
         .frame(width: now.stage.size.width, height: now.stage.size.height, alignment: .topLeading)
         .environment(\.macLook, look)
         .environment(\.colorScheme, .dark)
-        .allowsHitTesting(false)
+        .allowsHitTesting(onFreePlace != nil)
     }
 
     /// The last line gives way to the person's own pointer.

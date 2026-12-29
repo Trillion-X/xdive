@@ -11,6 +11,8 @@ import XdiveCore
     @Published var alive: Double
     @Published var part = ShowClock.Part.plays
     @Published var hasSound: Bool
+    /// 0..1 how much `LightOn` is spotlighting a specific window/target during steps so the center daylight shaft yields.
+    @Published var spotlightYield = 0.0
     /// The lights go up: what could be pressed goes.
     @Published var isLeaving = false
 
@@ -45,6 +47,8 @@ import XdiveCore
     private var words: Show.Words?
     /// The light of the steps, once the film is over.
     private var steps: StepsLight?
+    /// One shared `LightOn` spotlight during the film itself so the desktop dims and blurs smoothly outside the active subject.
+    private var filmSpot: LightOnMotion
     private var bells = 0
     /// How loud the music under the steps is to be.
     private var under: Double?
@@ -69,6 +73,7 @@ import XdiveCore
             findClick: { Bundle.xdiveApp.url(forResource: $0.rawValue, withExtension: "mp3", subdirectory: "living-cursors") }
         ) { Bundle.xdiveApp.url(forResource: "show-\($0.rawValue)", withExtension: "m4a") }
         clock = ShowClock(show, began: .infinity)
+        filmSpot = LightOnMotion(MacLook.current.rows(), isCalm: isCalm)
         model = ShowModel(now: ShowNow(show, at: 0, on: stage, name: name), hasSound: hasSound)
         super.init()
         if !ShowType.isHere { NSLog("show: its letters are missing") }
@@ -176,15 +181,38 @@ import XdiveCore
         let now = link.targetTimestamp - sound.late, passed = last == 0 ? link.duration : min(max(now - last, 0), 0.1)
         sound.go(by: passed)
         begins(passed)
-        let picture = steps == nil ? film(at: now, passed) : step(at: now, passed)
+        var picture = steps == nil ? film(at: now, passed) : step(at: now, passed)
         last = now
-        // In the film all the dark is the lamp's own, and only the softness comes from here.
-        let soft = steps?.soft ?? LightOnNow(share: picture.light.soft), dark = (steps?.light ?? picture.light).dark, shade = steps?.shade ?? 0
+        let soft: LightOnNow
+        let dark: Double
+        let shade: Double
+        if let steps {
+            (soft, dark, shade) = (steps.soft, steps.light.dark, steps.shade)
+        } else if let spot = picture.spotlight, spot.share > 0.002 {
+            if let frame = spot.frame {
+                let thing = LitThing(frame.offsetBy(dx: corner.x, dy: corner.y), corner: spot.corner)
+                filmSpot.go(to: [thing], by: passed)
+                var current = filmSpot.now
+                current.share = max(picture.light.soft, current.share * spot.share)
+                (soft, dark, shade) = (current, picture.light.dark, spot.share)
+                // Same darkness handoff as `StepsLight.paint`: `LightOnView` supplies the shaped dark + blur around the desktop subject.
+                picture.light.dark = max(0, 1 - (1 - dark) / max(1 - soft.share * shade * dark, 0.001))
+            } else {
+                // Floating stage beat: keep background softly blurred while `ShowLight.metal`'s volumetric follow-spot leads the gaze.
+                filmSpot.go(to: [], by: passed)
+                var current = filmSpot.now
+                current.share = max(picture.light.soft, current.share * spot.share)
+                (soft, dark, shade) = (current, picture.light.dark, 0)
+            }
+        } else {
+            filmSpot.go(to: picture.light.soft > 0.002 ? [] : nil, by: passed)
+            (soft, dark, shade) = (LightOnNow(share: picture.light.soft), picture.light.dark, 0)
+        }
         for (at, one) in darks.enumerated() {
             if at == 0, let light { light.draw(picture, on: one.floor.paper, scale: one.floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue) } else {
                 // The other screens, and a Mac without a graphics card, like one inside another computer: dark all the same, so that every
                 // word can be read.
-                one.floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
+                one.floor.layer?.backgroundColor = CGColor(gray: 0, alpha: dark)
             }
             one.floor.dark.show(soft, in: one.frame, atLeast: dark, shade: shade)
         }
@@ -258,6 +286,7 @@ import XdiveCore
         steps?.paint(&picture, at: now, pointer: isCalm ? nil : Self.pointer(on: screen), motion: LivingCursorAssets.motion)
         model.trio = picture.trio
         model.alive = picture.alive
+        model.spotlightYield = steps?.shade ?? 0
         // What macOS puts there is theirs to click, and once the lights change everything is. An AI that speaks is heard over the music.
         let isTheirs = steps?.rises != nil || !guide.macWindows.isEmpty, speaks = guide.speaks != nil || guide.world.somebody?.isSpeaking == true
         if let window = darks.first?.panel, window.ignoresMouseEvents != isTheirs { window.ignoresMouseEvents = isTheirs }
@@ -467,16 +496,17 @@ private struct ShowFront: View {
             if isFilm {
                 // Everywhere is the button.
                 Color.clear.contentShape(Rectangle()).onTapGesture(perform: press).accessibilityHidden(true)
-                ShowPicture(show: show, now: now).opacity(1 - now.veil)
+                ShowPicture(show: show, now: now, onFreePlace: press).opacity(1 - now.veil)
                 ShowCue(cue: show.cue, now: now, isCalm: isCalm)
                 ShowButton(button: show.button, now: now, press: press)
             } else {
                 let stageSize = places.stage.size
-                ShowSkyHoleView(layer: .daylightGround, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: model.trio.daylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)
+                let stepDaylight = model.trio.daylight * (1 - 0.88 * model.spotlightYield)
+                ShowSkyHoleView(layer: .daylightGround, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: stepDaylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)
                 StepsView(guide: guide, places: places, pointer: pointer)
-                ShowSkyHoleView(layer: .skyBehind, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: model.trio.daylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)
+                ShowSkyHoleView(layer: .skyBehind, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: stepDaylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)
                 ShowTrioView(trio: model.trio, stageSize: stageSize, unit: places.stage.unit, isStill: false, onTap: tapTrio)
-                ShowSkyHoleView(layer: .edgeInFront, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: model.trio.daylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)
+                ShowSkyHoleView(layer: .edgeInFront, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: stepDaylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)
             }
             HStack(spacing: 14) {
                 IconButton(name: model.hasSound ? "Turn the sound off" : "Turn the sound on", symbol: model.hasSound ? "speaker.wave.2.fill" : "speaker.slash.fill", variant: .subtle, action: listen)
