@@ -689,7 +689,7 @@ import XdiveCore
         let first = TourLight(tour, isCalm: false, isDark: true).dark(at: 0)
         #expect(light.soft.share > 0.99 && light.soft.lit.isEmpty && first.share > 0.99 && first.lit.isEmpty)
         #expect(light.shade > 0.99 && abs(light.light.dark - tour.dark) < 0.01, "as dark as the tour, and all of it comes with the softness")
-        #expect(picture.light.dark < 0.02 && picture.light.beam < 0.02 && picture.light.pool < 0.02 && picture.metal.seen == 0, "nothing of the lamp is left that could go out")
+        #expect(picture.light.dark < 0.02 && picture.light.beam < 0.02 && picture.light.pool < 0.02 && picture.trio.seen == 0, "nothing of the lamp is left that could go out")
     }
 
     /// The light rests on what macOS asks, in its shape, and round it the stage is as dark as before all the while.

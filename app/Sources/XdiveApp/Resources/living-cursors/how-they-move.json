@@ -1,0 +1,47 @@
+{
+  "about": "How the three painted cursors move, shared between the site and the app. Regular pointers with a face inside. Lengths are shares of one cursor, from its tip to its lower foot. Angles are degrees, clockwise. Times are seconds.",
+  "rest": {
+    "turn": -36,
+    "why": "The tip points up and to the left, like the pointer on every screen, and the face is level.",
+    "tilt": 5,
+    "tiltWhy": "So far they lean toward whatever they look at. The eyes are there first.",
+    "sway": 3,
+    "float": { "far": 0.03, "every": 2.7 }
+  },
+  "fly": {
+    "lean": { "most": 15, "at": 8, "why": "They lean into the way they go, fully at 8 of their own lengths a second. They never turn around: a pointer stays a pointer." },
+    "bend": 0.14,
+    "bendWhy": "Like rubber: the feet come a moment later than the tip.",
+    "stretch": 0.07
+  },
+  "eyes": {
+    "blink": { "every": [1.6, 5], "close": 0.07, "shut": 0.05, "open": 0.12, "why": "Never two at the same moment." },
+    "quick": 22
+  },
+  "joy": { "mouth": [0.3, 0.2], "why": "At a big jump they laugh for 0.3 seconds plus 0.2 for each step of the jump." },
+  "ring": {
+    "places": "One more than there are cursors. The free one is where your pointer comes from.",
+    "gap": 0.2,
+    "gapWhy": "They stop this far before the edge of what lies in the middle.",
+    "lean": 14,
+    "leanWhy": "So far their tips tilt to the middle. The faces stay upright.",
+    "turn": 24,
+    "way": "clockwise",
+    "sway": { "far": 0.03, "every": 2.4, "why": "In and out, each one a third of a beat after the one before it." },
+    "gather": 0.6
+  },
+  "click": {
+    "way": "clockwise from the blue one, and the free place comes last",
+    "apart": 0.13,
+    "far": 0.27,
+    "there": 0.07,
+    "back": { "stiffness": 420, "damping": 13 },
+    "again": 2.6,
+    "last": "Your press. The next thing opens at once. Nobody waits for the round to end: whenever you press, that was the last click."
+  },
+  "notes": {
+    "files": ["click-1.mp3", "click-2.mp3", "click-last.mp3"],
+    "what": "G, B, and then C over three octaves. The first two take turns around the ring, and the tune stays open until you press. Your press plays the third one.",
+    "from": "Real marimba, VSCO 2 Community Edition by Versilian Studios, CC0. Cut by us."
+  }
+}

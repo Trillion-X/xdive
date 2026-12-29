@@ -16,16 +16,27 @@ struct ShowPicture: View {
 
     var body: some View {
         let look = MacLook.current
+        let hallFade = 1 - (now.hall?.here ?? 0)
+        let holeOpen = now.trio.holeOpen * hallFade
+        // Fade ground daylight shaft out cleanly at t >= 55 so the t = 60 waiting ring preserves the exact desktop-visibility calibration.
+        let waitFade = now.time > 54.0 ? max(0, 1 - (now.time - 54.0) / 1.5) : 1.0
+        let daylight = now.trio.daylight * hallFade * waitFade
         ZStack(alignment: .topLeading) {
+            // Painted warm daylight shaft + ground pool pouring down from the torn sky hole.
+            ShowSkyHoleView(layer: .daylightGround, stageSize: now.stage.size, holeOpen: holeOpen, daylight: daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
             // In the hall these are on the person's screen there.
-            ShowWork(show: show, now: now).opacity(1 - (now.hall?.here ?? 0))
+            ShowWork(show: show, now: now).opacity(hallFade)
+            // Torn daylight sky hole at the top edge: drifting painted sky behind, the three cursors emerging from the middle, painted cloud wreath in front.
+            ShowSkyHoleView(layer: .skyBehind, stageSize: now.stage.size, holeOpen: holeOpen, daylight: daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
+            ShowTrioView(trio: now.trio, stageSize: now.stage.size, unit: unit, isStill: isStill)
+            ShowSkyHoleView(layer: .edgeInFront, stageSize: now.stage.size, holeOpen: holeOpen, daylight: daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
             if let hall = now.hall { names(hall) }
             ForEach(now.seen, id: \.who) { one in
                 if let player = show.cast[one.who] { cursor(one, player) }
             }
             if let you = now.you { yours(you) }
             ForEach(Array(show.words.enumerated()), id: \.offset) { _, words in
-                ShowWords(words: words, at: now.time, stage: now.stage, y: height(of: words))
+                ShowWords(words: words, at: now.time, alive: now.alive, stage: now.stage, y: height(of: words), isCalm: now.trio.isCalm)
             }
         }
         .frame(width: now.stage.size.width, height: now.stage.size.height, alignment: .topLeading)
@@ -117,6 +128,7 @@ struct ShowPicture: View {
 }
 
 /// The one button, below the words. A click anywhere does the same.
+/// Follows "Nothing is stuck on" (`EXPERIENCE.md`): tactile press feel only, never a block rising or glowing under the mouse.
 struct ShowButton: View {
     let button: Show.Words
     let now: ShowNow
@@ -211,25 +223,42 @@ private struct ShowInk: View {
 }
 
 /// One line of the film. Its words rise into place one after another and leave together.
+/// Hero brand lines are cut out of the dark so the slowly drifting painted sky shows through real SwiftUI text (`first-start-parts/README.md`).
 struct ShowWords: View {
     let words: Show.Words
     let at: Double
+    var alive: Double = 0
     let stage: ShowStage
     let y: Double
+    var isCalm = false
 
     var body: some View {
         let gone = at - words.at, left = min(max((words.until - at) / 0.35, 0), 1)
         if gone >= 0, left > 0 {
             let size = words.size * stage.unit, all = words.say.split(separator: " ").map(String.init)
-            HStack(spacing: size * 0.24) {
-                ForEach(Array(all.enumerated()), id: \.offset) { index, word in
-                    let part = ShowEase.out((gone - Double(index) * 0.07) / 0.7)
-                    Text(word).font(ShowType.display(size)).tracking(-size * 0.012)
-                        .opacity(part).blur(radius: (1 - part) * size * 0.12).offset(y: (1 - part) * size * 0.32)
+            let isBrand = words.brand == true
+            // Cal Sans optical tracking: locked +0.012em for brand display, subtle clean positive air for titles.
+            let track = isBrand ? size * 0.012 : size * 0.004
+            Group {
+                if isBrand {
+                    let part = isCalm ? 1.0 : ShowEase.out(min(gone / 0.55, 1))
+                    ShowSkyMaskedText(text: words.say, size: size, tracking: track, alive: alive, isCalm: isCalm)
+                        .scaleEffect(isCalm ? 1 : 0.92 + 0.08 * ShowEase.back(min(gone / 0.65, 1)))
+                        .opacity(part)
+                        .offset(y: isCalm ? 0 : (1 - part) * size * 0.22)
+                } else {
+                    HStack(spacing: size * 0.24) {
+                        ForEach(Array(all.enumerated()), id: \.offset) { index, word in
+                            let part = ShowEase.out((gone - Double(index) * 0.07) / 0.68)
+                            Text(word).font(ShowType.display(size)).tracking(track)
+                                .scaleEffect(0.96 + 0.04 * part)
+                                .opacity(part).blur(radius: (1 - part) * size * 0.11).offset(y: (1 - part) * size * 0.30)
+                        }
+                    }
+                    .foregroundStyle(Color.white)
+                    .shadow(color: .black.opacity(0.58), radius: size * 0.35, y: size * 0.06)
                 }
             }
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.55), radius: size * 0.35)
             .fixedSize()
             .opacity(left)
             .position(x: stage.size.width / 2, y: y * stage.size.height)

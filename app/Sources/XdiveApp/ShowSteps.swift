@@ -150,7 +150,7 @@ struct StepsLight {
             } else if let somebody = guide.somebody.map(onStage) {
                 light.on = CGPoint(x: somebody.midX, y: somebody.midY)
             }
-            mark = (film.metal.middle, film.metal.size)
+            mark = (film.trio.middle, film.trio.size)
             // It is theirs to press, so nothing else is in the light then.
             if !guide.macWindows.isEmpty { lit = guide.macWindows.map { LitThing($0, corner: LitThing.windowCorner) } }
         }
@@ -166,16 +166,25 @@ struct StepsLight {
     /// How much of the softness is left. As it gets day it goes with the dark.
     private var left = 1.0
     private var rings: [Ring] = []
-    /// It is over: since when, and where the mark was then. `into`: how dark the tour is that goes on from here. Nil: it gets day.
+    /// When the three top light-beam cursors last swirled and clicked each other to initiate a new step.
+    private var burstAt: Double?
+    /// It is over: since when, and where the trio was then. `into`: how dark the tour is that goes on from here. Nil: it gets day.
     private(set) var rises: (at: Double, from: CGPoint, size: CGFloat, into: Double?)?
 
     /// As the film left it, or with nothing lit yet.
     init(after film: ShowNow, isLit: Bool, isCalm: Bool = false) {
-        (light, mark) = (film.light, (film.metal.middle, film.metal.size, isLit ? 1 : 0))
+        (light, mark) = (film.light, (film.trio.middle, film.trio.size, isLit ? 1 : 0))
         (on, self.isCalm) = (LightOnMotion(MacLook.current.rows(), isCalm: isCalm), isCalm)
         if !isLit { (light.dark, light.beam, light.pool) = (0, 0, 0) }
         // The film leaves the desktop soft, and it stays so.
         if light.soft > 0, isLit { on.go(to: [], by: 100) }
+    }
+
+    /// Triggers a playful 3-cursor swirl and mutual click at the top of the light beam to initiate the next step.
+    mutating func clickBurst(at now: Double, unit: CGFloat = 1) {
+        guard !isCalm else { return }
+        burstAt = now
+        rings.append(Ring(from: mark.at, began: now + 0.28, far: 360 * unit, strong: 0.36))
     }
 
     /// With Reduce Motion nothing runs over the screen.
@@ -221,15 +230,36 @@ struct StepsLight {
         rings.removeAll { now - $0.began > 2.2 }
     }
 
-    /// Puts the light into a picture of the stage the film has left.
-    func paint(_ picture: inout ShowNow, at now: Double) {
+    /// Puts the light and the three living top light-beam cursors into a picture of the stage the film has left.
+    func paint(_ picture: inout ShowNow, at now: Double, pointer: CGPoint? = nil, motion: Show.LivingMotion = .fallback) {
         picture.light = light
         // While the light is on something it is dark round that by itself (`LightOnView`, as dark as here). As one comes the other goes, and it
         // never gets lighter in between.
         picture.light.dark = max(0, 1 - (1 - light.dark) / max(1 - soft.share * shade * light.dark, 0.001))
-        (picture.metal.middle, picture.metal.size, picture.metal.seen) = (mark.at, mark.size, mark.seen)
-        picture.rings = rings.map { ring in
-            let part = min((now - ring.began) / 1.9, 1)
+        let burstSince = burstAt.map { now - $0 }
+        picture.trio = Show.TrioNow.atLamp(
+            middle: mark.at,
+            size: mark.size,
+            seen: mark.seen,
+            aimAt: light.on,
+            alive: picture.alive,
+            unit: picture.stage.unit,
+            burstSince: burstSince,
+            isCalm: isCalm,
+            pointer: pointer,
+            motion: motion
+        )
+        if picture.trio.seen > 0.01 {
+            picture.glows = picture.trio.cursors.map { cursor in
+                ShowNow.Glow(at: cursor.tip, far: (72 + cursor.clickPulse * 54) * picture.stage.unit, strong: picture.trio.seen * (0.42 + cursor.clickPulse * 0.55), colour: ShowNow.light(cursor.colour))
+            }
+        } else {
+            picture.glows = []
+        }
+        picture.rings = rings.compactMap { ring in
+            let elapsed = now - ring.began
+            guard elapsed >= 0 else { return nil }
+            let part = min(elapsed / 1.9, 1)
             return (ring.from, ring.far * ShowEase.out(part), ring.strong * (1 - part))
         }
     }

@@ -1,5 +1,5 @@
 {
-  "_about": "The film a person sees when xdive starts for the first time (XdiveCore/Show.swift says what each row means). One minute: 24 bars of 2.5 seconds, 96 beats a minute, so a beat is 0.625. Everything lands on a beat of the score (Resources/show-score.m4a). Lengths are thousandths of the stage's height, x and y without `of` are shares of the stage. Times: 0 the house goes dark and the lamp finds your pointer, 5 the two halves of the mark dive in, 10 their tips touch, 15 the AIs come, 22.5 they talk, 30 two friends come and draw an X across the desktop, 35 a page opens where the lines cross and everybody does their part on it, 45 the desktop steps back into the room, 55 home, where they draw a ring around your pointer that is not closed yet, 60 it waits for you. Your click draws what is missing. Everybody here does only what an AI or a friend can do on your screen today.",
+  "_about": "The film a person sees when xdive starts for the first time (XdiveCore/Show.swift says what each row means). One minute: 24 bars of 2.5 seconds, 96 beats a minute, so a beat is 0.625. Everything lands on a beat of the score (Resources/show-score.m4a). Lengths are thousandths of the stage's height, x and y without `of` are shares of the stage. Times: 0 the house goes dark and the lamp finds your pointer, 5 the three xDive cursors spiral in and circle dynamically, 10 they click each other simultaneously, 15 they circle and click each other to bring in your AIs, 21.9 they rise to the top of the light beam pointing alive toward the stage, 22.5 the AIs talk, 30 two friends come and draw across the desktop, 35 a page opens where the lines cross and everybody does their part on it, 45 the desktop steps back into the room, 55 home, where they draw a ring around your pointer that is not closed yet, 60 it waits for you. Your click draws what is missing. Everybody here does only what an AI or a friend can do on your screen today.",
   "holds": 60,
   "ends": 62.4,
   "stills": [[0, 3.8], [5, 12.8], [15, 21.8], [22.5, 24.4], [25.6, 26.8], [28, 29], [30, 33.9], [35, 43.95], [45, 52], [55, 60]],
@@ -159,24 +159,33 @@
     { "at": 60.25, "takes": 0.1, "dark": 0.7, "lifts": 1, "beam": 1, "pool": 1, "wide": 420, "ease": "out" },
     { "at": 60.8, "takes": 1.4, "dark": 0.86, "beam": 0.5, "pool": 0.4, "wide": 300, "on": { "x": 0.5, "y": 0.45 } }
   ],
-  "metal": {
-    "at": 5.0, "takes": 5.0, "until": 99999, "sways": [17, 7.5],
-    "upper": { "path": [[-7.4, 4.4, 2.6], [1.2, 6.8, 1.6], [2.6, 2.6, -1.8], [0, 0, 0]], "turns": [1.5, 0.4, -0.6] },
-    "lower": { "path": [[7.4, -4.4, 2.6], [-1.2, -6.8, 1.6], [-2.6, -2.6, -1.8], [0, 0, 0]], "turns": [-1.5, -0.4, 0.6] },
-    "poses": [
-      { "at": 5.0, "takes": 0, "on": { "x": 0.5, "y": 0.42 }, "size": 205 },
-      { "at": 21.9, "takes": 1.5, "on": { "x": 0.5, "y": 0.05 }, "size": 27, "ease": "glide" }
+  "trio": {
+    "at": 5.0, "takes": 5.0, "until": 99999, "orbitSpeed": 24,
+    "cursors": [
+      { "id": "blue", "colour": "#2F9FF8", "hi": "#A9DBFF", "deep": "#1773D6", "angle": 180, "lead": 0.2 },
+      { "id": "pink", "colour": "#F45C7E", "hi": "#FFD1DC", "deep": "#D93A5E", "angle": -90, "lead": 0.5 },
+      { "id": "orange", "colour": "#F59A0C", "hi": "#FFE29A", "deep": "#E4570A", "angle": 0, "lead": 1.0 }
     ],
-    "twists": [
-      { "at": 15.0, "takes": 1.38, "upper": 1, "lower": 0 },
-      { "at": 17.5, "takes": 1.38, "upper": 0, "lower": -1 },
-      { "at": 20.0, "takes": 1.38, "upper": 1, "lower": -1 }
+    "poses": [
+      { "at": 5.0, "takes": 0, "on": { "x": 0.5, "y": 0.45 }, "size": 214 },
+      { "at": 21.9, "takes": 1.5, "on": { "x": 0.5, "y": 0.056 }, "size": 46, "ease": "glide" }
+    ],
+    "clicks": [
+      { "at": 8.75, "takes": 0.62, "who": "blue", "target": "pink" },
+      { "at": 9.375, "takes": 0.62, "who": "pink", "target": "orange" },
+      { "at": 10.0, "takes": 0.9, "who": "all" },
+      { "at": 15.18, "takes": 0.95, "who": "blue", "target": "pink" },
+      { "at": 17.68, "takes": 0.95, "who": "pink", "target": "orange" },
+      { "at": 20.18, "takes": 0.95, "who": "orange", "target": "blue" }
     ]
   },
   "rings": [
     { "at": 10.0, "takes": 2.0, "from": { "x": 0.5, "y": 0.42 }, "far": 1850, "strong": 1 },
+    { "at": 15.18, "takes": 0.9, "from": { "x": 0.5, "y": 0.42 }, "far": 440, "strong": 0.45 },
     { "at": 16.25, "takes": 1.0, "from": { "of": "claude" }, "far": 330, "strong": 0.4 },
+    { "at": 17.68, "takes": 0.9, "from": { "x": 0.5, "y": 0.42 }, "far": 440, "strong": 0.45 },
     { "at": 18.75, "takes": 1.0, "from": { "of": "codex" }, "far": 330, "strong": 0.4 },
+    { "at": 20.18, "takes": 0.9, "from": { "x": 0.5, "y": 0.42 }, "far": 440, "strong": 0.45 },
     { "at": 21.25, "takes": 1.0, "from": { "of": "gemini" }, "far": 330, "strong": 0.4 },
     { "at": 31.25, "takes": 1.0, "from": { "of": "jen" }, "far": 330, "strong": 0.4 },
     { "at": 33.125, "takes": 1.2, "from": { "x": 0.5, "y": 0.46 }, "far": 700, "strong": 0.55 },

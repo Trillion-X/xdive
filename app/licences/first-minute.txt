@@ -4,6 +4,7 @@ Its music was played with recordings of real instruments, all given away by the 
 
 Versilian Studios, Sam Gossner, and Ivy Audio, Simon Dalzell: strings, woodwinds and brass
   VSCO 2 Community Edition, https://versilian-studios.com/vsco-community/
+  The three notes of the clicks are its marimba.
 Versilian Studios, Sam Gossner: harp, bells, drums and small percussion
   Versilian Community Sample Library, https://github.com/sgossner/VCSL
 Alexander Holm: the grand piano
@@ -18,6 +19,7 @@ ShangusBurger: the people in the hall, https://freesound.org/people/ShangusBurge
 Its letters are Cal Sans, by the Cal Sans Project Authors, https://github.com/calcom/font
   Licence: SIL Open Font License 1.1. Its text lies beside the letters in the app, in CalSans-OFL.txt.
 
-Its pictures (the dinner on the invitation, and what the two friends have on their desktops) were painted for xDive with OpenAI's
-image model, from words of our own, and mended by hand.
+The three living cursors, the sky and the ground around them were painted for xDive with a picture model, from words of our own,
+and cut and mended by our own programs. The dinner on the invitation, and what the two friends have on their desktops, were painted
+for xDive with OpenAI's image model, from words of our own, and mended by hand.
   They come with xDive, under the licence of xDive.

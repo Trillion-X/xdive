@@ -1,38 +1,137 @@
 import SwiftUI
 
-/// Exact two-polygon geometric X sculpture matching `goxdive.com` & `viewer.html`.
-public struct XDiveMarkShape: Shape {
-    public init() {}
+/// xDive's logo: three plain cursors (blue lower-left, pink upper-right, orange larger in front), pointing up and to the left with
+/// crisp white borders, drawn as vectors so it stays sharp at every size on Mac, iPhone and Watch.
+public enum XDiveSign {
+    private struct Pointer {
+        let tip, low, notch, right: CGPoint
+        let ink: SignInk.Cursor
+        let border: CGFloat
+        let corner: CGFloat
+    }
 
-    public func path(in rect: CGRect) -> Path {
-        let sx = rect.width / 24.0
-        let sy = rect.height / 24.0
-        let ox = rect.minX
-        let oy = rect.minY
+    /// Back-to-front order matching `xdive-sign.png` on a unit square `[0, 1] x [0, 1]`.
+    private static let pointers: [Pointer] = [
+        Pointer(
+            tip: CGPoint(x: 0.068, y: 0.530),
+            low: CGPoint(x: 0.222, y: 0.910),
+            notch: CGPoint(x: 0.292, y: 0.780),
+            right: CGPoint(x: 0.445, y: 0.694),
+            ink: SignInk.blue,
+            border: 0.090,
+            corner: 0.018
+        ),
+        Pointer(
+            tip: CGPoint(x: 0.576, y: 0.088),
+            low: CGPoint(x: 0.710, y: 0.494),
+            notch: CGPoint(x: 0.790, y: 0.382),
+            right: CGPoint(x: 0.928, y: 0.340),
+            ink: SignInk.pink,
+            border: 0.090,
+            corner: 0.018
+        ),
+        Pointer(
+            tip: CGPoint(x: 0.302, y: 0.286),
+            low: CGPoint(x: 0.456, y: 0.828),
+            notch: CGPoint(x: 0.588, y: 0.654),
+            right: CGPoint(x: 0.794, y: 0.572),
+            ink: SignInk.orange,
+            border: 0.118,
+            corner: 0.022
+        ),
+    ]
 
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: ox + x * sx, y: oy + y * sy)
+    /// Draws the three plain cursors cleanly centered inside `rect`.
+    public static func draw(in rect: CGRect, in context: inout GraphicsContext, look: XdiveLookTokens, opacity: Double = 1.0) {
+        guard opacity > 0.004 else { return }
+        let side = min(rect.width, rect.height)
+        guard side > 0.5 else { return }
+        let origin = CGPoint(x: rect.midX - side * 0.5, y: rect.midY - side * 0.5)
+
+        func pt(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: origin.x + p.x * side, y: origin.y + p.y * side)
         }
 
-        var path = Path()
-        // Upper wing: 3.6,3.2 8.0,3.2 12.0,7.2 16.0,3.2 20.4,3.2 12.0,11.4
-        path.move(to: pt(3.6, 3.2))
-        path.addLine(to: pt(8.0, 3.2))
-        path.addLine(to: pt(12.0, 7.2))
-        path.addLine(to: pt(16.0, 3.2))
-        path.addLine(to: pt(20.4, 3.2))
-        path.addLine(to: pt(12.0, 11.4))
-        path.closeSubpath()
+        func roundedQuad(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint, radius: CGFloat) -> Path {
+            let pts = [a, b, c, d]
+            var path = Path()
+            for idx in 0..<4 {
+                let prev = pts[(idx + 3) % 4]
+                let curr = pts[idx]
+                let next = pts[(idx + 1) % 4]
+                let mid = CGPoint(x: (prev.x + curr.x) * 0.5, y: (prev.y + curr.y) * 0.5)
+                if idx == 0 {
+                    path.move(to: mid)
+                }
+                path.addArc(tangent1End: curr, tangent2End: next, radius: radius)
+            }
+            path.closeSubpath()
+            return path
+        }
 
-        // Lower wing: 3.6,20.8 12.0,12.6 20.4,20.8 16.0,20.8 12.0,16.8 8.0,20.8
-        path.move(to: pt(3.6, 20.8))
-        path.addLine(to: pt(12.0, 12.6))
-        path.addLine(to: pt(20.4, 20.8))
-        path.addLine(to: pt(16.0, 20.8))
-        path.addLine(to: pt(12.0, 16.8))
-        path.addLine(to: pt(8.0, 20.8))
-        path.closeSubpath()
-        return path
+        context.drawLayer { layer in
+            layer.opacity = opacity
+            for pointer in pointers {
+                let tip = pt(pointer.tip)
+                let low = pt(pointer.low)
+                let notch = pt(pointer.notch)
+                let right = pt(pointer.right)
+                let shape = roundedQuad(tip, low, notch, right, radius: pointer.corner * side)
+                let borderWidth = max(1.2, pointer.border * side)
+                let borderStyle = StrokeStyle(lineWidth: borderWidth, lineCap: .round, lineJoin: .round)
+
+                // Soft lift shadow separating overlapping stickers and keeping white edges clear on light surfaces.
+                layer.drawLayer { sticker in
+                    sticker.addFilter(.shadow(color: look.shadeColor.opacity(look.isDark ? 0.34 : 0.18), radius: max(0.8, side * 0.028), y: side * 0.012))
+                    sticker.stroke(shape, with: .color(SignInk.border), style: borderStyle)
+                    sticker.fill(shape, with: .color(SignInk.border))
+                }
+
+                // Body gradient from top-left highlight to lower-right depth.
+                let bodyGradient = Gradient(colors: [pointer.ink.hi, pointer.ink.mid, pointer.ink.deep])
+                layer.fill(
+                    shape,
+                    with: .linearGradient(bodyGradient, startPoint: tip, endPoint: notch)
+                )
+
+                // Crisp inner bevel rim along the leading edges matching `xdive-sign.png`.
+                layer.drawLayer { bevel in
+                    bevel.clip(to: shape)
+                    var leading = Path()
+                    leading.move(to: low)
+                    leading.addLine(to: tip)
+                    leading.addLine(to: right)
+                    bevel.stroke(
+                        leading,
+                        with: .color(pointer.ink.hi.opacity(0.75)),
+                        style: StrokeStyle(lineWidth: max(0.8, side * 0.022), lineCap: .round, lineJoin: .round)
+                    )
+                    var trailing = Path()
+                    trailing.move(to: low)
+                    trailing.addLine(to: notch)
+                    trailing.addLine(to: right)
+                    bevel.stroke(
+                        trailing,
+                        with: .color(pointer.ink.deep.opacity(0.65)),
+                        style: StrokeStyle(lineWidth: max(0.8, side * 0.020), lineCap: .round, lineJoin: .round)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// SwiftUI view for xDive's three-cursor logo.
+public struct XDiveSignView: View {
+    @Environment(\.xdiveLook) private var look
+
+    public init() {}
+
+    public var body: some View {
+        Canvas { context, size in
+            XDiveSign.draw(in: CGRect(origin: .zero, size: size), in: &context, look: look)
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -44,7 +143,7 @@ public enum XDiveOrbState: String, Sendable, Equatable, CaseIterable {
     case confirming
     case handoff
 
-    /// Adaptive pacing interval (seconds): 60 fps speaking/handoff, 30 fps listening/confirming, 15 fps idle.
+    /// Adaptive pacing interval (seconds): 60 fps speaking/handoff, 30 fps listening/confirming/thinking, 15 fps idle.
     public var frameInterval: TimeInterval {
         switch self {
         case .speaking, .handoff: return 1.0 / 60.0
@@ -54,9 +153,8 @@ public enum XDiveOrbState: String, Sendable, Equatable, CaseIterable {
     }
 }
 
-/// Brushed-titanium metallic X orb driven by `XdiveLookTokens` uniforms.
-/// Renders a 7-lane voice waveform ring, radial specular highlight, and dual-wing X mark.
-/// Automatically pauses animation under Reduce Motion.
+/// Round voice button driven by `XdiveLookTokens`: a clean surface disc with state rim, bloom, optional 7-lane voice waveform ring,
+/// and xDive's three-cursor logo in the middle. Automatically pauses animation under Reduce Motion.
 public struct XDiveOrbView: View {
     @Environment(\.xdiveLook) private var look
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -90,8 +188,7 @@ public struct XDiveOrbView: View {
         .accessibilityLabel("Voice orb, \(state.rawValue)")
     }
 
-    /// One frame's numbers, worked out once and handed to each drawing step. The steps are separate, typed functions
-    /// because one closure holding all of them is more than the Swift compiler can type-check in time on every Xcode.
+    /// One frame's numbers, worked out once and handed to each drawing step.
     private struct Frame {
         let time: Double
         let accent: Color
@@ -106,21 +203,23 @@ public struct XDiveOrbView: View {
             let frame = frame(at: time, in: size)
             if showWaveformRing { drawWaveform(frame, in: &context) }
             drawBloom(frame, in: &context)
-            let orb = drawSphere(frame, in: &context)
-            drawSheen(frame, orb: orb, in: &context)
-            drawRim(frame, orb: orb, in: &context)
-            drawMark(frame, orb: orb, in: &context)
+            let disc = drawDisc(frame, in: &context)
+            drawRim(frame, disc: disc, in: &context)
+            drawSign(frame, disc: disc, in: &context)
         }
     }
 
     private func frame(at time: Double, in size: CGSize) -> Frame {
-        let pace: Double = state == .speaking ? 4.2 : 1.4
-        let breathe: Double = reduceMotion ? 0.0 : 0.5 + 0.5 * sin(time * pace)
+        let pace: Double = state == .speaking ? 4.2 : (state == .thinking ? 2.6 : 1.4)
+        let breathe: Double = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(time * pace)
         let resting: Double
         switch state {
         case .speaking: resting = 0.38 + 0.42 * breathe
-        case .listening: resting = 0.22 + 0.16 * breathe
-        default: resting = 0.05 * breathe
+        case .listening: resting = 0.24 + 0.18 * breathe
+        case .thinking: resting = 0.22 + 0.16 * breathe
+        case .confirming: resting = 0.28 + 0.14 * breathe
+        case .handoff: resting = 0.34 + 0.20 * breathe
+        case .idle: resting = 0.04 * breathe
         }
         return Frame(
             time: time,
@@ -132,107 +231,126 @@ public struct XDiveOrbView: View {
         )
     }
 
-    /// 7-lane voice waveform halo radiating symmetrically around the orb.
+    /// 7-lane voice waveform halo radiating symmetrically around the button.
     private func drawWaveform(_ frame: Frame, in context: inout GraphicsContext) {
-        let ringRadius: CGFloat = frame.radius * 1.13
+        let ringRadius: CGFloat = frame.radius * 1.11
         let laneCount = 28
-        let style = StrokeStyle(lineWidth: max(1.6, diameter * 0.032), lineCap: .round)
+        let style = StrokeStyle(lineWidth: max(1.6, diameter * 0.030), lineCap: .round)
         for idx in 0..<laneCount {
             let frac: Double = Double(idx) / Double(laneCount)
             let symLane: Double = Double(abs((idx % 7) - 3))
-            let laneFactor: Double = max(0.2, 1.0 - symLane * 0.2)
-            let phase: Double = frame.time * 7.5 + frac * .pi * 4.0 + symLane * 0.7
-            let wave: Double = reduceMotion ? 0.35 : 0.5 + 0.5 * sin(phase)
+            let laneFactor: Double = max(0.22, 1.0 - symLane * 0.19)
+            let speed: Double = state == .thinking ? 4.5 : 7.5
+            let phase: Double = frame.time * speed + frac * .pi * (state == .thinking ? 2.0 : 4.0) + symLane * 0.7
+            let wave: Double = reduceMotion ? (state == .idle ? 0.25 : 0.55) : 0.5 + 0.5 * sin(phase)
             let reach: Double = frame.energy * laneFactor * wave * Double(frame.radius) * 0.34
-            let barLen: CGFloat = CGFloat(2.5 + reach)
+            let barLen: CGFloat = CGFloat(max(2.0, diameter * 0.042) + reach)
             let angle: Double = frac * .pi * 2.0 - .pi * 0.5
             let dx: CGFloat = CGFloat(cos(angle))
             let dy: CGFloat = CGFloat(sin(angle))
             var seg = Path()
             seg.move(to: CGPoint(x: frame.center.x + dx * ringRadius, y: frame.center.y + dy * ringRadius))
             seg.addLine(to: CGPoint(x: frame.center.x + dx * (ringRadius + barLen), y: frame.center.y + dy * (ringRadius + barLen)))
-            let strokeOpacity: Double = state == .idle ? 0.18 : 0.38 + 0.55 * frame.energy * wave
+            let strokeOpacity: Double
+            if state == .idle {
+                strokeOpacity = look.isDark ? 0.16 : 0.18
+            } else {
+                strokeOpacity = 0.36 + 0.56 * frame.energy * wave
+            }
             context.stroke(seg, with: .color(frame.accent.opacity(strokeOpacity)), style: style)
         }
     }
 
-    /// Soft exterior bloom.
+    /// Soft exterior bloom tinted by the active state.
     private func drawBloom(_ frame: Frame, in context: inout GraphicsContext) {
-        let scale: CGFloat = 1.0 + CGFloat(frame.energy * 0.08)
-        let reach: CGFloat = frame.radius * scale * 1.18
+        guard state != .idle else { return }
+        let scale: CGFloat = 1.0 + CGFloat(frame.energy * 0.07)
+        let reach: CGFloat = frame.radius * scale * 1.22
         let rect = CGRect(x: frame.center.x - reach, y: frame.center.y - reach, width: reach * 2, height: reach * 2)
-        let strength: Double = state == .idle ? 0.10 : 0.32
+        let strength: Double = look.isDark ? 0.34 : 0.24
         let colors = Gradient(colors: [frame.accent.opacity(strength), frame.accent.opacity(0.0)])
         context.fill(
             Path(ellipseIn: rect),
-            with: .radialGradient(colors, center: frame.center, startRadius: frame.radius * 0.65, endRadius: frame.radius * 1.24)
+            with: .radialGradient(colors, center: frame.center, startRadius: frame.radius * 0.72, endRadius: reach)
         )
     }
 
-    /// Brushed titanium metallic sphere body; answers where it was drawn.
-    private func drawSphere(_ frame: Frame, in context: inout GraphicsContext) -> CGRect {
+    /// Clean round button surface (obsidian in dark mode, warm paper in light mode) with soft depth and no metallic sheen.
+    private func drawDisc(_ frame: Frame, in context: inout GraphicsContext) -> CGRect {
         let grow: Double
         switch state {
-        case .listening: grow = 0.05 * frame.breathe
-        case .speaking: grow = 0.08 * frame.energy
+        case .listening: grow = reduceMotion ? 0 : 0.03 * frame.breathe
+        case .speaking: grow = reduceMotion ? 0 : 0.05 * frame.energy
+        case .confirming: grow = reduceMotion ? 0 : 0.02 * frame.breathe
         default: grow = 0
         }
-        let orbR: CGFloat = frame.radius * (1.0 + CGFloat(grow))
-        let rect = CGRect(x: frame.center.x - orbR, y: frame.center.y - orbR, width: orbR * 2, height: orbR * 2)
-        let driftX: CGFloat = CGFloat(sin(frame.time * 1.1)) * orbR * 0.08
-        let driftY: CGFloat = CGFloat(cos(frame.time * 0.9)) * orbR * 0.06
-        let light = CGPoint(x: frame.center.x - orbR * 0.34 + driftX, y: frame.center.y - orbR * 0.38 + driftY)
-        let metal = Gradient(colors: [look.metallicHighlightColor, look.metallicMidColor, look.metallicDeepColor])
-        context.fill(
-            Path(ellipseIn: rect),
-            with: .radialGradient(metal, center: light, startRadius: orbR * 0.06, endRadius: orbR * 1.18)
-        )
+        let discR: CGFloat = frame.radius * (1.0 + CGFloat(grow))
+        let rect = CGRect(x: frame.center.x - discR, y: frame.center.y - discR, width: discR * 2, height: discR * 2)
+        let circle = Path(ellipseIn: rect)
+
+        context.drawLayer { shadow in
+            shadow.addFilter(.shadow(color: look.shadeColor.opacity(look.isDark ? 0.45 : 0.14), radius: max(3, diameter * 0.08), y: max(1.5, diameter * 0.03)))
+            shadow.fill(
+                circle,
+                with: .linearGradient(
+                    Gradient(colors: [look.surfaceRaisedColor, look.surfaceColor]),
+                    startPoint: CGPoint(x: rect.minX, y: rect.minY),
+                    endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
+                )
+            )
+        }
+
+        // Subtle state tint inside the edge when active so each state reads clearly at real size and 4x.
+        if state != .idle {
+            let tintStrength: Double = look.isDark ? 0.16 : 0.10
+            context.fill(
+                circle,
+                with: .radialGradient(
+                    Gradient(colors: [frame.accent.opacity(0.0), frame.accent.opacity(tintStrength)]),
+                    center: frame.center,
+                    startRadius: discR * 0.35,
+                    endRadius: discR
+                )
+            )
+        }
         return rect
     }
 
-    /// Fine horizontal brushed-metal sheen lines.
-    private func drawSheen(_ frame: Frame, orb: CGRect, in context: inout GraphicsContext) {
-        let orbR: CGFloat = orb.width * 0.5
-        let sheen = orb.insetBy(dx: orbR * 0.16, dy: orbR * 0.22)
-        for row in 0..<7 {
-            let fy: CGFloat = sheen.minY + (CGFloat(row) / 6.0) * sheen.height
-            let off: CGFloat = fy - frame.center.y
-            let halfSpan: CGFloat = sqrt(max(0, orbR * orbR - off * off)) * 0.88
-            var line = Path()
-            line.move(to: CGPoint(x: frame.center.x - halfSpan, y: fy))
-            line.addLine(to: CGPoint(x: frame.center.x + halfSpan, y: fy))
-            let strength: Double = row % 2 == 0 ? 0.14 : 0.06
-            context.stroke(line, with: .color(look.metallicHighlightColor.opacity(strength)), lineWidth: 0.8)
+    /// Clean state rim ring (with a gentle travelling arc while thinking).
+    private func drawRim(_ frame: Frame, disc: CGRect, in context: inout GraphicsContext) {
+        let strokeWidth: CGFloat = state == .idle ? max(1.0, diameter * 0.020) : max(1.8, diameter * 0.036)
+        let inset = disc.insetBy(dx: strokeWidth * 0.5, dy: strokeWidth * 0.5)
+        let baseColor: Color = state == .idle ? look.hairlineColor : frame.accent.opacity(look.isDark ? 0.88 : 0.82)
+        context.stroke(Path(ellipseIn: inset), with: .color(baseColor), lineWidth: strokeWidth)
+
+        if state == .thinking {
+            let sweepStart = reduceMotion ? -0.75 : (frame.time * 2.2).truncatingRemainder(dividingBy: .pi * 2)
+            var arc = Path()
+            arc.addArc(
+                center: frame.center,
+                radius: inset.width * 0.5,
+                startAngle: .radians(sweepStart),
+                endAngle: .radians(sweepStart + .pi * 0.55),
+                clockwise: false
+            )
+            context.stroke(
+                arc,
+                with: .color(look.inkOnAccentColor.opacity(look.isDark ? 0.78 : 0.88)),
+                style: StrokeStyle(lineWidth: strokeWidth * 1.1, lineCap: .round)
+            )
         }
     }
 
-    /// Fresnel rim ring.
-    private func drawRim(_ frame: Frame, orb: CGRect, in context: inout GraphicsContext) {
-        let rim = Gradient(colors: [
-            frame.accent.opacity(state == .idle ? 0.45 : 0.92),
-            look.metallicHighlightColor.opacity(0.60),
-            look.metallicDeepColor.opacity(0.65),
-        ])
-        context.stroke(
-            Path(ellipseIn: orb.insetBy(dx: 0.8, dy: 0.8)),
-            with: .linearGradient(rim, startPoint: CGPoint(x: orb.minX, y: orb.minY), endPoint: CGPoint(x: orb.maxX, y: orb.maxY)),
-            lineWidth: state == .idle ? 1.2 : 2.1
-        )
-    }
-
-    /// Centered geometric xdive X sculpture.
-    private func drawMark(_ frame: Frame, orb: CGRect, in context: inout GraphicsContext) {
-        let orbR: CGFloat = orb.width * 0.5
-        let size: CGFloat = orbR * 1.02
-        let rect = CGRect(x: frame.center.x - size * 0.5, y: frame.center.y - size * 0.5, width: size, height: size)
-        let mark = XDiveMarkShape().path(in: rect)
-        context.fill(mark, with: .color(look.metallicDeepColor.opacity(0.92)))
-        context.stroke(mark, with: .color(look.metallicHighlightColor.opacity(0.42)), lineWidth: max(0.6, orbR * 0.024))
+    /// xDive's three-cursor logo centered inside the round button (no faces).
+    private func drawSign(_ frame: Frame, disc: CGRect, in context: inout GraphicsContext) {
+        let side: CGFloat = disc.width * 0.64
+        let signRect = CGRect(x: frame.center.x - side * 0.5, y: frame.center.y - side * 0.5, width: side, height: side)
+        XDiveSign.draw(in: signRect, in: &context, look: look)
     }
 
     private var activeAccentColor: Color {
         switch state {
-        case .idle: return look.metallicHighlightColor
+        case .idle: return look.inkSecondaryColor
         case .listening: return look.successColor
         case .speaking: return look.brandAccentColor
         case .thinking: return look.infoColor

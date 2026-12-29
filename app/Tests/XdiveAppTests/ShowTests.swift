@@ -7,6 +7,7 @@ import Testing
 @testable import XdiveApp
 @testable import XdiveClient
 @testable import XdiveCore
+import XdiveRoomKit
 
 /// The film of the first minute: its rows hold together on every screen, and every way through it ends where the person goes on.
 @Suite struct ShowTests {
@@ -193,6 +194,7 @@ import Testing
         try #require(ShowType.isHere, "asking loads the film's type, whichever test runs first")
         let cue = show.cue, stage = stage(size), ring = show.ink(at: show.holds, on: stage).flatMap(\.points)
         let inside = ring.map { hypot($0.x - stage.gather.x, $0.y - stage.gather.y) }.min() ?? 0
+        #expect(ShowType.isHere)
         let font = try #require(NSFont(name: "CalSans-Regular", size: cue.size * stage.unit)), words = (cue.say as NSString).size(withAttributes: [.font: font])
         #expect(cue.far * stage.unit < inside - 20 * stage.unit)
         #expect(hypot(words.width / 2, cue.up * stage.unit + words.height / 2) < inside - 10 * stage.unit)
@@ -273,6 +275,247 @@ import Testing
         #expect(sound.isResting)
         await silence()
         #expect(CACurrentMediaTime() - rang >= 0.3 && !sound.isResting && !sound.isRunning)
+    }
+
+    @Test @MainActor func `the three fall from the sky hole into a ring, click tip-on-tip, look at whoever clicks, and lean from the sky hole`() throws {
+        let stage = stage(Self.screens[0])
+        // The shared motion file for the three cursors.
+        let motion = LivingCursorAssets.motion
+        #expect(motion.rest.turn == -36 && motion.rest.tilt == 5 && motion.rest.sway == 3 && motion.rest.float.far == 0.03)
+        #expect(motion.fly.lean.most == 15 && motion.fly.lean.at == 8 && motion.fly.bend == 0.14 && motion.fly.stretch == 0.07)
+        #expect(motion.eyes.quick == 22 && motion.ring.gap == 0.2 && motion.ring.lean == 14 && motion.ring.turn == 24 && motion.ring.sway.far == 0.03)
+        #expect(motion.click.far == 0.27)
+
+        // Before t=5, nothing yet.
+        #expect(show.trio(at: 4.5, alive: 4.5, on: stage, motion: motion).seen == 0)
+        let layers = LivingCursorAssets.layers
+        #expect(layers.rim != nil && layers.sky != nil && layers.ground != nil, "painted sky-hole layers must be bundled")
+
+        // Falling out of the torn daylight sky hole and circling, with the 4th free slot.
+        let spiralA = show.trio(at: 6.4, alive: 6.4, on: stage, motion: motion)
+        let spiralB = show.trio(at: 7.8, alive: 7.8, on: stage, motion: motion)
+        #expect(spiralA.cursors.count == 3 && spiralB.cursors.count == 3)
+        #expect(spiralA.holeOpen > 0.7 && spiralA.daylight > 0.4)
+        #expect(spiralB.freeSlot != nil && (spiralB.freeSlot?.seen ?? 0) > 0.5, "4th free slot opens for the person")
+        #expect(spiralA.cursors.allSatisfy { hypot($0.speed.dx, $0.speed.dy) > 20 * stage.unit }, "a picture of one moment knows how fast each goes")
+        for id in ["blue", "pink", "orange"] {
+            let a = try #require(spiralA.cursors.first { $0.id == id })
+            let b = try #require(spiralB.cursors.first { $0.id == id })
+            #expect(hypot(a.tip.x - b.tip.x, a.tip.y - b.tip.y) > 25 * stage.unit, "\(id) must fall and circle")
+        }
+
+        // Sequential tip-on-tip clicks and the triple click at t=10.0 with wide faces.
+        let click10 = show.trio(at: 10.01, alive: 10.01, on: stage, motion: motion)
+        #expect(click10.isWhole && click10.spark != nil)
+        #expect(click10.cursors.allSatisfy { hypot($0.tip.x - click10.middle.x, $0.tip.y - click10.middle.y) < 35 * stage.unit })
+        #expect(click10.cursors.allSatisfy { $0.clickPulse > 0.7 && $0.ringProgress != nil && $0.face == .wide })
+        for (time, clicker, target) in [(8.76, "blue", "pink"), (9.38, "pink", "orange"), (15.19, "blue", "pink"), (17.69, "pink", "orange"), (20.19, "orange", "blue")] {
+            let hit = show.trio(at: time, alive: time, on: stage, motion: motion)
+            let c = try #require(hit.cursors.first { $0.id == clicker })
+            let t = try #require(hit.cursors.first { $0.id == target })
+            #expect(c.clickPulse > 0.7 && c.face == .wide && t.face == .wide && hit.spark != nil, "\(clicker) clicks \(target) tip-on-tip at \(time)")
+            #expect(hypot(c.tip.x - t.tip.x, c.tip.y - t.tip.y) < 55 * stage.unit, "\(clicker) tip meets \(target) tip")
+            // Just before, the others look at whoever is about to click.
+            let before = show.trio(at: time - 0.4, alive: time - 0.4, on: stage, motion: motion)
+            let about = try #require(before.cursors.first { $0.id == clicker })
+            #expect(about.lookAt == nil, "\(clicker) looks where it goes")
+            for other in before.cursors where other.id != clicker { #expect(other.lookAt == about.tip, "\(other.id) looks at \(clicker) before \(time)") }
+        }
+
+        // Reduce Motion: the three stand poised in their ring and the click is a change of light.
+        let calmRing = show.trio(at: 10.0, alive: 10.0, on: stage, isCalm: true, motion: motion)
+        #expect(calmRing.isCalm && calmRing.cursors.allSatisfy { $0.ringProgress == nil && $0.lookAt == nil } && calmRing.spark != nil)
+
+        // At the top of the light the scene points them down the beam, after the light, and they look at the person's pointer.
+        let lightLeft = show.light(at: 23.6, on: stage), lightRight = show.light(at: 26.2, on: stage)
+        let lampLeft = show.trio(at: 23.6, alive: 23.6, on: stage, light: lightLeft, motion: motion)
+        let lampRight = show.trio(at: 26.2, alive: 26.2, on: stage, light: lightRight, motion: motion)
+        #expect(lampLeft.lampFactor > 0.99 && lampLeft.cursors.count == 3)
+        for c in lampLeft.cursors + lampRight.cursors {
+            #expect((10...170).contains(c.aimDeg), "\(c.id) at sky hole must point down into the stage, got \(c.aimDeg)")
+            #expect(c.lookAt == stage.pointer, "\(c.id) looks at whoever clicks next: the person")
+        }
+        let meanLeft = lampLeft.cursors.map(\.aimDeg).reduce(0, +) / 3, meanRight = lampRight.cursors.map(\.aimDeg).reduce(0, +) / 3
+        #expect(meanLeft > meanRight + 10, "they follow the light: left=\(meanLeft), right=\(meanRight)")
+    }
+
+    // MARK: The three cursors with a face
+
+    private static let faces = CursorFaces.shared
+
+    /// One cursor alone on a transparent picture whose y goes down, as in the app.
+    @MainActor private static func drawn(_ poses: [CursorFaces.Pose], size: CGSize, scale: CGFloat = 2) throws -> CGContext {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let page = try #require(CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        page.translateBy(x: 0, y: size.height * scale)
+        page.scaleBy(x: scale, y: -scale)
+        for pose in poses { faces.draw(pose, in: page) }
+        return page
+    }
+
+    /// Red, green, blue and alpha at a point of `drawn`, 0 to 255.
+    private static func colour(_ page: CGContext, at point: CGPoint, scale: CGFloat = 2) -> [Int] {
+        let row = Int(point.y * scale), column = Int(point.x * scale)
+        guard let data = page.data, row >= 0, column >= 0, row < page.height, column < page.width else { return [0, 0, 0, 0] }
+        let at = data.assumingMemoryBound(to: UInt8.self).advanced(by: row * page.bytesPerRow + column * 4)
+        return (0..<4).map { Int(at[$0]) }
+    }
+
+    @Test func `every picture of the three is there, decodes, and is no bigger than a Retina screen needs`() throws {
+        #expect(Self.faces.isReady)
+        let names = Set(Self.faces.pictures)
+        for who in CursorFaces.Who.allCases {
+            for mood in CursorFaces.Mood.allCases { #expect(names.contains("\(who.rawValue)-\(mood.rawValue)"), "\(who) \(mood)") }
+            for mood in ["open", "wide"] { for part in ["holes", "iris-0", "iris-1"] { #expect(names.contains("\(who.rawValue)-\(mood)-\(part)"), "\(who) \(mood) \(part)") } }
+        }
+        for name in names {
+            let picture = try #require(Self.faces.picture(name), "\(name)")
+            #expect(picture.width > 4 && picture.height > 4 && picture.width <= 640 && picture.height <= 640, "\(name): \(picture.width) x \(picture.height)")
+        }
+        let folder = try #require(Bundle(for: CursorFaces.self).bundleURL.deletingLastPathComponent().appendingPathComponent("xdive_XdiveRoomKit.bundle").path as String?)
+        let files = try #require(FileManager.default.subpaths(atPath: folder)).filter { $0.hasSuffix(".webp") || $0.hasSuffix(".json") }
+        let bytes = try files.map { try FileManager.default.attributesOfItem(atPath: folder + "/" + $0)[.size] as? Int ?? 0 }.reduce(0, +)
+        #expect(files.count == 2 && bytes < 1_500_000, "\(files): \(bytes) bytes")
+    }
+
+    @Test(arguments: CursorFaces.Who.allCases) @MainActor func `the tip lies exactly where the scene wants it, in every mood`(who: CursorFaces.Who) throws {
+        let tip = Self.faces.tip(of: who)
+        for mood in CursorFaces.Mood.allCases {
+            for (turn, bend, across, along) in [(0.0, 0.0, 1.0, 1.0), (0.84, 0.13, 1.13, 0.83), (-0.84, -0.13, 0.9, 1.07)] {
+                var pose = CursorFaces.Pose(who: who, tip: CGPoint(x: 140.3, y: 97.6), tall: 120)
+                (pose.turn, pose.bend, pose.across, pose.along) = (turn, bend, across, along)
+                (pose.shut, pose.wide, pose.laugh) = (mood == .shut ? 1 : 0, mood == .wide ? 1 : 0, mood == .laugh ? 1 : 0)
+                let at = tip.applying(Self.faces.placement(pose))
+                #expect(hypot(at.x - pose.tip.x, at.y - pose.tip.y) < 0.5, "\(who) \(mood) at \(turn): \(at)")
+            }
+            // And the painted tip is there: paint just inside it, none just beyond it.
+            var pose = CursorFaces.Pose(who: who, tip: CGPoint(x: 60, y: 60), tall: 120)
+            (pose.shut, pose.wide, pose.laugh) = (mood == .shut ? 1 : 0, mood == .wide ? 1 : 0, mood == .laugh ? 1 : 0)
+            let page = try Self.drawn([pose], size: CGSize(width: 240, height: 240))
+            #expect(Self.colour(page, at: CGPoint(x: 61.5, y: 61.5))[3] > 200, "\(who) \(mood): its tip is painted")
+            #expect(Self.colour(page, at: CGPoint(x: 58.5, y: 58.5))[3] < 40, "\(who) \(mood): nothing beyond its tip")
+        }
+    }
+
+    @Test(arguments: CursorFaces.Who.allCases) func `the eyes stay inside their holes, also at the farthest look`(who: CursorFaces.Who) {
+        for mood in [CursorFaces.Mood.open, .wide] {
+            for step in 0..<24 {
+                let way = Double(step) / 24 * 2 * .pi, gaze = CGVector(dx: 1.6 * cos(way), dy: 1.6 * sin(way))
+                for turn in [-0.84, 0, 0.84] {
+                    let eyes = Self.faces.eyes(of: who, mood, gaze: gaze, turn: turn)
+                    #expect(eyes.count == 2)
+                    for eye in eyes { #expect(eye.hole.contains(eye.iris), "\(who) \(mood) looking \(step) at \(turn): \(eye.iris) outside \(eye.hole)") }
+                }
+            }
+        }
+    }
+
+    @Test @MainActor func `their faces stay level all through the first minute and its steps`() {
+        let motion = LivingCursorAssets.motion, most = (motion.ring.lean + motion.fly.lean.most) * .pi / 180
+        for size in Self.screens {
+            let stage = stage(size), herd = FaceHerd()
+            var time = 5.0
+            while time < show.holds + 2 {
+                let trio = show.trio(at: time, alive: time, on: stage, light: show.light(at: time, on: stage), motion: motion, pointer: stage.pointer)
+                for pose in herd.poses(for: trio, motion: motion, isStill: false) + FaceHerd().poses(for: trio, motion: motion, isStill: true) {
+                    #expect(abs(pose.turn) <= most + 1e-9 && most < .pi / 6, "\(pose.who) at \(time) on \(size): turned \(pose.turn)")
+                    let tip = Self.faces.tip(of: pose.who).applying(Self.faces.placement(pose))
+                    #expect(hypot(tip.x - pose.tip.x, tip.y - pose.tip.y) < 0.5)
+                }
+                time += 1 / 30
+            }
+            for burst in stride(from: 0.0, to: 1, by: 0.05) {
+                let lamp = Show.TrioNow.atLamp(middle: CGPoint(x: size.width / 2, y: 60), size: 46 * stage.unit, seen: 1, aimAt: CGPoint(x: size.width * 0.2, y: size.height * 0.8), alive: 70 + burst, unit: stage.unit, burstSince: burst, pointer: stage.pointer, motion: motion)
+                for pose in herd.poses(for: lamp, motion: motion, isStill: false) { #expect(abs(pose.turn) <= most + 1e-9, "\(pose.who) in a step: turned \(pose.turn)") }
+            }
+        }
+    }
+
+    @Test @MainActor func `blue wears its sunglasses, and at the person's press all three laugh`() throws {
+        #expect(Self.faces.wears(.blue) && !Self.faces.wears(.orange) && !Self.faces.wears(.pink))
+        // Over the white of its eye (below the lens highlight stripe), blue is dark glass. The others show their eyes.
+        for who in CursorFaces.Who.allCases {
+            let pose = CursorFaces.Pose(who: who, tip: CGPoint(x: 20, y: 20), tall: 200), page = try Self.drawn([pose], size: CGSize(width: 240, height: 260))
+            let hole = try #require(Self.faces.eyes(of: who, .open, gaze: .zero).first).hole
+            let sampleY = hole.minY + 0.72 * hole.height
+            let light = [0.08, 0.14, 0.2].map { share in
+                Self.colour(page, at: CGPoint(x: hole.minX + share * hole.width, y: sampleY).applying(Self.faces.placement(pose))).prefix(3).reduce(0, +)
+            }.sorted()[1]
+            #expect((light < 240) == (who == .blue), "\(who) over the white of its eye: \(light)")
+        }
+        let stage = stage(Self.screens[0]), motion = LivingCursorAssets.motion
+        let waits = show.trio(at: show.holds, alive: show.holds, on: stage, motion: motion)
+        let pressed = show.trio(at: show.holds + 0.3, alive: show.holds + 0.3, on: stage, motion: motion)
+        let after = show.trio(at: show.holds + 1.6, alive: show.holds + 1.6, on: stage, motion: motion)
+        #expect(waits.cursors.count == 3 && !waits.cursors.contains { $0.face == .laugh }, "nobody laughs before the press")
+        #expect(pressed.cursors.count == 3 && pressed.cursors.allSatisfy { $0.face == .laugh }, "all three laugh at the press")
+        #expect(!after.cursors.contains { $0.face == .laugh })
+        #expect(FaceHerd().poses(for: pressed, motion: motion, isStill: true).allSatisfy { $0.laugh == 1 })
+        #expect(waits.cursors.allSatisfy { $0.lookAt == stage.pointer }, "while it waits, they look at the one who clicks next")
+    }
+
+    @Test @MainActor func `with less motion the three stand still and whole`() throws {
+        let stage = stage(Self.screens[0]), motion = LivingCursorAssets.motion, herd = FaceHerd()
+        for time in [8.0, 12.0, 30.0, show.holds] {
+            let first = herd.poses(for: show.trio(at: time, alive: time, on: stage, isCalm: true, motion: motion), motion: motion, isStill: false)
+            let later = herd.poses(for: show.trio(at: time, alive: time + 0.7, on: stage, isCalm: true, motion: motion), motion: motion, isStill: false)
+            #expect(first.count == 3 && first == later, "nothing moves at \(time)")
+            #expect(first.allSatisfy { $0.gaze == .zero && $0.bend == 0 && $0.across == 1 && $0.along == 1 && $0.shut == 0 && $0.alpha == 1 })
+            let picture = try Self.drawn(first, size: stage.size, scale: 1)
+            for pose in first { #expect(Self.colour(picture, at: Self.faces.eyes(of: pose.who, .open, gaze: .zero)[0].iris.applying(Self.faces.placement(pose)), scale: 1)[3] == 255, "\(pose.who) has its eyes at \(time)") }
+        }
+        let silent = ShowSound { _ in nil }
+        #expect(!silent.hasLoadedAudio && !silent.isRunning, "ShowSound { _ in nil } must not load bundled click notes or prepare AVAudioEngine")
+    }
+
+    @Test func `no retired names or old mark remain in the first minute or orb`() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let retired = [
+            "sha" + "rk", "octo" + "pus", "s" + "un", "crea" + "tures?", "ani" + "mals?",
+            "ta" + "ils?", "fi" + "ns?", "wi" + "ngs?", "f" + "ur", "joi" + "nts?",
+            "par" + "rot", "gold" + "fish", "f" + "ox",
+        ]
+        let banned = try Regex("(?i)\\b(" + retired.joined(separator: "|") + ")\\b")
+        var places: [String] = [
+            "Sources/XdiveCore/Show.swift",
+            "Sources/XdiveClient/mac-look-app/show.json",
+            "Sources/XdiveRoomKit/CursorFaces.swift",
+            "Sources/XdiveRoomKit/XDiveOrbView.swift",
+            "Sources/XdiveRoomKit/WatchRoomDeckView.swift",
+            "Sources/XdiveRoomKit/CursorHandoffOverlay.swift",
+            "Sources/XdiveRoomKit/Resources/faces/faces.json",
+            "licences/first-minute.txt",
+            "Package.swift",
+        ]
+        let appEntries = (try? FileManager.default.contentsOfDirectory(atPath: app.appendingPathComponent("Sources/XdiveApp").path)) ?? []
+        places.append(contentsOf: appEntries.filter { $0.hasPrefix("Show") || $0.hasPrefix("FirstMinuteSample") }.map { "Sources/XdiveApp/\($0)" })
+        let cursorEntries = (try? FileManager.default.contentsOfDirectory(atPath: app.appendingPathComponent("Sources/XdiveApp/Resources/living-cursors").path)) ?? []
+        places.append(contentsOf: cursorEntries.filter { $0.hasSuffix(".json") }.map { "Sources/XdiveApp/Resources/living-cursors/\($0)" })
+        #expect(places.count > 14)
+        for place in places {
+            let text = try String(contentsOf: app.appendingPathComponent(place), encoding: .utf8)
+            #expect(text.firstMatch(of: banned) == nil, "\(place): \(text.firstMatch(of: banned).map { String($0.output[0].substring ?? "") } ?? "")")
+        }
+        let files = try #require(FileManager.default.subpaths(atPath: app.appendingPathComponent("Sources").path))
+        let retiredFile = "crea" + "ture"
+        #expect(!files.contains { $0.localizedCaseInsensitiveContains(retiredFile) }, "no retired cursor file remains")
+
+        let orbSource = try String(contentsOf: app.appendingPathComponent("Sources/XdiveRoomKit/XDiveOrbView.swift"), encoding: .utf8)
+        for gone in ["XDiveMarkShape", "CursorFaces", "metallicHighlight", "metallicMid", "metallicDeep", "drawSheen"] {
+            #expect(!orbSource.contains(gone), "XDiveOrbView must not contain \(gone)")
+        }
+        for kitFile in ["WatchRoomDeckView.swift", "CursorHandoffOverlay.swift"] {
+            let text = try String(contentsOf: app.appendingPathComponent("Sources/XdiveRoomKit/\(kitFile)"), encoding: .utf8)
+            #expect(!text.contains("XDiveMarkShape"), "\(kitFile) must not reference XDiveMarkShape")
+        }
+    }
+
+    @Test func `zero old two-arrowhead X shader geometry remains in onboarding`() throws {
+        let metalURL = try #require(Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal"))
+        let source = try String(contentsOf: metalURL, encoding: .utf8)
+        for banned in ["chevron(", "HeroMetallicX", "upperAt", "lowerAt", "inHalf("] {
+            #expect(!source.contains(banned), "old 2-arrowhead X code \(banned) must not remain in ShowLight.metal")
+        }
     }
 
     @Test func `the wallpaper is read only where macOS does not ask`() {

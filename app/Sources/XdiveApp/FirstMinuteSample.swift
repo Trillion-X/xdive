@@ -155,15 +155,19 @@ import XdiveCore
             go(Self.guide(showing: card.replacingOccurrences(of: "-yes", with: ""), stage: size), by: 100)
             for _ in 0..<Int(passed * 60) { go(guide, by: 1 / 60) }
         } else { go(guide, by: 100) }
-        steps.paint(&now, at: 0)
+        steps.paint(&now, at: 0, motion: LivingCursorAssets.motion)
         if let window = guide.macWindows.first {
             sheet.settings(window, eyes: guide.minute.beat == .eyes, add: guide.world.asksWhichApps)
         }
         return sheet.picture(now, soft: steps.soft, atLeast: steps.light.dark, shade: steps.shade, ZStack(alignment: .topLeading) {
+            ShowSkyHoleView(layer: .daylightGround, stageSize: size, holeOpen: now.trio.holeOpen, daylight: now.trio.daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
             if let world = guide.world as? SampleFirstMinute, let somebody = world.somebody {
                 if case .them(_, let size) = world.stands { cursor(of: somebody, size: size).environment(\.colorScheme, .dark) } else if world.stands == nil { cursor(of: somebody) }
             }
             StepsView(guide: guide, places: places, isStill: true, passed: passed ?? 10)
+            ShowSkyHoleView(layer: .skyBehind, stageSize: size, holeOpen: now.trio.holeOpen, daylight: now.trio.daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
+            ShowTrioView(trio: now.trio, stageSize: size, unit: stage.unit, isStill: true)
+            ShowSkyHoleView(layer: .edgeInFront, stageSize: size, holeOpen: now.trio.holeOpen, daylight: now.trio.daylight, lampFactor: now.trio.lampFactor, alive: now.alive, isCalm: now.trio.isCalm)
             GuideView.placed(guide.pointer).environment(\.colorScheme, isDark ? .dark : .light)
         })
     }
@@ -171,7 +175,7 @@ import XdiveCore
     /// One moment of the film before the steps, over their desktop. `waited`: so long it has waited there for their click.
     static func film(at time: Double, waited: Double? = nil, isCalm: Bool = false, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
         guard let sheet = Sheet(size, desk: desk, isDark: isDark, scale: scale) else { return nil }
-        var now = ShowNow(sheet.show, at: time, on: sheet.stage, name: "Sam")
+        var now = ShowNow(sheet.show, at: time, on: sheet.stage, name: "Sam", isCalm: isCalm, motion: LivingCursorAssets.motion)
         now.waited = waited
         if now.hall != nil { sheet.light.hang(ShowDesks.pictures(sheet.show, stage: sheet.stage, wallpaper: desk, windows: [], isDark: isDark)) }
         return sheet.picture(now, soft: LightOnNow(share: now.light.soft), atLeast: 0, shade: 0, ZStack {

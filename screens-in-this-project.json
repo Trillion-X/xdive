@@ -17,6 +17,22 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "ShowSkyHoleView",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowSkyMaskedText",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowFreePlaceView",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowTrioView",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
       "symbol": "WallSpotView",
       "part_of": "screen:xdive/surface-viewer"
     },

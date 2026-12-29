@@ -7,12 +7,14 @@ import XdiveCore
 /// What stands on the stage at this moment. While the film plays the clock sets it once a frame.
 @MainActor final class ShowModel: ObservableObject {
     @Published var now: ShowNow
+    @Published var trio: Show.TrioNow
+    @Published var alive: Double
     @Published var part = ShowClock.Part.plays
     @Published var hasSound: Bool
     /// The lights go up: what could be pressed goes.
     @Published var isLeaving = false
 
-    init(now: ShowNow, hasSound: Bool) { (self.now, self.hasSound) = (now, hasSound) }
+    init(now: ShowNow, hasSound: Bool) { (self.now, self.trio, self.alive, self.hasSound) = (now, now.trio, now.alive, hasSound) }
 }
 
 /// The theatre of the first minute: the lights of the desktop go out, the film plays on it, and the steps follow on the same stage, over
@@ -62,7 +64,10 @@ import XdiveCore
         stage = ShowStage(size: screen.frame.size, pointer: Self.pointer(on: screen), windows: desktop.windows.map(\.frame))
         (self.show, self.guide, self.screen, self.isCalm) = (show, guide, screen, isCalm)
         light = ShowLight(source: Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal"))
-        sound = ShowSound(isOn: hasSound) { Bundle.xdiveApp.url(forResource: "show-\($0.rawValue)", withExtension: "m4a") }
+        sound = ShowSound(
+            isOn: hasSound,
+            findClick: { Bundle.xdiveApp.url(forResource: $0.rawValue, withExtension: "mp3", subdirectory: "living-cursors") }
+        ) { Bundle.xdiveApp.url(forResource: "show-\($0.rawValue)", withExtension: "m4a") }
         clock = ShowClock(show, began: .infinity)
         model = ShowModel(now: ShowNow(show, at: 0, on: stage, name: name), hasSound: hasSound)
         super.init()
@@ -83,7 +88,7 @@ import XdiveCore
 
     private func raise() {
         darks = ([screen] + NSScreen.screens.filter { $0 != screen }).map { DarkScreen($0, light, level: Self.film) }
-        darks[0].floor.front = NSHostingView(rootView: ShowFront(show: show, model: model, guide: guide, places: places, isCalm: isCalm, press: { [weak self] in self?.press() }, listen: { [weak self] in self?.listen() }, pointer: { [weak self] in self.map { Self.pointer(on: $0.screen) } }))
+        darks[0].floor.front = NSHostingView(rootView: ShowFront(show: show, model: model, guide: guide, places: places, isCalm: isCalm, press: { [weak self] in self?.press() }, listen: { [weak self] in self?.listen() }, tapTrio: { [weak self] in self?.tapTrio() }, pointer: { [weak self] in self.map { Self.pointer(on: $0.screen) } }))
         darks[0].panel.onPress = { [weak self] in self?.press() }
         darks.dropFirst().forEach { $0.panel.ignoresMouseEvents = true }
     }
@@ -142,6 +147,7 @@ import XdiveCore
     private func press() {
         let now = CACurrentMediaTime()
         guard clock.press(at: now) else { return }
+        sound.click(.last)
         if clock.clicked != nil {
             sound.play(.comes, at: now)
             sound.bring(.waits, to: 0, over: 0.5)
@@ -155,6 +161,15 @@ import XdiveCore
         sound.isOn.toggle()
         model.hasSound = sound.isOn
         UserDefaults.standard.set(sound.isOn, forKey: Self.soundKey)
+    }
+
+    /// Hidden delight in StepsView: clicking the three top light-beam cursors makes them playfully swirl and click each other.
+    private func tapTrio() {
+        let now = CACurrentMediaTime()
+        steps?.clickBurst(at: now, unit: stage.unit)
+        sound.click(.first)
+        sound.click(.second, after: 0.13)
+        sound.click(.last, after: 0.28)
     }
 
     @objc private func frame(_ link: CADisplayLink) {
@@ -181,12 +196,12 @@ import XdiveCore
     private func film(at now: Double, _ passed: Double) -> ShowNow {
         let time = clock.time(at: now), part = clock.part(at: now), before = last == 0 ? 0 : clock.time(at: last)
         // The lamp looks for the person's own pointer, and at the end everybody gathers where it is then.
-        if time < show.metal.at || (time >= show.hall.home && before < show.hall.home) || clock.veil(at: now) > 0.95 {
+        if time < show.trio.at || (time >= show.hall.home && before < show.hall.home) || clock.veil(at: now) > 0.95 {
             let at = Self.pointer(on: screen), part = last == 0 ? 1 : 1 - exp(-passed * 14)
-            stage.pointer = time < show.metal.at ? Show.mix(stage.pointer, at, part) : at
+            stage.pointer = time < show.trio.at ? Show.mix(stage.pointer, at, part) : at
         }
         // In the room it would stand in front of everybody. When they gather around it, it is there again, beside their name.
-        if time >= show.metal.at, before < show.hall.home { NSCursor.setHiddenUntilMouseMoves(time < show.hall.home) }
+        if time >= show.trio.at, before < show.hall.home { NSCursor.setHiddenUntilMouseMoves(time < show.hall.home) }
         if part != model.part {
             model.part = part
             if part == .waits {
@@ -196,10 +211,12 @@ import XdiveCore
         }
         var veil = clock.veil(at: now), shown = time
         if isCalm { (shown, veil) = show.still(at: time, veil: veil) }
-        var picture = ShowNow(show, at: shown, alive: isCalm ? shown : clock.alive(at: now), on: stage, name: model.now.name)
+        var picture = ShowNow(show, at: shown, alive: isCalm ? shown : clock.alive(at: now), on: stage, name: model.now.name, isCalm: isCalm, motion: LivingCursorAssets.motion, pointer: isCalm ? nil : Self.pointer(on: screen))
         picture.dim(by: veil)
         picture.waited = clock.waited(at: now)
         model.now = picture
+        model.trio = picture.trio
+        model.alive = picture.alive
         say(at: time)
         if part == .isOver { beginSteps(isLit: true, at: now) }
         return picture
@@ -238,12 +255,16 @@ import XdiveCore
         // The last picture is a finished one, also on a Mac that was late with those before it.
         let isLast = steps?.ends.map { now > $0 } ?? false
         steps?.go(to: .init(guide, after: picture, show, places, at: isCalm ? StepsPlaces.still : Date.timeIntervalSinceReferenceDate, onStage: onStage), at: now, by: isLast ? 10 : passed, home: home, unit: stage.unit)
-        steps?.paint(&picture, at: now)
+        steps?.paint(&picture, at: now, pointer: isCalm ? nil : Self.pointer(on: screen), motion: LivingCursorAssets.motion)
+        model.trio = picture.trio
+        model.alive = picture.alive
         // What macOS puts there is theirs to click, and once the lights change everything is. An AI that speaks is heard over the music.
         let isTheirs = steps?.rises != nil || !guide.macWindows.isEmpty, speaks = guide.speaks != nil || guide.world.somebody?.isSpeaking == true
         if let window = darks.first?.panel, window.ignoresMouseEvents != isTheirs { window.ignoresMouseEvents = isTheirs }
         if steps?.rises == nil { bring(under: speaks ? guide.look.music.voice : guide.look.music.alone, over: 0.8) }
         if guide.card?.id != lastCard {
+            // The three top cursors circle and click each other to initiate each new step.
+            if lastCard != nil, guide.card?.isOnStage == true { steps?.clickBurst(at: now, unit: stage.unit) }
             // Back from Settings, or from an answer: the keys are the stage's again.
             if guide.card?.isOnStage == true, !guide.world.isWriting { NSApp.activate(); darks.first?.panel.makeKey() }
             if guide.card?.id == "ready" { sound.play(.ready, at: now) }
@@ -283,12 +304,14 @@ import XdiveCore
         }
     }
 
-    /// A step is done: a bell higher than the last, and a ring of light from where it was. An app that is in has a tone of its own.
+    /// A step is done: a bell higher than the last, a ring of light from where it was, and the 3 top cursors click each other. An app that is in has a tone of its own.
     private func happened(_ beat: FirstMinute.Beat, _ app: String?) {
+        let now = CACurrentMediaTime()
+        steps?.clickBurst(at: now, unit: stage.unit)
         if let app { return tone(of: app, far: 420, strong: 0.5) }
         sound.ring(bells % (ShowSound.Bell.last.rawValue + 1))
         bells += 1
-        steps?.ring(from: guide.somebody.map(onStage).map { CGPoint(x: $0.midX, y: $0.midY) } ?? places.middle, far: 1500 * stage.unit, strong: 0.75, at: CACurrentMediaTime())
+        steps?.ring(from: guide.somebody.map(onStage).map { CGPoint(x: $0.midX, y: $0.midY) } ?? places.middle, far: 1500 * stage.unit, strong: 0.75, at: now)
     }
 
     /// The sign of an app lands, is touched, or lies down.
@@ -433,7 +456,10 @@ private struct ShowFront: View {
     let isCalm: Bool
     let press: () -> Void
     let listen: () -> Void
+    let tapTrio: () -> Void
     let pointer: () -> CGPoint?
+
+    @State private var chromeHovered = false
 
     var body: some View {
         let now = model.now, isFilm = model.part != .isOver
@@ -445,14 +471,21 @@ private struct ShowFront: View {
                 ShowCue(cue: show.cue, now: now, isCalm: isCalm)
                 ShowButton(button: show.button, now: now, press: press)
             } else {
+                let stageSize = places.stage.size
+                ShowSkyHoleView(layer: .daylightGround, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: model.trio.daylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)
                 StepsView(guide: guide, places: places, pointer: pointer)
+                ShowSkyHoleView(layer: .skyBehind, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: model.trio.daylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)
+                ShowTrioView(trio: model.trio, stageSize: stageSize, unit: places.stage.unit, isStill: false, onTap: tapTrio)
+                ShowSkyHoleView(layer: .edgeInFront, stageSize: stageSize, holeOpen: model.trio.holeOpen, daylight: model.trio.daylight, lampFactor: model.trio.lampFactor, alive: model.alive, isCalm: isCalm)
             }
             HStack(spacing: 14) {
                 IconButton(name: model.hasSound ? "Turn the sound off" : "Turn the sound on", symbol: model.hasSound ? "speaker.wave.2.fill" : "speaker.slash.fill", variant: .subtle, action: listen)
                 if model.part == .plays { IconButton(name: "Skip", title: "Skip", shortcut: "esc", variant: .subtle, action: press) }
                 if !isFilm { IconButton(name: "Finish this later", symbol: "xmark", variant: .subtle, action: guide.leave) }
             }
-            .opacity(model.isLeaving ? 0 : isFilm ? min(max((now.alive - 2.5) / 0.8, 0), 0.75) : 0.75)
+            .opacity(model.isLeaving ? 0 : (chromeHovered ? 1.0 : (isFilm ? min(max((now.alive - 2.5) / 0.8, 0), 0.78) : 0.78)))
+            .animation(.easeOut(duration: 0.16), value: chromeHovered)
+            .onHover { chromeHovered = $0 }
             .padding(22)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }

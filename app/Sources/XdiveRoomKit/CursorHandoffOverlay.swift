@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Renders the signature 520 ms Mac <-> phone bezel-crossing cursor handoff animation:
-/// 44 pt glowing portal slit, tapered comet trail, velocity-stretched X cursor projectile,
+/// 44 pt glowing portal slit, tapered comet trail, velocity-stretched cursor projectile,
 /// and arrival ripple ring. Falls back cleanly to a 220 ms crossfade under Reduce Motion.
 public struct CursorHandoffOverlay: View {
     @Environment(\.xdiveLook) private var look
@@ -116,7 +116,7 @@ public struct CursorHandoffOverlay: View {
                 )
             }
 
-            // 4. Stretched metallic X projectile
+            // 4. Stretched three-cursor badge projectile
             if frame.orbOpacity > 0.01 {
                 var sub = context
                 sub.translateBy(x: frame.position.x, y: frame.position.y)
@@ -132,22 +132,15 @@ public struct CursorHandoffOverlay: View {
                 let bodyRect = CGRect(x: -r, y: -r, width: r * 2, height: r * 2)
                 sub.fill(
                     Path(ellipseIn: bodyRect),
-                    with: .radialGradient(
-                        Gradient(colors: [
-                            look.metallicHighlightColor.opacity(frame.orbOpacity),
-                            look.metallicMidColor.opacity(frame.orbOpacity),
-                            glowColor.opacity(0.85 * frame.orbOpacity),
-                        ]),
-                        center: CGPoint(x: -5, y: -5),
-                        startRadius: 2,
-                        endRadius: r * 1.15
-                    )
+                    with: .color(look.surfaceRaisedColor.opacity(frame.orbOpacity))
                 )
-                let markRect = bodyRect.insetBy(dx: 7, dy: 7)
-                sub.fill(
-                    XDiveMarkShape().path(in: markRect),
-                    with: .color(look.metallicDeepColor.opacity(frame.orbOpacity))
+                sub.stroke(
+                    Path(ellipseIn: bodyRect.insetBy(dx: 1, dy: 1)),
+                    with: .color(glowColor.opacity(0.88 * frame.orbOpacity)),
+                    lineWidth: 1.8
                 )
+                let markRect = bodyRect.insetBy(dx: 5, dy: 5)
+                XDiveSign.draw(in: markRect, in: &sub, look: look, opacity: frame.orbOpacity)
             }
         }
     }

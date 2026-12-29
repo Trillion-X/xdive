@@ -272,6 +272,16 @@ enum FaceInk {
     static let eye = RGBA(hex: 0xFFFFFF).color
 }
 
+/// The colours of xDive's sign: three plain cursors (blue, pink, orange) with crisp white borders.
+enum SignInk {
+    typealias RGBA = XdiveLookTokens.RGBA
+    struct Cursor { let hi, mid, deep: Color }
+    static let border = RGBA(hex: 0xFFFFFF).color
+    static let blue = Cursor(hi: RGBA(hex: 0x68A5FE).color, mid: RGBA(hex: 0x2572FE).color, deep: RGBA(hex: 0x1249C6).color)
+    static let pink = Cursor(hi: RGBA(hex: 0xF87AA8).color, mid: RGBA(hex: 0xF23478).color, deep: RGBA(hex: 0xBF1754).color)
+    static let orange = Cursor(hi: RGBA(hex: 0xFFB836).color, mid: RGBA(hex: 0xFE8F1C).color, deep: RGBA(hex: 0xDC600D).color)
+}
+
 public enum XdiveTypographyRole: Sendable {
     case display
     case title

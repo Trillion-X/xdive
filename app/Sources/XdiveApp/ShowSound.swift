@@ -8,11 +8,15 @@ import QuartzCore
     enum Piece: String, CaseIterable { case score, waits, comes, under, bells, ready }
     /// The small sounds, one after another in `show-bells`, `space` seconds apart. The first eight are a scale.
     enum Bell: Int { case first = 0, last = 7, out, flies, lamp, key }
+    /// The three CC0 marimba click notes from `living-cursors/click-*.mp3` (G, B, and three-octave C on the person's click).
+    enum ClickNote: String, CaseIterable { case first = "click-1", second = "click-2", last = "click-last" }
     static let space = 4.0
 
     private let engine = AVAudioEngine()
     private var players: [Piece: AVAudioPlayerNode] = [:]
     private var files: [Piece: AVAudioFile] = [:]
+    private var clickPlayers: [ClickNote: AVAudioPlayerNode] = [:]
+    private var clickFiles: [ClickNote: AVAudioFile] = [:]
     /// How loud each piece is, where that goes, and how fast.
     private var levels: [Piece: (now: Float, to: Float, aSecond: Float)] = [:]
     private(set) var isRunning = false
@@ -27,10 +31,15 @@ import QuartzCore
     /// It is told to rest, and what ends it when nothing is heard any more.
     private var rests = false, resting: Task<Void, Never>?
     var isResting: Bool { resting != nil }
+    var hasLoadedAudio: Bool { !files.isEmpty || !clickFiles.isEmpty }
 
     var isOn: Bool { didSet { engine.mainMixerNode.outputVolume = isOn ? 1 : 0 } }
 
-    init(isOn: Bool = true, find: (Piece) -> URL?) {
+    init(
+        isOn: Bool = true,
+        findClick: ((ClickNote) -> URL?)? = nil,
+        find: (Piece) -> URL?
+    ) {
         self.isOn = isOn
         for piece in Piece.allCases {
             guard let url = find(piece), let file = try? AVAudioFile(forReading: url) else { continue }
@@ -46,7 +55,18 @@ import QuartzCore
                 engine.connect(ringer, to: engine.mainMixerNode, format: bells.processingFormat)
             }
         }
-        guard !files.isEmpty else { return }
+        if let findClick {
+            for note in ClickNote.allCases {
+                if let url = findClick(note),
+                   let file = try? AVAudioFile(forReading: url) {
+                    let player = AVAudioPlayerNode()
+                    engine.attach(player)
+                    engine.connect(player, to: engine.mainMixerNode, format: file.processingFormat)
+                    (clickPlayers[note], clickFiles[note]) = (player, file)
+                }
+            }
+        }
+        guard !files.isEmpty || !clickFiles.isEmpty else { return }
         engine.mainMixerNode.outputVolume = isOn ? 1 : 0
         engine.prepare()
     }
@@ -112,6 +132,16 @@ import QuartzCore
 
     func ring(_ bell: Bell) { ring(bell.rawValue) }
 
+    /// Plays one of the three CC0 marimba living-cursor click notes (`click-1`, `click-2`, `click-last`).
+    func click(_ note: ClickNote, after seconds: Double = 0, level: Float = 0.85) {
+        isHeard(until: CACurrentMediaTime() + seconds + 1.8)
+        guard let player = clickPlayers[note], let file = clickFiles[note], run() else { return }
+        player.stop()
+        player.volume = level
+        player.scheduleFile(file, at: nil)
+        player.play(at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: CACurrentMediaTime() + seconds)))
+    }
+
     /// A piece gets louder or softer over some seconds. At nothing it ends.
     func bring(_ piece: Piece, to level: Float, over seconds: Double) {
         guard let from = levels[piece]?.now else { return }
@@ -153,7 +183,7 @@ import QuartzCore
     }
 
     private func end() {
-        (Array(players.values) + ringers).forEach { $0.stop() }
+        (Array(players.values) + Array(clickPlayers.values) + ringers).forEach { $0.stop() }
         engine.stop()
         isRunning = false
         moves.map(NotificationCenter.default.removeObserver)

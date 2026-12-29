@@ -9,9 +9,7 @@ import XdiveCore
 @MainActor final class ShowLight {
     /// Laid out as in the shader.
     private struct Stage {
-        var size = SIMD4<Float>(), house = SIMD4<Float>(), lamp = SIMD4<Float>(), pool = SIMD4<Float>(), mark = SIMD4<Float>()
-        var upperAt = SIMD4<Float>(), lowerAt = SIMD4<Float>()
-        var upperTurn = matrix_identity_float4x4, lowerTurn = matrix_identity_float4x4
+        var size = SIMD4<Float>(), house = SIMD4<Float>(), lamp = SIMD4<Float>(), pool = SIMD4<Float>(), lampHalo = SIMD4<Float>()
         var eye = SIMD4<Float>(), looks = SIMD4<Float>(), counts = SIMD4<Int32>()
     }
     private struct Two { var at = SIMD4<Float>(), more = SIMD4<Float>() }
@@ -107,7 +105,7 @@ import XdiveCore
         pass.colorAttachments[0].storeAction = .store
         guard let pen = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
         func at(_ p: CGPoint) -> (Float, Float) { (Float(p.x * scale), Float(p.y * scale)) }
-        let unit = now.stage.unit, light = now.light, metal = now.metal
+        let unit = now.stage.unit, light = now.light, trio = now.trio
         var s = Stage()
         s.size = SIMD4(Float(paper.width), Float(paper.height), Float(unit * scale), Float(now.alive))
         s.house = SIMD4(Float(light.dark), Float(light.lifts), Float(above), Float(samples))
@@ -115,11 +113,9 @@ import XdiveCore
         s.lamp = SIMD4(lamp.0, lamp.1, on.0, on.1)
         let wide = Float(light.wide * unit * scale)
         s.pool = SIMD4(wide, wide * 0.78, Float(light.beam), Float(light.pool))
-        if metal.seen > 0 {
-            let middle = at(metal.middle)
-            s.mark = SIMD4(middle.0, middle.1, Float(metal.size * scale), Float(metal.seen))
-            (s.upperAt, s.upperTurn) = Self.half(metal.upper)
-            (s.lowerAt, s.lowerTurn) = Self.half(metal.lower)
+        if trio.seen > 0, trio.lampFactor > 0.01 {
+            let middle = at(trio.middle)
+            s.lampHalo = SIMD4(middle.0, middle.1, Float(max(trio.size, 26 * unit) * scale * 1.45), Float(trio.seen * trio.lampFactor))
         }
         var glows = now.glows.prefix(Self.most.glows).map { glow -> Two in
             let p = at(glow.at)
@@ -157,12 +153,6 @@ import XdiveCore
         pen.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         pen.endEncoding()
     }
-
-    private static func half(_ half: Show.HalfNow) -> (SIMD4<Float>, simd_float4x4) {
-        func turn(_ by: Double, _ axis: SIMD3<Float>) -> simd_quatf { simd_quatf(angle: Float(by), axis: axis) }
-        let whole = turn(half.yaw, [0, 1, 0]) * turn(half.pitch, [1, 0, 0]) * turn(half.roll, [0, 0, 1])
-        return (SIMD4(SIMD3<Float>(half.at), 0), simd_float4x4(whole))
-    }
 }
 
 /// Everything there is to see in one moment, ready to be drawn.
@@ -193,7 +183,7 @@ struct ShowNow {
     var waited: Double?
     var stage: ShowStage
     var light: Show.LightNow
-    var metal: Show.MetalNow
+    var trio: Show.TrioNow
     var rings: [(from: CGPoint, far: CGFloat, strong: Double)]
     var seen: [Show.Seen]
     var glows: [Glow]
@@ -206,28 +196,38 @@ struct ShowNow {
     /// How much of everything is gone for a moment.
     private(set) var veil = 0.0
 
-    init(_ show: Show, at time: Double, alive: Double? = nil, on stage: ShowStage, name: String) {
+    init(_ show: Show, at time: Double, alive: Double? = nil, on stage: ShowStage, name: String, isCalm: Bool = false, motion: Show.LivingMotion = .fallback, pointer: CGPoint? = nil) {
         let alive = alive ?? time
         (self.time, self.alive, self.stage, self.name) = (time, alive, stage, name)
         you = name.isEmpty ? nil : show.cards.last { $0.who == "you" && $0.at <= time && time < $0.until + 0.3 }
-        (light, metal, rings, seen) = (show.light(at: time, on: stage), show.metal(at: time, alive: alive, on: stage), show.rings(at: time, on: stage), show.seen(at: time, alive: alive, on: stage))
+        let light = show.light(at: time, on: stage)
+        (self.light, trio, rings, seen) = (light, show.trio(at: time, alive: alive, on: stage, light: light, isCalm: isCalm, motion: motion, pointer: pointer), show.rings(at: time, on: stage), show.seen(at: time, alive: alive, on: stage))
         // On a soft desktop no sharp edge of a window catches the light.
         if light.soft > 0 { self.stage.windows = [] }
         (page, ink) = (show.page(at: time, on: stage), show.ink(at: time, on: stage))
         hall = HallNow(show, at: time, on: stage)
         if let hall {
-            metal.seen *= 1 - hall.here
+            trio.seen *= 1 - hall.here
             for at in seen.indices { Self.step(&seen[at], back: hall, show, on: stage, at: time, alive: alive, pace: Double(at)) }
         }
-        glows = seen.map { one in
+        var allGlows = seen.map { one in
             let landed = one.act.map { _ in max(0, 1 - one.since / 0.5) } ?? 0, loud = one.speaks == nil ? 0.0 : 0.5
             return Glow(at: one.tip, far: (150 + 60 * landed + 50 * loud) * stage.unit * one.scale, strong: one.here * (0.62 + 0.5 * landed + loud), colour: Self.light(show.cast[one.who]?.colour ?? "#FFFFFF"))
         }
+        if trio.seen > 0.01 {
+            let hero = 1 - trio.lampFactor
+            for cursor in trio.cursors {
+                let rad = (hero * 175 + trio.lampFactor * 72 + cursor.clickPulse * 70) * stage.unit
+                let power = trio.seen * (hero * 0.58 + trio.lampFactor * 0.42 + cursor.clickPulse * 0.65)
+                allGlows.append(Glow(at: cursor.tip, far: rad, strong: power, colour: Self.light(cursor.colour)))
+            }
+        }
+        glows = allGlows
     }
 
     /// Nothing but light.
     init(_ light: Show.LightNow, alive: Double, on stage: ShowStage) {
-        (time, self.alive, self.stage, self.light, metal, name) = (0, alive, stage, light, Show.MetalNow(), "")
+        (time, self.alive, self.stage, self.light, trio, name) = (0, alive, stage, light, Show.TrioNow(), "")
         (rings, seen, glows, ink) = ([], [], [], [])
     }
 
@@ -236,7 +236,7 @@ struct ShowNow {
         guard part > 0 else { return }
         veil = part
         light.dark = 1 - (1 - light.dark) * (1 - part)
-        (light.beam, light.pool, metal.seen) = (light.beam * (1 - part), light.pool * (1 - part), metal.seen * (1 - part))
+        (light.beam, light.pool, trio.seen) = (light.beam * (1 - part), light.pool * (1 - part), trio.seen * (1 - part))
         for at in glows.indices { glows[at].strong *= 1 - part }
         for at in rings.indices { rings[at].strong *= 1 - part }
         hall?.here *= 1 - part

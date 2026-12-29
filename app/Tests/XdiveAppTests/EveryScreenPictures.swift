@@ -10,6 +10,7 @@ import Testing
 @testable import XdiveApp
 @testable import XdiveClient
 import XdiveCore
+import XdiveRoomKit
 
 /// Every screen xdive can show, in its states, light and dark, drawn into the folder that XDIVE_SHOTS names:
 ///
@@ -646,6 +647,44 @@ struct EveryScreenPictures {
 
         try await draw("gifs-and-stickers--offline") { StickerGifMemePickerView(daemonBaseURL: "http://127.0.0.1:9", onSelectSticker: { _ in }, onSelectRemoteMedia: { _ in }).frame(width: 360).padding(16) }
         try await draw("membership-card") { MembershipCardSheet(model: .previewSample(), isStatic: true) }
+    }
+
+    // MARK: The three cursors with a face
+
+    /// Where they are in the first minute: the ring at three moments, the person's press, on the way to the steps, two steps, the end, and
+    /// the round button at its real size and four times as large in each state. Drawn as a Retina screen shows them, without a window.
+    @Test func theThreeCursors() throws {
+        guard Self.folder != nil, "faces--".hasPrefix(Self.only) || Self.only.hasPrefix("faces--") else { return }
+        let size = CGSize(width: 1470, height: 956)
+        let orbStates: [(XDiveOrbState, Double)] = [
+            (.idle, 0.0),
+            (.listening, 0.48),
+            (.speaking, 0.80),
+            (.thinking, 0.28),
+            (.confirming, 0.36),
+        ]
+        for dark in [false, true] {
+            let side = dark ? "dark" : "light"
+            for (name, time) in [("ring-falls", 6.6), ("ring-before-a-click", 8.45), ("ring-turns", 12.6), ("to-the-steps", 22.7), ("press", 60.35)] {
+                try write(NSBitmapImageRep(cgImage: try #require(SampleFirstMinute.film(at: time, on: size, isDark: dark, scale: 2), "\(name)")), "faces--\(name)--\(side)")
+            }
+            for card in ["hands", "voice", "bye"] {
+                try write(NSBitmapImageRep(cgImage: try #require(SampleFirstMinute.picture(showing: card, on: size, isDark: dark, scale: 2), "\(card)")), "faces--step-\(card)--\(side)")
+            }
+            let look: XdiveLookTokens = dark ? .obsidian : .warmPaper
+            for (sizeName, diameter) in [("orb", 60.0), ("orb-4x", 240.0)] {
+                for (state, level) in orbStates {
+                    let orb = XDiveOrbView(state: state, voiceLevel: level, diameter: diameter)
+                        .padding(diameter * 0.2)
+                        .background(look.backgroundColor)
+                        .xdiveLook(look)
+                        .environment(\.colorScheme, dark ? .dark : .light)
+                    let painter = ImageRenderer(content: orb)
+                    painter.scale = 2
+                    try write(NSBitmapImageRep(cgImage: try #require(painter.cgImage, "\(sizeName)-\(state.rawValue)")), "faces--\(sizeName)-\(state.rawValue)--\(side)")
+                }
+            }
+        }
     }
 
     // MARK: Windows and questions
