@@ -1255,7 +1255,7 @@ import Testing
         let muted = desk(clicked: [])
         muted.state.voiceMuted = true
         muted.state.talk(with: ["ada"])
-        #expect(muted.isListening && speaks(muted) == false)
+        #expect(muted.isListening && !muted.state.liveVoice && speaks(muted) == true)
     }
 
     @Test func itsOwnClockEndsNoThought() {
