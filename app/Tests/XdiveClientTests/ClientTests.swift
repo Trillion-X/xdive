@@ -74,7 +74,7 @@ import Testing
         let me = ProcessInfo.processInfo.processIdentifier
         let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [0, 0, 10, 10], enabled: true, pid: me)
         let out = Executor(mode: .background).executeElement(.pressElement(n: 1), node: AXNode.application(pid: me), expected: snap, mapping: nil)
-        #expect(out.error == "off_target_element" && out.planned.isEmpty)
+        #expect(out.error == Executor.ownWindows && out.planned.isEmpty)
     }
 
     @Test func driveTypeIntoElementNeverSendsKeysToAnotherApp() {

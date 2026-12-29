@@ -439,6 +439,21 @@ public enum Apps {
 
     private static func squash(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
 
+    static let xdive = "ai.xdive.app"
+
+    /// This program, or a running copy of xDive.
+    static func isXdive(_ pid: pid_t) -> Bool {
+        pid == getpid() || NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == xdive
+    }
+
+    /// The same for the app at this place on the disk.
+    static func isXdive(at url: URL?) -> Bool {
+        guard let url else { return false }
+        return url.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL || Bundle(url: url)?.bundleIdentifier == xdive
+    }
+
+    static func isDock(_ pid: pid_t) -> Bool { NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").contains { $0.processIdentifier == pid } }
+
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
     /// The app that owns the on-screen window under a global point.
