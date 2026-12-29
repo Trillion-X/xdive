@@ -1571,7 +1571,8 @@ public final class ClientSession {
     func inkClip(_ m: Mapping?) -> [CGRect]? {
         if config.targetApp != nil {
             guard let pid = capturer?.bound?.pid else { return m.map { [Self.area($0)] } ?? [] }
-            return ScreenCapturer.windowBounds(pid: pid).map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
+            // In view only: a mark for a window on another desktop would land on whatever is in view there.
+            return ScreenCapturer.windowsInView(pid: pid).map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
         }
         return m.map { [Self.area($0)] }
     }

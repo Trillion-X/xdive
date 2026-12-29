@@ -294,7 +294,7 @@ public final class Executor {
         guard let window = node.node(kAXWindowAttribute), window.pid == node.pid else { return nil }
         return Executor.identify(window)
     }
-    private static func identify(_ window: AXNode) -> (window: BackgroundWindow, isInView: Bool)? {
+    static func identify(_ window: AXNode) -> (window: BackgroundWindow, isInView: Bool)? {
         guard let info = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return nil }
         var number: CGWindowID = 0
         let known = windowNumber?(window.element, &number) == .success
@@ -479,7 +479,7 @@ public final class Executor {
     }
 
     /// Swift doesn't know this one by its name.
-    private static let windowNumber: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError)? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map {
+    static let windowNumber: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError)? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map {
         unsafeBitCast($0, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self)
     }
 

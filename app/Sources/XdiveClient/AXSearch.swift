@@ -359,7 +359,7 @@ public enum AXSearch {
         return (role, title, context)
     }
 
-    /// The app's on-screen window rectangles in frame pixels (the same
+    /// The app's window rectangles in frame pixels (the same
     /// rectangles the capture mask keeps), so the brain can check that a
     /// frame shows nothing outside them.
     public static func windowRects(of a: NSRunningApplication?, mapping: Mapping?) -> [[Int]] {

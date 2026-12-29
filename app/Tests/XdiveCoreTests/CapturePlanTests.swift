@@ -70,6 +70,59 @@ import Testing
         #expect(CaptureSource.capturable(pid: target, windows: ok))
     }
 
+    /// What macOS lists for an app on a 1728x1117 pt display whose windows are on another desktop: strips behind the menu bar, one of
+    /// them on the screen, and the windows themselves.
+    static let bar = CaptureSource.Window(id: 1, pid: 88, onScreen: true, layer: 24, x: 0, y: 0, w: 1728, h: 33)
+    static let strip = CaptureSource.Window(id: 2, pid: 501, onScreen: true, layer: 0, x: 0, y: 0, w: 1728, h: 33)
+    static let hiddenStrip = CaptureSource.Window(id: 3, pid: 501, onScreen: false, layer: 0, x: 0, y: 0, w: 1728, h: 33)
+    static let front = CaptureSource.Window(id: 4, pid: 501, onScreen: false, layer: 0, x: 0, y: 33, w: 1728, h: 1084)
+    static let main = CaptureSource.Window(id: 5, pid: 501, onScreen: false, layer: 0, x: 200, y: 133, w: 800, h: 600)
+
+    @Test func aStripBehindTheMenuBarIsNoWindow() {
+        let strips = [Self.strip, Self.hiddenStrip]
+        #expect(!CaptureSource.capturable(pid: 501, windows: strips, menuBars: [Self.bar]))
+        #expect(CaptureSource.elsewhere(pid: 501, windows: strips, menuBars: [Self.bar], named: [2, 3]) == nil)
+        // Another app's clear window over the whole screen, on the menu bar's level, hides no window from the rule.
+        let overlay = CaptureSource.Window(id: 9, pid: 99, onScreen: true, layer: 24, x: 0, y: 0, w: 1728, h: 1117)
+        let full = CaptureSource.Window(id: 6, pid: 501, onScreen: true, layer: 0, x: 0, y: 0, w: 1728, h: 1117)
+        #expect(CaptureSource.inView(pid: 501, windows: strips + [full], menuBars: [overlay, Self.bar]) == [full])
+    }
+
+    @Test func aStripBesideAWindowLeavesTheCropAsItIs() {
+        let d = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1728, heightPt: 1117, scale: 2)
+        let window = CaptureSource.Window(id: 6, pid: 501, onScreen: true, layer: 0, x: 200, y: 133, w: 800, h: 600)
+        let seen = CaptureSource.inView(pid: 501, windows: [Self.strip, window, Self.front], menuBars: [Self.bar])
+        #expect(seen == [window])
+        #expect(CaptureSource.cropRegion(windows: seen.map { ($0.x, $0.y, $0.w, $0.h) }, display: d)
+            == DisplayGeometry(id: 1, x: 192, y: 125, widthPt: 816, heightPt: 616, scale: 2))
+    }
+
+    @Test func theWindowOnAnotherDesktopIsTheOneTheAppNamesElseTheFrontmost() throws {
+        let windows = [Self.strip, Self.hiddenStrip, Self.front, Self.main]
+        func shown(_ named: [UInt32]) -> CaptureSource.Window? {
+            CaptureSource.elsewhere(pid: 501, windows: windows, menuBars: [Self.bar], named: named)
+        }
+        #expect(shown([5, 4]) == Self.main)
+        #expect(shown([]) == Self.front)  // accessibility didn't answer
+        #expect(shown([3, 77]) == Self.front)  // it named a strip and a window that is gone
+        #expect(CaptureSource.elsewhere(pid: 777, windows: windows, menuBars: [Self.bar], named: [5]) == nil)  // never another app's
+        let its = windows.filter { $0.pid == 501 }.map(\.id), first = try #require(CaptureSource.elsewhere(pid: 501, windows: windows, menuBars: [Self.bar], named: []))
+        #expect(CaptureSource.elsewhere(pid: 501, windows: windows, menuBars: [Self.bar], named: [first.id], putAway: [first.id]) != first)  // in the Dock
+        #expect(CaptureSource.elsewhere(pid: 501, windows: windows, menuBars: [Self.bar], named: its, putAway: its) == nil)
+    }
+
+    @Test func aPlaceInThePictureOfOneWindowIsThatPlaceInTheWindow() throws {
+        let area = Self.main.area(on: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1728, heightPt: 1117, scale: 2))
+        #expect(area == DisplayGeometry(id: 1, x: 200, y: 133, widthPt: 800, heightPt: 600, scale: 2))
+        let m = Mapping(shotW: 1280, shotH: 960, display: area)
+        for (x, y) in [(0, 0), (640, 480), (1279, 959)] {
+            let there = m.toGlobal(Double(x), Double(y)), back = try #require(m.toShot(there.x, there.y))
+            #expect(there.x >= 200 && there.x < 1000 && there.y >= 133 && there.y < 733)
+            #expect(back == (x, y))
+        }
+        #expect(m.toShot(100, 300) == nil)  // beside the window
+    }
+
     @Test func captureStopsWhenTheBoundProcessExitsOrItsPidIsReused() {
         let bound = ProcessIdentity(pid: 4242, startSec: 1_700_000_000, startUsec: 5)
         #expect(ProcessIdentity.stillBound(bound, current: bound))
