@@ -20,8 +20,9 @@ import XdiveCore
     }
 
     @Test func aClickGoesToTheCopyInThePicture() {
-        for pid in [first, second] {
-            let (hands, poster) = hands()
+        let (hands, poster) = hands()
+        for pid in [first, second, first] {
+            poster.clear()
             let out = hands.execute(click, mapping: picture(of: pid))
             #expect(out.ok && hands.lastPID == pid && !poster.log.isEmpty && poster.log.allSatisfy { $0.1 == .process(pid) }, "\(out.error ?? "")")
         }
@@ -43,6 +44,21 @@ import XdiveCore
         let (hands, poster) = hands()
         hands.targetApp = "Mail"
         #expect(hands.execute(click, mapping: picture(of: first)).error == Executor.copyGone && poster.log.isEmpty)
+        hands.targetApp = nil
+        #expect(hands.execute(click, mapping: picture(of: first)).error == Executor.copyGone && poster.log.isEmpty, "no app is chosen any more")
+    }
+
+    /// The app that gets the keys is the one that was asked about, also when the picture changes in between.
+    @Test func keysGoToTheCopyThatWasAskedAbout() {
+        let (hands, poster) = hands()
+        var asked = 0
+        hands.boundTarget = { [first, second, id] in asked += 1; return id(asked == 1 ? first : second) }
+        #expect(hands.execute(.press(keys: ["a"]), mapping: nil).ok)
+        #expect(asked == 1 && poster.log.allSatisfy { $0.1 == .process(first) })
+    }
+
+    @Test func aNumberIsOneCopyByItsProcess() {
+        #expect(Apps.copies(of: "\(getpid())").map(\.processIdentifier).allSatisfy { $0 == getpid() } && Apps.copies(of: "").isEmpty)
     }
 
     /// A picture of the whole screen shows both. Then it is the one whose window is there.

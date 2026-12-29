@@ -947,7 +947,7 @@ public final class ClientSession {
 
     func targetFrontmost() -> Bool {
         if let check = targetFrontmostCheck { return check() }
-        guard let t = config.targetApp, let pid = Apps.find(t)?.processIdentifier else { return false }
+        guard let t = config.targetApp, let pid = capturer?.bound?.pid ?? Apps.find(t)?.processIdentifier else { return false }
         return Apps.frontmost?.processIdentifier == pid
     }
 
@@ -1102,7 +1102,9 @@ public final class ClientSession {
 
     /// What a command means may be gone since the look it is about.
     func isStale(_ look: UInt32?, at point: (x: Int, y: Int)) -> Bool {
-        liveScreen?.isStale(look, at: point, ms: config.staleMs) ?? history.isStale(seq: look, now: clock.now(), point: point)
+        // Too old to know which copy of the app it showed.
+        if let look, mapping(of: nil)?.app != nil, liveScreen?.mapping(of: look) ?? frames[look] == nil { return true }
+        return liveScreen?.isStale(look, at: point, ms: config.staleMs) ?? history.isStale(seq: look, now: clock.now(), point: point)
     }
 
     // MARK: element tables (ax.elements)
@@ -1278,7 +1280,7 @@ public final class ClientSession {
         s.frontmost_bundle = Self.reportedBundle(
             Self.reportedFrontmost(name: front?.bundleIdentifier, pid: front?.processIdentifier,
                                    hasTarget: config.isPrivate, targetPID: targetPID),
-            frontPID: front?.processIdentifier, keysPID: executor.targetPID(at: nil))
+            frontPID: front?.processIdentifier, keysPID: config.targetApp == nil ? executor.targetPID(at: nil) : targetPID)
         s.frames_held = framesHeld?.why.rawValue
         s.frames_held_since = framesHeld?.since
         s.closed_apps = picked.captureMode == .app ? nil : OpenManagers.shared.names

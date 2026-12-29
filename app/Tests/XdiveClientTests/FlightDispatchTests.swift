@@ -27,6 +27,14 @@ import Testing
         return (s, overlay)
     }
 
+    /// Nobody can say which running copy of an app a very old look showed. It is looked at again, and not taken for the newest one.
+    @MainActor @Test func aLookNobodyRemembersIsTooOldInAnAppsPicture() {
+        let (s, _) = session()
+        #expect(!s.isStale(0, at: (10, 10)), "a whole screen stands where it stood")
+        s.latest?.app = ProcessIdentity(pid: 42, startSec: 1, startUsec: 0)
+        #expect(s.isStale(0, at: (10, 10)) && !s.isStale(1, at: (10, 10)) && !s.isStale(nil, at: (10, 10)))
+    }
+
     /// Settings > Action speed. The wait comes before the step is reported, because that starts the next one.
     @MainActor @Test func carefulWaitsForTheScreenToSettleAndStopEndsTheWait() async throws {
         let (s, _) = session()

@@ -422,6 +422,7 @@ extension Executor {
         var windows: [(title: String, frame: CGRect, id: CFHashCode)] = [("Its page", mail.frame, 1), ("The person's letter", mail.frame, 2)], cursor = 0
         var frontmost: pid_t = mode == .drive ? 7 : 1
         (executor.preferAX, executor.appKeys, executor.frontmostPID) = (false, AppKeys(), { frontmost })
+        executor.whoHasTheKeys = { frontmost }
         executor.hasWindow = { _ in true }
         (executor.windowsOf, executor.cursorsWindow) = ({ _ in windows }, { _ in windows[cursor] })
         (executor.personPause, executor.personClick) = ({ 9 }, { 9 })

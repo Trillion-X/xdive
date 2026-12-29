@@ -110,6 +110,7 @@ import Testing
         let poster = RecordingPoster()
         let e = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
         e.frontmostPID = front
+        e.whoHasTheKeys = front
         e.frontmostWait = 0
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = alive
@@ -146,6 +147,7 @@ import Testing
             let poster = RecordingPoster(), e = Executor(mode: .drive, poster: poster)
             e.appName = { [42: "Notes", 999: "Mail"][$0] }
             e.frontmostPID = front
+            e.whoHasTheKeys = { nil }
             return (e, poster)
         }
         let (e, _) = drive { 42 }
@@ -191,7 +193,7 @@ import Testing
     func executor(_ mode: InputMode) -> (Executor, RecordingPoster) {
         let poster = RecordingPoster()
         let e = Executor(mode: mode, targetApp: "FixtureApp", poster: poster)
-        e.frontmostPID = { 42 }
+        (e.frontmostPID, e.whoHasTheKeys) = ({ 42 }, { 42 })
         e.frontmostWait = 0
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = { _ in true }
@@ -406,6 +408,7 @@ import Testing
         }
         let poster = FailingPoster()
         let ex = Executor(mode: .drive, poster: poster)
+        ex.whoHasTheKeys = { nil }
         #expect(!ex.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok)
         #expect(poster.sent.map(\.kind) == [.keyDown, .keyUp])
         #expect(ex.held.isEmpty)

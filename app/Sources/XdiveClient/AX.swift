@@ -424,10 +424,11 @@ public enum AXPermission {
 public enum Apps {
     public static func find(_ nameOrBundle: String) -> NSRunningApplication? { copies(of: nameOrBundle).first }
 
-    /// Every running copy of it.
+    /// Every running copy of it. A number is one of them, by its process.
     static func copies(of nameOrBundle: String) -> [NSRunningApplication] {
         let q = nameOrBundle.lowercased()
         guard !q.isEmpty else { return [] }
+        if let pid = pid_t(q) { return [NSRunningApplication(processIdentifier: pid)].compactMap(\.self) }
         let apps = NSWorkspace.shared.runningApplications
         let byID = apps.filter { $0.bundleIdentifier?.lowercased() == q }
         if !byID.isEmpty { return byID }
@@ -456,7 +457,7 @@ public enum Apps {
         return url.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL || Bundle(url: url)?.bundleIdentifier == xdive
     }
 
-    static func isDock(_ pid: pid_t) -> Bool { NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").contains { $0.processIdentifier == pid } }
+    static func isDock(_ pid: pid_t) -> Bool { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock" }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 

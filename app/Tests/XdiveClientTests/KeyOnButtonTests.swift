@@ -11,6 +11,7 @@ import XdiveCore
         if mode != .drive { executor.aimAtAMadeUpApp() }
         executor.preferAX = false
         (executor.hasWindow, executor.frontmostPID) = ({ _ in true }, { 7 })
+        executor.whoHasTheKeys = { 7 }
         executor.cursorsWindow = { _ in ("Bank", .zero, 1) }
         executor.writesInALargerText = { _ in true }
         executor.buttonUnderKey = { _, key, typed in key == "return" || key == "space" ? now() : nil }
