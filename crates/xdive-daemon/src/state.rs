@@ -14,6 +14,7 @@ use crate::on_your_screen::{Keep, Kept};
 use crate::voice::speaks_with::Spoken;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs;
@@ -3947,7 +3948,7 @@ impl DaemonState {
                 .rename_identity(key, new_name, pinned, provider, lock_as_user)
                 .map_err(DaemonError::BadRequest)?;
             if let Some((engine, voice)) = &chosen {
-                self.identities.choose_voice(&ident.canonical_key, engine, voice).map_err(DaemonError::Internal)?;
+                self.identities.choose_voice(&ident.canonical_key, engine, voice, true).map_err(DaemonError::Internal)?;
             }
             self.chats.changed(&ident);
             self.call_them_by_name();
@@ -5144,8 +5145,19 @@ impl DaemonState {
         let speaker = self.voice_runtime().speaker();
         let who = actor.map(|actor| self.line_key(actor, &mut None));
         let whose = |engine: &str, usual: Option<&str>| self.voice_of_line(&speaker, engine, who.as_deref(), voice, usual);
-        let heard = |engine: &str, voice: &str| self.identities.was_heard(who.as_deref().unwrap_or_default(), engine, voice);
-        speaker.say_as(words, &whose, &heard, self.voice_volume(actor), silently).shown(self.computer_rpc())
+        let missed = RefCell::new(None);
+        let heard = |engine: &str, voice: &str| {
+            // When another engine stands in, the person hears why.
+            missed.replace(self.identities.was_heard(who.as_deref().unwrap_or_default(), engine, voice).filter(|_| speaker.engine() == Some(engine)));
+        };
+        let spoken = speaker.say_as(words, &whose, &heard, self.voice_volume(actor), silently).shown(self.computer_rpc());
+        if let (true, Some(voice), Some(who)) = (spoken.ok && self.computer_rpc().has_active_session(), missed.take(), who) {
+            let name = self.identities.get_identity(&who).map_or_else(|| "this AI".to_string(), |ident| ident.call_name);
+            let news = format!("{} doesn't have the voice you picked for {name} right now, so you hear another one. To pick a new one, right-click xdive in the menu bar and open Voices.", speaker.name().unwrap_or("This Mac"));
+            self.computer_rpc().tell_app("error", json!({ "code": "other_voice", "message": news }));
+            self.identities.was_told(&who, &voice);
+        }
+        spoken
     }
 
     pub fn is_actor_muted(&self, actor_id: Option<&str>) -> bool {

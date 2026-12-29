@@ -1458,18 +1458,19 @@ mod tests {
         };
         let choose = |key: &str, name: Option<&str>, voice: Option<&str>, by_person: bool| {
             store.rename_identity(key, name, by_person.then_some(true), None, by_person).unwrap();
-            if let Some(voice) = voice { store.choose_voice(key, "one", voice).unwrap(); }
+            if let Some(voice) = voice { store.choose_voice(key, "one", voice, true).unwrap(); }
         };
         let voice = |who: &PeerIdentity| store.voices_with("one", &[], None, &[who.canonical_key.clone()]).unwrap().remove(&who.canonical_key).map(|voice| (voice.id, voice.by_person));
         let chosen = |id: &str| Some((id.to_string(), true));
         let seat = "seat:codex:a:1";
         // A voice chosen before the chat said that it was here before.
         let was = come(&["session:one"], None).call_name;
-        come(&[seat], None);
+        come(&[seat, "client:mcp_rust_1_1"], None);
         choose(seat, None, Some("am_puck"), true);
         let is = come(&["session:one"], Some(seat));
         assert_eq!((voice(&is), is.call_name, is.pinned), (chosen("am_puck"), was, true));
         assert!(store.get_identity(seat).is_none(), "the seat is free again");
+        assert!(!voice(&come(&[seat], None)).is_some_and(|(_, by_person)| by_person), "and nobody chose for the next one");
         // The same for a chat that is new.
         come(&[seat, "client:mcp_rust_1_2"], None);
         choose(seat, Some("Biscuit"), Some("bf_emma"), true);
@@ -2178,6 +2179,45 @@ mod tests {
         assert_eq!(say(&state, Some(client), None), "x-bm_gus");
         engines.heard(0);
         engines.heard(1);
+    }
+
+    #[test]
+    fn the_person_reads_once_that_a_voice_they_chose_is_not_there() {
+        let mut engines = TwoEngines::new("not-there");
+        let list = json!({ "voices": engines.lists[0] }).to_string();
+        // It still has the voice on its list and refuses it.
+        let (url, asked) = crate::endpoint_cfg::stand_in::server_at("127.0.0.1", move |it| match it.what.as_str() {
+            "GET /v1/audio/voices" => (200, list.clone().into_bytes()),
+            "POST /v1/audio/say" if it.json()["voice"] != "x-bm_gus" => (200, b"{}".to_vec()),
+            _ => (400, Vec::new()),
+        });
+        engines.asked[0] = asked;
+        std::fs::write(engines.dir.join("custom-voice-engines.json"), json!({ "tts_engines": [{ "id": "one", "label": "ONE", "default_base_url": url, "default_voice": "x-af_ada" }] }).to_string()).unwrap();
+        let state = state_in(&engines.dir);
+        let client = "mcp_rust_1a_900999";
+        connect(&state, client, json!({ "name": "Emma", "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": "s1" } }));
+        let choose = |voice: &str| state.rename_peer_identity(client, json!({ "voice": voice }).as_object().unwrap()).unwrap();
+        let speaks = || {
+            let said = state.say_aloud("Hello.", None, Some(client), false);
+            assert_eq!((said.ok, said.voice.as_deref()), (true, engines.heard(0).last().map(String::as_str)), "the one that was heard");
+            said.voice.unwrap()
+        };
+        choose("x-bm_gus");
+        assert_eq!(speaks(), "x-af_ada");
+        let (app, shown) = std::sync::mpsc::channel();
+        state.computer_rpc().attach_session("app", app);
+        let read = || shown.try_iter().filter_map(|it: String| serde_json::from_str::<Value>(&it).ok()).filter(|it| it["type"] == "error").map(|it| [text(&it["data"], "code").to_string(), text(&it["data"], "message").to_string()]).collect::<Vec<_>>();
+        speaks();
+        let news = read();
+        assert!(news.len() == 1 && news[0][0] == "other_voice" && news[0][1].starts_with("ONE doesn't have the voice you picked for Emma right now, so you hear another one."), "{news:?}");
+        speaks();
+        choose("x-bm_hal");
+        speaks();
+        assert!(read().is_empty(), "once, and the next one is there");
+        // Its list is there, and the voice isn't on it.
+        held(&state.chats().voices).insert("one".into(), (Some(Instant::now()), Arc::new(vec![json!({ "id": "x-am_ed" })])));
+        assert_eq!([speaks(), speaks()], ["x-am_ed"; 2]);
+        assert_eq!(read().len(), 1);
     }
 
     #[test]
