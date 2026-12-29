@@ -493,29 +493,41 @@ import XdiveRoomKit
             }
         }
 
-        // 2. Orbit & punch phase (`t = 7.6..13.5`): every cursor's rendered tip-axis vector points radially inward at circle center!
+        // 2. Orbit & punch phase (`t = 7.6..13.8`): both still AND live-stepped `FaceHerd` poses aim radially inward at circle center!
         let stage = stage(Self.screens[0])
-        for time in [7.6, 8.2, 9.7, 9.95, 11.2, 12.6, 13.8] {
-            let trio = show.trio(at: time, alive: time, on: stage, light: show.light(at: time, on: stage), motion: motion)
-            let calmTrio = show.trio(at: time, alive: time, on: stage, light: show.light(at: time, on: stage), isCalm: true, motion: motion)
-            for pose in FaceHerd().poses(for: trio, motion: motion, isStill: true) {
-                let dir = Self.faces.tipDirection(pose)
-                let actualDeg = atan2(dir.dy, dir.dx) * 180 / .pi
-                let wantDeg = atan2(trio.middle.y - pose.tip.y, trio.middle.x - pose.tip.x) * 180 / .pi
-                #expect(angleDiffDeg(actualDeg, wantDeg) < 10.0, "\(pose.who) at \(time) should aim radially inward: got \(actualDeg)°, want \(wantDeg)°")
+        let liveHerd = FaceHerd()
+        var liveT = 7.0
+        let checkTimes = [7.6, 8.2, 9.7, 9.95, 11.2, 12.6, 13.8]
+        var nextCheck = 0
+        while liveT <= 13.85 {
+            let trio = show.trio(at: liveT, alive: liveT, on: stage, light: show.light(at: liveT, on: stage), motion: motion)
+            let livePoses = liveHerd.poses(for: trio, motion: motion, isStill: false)
+            if nextCheck < checkTimes.count, abs(liveT - checkTimes[nextCheck]) < 0.01 {
+                let time = checkTimes[nextCheck]
+                nextCheck += 1
+                let calmTrio = show.trio(at: time, alive: time, on: stage, light: show.light(at: time, on: stage), isCalm: true, motion: motion)
+                for pose in livePoses {
+                    let dir = Self.faces.tipDirection(pose)
+                    let actualDeg = atan2(dir.dy, dir.dx) * 180 / .pi
+                    let wantDeg = atan2(trio.middle.y - pose.tip.y, trio.middle.x - pose.tip.x) * 180 / .pi
+                    #expect(angleDiffDeg(actualDeg, wantDeg) < 10.0, "live \(pose.who) at \(time) should aim radially inward: got \(actualDeg)°, want \(wantDeg)°")
+                }
+                for pose in FaceHerd().poses(for: calmTrio, motion: motion, isStill: true) {
+                    let dir = Self.faces.tipDirection(pose)
+                    let actualDeg = atan2(dir.dy, dir.dx) * 180 / .pi
+                    let wantDeg = atan2(calmTrio.middle.y - pose.tip.y, calmTrio.middle.x - pose.tip.x) * 180 / .pi
+                    #expect(angleDiffDeg(actualDeg, wantDeg) < 2.0, "Reduce Motion \(pose.who) at \(time) should aim strictly inward: got \(actualDeg)°, want \(wantDeg)°")
+                }
             }
-            for pose in FaceHerd().poses(for: calmTrio, motion: motion, isStill: true) {
-                let dir = Self.faces.tipDirection(pose)
-                let actualDeg = atan2(dir.dy, dir.dx) * 180 / .pi
-                let wantDeg = atan2(calmTrio.middle.y - pose.tip.y, calmTrio.middle.x - pose.tip.x) * 180 / .pi
-                #expect(angleDiffDeg(actualDeg, wantDeg) < 2.0, "Reduce Motion \(pose.who) at \(time) should aim strictly inward: got \(actualDeg)°, want \(wantDeg)°")
-            }
+            liveT += 1.0 / 60.0
         }
+        #expect(nextCheck == checkTimes.count)
 
-        // 3. Top perch shining the spotlight beam: all 3 cursor tips dynamically aim right along the beam at left, center, and right targets (including `step-eyes-on` switch).
+        // 3. Top perch shining the spotlight beam: all 3 cursor tips dynamically aim right along the beam at left, center, and right targets (including `step-eyes-on` switch and above-left targets).
         let sampleStage = self.stage(CGSize(width: 1470, height: 956))
         let perch = CGPoint(x: sampleStage.size.width / 2, y: sampleStage.size.height * 0.056)
         let targets = [
+            ("above-left", CGPoint(x: sampleStage.size.width * 0.12, y: 20)),
             ("left", CGPoint(x: sampleStage.size.width * 0.18, y: sampleStage.size.height * 0.48)),
             ("center", CGPoint(x: sampleStage.size.width * 0.50, y: sampleStage.size.height * 0.55)),
             ("right-switch", CGPoint(x: 918, y: 311)),
@@ -529,7 +541,9 @@ import XdiveRoomKit
                 for pose in poses {
                     let dir = Self.faces.tipDirection(pose)
                     let actualDeg = atan2(dir.dy, dir.dx) * 180 / .pi
-                    let wantDeg = min(max(atan2(target.y - pose.tip.y, target.x - pose.tip.x) * 180 / .pi, 15), 165)
+                    let dx = target.x - pose.tip.x
+                    let dy = max(target.y - pose.tip.y, max(abs(dx) * 0.268, 1))
+                    let wantDeg = atan2(dy, dx) * 180 / .pi
                     let tol = isCalm ? 2.0 : 6.0
                     #expect(angleDiffDeg(actualDeg, wantDeg) < tol, "\(pose.who) at top perch (\(label), calm=\(isCalm)) should aim along beam: got \(actualDeg)°, want \(wantDeg)°")
                     sum += actualDeg
@@ -537,8 +551,30 @@ import XdiveRoomKit
                 if !isCalm { meanAngles[label] = sum / Double(poses.count) }
             }
         }
+        #expect((meanAngles["above-left"] ?? 0) > 155, "above-left target clamps to 165° (left), never 15° (right): \(meanAngles)")
         #expect((meanAngles["left"] ?? 0) > (meanAngles["center"] ?? 0) + 20, "left target aims markedly further left than center: \(meanAngles)")
         #expect((meanAngles["center"] ?? 0) > (meanAngles["right-switch"] ?? 0) + 20, "right switch target aims markedly further right than center: \(meanAngles)")
+
+        // 4. Continuity sweeps: zero 180° seam jumps during top-perch burst and menu-bar fly-home morph.
+        var lastBurst: [String: Double] = [:]
+        for step in 0...106 {
+            let bf = Double(step) / 120.0
+            let lamp = Show.TrioNow.atLamp(middle: perch, size: 46 * sampleStage.unit, seen: 1, aimAt: CGPoint(x: 918, y: 311), alive: 70 + bf, unit: sampleStage.unit, burstSince: bf, motion: motion)
+            for c in lamp.cursors {
+                if let prev = lastBurst[c.id] { #expect(angleDiffDeg(c.aimDeg, prev) < 25, "burst jump on \(c.id) at \(bf): \(prev) -> \(c.aimDeg)") }
+                lastBurst[c.id] = c.aimDeg
+            }
+        }
+        var lastMorph: [String: Double] = [:]
+        for step in 0...120 {
+            let w = Double(step) / 120.0
+            let at = Show.mix(perch, CGPoint(x: sampleStage.size.width - 60, y: 14), w)
+            let lamp = Show.TrioNow.atLamp(middle: at, size: Show.mix(46, 20, w) * sampleStage.unit, seen: 1, aimAt: CGPoint(x: 918, y: 311), alive: 70 + w, unit: sampleStage.unit, motion: motion, markBlend: w)
+            for c in lamp.cursors {
+                if let prev = lastMorph[c.id] { #expect(angleDiffDeg(c.aimDeg, prev) < 15, "fly-home morph jump on \(c.id) at \(w): \(prev) -> \(c.aimDeg)") }
+                lastMorph[c.id] = c.aimDeg
+            }
+        }
     }
 
     @Test @MainActor func `blue wears its sunglasses, and at the person's press all three laugh`() throws {
