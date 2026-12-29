@@ -320,10 +320,7 @@ struct HoloMembershipCardModel: Equatable, Sendable {
 
 // MARK: - Minimalist GPU Holographic Membership Card View
 
-/// 320×200pt luxury minimalist holographic membership card powered by our real macOS Metal GPU
-/// `HoloFoil.metal` shader (ported from `dmitrykurash/holospot`'s CIE 1931 spectral diffraction,
-/// Bessel thin-phase grating efficiencies, clear-coat dielectric Fresnel, and unified 3D metallic
-/// embossing for the touching `X` emblem, Member Name, and `#0001`).
+/// The three cursors and lettering are raised from the same foil.
 struct HoloMembershipCard: View {
     let model: HoloMembershipCardModel
     var isStatic: Bool = false
@@ -363,9 +360,6 @@ struct HoloMembershipCard: View {
         let tilt = activeTilt
         let shadowShift = HoloTiltPhysics.shadowOffset(tiltX: tilt.x, tiltY: tilt.y)
         ZStack {
-            // Layer 1: Real macOS Metal GPU physically-based holo.spot spectral diffraction +
-            // unified 3D metallic embossing for the `xdive` wordmark, touching `X` emblem, and Member Name
-            // (zero tiny corner icon box, zero `#0001` clutter).
             HoloFoilMetalSurface(
                 size: HoloTiltPhysics.cardSize,
                 light: activeLight,
@@ -378,7 +372,7 @@ struct HoloMembershipCard: View {
                 renderScale: metalRenderScale
             )
 
-            // Layer 3: Precision machined metallic rim catchlight
+            // Rim catchlight
             shape.inset(by: 0.5)
                 .stroke(
                     LinearGradient(

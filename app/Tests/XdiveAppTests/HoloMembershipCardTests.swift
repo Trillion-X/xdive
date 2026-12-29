@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Metal
 import SwiftUI
 import Testing
 import XdiveClient
@@ -289,6 +290,34 @@ private func averageLuminance(of bitmap: NSBitmapImageRep) -> Double {
     }
 
     // MARK: - Real Native Metal GPU Shader Compilation & Physical Light Reactivity
+
+    @Test func threeRaisedCursorsHaveSeparateShoulders() throws {
+        guard let device = HoloFoilMetalRenderer.shared.device else { return }
+        let texture = try #require(HoloFoilMetalRenderer.makeEmbossTexture(
+            device: device, pixelWidth: 960, pixelHeight: 600, renderScale: 3,
+            memberName: "ethös member", memberNumber: ""
+        ))
+        var pixels = [UInt8](repeating: 0, count: 960 * 600 * 4)
+        texture.getBytes(&pixels, bytesPerRow: 960 * 4, from: MTLRegionMake2D(0, 0, 960, 600), mipmapLevel: 0)
+
+        // Cross all three cursors along the diagonal through the emblem's center.
+        // Both the rounded height and the mask must drop into each groove.
+        for channel in [1, 3] {
+            var raised = false
+            var edges: [Int] = []
+            for x in 560..<880 {
+                let y = 1035 - x
+                let inside = pixels[(y * 960 + x) * 4 + channel] > 127
+                if inside != raised { edges.append(x) }
+                raised = inside
+            }
+            let expected = [624, 669, 683, 737, 750, 797]
+            #expect(edges.count == expected.count)
+            for (edge, target) in zip(edges, expected) {
+                #expect(abs(edge - target) <= 2)
+            }
+        }
+    }
 
     @Test func metalHoloFoilShaderLoadsAndCompilesOnGPU() throws {
         let source = try #require(

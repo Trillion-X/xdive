@@ -4,12 +4,7 @@ import Foundation
 import Metal
 import SwiftUI
 
-/// Native macOS Metal GPU runtime compiler & renderer for `Resources/HoloFoil.metal`.
-///
-/// Compiles the real `dmitrykurash/holospot`-ported Metal shader (`[[stitchable]] half4 holoFoil`
-/// and `kernel void holoFoilKernel`) once onto `MTLCreateSystemDefaultDevice()` and rasterizes
-/// the user's name and member number into the unified 3D metallic emboss heightmap texture so
-/// the typography is physically stamped out of the same holographic metal surface as the `X` emblem.
+/// Renders the three cursors and lettering in the card's holographic foil.
 final class HoloFoilMetalRenderer: @unchecked Sendable {
     static let shared = HoloFoilMetalRenderer()
 
@@ -116,9 +111,6 @@ final class HoloFoilMetalRenderer: @unchecked Sendable {
         Bundle.xdiveApp.url(forResource: "HoloFoil", withExtension: "metal").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
     }
 
-    /// Dispatches `holoFoilKernel` on the macOS Metal GPU and returns an sRGB `CGImage`
-    /// of the physically-based holographic diffraction surface with unified 3D embossed `X`,
-    /// member name, and `#0001` number.
     func renderCGImage(
         pixelWidth: Int,
         pixelHeight: Int,
@@ -167,7 +159,7 @@ final class HoloFoilMetalRenderer: @unchecked Sendable {
         if let cachedEmboss = embossTextureCache[embossKey] {
             embossTexture = cachedEmboss
         } else {
-            guard let built = Self.makeTypographyEmbossTexture(
+            guard let built = Self.makeEmbossTexture(
                 device: dev,
                 pixelWidth: pixelWidth,
                 pixelHeight: pixelHeight,
@@ -279,12 +271,47 @@ final class HoloFoilMetalRenderer: @unchecked Sendable {
         return cgImage
     }
 
-    // MARK: - Unified 3D Metallic Typography Heightmap Builder
+    // The four rounded corners and layer order match draw-the-icon.swift.
+    private static func drawCursors(in ctx: CGContext) {
+        let cursor = CGMutablePath()
+        cursor.move(to: CGPoint(x: 0.1433, y: 0.1461))
+        cursor.addQuadCurve(to: CGPoint(x: 0.1715, y: 0.1240), control: CGPoint(x: 0.1300, y: 0.1000))
+        cursor.addLine(to: CGPoint(x: 0.8485, y: 0.5160))
+        cursor.addQuadCurve(to: CGPoint(x: 0.8441, y: 0.5539), control: CGPoint(x: 0.8900, y: 0.5400))
+        cursor.addLine(to: CGPoint(x: 0.5853, y: 0.6323))
+        cursor.addQuadCurve(to: CGPoint(x: 0.5455, y: 0.6621), control: CGPoint(x: 0.5600, y: 0.6400))
+        cursor.addLine(to: CGPoint(x: 0.3963, y: 0.8898))
+        cursor.addQuadCurve(to: CGPoint(x: 0.3567, y: 0.8839), control: CGPoint(x: 0.3700, y: 0.9300))
+        cursor.closeSubpath()
 
-    /// Rasterizes the bottom-left Member Name and top-right `#0001` Member Number into a 3-channel
-    /// heightmap `MTLTexture` (`R` = crisp anti-aliased glyph mask, `G` = smoothly rounded 3D metallic
-    /// bevel heightfield, `B` = recessed ambient-occlusion die-stamp shadow halo).
-    private static func makeTypographyEmbossTexture(
+        ctx.translateBy(x: CGFloat(ctx.width) * (0.5 + 21.5 / 85.6), y: CGFloat(ctx.height) * (0.5 - 1.5 / 53.98))
+        let scale = CGFloat(ctx.width) / 85.6 * 23 / 740
+        ctx.scaleBy(x: scale, y: -scale)
+        ctx.translateBy(x: -510, y: -497)
+        ctx.setLineJoin(.round)
+        ctx.setStrokeColor(gray: 0, alpha: 1)
+        ctx.setFillColor(gray: 1, alpha: 1)
+
+        func stamp(_ x: CGFloat, _ y: CGFloat, _ turn: CGFloat, _ size: CGFloat, _ edge: CGFloat) {
+            ctx.saveGState()
+            ctx.translateBy(x: x, y: y)
+            ctx.rotate(by: turn * .pi / 180)
+            ctx.scaleBy(x: size, y: size)
+            ctx.translateBy(x: -0.5, y: -0.5)
+            // Cut the icon's white edge out of the layer below.
+            ctx.setLineWidth(edge)
+            ctx.addPath(cursor)
+            ctx.strokePath()
+            ctx.addPath(cursor)
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+        stamp(296, 660.8, -7, 422.4, 0.176)
+        stamp(689.6, 334.4, 6, 441.6, 0.176)
+        stamp(526.4, 536, 0, 576, 0.164)
+    }
+
+    static func makeEmbossTexture(
         device: MTLDevice,
         pixelWidth: Int,
         pixelHeight: Int,
@@ -293,128 +320,109 @@ final class HoloFoilMetalRenderer: @unchecked Sendable {
         memberNumber: String
     ) -> MTLTexture? {
         let count = pixelWidth * pixelHeight
-        var grayMask = [UInt8](repeating: 0, count: count)
+        func mask(_ draw: (CGContext) -> Void) -> [UInt8] {
+            var pixels = [UInt8](repeating: 0, count: count)
+            pixels.withUnsafeMutableBytes { buf in
+                guard let ctx = CGContext(data: buf.baseAddress, width: pixelWidth, height: pixelHeight,
+                                          bitsPerComponent: 8, bytesPerRow: pixelWidth,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+                else { return }
+                draw(ctx)
+            }
+            return pixels
+        }
 
-        let hasText = true
-        if hasText {
-            let graySpace = CGColorSpaceCreateDeviceGray()
-            grayMask.withUnsafeMutableBytes { buf in
-                guard let base = buf.baseAddress,
-                      let ctx = CGContext(
-                          data: base,
-                          width: pixelWidth,
-                          height: pixelHeight,
-                          bitsPerComponent: 8,
-                          bytesPerRow: pixelWidth,
-                          space: graySpace,
-                          bitmapInfo: CGImageAlphaInfo.none.rawValue
-                      ) else { return }
+        let cursors = mask(drawCursors)
+        let letters = mask { ctx in
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+            ctx.setAllowsFontSmoothing(true)
+            ctx.setShouldSmoothFonts(true)
+            ctx.setAllowsFontSubpixelPositioning(true)
+            ctx.setShouldSubpixelPositionFonts(true)
 
-                ctx.setAllowsAntialiasing(true)
-                ctx.setShouldAntialias(true)
-                ctx.setAllowsFontSmoothing(true)
-                ctx.setShouldSmoothFonts(true)
-                ctx.setAllowsFontSubpixelPositioning(true)
-                ctx.setShouldSubpixelPositionFonts(true)
+            // Flip into top-left origin matching Metal texture row 0 = top
+            ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
+            ctx.scaleBy(x: 1, y: -1)
 
-                // Flip into top-left origin matching Metal texture row 0 = top
-                ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
-                ctx.scaleBy(x: 1, y: -1)
+            let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: true)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsCtx
 
-                let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: true)
-                NSGraphicsContext.saveGraphicsState()
-                NSGraphicsContext.current = nsCtx
+            let s = max(1.0, renderScale)
+            let padX = 22.0 * s
+            let padY = 19.0 * s
 
-                let s = max(1.0, renderScale)
-                let padX = 22.0 * s
-                let padY = 19.0 * s
+            do {
+                let brandFont = NSFont.systemFont(ofSize: 18.0 * s, weight: .bold)
+                let brandAttrs: [NSAttributedString.Key: Any] = [
+                    .font: brandFont,
+                    .foregroundColor: NSColor.white,
+                    .kern: -0.35 * s,
+                ]
+                let brandStr = NSAttributedString(string: "xdive", attributes: brandAttrs)
+                brandStr.draw(at: CGPoint(x: padX, y: padY))
+            }
 
-                // 1. Top-left 3D embossed metallic `xdive` wordmark (same sculpted holographic metal as the X!)
-                do {
-                    let brandFont = NSFont.systemFont(ofSize: 18.0 * s, weight: .bold)
-                    let brandAttrs: [NSAttributedString.Key: Any] = [
-                        .font: brandFont,
+            if !memberName.isEmpty {
+                let maxNameWidth = CGFloat(pixelWidth) * 0.56
+                var fontSize = 20.5 * s
+                let minFontSize = 14.5 * s
+                var nameStr = NSAttributedString()
+                var nameSize = CGSize.zero
+
+                while fontSize >= minFontSize {
+                    let font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: font,
                         .foregroundColor: NSColor.white,
-                        .kern: -0.35 * s,
+                        .kern: -0.3 * s,
                     ]
-                    let brandStr = NSAttributedString(string: "xdive", attributes: brandAttrs)
-                    brandStr.draw(at: CGPoint(x: padX, y: padY))
+                    nameStr = NSAttributedString(string: memberName, attributes: attrs)
+                    nameSize = nameStr.size()
+                    if nameSize.width <= maxNameWidth { break }
+                    fontSize -= 0.75 * s
                 }
 
-                // 2. Bottom-left Member Name (cleanly embossed in the exact same 3D brushed holographic metal)
-                if !memberName.isEmpty {
-                    let maxNameWidth = CGFloat(pixelWidth) * 0.56
-                    var fontSize = 20.5 * s
-                    let minFontSize = 14.5 * s
-                    var nameStr = NSAttributedString()
-                    var nameSize = CGSize.zero
-
-                    while fontSize >= minFontSize {
-                        let font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
-                        let attrs: [NSAttributedString.Key: Any] = [
-                            .font: font,
-                            .foregroundColor: NSColor.white,
-                            .kern: -0.3 * s,
-                        ]
-                        nameStr = NSAttributedString(string: memberName, attributes: attrs)
-                        nameSize = nameStr.size()
-                        if nameSize.width <= maxNameWidth { break }
-                        fontSize -= 0.75 * s
-                    }
-
-                    let nameOrigin = CGPoint(
-                        x: padX,
-                        y: CGFloat(pixelHeight) - padY - nameSize.height
-                    )
-                    nameStr.draw(at: nameOrigin)
-                }
-
-                NSGraphicsContext.restoreGraphicsState()
+                let nameOrigin = CGPoint(
+                    x: padX,
+                    y: CGFloat(pixelHeight) - padY - nameSize.height
+                )
+                nameStr.draw(at: nameOrigin)
             }
+
+            NSGraphicsContext.restoreGraphicsState()
         }
 
-        // Convert raw crisp mask -> float [0, 1] and compute smooth 3D bevel heightfield (G) + contact shadow halo (B)
-        var maskF = [Float](repeating: 0, count: count)
-        if hasText {
-            for i in 0..<count {
-                maskF[i] = Float(grayMask[i]) * (1.0 / 255.0)
-            }
+        // Both masks share a rounded shoulder and a contact shadow.
+        var relief = [Float](repeating: 0, count: count)
+        for i in 0..<count {
+            relief[i] = Float(max(letters[i], cursors[i])) / 255
         }
-
-        let bevelRadius = max(1, Int((0.75 * renderScale).rounded()))
-        let shadowRadius = max(1, Int((1.35 * renderScale).rounded()))
-
-        // 2-pass separable box blur approximates a smooth C1 Gaussian die bevel profile cleanly & fast (< 0.5ms)
-        let bevelH: [Float]
-        let shadowH: [Float]
-        if hasText {
-            let pass1 = separableBoxBlur(maskF, width: pixelWidth, height: pixelHeight, radius: bevelRadius)
-            bevelH = separableBoxBlur(pass1, width: pixelWidth, height: pixelHeight, radius: bevelRadius)
-            let spass1 = separableBoxBlur(maskF, width: pixelWidth, height: pixelHeight, radius: shadowRadius)
-            shadowH = separableBoxBlur(spass1, width: pixelWidth, height: pixelHeight, radius: shadowRadius)
-        } else {
-            bevelH = maskF
-            shadowH = maskF
+        func rounded(_ radius: CGFloat) -> [Float] {
+            let r = max(1, Int((radius * renderScale).rounded()))
+            let pass = separableBoxBlur(relief, width: pixelWidth, height: pixelHeight, radius: r)
+            return separableBoxBlur(pass, width: pixelWidth, height: pixelHeight, radius: r)
         }
+        let bevelH = rounded(0.75)
+        let shadowH = rounded(1.35)
 
-        // Pack into RGBA8Unorm: R = crisp glyph mask, G = smooth 3D bevel height, B = recessed shadow halo
+        // RGBA holds lettering, height, shadow and the three cursors.
         var rgba = [UInt8](repeating: 0, count: count * 4)
         let shadowOffsetX = max(1, Int((0.85 * renderScale).rounded()))
         let shadowOffsetY = max(1, Int((1.15 * renderScale).rounded()))
-        if hasText {
-            for y in 0..<pixelHeight {
-                let sy = max(0, y - shadowOffsetY)
-                let rowOff = y * pixelWidth
-                let sRowOff = sy * pixelWidth
-                for x in 0..<pixelWidth {
-                    let sx = max(0, x - shadowOffsetX)
-                    let idx = rowOff + x
-                    let outIdx = idx * 4
-                    rgba[outIdx]     = grayMask[idx]
-                    rgba[outIdx + 1] = UInt8(min(255, max(0, Int((bevelH[idx] * 255.0).rounded()))))
-                    rgba[outIdx + 2] = UInt8(min(255, max(0, Int((shadowH[sRowOff + sx] * 255.0).rounded()))))
-                    rgba[outIdx + 3] = 255
-                }
+        for y in 0..<pixelHeight {
+            let sy = max(0, y - shadowOffsetY)
+            let rowOff = y * pixelWidth
+            let sRowOff = sy * pixelWidth
+            for x in 0..<pixelWidth {
+                let sx = max(0, x - shadowOffsetX)
+                let idx = rowOff + x
+                let outIdx = idx * 4
+                rgba[outIdx]     = letters[idx]
+                rgba[outIdx + 1] = UInt8(min(255, max(0, Int((bevelH[idx] * 255.0).rounded()))))
+                rgba[outIdx + 2] = UInt8(min(255, max(0, Int((shadowH[sRowOff + sx] * 255.0).rounded()))))
+                rgba[outIdx + 3] = cursors[idx]
             }
         }
 
@@ -481,8 +489,6 @@ final class HoloFoilMetalRenderer: @unchecked Sendable {
     }
 }
 
-/// SwiftUI view that renders our real macOS Metal GPU `HoloFoil.metal` shader surface
-/// (including the unified 3D metallic embossed `X`, user name, and `#0001` engraving).
 struct HoloFoilMetalSurface: View {
     let size: CGSize
     let light: CGPoint

@@ -7,8 +7,7 @@
 //     with 8-term Bessel series and buried dielectric refraction n_c = 1.56
 //     (holospot/engine/shaders/lib/common.glsl, grating.glsl, holo_prism.frag)
 //   - Clear-coat dielectric Fresnel & GGX microfacet specular (coat.glsl)
-//   - Sculpted 3D metallic embossing for BOTH the touching X emblem AND the user's name & #0001
-//     member number into the same physical foil heightmap/normal-map (holo_emboss.frag)
+//   - Embossed cursors and lettering with a shared height map
 //   - PCG3D sinless-hash micro-sparkle facets & anisotropic brushed metal grain (sparkle.glsl)
 //   - Luminance-preserving 1.5-norm gamut mapping + Khronos PBR Neutral tone mapping + TPDF dither
 //     (holospot/engine/shaders/lib/common.glsl, output.frag)
@@ -211,80 +210,6 @@ static inline float3 srgbOETF(float3 x) {
     return select(hi, lo, x <= float3(0.0031308f));
 }
 
-// MARK: - Sculpted Embossed Xdive Logo SDF (twin chevrons TOUCHING cleanly at exact center (12.0, 12.0))
-
-static inline float sdPolygon6(float2 p, thread const float2 v[6]) {
-    float d = dot(p - v[0], p - v[0]);
-    float s = 1.0f;
-    for (int i = 0, j = 5; i < 6; j = i, i++) {
-        float2 e = v[j] - v[i];
-        float2 w = p - v[i];
-        float2 b = w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12f), 0.0f, 1.0f);
-        d = min(d, dot(b, b));
-        bool3 cond = bool3(p.y >= v[i].y, p.y < v[j].y, e.x * w.y > e.y * w.x);
-        if (all(cond) || all(!cond)) s *= -1.0f;
-    }
-    return s * sqrt(d);
-}
-
-static inline float sdXdiveLogo(float2 q) {
-    // Upper and lower chevrons kiss/meet cleanly at exact center (12.0, 12.0) with zero air gap!
-    // Tiny 0.08-unit center kiss prevents any subpixel hairline split during anti-aliasing.
-    const float2 upper[6] = {
-        float2(( 3.6f - 12.0f) / 12.0f, (12.0f -  3.6f) / 12.0f),
-        float2(( 8.0f - 12.0f) / 12.0f, (12.0f -  3.6f) / 12.0f),
-        float2((12.0f - 12.0f) / 12.0f, (12.0f -  7.6f) / 12.0f),
-        float2((16.0f - 12.0f) / 12.0f, (12.0f -  3.6f) / 12.0f),
-        float2((20.4f - 12.0f) / 12.0f, (12.0f -  3.6f) / 12.0f),
-        float2((12.0f - 12.0f) / 12.0f, (12.0f - 12.08f) / 12.0f)
-    };
-    const float2 lower[6] = {
-        float2(( 3.6f - 12.0f) / 12.0f, (12.0f - 20.4f) / 12.0f),
-        float2((12.0f - 12.0f) / 12.0f, (12.0f - 11.92f) / 12.0f),
-        float2((20.4f - 12.0f) / 12.0f, (12.0f - 20.4f) / 12.0f),
-        float2((16.0f - 12.0f) / 12.0f, (12.0f - 20.4f) / 12.0f),
-        float2((12.0f - 12.0f) / 12.0f, (12.0f - 16.4f) / 12.0f),
-        float2(( 8.0f - 12.0f) / 12.0f, (12.0f - 20.4f) / 12.0f)
-    };
-    return min(sdPolygon6(q, upper), sdPolygon6(q, lower));
-}
-
-// Smooth die-emboss height & slope around the center-right holographic X emblem (holo_emboss.frag)
-static inline void embossedMarkRelief(
-    float2 pMm,
-    thread float &insideMask,
-    thread float &bevelMask,
-    thread float2 &slopeOut
-) {
-    const float2 centerMm = float2(21.5f, -1.5f);
-    const float halfSizeMm = 15.0f;
-    float2 q = (pMm - centerMm) / halfSizeMm;
-
-    if (abs(q.x) > 1.35f || abs(q.y) > 1.35f) {
-        insideMask = 0.0f;
-        bevelMask = 0.0f;
-        slopeOut = float2(0.0f);
-        return;
-    }
-
-    float d = sdXdiveLogo(q);
-    float din = -d;
-    const float shoulder = 0.080f;
-    float t = clamp(din / shoulder, 0.0f, 1.0f);
-    insideMask = smoothstep(-0.010f, 0.016f, din);
-    bevelMask = sin(PI * t) * step(0.0f, din) * step(din, shoulder);
-
-    const float eps = 0.008f;
-    float gx = sdXdiveLogo(q + float2(eps, 0.0f)) - sdXdiveLogo(q - float2(eps, 0.0f));
-    float gy = sdXdiveLogo(q + float2(0.0f, eps)) - sdXdiveLogo(q - float2(0.0f, eps));
-    float2 grad = float2(gx, gy);
-    float gl = length(grad);
-    float2 n2 = gl > 1e-5f ? (grad / gl) : float2(0.0f);
-
-    float dhdt = 0.5f * PI * sin(PI * t);
-    slopeOut = -n2 * dhdt * 0.30f * step(0.0f, din) * step(din, shoulder);
-}
-
 // MARK: - Physically-Based Diffraction Element Evaluation (holo_prism.frag + grating.glsl)
 
 struct StudioLight {
@@ -418,7 +343,7 @@ static inline float3 evalMicroSparkles(
     return acc;
 }
 
-// MARK: - Core Physically-Based Holo.Spot Card Evaluation (Unified 3D Emboss for X + Name + #0001)
+// MARK: - Card foil and relief
 
 static inline half4 evaluateHoloSpotFoil(
     float2 position,
@@ -427,10 +352,10 @@ static inline half4 evaluateHoloSpotFoil(
     float2 tiltDeg,
     float  isDark,
     float  awake,
-    float  textMask,       // Crisp anti-aliased glyph fill mask (0..1)
-    float  textHeight,     // Rounded 3D metallic die-stamped glyph height (0..1)
-    float  textShadowHalo, // Subtle recessed ambient-occlusion shadow around stamped characters
-    float2 textSlope       // Physical 3D bevel normal slope (dh/dx, dh/dy_up)
+    float  textMask,
+    float  markInside,
+    float  shadowHalo,
+    float2 slope       // Physical 3D bevel normal slope (dh/dx, dh/dy_up)
 ) {
     float2 safeSize = max(size, float2(1.0f));
     float2 uv = position / safeSize;
@@ -453,43 +378,39 @@ static inline half4 evaluateHoloSpotFoil(
     float3 camPos = float3(0.0f, 0.0f, 165.0f);
     float3 V = normalize(camPos - X);
 
-    // Sculpted embossed holographic X emblem relief (center-right, tips touching at exact center!)
-    float markInside = 0.0f, markBevel = 0.0f;
-    float2 markSlope = float2(0.0f);
-    embossedMarkRelief(pMm, markInside, markBevel, markSlope);
-
-    // Unified embossed relief combining the touching X logo AND the 3D-stamped Name / #0001!
-    float textBevel = clamp(length(textSlope) * 1.15f, 0.0f, 1.0f);
+    float bevel = saturate(length(slope) * 1.15f);
     float combinedEmbossed = max(markInside, textMask);
 
     // Gentle optical curvature (bowSlope from holospot relief.glsl) + ultra-fine satin brushed aluminum
     float2 bowS = float2(0.0020f * pMm.x, 0.0016f * pMm.y);
     float brush = brushedAnisoNoise(pMm);
-    float2 foilSlope = bowS + markSlope + textSlope + float2(0.0f, brush * 0.007f);
+    float2 foilSlope = bowS + slope + float2(0.0f, brush * 0.007f);
 
     float3 Nf = normalize(N - foilSlope.x * T - foilSlope.y * B);
-    float3 Nc = normalize(N - (bowS.x + (markSlope.x + textSlope.x) * 0.72f) * T
-                            - (bowS.y + (markSlope.y + textSlope.y) * 0.72f) * B);
+    float3 Nc = normalize(N - (bowS.x + slope.x * 0.72f) * T
+                            - (bowS.y + slope.y * 0.72f) * B);
 
-    // Grating vector g: graceful concentric-sweep prism foil (holospot looks.json "card" preset)
-    // Inside the embossed X emblem, switches to concentric radial grating centered on the X (holo_emboss.frag!)
-    // Inside embossed lettering, rotates the local grating slightly so stamped metal characters catch crisp holo-edge sheen!
+    // Radial diffraction on the cursors, a rotated sweep on the lettering.
     float2 arcOrigin = float2(-64.0f, -56.0f);
     float2 gCard = normalize(pMm - arcOrigin);
 
+    float3 glint = float3(0.0f);
     if (markInside > 0.01f) {
         float2 rMark = pMm - float2(21.5f, -1.5f);
+        // The cool and warm ends of the spectrum follow the icon's diagonal.
+        float along = rMark.x + rMark.y;
+        glint = mix(float3(0.36f, 0.64f, 1.0f), float3(1.0f, 0.68f, 0.36f), smoothstep(-10.0f, -4.0f, along));
+        glint = mix(glint, float3(1.0f, 0.44f, 0.66f), smoothstep(4.0f, 10.0f, along));
         float rl = length(rMark);
         float2 gMark = rl > 0.1f ? (rMark / rl) : float2(0.707f, 0.707f);
         float2 gMarkRot = float2(0.766f * gMark.x - 0.643f * gMark.y,
                                  0.643f * gMark.x + 0.766f * gMark.y);
         gCard = normalize(mix(gCard, gMarkRot, markInside));
-    }
-    if (textMask > 0.01f || textBevel > 0.01f) {
+    } else if (textMask > 0.01f || bevel > 0.01f) {
         // Rotate local foil grating by 28 deg on stamped lettering for authentic die-stamped holographic glint
         float2 gTextRot = float2(0.883f * gCard.x - 0.469f * gCard.y,
                                  0.469f * gCard.x + 0.883f * gCard.y);
-        gCard = normalize(mix(gCard, gTextRot, max(textMask, textBevel * 0.8f)));
+        gCard = normalize(mix(gCard, gTextRot, max(textMask, bevel * 0.8f)));
     }
 
     float3 gRaw = gCard.x * T + gCard.y * B;
@@ -567,10 +488,10 @@ static inline half4 evaluateHoloSpotFoil(
                                               0.50f));
     float3 embossHalf = normalize(embossLightDir + V);
     // Directional bevel shading: positive on top/left lit shoulder, negative on bottom/right shadowed wall
-    float textSlopeDot = dot(-textSlope, embossLightDir.xy);
-    float textSpec = pow(max(dot(Nf, embossHalf), 0.0f), 42.0f) * (textBevel + textMask * 0.55f);
+    float slopeDot = dot(-slope, embossLightDir.xy);
+    float textSpec = pow(max(dot(Nf, embossHalf), 0.0f), 42.0f) * (bevel + textMask * 0.55f);
     // Crisp contact shadow immediately outside the lower-right perimeter of stamped characters
-    float outerAO = clamp(textShadowHalo * (1.0f - textMask), 0.0f, 1.0f);
+    float outerAO = clamp(shadowHalo * (1.0f - combinedEmbossed), 0.0f, 1.0f);
 
     float3 L = float3(0.0f);
     if (isDark > 0.5f) {
@@ -578,10 +499,10 @@ static inline half4 evaluateHoloSpotFoil(
         float3 substrate = mix(float3(0.004f, 0.005f, 0.008f), float3(0.013f, 0.016f, 0.025f), envGrad) * satinGrain;
         substrate += float3(0.032f, 0.037f, 0.052f) * studioBand * satinGrain;
 
-        // Sculpted platinum-on-obsidian embossed X relief
+        // Raised cursors on obsidian
         float bevelLight = 0.32f + 0.68f * max(dot(Nf, normalize(keyLight.dir + topLight.dir)), 0.0f);
-        float3 markLift = float3(0.020f, 0.024f, 0.035f) * markInside
-                        + float3(0.34f, 0.37f, 0.45f) * markBevel * bevelLight;
+        float3 markLift = (float3(0.048f, 0.055f, 0.073f) + glint * 0.065f * bevelLight) * markInside
+                        + float3(0.34f, 0.37f, 0.45f) * markInside * bevel * bevelLight;
 
         // Crisp luminous prism (gate dim low-energy tails so obsidian valleys stay pure black-silver, zero brown!)
         float3 holoBand = diffVibrant * (0.30f + 0.95f * peakMask) * (1.05f + 0.42f * markInside + 0.38f * textMask);
@@ -594,11 +515,8 @@ static inline half4 evaluateHoloSpotFoil(
           + Lsparkle * 0.72f
           + float3(0.07f, 0.08f, 0.11f) * (fresnelRim * 0.55f + bevelRim * 0.35f);
 
-        // 3D Sculpted Metallic Relief for `xdive` & Member Name (IDENTICAL material to the embossed X!):
-        // Same obsidian-titanium crown catching holo.spot spectral sheen, razor-bright platinum upper bevel,
-        // and deep sculpted obsidian underside shadow — physically stamped out of the exact same card metal!
-        float  topEdgeHighlight = clamp(textSlopeDot * 1.85f, 0.0f, 1.0f);
-        float  bottomEdgeShadow = clamp(-textSlopeDot * 1.85f, 0.0f, 1.0f);
+        float  topEdgeHighlight = clamp(slopeDot * 1.85f, 0.0f, 1.0f);
+        float  bottomEdgeShadow = clamp(-slopeDot * 1.85f, 0.0f, 1.0f);
 
         L *= (1.0f - outerAO * 0.68f);
         L += float3(0.45f, 0.49f, 0.58f) * topEdgeHighlight * (1.0f - textMask) * 0.52f;
@@ -615,10 +533,10 @@ static inline half4 evaluateHoloSpotFoil(
         float3 substrate = mix(float3(0.46f, 0.48f, 0.52f), float3(0.62f, 0.64f, 0.69f), envGrad) * satinGrain;
         substrate += float3(0.14f, 0.15f, 0.17f) * studioBand * satinGrain;
 
-        // Sculpted embossed X relief on platinum-silver
+        // Raised cursors on silver
         float bevelLight = 0.28f + 0.72f * max(dot(Nf, normalize(keyLight.dir + topLight.dir)), 0.0f);
-        float3 markRelief = float3(-0.072f, -0.068f, -0.052f) * markInside
-                          + float3(0.32f, 0.34f, 0.38f) * markBevel * bevelLight;
+        float3 markRelief = (glint * 0.095f * bevelLight - float3(0.32f, 0.31f, 0.29f)) * markInside
+                          + float3(0.60f, 0.62f, 0.66f) * markInside * bevel * bevelLight;
 
         // Crisp, jewel-clear prismatic dispersion across the brushed silver surface
         float3 diffChroma = diffVibrant - float3(dot(diffVibrant, LUMA_SRGB));
@@ -634,8 +552,8 @@ static inline half4 evaluateHoloSpotFoil(
           + float3(0.09f, 0.10f, 0.12f) * (fresnelRim * 0.45f + bevelRim * 0.38f);
 
         // Dark stamped letters on pearl foil. Keep the silver catchlight on the outer lip.
-        float topEdgeHighlight = clamp(textSlopeDot * 1.95f, 0.0f, 1.0f);
-        float bottomEdgeShadow = clamp(-textSlopeDot * 1.95f, 0.0f, 1.0f);
+        float topEdgeHighlight = clamp(slopeDot * 1.95f, 0.0f, 1.0f);
+        float bottomEdgeShadow = clamp(-slopeDot * 1.95f, 0.0f, 1.0f);
 
         // Raised specular catchlight on top-left lip + sculpted shadow wall on bottom-right lip
         L += float3(0.48f, 0.50f, 0.54f) * topEdgeHighlight * (1.0f - textMask) * 0.72f;
@@ -684,7 +602,7 @@ kernel void holoFoilKernel(
     uint h = out.get_height();
     if (gid.x >= w || gid.y >= h) return;
 
-    // Sample unified typography heightmap (R: crisp mask, G: smooth bevel height, B: recessed shadow halo)
+    // Lettering, shared height, contact shadow and cursor mask.
     float4 c = embossTex.read(gid);
     int stepPx = max(1, int(round(u.renderScale * 0.65f)));
     uint xL = uint(max(int(gid.x) - stepPx, 0));
@@ -705,7 +623,7 @@ kernel void holoFoilKernel(
     // dh/dx (right-positive) and dh/dy_up (up-positive, matching card pMm frame!)
     float dhdx = ((hTR + 2.0f * hR + hBR) - (hTL + 2.0f * hL + hBL)) * 0.25f;
     float dhdy = ((hTL + 2.0f * hT + hTR) - (hBL + 2.0f * hB + hBR)) * 0.25f;
-    float2 textSlope = float2(dhdx, dhdy) * 0.72f;
+    float2 slope = float2(dhdx, dhdy) * 0.72f;
 
     half4 px = evaluateHoloSpotFoil(
         float2(gid) + 0.5f,
@@ -715,9 +633,9 @@ kernel void holoFoilKernel(
         u.isDark,
         u.awake,
         c.r,
-        c.g,
+        c.a,
         c.b,
-        textSlope
+        slope
     );
     out.write(px, gid);
 }
