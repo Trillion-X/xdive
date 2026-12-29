@@ -1,8 +1,8 @@
 <h1 align="center">xdive</h1>
 
 <p align="center">
-  <b>Shared screen, voice, and layers for friends and any AI.</b><br>
-  Invite a friend from any device or connect Claude, Codex, Antigravity, Gemini, or local weights as equals in one live room.
+  <b>Technology that flows with you.</b><br>
+  Keep what you started moving across voice, drawing, typing, friends, and any AI without starting over.
 </p>
 
 <p align="center">
@@ -15,22 +15,32 @@
 
 ## Why xdive
 
-Most desktop tools lock you into one vendor, one chat box, and one person at a time. **xdive** keeps the room open. Share your screen, draw in separate layers, talk live, and bring whichever friend or AI you already like as an equal player.
+Most software makes you stop and start over every time you change how you work. You type in one box, talk in another, paste screenshots into a third, and rebuild your context whenever you bring in a friend or switch AIs.
 
-- **Equal peers, zero model lock-in:** Connect Claude Code, Codex, Antigravity, Cursor, OpenCode, Pi, Hermes, or any MCP client with one command (`xdive-daemon mcp`), and invite friends from any device (iPhone, Android, Windows, Mac, Linux, web) through [`join.goxdive.com`](https://join.goxdive.com) with nothing to install to join. No built-in boss model and no required local LLM server.
-- **Native compiled Rust performance:** Screen capture, control socket, live voice routing, and MCP bridge run in compiled Rust (`xdive-daemon`: `8.3 ms` cold boot, `82 µs` p50).
-- **Separate layers, zero mouse fights:** Everyone draws, pins live surfaces, and points in their own toggleable layer without stealing your mouse or keyboard focus.
-- **Local first:** Permissions, voice audio controls, and double-Escape instant stop stay on your device.
+**xdive** keeps what you are doing open and moving with you. Hold your talk keys, circle anything on your screen, and say what you want. Switch from speaking to typing in the same thought, wave your pointer to call an AI over, invite friends from any device so everyone brings their own cursor and drawing layer, or change course halfway through without throwing away what you already started.
+
+- **Circle, speak, and type in one thought.** Hold your talk keys, circle what you mean on screen, and talk or type into the same message so your AI sees the exact thing you pointed at instead of guessing.
+- **Bring any AI you already use.** Connect Claude Code, Codex, Antigravity, Gemini, Cursor, OpenCode, Pi, Hermes, local models, or any MCP client with one command (`xdive-daemon mcp`), with zero vendor lock-in and no required local model server.
+- **Invite friends into the same space.** Friends open your link from iPhone, Android, Windows, Mac, Linux, or any browser with nothing to install, bringing their own cursor, live voice, and toggleable drawing layer without stealing your mouse.
+- **Fast and local first.** Screen capture, voice routing, spatial layers, permissions, and double-Escape emergency stop stay on your device through a native compiled Rust daemon (`xdive-daemon`: `8.3 ms` cold boot, `82 µs` p50).
+
+---
+
+## Free Open Source and Hosted Rooms
+
+**xdive is free and open source under the MIT License.** Use it locally with any AI, draw and talk on your screen, play together, join any friend's room for free from any device, or run your own room relay server with zero dependency on our servers ([self-hosting guide](tools/share-live-screens-and-surfaces/deploy/README.md)).
+
+**Hosted global rooms via [ethös](https://ethos.house):** Opening remote rooms on our managed global relay server (`join.goxdive.com`) is included with an ethös membership so you get one-click hosting that punches through strict Wi-Fi and cellular firewalls with nothing to configure. Every friend you invite still joins your room completely free in their browser or app, with no account or membership required.
 
 ---
 
 ## Get xdive
 
-### Join any room (any device, zero install)
+### Join a friend's room (any device, free, zero install)
 
-Open a room link (`https://join.goxdive.com/r/<room_id>#t=<token>&k=<e2ee_key>`) from **iPhone, Android, Windows, Mac, Linux, or any browser** to bring your cursor and participate live with end-to-end encryption (`AES-256-GCM` + `RFC 9605 SFrame`).
+Open a room link (`https://join.goxdive.com/r/<room_id>#t=<token>&k=<e2ee_key>`) from **iPhone, Android, Windows, Mac, Linux, or any browser** to bring your cursor, voice, and drawings live with end-to-end encryption (`AES-256-GCM`, with the room key kept strictly in the URL `#fragment`). Invited friends never need an account or membership.
 
-### Option 1: Let your AI connect
+### Option 1: Let your AI set it up
 
 Paste this single line into Claude Code, Codex, Cursor, Antigravity, or any AI:
 
@@ -40,14 +50,14 @@ Set up xdive from https://goxdive.com/setup.md, wire up MCP and skills, launch i
 
 ### Option 2: Desktop host installer (macOS 14+, Apple Silicon `.dmg`)
 
-Download the latest signed desktop host installer directly from GitHub Releases:
+Download the current signed desktop host installer directly from GitHub Releases:
 
 - **Direct download (macOS Apple Silicon):** [`xdive-latest-arm64.dmg`](https://github.com/Trillion-X/xdive/releases/latest/download/xdive-latest-arm64.dmg)
-- **Website & live demos:** [https://goxdive.com](https://goxdive.com)
+- **Website and live demos:** [https://goxdive.com](https://goxdive.com)
 
-### Option 3: Build from source (desktop host)
+### Option 3: Build from source or self-host your own relay
 
-Requires Xcode Command Line Tools (`xcode-select --install`) and the Rust toolchain (on macOS):
+Building the desktop host from source requires Xcode Command Line Tools (`xcode-select --install`) and the Rust toolchain (on macOS):
 
 ```bash
 git clone --depth 1 https://github.com/Trillion-X/xdive.git
@@ -56,12 +66,14 @@ make app
 make open
 ```
 
+To host your own global room signaling and TURN relay on your own machine or VPS (`MIT` / `Apache-2.0`, zero dependency on `join.goxdive.com`), follow [tools/share-live-screens-and-surfaces/deploy/README.md](tools/share-live-screens-and-surfaces/deploy/README.md).
+
 ---
 
-## Architecture
+## What is in this repo
 
-- **`app/`**: Native desktop menu-bar host (currently SwiftUI on macOS), equal-peer multiplayer room, Surface Viewer (`1 | All | Spatial`), Screen Look controls, and streaming audio playback.
-- **`crates/xdive-daemon/`**: Native compiled Rust control socket + HTTP + RFC 6455 WebSocket daemon (`8.3 ms` boot, `82 µs` p50) with open MCP stdio bridge (`xdive-daemon mcp`).
+- **`app/`**: Native desktop menu-bar host (currently SwiftUI on macOS), hand-circle and voice interactions, multiplayer rooms, Surface Viewer (`1 | All | Spatial`), Screen Look controls, and live audio playback.
+- **`crates/xdive-daemon/`**: Native compiled Rust control socket, HTTP, and RFC 6455 WebSocket daemon (`8.3 ms` boot, `82 µs` p50) with an open MCP stdio bridge (`xdive-daemon mcp`).
 - **`tools/`**: Composable tools (`screens`, `screen-look`, `addressed-marks`, `share-live-screens-and-surfaces`, `check-an-action-before-an-ai-takes-it`, `talk-to-my-ais-by-voice`).
 
 ---
