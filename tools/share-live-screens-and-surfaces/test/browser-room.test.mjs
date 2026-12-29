@@ -2684,6 +2684,63 @@ function syntheticMedia() {
   }
 }
 
+test('the waiting page retires a previous visit without a replacement offer', { skip: SKIP, timeout: 90000 }, async t => {
+  const relay = await startRelay();
+  t.after(() => relay.close());
+  const args = LAUNCH_ARGS.filter(arg => !arg.includes('auto-select-desktop') && !arg.includes('fake-ui'));
+  const browser = await chromium.launch({ headless: true, args: [...args, '--mute-audio'] });
+  t.after(() => browser.close());
+  const room = await openRoom(relay);
+  const host = await newPerson(browser, relay, 'host', DESKTOP);
+  const guest = await newPerson(browser, relay, 'guest', DESKTOP);
+  await guest.context.addInitScript(syntheticMedia);
+  await host.page.goto(room.hostUrl);
+  const link = await inviteByHost(host, 'Guest');
+  const hostId = actorOfLink(room.hostUrl), guestId = actorOfLink(link);
+  assert.ok(guestId > hostId, 'guest waits for the offer');
+  const { page } = guest;
+  await page.goto(link);
+  await page.waitForFunction(() => window.__pcs.some(pc => pc.connectionState === 'connected'));
+  await page.evaluate(() => {
+    if (!window.__standInRan || window.__standInError) throw new Error('synthetic media required');
+    const media = navigator.mediaDevices;
+    media.getDisplayMedia = () => media.getUserMedia({ video: true, audio: true });
+  });
+  await shareScreen(page);
+  await page.click('#btnVoiceDesktop');
+  await page.waitForFunction(() => window.__pcs[0].getTransceivers().filter(tr =>
+    tr.sender.track && tr.currentDirection?.includes('send')).length === 3);
+  const stream = [...relay.signal.sseClients.get(room.roomId)].find(c => c.actor_id === guestId);
+  const original = room.room.peers.get(hostId);
+  const announce = peer => stream.res.write('event: peer.joined\ndata: ' + JSON.stringify({ peer }) + '\n\n');
+  await t.test('repeating the same visit keeps its connection', async () => {
+    announce({ ...original, display_name: 'Repeated' });
+    await page.waitForSelector('[data-peer-id][title^="Repeated"]');
+    assert.equal(await page.evaluate(() => window.__pcs[0].connectionState), 'connected');
+  });
+  await t.test('a new visit with no offer stops microphone, tab audio and picture', async () => {
+    announce({ ...original, session_id: 'replacement', joined_at: original.joined_at + 3600000, display_name: 'Replacement' });
+    await page.waitForSelector('[data-peer-id][title^="Replacement"]');
+    assert.deepEqual(await page.evaluate(() => window.__pcs.map(pc => [
+      pc.connectionState, pc.getTransceivers().filter(tr => tr.currentDirection?.includes('send')).length,
+    ])), [['closed', 0]]);
+  });
+  await t.test('a clock rollback still lets the next real offer connect', async () => {
+    await host.page.reload();
+    await page.waitForFunction(() => window.__pcs.length > 1 && window.__pcs.at(-1).connectionState === 'connected');
+    assert.ok(room.room.peers.get(hostId).joined_at < original.joined_at + 3600000);
+  });
+  await t.test('a late announcement cannot replace the newer connection or roster entry', async () => {
+    const live = await page.evaluateHandle(() => window.__pcs.at(-1));
+    announce(original);
+    // A second event on the same stream is the barrier for the delayed announcement.
+    announce({ ...room.room.peers.get(guestId), display_name: 'Barrier' });
+    await page.waitForSelector('[data-peer-id][title^="Barrier"]');
+    assert.equal(await live.evaluate(pc => pc.connectionState), 'connected');
+    assert.match(await page.locator('[data-peer-id="' + hostId + '"]').getAttribute('title'), /^Replacement/);
+  });
+});
+
 for (const engineName of ['chromium', 'webkit', 'firefox']) {
   test(`R2 with ${engineName}: picture and voice both ways, a late joiner, and a second screen shared`, { timeout: 600000, skip: SKIP }, async (t) => {
     const type = loadBrowserType(engineName);

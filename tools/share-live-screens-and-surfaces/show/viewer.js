@@ -2754,6 +2754,23 @@ function initViewer() {
     emptyState.style.display = '';
   }
 
+  // Only the waiting side can retire a connection before the next offer. Server time
+  // orders announcements, never offers: a clock correction must not prevent reconnecting.
+  function rememberPeer(peer, previous) {
+    const id = peer.actor_id;
+    if (selfId > id && previous?.session_id && peer.session_id && previous.session_id !== peer.session_id &&
+        Number.isFinite(previous.joined_at) && Number.isFinite(peer.joined_at)) {
+      if (peer.joined_at < previous.joined_at) {
+        roomPeers.set(id, previous);
+        return false;
+      }
+      const cur = peerConnections.get(id);
+      if (cur?.session === previous.session_id) closeEntry(cur);
+    }
+    roomPeers.set(id, peer);
+    return true;
+  }
+
   // Someone else is in the room (or came back). Connect to a new page; for a known page, only
   // restart a connection that has failed, or that has got nowhere for a while: one opened while a house had
   // no internet found no way out, and never looks for one again by itself.
@@ -3223,9 +3240,7 @@ function initViewer() {
     if (!snap || ended) return;
     const known = new Map(roomPeers);
     roomPeers.clear();
-    for (const p of snap.peers || []) {
-      if (p && p.actor_id) roomPeers.set(p.actor_id, p);
-    }
+    const announced = (snap.peers || []).filter(p => p?.actor_id && rememberPeer(p, known.get(p.actor_id)));
     // Whoever left while this page's own line was down is not on the list, and was announced to no one here.
     for (const entry of [...peerConnections.values()]) {
       if (roomPeers.has(entry.remoteId)) continue;
@@ -3251,7 +3266,7 @@ function initViewer() {
         }
       }
     }
-    for (const p of snap.peers || []) announcePeer(p);
+    for (const p of announced) announcePeer(p);
     refreshPicture();
   }
 
@@ -3363,8 +3378,7 @@ function initViewer() {
     } else if (eventName === 'surface.removed') {
       removeRemoteSurface(data.surface_id);
     } else if (eventName === 'peer.joined') {
-      if (data?.peer?.actor_id) {
-        roomPeers.set(data.peer.actor_id, data.peer);
+      if (data?.peer?.actor_id && rememberPeer(data.peer, roomPeers.get(data.peer.actor_id))) {
         renderPeerPresenceStrip();
         announcePeer(data.peer);
       }
