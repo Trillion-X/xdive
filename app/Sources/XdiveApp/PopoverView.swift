@@ -1175,7 +1175,7 @@ struct PopoverView: View {
     }
 
     var dropsInboxPopoverView: some View {
-        MenuCard(state.dropsInbox.isEmpty ? nil : "Notes and pictures") {
+        MenuCard(state.dropsInbox.isEmpty ? nil : "Inbox") {
             if state.dropsInbox.isEmpty {
                 EmptyPlace("Notes and pictures sent to you appear here.", symbol: "tray", press: "Check again", isSmall: true) {
                     Task { _ = await state.refreshDropsInbox() }
@@ -3132,7 +3132,7 @@ struct ControlsHoverPopoverView: View {
                         withAnimation(Theme.Motion.snappy) { subpanel = .access }
                     }
                     ScreenLookMenuRow(
-                        label: "Notes and pictures",
+                        label: "Inbox",
                         symbol: "tray",
                         trailingText: unreadDropsCount > 0 ? "\(unreadDropsCount)" : nil,
                         trailingSymbol: "chevron.right"
@@ -3141,7 +3141,7 @@ struct ControlsHoverPopoverView: View {
                         withAnimation(Theme.Motion.snappy) { subpanel = .drops }
                     }
                     ScreenLookMenuRow(
-                        label: "Voices and sounds",
+                        label: "Voice and sound volume",
                         symbol: allOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                         trailingText: allOutputMuted ? "Muted" : nil,
                         trailingSymbol: "chevron.right"
@@ -3159,7 +3159,7 @@ struct ControlsHoverPopoverView: View {
                         action: onToggleCursors
                     )
                     ScreenLookMenuRow(
-                        label: "Games, songs and effects",
+                        label: "Pick a game or a song",
                         symbol: "party.popper",
                         trailingText: funMakerOpen ? "Open" : nil,
                         isSelected: funMakerOpen,

@@ -381,6 +381,10 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "InviteHeaderButton",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
       "symbol": "NoticeList",
       "part_of": "screen:xdive/notifications-popover"
     },
