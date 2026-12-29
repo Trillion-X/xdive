@@ -571,6 +571,7 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
         &dec,
         &tts_playing,
         &cancel,
+        None,
         true, // synthesize_only_tts=true so test stays silent
         None,
         None,
