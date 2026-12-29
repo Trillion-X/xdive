@@ -161,8 +161,8 @@
       "part_of": "screen:xdive/surface-viewer"
     },
     {
-      "symbol": "DesktopWallView",
-      "part_of": "screen:xdive/surface-viewer"
+      "symbol": "SpatialCanvasView",
+      "part_of": "screen:xdive/spatial-canvas"
     },
     {
       "symbol": "FaceInTheRoom",
@@ -1269,8 +1269,8 @@
       "title": "Screens, arranged by the person",
       "level": 1,
       "made_from": {
-        "file": "app/Sources/XdiveClient/UI/SpatialCanvasView.swift",
-        "symbol": "SpatialCanvasView"
+        "file": "app/Sources/XdiveApp/DesktopWall.swift",
+        "symbol": "DesktopWallView"
       },
       "opens_on": [
         "mac"
