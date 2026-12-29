@@ -414,10 +414,18 @@ impl Speaker {
         }
     }
 
-    /// Names are learned on this Mac, without playback.
-    pub(super) fn says_into_memory(&self, text: &str, voice: &str) -> Option<Vec<u8>> {
-        let engine = self.engines.iter().find(|engine| engine.company.is_none())?;
-        let line = Line { text, voice: Some(voice), volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0 };
+    /// Names are learned on this Mac, without playback, from an engine that is on it.
+    fn on_this_mac(&self) -> Option<&Engine> {
+        self.engines.iter().find(|engine| engine.company.is_none())
+    }
+
+    pub(super) fn engine_on_this_mac(&self) -> Option<&str> {
+        self.on_this_mac().map(|engine| engine.id.as_str())
+    }
+
+    pub(super) fn says_into_memory(&self, text: &str, voice: Option<&str>) -> Option<Vec<u8>> {
+        let engine = self.on_this_mac()?;
+        let line = Line { text, voice, volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0 };
         engine.ask(&engine.server, "/audio/speech", &line, Duration::from_secs(20)).ok()
     }
 

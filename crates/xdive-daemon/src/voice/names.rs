@@ -8,13 +8,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::state::DaemonState;
 
 /// A name sounds different at the beginning and at the end, and from another mouth.
 const SAYS: [(&str, &str); 2] = [("", ", how far are you?"), ("What do you think, ", "?")];
-const VOICES: [&str; 3] = ["record:voice:kokoro-af_heart", "record:voice:kokoro-am_michael", "record:voice:kokoro-bf_emma"];
+
+/// Three mouths that are as different as a list of voices tells: the usual one, one of the other sex, and one more. Where nobody
+/// knows the voices, only the usual one.
+fn mouths(offered: &[Value]) -> Vec<Option<&str>> {
+    let Some(usual) = offered.iter().find(|voice| voice["default"] == true).or(offered.first()) else { return vec![None] };
+    let mut mouths = vec![usual];
+    mouths.extend(offered.iter().find(|voice| voice["sex"].is_string() && voice["sex"] != usual["sex"]));
+    let more: Vec<&Value> = offered.iter().filter(|voice| !mouths.contains(voice)).take(3 - mouths.len()).collect();
+    mouths.extend(more);
+    mouths.iter().map(|voice| voice["id"].as_str()).collect()
+}
 
 /// How far a name may be behind what the ears wrote, as a natural logarithm. Measured on December 27, 2026 with 30 names and twelve voices: said alone,
 /// 322 of 360 reach the right one instead of 276. Of 360 ordinary words 57 call somebody instead of 55. "True" said for itself is 7 behind and more.
@@ -101,13 +111,15 @@ impl DaemonState {
                 return;
             };
             let ears = format!("{}:{}", local.engine_id(), local.variant_id());
+            let speaker = state.voice_runtime().speaker();
+            let offered = speaker.engine_on_this_mac().map(|engine| state.offered_by(&speaker, engine, true)).unwrap_or_default();
             let listed = state.list_actors(None);
             for name in listed["actors"].as_array().into_iter().flatten().filter_map(|row| row["name"].as_str()) {
                 if state.names.heard().as_ref().and_then(|all| all.get(&ears)).is_some_and(|names| names.contains_key(name)) { continue; }
                 let mut ways: Vec<String> = Vec::new();
-                for (voice, (before, after)) in VOICES.iter().flat_map(|voice| SAYS.iter().map(move |says| (voice, says))) {
+                for (voice, (before, after)) in mouths(&offered).into_iter().flat_map(|voice| SAYS.iter().map(move |says| (voice, says))) {
                     while state.tts_echo().is_playing_or_grace() || state.tts_echo().somebody_talks() { std::thread::sleep(Duration::from_millis(500)); }
-                    let said = state.voice_runtime().speaker().says_into_memory(&format!("{before}{name}{after}"), voice);
+                    let said = speaker.says_into_memory(&format!("{before}{name}{after}"), voice);
                     let line = said.and_then(|wav| super::speaker_gate::read_wav_pcm16(&wav).ok()).and_then(|(rate, pcm)| local.feed_chunk(&state.resample_pcm16(&pcm, rate, 16_000), 0, false, true).ok().flatten());
                     // Half of it would count as all of it. The next time it begins again with this name.
                     let Some(line) = line else {
@@ -131,6 +143,14 @@ impl DaemonState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_said_by_three_mouths_of_the_engine_itself() {
+        let voice = |id: &str, sex: &str, is_usual: bool| json!({ "id": id, "sex": sex, "default": is_usual });
+        assert_eq!(mouths(&[voice("a", "female", false), voice("b", "female", true), voice("c", "male", false), voice("d", "male", false)]), [Some("b"), Some("c"), Some("a")]);
+        assert_eq!(mouths(&[json!({ "id": "one" }), json!({ "id": "two" })]), [Some("one"), Some("two")]);
+        assert_eq!(mouths(&[]), [None]);
+    }
     use crate::voice::stt_registry::{StreamingCapability, SttAdapter, SttHypothesis, SttMode};
 
     #[test]
