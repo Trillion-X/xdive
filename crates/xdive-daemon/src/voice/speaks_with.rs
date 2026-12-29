@@ -9,6 +9,7 @@
 use crate::computer_rpc::ComputerRpcHub;
 use crate::endpoint_cfg::{ask_all, is_there, nobody_there, own_server_address, request, your_server_elsewhere, NoAnswer};
 use crate::voice::own_voice_echo::TtsEchoTracker;
+use crate::voice::traits;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -249,7 +250,7 @@ impl Engine {
         is_there(&self.server)
     }
 
-    /// The voices it has now, each `{id, label, default}`. Empty when it doesn't say.
+    /// The voices it has now, each `{id, label, default}`, with `sex` and `language` where they are known. Empty when it doesn't say.
     fn voices(&self) -> Vec<Value> {
         let server = &self.server;
         let most = Duration::from_secs(1);
@@ -262,7 +263,13 @@ impl Engine {
             let row = |voice: &Value| {
                 let id = voice.as_str().map(String::from).or(text(voice, "id"))?;
                 let label = text(voice, "name").or(text(voice, "label")).unwrap_or_else(|| id.clone());
-                Some(json!({ "id": id, "label": label, "default": voice["default"] == true }))
+                let mut row = json!({ "id": id, "label": label, "default": voice["default"] == true });
+                for (trait_of_it, said) in [("sex", traits::sex(voice).map(String::from)), ("language", traits::language(voice))] {
+                    if let Some(said) = said {
+                        row[trait_of_it] = json!(said);
+                    }
+                }
+                Some(row)
             };
             let voices: Vec<Value> = said["voices"].as_array().into_iter().flatten().filter_map(row).collect();
             if !voices.is_empty() {

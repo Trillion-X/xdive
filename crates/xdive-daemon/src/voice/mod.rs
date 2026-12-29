@@ -35,6 +35,7 @@ pub mod speaker_gate;
 pub mod speaks_with;
 pub mod stt_registry;
 pub mod thinks_with;
+pub(crate) mod traits;
 pub mod turn_pipeline;
 
 use crate::endpoint_cfg::{own_server_address, your_server_elsewhere};

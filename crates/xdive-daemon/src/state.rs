@@ -5519,14 +5519,7 @@ impl DaemonState {
             .into_iter()
             .filter_map(|v| {
                 let id = v.get("id").and_then(|x| x.as_str())?;
-                let lower = id.to_lowercase();
-                let sex = if lower.contains("af_") || lower.contains("bf_") || lower.contains("female") {
-                    Some("female".to_string())
-                } else if lower.contains("am_") || lower.contains("bm_") || lower.contains("male") {
-                    Some("male".to_string())
-                } else {
-                    None
-                };
+                let sex = v["sex"].as_str().map(String::from);
                 Some(crate::identities::VoiceChoice {
                     id: id.to_string(),
                     sex,
