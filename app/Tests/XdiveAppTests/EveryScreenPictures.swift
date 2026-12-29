@@ -434,6 +434,63 @@ struct EveryScreenPictures {
         try await draw("actor-hover-card--sound") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], audioMixerExpanded: .constant(true), onToggleMute: { _ in }) }
         try await draw("actor-hover-card--face") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], characterExpanded: .constant(true)) }
 
+        // Canonical Option B host-computer + screen-truth states (fixture-only, zero real user data):
+        // (1) Without a screen (resting on this Mac) — compact card, zero preview box, zero "Resting" noise.
+        try await draw("actor-hover-card--without-screen") {
+            ActorHoverGlanceCard(
+                actor: quiet,
+                connectedNames: ["Mina"],
+                computerLabel: "on this Mac",
+                computerSymbol: "laptopcomputer",
+                hasOwnScreen: false,
+                installedHarnesses: OpenInHoverTests.harnesses,
+                onOpenIn: { _, _ in },
+                onSendMessage: { _, _ in true },
+                onToggleMute: { _ in },
+                onLeave: { _ in },
+                onRenameInline: { _, _ in },
+                onViewSurface: { _ in }
+            )
+        }
+        // (2) Without a screen (working on headless remote server, raw tool name translated to plain English).
+        var serverWorker = Self.ai("Juno", "cursor", "Running update_steps", model: "claude-opus-5-6", harness: "cursor", title: "Release build")
+        serverWorker.atWork = true
+        try await draw("actor-hover-card--without-screen-working") {
+            ActorHoverGlanceCard(
+                actor: serverWorker,
+                connectedNames: ["Juno"],
+                computerLabel: "on Build 1",
+                computerSymbol: "server.rack",
+                hasOwnScreen: false,
+                installedHarnesses: OpenInHoverTests.harnesses,
+                onOpenIn: { _, _ in },
+                onSendMessage: { _, _ in true },
+                onToggleMute: { _ in },
+                onLeave: { _ in },
+                onRenameInline: { _, _ in },
+                onViewSurface: { _ in }
+            )
+        }
+        // (3) With own screen (remote Mac 2 / Studio Mac) — Option B header + crisp live preview with catchlight rim.
+        try await draw("actor-hover-card--with-own-screen") {
+            ActorHoverGlanceCard(
+                actor: busy,
+                connectedNames: ["Theo"],
+                thumbnail: PretendMac.picture("Build"),
+                windowAppName: "Studio Mac",
+                computerLabel: "on Studio Mac",
+                computerSymbol: "desktopcomputer",
+                hasOwnScreen: true,
+                installedHarnesses: OpenInHoverTests.harnesses,
+                onOpenIn: { _, _ in },
+                onSendMessage: { _, _ in true },
+                onToggleMute: { _ in },
+                onLeave: { _ in },
+                onRenameInline: { _, _ in },
+                onViewSurface: { _ in }
+            )
+        }
+
         let message = RoomMessageToastModel()
         message.current = RoomToastMessage(Self.ada, text: "The edit is cut. Do you want the long version or the one-minute version first?")
         message.isPresented = true

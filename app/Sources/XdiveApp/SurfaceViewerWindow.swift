@@ -580,7 +580,8 @@ final class SurfaceViewerController: ObservableObject {
 
     private func spot(of actor: ActorSeen) -> WallSpot {
         let places = places(of: actor), tile = tile(of: actor, at: places)
-        return WallSpot(tile: tile, on: isRoom ? [] : (places.isEmpty || tile.windowID != nil ? [Self.here] : []) + places.map(\.entry.name))
+        let truth = surfaceHub.screenTruth(for: actor, isRoom: isRoom)
+        return WallSpot(tile: tile, on: truth.computerNames)
     }
 
     private func tile(of desktop: AIDesktop, _ owner: ActorSeen?) -> SurfaceTile {
@@ -1010,8 +1011,10 @@ final class SurfaceViewerController: ObservableObject {
             return
         }
         glance.appearance = state.appearanceMode.nsAppearance
+        glance.surfaceHub = surfaceHub
         let connected = Set(state.displayedActors.map { ActiveActors.shortName(for: $0.name).lowercased() })
         let actorStatus = status(of: actor)
+        let truth = surfaceHub.screenTruth(for: actor, isRoom: isRoom)
         glance.beginHover(
             actor: actor,
             avatarKey: avatarKey,
@@ -1019,6 +1022,7 @@ final class SurfaceViewerController: ObservableObject {
             connectedNames: connected,
             needsAttention: actorStatus == .needsYou,
             speechLevel: actor.speaking ? 0.5 : 0,
+            screenTruth: truth,
             isStillThere: { anchor.isUnderPointer }
         )
     }
@@ -1028,15 +1032,18 @@ final class SurfaceViewerController: ObservableObject {
         guard let state = appState else { return }
         let glance = state.overlay.actorHoverGlance
         glance.appearance = state.appearanceMode.nsAppearance
+        glance.surfaceHub = surfaceHub
         let connected = Set(state.displayedActors.map { ActiveActors.shortName(for: $0.name).lowercased() })
         let actorStatus = status(of: actor)
+        let truth = surfaceHub.screenTruth(for: actor, isRoom: isRoom)
         glance.presentImmediately(
             actor: actor,
             avatarKey: avatarKey,
             anchorRect: anchor.quartzScreenRect(),
             connectedNames: connected,
             needsAttention: actorStatus == .needsYou,
-            speechLevel: actor.speaking ? 0.5 : 0
+            speechLevel: actor.speaking ? 0.5 : 0,
+            screenTruth: truth
         )
     }
 

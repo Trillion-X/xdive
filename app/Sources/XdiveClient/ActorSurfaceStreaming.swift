@@ -1237,6 +1237,44 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
     }
 }
 
+/// ONE canonical source of truth for whether an actor genuinely owns a live screen
+/// and which computer(s) the actor is running on (`on this Mac`, `on Mac 2`, `on Studio Mac and Build 1`).
+/// Shared across the Wall grid, `"Without a screen"`, `ActorHoverGlanceCard`, `ActorHoverGlanceController`,
+/// and `ActorSurfaceGlanceCapturer` (L029 / L043 / L100).
+public struct ActorScreenTruth: Equatable, Sendable {
+    public enum ScreenSource: Equatable, Sendable {
+        case none
+        case virtualDesktop(desktopID: String, displayID: CGDirectDisplayID?, name: String)
+        case attachedWindow(windowID: CGWindowID, label: String)
+        case remoteComputer(computerID: String, computerName: String)
+    }
+
+    public let source: ScreenSource
+    /// Host computer names in priority order, e.g. `["this Mac"]`, `["Mac 2"]`, `["Studio Mac", "Build 1"]`.
+    public let computerNames: [String]
+    /// Hardware SF Symbol matching the actor's primary host computer (`laptopcomputer`, `desktopcomputer`, `server.rack`).
+    public let computerSymbol: String
+
+    public init(
+        source: ScreenSource = .none,
+        computerNames: [String] = [],
+        computerSymbol: String = "laptopcomputer"
+    ) {
+        self.source = source
+        self.computerNames = computerNames
+        self.computerSymbol = computerSymbol
+    }
+
+    public var hasOwnScreen: Bool { source != .none }
+
+    /// Plain-English host computer phrase matching the Wall row (`"on this Mac"`, `"on Mac 2"`, `"on Studio Mac and Build 1"`).
+    public var computerLabel: String? {
+        guard !computerNames.isEmpty else { return nil }
+        if computerNames.count == 1 { return "on \(computerNames[0])" }
+        return "on " + computerNames.dropLast().joined(separator: ", ") + " and " + (computerNames.last ?? "")
+    }
+}
+
 // MARK: - The live pictures
 
 /// Every live picture on this computer: the AIs' desktops, and the windows of the AIs that have none.
@@ -1390,6 +1428,59 @@ public final class ActorSurfaceStreamHub: ObservableObject {
             return nil
         }
         return frame.asGlanceSnapshot()
+    }
+
+    /// ONE canonical actor-screen truth shared by the Wall grid, `"Without a screen"`, hover popovers,
+    /// and glance captures. An actor on this Mac owns a screen ONLY via an isolated virtual desktop or
+    /// an explicit user-attached window — never by fuzzy-matching the user's front host desktop window.
+    public func screenTruth(for actor: ActorSeen, isRoom: Bool = false) -> ActorScreenTruth {
+        let remoteIDs = isRoom ? Set<String>() : computers.places(of: actor)
+        let remoteComputers = remoteIDs.isEmpty
+            ? []
+            : computers.all.filter { remoteIDs.contains($0.id) && !$0.entry.isThisMac }
+
+        // 1. Owned isolated virtual desktop on this Mac takes highest priority.
+        if let desktop = desktops.desktop(ownedBy: actor.id) {
+            let names = isRoom ? [] : ["this Mac"] + remoteComputers.map(\.entry.name)
+            return ActorScreenTruth(
+                source: .virtualDesktop(desktopID: desktop.id, displayID: desktop.displayID, name: desktop.name),
+                computerNames: names,
+                computerSymbol: "laptopcomputer"
+            )
+        }
+
+        // 2. Explicit user-attached window (never auto-guessed host windows; skip if closed with no frame).
+        if let attachment = attachments[actor.id],
+           attachment.providerID == "desktop_independent_window",
+           let windowID = attachment.windowID {
+            let closedWithNoFrame: Bool = {
+                if case .noAttachedSurface = feedStates[actor.id]?.status, frames[actor.id] == nil { return true }
+                return false
+            }()
+            if !closedWithNoFrame {
+                let names = isRoom ? [] : ["this Mac"] + remoteComputers.map(\.entry.name)
+                return ActorScreenTruth(
+                    source: .attachedWindow(windowID: windowID, label: attachment.label),
+                    computerNames: names,
+                    computerSymbol: "laptopcomputer"
+                )
+            }
+        }
+
+        // 3. Remote computer that has a screen (e.g. Mac 2, Studio Mac).
+        if let remote = remoteComputers.first(where: \.entry.hasScreen) {
+            let names = isRoom ? [] : remoteComputers.map(\.entry.name)
+            return ActorScreenTruth(
+                source: .remoteComputer(computerID: remote.id, computerName: remote.entry.name),
+                computerNames: names,
+                computerSymbol: "desktopcomputer"
+            )
+        }
+
+        // 4. No own screen ("Without a screen"), while still reporting which computer(s) the actor is on.
+        let names = isRoom ? [] : (remoteComputers.isEmpty ? ["this Mac"] : remoteComputers.map(\.entry.name))
+        let symbol = remoteComputers.isEmpty ? "laptopcomputer" : "server.rack"
+        return ActorScreenTruth(source: .none, computerNames: names, computerSymbol: symbol)
     }
 
     // MARK: Keeping the captures right

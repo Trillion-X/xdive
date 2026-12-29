@@ -1226,4 +1226,85 @@ extension PlacedWindow {
         #expect((payload["author_name"] as? String) == "Sam")
         #expect((payload["author_id"] as? String) == "actor:local")
     }
+
+    // MARK: - Canonical Actor Screen Truth & Popover Host Computer
+
+    @Test func actorWithoutAScreenNeverShowsFakeHostThumbnailAndDisplaysHostComputer() async throws {
+        let drizol = ai("Drizol", "Running call_mcp_tool")
+        let own = OwnComputers([OwnComputer(name: "This Mac")], script: nil)
+        let (state, viewer, _, mac, done) = make([drizol], own)
+        defer { done() }
+        // Host Mac has an active front window matching Drizol's harness, yet Drizol owns no virtual desktop or attached window.
+        mac.candidates = [
+            ActorSurfaceWindowCandidate(
+                windowID: 801, appName: "T3 Code (Nightly)", bundleIdentifier: "dev.t3.code",
+                title: "Drizol — Coordinator", bounds: CGRect(x: 0, y: 0, width: 1440, height: 900)
+            )
+        ]
+
+        let truth = viewer.surfaceHub.screenTruth(for: drizol)
+        #expect(!truth.hasOwnScreen, "Unattached local actor listed under Without a screen has no own screen")
+        #expect(truth.computerLabel == "on this Mac")
+        #expect(truth.computerSymbol == "laptopcomputer")
+
+        // Capturer MUST return nil immediately — never falling back to the user's own front Mac window.
+        let snapshot = await ActorSurfaceGlanceCapturer.captureThumbnail(for: drizol, hub: viewer.surfaceHub)
+        #expect(snapshot == nil)
+
+        // Hover popover receives the exact same canonical truth: shows "on this Mac" with zero fake thumbnail.
+        state.overlay.actorHoverGlance.ordersPanelFront = false
+        viewer.presentHoverGlance(for: drizol, avatarKey: "drizol", anchor: ActorHoverAnchorBox())
+        try await Task.sleep(for: .milliseconds(30))
+        let glanceState = state.overlay.actorHoverGlance.state
+        #expect(glanceState.computerLabel == "on this Mac")
+        #expect(glanceState.computerSymbol == "laptopcomputer")
+        #expect(!glanceState.hasOwnScreen)
+        #expect(glanceState.thumbnail == nil)
+        #expect(!glanceState.awaitsPicture)
+        viewer.dismissHoverGlance()
+    }
+
+    @Test func actorOnRemoteComputerOrVirtualDesktopShowsOwnScreenTruthAndHostComputer() async throws {
+        let kai = ai("Kai", "Running tests")
+        let rex = ai("Rex", "Building app")
+        let ada = ai("Ada", "Cutting the edit")
+        let own = try await answered([remote("Studio Mac", screen: true, chats: ["Kai"]), remote("Build 1", screen: false, chats: ["Rex"])])
+        let studioPic = PretendMac.picture("Build")
+        own.all[0].last?.picture = studioPic
+        let (state, viewer, _, _, done) = make([kai, rex, ada], own)
+        defer { done() }
+
+        // 1. Remote computer with screen ("Studio Mac"): hasOwnScreen == true, host label "on Studio Mac", captures real Studio Mac picture.
+        let kaiTruth = viewer.surfaceHub.screenTruth(for: kai)
+        #expect(kaiTruth.hasOwnScreen)
+        #expect(kaiTruth.computerLabel == "on Studio Mac")
+        #expect(kaiTruth.computerSymbol == "desktopcomputer")
+        let kaiShot = await ActorSurfaceGlanceCapturer.captureThumbnail(for: kai, hub: viewer.surfaceHub)
+        #expect(kaiShot?.providerID == "remote_computer")
+        #expect(kaiShot?.appName == "Studio Mac")
+        #expect(kaiShot?.image === studioPic)
+
+        // 2. Headless remote server ("Build 1"): hasOwnScreen == false, host label "on Build 1", server symbol, nil thumbnail.
+        let rexTruth = viewer.surfaceHub.screenTruth(for: rex)
+        #expect(!rexTruth.hasOwnScreen)
+        #expect(rexTruth.computerLabel == "on Build 1")
+        #expect(rexTruth.computerSymbol == "server.rack")
+        #expect(await ActorSurfaceGlanceCapturer.captureThumbnail(for: rex, hub: viewer.surfaceHub) == nil)
+
+        // 3. Owned isolated virtual desktop on this Mac: hasOwnScreen == true, host label "on this Mac".
+        let desktopID = viewer.newDesktop(name: "Edit bay", owner: ada)
+        try await until { viewer.desktops.first?.id == desktopID }
+        let adaTruth = viewer.surfaceHub.screenTruth(for: ada)
+        #expect(adaTruth.hasOwnScreen)
+        #expect(adaTruth.computerLabel == "on this Mac")
+        #expect(adaTruth.computerSymbol == "laptopcomputer")
+
+        // Hovering Kai populates canonical host computer + real screen truth on ActorHoverGlanceState.
+        state.overlay.actorHoverGlance.ordersPanelFront = false
+        viewer.presentHoverGlance(for: kai, avatarKey: "kai", anchor: ActorHoverAnchorBox())
+        try await until { state.overlay.actorHoverGlance.state.thumbnail === studioPic }
+        #expect(state.overlay.actorHoverGlance.state.computerLabel == "on Studio Mac")
+        #expect(state.overlay.actorHoverGlance.state.hasOwnScreen)
+        viewer.dismissHoverGlance()
+    }
 }

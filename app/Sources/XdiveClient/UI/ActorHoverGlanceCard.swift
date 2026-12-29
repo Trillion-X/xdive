@@ -898,28 +898,52 @@ public struct ActorGlanceSnapshot: @unchecked Sendable {
 
 /// Demand-tiered off-main-thread isolated surface thumbnail capturer.
 /// Runs ONLY on hover dwell (`glance` tier, `<= 320px` max edge), never triggers a permission dialog,
-/// never steals focus, reuses active live stream frames or attached virtual displays when present,
-/// and degrades cleanly to `nil` (Live Activity Projection) when no surface is attached or access is absent.
+/// never steals focus, reads the ONE canonical `ActorSurfaceStreamHub.screenTruth(for:)`, and degrades
+/// cleanly to `nil` when the actor has no own screen (never fuzzy-matching the user's host Mac windows).
 public enum ActorSurfaceGlanceCapturer {
     public static func captureThumbnail(
         for actor: ActorSeen,
-        maxEdgePx: Int = ActorSurfaceProviderRegistry.shared.glanceMaxEdgePx
+        maxEdgePx: Int = ActorSurfaceProviderRegistry.shared.glanceMaxEdgePx,
+        hub: ActorSurfaceStreamHub? = nil
     ) async -> ActorGlanceSnapshot? {
-        // 1. Reuse fresh frame from an already-running Phase S2 stream (0 extra GPU/CPU work).
-        let cachedAndAttachment: (ActorGlanceSnapshot?, ActorSurfaceAttachment?, CGDirectDisplayID?) = await MainActor.run {
-            let hub = ActorSurfaceStreamHub.shared
-            return (hub.latestSnapshot(for: actor.id), hub.attachments[actor.id], hub.desktops.desktop(ownedBy: actor.id)?.displayID)
+        // Resolve canonical screen truth on MainActor — actors in "Without a screen" ALWAYS return nil.
+        let resolved: (truth: ActorScreenTruth, cached: ActorGlanceSnapshot?, remotePicture: CGImage?) = await MainActor.run {
+            let activeHub = hub ?? ActorSurfaceStreamHub.shared
+            let truth = activeHub.screenTruth(for: actor)
+            guard truth.hasOwnScreen else {
+                return (truth, nil, nil)
+            }
+            let cached = activeHub.latestSnapshot(for: actor.id)
+            var remotePic: CGImage? = nil
+            if case .remoteComputer(let computerID, _) = truth.source {
+                remotePic = activeHub.computers.all.first(where: { $0.id == computerID })?.last?.picture
+            }
+            return (truth, cached, remotePic)
         }
-        if let fresh = cachedAndAttachment.0, !isMostlyBlankOrBlack(fresh.image) {
+
+        guard resolved.truth.hasOwnScreen else { return nil }
+        if let fresh = resolved.cached, !isMostlyBlankOrBlack(fresh.image) {
             return fresh
         }
 
-        guard CGPreflightScreenCaptureAccess() else { return nil }
-        guard !Task.isCancelled else { return nil }
+        switch resolved.truth.source {
+        case .none:
+            return nil
 
-        do {
-            // 2. If the actor owns an attached off-screen Virtual Display, capture that isolated display directly.
-            if let displayID = cachedAndAttachment.2 {
+        case .remoteComputer(_, let computerName):
+            guard let pic = resolved.remotePicture, !isMostlyBlankOrBlack(pic) else { return nil }
+            return ActorGlanceSnapshot(
+                image: pic,
+                appName: computerName,
+                windowTitle: nil,
+                windowID: 0,
+                providerID: "remote_computer",
+                displayID: nil
+            )
+
+        case .virtualDesktop(_, let displayID, let desktopName):
+            guard let displayID, CGPreflightScreenCaptureAccess(), !Task.isCancelled else { return nil }
+            do {
                 let content = try await ScreenCapturer.screenContent()
                 guard !Task.isCancelled,
                       let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
@@ -939,52 +963,54 @@ public enum ActorSurfaceGlanceCapturer {
                 config.scalesToFit = true
 
                 let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                guard !Task.isCancelled else { return nil }
+                guard !Task.isCancelled, !isMostlyBlankOrBlack(cgImage) else { return nil }
                 return ActorGlanceSnapshot(
                     image: cgImage,
-                    appName: "Desktop",
-                    windowTitle: "",
+                    appName: desktopName.isEmpty ? "Desktop" : desktopName,
+                    windowTitle: nil,
                     windowID: 0,
                     providerID: "virtual_display",
                     displayID: displayID
                 )
-            }
-
-            let content = try await ScreenCapturer.screenContent(desktop: false)
-            guard !Task.isCancelled else { return nil }
-
-            guard let matched = window(of: actor, pinned: cachedAndAttachment.1, in: windows(of: content)),
-                  let scWindow = content.windows.first(where: { $0.windowID == matched.windowID }) else {
+            } catch {
                 return nil
             }
-            guard !Task.isCancelled else { return nil }
 
-            let filter = SCContentFilter(desktopIndependentWindow: scWindow)
-            let config = SCStreamConfiguration()
-            let srcW = max(1.0, scWindow.frame.width)
-            let srcH = max(1.0, scWindow.frame.height)
-            let capEdge = CGFloat(max(120, maxEdgePx))
-            let scale = min(1.0, capEdge / max(srcW, srcH))
-            config.width = max(1, Int((srcW * scale).rounded()))
-            config.height = max(1, Int((srcH * scale).rounded()))
-            config.showsCursor = false
-            config.scalesToFit = true
+        case .attachedWindow(let windowID, _):
+            guard CGPreflightScreenCaptureAccess(), !Task.isCancelled else { return nil }
+            do {
+                let content = try await ScreenCapturer.screenContent(desktop: false)
+                guard !Task.isCancelled,
+                      let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
+                    return nil
+                }
+                let filter = SCContentFilter(desktopIndependentWindow: scWindow)
+                let config = SCStreamConfiguration()
+                let srcW = max(1.0, scWindow.frame.width)
+                let srcH = max(1.0, scWindow.frame.height)
+                let capEdge = CGFloat(max(120, maxEdgePx))
+                let scale = min(1.0, capEdge / max(srcW, srcH))
+                config.width = max(1, Int((srcW * scale).rounded()))
+                config.height = max(1, Int((srcH * scale).rounded()))
+                config.showsCursor = false
+                config.scalesToFit = true
 
-            let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            guard !Task.isCancelled else { return nil }
-            guard !isMostlyBlankOrBlack(cgImage) else { return nil }
+                let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                guard !Task.isCancelled, !isMostlyBlankOrBlack(cgImage) else { return nil }
 
-            let trimmedTitle = matched.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ActorGlanceSnapshot(
-                image: cgImage,
-                appName: matched.appName,
-                windowTitle: trimmedTitle.isEmpty ? nil : trimmedTitle,
-                windowID: matched.windowID,
-                providerID: "desktop_independent_window",
-                displayID: nil
-            )
-        } catch {
-            return nil
+                let appName = scWindow.owningApplication?.applicationName ?? "Window"
+                let trimmedTitle = (scWindow.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return ActorGlanceSnapshot(
+                    image: cgImage,
+                    appName: appName,
+                    windowTitle: trimmedTitle.isEmpty ? nil : trimmedTitle,
+                    windowID: windowID,
+                    providerID: "desktop_independent_window",
+                    displayID: nil
+                )
+            } catch {
+                return nil
+            }
         }
     }
 
@@ -1083,6 +1109,9 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
     public let surfaceProviderIcon: String
     public let windowCaption: String?
     public let hasLiveThumbnail: Bool
+    public let hasOwnScreen: Bool
+    public let computerLabel: String?
+    public let computerSymbol: String
 
     public static func make(
         for actor: ActorSeen,
@@ -1092,6 +1121,9 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
         windowTitle: String? = nil,
         hasLiveThumbnail: Bool = false,
         hasVirtualDisplay: Bool = false,
+        hasOwnScreen: Bool? = nil,
+        computerLabel: String? = nil,
+        computerSymbol: String = "laptopcomputer",
         registry: ActorSurfaceProviderRegistry = .shared
     ) -> ActorHoverGlanceProjection {
         let spoken = ActiveActors.shortName(for: actor.name)
@@ -1102,25 +1134,38 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
         let status = ActiveActors.status(for: actor, needsAttention: needsAttention)
         let trimmedTitle = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedApp = windowAppName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedComputer = computerLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedHasOwnScreen = hasOwnScreen ?? (hasLiveThumbnail || hasVirtualDisplay)
+        let effectiveLiveThumbnail = resolvedHasOwnScreen && hasLiveThumbnail
 
         let statusLabel = ActiveActors.activityLine(for: actor, needsAttention: needsAttention)
             ?? "Standing by"
 
         let selectedProvider = registry.selectProvider(
-            hasVirtualDisplay: hasVirtualDisplay,
-            hasWindow: hasLiveThumbnail && !hasVirtualDisplay,
+            hasVirtualDisplay: resolvedHasOwnScreen && hasVirtualDisplay,
+            hasWindow: effectiveLiveThumbnail && !hasVirtualDisplay,
             isRemotePeer: false,
-            screenRecordingGranted: hasLiveThumbnail || hasVirtualDisplay
+            screenRecordingGranted: effectiveLiveThumbnail || (resolvedHasOwnScreen && hasVirtualDisplay)
         )
 
         let windowCaption: String? = {
-            guard hasLiveThumbnail else { return nil }
+            guard effectiveLiveThumbnail else { return nil }
+            let raw: String?
             if !trimmedApp.isEmpty && !trimmedTitle.isEmpty {
-                return "\(trimmedApp) · \(trimmedTitle)"
+                raw = "\(trimmedApp) · \(trimmedTitle)"
+            } else if !trimmedApp.isEmpty {
+                raw = trimmedApp
+            } else if !trimmedTitle.isEmpty {
+                raw = trimmedTitle
+            } else {
+                raw = nil
             }
-            if !trimmedApp.isEmpty { return trimmedApp }
-            if !trimmedTitle.isEmpty { return trimmedTitle }
-            return nil
+            // Don't repeat the host computer name that already sits right above in the header ("on Studio Mac").
+            if let raw, let host = trimmedComputer,
+               host.lowercased() == "on \(raw.lowercased())" {
+                return nil
+            }
+            return raw
         }()
 
         return ActorHoverGlanceProjection(
@@ -1135,7 +1180,10 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
             surfaceProviderLabel: selectedProvider.label,
             surfaceProviderIcon: selectedProvider.icon,
             windowCaption: windowCaption,
-            hasLiveThumbnail: hasLiveThumbnail
+            hasLiveThumbnail: effectiveLiveThumbnail,
+            hasOwnScreen: resolvedHasOwnScreen,
+            computerLabel: trimmedComputer?.isEmpty == false ? trimmedComputer : nil,
+            computerSymbol: computerSymbol
         )
     }
 }
@@ -1295,6 +1343,11 @@ public struct ActorHoverGlanceCard: View {
     public var windowAppName: String?
     public var windowTitle: String?
     public var hasVirtualDisplay: Bool
+    /// Canonical host-computer phrase (`"on this Mac"`, `"on Mac 2"`, etc.) from `ActorScreenTruth`.
+    public var computerLabel: String?
+    public var computerSymbol: String
+    /// Canonical screen-ownership flag; when explicitly `false`, the preview slot is strictly omitted.
+    public var hasOwnScreen: Bool?
     public var registry: ActorSurfaceProviderRegistry
     public var installedHarnesses: [InstalledHarnessItem]
     public var loadingHarnesses: Bool
@@ -1392,6 +1445,9 @@ public struct ActorHoverGlanceCard: View {
         windowAppName: String? = nil,
         windowTitle: String? = nil,
         hasVirtualDisplay: Bool = false,
+        computerLabel: String? = nil,
+        computerSymbol: String = "laptopcomputer",
+        hasOwnScreen: Bool? = nil,
         registry: ActorSurfaceProviderRegistry = .shared,
         installedHarnesses: [InstalledHarnessItem] = [],
         loadingHarnesses: Bool = false,
@@ -1430,6 +1486,9 @@ public struct ActorHoverGlanceCard: View {
         self.windowAppName = windowAppName
         self.windowTitle = windowTitle
         self.hasVirtualDisplay = hasVirtualDisplay
+        self.computerLabel = computerLabel
+        self.computerSymbol = computerSymbol
+        self.hasOwnScreen = hasOwnScreen
         self.registry = registry
         self.installedHarnesses = installedHarnesses
         self.loadingHarnesses = loadingHarnesses
@@ -1470,6 +1529,9 @@ public struct ActorHoverGlanceCard: View {
             windowTitle: windowTitle,
             hasLiveThumbnail: thumbnail != nil,
             hasVirtualDisplay: hasVirtualDisplay,
+            hasOwnScreen: hasOwnScreen,
+            computerLabel: computerLabel,
+            computerSymbol: computerSymbol,
             registry: registry
         )
     }
@@ -1493,7 +1555,10 @@ public struct ActorHoverGlanceCard: View {
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         // With Reduce Motion nothing moves: a change of size happens at once.
         let motion = reduceMotion || Theme.Motion.reduce ? nil : Theme.Motion.snappy
-        let hasPicture = thumbnail != nil || awaitsPicture
+        let allowsPicture = hasOwnScreen ?? true
+        let effectiveThumbnail: CGImage? = allowsPicture ? thumbnail : nil
+        let effectiveAwaitsPicture = allowsPicture && awaitsPicture
+        let hasPicture = effectiveThumbnail != nil || effectiveAwaitsPicture
         let wide = hasPicture || (messageExpanded ?? $fallbackMessage).wrappedValue
 
         VStack(alignment: .leading, spacing: 10) {
@@ -1578,6 +1643,18 @@ public struct ActorHoverGlanceCard: View {
                         }
                     }
 
+                    if let host = model.computerLabel {
+                        HStack(spacing: 4) {
+                            Image(systemName: model.computerSymbol)
+                                .font(.system(size: 10, weight: .medium))
+                            Text(host)
+                                .font(Theme.Typography.caption)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .foregroundStyle(Theme.Palette.ink3)
+                    }
+
                     if let sessionTitle {
                         Text(sessionTitle)
                             .font(Theme.Typography.caption.weight(.medium))
@@ -1586,7 +1663,19 @@ public struct ActorHoverGlanceCard: View {
                             .truncationMode(.tail)
                     }
 
-                    if let doing = ActiveActors.activityLine(for: actor, needsAttention: needsAttention) ?? Self.doing(actor.working_on, title: sessionTitle, hasPicture: hasPicture, isAtWork: Self.isAtWork(actor)) {
+                    let plainWork = ActiveActors.plainActivity(actor.working_on)
+                    let activeDoing = ActiveActors.activityLine(for: actor, needsAttention: needsAttention)
+                    let fallbackDoing = model.computerLabel == nil
+                        ? Self.doing(plainWork, title: sessionTitle, hasPicture: hasPicture, isAtWork: Self.isAtWork(actor))
+                        : (model.status == .idle ? nil : Self.doing(plainWork, title: sessionTitle, hasPicture: hasPicture, isAtWork: Self.isAtWork(actor)))
+                    let resolvedDoing: String? = {
+                        let candidate = activeDoing ?? fallbackDoing
+                        if model.computerLabel != nil, candidate?.caseInsensitiveCompare("Resting") == .orderedSame {
+                            return nil
+                        }
+                        return candidate
+                    }()
+                    if let doing = resolvedDoing {
                         Text(doing)
                             .font(Theme.Typography.caption.weight(model.status == .needsYou ? .semibold : .regular))
                             .foregroundStyle(model.status == .needsYou ? Theme.Palette.ink : Theme.Palette.ink2)
@@ -1605,14 +1694,14 @@ public struct ActorHoverGlanceCard: View {
             }
 
             // 2. Adaptive visual surface: real live desktop/window frame scaled to FIT (never cropping off
-            //    browser edges), clickable to open the live surface.
+            //    browser edges), clickable to open the live surface. Strictly omitted when actor has no own screen.
             if (characterExpanded ?? $fallbackCharacter).wrappedValue {
                 AvatarCharacterPicker(actor: actor, width: Self.previewWidth) {
                     (characterExpanded ?? $fallbackCharacter).wrappedValue = false
                 }
-            } else if let cgImage = thumbnail {
+            } else if let cgImage = effectiveThumbnail {
                 ZStack(alignment: .bottomLeading) {
-                    Color.black.opacity(0.92)
+                    Color(.sRGB, red: 0.08, green: 0.082, blue: 0.09, opacity: 1)
                     Image(decorative: cgImage, scale: 1.0)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
@@ -1638,11 +1727,17 @@ public struct ActorHoverGlanceCard: View {
                 }
                 .frame(width: Self.previewWidth, height: Self.previewHeight)
                 .clipShape(previewShape)
+                .overlay {
+                    previewShape.strokeBorder(
+                        colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.09),
+                        lineWidth: 1
+                    )
+                }
                 .contentShape(previewShape)
                 .onTapGesture {
                     onViewSurface?(actor)
                 }
-            } else if awaitsPicture {
+            } else if effectiveAwaitsPicture {
                 Color.clear
                     .overlay {
                         if let app = hm.harness ?? hm.model {
@@ -1734,11 +1829,12 @@ public struct ActorHoverGlanceCard: View {
                 }
 
                 if let onViewSurface {
+                    let hasScreen = hasOwnScreen ?? (thumbnail != nil || awaitsPicture)
                     ScreenLookTactileButton(
                         symbol: "rectangle.inset.filled.on.rectangle",
                         variant: .subtle,
-                        tooltip: "View \(shortName)'s live surface",
-                        accessibilityLabelText: "View \(shortName) live surface",
+                        tooltip: hasScreen ? "Open \(shortName)'s screen" : "Open \(shortName)",
+                        accessibilityLabelText: hasScreen ? "Open \(shortName)'s screen" : "Open \(shortName)",
                         action: { onViewSurface(actor) }
                     )
                 }
@@ -2329,6 +2425,9 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var windowAppName: String?
     @Published public var windowTitle: String?
     @Published public var hasVirtualDisplay: Bool = false
+    @Published public var computerLabel: String?
+    @Published public var computerSymbol: String = "laptopcomputer"
+    @Published public var hasOwnScreen: Bool = false
     @Published public var isPresented: Bool = false
     @Published public var installedHarnesses: [InstalledHarnessItem] = []
     @Published public var loadingHarnesses: Bool = false
@@ -2368,6 +2467,9 @@ public final class ActorHoverGlanceState: ObservableObject {
         windowAppName = nil
         windowTitle = nil
         hasVirtualDisplay = false
+        computerLabel = nil
+        computerSymbol = "laptopcomputer"
+        hasOwnScreen = false
         needsAttention = false
         speechLevel = 0
         openInPresented = false
@@ -2453,6 +2555,9 @@ private struct ActorHoverGlanceHostView: View {
                     windowAppName: state.windowAppName,
                     windowTitle: state.windowTitle,
                     hasVirtualDisplay: state.hasVirtualDisplay,
+                    computerLabel: state.computerLabel,
+                    computerSymbol: state.computerSymbol,
+                    hasOwnScreen: state.hasOwnScreen,
                     registry: registry,
                     installedHarnesses: state.installedHarnesses,
                     loadingHarnesses: state.loadingHarnesses,
@@ -2532,6 +2637,8 @@ public final class ActorHoverGlanceController: ObservableObject {
     public let state = ActorHoverGlanceState()
     public let registry: ActorSurfaceProviderRegistry
     public let cursorVisibilityStore: CursorSettings
+    /// Canonical surface hub queried for `screenTruth(for:)` and live thumbnails.
+    public var surfaceHub: ActorSurfaceStreamHub = .shared
     public var panelLevel: NSWindow.Level { didSet { if panelLevel != oldValue { panel?.level = panelLevel } } }
     /// Light or dark. Nil: as this Mac is.
     public var appearance: NSAppearance?
@@ -2539,6 +2646,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     public var dismissGraceMs: Int
     /// Injectable thumbnail capturer (defaults to `ActorSurfaceGlanceCapturer.captureThumbnail`).
     public var captureSnapshot: @Sendable (ActorSeen, Int) async -> ActorGlanceSnapshot?
+    private let usesCustomCapturer: Bool
     /// Optional 0-click interactive action handlers embedded right inside the hover popover.
     public var onLoadHarnesses: ((ActorSeen) -> Void)?
     public var onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)?
@@ -2618,6 +2726,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         self.panelLevel = panelLevel
         self.hoverDelayMs = hoverDelayMs ?? registry.hoverDelayMs
         self.dismissGraceMs = dismissGraceMs ?? max(450, registry.dismissGraceMs)
+        self.usesCustomCapturer = captureSnapshot != nil
         self.captureSnapshot = captureSnapshot ?? { actor, maxEdge in
             await ActorSurfaceGlanceCapturer.captureThumbnail(for: actor, maxEdgePx: maxEdge)
         }
@@ -2651,7 +2760,8 @@ public final class ActorHoverGlanceController: ObservableObject {
         needsAttention: Bool = false,
         speechLevel: Double = 0,
         expandMessage: Bool = false,
-        openPanelWindow: Bool = true
+        openPanelWindow: Bool = true,
+        screenTruth: ActorScreenTruth? = nil
     ) {
         dismissTask?.cancel()
         dismissTask = nil
@@ -2668,7 +2778,8 @@ public final class ActorHoverGlanceController: ObservableObject {
             needsAttention: needsAttention,
             speechLevel: speechLevel,
             expandMessage: expandMessage,
-            openPanelWindow: openPanelWindow
+            openPanelWindow: openPanelWindow,
+            screenTruth: screenTruth
         )
         if expandMessage {
             interactionChanged(true)
@@ -2771,6 +2882,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         needsAttention: Bool = false,
         speechLevel: Double = 0,
         openPanelWindow: Bool = true,
+        screenTruth: ActorScreenTruth? = nil,
         isStillThere: @escaping @MainActor () -> Bool = { true }
     ) {
         dismissTask?.cancel()
@@ -2778,7 +2890,9 @@ public final class ActorHoverGlanceController: ObservableObject {
         dwellTask?.cancel()
         dwellTask = nil
         pendingHoverActorID = actor.id
-        lookForWindows()
+        if usesCustomCapturer && screenTruth == nil {
+            lookForWindows()
+        }
 
         if state.isPresented {
             if state.actor?.id != actor.id { state.openedByClick = false }
@@ -2789,7 +2903,8 @@ public final class ActorHoverGlanceController: ObservableObject {
                 connectedNames: connectedNames,
                 needsAttention: needsAttention,
                 speechLevel: speechLevel,
-                openPanelWindow: openPanelWindow
+                openPanelWindow: openPanelWindow,
+                screenTruth: screenTruth
             )
             return
         }
@@ -2808,7 +2923,8 @@ public final class ActorHoverGlanceController: ObservableObject {
                 connectedNames: connectedNames,
                 needsAttention: needsAttention,
                 speechLevel: speechLevel,
-                openPanelWindow: openPanelWindow
+                openPanelWindow: openPanelWindow,
+                screenTruth: screenTruth
             )
         }
     }
@@ -2965,20 +3081,38 @@ public final class ActorHoverGlanceController: ObservableObject {
         needsAttention: Bool,
         speechLevel: Double,
         expandMessage: Bool = false,
-        openPanelWindow: Bool
+        openPanelWindow: Bool,
+        screenTruth: ActorScreenTruth? = nil
     ) {
         let switchedActor = state.actor?.id != actor.id
         if switchedActor { closePanel() }
         attachedCursor = nil
         self.anchorRect = anchorRect
+        let truth = screenTruth ?? surfaceHub.screenTruth(for: actor)
+        let enforceTruth = !usesCustomCapturer || screenTruth != nil
         state.actor = actor
         state.avatarKey = avatarKey
         state.connectedNames = connectedNames
         state.needsAttention = needsAttention
         state.speechLevel = speechLevel
+        state.computerLabel = truth.computerLabel
+        state.computerSymbol = truth.computerSymbol
+        if enforceTruth {
+            state.hasOwnScreen = truth.hasOwnScreen
+        }
         if switchedActor {
-            show(pictures[actor.id])
-            state.awaitsPicture = state.thumbnail == nil && !blank.contains(actor.id) && willShowAPicture(of: actor)
+            if enforceTruth && !truth.hasOwnScreen {
+                pictures[actor.id] = nil
+                show(nil)
+                state.awaitsPicture = false
+            } else {
+                show(pictures[actor.id])
+                let expectsPicture = enforceTruth ? truth.hasOwnScreen : willShowAPicture(of: actor)
+                state.awaitsPicture = state.thumbnail == nil && !blank.contains(actor.id) && expectsPicture
+                if !enforceTruth {
+                    state.hasOwnScreen = state.thumbnail != nil || state.awaitsPicture
+                }
+            }
             state.openInPresented = false
             state.messageExpanded = false
             state.audioMixerExpanded = false
@@ -3007,7 +3141,10 @@ public final class ActorHoverGlanceController: ObservableObject {
             showOrUpdatePanel(anchorRect: anchorRect)
         }
 
-        if switchedActor || state.thumbnail == nil {
+        if enforceTruth && !truth.hasOwnScreen {
+            captureTask?.cancel()
+            captureTask = nil
+        } else if switchedActor || state.thumbnail == nil {
             startGlanceCapture(for: actor)
         }
     }
@@ -3016,16 +3153,28 @@ public final class ActorHoverGlanceController: ObservableObject {
         captureTask?.cancel()
         let actorID = actor.id
         let maxEdge = registry.glanceMaxEdgePx
-        let capturer = captureSnapshot
+        let useCustom = usesCustomCapturer
+        let customCapturer = captureSnapshot
+        let hub = surfaceHub
         captureTask = Task { @MainActor [weak self] in
-            let snapshot = await Task.detached(priority: .utility) {
-                await capturer(actor, maxEdge)
-            }.value
+            let snapshot: ActorGlanceSnapshot?
+            if useCustom {
+                snapshot = await Task.detached(priority: .utility) {
+                    await customCapturer(actor, maxEdge)
+                }.value
+            } else {
+                snapshot = await ActorSurfaceGlanceCapturer.captureThumbnail(for: actor, maxEdgePx: maxEdge, hub: hub)
+            }
             guard let self, !Task.isCancelled, self.state.isPresented, self.state.actor?.id == actorID else {
                 return
             }
             self.pictures[actorID] = snapshot
             if snapshot == nil { self.blank.insert(actorID) } else { self.blank.remove(actorID) }
+            if !self.usesCustomCapturer {
+                self.state.hasOwnScreen = snapshot != nil || self.surfaceHub.screenTruth(for: actor).hasOwnScreen
+            } else {
+                self.state.hasOwnScreen = snapshot != nil
+            }
             self.show(snapshot)
         }
     }
