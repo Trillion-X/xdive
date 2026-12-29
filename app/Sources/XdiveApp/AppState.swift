@@ -793,6 +793,9 @@ final class AppState: ObservableObject {
     @MainActor func voiceStackChangedByOther(_ change: VoiceStackSnapshot.ExternalChange?) {
         guard let change else {
             overlay.model.clearNotice(id: Self.voiceChangeNoticeID)
+            let goesOn = liveWaits && !live && disclosureAccepted
+            liveWaitsSince = nil
+            if goesOn { setLive(true) }
             return
         }
         let mark = change.mark
@@ -1846,15 +1849,22 @@ final class AppState: ObservableObject {
     /// Re-open with the service's new selection. No speech from the old
     /// conversation is replayed to the next recipient.
     func liveVoiceChanged(goesTo: Disclosure.GoesTo) {
-        let wasLive = live
+        let wasLive = live || liveWaits
         if live { endLive(notify: true, keepsLastWords: false) }
         hear(goesTo: goesTo)
         guard disclosureAccepted, session != nil else { return }
         if listening { cancelTurnDictation() }
         recovery.finish()
         connect()
-        if wasLive, MainActor.assumeIsolated({ voiceStack.snapshot?.changed_by_other == nil }) { setLive(true) }
+        guard wasLive else { return }
+        // An AI picked who hears them, and that isn't on this Mac: it waits for Keep or Undo. Nothing else keeps it closed.
+        let isAsked = goesTo["voice"] != nil && MainActor.assumeIsolated { voiceStack.snapshot?.changed_by_other?.parts.contains("live") == true }
+        if isAsked { liveWaitsSince = audioClock() } else { setLive(true) }
     }
+
+    /// Live was on when an AI picked somebody else for it. It goes on with their answer, but never long after.
+    private var liveWaitsSince: TimeInterval?
+    private var liveWaits: Bool { liveWaitsSince.map { audioClock() - $0 < 120 } ?? false }
 
     /// Somebody would get something whom the person hasn't agreed to: it ends here, and they are asked.
     private func holdForTheYes() {
@@ -4321,6 +4331,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
+        liveWaitsSince = nil
         if !on {
             closedByHand()
             wantsLive = false
