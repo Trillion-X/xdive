@@ -270,7 +270,7 @@ struct ShowFreePlaceView: View {
             let pulse = isCalm ? 4.8 : 4.8 + 0.18 * sin(alive * 4.5)
             let scale = CGFloat(pulse * (1 - pow(1 - slot.seen, 2))) * unit
             let box = max(scale * 44, 120)
-            let rotRad = slot.angleRad - .pi / 2 + 0.42
+            let rotRad = slot.angleRad + .pi + 2.13
             let glowR = CGFloat(isCalm ? 20 : 24 + 6 * sin(alive * 4.5)) * unit
 
             let shape = CenteredPointerCutout(scale: scale, rotRad: rotRad)

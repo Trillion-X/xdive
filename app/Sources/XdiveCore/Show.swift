@@ -493,16 +493,18 @@ public extension Show {
         }
 
         /// Three canonical seats matching `xdive-mark.png`: blue (left), orange (center-front, largest), pink (right).
+        /// Positioned so each cursor's body tucks cleanly into the lower rim of the cloud wreath while its face and downward-pointing tip
+        /// emerge cleanly into the spotlight beam.
         static func seat(for id: String, fallback idx: Int) -> (x: Double, y: Double, fan: Double, sizeMul: Double, phase: Double, z: Double) {
             switch id {
-            case "blue": return (-68, 50, -20, 0.92, 0.0, 0.2)
-            case "orange": return (0, 54, 0, 1.08, 1.9, 2.0)
-            case "pink": return (68, 48, 20, 0.94, 3.8, 0.9)
+            case "blue": return (-68, 96, 0, 0.92, 0.0, 0.2)
+            case "orange": return (0, 102, 0, 1.08, 1.9, 2.0)
+            case "pink": return (68, 94, 0, 0.94, 3.8, 0.9)
             default:
                 let defaults: [(Double, Double, Double, Double, Double, Double)] = [
-                    (-68, 50, -20, 0.92, 0.0, 0.2),
-                    (0, 54, 0, 1.08, 1.9, 2.0),
-                    (68, 48, 20, 0.94, 3.8, 0.9),
+                    (-68, 96, 0, 0.92, 0.0, 0.2),
+                    (0, 102, 0, 1.08, 1.9, 2.0),
+                    (68, 94, 0, 0.94, 3.8, 0.9),
                 ]
                 return defaults[idx % defaults.count]
             }
@@ -544,16 +546,15 @@ public extension Show {
             let baseHeight = 54.0 * Double(u) * sizeFactor
             let baseScale = 1.15 * Double(u) * sizeFactor
 
-            // Aim downward along the daylight beam, noticing the person's pointer when nearby.
+            // Aim downward along the live spotlight beam, noticing the person's pointer gently when right beside the cloud.
             var target = aimAt
             var pointerNear = 0.0
             if let pointer, !isCalm {
                 let dist = hypot(pointer.x - middle.x, pointer.y - middle.y)
-                pointerNear = max(0, 1 - dist / (320 * u))
-                target = Show.mix(target, pointer, pointerNear * 0.55)
+                pointerNear = max(0, 1 - dist / (280 * u))
+                target = Show.mix(target, pointer, pointerNear * 0.22)
             }
-            let rawAim = atan2(target.y - middle.y, target.x - middle.x) * 180 / .pi
-            let beamAim = min(max(rawAim, 42), 138)
+            let naturalDeg = -90.0 + motion.rest.turn
 
             // Step-transition / tap swirl-and-click burst (`0..0.88s`). Under Reduce Motion, click is a calm light pulse.
             let burstDur = 0.88
@@ -582,8 +583,12 @@ public extension Show {
                 let floatRate = 2 * .pi / max(motion.rest.float.every, 0.5)
                 let bobX = isCalm ? 0 : sin(atAlive * floatRate * 0.62 + phase) * floatFar
                 let bobY = isCalm ? 0 : cos(atAlive * floatRate * 0.8 + phase * 1.3) * floatFar * 0.8
-                let swayDeg = isCalm ? 0 : sin(atAlive * 1.65 + phase) * motion.rest.sway * (1 - now.markBlend)
+                let swayDeg = isCalm ? 0 : sin(atAlive * 1.65 + phase) * (motion.rest.sway * 0.45) * (1 - now.markBlend)
                 let rest = CGPoint(x: middle.x + s.x * Double(u) * sizeFactor * pull + bobX, y: middle.y + s.y * Double(u) * sizeFactor * pull + bobY)
+                // Compute each cursor's own angle from its top perch straight to the live spotlight target.
+                let rawAim = atan2(target.y - rest.y, target.x - rest.x) * 180 / .pi
+                let beamAim = min(max(rawAim, 15), 165)
+                let restingAim = Self.mixAngle(beamAim + swayDeg, naturalDeg, now.markBlend)
                 if let bf = burstFrac, !isCalm {
                     let sAng = 360 * ShowEase.swing(min(bf / 0.72, 1))
                     let p = bf < 0.34 ? ShowEase.into(bf / 0.34) : max(0, 1 - ShowEase.out((bf - 0.34) / 0.42))
@@ -593,9 +598,9 @@ public extension Show {
                     let blend = min(p * 1.4, 1)
                     let pos = Show.mix(rest, orbitPos, blend)
                     let inwardAim = atan2(middle.y - pos.y, middle.x - pos.x) * 180 / .pi
-                    return (pos, Self.mixAngle(beamAim + s.fan + swayDeg, inwardAim, blend))
+                    return (pos, Self.mixAngle(restingAim, inwardAim, blend))
                 }
-                return (rest, beamAim + s.fan + swayDeg)
+                return (rest, restingAim)
             }
 
             var made: [TrioCursorNow] = []
@@ -880,29 +885,24 @@ public extension Show {
             let fallEnd = 0.44 // 5.0 + 2.2s = 7.2s
             var orbitDeg: Double
             var radius: Double
-            var aimModeInward: Double
 
             if sRaw < fallEnd {
                 let f = clamped / fallEnd
                 orbitDeg = 130.0 * ShowEase.out(f)
                 radius = Show.mix(0.68, baseRingRadius, ShowEase.out(f))
-                aimModeInward = Show.mix(0.25, 0.88, ShowEase.glide(f))
             } else if sRaw < 1.0 {
                 let p = (clamped - fallEnd) / (1.0 - fallEnd)
                 orbitDeg = 130.0 + 240.0 * ShowEase.curve(0.32, 0.06, 0.25, 1.0, p)
                 if p < 0.86 {
                     radius = baseRingRadius
-                    aimModeInward = 0.90
                 } else if p < 0.94 {
                     // Anticipation pull-back before the big triple tip-on-tip click at 10.0.
                     let back = ShowEase.glide((p - 0.86) / 0.08)
                     radius = Show.mix(baseRingRadius, baseRingRadius * 1.18, back)
-                    aimModeInward = 1.0
                 } else {
                     // Snap inward tip-on-tip at center!
                     let snap = pow((p - 0.94) / 0.06, 2.0)
                     radius = Show.mix(baseRingRadius * 1.18, 0.05, snap)
-                    aimModeInward = 1.0
                 }
             } else {
                 let after = max(sampleTime - (trio.at + trio.takes), 0)
@@ -910,7 +910,6 @@ public extension Show {
                 let recoil = ShowEase.back(min(after / 0.50, 1))
                 radius = Show.mix(0.05, baseRingRadius, recoil)
                 orbitDeg = 370.0 + aliveAfter * orbitSpeed
-                aimModeInward = Show.mix(1.0, 0.86, min(after / 0.45, 1))
             }
 
             // Accumulate brisk 90° ring turns on each sequential pair click cue (moving around the 4-slot ring!).
@@ -965,18 +964,12 @@ public extension Show {
                     tip = ringTip
                 }
 
-                // Aim inward toward the ring center (tips to the middle!) with slight tangential sweep while diving & circling.
+                // Continuously point each cursor's tip radially inward at the circle center as they orbit and punch together.
                 let inwardDeg = atan2(now.middle.y - tip.y, now.middle.x - tip.x) * 180 / .pi
-                let tangentDeg = (spec.angle + orbitDeg) + 92.0
-                var aim = TrioNow.mixAngle(tangentDeg, inwardDeg, aimModeInward)
+                var aim = inwardDeg
                 if fallPart < 0.85 {
                     let diveAim = atan2(ringTip.y - skyHole.y, ringTip.x - skyHole.x) * 180 / .pi
-                    aim = TrioNow.mixAngle(diveAim, aim, ShowEase.glide(fallPart / 0.85))
-                }
-                // Subtle curiosity toward the person's pointer if visible.
-                if let pointer, sRaw >= 1 {
-                    let toPtr = atan2(pointer.y - tip.y, pointer.x - tip.x) * 180 / .pi
-                    aim = TrioNow.mixAngle(aim, toPtr, 0.14)
+                    aim = TrioNow.mixAngle(diveAim, inwardDeg, ShowEase.glide(fallPart / 0.85))
                 }
 
                 let enterScale = fallPart < 0.25 ? Show.mix(0.32, 1.0, ShowEase.out(fallPart / 0.25)) : 1.0
