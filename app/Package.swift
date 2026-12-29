@@ -137,7 +137,7 @@ let package = Package(
             resources: [.copy("Resources/HoloFoil.metal"), .copy("Resources/ShowLight.metal"), .copy("Resources/show-score.m4a"), .copy("Resources/show-waits.m4a"), .copy("Resources/show-comes.m4a"),
                         .copy("Resources/show-under.m4a"), .copy("Resources/show-bells.m4a"), .copy("Resources/show-ready.m4a"), .copy("Resources/show-dinner.webp"), .copy("Resources/show-jen.webp"), .copy("Resources/show-alec.webp"),
                         .copy("Resources/living-cursors"),
-                        .copy("Resources/CalSans.ttf"), .copy("Resources/CalSans-OFL.txt"), .copy("Resources/notification-kinds.json"), .copy("Resources/notice-symbols.json"), .copy("../../../screens-in-this-project.json")],
+                        .copy("Resources/CalSans.ttf"), .copy("Resources/CalSans-OFL.txt"), .copy("Resources/notification-kinds.json"), .copy("Resources/notice-symbols.json"), .copy("Resources/House"), .copy("../../../screens-in-this-project.json")],
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security"), .linkedFramework("Metal"), .linkedFramework("WebKit")]
         ),

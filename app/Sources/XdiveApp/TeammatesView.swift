@@ -182,7 +182,13 @@ struct TeammatesView: View {
                 if let fitting = list.fitting {
                     AIFitting(list: list, fitting: fitting, ais: ais, faces: memory.faces(for: ais.map(\.actor))).transition(.opacity)
                 } else {
-                    AIRooms(list: list, ais: here(ais), width: width, hidesEmpty: isFiltered, memory: memory, hands: hands).transition(.opacity)
+                    PopoverLookHostView(
+                        context: PopoverLookContext(
+                            list: list, ais: here(ais), width: width, hidesEmpty: isFiltered,
+                            memory: memory, hands: hands, mutedActorIDs: mutedActorIDs, onToggleMute: onToggleMute
+                        ),
+                        forcingStandard: list.search != nil
+                    ).transition(.opacity)
                 }
                 AIListLine(list)
             }

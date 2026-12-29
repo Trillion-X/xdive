@@ -819,6 +819,74 @@
     {
       "symbol": "StepButtons",
       "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PopoverLookHostView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PopoverLookEmptyHostView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PopoverLookPickerRow",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseImage",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseEmptyView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseRoofView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseWallBackdrop",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseFloorRowView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseSlotView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseAIWindowView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseGroupWindowView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HousePavementView",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseQuestionRow",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseStreetBackdrop",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseSheetBackdrop",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "HouseJoinWindow",
+      "part_of": "screen:xdive/menu-bar-popover"
     }
   ],
   "screens": [

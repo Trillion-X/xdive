@@ -1,0 +1,49 @@
+{
+  "schema": "xdive.house-rooms.v1",
+  "default_room": "room-desk",
+  "sill_asleep": "sill-asleep",
+  "sill_opening": [0.10, 0.14, 0.80, 0.66],
+  "rooms": [
+    {
+      "id": "room-film",
+      "image": "room-film",
+      "opening": [0.135, 0.10, 0.73, 0.805],
+      "focus_x": 0.56
+    },
+    {
+      "id": "room-garden",
+      "image": "room-garden",
+      "opening": [0.135, 0.10, 0.73, 0.805],
+      "focus_x": 0.46
+    },
+    {
+      "id": "room-court",
+      "image": "room-court",
+      "opening": [0.135, 0.10, 0.73, 0.805],
+      "focus_x": 0.46
+    },
+    {
+      "id": "room-engine",
+      "image": "room-engine",
+      "opening": [0.135, 0.10, 0.73, 0.805],
+      "focus_x": 0.38
+    },
+    {
+      "id": "room-kitchen",
+      "image": "room-kitchen",
+      "opening": [0.135, 0.10, 0.73, 0.805],
+      "focus_x": 0.40
+    },
+    {
+      "id": "room-desk",
+      "image": "room-desk",
+      "opening": [0.135, 0.10, 0.73, 0.805],
+      "focus_x": 0.38
+    }
+  ],
+  "assignments": {
+    "favorites": "room-garden",
+    "working": "room-engine",
+    "resting": "room-kitchen"
+  }
+}

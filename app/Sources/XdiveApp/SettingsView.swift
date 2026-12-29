@@ -603,6 +603,8 @@ struct SettingsGeneralPane: View {
 
                 ScreenLookPickerRow(selection: $state.screenLookID)
 
+                PopoverLookPickerRow()
+
                 AvatarStylePickerRow()
             }
 

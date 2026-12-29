@@ -2071,7 +2071,20 @@ struct PopoverView: View {
             if showsConversation {
                 ScreenOpener.open("screen:xdive/room-messages") { roomMessagesFeedSection }
             } else if !state.showsAIs {
-                if !showAddPeerLauncher { nobodyHere }
+                if !showAddPeerLauncher {
+                    let bringIn = BringInRow(state: state, title: "Bring in your AI")
+                    PopoverLookEmptyHostView(
+                        context: PopoverEmptyContext(
+                            width: activeWidth - 32,
+                            readyToJoin: state.peerCatalog?.readyToJoin,
+                            joiningID: joining,
+                            onJoin: { join($0) },
+                            onMore: toggleAddPeer,
+                            bringInRow: AnyView(bringIn),
+                            fallback: AnyView(nobodyHere)
+                        )
+                    )
+                }
             } else if visible.isEmpty {
                 EmptyPlace("Nobody here works like that", symbol: "line.3.horizontal.decrease", press: "Show everybody", isSmall: true) { selectedKindFilter = nil }
             } else {
