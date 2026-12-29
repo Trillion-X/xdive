@@ -2,7 +2,8 @@
 
 <p align="center">
   <b>Technology that flows with you.</b><br>
-  Keep what you started moving across voice, drawing, typing, friends, and any AI without starting over.
+  Talk, type, circle anything on your screen, or change your mind halfway without starting over.<br>
+  Bring any AI you already use, or invite friends from any device.
 </p>
 
 <p align="center">
@@ -17,20 +18,19 @@
 
 Most software makes you stop and start over every time you change how you work. You type in one box, talk in another, paste screenshots into a third, and rebuild your context whenever you bring in a friend or switch AIs.
 
-**xdive** keeps what you are doing open and moving with you. Hold your talk keys, circle anything on your screen, and say what you want. Switch from speaking to typing in the same thought, wave your pointer to call an AI over, invite friends from any device so everyone brings their own cursor and drawing layer, or change course halfway through without throwing away what you already started.
+**xdive** keeps what you are doing open and moving with you. Hold your talk keys, circle anything on your screen, and say what you want. Switch from speaking to typing in the same thought, wave your pointer to call an AI over, invite friends from any device so everyone brings their own cursor and drawing layer, or change your mind halfway without starting over.
 
 - **Circle, speak, and type in one thought.** Hold your talk keys, circle what you mean on screen, and talk or type into the same message so your AI sees the exact thing you pointed at instead of guessing.
 - **Bring any AI you already use.** Connect Claude Code, Codex, Antigravity, Gemini, Cursor, OpenCode, Pi, Hermes, local models, or any MCP client with one command (`xdive-daemon mcp`), with zero vendor lock-in and no required local model server.
-- **Invite friends into the same space.** Friends open your link from iPhone, Android, Windows, Mac, Linux, or any browser with nothing to install, bringing their own cursor, live voice, and toggleable drawing layer without stealing your mouse.
+- **Invite friends from any device.** Friends open your link from iPhone, Android, Windows, Mac, Linux, or any browser with nothing to install, bringing their own cursor, live voice, and toggleable drawing layer without stealing your mouse.
 - **Fast and local first.** Screen capture, voice routing, spatial layers, permissions, and double-Escape emergency stop stay on your device through a native compiled Rust daemon (`xdive-daemon`: `8.3 ms` cold boot, `82 µs` p50).
 
 ---
 
-## Free Open Source and Hosted Rooms
+## Free on GitHub vs. Hosted Rooms with ethös
 
-**xdive is free and open source under the MIT License.** Use it locally with any AI, draw and talk on your screen, play together, join any friend's room for free from any device, or run your own room relay server with zero dependency on our servers ([self-hosting guide](tools/share-live-screens-and-surfaces/deploy/README.md)).
-
-**Hosted global rooms via [ethös](https://ethos.house):** Opening remote rooms on our managed global relay server (`join.goxdive.com`) is included with an ethös membership so you get one-click hosting that punches through strict Wi-Fi and cellular firewalls with nothing to configure. Every friend you invite still joins your room completely free in their browser or app, with no account or membership required.
+- **Free on GitHub (MIT):** Download the full app for you, any AI, voice, drawing, games, and your own network or self-hosted relay server ([self-hosting guide](tools/share-live-screens-and-surfaces/deploy/README.md)). Joining someone else's room is always free. The free GitHub download does not include free access to our hosted relay server (`join.goxdive.com`).
+- **Host on our server with [ethös](https://ethos.house):** Paying ethös members host one-click encrypted rooms from anywhere on `join.goxdive.com` (punching through strict Wi-Fi and cellular firewalls with nothing to set up), and every non-member friend they invite joins free in their browser with nothing to install.
 
 ---
 
