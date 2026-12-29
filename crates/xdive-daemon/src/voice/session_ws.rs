@@ -1551,7 +1551,8 @@ fn follow_the_person(
         audio_cap.tells_speech_by(state.voice_runtime().silero_model());
         send_envelope(tx, "audio.mode.updated", Some(&sess.session_id), started, json!({ "mode": audio_cap.capture_mode(), "ready": true }));
     }
-    if was_away || state.tts_echo().is_playing_or_grace() {
+    let is_loading = !hands.ready && hands.opened.elapsed() < LOADS_AT_MOST;
+    if was_away || is_loading || state.tts_echo().is_playing_or_grace() {
         hands.quiet = hands.looked;
     }
     if audio_cap.is_active() {
@@ -1574,6 +1575,8 @@ fn follow_the_person(
     send_envelope(tx, "live.state", Some(&sess.session_id), started, json!({ "on": false, "reason": "quiet" }));
 }
 
+/// Nobody can be heard while what hears them is still loading, so that isn't quiet. After this long it won't come any more, and the microphone closes.
+const LOADS_AT_MOST: Duration = Duration::from_secs(600);
 /// Until what somebody has just said is in words and with whoever it is for.
 const ON_ITS_WAY: Duration = Duration::from_secs(4);
 /// Nobody says one thing for longer than this without a pause. A film does.
@@ -6400,6 +6403,31 @@ mod tests {
         talk.state.voice_runtime().stt_registry().set_ready(true);
         talk.hears(100, 0.0);
         assert_eq!(talk.sent("audio.mode.updated"), told(true));
+    }
+
+    /// On a busy Mac loading took two minutes, and the microphone closed after one: nobody could have been heard yet.
+    #[test]
+    fn the_quiet_counts_from_when_it_can_hear_them() {
+        let mut talk = Talk::new("Is it done?");
+        let emma = talk.comes("Emma", "turn");
+        talk.chooses(&[&emma]);
+        talk.state.voice_runtime().stt_registry().set_ready(false);
+        talk.wants("live");
+        let quiet_for = |talk: &mut Talk, seconds: u64| {
+            let (hands, ago) = (talk.sess.hands_free.as_mut().unwrap(), Duration::from_secs(seconds));
+            (hands.quiet, hands.opened, hands.heard) = (hands.quiet - ago, hands.opened - ago, hands.heard - ago);
+            talk.state.room().was_all_earlier(ago);
+            talk.hears(20, 0.0);
+            talk.sent("live.state")
+        };
+        assert!(quiet_for(&mut talk, 200).is_empty(), "it is still loading");
+        talk.state.voice_runtime().stt_registry().set_ready(true);
+        assert!(quiet_for(&mut talk, 50).is_empty(), "they have a whole minute from now on");
+        assert_eq!(quiet_for(&mut talk, 61), [json!({ "on": false, "reason": "quiet" })]);
+        // What never gets ready doesn't keep a microphone open for good.
+        talk.state.voice_runtime().stt_registry().set_ready(false);
+        talk.wants("live");
+        assert_eq!(quiet_for(&mut talk, 601), [json!({ "on": false, "reason": "quiet" })]);
     }
 
     #[test]
