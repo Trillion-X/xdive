@@ -436,10 +436,11 @@ struct EveryScreenPictures {
                 .frame(width: 560, height: 220).background(desk)
             }
         }
-        // Who hears you while the microphone is open, and that nobody does while you draw with it closed.
+        // Who hears you while drawing (pen out), and that nobody does while it is closed.
         for (name, who, words, isOpen) in [("one", [Self.ada], "Ada hears you", true), ("two", [Self.ada, Self.theo], "Ada and Theo hear you", true), ("many", Self.eight, "8 AIs hear you", true),
                                            ("nobody-chosen", [], "Say a name", true), ("nobody", [], "Nobody hears you", false)] as [(String, [ActorSeen], String, Bool)] {
             let model = BuddyModel()
+            model.isPenOut = isOpen
             (model.hears, model.micLevel) = (BuddyModel.Hears(who: who.map(\.id), words: words, isOpen: isOpen), 0.5)
             try await draw("screen-overlay--hears-\(name)", .none, size: CGSize(width: 560, height: 220)) {
                 PillContent(model: model, time: BuddyModel.now).frame(width: 560, height: 220).background(desk)
@@ -451,6 +452,7 @@ struct EveryScreenPictures {
             ("kept-out-long", nil, true), ("kept-out-nobody", nil, false),
         ] as [(String, Bool?, Bool)] {
             let model = BuddyModel()
+            model.isPenOut = true
             model.micLevel = 0.5
             model.hears = picked ? .init(who: [Self.ada.id], words: "Ada hears you") : .init(words: "Say a name")
             if let sure {
@@ -470,6 +472,7 @@ struct EveryScreenPictures {
         }
         for (name, happens) in [("asks", { $0.requestConfirm(id: "c1", summary: "Send \"See you at six\" to Rosa", countdown: 20, who: "Theo") }), ("error", { $0.showError("The speaker is gone") })] as [(String, (BuddyModel) -> Void)] {
             let model = BuddyModel()
+            model.isPenOut = true
             (model.hears, model.micLevel) = (BuddyModel.Hears(who: [Self.ada.id], words: "Ada hears you"), 0.5)
             happens(model)
             model.advance(pointer: .zero)  // its clock runs
@@ -483,6 +486,87 @@ struct EveryScreenPictures {
                 try await draw("screen-overlay--hears-and-asks-kept-out", .none, size: size) {
                     OverlayRootView(model: model, displayID: model.hearsDisplay, origin: .zero, size: size).background(desk)
                 }
+            }
+        }
+        // Notices and multiple hearers on their own cursor cards, and "Nobody hears you" at the pill's place.
+        do {
+            let shotSize = CGSize(width: 640, height: 260)
+            let bounds = CGRect(origin: .zero, size: shotSize)
+            let shotSuite = "ai.xdive.pictures.on-cursor.\(UUID().uuidString)"
+            let shotDefaults = try #require(UserDefaults(suiteName: shotSuite))
+            defer { shotDefaults.removePersistentDomain(forName: shotSuite) }
+            let shotScreen = CursorDesk.Screen(bounds: bounds, free: bounds)
+
+            let drew = ActorSeen(id: "drew", name: "Drew", voice: nil, working_on: "Working", speaking: false, provider: "anthropic", on_call: true, lifecycle: "active", sessionId: "chat-drew", atWork: true)
+            let noticeModel = BuddyModel(defaults: shotDefaults)
+            noticeModel.visible = false
+            let noticeCursors = LiveCursors(settings: CursorSettings(defaults: shotDefaults), see: nil)
+            noticeCursors.untouched = { 0 }
+            noticeCursors.know([drew], connected: [])
+            noticeCursors.saw(CursorDesk(screens: [shotScreen], windows: [.init(id: 1, pid: 10, owner: "Editor", frame: bounds)]), now: 1000)
+            noticeCursors.settings.change(CursorSettings.key(drew.lastingKey)) { $0.place = CGPoint(x: 90, y: 36) }
+            noticeCursors.hear([AIAtWork(id: "chat-drew", state: "working", kind: "code", say: "Working", since_ms: Date().timeIntervalSince1970 * 1000, windows: ["Editor"])], now: 1000)
+            let noticeOverlay = OverlayController(model: noticeModel, cursors: noticeCursors)
+            noticeOverlay.opensWindows = false
+            noticeModel.tell(
+                "Drew picked AmphionLive 1.0 to talk with you live.",
+                details: ["Drew picked AmphionLive 1.0 to talk with you live.", "Drew picked Pokka Mini to speak."],
+                id: "voice",
+                mark: "m1",
+                by: drew.id,
+                button: "Undo",
+                close: "Keep"
+            ) { _ in nil }
+            for i in 1 ... 30 {
+                noticeCursors.step(pointer: CGPoint(x: 10, y: 250), now: 1000 + Double(i) / 60)
+                noticeOverlay.syncHearsPlace()
+            }
+            if let drewCursor = noticeCursors.shown.first {
+                for isOpen in [false, true] {
+                    drewCursor.noticeDetailsOpen = isOpen
+                    try await draw("screen-overlay--on-the-cursor-notice-\(isOpen ? "open" : "closed")", .none, size: shotSize) {
+                        OverlayRootView(model: noticeModel, cursors: noticeCursors, marks: noticeOverlay.marks, hand: noticeOverlay.hand,
+                                        hoverGlanceState: noticeOverlay.actorHoverGlance.state, displayID: noticeModel.cardDisplay,
+                                        origin: .zero, size: shotSize, visibleFrame: bounds).background(desk)
+                    }
+                }
+            }
+
+            var ada = Self.ada, theo = Self.theo
+            ada.sessionId = "chat-ada"
+            theo.sessionId = "chat-theo"
+            let hearModel = BuddyModel(defaults: shotDefaults)
+            hearModel.visible = false
+            hearModel.audioMeter.update(level: 0.62, bands: [0.24, 0.48, 0.72, 0.90, 0.82, 0.64, 0.86, 0.78, 0.56, 0.42, 0.30, 0.20])
+            let hearCursors = LiveCursors(settings: CursorSettings(defaults: shotDefaults), see: nil)
+            hearCursors.untouched = { 0 }
+            hearCursors.know([ada, theo], connected: [])
+            hearCursors.saw(CursorDesk(screens: [shotScreen], windows: [.init(id: 1, pid: 10, owner: "Editor", frame: bounds)]), now: 1000)
+            hearCursors.settings.change(CursorSettings.key(ada.lastingKey)) { $0.place = CGPoint(x: 64, y: 44) }
+            hearCursors.settings.change(CursorSettings.key(theo.lastingKey)) { $0.place = CGPoint(x: 64, y: 136) }
+            hearCursors.hear = [ada.id, theo.id]
+            hearCursors.hear([
+                AIAtWork(id: "chat-ada", state: "working", kind: "code", say: "Editing", since_ms: Date().timeIntervalSince1970 * 1000, windows: ["Editor"]),
+                AIAtWork(id: "chat-theo", state: "working", kind: "test", say: "Testing", since_ms: Date().timeIntervalSince1970 * 1000, windows: ["Editor"]),
+            ], now: 1000)
+            let hearOverlay = OverlayController(model: hearModel, cursors: hearCursors)
+            hearOverlay.opensWindows = false
+            hearModel.hears = .init(who: [ada.id, theo.id], words: "Ada and Theo hear you")
+            for i in 1 ... 30 {
+                hearCursors.step(pointer: CGPoint(x: 10, y: 250), now: 1000 + Double(i) / 60)
+                hearOverlay.syncHearsPlace()
+            }
+            try await draw("screen-overlay--on-the-cursor-two-hearers", .none, size: shotSize) {
+                OverlayRootView(model: hearModel, cursors: hearCursors, marks: hearOverlay.marks, hand: hearOverlay.hand,
+                                hoverGlanceState: hearOverlay.actorHoverGlance.state, displayID: hearModel.hearsDisplay,
+                                origin: .zero, size: shotSize, visibleFrame: bounds).background(desk)
+            }
+
+            let nobodyModel = BuddyModel(defaults: shotDefaults)
+            nobodyModel.visible = false
+            nobodyModel.hears = .init(words: "Nobody hears you", isOpen: false)
+            try await draw("screen-overlay--on-the-cursor-nobody-hears", .none, size: shotSize) {
+                OverlayRootView(model: nobodyModel, displayID: nobodyModel.hearsDisplay, origin: .zero, size: shotSize, visibleFrame: bounds).background(desk)
             }
         }
         // The two cards that wait for the person's press, above the pill.

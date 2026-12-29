@@ -94,12 +94,12 @@ import Testing
         #expect(places == [card] && !card.intersects(bar) && card.minY > 0, "\(places)")
     }
 
-    /// The microphone is open while somebody asks: who hears you stays, and the question stands above it, however long it is.
+    /// While a listening bar is up (a problem or while drawing), a question stands above it, however long it is.
     @Test func aQuestionStandsAboveWhoHearsYou() throws {
         for (draws, summary) in [(false, "Press \"Send\""), (true, String(repeating: "Send this long letter to everybody in the club. ", count: 6))] {
             let (model, _) = model()
             (model.visible, model.isPenOut) = (false, draws)
-            model.hears = .init(who: ["ada"], words: "Ada hears you")
+            model.hears = draws ? .init(who: ["ada"], words: "Ada hears you") : .init(words: "Not answering", reach: .noAnswer)
             model.requestConfirm(id: "c1", summary: summary, countdown: 20, who: "Kai")
             let end = Date() + 30
             var gap: CGFloat = -1
@@ -116,7 +116,7 @@ import Testing
     func cardsClearTheSpeakersWords(question: Bool, atTop: Bool) throws {
         let (model, _) = model()
         model.setFloatingPillOffset(CGSize(width: 0, height: atTop ? -900 : 0), persist: false)
-        model.hears = .init(words: "Say a name")
+        model.hears = .init(words: "Not answering", reach: .noAnswer)
         model.spoken = .init(keptOut: "Could you find the last train that leaves after the concert?", from: nil)
         if question { model.requestConfirm(id: "send", summary: "Press Send", countdown: 20) }
         else { model.tell("Input is blocked.", button: "Allow") {} }

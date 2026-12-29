@@ -310,7 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening, state.$voiceGateNotice)
-            .combineLatest(state.$pendingDecisions, state.$heardVoiceActive)
+            .combineLatest(state.$pendingDecisions, state.$heardVoiceActive, state.$isHeardInRoom)
             .combineLatest(state.$activeSpeakerName, state.$activeSpeakerVerified, state.$listeningOff)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
@@ -1389,7 +1389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if state.status == .connected {
             let liveStatus: String = {
                 if state.listeningOff { return "Listening paused" }
-                if state.listening || state.live { return "Live voice active" }
+                if state.listening || state.live || state.isHeardInRoom { return "Live voice active" }
                 return "Ready"
             }()
             b.toolTip = "xdive · \(liveStatus)\(speakerSuffix)"

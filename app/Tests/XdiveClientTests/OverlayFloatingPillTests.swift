@@ -237,10 +237,10 @@ import XdiveCore
         model.visible = true
         model.set(state: .listening)
 
-        // Only the compact pill (about 130 pt), never a row of AIs beside it.
+        // Only the compact pill (with the word Stop), never a row of AIs beside it.
         let host = NSHostingController(rootView: PillContent(model: model, time: 0))
         let pillSize = host.sizeThatFits(in: CGSize(width: 800, height: 80))
-        #expect(pillSize.width > 90 && pillSize.width < 180,
+        #expect(pillSize.width > 90 && pillSize.width < 210,
                 "the listening pill must stay compact, got width \(pillSize.width)")
         #expect(pillSize.height <= 36)
     }
@@ -253,14 +253,28 @@ import XdiveCore
         #expect(!model.showsPill || model.visible)
         model.visible = false
         #expect(!model.showsPill)
-        for hears in [BuddyModel.Hears(who: ["ada"], words: "Ada hears you"), .init(who: ["ada", "kai", "juno"], words: "3 AIs hear you"),
-                      .init(words: "Say a name"), .init(words: "Nobody hears you", isOpen: false)] {
+        // Without the pen, non-problem states do not make a bar.
+        for quiet in [BuddyModel.Hears(who: ["ada"], words: "Ada hears you"), .init(who: ["ada", "kai", "juno"], words: "3 AIs hear you"),
+                      .init(words: "Say a name"), .init(words: "xDive hears you"), .init(words: "One moment…"), .init(words: "The room hears you")] {
+            model.hears = quiet
+            #expect(!model.showsPill, "\(quiet.words) must not show a bar")
+        }
+        // Problems stay at the pill's place, and drawing keeps the bar for every state.
+        for hears in [BuddyModel.Hears(words: "Nobody hears you", isOpen: false), .init(words: "Not answering", reach: .noAnswer)] {
             model.hears = hears
             #expect(model.showsPill, "also while everything else is hidden")
             let size = NSHostingController(rootView: PillContent(model: model, time: 0)).sizeThatFits(in: CGSize(width: 800, height: 80))
             #expect(size.height == 36 && size.width > 150 && size.width < 360, "\(hears.words) takes \(size)")
         }
-        // Whatever else there is to say, it stays: the microphone is open.
+        model.isPenOut = true
+        for hears in [BuddyModel.Hears(who: ["ada"], words: "Ada hears you"), .init(who: ["ada", "kai", "juno"], words: "3 AIs hear you"),
+                      .init(words: "Say a name"), .init(words: "Nobody hears you", isOpen: false)] {
+            model.hears = hears
+            #expect(model.showsPill, "drawing keeps the bar")
+            let size = NSHostingController(rootView: PillContent(model: model, time: 0)).sizeThatFits(in: CGSize(width: 800, height: 80))
+            #expect(size.height == 36 && size.width > 150 && size.width < 360, "\(hears.words) takes \(size)")
+        }
+        // Whatever else there is to say, it stays while the bar is up.
         model.showError("The speaker is gone")
         #expect(NSHostingController(rootView: PillContent(model: model, time: 0)).sizeThatFits(in: CGSize(width: 800, height: 80)).height == 36)
         model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20)

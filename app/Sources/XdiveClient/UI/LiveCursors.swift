@@ -118,10 +118,28 @@ public final class LiveCursor: ObservableObject, Identifiable {
     /// How far it stands above its usual place, and sideways so the card stays on screen at every edge.
     @Published public fileprivate(set) var up = 0.0
     @Published public fileprivate(set) var over = 0.0
+    public struct NoticeFrames: Equatable {
+        public var details: CGRect = .zero
+        public var close: CGRect = .zero
+        public var button: CGRect = .zero
+
+        public init(details: CGRect = .zero, close: CGRect = .zero, button: CGRect = .zero) {
+            self.details = details
+            self.close = close
+            self.button = button
+        }
+    }
+
+    public enum NoticeHit: Equatable, Sendable { case details, close, button }
+
     @Published public internal(set) var isHearing = false
+    @Published public internal(set) var hasNotice = false
+    @Published public var noticeDetailsOpen = false
     @Published fileprivate(set) var offersQuiet = false
     @Published fileprivate(set) var quiet = false
     var hearsActionInCard: CGRect?
+    public var noticeFramesInCard = NoticeFrames()
+    fileprivate var noticeIdentity: String?
 
     /// Stop or Talk button on this cursor when it carries the listening strip.
     var hearsActionFrame: CGRect? {
@@ -129,7 +147,29 @@ public final class LiveCursor: ObservableObject, Identifiable {
         let card = cardFrame(MacLook.current.rows())
         guard !card.isNull else { return nil }
         if let local = hearsActionInCard { return local.offsetBy(dx: card.minX, dy: card.minY) }
-        return CGRect(x: card.maxX - 30, y: card.minY + 3, width: 24, height: 24)
+        return CGRect(x: card.maxX - 52, y: card.minY + 3, width: 46, height: 24)
+    }
+
+    /// One interactive control of a notice standing on this cursor's card, in global screen points.
+    public func noticeFrame(_ part: NoticeHit) -> CGRect? {
+        guard hasNotice else { return nil }
+        let card = cardFrame(MacLook.current.rows())
+        guard !card.isNull else { return nil }
+        let local: CGRect = switch part {
+        case .details: noticeFramesInCard.details
+        case .close: noticeFramesInCard.close
+        case .button: noticeFramesInCard.button
+        }
+        guard !local.isEmpty else { return nil }
+        return local.offsetBy(dx: card.minX, dy: card.minY)
+    }
+
+    func noticeHit(at point: CGPoint) -> NoticeHit? {
+        guard hasNotice else { return nil }
+        for part in [NoticeHit.button, .close, .details] {
+            if noticeFrame(part)?.contains(point) == true { return part }
+        }
+        return nil
     }
 
     var pointerFrame: CGRect {
@@ -232,14 +272,14 @@ public final class LiveCursor: ObservableObject, Identifiable {
     }
 
     func staysOnTheScreen(_ look: CursorLook) {
-        guard open && (says != nil || isHearing), let screen else {
+        guard open && (says != nil || isHearing || hasNotice), let screen else {
             set(\.up, 0)
             set(\.over, 0)
             return
         }
         let inset = look.place.outside
         let sized = look.sized(size)
-        let measured = cardSize == .zero ? CGSize(width: isHearing ? HearingBar.cursorWidth : sized.card.height, height: sized.card.height) : cardSize
+        let measured = cardSize == .zero ? CGSize(width: isHearing ? HearingBar.cursorWidth : hasNotice ? sized.card.maxWidth : sized.card.height, height: sized.card.height) : cardSize
         let base = sized.card(of: measured, onLeft: onLeft, hasArrow: parts.contains(.arrow)).offsetBy(dx: place.tip.x, dy: place.tip.y)
         let lift = max(0, Double(base.maxY) + inset - Double(screen.maxY))
         let clampedUp = min(lift, max(0, Double(base.minY) - (Double(screen.minY) + inset)))
@@ -277,7 +317,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
             work = row.say
         }
         let isNew = said != word || now - wordSince < seconds.word || says != nil
-        set(\.open, isHearing || parts.contains(.words) || resting || parts.contains(.news) && (held || isNew || status == .speaking || status == .needsYou))
+        set(\.open, isHearing || hasNotice || parts.contains(.words) || resting || parts.contains(.news) && (held || isNew || status == .speaking || status == .needsYou))
         set(\.awake, isSeen && (resting || isNew || status == .speaking || status == .needsYou && now - wordSince < seconds.toYou))
         set(\.past, resting || parts.contains(.past) ? before.map { "\($0.word) · \(Self.ago(now - $0.until))" } : [])
         return isElse
@@ -418,12 +458,43 @@ public final class LiveCursors: ObservableObject {
     /// hidden by itself stays away.
     public var hear: [String] = [] { didSet { if hear != oldValue { nextArrange = 0 } } }
     private var hearing: Set<String> = []
-    /// The one visible cursor currently carrying the listening strip (synced from `OverlayController`).
-    public var hearingCursorID: String? { didSet { if hearingCursorID != oldValue { nextArrange = 0 } } }
+    /// Visible cursors currently carrying the listening strip (synced from `OverlayController`).
+    public var hearingCursorIDs: Set<String> = [] {
+        didSet {
+            guard hearingCursorIDs != oldValue else { return }
+            for cursor in shown {
+                let on = hearingCursorIDs.contains(cursor.id)
+                cursor.set(\.isHearing, on)
+                if !on { cursor.hearsActionInCard = nil }
+            }
+            nextArrange = 0
+        }
+    }
+    /// The visible cursor currently carrying the front notice (synced from `OverlayController`).
+    public private(set) var noticeCursorID: String?
+    private(set) var noticeIdentity: String?
     /// Optional visibility predicate (e.g. another desktop / hidden screen in tests).
     public var isScreenVisible: ((CGRect) -> Bool)?
-    /// Pressed Stop or Talk on the hearing cursor's strip.
+    /// Pressed Stop or Talk on a hearing cursor's strip.
     public var onHearsAction: (() -> Void)?
+    /// Pressed a notice button on a cursor card (`true` = primary button, `false` = close button).
+    public var onNoticeAction: ((Bool) -> Void)?
+
+    func setNotice(cursorID: String?, identity: String?) {
+        guard noticeCursorID != cursorID || noticeIdentity != identity else { return }
+        noticeCursorID = cursorID
+        noticeIdentity = identity
+        for cursor in shown {
+            let on = cursor.id == cursorID
+            cursor.set(\.hasNotice, on)
+            if !on || cursor.noticeIdentity != identity {
+                cursor.noticeFramesInCard = .init()
+                cursor.set(\.noticeDetailsOpen, false)
+            }
+            cursor.noticeIdentity = on ? identity : nil
+        }
+        nextArrange = 0
+    }
     /// Who looks at something with you, and where it stands for that. Without a place it waits for one.
     private var withYou: (id: String, at: CGPoint?)?
     /// Who turns their head when, and which way.
@@ -661,7 +732,7 @@ public final class LiveCursors: ObservableObject {
     /// That colour, as a web page or a friend's computer reads it.
     public func hex(of by: String) -> String { hexes[look(of: by).colour] }
 
-    func goes(_ cursor: LiveCursor, by: String) -> Bool { cursor.id == by || cursor.whose == nil && cursor.actor.goes(by: by) }
+    public func goes(_ cursor: LiveCursor, by: String) -> Bool { cursor.id == by || cursor.whose == nil && cursor.actor.goes(by: by) }
 
     /// Plays a motion on somebody's cursor once: what a moment, or somebody who chooses a motion, asks for.
     public func play(_ motion: String, on who: String, as what: String? = nil) {
@@ -782,6 +853,10 @@ public final class LiveCursors: ObservableObject {
         case .cursor(let cursor):
             if cursor.quietFrame?.contains(pointer) == true { toggleVoice(cursor) }
             else if cursor.hearsActionFrame?.contains(pointer) == true { onHearsAction?() }
+            else if let hit = cursor.noticeHit(at: pointer) {
+                if hit == .details { cursor.noticeDetailsOpen.toggle() }
+                else { onNoticeAction?(hit == .button) }
+            }
             else { grabbed = (cursor.id, pointer, cursor.place.tip, false) }
         case .visitor(let cursor): onTouch?(cursor, .write)
         case nil: break
@@ -929,8 +1004,8 @@ public final class LiveCursors: ObservableObject {
             return cursor
         }
         next += shown.filter { answer.spots[$0.id] == nil && isStillLeaving($0, now: now) }
-        // Who says something, hears you, or is rested on stands in front of the others.
-        func isInFront(_ cursor: LiveCursor) -> Bool { cursor.says != nil || cursor.isHearing || cursor.id == resting }
+        // Who says something, hears you, carries a notice, or is rested on stands in front of the others.
+        func isInFront(_ cursor: LiveCursor) -> Bool { cursor.says != nil || cursor.isHearing || cursor.hasNotice || cursor.id == resting }
         next = next.filter { !isInFront($0) } + next.filter(isInFront)
         spots = answer.spots
         if next.map(\.id) != shown.map(\.id) { shown = next }
@@ -972,9 +1047,22 @@ public final class LiveCursors: ObservableObject {
         cursor.set(\.acting, targets[cursor.id] != nil)
         cursor.set(\.here, cursor.acting || cursor.screen != nil)
         cursor.set(\.actor, one.actor)
-        cursor.set(\.isHearing, cursor.id == hearingCursorID)
-        if cursor.isHearing, let screen = cursor.screen {
-            let sized = look.sized(cursor.size), width = max(cursor.cardSize.width, HearingBar.cursorWidth)
+        let isHearing = hearingCursorIDs.contains(cursor.id)
+        let hasNotice = cursor.id == noticeCursorID
+        cursor.set(\.isHearing, isHearing)
+        cursor.set(\.hasNotice, hasNotice)
+        if !isHearing { cursor.hearsActionInCard = nil }
+        if !hasNotice {
+            cursor.noticeFramesInCard = .init()
+            cursor.set(\.noticeDetailsOpen, false)
+            cursor.noticeIdentity = nil
+        } else if cursor.noticeIdentity != noticeIdentity {
+            cursor.noticeFramesInCard = .init()
+            cursor.set(\.noticeDetailsOpen, false)
+            cursor.noticeIdentity = noticeIdentity
+        }
+        if isHearing || hasNotice, let screen = cursor.screen {
+            let sized = look.sized(cursor.size), width = max(cursor.cardSize.width, isHearing ? HearingBar.cursorWidth : sized.card.maxWidth)
             let right = sized.card(of: CGSize(width: width, height: sized.card.height), onLeft: false, hasArrow: cursor.parts.contains(.arrow)).offsetBy(dx: cursor.place.tip.x, dy: cursor.place.tip.y)
             let left = sized.card(of: CGSize(width: width, height: sized.card.height), onLeft: true, hasArrow: cursor.parts.contains(.arrow)).offsetBy(dx: cursor.place.tip.x, dy: cursor.place.tip.y)
             if right.maxX + look.place.outside > screen.maxX && left.minX - look.place.outside >= screen.minX {
@@ -1311,7 +1399,7 @@ public final class LiveCursors: ObservableObject {
         }
         if let under, isForTheApp(under) { pointerOn?.since = now }
         reached = under.flatMap { ($0.id == reached || isStill) && stops(on: $0, now: now) ? $0.id : nil }
-        let rests = under.flatMap { $0.id == resting || $0.quietFrame?.contains(pointer) == true || $0.hearsActionFrame?.contains(pointer) == true || opens($0, now: now) ? $0.id : nil }
+        let rests = under.flatMap { $0.id == resting || $0.quietFrame?.contains(pointer) == true || $0.hearsActionFrame?.contains(pointer) == true || $0.noticeHit(at: pointer) != nil || opens($0, now: now) ? $0.id : nil }
         guard rests != resting else { return }
         resting = rests
         arrange(now: now)

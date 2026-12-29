@@ -633,7 +633,7 @@ struct OverlayRootView: View {
                 GazeCursorOverlayLeaf(gaze: model.gazeCursor, origin: origin, size: size)
             }
 
-            if displayID == model.cardDisplay, model.confirm != nil && !model.isAskedOnStage || model.notice != nil {
+            if displayID == model.cardDisplay, model.showsMiddleCard {
                 card(time: pose.time)
                     .background(GeometryReader { Color.clear.preference(key: CardFrameKey.self, value: $0.frame(in: .named("overlay"))) })
                     .position(x: visibleFrame.midX, y: cardCenterY(above: hasPill && model.showsPill && !showOrb ? pillPos : nil))
@@ -674,6 +674,11 @@ struct OverlayRootView: View {
             if !frame.isNull, abs(cardHeight - frame.height) > 0.5 { cardHeight = frame.height }
             model.cardRect = frame.isNull ? nil : frame.offsetBy(dx: origin.x, dy: origin.y)
         }
+        .onChange(of: model.showsMiddleCard) { _, shows in
+            if !shows, displayID == model.cardDisplay {
+                model.cardRect = nil
+            }
+        }
         .onChange(of: model.showsPill) { _, visible in
             if !visible {
                 model.setPillRect(nil, for: displayID)
@@ -699,7 +704,7 @@ struct OverlayRootView: View {
             ConfirmPill(c, remaining: c.remaining(at: time),
                         onApprove: { model.answerConfirm(true, source: $0, to: c.id) }, onCancel: { model.answerConfirm(false, to: c.id) })
                 .id(c.id)  // a press that began on another question says nothing to this one
-        } else if let notice = model.notice {
+        } else if model.confirm == nil, let notice = model.notice, model.noticeCursorID == nil {
             NoticePill(notice: notice, maxWidth: max(160, min(520, visibleFrame.width - 240))) {
                 model.answerNotice($0, to: notice.id, mark: notice.mark)
             }
@@ -967,7 +972,19 @@ public final class OverlayController {
             guard let model, let hears = model.hears else { return }
             if hears.isOpen { model.onHangUp?() } else { model.onTalk?() }
         }
-        hearsPlaceWatch = Publishers.Merge4(model.$hears.map { _ in }, model.$isPenOut.map { _ in }, cursors.$shown.map { _ in }, cursors.$away.map { _ in })
+        cursors.onNoticeAction = { [weak model] pressed in
+            guard let model, let notice = model.notice else { return }
+            model.answerNotice(pressed, to: notice.id, mark: notice.mark)
+        }
+        hearsPlaceWatch = Publishers.MergeMany(
+            model.$hears.map { _ in () }.eraseToAnyPublisher(),
+            model.$notices.map { _ in () }.eraseToAnyPublisher(),
+            model.$confirm.map { _ in () }.eraseToAnyPublisher(),
+            model.$isAskedOnStage.map { _ in () }.eraseToAnyPublisher(),
+            model.$isPenOut.map { _ in () }.eraseToAnyPublisher(),
+            cursors.$shown.map { _ in () }.eraseToAnyPublisher(),
+            cursors.$away.map { _ in () }.eraseToAnyPublisher()
+        )
             .receive(on: DispatchQueue.main).sink { [weak self] in MainActor.assumeIsolated { self?.syncHearsPlace() } }
         marks.lead = { [cursors] in cursors.lead($0, to: $1) }
         marks.pen = { [cursors] in cursors.pen($0, at: $1) }
@@ -1271,22 +1288,49 @@ public final class OverlayController {
     /// You are in the middle of a word.
     private static var isTyping: Bool { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 1.5 }
 
-    /// Picks the one place for the listening piece: on the sole listener's visible cursor, or at the pill's place.
+    /// Picks where listening strips and the front notice live: on visible cursors when possible, otherwise at the pill or middle card.
     @MainActor public func syncHearsPlace() {
-        let next = visibleHearingCursor()?.id
-        if cursors.hearingCursorID != next { cursors.hearingCursorID = next }
-        if model.hearsCursorID != next { model.hearsCursorID = next }
+        let nextHears = visibleHearingCursors().map(\.id)
+        let nextHearSet = Set(nextHears)
+        if cursors.hearingCursorIDs != nextHearSet { cursors.hearingCursorIDs = nextHearSet }
+        if model.hearsCursorIDs != nextHears { model.hearsCursorIDs = nextHears }
+        let nextNotice = visibleNoticeCursor()
+        let nextNoticeID = nextNotice?.id
+        let nextNoticeIdentity = nextNotice != nil ? model.notice?.identity : nil
+        cursors.setNotice(cursorID: nextNoticeID, identity: nextNoticeIdentity)
+        if model.noticeCursorID != nextNoticeID { model.noticeCursorID = nextNoticeID }
+        if !model.showsMiddleCard && model.cardRect != nil { model.cardRect = nil }
+        if !model.showsPill && model.pillRect != nil { model.clearPillRects() }
     }
 
-    @MainActor private func visibleHearingCursor() -> LiveCursor? {
-        guard let hears = model.hears, !model.isPenOut, cursors.hear.count == 1, hears.who == cursors.hear,
-              let cursor = cursors.shown.first(where: { cursors.goes($0, by: hears.who[0]) }),
-              cursor.here, !cursor.isLeaving, let screen = cursor.screen, screen.contains(cursor.place.tip),
-              cursors.away != screen, cursors.isScreenVisible?(screen) != false else { return nil }
+    @MainActor private func isCursorVisible(_ cursor: LiveCursor) -> Bool {
+        guard cursor.here, !cursor.isLeaving, let screen = cursor.screen, screen.contains(cursor.place.tip),
+              cursors.away != screen, cursors.isScreenVisible?(screen) != false else { return false }
         if !panels.isEmpty {
             guard let panel = cursorWindow(cursor.place.tip) as? OverlayPanel,
-                  !AIDesktops.shared.all.contains(where: { $0.displayID == panel.displayID }) else { return nil }
+                  !AIDesktops.shared.all.contains(where: { $0.displayID == panel.displayID }) else { return false }
         }
+        return true
+    }
+
+    @MainActor private func visibleHearingCursors() -> [LiveCursor] {
+        guard let hears = model.hears, !model.isPenOut,
+              (1 ... 3).contains(hears.who.count), hears.who == cursors.hear else { return [] }
+        var out: [LiveCursor] = []
+        for id in hears.who {
+            guard let cursor = cursors.shown.first(where: { cursors.goes($0, by: id) }),
+                  !out.contains(where: { $0.id == cursor.id }),
+                  isCursorVisible(cursor) else { continue }
+            out.append(cursor)
+        }
+        return out.count <= 3 ? out : []
+    }
+
+    @MainActor private func visibleNoticeCursor() -> LiveCursor? {
+        guard model.confirm == nil, !model.isPenOut,
+              let by = model.notice?.by, !by.isEmpty,
+              let cursor = cursors.shown.first(where: { cursors.goes($0, by: by) }),
+              isCursorVisible(cursor) else { return nil }
         return cursor
     }
 

@@ -516,13 +516,46 @@ final class AppState: ObservableObject {
     private static let modeHeldNoticeID = "mode-held"
     private static let modeHeldNoticeText = "Your AIs can't click or type right now."
     /// An AI was held back by Preview or Guide. The person hears it once, until they pick another mode.
-    func modeHeld() {
+    @MainActor func modeHeld(by actor: String? = nil) {
         guard !mode.postsInput, !defaults.bool(forKey: Self.toldModeIsHeldKey) else { return }
         defaults.set(true, forKey: Self.toldModeIsHeldKey)
-        overlay.model.tell(Self.modeHeldNoticeText, id: Self.modeHeldNoticeID, button: "Let them") { [weak self] in
+        let cleaned = actor?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = cleaned.flatMap { $0.isEmpty || $0.lowercased() == "xdive" ? nil : $0 }
+        let who = resolveNoticeActor(by: cleaned) ?? fallback
+        overlay.model.tell(Self.modeHeldNoticeText, id: Self.modeHeldNoticeID, by: who, button: "Let them") { [weak self] in
             guard let self, !pressedByAnAI() else { return }
             mode = .background
         }
+    }
+
+    /// Resolves one or more AI names (e.g. from `change.by`) to an AI here now; with several, picks the last one.
+    @MainActor func resolveNoticeActor(by raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let present = hereByKey.map(\.actor)
+        let pool = present.isEmpty ? actors : present
+        func match(_ candidate: String) -> ActorSeen? {
+            let wanted = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !wanted.isEmpty else { return nil }
+            let lower = wanted.lowercased()
+            let matches = pool.filter { actor in
+                actor.goes(by: wanted)
+                    || actor.id.lowercased() == lower
+                    || actor.name.lowercased() == lower
+                    || ActiveActors.shortName(for: actor.name).lowercased() == lower
+            }
+            return matches.first(where: { actor in overlay.cursors.shown.contains { overlay.cursors.goes($0, by: actor.id) } }) ?? matches.first
+        }
+        if let direct = match(raw) { return direct.id }
+        let pieces = raw
+            .replacingOccurrences(of: ", and ", with: "\n")
+            .replacingOccurrences(of: " and ", with: "\n")
+            .replacingOccurrences(of: ",", with: "\n")
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        for piece in pieces.reversed() {
+            if let found = match(piece) { return found.id }
+        }
+        return nil
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
@@ -799,11 +832,13 @@ final class AppState: ObservableObject {
             return
         }
         let mark = change.mark
+        let by = resolveNoticeActor(by: change.by)
         overlay.model.tell(
             change.text,
             details: change.details ?? [],
             id: Self.voiceChangeNoticeID,
             mark: mark,
+            by: by,
             button: "Undo",
             close: "Keep"
         ) { [weak self] takeBack in
@@ -1740,7 +1775,7 @@ final class AppState: ObservableObject {
 
     var menuBarActivity: MenuBarActivity {
         let effectiveLabel: BuddyState = status == .connected && !(listeningOff && label == .listening) ? label : .idle
-        return MenuBarActivity(label: effectiveLabel, microphoneOpen: listening || live)
+        return MenuBarActivity(label: effectiveLabel, microphoneOpen: listening || live || isHeardInRoom)
     }
 
     /// A capture change takes effect on a fresh session.
@@ -2516,7 +2551,7 @@ final class AppState: ObservableObject {
         s.staysListening = { [weak self] in self?.voiceCaptureMode == .turnTalk }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.watchLink = { [weak self] w in self?.watchLink(w) }
-        s.events.modeHeld = { [weak self] in self?.modeHeld() }
+        s.events.modeHeld = { [weak self] by in MainActor.assumeIsolated { self?.modeHeld(by: by) } }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
@@ -4141,8 +4176,8 @@ final class AppState: ObservableObject {
             if next?.isOpen != true { clearSpeech() }
             overlay.model.hears = next
         }
-        // Whoever they talk with stays where they can see them. With several, in a friend's room, or while drawing it stays at the pill.
-        overlay.cursors.hear = !isHeardInRoom && !overlay.model.isPenOut ? next.flatMap { $0.who.count == 1 ? $0.who : nil } ?? [] : []
+        // Up to 3 hearers stay where they can be seen; more than 3 or while drawing shows no cursor wave.
+        overlay.cursors.hear = !overlay.model.isPenOut ? next.flatMap { (1 ... 3).contains($0.who.count) ? $0.who : nil } ?? [] : []
         overlay.syncHearsPlace()
     }
 

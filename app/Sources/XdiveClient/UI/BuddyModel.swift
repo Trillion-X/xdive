@@ -218,13 +218,17 @@ public final class BuddyModel: ObservableObject {
     }
     /// The screen the person was on when it came.
     var hearsDisplay = CGMainDisplayID()
-    /// When the sole listener has a visible cursor on screen, the listening strip lives there and there is no pill.
-    @Published public internal(set) var hearsCursorID: String?
+    /// When up to 3 listeners have visible cursors on screen, each carries the listening strip.
+    @Published public internal(set) var hearsCursorIDs: [String] = []
     /// Their own press on the pill opens the microphone, or closes it.
     public var onTalk: (() -> Void)?
     public var onHangUp: (() -> Void)?
-    var showsHearsPill: Bool { hears != nil && hearsCursorID == nil }
-    var showsPill: Bool { hears != nil ? (hearsCursorID == nil || visible && state == .error && confirm == nil) : visible }
+    var showsHearsPill: Bool {
+        guard let hears else { return false }
+        if isPenOut { return true }
+        return hears.reach != .open && hearsCursorIDs.isEmpty
+    }
+    var showsPill: Bool { hears != nil ? (showsHearsPill || visible && state == .error && confirm == nil) : visible }
     /// Active turn ID mirrored from daemon stream (if any) so floating pill Stop cancels it cleanly.
     @Published public var coordinatorActiveTurnID: String? = nil
     /// Active speaker identity mirrored across all 6 surfaces (Menu Bar, Popover, Floating Pill, Settings, Desk).
@@ -240,6 +244,10 @@ public final class BuddyModel: ObservableObject {
     private var questions: [Confirm] = []
     @Published var notices: [PersonNotice] = []
     public var notice: PersonNotice? { notices.first }
+    /// When whoever caused the front notice has a visible cursor on screen, its card carries the notice.
+    @Published public internal(set) var noticeCursorID: String?
+    /// A question comes before a notice; a notice on a cursor is not drawn in the middle.
+    var showsMiddleCard: Bool { confirm != nil && !isAskedOnStage || confirm == nil && notice != nil && noticeCursorID == nil }
     /// A question or a notice stands on the screen the person was on when it came, with the orb on or off. The view sets
     /// where (global): it takes clicks there.
     @Published var cardDisplay = CGMainDisplayID()
@@ -396,6 +404,11 @@ public final class BuddyModel: ObservableObject {
             pillRectsByDisplay.removeValue(forKey: displayID)
         }
         pillRect = pillRectsByDisplay.values.first
+    }
+
+    func clearPillRects() {
+        pillRectsByDisplay.removeAll()
+        pillRect = nil
     }
 
     public static var now: Double { CACurrentMediaTime() }

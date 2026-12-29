@@ -298,17 +298,17 @@ struct HearingBar: View {
     @ViewBuilder private var action: some View {
         Group {
             if hears.isOpen {
-                Button(action: onStop) { Self.stopGlyph(side: 24) }.buttonStyle(.plain).accessibilityLabel("Stop listening")
+                Button("Stop", action: onStop)
+                    .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+                    .fixedSize()
+                    .accessibilityLabel("Stop listening")
             } else {
-                Button("Talk", action: onTalk).buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+                Button("Talk", action: onTalk)
+                    .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+                    .fixedSize()
             }
         }
         .onGeometryChange(for: CGRect.self) { g in onCursor ? g.frame(in: .named("cursorCard")) : .zero } action: { if !$0.isEmpty { onActionFrame?($0) } }
-    }
-
-    static func stopGlyph(side: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(Theme.Palette.ink.opacity(0.85))
-            .frame(width: 6.5, height: 6.5).frame(width: side, height: side).contentShape(Rectangle())
     }
 
     @ViewBuilder static func speech(_ line: BuddyModel.Speech, inset: CGFloat = 0) -> some View {
@@ -366,7 +366,10 @@ public struct LabelPill: View {
                     Image(systemName: Self.pausedResumeSymbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.Palette.canopy).frame(width: 20, height: 20).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Resume talking")
             } else if state != .done && state != .error {
-                Button(action: onStop) { HearingBar.stopGlyph(side: 18) }.buttonStyle(.plain).accessibilityLabel("Stop task")
+                Button("Stop", action: onStop)
+                    .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+                    .fixedSize()
+                    .accessibilityLabel("Stop task")
             }
         }
         .padding(.leading, 10).padding(.trailing, state == .done || state == .error ? 10 : 5)
@@ -518,41 +521,9 @@ struct NoticePill: View {
         HStack(spacing: Theme.Space.s8) {
             XdiveSign(size: 20)
             CappedWidthLayout(maxWidth: maxWidth) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if notice.details.isEmpty { line } else {
-                        Button { isOpen.toggle() } label: {
-                            HStack(spacing: 6) {
-                                line
-                                Image(systemName: "chevron.down").font(Theme.Typography.callout).foregroundStyle(Theme.Palette.ink2)
-                                    .rotationEffect(.degrees(isOpen ? 180 : 0))
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint(isOpen ? "Hides what changed" : "Shows what changed")
-                        if isOpen {
-                            ForEach(notice.details, id: \.self) { detail in
-                                Text(verbatim: detail).font(Theme.Typography.callout).foregroundStyle(Theme.Palette.ink2)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                    if let problem = notice.problem {
-                        Text(verbatim: problem)
-                            .font(Theme.Typography.callout)
-                            .foregroundStyle(Theme.Palette.cutaway)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                NoticeText(text: notice.text, details: notice.details, problem: notice.problem, isOpen: $isOpen)
             }
-            Button(notice.close) { answer(false) }
-                .buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
-                .fixedSize()
-                .disabled(notice.busy)
-            Button(notice.button) { answer(true) }
-                .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
-                .fixedSize()
-                .disabled(notice.busy)
+            NoticeButtons(notice: notice, answer: answer)
         }
         .padding(.leading, 14)
         .padding(.trailing, 6)
@@ -562,13 +533,128 @@ struct NoticePill: View {
         .fixedSize()
         .accessibilityElement(children: .contain)
     }
+}
+
+/// The same notice when it stands on the cursor card of whoever caused it.
+struct CursorNotice: View {
+    let notice: PersonNotice
+    let actorName: String
+    @Binding var isOpen: Bool
+    let answer: (Bool) -> Void
+    var onFrames: ((LiveCursor.NoticeFrames) -> Void)? = nil
+
+    @State private var frames = LiveCursor.NoticeFrames()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            NoticeText(
+                text: notice.textOnCard(for: actorName),
+                details: notice.details,
+                problem: notice.problem,
+                isOpen: $isOpen,
+                onDetailsFrame: { update(\.details, $0) }
+            )
+            NoticeButtons(
+                notice: notice,
+                answer: answer,
+                onCloseFrame: { update(\.close, $0) },
+                onButtonFrame: { update(\.button, $0) }
+            )
+        }
+        .padding(.top, 4)
+        .onChange(of: notice.identity) { _, _ in
+            frames = .init()
+            onFrames?(frames)
+        }
+    }
+
+    private func update(_ path: WritableKeyPath<LiveCursor.NoticeFrames, CGRect>, _ rect: CGRect) {
+        guard frames[keyPath: path] != rect else { return }
+        frames[keyPath: path] = rect
+        onFrames?(frames)
+    }
+}
+
+private struct NoticeText: View {
+    let text: String
+    let details: [String]
+    let problem: String?
+    @Binding var isOpen: Bool
+    var onDetailsFrame: ((CGRect) -> Void)? = nil
+
+    var body: some View {
+        let tracksDetails = onDetailsFrame != nil
+        VStack(alignment: .leading, spacing: 2) {
+            if details.isEmpty {
+                line
+            } else {
+                Button { isOpen.toggle() } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        line
+                        Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                            .font(Theme.Typography.callout)
+                            .foregroundStyle(Theme.Palette.ink2)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(isOpen ? "Hides what changed" : "Shows what changed")
+                .onGeometryChange(for: CGRect.self) { g in tracksDetails ? g.frame(in: .named("cursorCard")) : .zero } action: {
+                    if !$0.isEmpty { onDetailsFrame?($0) }
+                }
+                if isOpen {
+                    ForEach(details, id: \.self) { detail in
+                        Text(verbatim: detail)
+                            .font(Theme.Typography.callout)
+                            .foregroundStyle(Theme.Palette.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            if let problem {
+                Text(verbatim: problem)
+                    .font(Theme.Typography.callout)
+                    .foregroundStyle(Theme.Palette.cutaway)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
 
     private var line: some View {
-        Text(verbatim: notice.text)
+        Text(verbatim: text)
             .font(Theme.Typography.label)
             .foregroundStyle(Theme.Palette.ink)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct NoticeButtons: View {
+    let notice: PersonNotice
+    let answer: (Bool) -> Void
+    var onCloseFrame: ((CGRect) -> Void)? = nil
+    var onButtonFrame: ((CGRect) -> Void)? = nil
+
+    var body: some View {
+        let tracksClose = onCloseFrame != nil
+        let tracksButton = onButtonFrame != nil
+        HStack(spacing: Theme.Space.s8) {
+            Button(notice.close) { answer(false) }
+                .buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
+                .fixedSize()
+                .disabled(notice.busy)
+                .onGeometryChange(for: CGRect.self) { g in tracksClose ? g.frame(in: .named("cursorCard")) : .zero } action: {
+                    if !$0.isEmpty { onCloseFrame?($0) }
+                }
+            Button(notice.button) { answer(true) }
+                .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+                .fixedSize()
+                .disabled(notice.busy)
+                .onGeometryChange(for: CGRect.self) { g in tracksButton ? g.frame(in: .named("cursorCard")) : .zero } action: {
+                    if !$0.isEmpty { onButtonFrame?($0) }
+                }
+        }
     }
 }
 

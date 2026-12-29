@@ -116,8 +116,8 @@ public struct SessionEvents {
     public var say: (String) -> Void = { _ in }
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
-    /// An AI was held back by the mode the person picked.
-    public var modeHeld: () -> Void = {}
+    /// An AI was held back by the mode the person picked (with the actor that tried, when known).
+    public var modeHeld: (String?) -> Void = { _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
@@ -193,6 +193,7 @@ public final class ClientSession {
 
     var queue: [WireCommand] = []
     var inFlight: WireCommand?
+    private var lastCommand: (by: String, at: Double)?
     /// Optional per-command AX post-action verification specs (`expected_text`, `expected_role`, `verify_timeout_ms`).
     public struct AXVerifyRequest: Equatable, Sendable {
         public let expectedText: String
@@ -1372,6 +1373,7 @@ public final class ClientSession {
                     return false
                 }
                 for cmd in fresh {
+                    if let by = cmd.by, !by.isEmpty { lastCommand = (by, clock.now()) }
                     if let req = verifyMap[cmd.cmd_id] {
                         pendingVerifications[cmd.cmd_id] = req
                     }
@@ -1440,7 +1442,9 @@ public final class ClientSession {
         case EventType.desktopRest:
             if let id = env.data["id"]?.string { rest(id) }
         case EventType.modeHeld:
-            events.modeHeld()
+            let recent = lastCommand.flatMap { clock.now() - $0.at < 5 ? $0.by : nil }
+            let by = env.data["by"]?.string ?? env.data["actor_id"]?.string ?? inFlight?.by ?? recent
+            events.modeHeld(by)
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:

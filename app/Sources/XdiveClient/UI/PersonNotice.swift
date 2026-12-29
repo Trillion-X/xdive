@@ -6,6 +6,8 @@ public struct PersonNotice: Equatable {
     public let text: String
     /// What it is made of, for whoever wants to know. It opens with a click on the line.
     public var details: [String] = []
+    /// Who caused it (an actor id), when known.
+    public var by: String? = nil
     public let button: String
     public let close: String
     public let mark: String?
@@ -15,23 +17,35 @@ public struct PersonNotice: Equatable {
     let handle: (Bool) -> Void
     let asyncHandle: (@MainActor (Bool) async -> String?)?
     var identity: String { "\(id)\0\(mark ?? "")" }
+
+    /// On that AI's own card its name is already there, so a leading "<Name> " drops unless it joins several names.
+    public func textOnCard(for actorName: String) -> String {
+        let prefix = actorName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prefix.isEmpty, text.hasPrefix(prefix) else { return text }
+        let rest = text.dropFirst(prefix.count)
+        guard rest.first == " " else { return text }
+        let trimmed = rest.dropFirst()
+        guard let first = trimmed.first, !trimmed.lowercased().hasPrefix("and ") else { return text }
+        return first.uppercased() + trimmed.dropFirst()
+    }
+
     public static func == (a: Self, b: Self) -> Bool {
-        a.id == b.id && a.text == b.text && a.details == b.details && a.button == b.button && a.close == b.close
+        a.id == b.id && a.text == b.text && a.details == b.details && a.by == b.by && a.button == b.button && a.close == b.close
             && a.mark == b.mark && a.problem == b.problem && a.busy == b.busy && a.shown == b.shown
     }
 }
 
 extension BuddyModel {
-    public func tell(_ text: String, id: String = UUID().uuidString, button: String, close: String = "Not now",
+    public func tell(_ text: String, id: String = UUID().uuidString, by: String? = nil, button: String, close: String = "Not now",
                      dismiss: @escaping () -> Void = {}, press: @escaping () -> Void) {
-        enqueueNotice(PersonNotice(id: id, text: text, button: button, close: close, mark: nil, problem: nil, busy: false, shown: clock(),
+        enqueueNotice(PersonNotice(id: id, text: text, by: by, button: button, close: close, mark: nil, problem: nil, busy: false, shown: clock(),
                                    handle: { $0 ? press() : dismiss() }, asyncHandle: nil))
     }
 
     /// A notice whose answer goes to the service: it stays until the service takes it, and shows any failure in plain words.
-    public func tell(_ text: String, details: [String] = [], id: String = UUID().uuidString, mark: String? = nil, button: String, close: String = "Not now",
+    public func tell(_ text: String, details: [String] = [], id: String = UUID().uuidString, mark: String? = nil, by: String? = nil, button: String, close: String = "Not now",
                      answer: @escaping @MainActor (Bool) async -> String?) {
-        enqueueNotice(PersonNotice(id: id, text: text, details: details, button: button, close: close, mark: mark, problem: nil, busy: false, shown: clock(),
+        enqueueNotice(PersonNotice(id: id, text: text, details: details, by: by, button: button, close: close, mark: mark, problem: nil, busy: false, shown: clock(),
                                    handle: { _ in }, asyncHandle: answer))
     }
 
@@ -39,7 +53,7 @@ extension BuddyModel {
         if let idx = notices.firstIndex(where: { $0.id == next.id }) {
             let existing = notices[idx]
             let same = existing.text == next.text && existing.mark == next.mark
-            notices[idx] = PersonNotice(id: next.id, text: next.text, details: next.details, button: next.button, close: next.close,
+            notices[idx] = PersonNotice(id: next.id, text: next.text, details: next.details, by: next.by, button: next.button, close: next.close,
                                         mark: next.mark,
                                         problem: same ? existing.problem : nil,
                                         busy: same ? existing.busy : false,
@@ -69,7 +83,7 @@ extension BuddyModel {
 
     private func showNextNotice() {
         guard let first = notices.first else { return }
-        notices[0] = PersonNotice(id: first.id, text: first.text, details: first.details, button: first.button, close: first.close,
+        notices[0] = PersonNotice(id: first.id, text: first.text, details: first.details, by: first.by, button: first.button, close: first.close,
                                   mark: first.mark, problem: first.problem, busy: first.busy, shown: clock(),
                                   handle: first.handle, asyncHandle: first.asyncHandle)
         cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()

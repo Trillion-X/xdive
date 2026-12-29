@@ -110,7 +110,7 @@ import Testing
         let ada = try #require(stage.adaCursor)
 
         #expect(ada.here && ada.isHearing && ada.open)
-        #expect(model.hearsCursorID == ada.id)
+        #expect(model.hearsCursorIDs == [ada.id])
         #expect(!model.showsHearsPill && !model.showsPill, "no floating pill while the hearing cursor is visible")
         #expect(model.hears?.onCursor == "Hears you")
 
@@ -144,7 +144,7 @@ import Testing
         state.showWhoHears()
         stage.step(0.2)
         #expect(model.hears?.isOpen == false && model.hears?.who == ["ada"])
-        #expect(model.hearsCursorID == ada.id && !model.showsPill)
+        #expect(model.hearsCursorIDs == [ada.id] && !model.showsPill)
         let talkRect = try #require(ada.hearsActionFrame)
         stage.pointer = CGPoint(x: talkRect.midX, y: talkRect.midY)
         stage.step(1.0 / 60)
@@ -152,62 +152,73 @@ import Testing
         #expect(state.live && stage.mic.isOpen)
     }
 
-    /// Point 2: When no single listener's cursor can be seen, the exact same piece stands at the pill's place. Never two pieces.
+    /// Point 2: Problems fall back to the pill when no cursor can carry them; several hearers (up to 3) ride on their own cursors, and drawing keeps the pill.
     @Test func point2_fallbackToPillWhenNoSingleListenerCursorCanBeSeen() throws {
         let stage = Stage()
         let state = stage.state, model = state.overlay.model, cursors = state.overlay.cursors
         let ada = try #require(stage.adaCursor)
-        #expect(model.hearsCursorID == ada.id && !model.showsHearsPill)
+        #expect(model.hearsCursorIDs == [ada.id] && !model.showsHearsPill)
 
-        // (a) Hidden individually -> falls back to pill, Stop still closes the open mic.
+        // (a) Hidden individually -> no bar while open, falls back to pill when not answering.
         cursors.settings.change(ada.key) { $0.show = CursorSettings.Show.none }
         stage.step(3.0)
-        #expect(model.hearsCursorID == nil && model.showsHearsPill && model.showsPill)
+        #expect(model.hearsCursorIDs.isEmpty && !model.showsHearsPill && !model.showsPill)
+        state.actors[0].canHear = false
+        state.showWhoHears()
+        #expect(model.hearsCursorIDs.isEmpty && model.showsHearsPill && model.showsPill)
+        state.actors[0].canHear = true
+        state.showWhoHears()
         cursors.settings.change(ada.key) { $0.show = nil }
         stage.step(0.4)
-        #expect(model.hearsCursorID == stage.adaCursor?.id && !model.showsHearsPill)
+        #expect(model.hearsCursorIDs == [stage.adaCursor?.id].compactMap { $0 } && !model.showsHearsPill)
 
-        // (b) On another desktop (occluded screen or stepped back) -> falls back to pill.
+        // (b) On another desktop (occluded screen or stepped back) -> no bar while open, falls back to pill on a problem.
         cursors.isScreenVisible = { _ in false }
         state.overlay.syncHearsPlace()
-        #expect(model.hearsCursorID == nil && model.showsHearsPill && model.showsPill)
+        #expect(model.hearsCursorIDs.isEmpty && !model.showsHearsPill && !model.showsPill)
+        state.actors[0].canHear = false
+        state.showWhoHears()
+        #expect(model.hearsCursorIDs.isEmpty && model.showsHearsPill && model.showsPill)
+        state.actors[0].canHear = true
+        state.showWhoHears()
         cursors.isScreenVisible = nil
         cursors.away = Self.screen.bounds
         state.overlay.syncHearsPlace()
-        #expect(model.hearsCursorID == nil && model.showsHearsPill && model.showsPill)
+        #expect(model.hearsCursorIDs.isEmpty && !model.showsHearsPill && !model.showsPill)
         cursors.away = nil
         stage.step(0.2)
-        #expect(model.hearsCursorID == stage.adaCursor?.id && !model.showsHearsPill)
+        #expect(model.hearsCursorIDs == [stage.adaCursor?.id].compactMap { $0 } && !model.showsHearsPill)
 
-        // (c) Several hear them -> falls back to pill.
+        // (c) Several hear them (up to 3) -> each visible cursor carries the wave, no bar.
         state.aiList.hears(["ai:ada", "ai:kai"])
         state.showWhoHears()
-        stage.step(0.2)
-        #expect(model.hearsCursorID == nil && model.showsHearsPill && model.hears?.words == "Ada and Kai hear you")
+        stage.step(0.5)
+        let kai = try #require(cursors.shown.first { cursors.goes($0, by: "kai") })
+        #expect(Set(model.hearsCursorIDs) == Set([stage.adaCursor?.id, kai.id].compactMap { $0 }) && !model.showsHearsPill && model.hears?.words == "Ada and Kai hear you")
         state.aiList.hears(["ai:ada"])
         state.showWhoHears()
         stage.step(0.2)
-        #expect(model.hearsCursorID == stage.adaCursor?.id && !model.showsHearsPill)
+        #expect(model.hearsCursorIDs == [stage.adaCursor?.id].compactMap { $0 } && !model.showsHearsPill)
 
-        // (d) The room hears them -> falls back to pill, even while Ada also hears them.
+        // (d) The room hears them -> no bar; Ada's cursor still shows the wave when she hears too.
         state.isHeardInRoom = true
         state.showWhoHears()
         stage.step(0.2)
-        #expect(model.hearsCursorID == nil && model.showsHearsPill && model.hears?.words == "The room hears you. Ada hears you")
+        #expect(model.hearsCursorIDs == [stage.adaCursor?.id].compactMap { $0 } && !model.showsHearsPill && model.hears?.words == "The room hears you. Ada hears you")
         state.isHeardInRoom = false
         state.showWhoHears()
         stage.step(0.2)
-        #expect(model.hearsCursorID == stage.adaCursor?.id && !model.showsHearsPill)
+        #expect(model.hearsCursorIDs == [stage.adaCursor?.id].compactMap { $0 } && !model.showsHearsPill)
 
         // (e) Drawing -> falls back to pill so Stop/Talk stays clickable above the drawing bar.
         state.overlay.screenLayer.setInteractive(true)
         state.showWhoHears()
         stage.step(0.2)
-        #expect(model.hearsCursorID == nil && model.showsHearsPill && model.showsPill)
+        #expect(model.hearsCursorIDs.isEmpty && model.showsHearsPill && model.showsPill)
         state.overlay.screenLayer.setInteractive(false)
         state.showWhoHears()
         stage.step(0.2)
-        #expect(model.hearsCursorID == stage.adaCursor?.id && !model.showsHearsPill)
+        #expect(model.hearsCursorIDs == [stage.adaCursor?.id].compactMap { $0 } && !model.showsHearsPill)
     }
 
     /// Point 3: "Hears you" stands only while words reach that AI; busy or unanswered is shown within 5 seconds using the existing missed-turn path.
@@ -287,7 +298,7 @@ import Testing
     @Test func theCursorShowsWhatIsTrueNow() async throws {
         let stage = Stage()
         let model = stage.state.overlay.model, cursors = stage.state.overlay.cursors
-        let ada = try #require(cursors.all.first { $0.id == model.hearsCursorID }), screen = try #require(ada.screen)
+        let ada = try #require(cursors.all.first { model.hearsCursorIDs.contains($0.id) }), screen = try #require(ada.screen)
         let host = NSHostingView(rootView: LiveCursorsView(cursors: cursors, talk: ActorHoverGlanceState(), model: model, screen: screen))
         host.frame = CGRect(origin: .zero, size: screen.size)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -445,6 +456,6 @@ import Testing
         try overlayScene("missed", size: CGSize(width: 560, height: 240), tip: CGPoint(x: 90, y: 48),
                          spoken: .init(keptOut: "Can you open the spreadsheet from Tuesday?", from: "Ada"))
         try overlayScene("talk-again", tip: CGPoint(x: 90, y: 78), reach: .closed)
-        try overlayScene("hidden-pill", tip: CGPoint(x: 90, y: 78), hidden: true)
+        try overlayScene("hidden-pill", tip: CGPoint(x: 90, y: 78), reach: .noAnswer, hidden: true)
     }
 }

@@ -28,7 +28,8 @@ struct LiveCursorsView: View {
         ZStack(alignment: .topLeading) {
             Color.clear
             ForEach(cursors.all.filter { $0.screen == screen }) { cursor in
-                let hearing = cursor.id == model.hearsCursorID ? model.hears : nil
+                let hearing = model.hearsCursorIDs.contains(cursor.id) ? model.hears : nil
+                let notice = cursor.id == model.noticeCursorID ? model.notice : nil
                 LiveCursorView(cursor: cursor, place: cursor.place, model: model, screen: screen, menus: cursors.menus, chosen: talk.isPresented && talk.actor?.id == cursor.actor.id)
                     .accessibilityElement(children: .combine)
                     .accessibilityAction(named: "Write to \(cursor.name)") { cursors.onTouch?(cursor, .write) }
@@ -37,6 +38,7 @@ struct LiveCursorsView: View {
                     .accessibilityAction(named: hearing?.isOpen == false ? "Talk" : "Stop listening") {
                         if hearing != nil { cursors.onHearsAction?() }
                     }
+                    .modifier(CursorNoticeAccessibility(notice: notice) { cursors.onNoticeAction?($0) })
                     .accessibilityHidden(cursor === cursors.you)
             }
             if let more = cursors.more, screen.contains(more.spot.tip) {
@@ -77,8 +79,10 @@ private struct LiveCursorView: View {
                 StretchyPointingArmView(geometry: arm.offset(dx: -screen.minX, dy: -screen.minY), accent: look.cursorColour(cursor.colour), actorLabel: cursor.name)
                     .frame(width: screen.width, height: screen.height)
             }
-            let hears = cursor.id == model.hearsCursorID ? model.hears : nil
-            LiveCursorFigure(cursor: cursor, model: model, hears: hears, spoken: hears != nil ? model.spoken : nil, chosen: chosen)
+            let hears = model.hearsCursorIDs.contains(cursor.id) ? model.hears : nil
+            let notice = cursor.id == model.noticeCursorID ? model.notice : nil
+            let spoken = hears != nil && model.hearsCursorIDs.first == cursor.id ? model.spoken : nil
+            LiveCursorFigure(cursor: cursor, model: model, hears: hears, spoken: spoken, notice: notice, chosen: chosen)
                 .transformEffect(PointerShape.pulled(to: place.pull, size: cursor.size))
                 .offset(x: place.tip.x - screen.minX, y: place.tip.y - screen.minY)
                 .acknowledge(place.contact, at: place.tip, on: screen)
@@ -116,6 +120,7 @@ struct LiveCursorFigure: View {
     var model: BuddyModel? = nil
     var hears: BuddyModel.Hears?
     var spoken: BuddyModel.Speech?
+    var notice: PersonNotice? = nil
     var chosen = false
 
     @Environment(\.macLook) private var look
@@ -123,14 +128,33 @@ struct LiveCursorFigure: View {
     var body: some View {
         let card = look.rows(CursorLook.self).sized(cursor.size).card
         let colour = look.cursorColour(cursor.colour)
-        let open = cursor.open || chosen || hears != nil
+        let open = cursor.open || chosen || hears != nil || notice != nil
         // Which program it lives in is said with its name. Closed there is only its face, on its own.
         let face = ActorIdentityStack(actorId: cursor.name, size: card.face, status: cursor.status,
                                       provider: cursor.isPerson ? nil : ActiveActors.provider(for: cursor.actor), showsLogos: open,
                                       cutOut: FaceCutOut(card.figure, status: cursor.status, look: look))
         // The face reaches out of its room, so words right beside it stand that much farther away.
         let isBesideWords = (open || cursor.parts.contains(.name)) && face.badgeCount == 0
-        let extra = [hears?.onCursor, spoken?.label].compactMap { $0 }.joined(separator: ", ")
+        let extra = [hears?.onCursor, spoken?.label, notice?.textOnCard(for: cursor.name), notice?.problem].compactMap { $0 }.joined(separator: ", ")
+        let detail: AnyView? = {
+            let speechView = spoken.map { HearingBar.speech($0) }
+            let noticeView = notice.map { n in
+                CursorNotice(
+                    notice: n,
+                    actorName: cursor.name,
+                    isOpen: Binding(get: { cursor.noticeDetailsOpen }, set: { cursor.noticeDetailsOpen = $0 }),
+                    answer: { pressed in model?.answerNotice(pressed, to: n.id, mark: n.mark) },
+                    onFrames: { cursor.noticeFramesInCard = $0 }
+                )
+                .id(n.identity)
+            }
+            switch (speechView, noticeView) {
+            case (let s?, let n?): return AnyView(VStack(alignment: .leading, spacing: 6) { s; n })
+            case (let s?, nil): return AnyView(s)
+            case (nil, let n?): return AnyView(n)
+            case (nil, nil): return nil
+            }
+        }()
         CursorWithCard(
             pointer: cursor.parts.contains(.arrow) ? CursorPointer(colour: colour, plays: cursor.arrow, clicks: cursor.clicks, ringID: cursor.gesture) : nil,
             card: CursorCard(name: cursor.name, word: cursor.displayedWord, says: cursor.says, lines: cursor.displayedLines, past: cursor.displayedPast,
@@ -139,7 +163,7 @@ struct LiveCursorFigure: View {
                              onLeft: cursor.onLeft, fixedWidth: hears != nil ? HearingBar.cursorWidth : nil,
                              extraAccessibility: extra.isEmpty ? nil : extra,
                              trailing: hears.flatMap { h in model.map { m in AnyView(HearingBar(hears: h, meter: m.audioMeter, onCursor: true, onStop: { m.onHangUp?() }, onTalk: { m.onTalk?() }, onActionFrame: { cursor.hearsActionInCard = $0 })) } },
-                             detail: spoken.map { AnyView(HearingBar.speech($0)) }) {
+                             detail: detail) {
                 face.withFace(onLeft: cursor.onLeft) { $0.plays(cursor.face, light: colour) }.environment(\.livingAvatarStatic, !cursor.awake)
             },
             size: cursor.size,
@@ -155,6 +179,22 @@ struct LiveCursorFigure: View {
         )
         // A new input must be visible even when it interrupts the arrival fade.
         .id(cursor.acting)
+    }
+}
+
+/// Exposes notice button actions to accessibility only while a notice stands on this cursor.
+private struct CursorNoticeAccessibility: ViewModifier {
+    let notice: PersonNotice?
+    let answer: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if let notice {
+            content
+                .accessibilityAction(named: notice.close) { answer(false) }
+                .accessibilityAction(named: notice.button) { answer(true) }
+        } else {
+            content
+        }
     }
 }
 

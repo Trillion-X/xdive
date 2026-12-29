@@ -505,13 +505,14 @@ import Testing
         #expect(!state.showFloatingVoiceOrb && list.hearers.isEmpty, "everything else of xDive's is hidden, and the menu was never open")
         func says(_ hears: BuddyModel.Hears?, _ why: Comment? = nil, at: SourceLocation = #_sourceLocation) async throws {
             for _ in 0 ..< 100 where pill.hears != hears { try await Task.sleep(for: .milliseconds(10)) }
-            #expect(pill.hears == hears && pill.showsPill == (hears != nil), why, sourceLocation: at)
+            let expectsPill = hears.map { pill.isPenOut || $0.reach != .open } ?? false
+            #expect(pill.hears == hears && pill.showsPill == expectsPill, why, sourceLocation: at)
         }
         try await says(.init(who: ["ada"], words: "Ada hears you"))
         #expect(state.overlay.cursors.hear == ["ada"], "she stays where they can see her")
         desk.tells("room:listens", ["kai", "juno"])
         try await says(.init(who: ["kai", "juno"], words: "Kai and Juno hear you"), "they called two others, and are still talking")
-        #expect(state.overlay.cursors.hear.isEmpty)
+        #expect(state.overlay.cursors.hear == ["kai", "juno"])
         desk.tells("room:listens", [])
         list.letGo()
         try await says(.init(words: "Say a name"))
@@ -1052,6 +1053,7 @@ import Testing
 
     @Test func theSpeakerStandsBesideTheWordsWithoutWideningTheBar() {
         let desk = desk(), state = desk.state, bar = state.overlay.model
+        bar.isPenOut = true
         state.aiList.hears(["ai:ada"])
         state.showWhoHears()
         func size() -> CGSize {
@@ -1099,12 +1101,13 @@ import Testing
             "turn_id": 4, "who": ["name": .null, "known": false], "words": .string(words),
         ]))
         #expect(state.whoGotIt == "Somebody else said that. Ada didn't get it.")
-        #expect(bar.showsPill && bar.bubble == nil && desk.cues.isEmpty)
+        #expect(!bar.showsPill && bar.bubble == nil && desk.cues.isEmpty)
         #expect(bar.spoken?.name == "Somebody else" && bar.spoken?.face == nil)
         #expect(bar.spoken?.words == words && bar.spoken?.notice == state.whoGotIt)
         #expect(bar.spoken?.label == "Somebody else said something. Ada didn't get it.")
         desk.hears("", isAll: true)
         #expect(bar.spoken?.words == words, "the service closes the rejected turn with an empty final")
+        bar.isPenOut = true
         func height() -> CGFloat {
             NSHostingController(rootView: PillContent(model: bar, time: 0)).sizeThatFits(in: CGSize(width: 800, height: 240)).height
         }
@@ -1113,6 +1116,7 @@ import Testing
         #expect(bar.spoken?.words == "" && bar.spoken?.notice == state.whoGotIt)
         #expect(height() < withWords, "the quote itself is absent from the view")
         state.overlay.setVisibleToCapture(false)
+        bar.isPenOut = false
         #expect(bar.spoken?.words == words)
         #expect(state.coordinatorMessages.isEmpty && state.lastHeardUtterance == nil && state.liveVoicePartialText.isEmpty)
         #expect(!logged.joined().contains(words))
@@ -1134,7 +1138,7 @@ import Testing
         state.handleVoiceGateRejected(clearAfter: .milliseconds(20))
         #expect(bar.spoken?.words == "" && bar.spoken?.label == "Somebody else said something. Nobody got it.")
         for _ in 0 ..< 100 where bar.spoken != nil { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(bar.spoken == nil && state.whoGotIt == nil && bar.showsPill)
+        #expect(bar.spoken == nil && state.whoGotIt == nil && !bar.showsPill)
         #expect(desk.cues.isEmpty && state.coordinatorMessages.isEmpty)
     }
 
@@ -1143,7 +1147,7 @@ import Testing
         state.activeProfileName = "Mira West"
         state.showWhoHears()
         state.session?.handle(Envelope(type: EventType.voiceGateRejected, ts: 1, data: ["words": "Another voice"]))
-        #expect(bar.showsPill && bar.spoken?.words == "Another voice" && desk.cues.isEmpty)
+        #expect(!bar.showsPill && bar.spoken?.words == "Another voice" && desk.cues.isEmpty)
         state.session?.handle(Envelope(type: EventType.liveTranscript, ts: 2, data: [
             "role": "user", "text": "A new thought", "final": true, "speaker": ["name": "Mira West", "sure": false, "checked": false],
         ]))
