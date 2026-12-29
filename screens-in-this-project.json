@@ -77,6 +77,22 @@
       "part_of": "screen:xdive/surface-viewer"
     },
     {
+      "symbol": "SurfaceControlCuePill",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "SurfaceActionDock",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "GesturePoolStudioView",
+      "part_of": "screen:xdive/custom-gestures-sheet"
+    },
+    {
+      "symbol": "SignalStageSceneCanvas",
+      "part_of": "screen:xdive/custom-gestures-sheet"
+    },
+    {
       "symbol": "WallSign",
       "part_of": "screen:xdive/surface-viewer"
     },

@@ -252,30 +252,101 @@ def reached(now, ais):
     return {computer: sorted(ais) for computer, ais in found.items()}
 
 
+class _CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class _CGSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+class _CGRect(ctypes.Structure):
+    _fields_ = [("origin", _CGPoint), ("size", _CGSize)]
+
+
 class RemoteHands:
     """Posts explicit owner-initiated pointer and keyboard input on this Mac when Accessibility is granted."""
 
     KEYCODES = {
-        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
-        "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
-        "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28,
-        "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "return": 36,
-        "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45,
-        "m": 46, ".": 47, "tab": 48, "space": 49, "`": 50, "delete": 51, "escape": 53,
-        "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100,
-        "f9": 101, "f10": 109, "f11": 103, "f12": 111, "forwarddelete": 117, "home": 115,
-        "end": 119, "pageup": 116, "pagedown": 121, "left": 123, "right": 124, "down": 125, "up": 126,
+        "a": 0,
+        "s": 1,
+        "d": 2,
+        "f": 3,
+        "h": 4,
+        "g": 5,
+        "z": 6,
+        "x": 7,
+        "c": 8,
+        "v": 9,
+        "b": 11,
+        "q": 12,
+        "w": 13,
+        "e": 14,
+        "r": 15,
+        "y": 16,
+        "t": 17,
+        "1": 18,
+        "2": 19,
+        "3": 20,
+        "4": 21,
+        "6": 22,
+        "5": 23,
+        "=": 24,
+        "9": 25,
+        "7": 26,
+        "-": 27,
+        "8": 28,
+        "0": 29,
+        "]": 30,
+        "o": 31,
+        "u": 32,
+        "[": 33,
+        "i": 34,
+        "p": 35,
+        "return": 36,
+        "l": 37,
+        "j": 38,
+        "'": 39,
+        "k": 40,
+        ";": 41,
+        "\\": 42,
+        ",": 43,
+        "/": 44,
+        "n": 45,
+        "m": 46,
+        ".": 47,
+        "tab": 48,
+        "space": 49,
+        "`": 50,
+        "delete": 51,
+        "escape": 53,
+        "f1": 122,
+        "f2": 120,
+        "f3": 99,
+        "f4": 118,
+        "f5": 96,
+        "f6": 97,
+        "f7": 98,
+        "f8": 100,
+        "f9": 101,
+        "f10": 109,
+        "f11": 103,
+        "f12": 111,
+        "forwarddelete": 117,
+        "home": 115,
+        "end": 119,
+        "pageup": 116,
+        "pagedown": 121,
+        "left": 123,
+        "right": 124,
+        "down": 125,
+        "up": 126,
     }
     MOD_FLAGS = {"shift": 0x00020000, "control": 0x00040000, "option": 0x00080000, "cmd": 0x00100000}
 
-    class CGPoint(ctypes.Structure):
-        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
-
-    class CGSize(ctypes.Structure):
-        _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
-
-    class CGRect(ctypes.Structure):
-        _fields_ = [("origin", CGPoint), ("size", CGSize)]
+    CGPoint = _CGPoint
+    CGSize = _CGSize
+    CGRect = _CGRect
 
     def __init__(self):
         c, kit = ctypes, "/System/Library/Frameworks/%s.framework/%s"
@@ -295,7 +366,10 @@ class RemoteHands:
         self.G.CGEventKeyboardSetUnicodeString.restype = None
         self.G.CGEventKeyboardSetUnicodeString.argtypes = [P, c.c_size_t, c.c_void_p]
         self.G.CGEventSetFlags.restype, self.G.CGEventSetFlags.argtypes = None, [P, c.c_uint64]
-        self.G.CGEventSetIntegerValueField.restype, self.G.CGEventSetIntegerValueField.argtypes = None, [P, c.c_uint32, c.c_int64]
+        self.G.CGEventSetIntegerValueField.restype, self.G.CGEventSetIntegerValueField.argtypes = (
+            None,
+            [P, c.c_uint32, c.c_int64],
+        )
         self.G.CGEventPost.restype, self.G.CGEventPost.argtypes = None, [c.c_uint32, P]
         self.F.CFRelease.restype, self.F.CFRelease.argtypes = None, [P]
 
@@ -334,9 +408,9 @@ class RemoteHands:
             pt = self._point(payload["u"], payload["v"])
             if kind == "right_click":
                 btn = 1
-            down_type = 3 if btn == 1 else 1   # kCGEventRightMouseDown / LeftMouseDown
-            up_type = 4 if btn == 1 else 2     # kCGEventRightMouseUp / LeftMouseUp
-            drag_type = 7 if btn == 1 else 6   # kCGEventRightMouseDragged / LeftMouseDragged
+            down_type = 3 if btn == 1 else 1  # kCGEventRightMouseDown / LeftMouseDown
+            up_type = 4 if btn == 1 else 2  # kCGEventRightMouseUp / LeftMouseUp
+            drag_type = 7 if btn == 1 else 6  # kCGEventRightMouseDragged / LeftMouseDragged
             if kind in ("click", "double_click", "right_click"):
                 count = 2 if kind == "double_click" else 1
                 for step in range(1, count + 1):
@@ -416,7 +490,10 @@ def main():
                 hands = hands or RemoteHands()
                 input_ok, input_error = hands.perform(input_payload)
             else:
-                input_ok, input_error = False, "Remote control requires macOS Accessibility or xdive-hands on this computer"
+                input_ok, input_error = (
+                    False,
+                    "Remote control requires macOS Accessibility or xdive-hands on this computer",
+                )
         edge = int(asks.get("edge", 0))
         fast = bool(asks.get("fast")) and bool(told)
         apart = time.monotonic() - at
@@ -449,9 +526,7 @@ def main():
             reply["input_ok"] = input_ok
         if input_error:
             reply["input_error"] = input_error
-        sys.stdout.buffer.write(
-            json.dumps(reply, ensure_ascii=False).encode() + b"\n" + picture
-        )
+        sys.stdout.buffer.write(json.dumps(reply, ensure_ascii=False).encode() + b"\n" + picture)
         sys.stdout.buffer.flush()
 
 

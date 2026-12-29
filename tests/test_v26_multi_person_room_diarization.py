@@ -156,9 +156,11 @@ def test_room_threshold_and_ambiguous_matches():
     store = rd.RoomDiarizationStore()
     for i in (0, 1):
         store.enrol_person(f"Sample {i}", [[float(n == i) for n in range(256)]], consent="Synthetic fixture")
+
     def match(x, y):
-        v = [x, y, math.sqrt(1 - x*x - y*y)] + [0.0] * 253
+        v = [x, y, math.sqrt(1 - x * x - y * y)] + [0.0] * 253
         return rd.who_is_in.best_of(v, list(store.prints.values()), store.rules)
+
     limit = store.rules["person_at_least"]
     assert match(limit, 0)[0]["id"] == "sample-0"
     assert match(limit - 0.001, 0)[0] is None

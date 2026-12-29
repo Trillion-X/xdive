@@ -119,6 +119,51 @@ enum Shots {
                 .padding(24)
                 .background(isDark ? srgb(0x08090C) : srgb(0xE8E2D6))
                 .environment(\.profileShotStatic, true))
+        case "gestures-studio", "gestures-walkthrough-rep1", "gestures-walkthrough-done":
+            let shotDir = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-shot-gestures-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: shotDir, withIntermediateDirectories: true)
+            let shotCatalog = GesturePoolCatalog(xdiveDir: shotDir)
+            let shotHabits = GestureHabitStore(fileURL: shotDir.appendingPathComponent("gesture-habits.json"))
+            shotHabits.recordPracticeCompletion(templateId: "desk_knock", reps: 2, targetReps: 2, isReal: true)
+            if name == "gestures-walkthrough-done" {
+                shotHabits.recordPracticeCompletion(templateId: "whistle_up", reps: 2, targetReps: 2, isReal: true)
+            }
+            let shotTriggers = ProfileTriggersStore(fileURL: shotDir.appendingPathComponent("profile-triggers.json"))
+            let shotLesson = SoundLesson(ask: { _ in [:] }, listen: { _, _ in {} }, mayListen: { true })
+            let initialPhase: GestureWalkthroughPhase = {
+                switch name {
+                case "gestures-walkthrough-rep1":
+                    return .practicing(rep: 1, target: 2, feedback: "Got it. One more time, your own way.")
+                case "gestures-walkthrough-done":
+                    return .completed(realReps: 2)
+                default:
+                    return .browsing
+                }
+            }()
+            let shotSession = GestureWalkthroughSession(
+                catalog: shotCatalog,
+                habits: shotHabits,
+                triggers: shotTriggers,
+                soundLesson: shotLesson,
+                askDaemon: { _ in [:] },
+                listenMic: { _, _ in {} },
+                initialTemplateID: "whistle_up",
+                initialPhase: initialPhase,
+                isHeadlessStatic: true
+            )
+            if name == "gestures-walkthrough-rep1" {
+                shotSession.liveSignalLevel = 0.62
+            }
+            draw(GesturePoolStudioView(session: shotSession, onClose: {})
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous)
+                        .strokeBorder(P.glassBorder, lineWidth: 0.75)
+                )
+                .shadow(color: srgb(0x000000, opacity: isDark ? 0.55 : 0.14), radius: 22, y: 12)
+                .padding(24)
+                .background(isDark ? srgb(0x08090C) : srgb(0xE8E2D6))
+                .environment(\.profileShotStatic, true))
         case _ where name == "first-minute" || name.hasPrefix("first-minute-"):
             // One card of `first-minute.json`: first-minute (hello), first-minute-eyes, first-minute-hands-on, … -hands-yes and -eyes-yes are the
             // moment after "Allow", before macOS asks, `--after` so many seconds. first-minute-all draws them all into the folder `--out`.

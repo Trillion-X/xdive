@@ -1259,6 +1259,9 @@ impl AcousticGestureDetector {
                     if t.min_pitch_delta_hz > 0.0 && pitch_delta < t.min_pitch_delta_hz {
                         continue;
                     }
+                    if t.min_pitch_delta_hz < 0.0 && pitch_delta > t.min_pitch_delta_hz {
+                        continue;
+                    }
                     let mut mean_mel = self.sustained_mel_acc[idx];
                     l2_normalize_12(&mut mean_mel);
                     let mel_cos = if t.has_mel_embedding {
@@ -2732,5 +2735,50 @@ mod tests {
             p99_us < 1000.0,
             "per-frame p99 latency exceeded 1.0 ms: {p99_us:.2} us"
         );
+    }
+
+    #[test]
+    fn signed_pitch_delta_distinguishes_whistle_up_from_whistle_down() {
+        let make_chirp = |f0: f64, f1: f64, ms: usize| -> Vec<i16> {
+            let sr = 16_000usize;
+            let n = (sr * ms) / 1000;
+            let mut phase = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    let frac = i as f64 / n.max(1) as f64;
+                    let freq = f0 + (f1 - f0) * frac;
+                    phase += 2.0 * PI * freq / sr as f64;
+                    (phase.sin() * 0.72 * 32767.0).round() as i16
+                })
+                .collect()
+        };
+
+        let mut up = AcousticGestureTemplate::default();
+        up.id = "whistle_up".to_string();
+        up.label = "Whistle up".to_string();
+        up.pulse_count = 0;
+        up.min_centroid_hz = 1100.0;
+        up.max_centroid_hz = 4800.0;
+        up.min_crest = 1.1;
+        up.min_duration_ms = 260;
+        up.min_tonality = 8.5;
+        up.min_pitch_delta_hz = 140.0;
+
+        let mut down = up.clone();
+        down.id = "whistle_down".to_string();
+        down.label = "Whistle down".to_string();
+        down.min_centroid_hz = 900.0;
+        down.min_pitch_delta_hz = -140.0;
+
+        let mut det = AcousticGestureDetector::new(vec![up, down]);
+        let rising = make_chirp(1500.0, 2400.0, 420);
+        let falling = make_chirp(2400.0, 1500.0, 420);
+
+        let up_matches = feed_clip_collect_matches(&mut det, &rising, false);
+        assert_eq!(up_matches, vec!["whistle_up"]);
+
+        det.reset();
+        let down_matches = feed_clip_collect_matches(&mut det, &falling, false);
+        assert_eq!(down_matches, vec!["whistle_down"]);
     }
 }

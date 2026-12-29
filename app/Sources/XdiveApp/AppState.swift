@@ -3007,6 +3007,15 @@ final class AppState: ObservableObject {
                 .flatMap { try? JSONDecoder().decode([String: JSONValue].self, from: $0) } ?? [:]
             Task { @MainActor in runTrigger(op, args: decodedArgs) }
 
+        case "sound_gesture:matched":
+            let templateID = (payload["template_id"] as? String) ?? ""
+            let label = payload["label"] as? String
+            if !templateID.isEmpty {
+                Task { @MainActor in
+                    _ = GestureWalkthroughEventBus.shared.intercept(modality: "sound", key: templateID, label: label)
+                }
+            }
+
         case "drop:arrived":
             triggerSoundCue(.dropArrived, forActorID: payload["from_actor_id"] as? String)
             Task { @MainActor in await refreshDropsInbox() }
@@ -5802,11 +5811,17 @@ final class AppState: ObservableObject {
 
     @MainActor
     func handleMultimodalGesture(_ event: MultimodalGestureEvent) {
+        if GestureWalkthroughEventBus.shared.intercept(modality: event.modality, key: event.id, label: nil) {
+            return
+        }
         Task { _ = await fireTrigger(modality: event.modality, key: event.id, action: event.action) }
     }
 
     @MainActor
     func handleSilentSpeechMatch(_ match: SilentSpeechMatch) {
+        if GestureWalkthroughEventBus.shared.intercept(modality: "silent_speech", key: match.word, label: match.word) {
+            return
+        }
         let socketPath = controlSocketPath
         let send = controlSocketSend
         let payload: [String: Any] = [

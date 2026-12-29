@@ -163,7 +163,12 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     let who = if owner_app {
         None
     } else {
-        Some(client.clone().filter(|id| !id.trim().is_empty() && id != crate::moments::APP)
+        Some(client.clone().filter(|id| {
+            let t = id.trim();
+            !t.is_empty()
+                && t != crate::moments::APP
+                && !matches!(t, "actor:local" | "user" | "person" | "actor:person")
+        })
             .unwrap_or_else(|| format!("guest:{}", caller.unwrap_or_default())))
     };
     let kind = req.remove("kind").and_then(|v| v.as_str().map(String::from));
@@ -188,7 +193,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     // Deliberately outside dispatch_op. HTTP, room guests and AI clients cannot
     // grant permission to hear a private reply through the computer's speakers.
     if op == "private_replies" {
-        if !crate::programs::is_the_persons(caller) || crate::surfaces_party::is_an_ai(who.as_deref()) {
+        if !owner_app {
             write_json_line(&mut stream, &json!({"error":"Only the Mac app can open a private reply."}));
             return;
         }
@@ -202,7 +207,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         return;
     }
     if op == "mac_input" && req.get("seq").and_then(Value::as_u64) == Some(state.device_sync().attention_seq())
-        && crate::programs::is_the_persons(caller) && !crate::surfaces_party::is_an_ai(who.as_deref()) {
+        && owner_app {
         if let Some(payload) = state.device_sync().note_mac_use("mac_input") {
             state.broadcast_ws(&json!({"type":"devices.attention_changed","payload":payload}));
         }
@@ -436,7 +441,7 @@ fn dispatch_op_inner(
         )),
         // Shortcuts can start listening and change access to a room.
         "trigger_fire" | "profile_set_gesture" | "sound_gesture_record_start" | "sound_gesture_record_sample" | "sound_gesture_record_save"
-        | "sound_gesture_delete" if !session.may(Grant::ManageShortcuts) => Err(DaemonError::Forbidden(
+        | "sound_gesture_delete" | "sound_gesture_practice_match" if !session.may(Grant::ManageShortcuts) => Err(DaemonError::Forbidden(
             "Gestures and sounds are the person's own. Ask them, or use the screen with xdive_act.".to_string(),
         )),
         // It says which company reads what the person's new chats are called.
@@ -447,7 +452,7 @@ fn dispatch_op_inner(
             Err(DaemonError::Forbidden("Only the person takes something out of the list or takes a change back here. Use xdive_organize.".to_string()))
         }
         "sink_register" | "sink_heartbeat" | "sink_unregister" | "sink_set_policy" | "device_attention_set"
-        | "reply_follow_op" | "reply_follow_state" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
+        | "reply_follow_op" | "reply_follow_state" if session.connection.is_some() => Err(DaemonError::Forbidden(
             "Only the person can manage outputs and device attention.".to_string(),
         )),
         "sink_register" | "sink_heartbeat" | "sink_unregister" | "sink_list" | "sink_set_policy" | "output_plan" => {
@@ -833,7 +838,10 @@ fn dispatch_op_inner(
         | "sound_gesture_record_start"
         | "sound_gesture_record_sample"
         | "sound_gesture_record_save"
-        | "sound_gesture_delete" => state
+        | "sound_gesture_delete"
+        | "sound_gesture_practice_match"
+        | "gesture_pool_list"
+        | "gesture_pool_install_pack" => state
             .sound_gestures()
             .handle_op(op, req)
             .map_err(DaemonError::BadRequest),
@@ -1289,7 +1297,7 @@ fn dispatch_op_inner(
             };
             if is_late() { return Ok(superseded(None)); }
             let is_wanted = || !is_late();
-            let from_ai = crate::surfaces_party::is_an_ai(client);
+            let from_ai = client.is_some();
             let voice_requested = voice_requested || (from_ai && client.is_some_and(|actor| state.was_asked_out_loud(actor)));
             // Use the same cursor and volume when the program speaks over its own connection.
             let raw_client = client;

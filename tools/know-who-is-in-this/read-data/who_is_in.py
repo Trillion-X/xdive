@@ -483,7 +483,12 @@ def speakers_of(segments, answers, join_within_seconds=2.0, words=None):
             "unsure": answer["unsure"],
         }
         last = turns[-1] if turns else None
-        if last and entry["voice"] and last["voice"] == entry["voice"] and entry["start"] - last["end"] <= join_within_seconds:
+        if (
+            last
+            and entry["voice"]
+            and last["voice"] == entry["voice"]
+            and entry["start"] - last["end"] <= join_within_seconds
+        ):
             last["end"] = entry["end"]
             last["text"] = f"{last['text']} {entry['text']}".strip()
             last["score"] = (

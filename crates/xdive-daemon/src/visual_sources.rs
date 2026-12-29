@@ -642,10 +642,18 @@ fn spawn_stream_watchdog(
 }
 
 fn find_look_from_here_script() -> Option<String> {
-    let candidates = [
+    let mut candidates = vec![
         PathBuf::from("/Applications/xdive.app/Contents/Resources/xdive_XdiveClient.bundle/look-from-here.py"),
-        PathBuf::from("/Users/brianakhtar/dev/xdive/app/Sources/XdiveClient/Resources/look-from-here.py"),
     ];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("../Resources/xdive_XdiveClient.bundle/look-from-here.py"));
+        }
+    }
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../app/Sources/XdiveClient/Resources/look-from-here.py"),
+    );
     for p in candidates {
         if let Ok(s) = std::fs::read_to_string(p) {
             return Some(s);

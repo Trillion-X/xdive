@@ -364,6 +364,8 @@ final class ProfileSetupController: ObservableObject {
     private var stopRecording: AnyCancellable?
     lazy var soundLesson = SoundLesson(ask: transport, listen: appState?.listenToMicrophone ?? MicStreamer().listen,
                                        canRecord: { [weak appState] in appState?.isBehindTheLock != true })
+    var walkthroughTransport: ControlTransport { transport }
+    var walkthroughMicListen: SoundLesson.Listen { appState?.listenToMicrophone ?? MicStreamer().listen }
     private var activeMic: (any MicrophoneStreaming)?
     private var capturedPCM = Data()
     private var accumulatedBands: [Double] = Array(repeating: 0, count: 12)
@@ -1574,9 +1576,12 @@ struct ProfileSetupView: View {
     }
 
     private func returnableSetupRow(_ kind: ProfileSetupKind) -> some View {
-        let gesturesOff = kind == .customGestures && !camera.handGesturesEnabled
+        let hasAnyBoundOrPracticedGesture = GestureHabitStore.shared.masteredCount > 0
+            || !triggers.rows.isEmpty
+            || TriggerModality.hands.contains { !triggers.operation(forGesture: $0.id).isEmpty }
+        let gesturesOff = kind == .customGestures && !hasAnyBoundOrPracticedGesture && !camera.handGesturesEnabled
         let status: ProfileSetupStatus = kind == .customGestures
-            ? (TriggerModality.hands.contains { !triggers.operation(forGesture: $0.id).isEmpty } ? .ready : .empty)
+            ? (hasAnyBoundOrPracticedGesture ? .ready : .empty)
             : activeProfile?.status(for: kind) ?? .empty
         let buttonTitle: String = {
             switch kind {
@@ -2640,47 +2645,25 @@ struct SilentSpeechSetupSheet: View {
     }
 }
 
-// MARK: - Custom Gestures Returnable Setup Sheet
+// MARK: - Custom Gestures Returnable Setup Sheet (Open Pool + Interactive Do-It-Twice Studio)
 
-/// What each hand gesture does. The five xdive can recognise; the choices are saved with the other triggers.
+/// Open-DATA gesture pool & interactive Do-It-Twice walkthrough across sound, hands, eyes, head, and custom packs.
 struct CustomGesturesSetupSheet: View {
-    @ObservedObject var triggers: ProfileTriggersStore
-    @ObservedObject private var camera = MultimodalGazeGesturesStore.shared
+    @StateObject private var session: GestureWalkthroughSession
     @Environment(\.dismiss) private var dismiss
 
     init(controller: ProfileSetupController) {
-        triggers = controller.triggers
+        _session = StateObject(wrappedValue: GestureWalkthroughSession(
+            triggers: controller.triggers,
+            soundLesson: controller.soundLesson,
+            askDaemon: controller.walkthroughTransport,
+            listenMic: controller.walkthroughMicListen
+        ))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s16) {
-            SetupSheetHeading(title: "Your own gestures", button: "Done") { dismiss() }
-
-            SettingsGroupCard {
-                SettingsToggleRow(title: "Hand gestures", isOn: Binding(get: { camera.handGesturesEnabled }, set: { camera.setHandGesturesEnabled($0) }))
-            }
-            SettingsGroupCard {
-                ForEach(TriggerModality.hands, id: \.id) { gesture in
-                    let chosen = triggers.operation(forGesture: gesture.id)
-                    SettingsRow(title: gesture.name) {
-                        ScreenLookDropdown(
-                            selection: Binding(
-                                get: { chosen },
-                                set: { triggers.setGesture(gesture.id, label: gesture.name, operation: $0) }
-                            ),
-                            options: [ScreenLookDropdownOption(value: "", label: "Nothing")] + TriggerAction.options(now: chosen),
-                            minWidth: 208,
-                            maxWidth: 208,
-                            popoverMinWidth: 248,
-                            accessibilityLabel: "What \(gesture.name) does"
-                        )
-                    }
-                }
-            }
-            .disabled(!camera.handGesturesEnabled)
+        GesturePoolStudioView(session: session) {
+            dismiss()
         }
-        .padding(Theme.Space.s20)
-        .frame(width: 460)
-        .background(P.surface)
     }
 }

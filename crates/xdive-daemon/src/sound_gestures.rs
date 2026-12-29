@@ -33,6 +33,14 @@ pub const CANONICAL_SOUND_GESTURES_REL_PATH: &str =
 pub const EMBEDDED_SOUND_GESTURES_JSON: &str =
     include_str!("../../../tools/capture-and-play-live-audio/read-data/sound-gestures.json");
 
+/// Relative path to the single canonical open-DATA gesture template pool catalog.
+pub const CANONICAL_GESTURE_POOL_REL_PATH: &str =
+    "tools/share-cursors-between-people-and-computers/read-data/gesture-template-pool.json";
+
+/// Compile-time fallback of the canonical `gesture-template-pool.json` DATA file.
+pub const EMBEDDED_GESTURE_POOL_JSON: &str =
+    include_str!("../../../tools/share-cursors-between-people-and-computers/read-data/gesture-template-pool.json");
+
 /// Open-DATA sound gesture template (unified for built-ins and 3-take custom recordings).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SoundGestureTemplate {
@@ -286,6 +294,8 @@ type FnBuildTemplateJson = unsafe extern "C" fn(
     usize,
     u32,
 ) -> *mut c_char;
+type FnClassifySoundGestureJson =
+    unsafe extern "C" fn(*const i16, usize, u32, bool, *const c_char) -> *mut c_char;
 type FnFreeString = unsafe extern "C" fn(*mut c_char);
 
 struct LiveAudioDspLib {
@@ -295,6 +305,7 @@ struct LiveAudioDspLib {
     detector_free: FnDetectorFree,
     detector_push_frame_json: FnDetectorPushFrameJson,
     build_template_json: FnBuildTemplateJson,
+    classify_sound_gesture_json: Option<FnClassifySoundGestureJson>,
     free_string: FnFreeString,
 }
 
@@ -345,6 +356,9 @@ impl LiveAudioDspLib {
                     dlclose(handle);
                     continue;
                 };
+                let classify_sym = sym("live_audio_dsp_classify_sound_gesture_json").map(|p| {
+                    std::mem::transmute::<*mut c_void, FnClassifySoundGestureJson>(p)
+                });
                 return Some(Self {
                     handle,
                     path: cand,
@@ -355,6 +369,7 @@ impl LiveAudioDspLib {
                         FnDetectorPushFrameJson,
                     >(dp),
                     build_template_json: std::mem::transmute::<*mut c_void, FnBuildTemplateJson>(bt),
+                    classify_sound_gesture_json: classify_sym,
                     free_string: std::mem::transmute::<*mut c_void, FnFreeString>(fs_fn),
                 });
             }
@@ -395,6 +410,8 @@ struct Inner {
     default_gestures_path: PathBuf,
     custom_templates_path: PathBuf,
     profile_triggers_path: PathBuf,
+    packs_dir: PathBuf,
+    user_pool_path: PathBuf,
     templates: Vec<SoundGestureTemplate>,
     default_actions: HashMap<String, String>,
     dylib: Option<LiveAudioDspLib>,
@@ -438,10 +455,16 @@ impl SoundGestureManager {
         profile_triggers_path: PathBuf,
     ) -> Self {
         let dylib = LiveAudioDspLib::load();
+        let xdive_dir = custom_templates_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
         let mut inner = Inner {
             default_gestures_path,
             custom_templates_path,
             profile_triggers_path,
+            packs_dir: xdive_dir.join("gesture-packs"),
+            user_pool_path: xdive_dir.join("gesture-pool.json"),
             templates: Vec::new(),
             default_actions: HashMap::new(),
             dylib,
@@ -478,8 +501,268 @@ impl SoundGestureManager {
             "sound_gesture_record_sample" => self.sound_gesture_record_sample(req),
             "sound_gesture_record_save" => self.sound_gesture_record_save(req),
             "sound_gesture_delete" => self.sound_gesture_delete(req),
+            "sound_gesture_practice_match" => self.sound_gesture_practice_match(req),
+            "gesture_pool_list" => Ok(self.gesture_pool_list()),
+            "gesture_pool_install_pack" => self.gesture_pool_install_pack(req),
             other => Err(format!("unknown sound gesture op: {other}")),
         }
+    }
+
+    /// `op: "gesture_pool_list"` — returns the merged open-DATA gesture template pool across all
+    /// modalities (canonical built-in packs + drop-in `~/.xdive/gesture-packs/*.json` +
+    /// `~/.xdive/gesture-pool.json` + user-recorded custom sounds in `~/.xdive/sound-gestures.json`).
+    pub fn gesture_pool_list(&self) -> Value {
+        let g = self.inner.lock().expect("sound_gestures lock");
+        let (packs, templates) = load_merged_gesture_pool(&g);
+        let active_triggers = read_profile_triggers(&g.profile_triggers_path);
+        json!({
+            "ok": true,
+            "schema": "trillion.gesture-pool.v1",
+            "packs": packs,
+            "templates": templates,
+            "pack_count": packs.len(),
+            "template_count": templates.len(),
+            "active_bindings_count": active_triggers.iter().filter(|b| b.enabled).count(),
+            "packs_dir": g.packs_dir.to_string_lossy().to_string(),
+        })
+    }
+
+    /// `op: "gesture_pool_install_pack"` — validates and atomically installs an open-DATA gesture
+    /// template pack into `~/.xdive/gesture-packs/<pack_id>.json`, then hot-reloads any inline
+    /// acoustic specs into `liblive_audio_dsp` immediately with zero restart.
+    pub fn gesture_pool_install_pack(&self, req: &Map<String, Value>) -> Result<Value, String> {
+        let raw_pack_id = req
+            .get("pack_id")
+            .or_else(|| req.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "gesture_pool_install_pack requires `pack_id`".to_string())?;
+        let pack_id = slugify_id(raw_pack_id);
+        if pack_id.is_empty() {
+            return Err("invalid pack_id".to_string());
+        }
+        let title = req
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&pack_id)
+            .to_string();
+        let summary = req
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        let origin = req
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("community")
+            .to_string();
+        let raw_templates = req
+            .get("templates")
+            .and_then(|v| v.as_array())
+            .filter(|arr| !arr.is_empty())
+            .ok_or_else(|| "gesture_pool_install_pack requires non-empty `templates` array".to_string())?;
+
+        let mut normalized_templates: Vec<Value> = Vec::with_capacity(raw_templates.len());
+        for entry in raw_templates {
+            let Some(obj) = entry.as_object() else {
+                return Err("each template in pack must be a JSON object".to_string());
+            };
+            let tid = obj
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(slugify_id)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "each template requires a non-empty `id`".to_string())?;
+            let modality = obj
+                .get("modality")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("template `{tid}` requires a non-empty `modality`"))?;
+
+            let mut cleaned = obj.clone();
+            cleaned.insert("id".to_string(), Value::String(tid.clone()));
+            cleaned.insert("modality".to_string(), Value::String(modality.to_string()));
+            cleaned
+                .entry("title".to_string())
+                .or_insert_with(|| Value::String(tid.replace('_', " ")));
+            cleaned
+                .entry("pack_id".to_string())
+                .or_insert_with(|| Value::String(pack_id.clone()));
+            cleaned
+                .entry("origin".to_string())
+                .or_insert_with(|| Value::String(origin.clone()));
+            cleaned
+                .entry("recommended_reps".to_string())
+                .or_insert_with(|| json!(2));
+            // Safety law: impulsive built-in snaps can never be escalated to approve risky actions.
+            if matches!(tid.as_str(), "single_snap" | "double_snap" | "triple_snap" | "tongue_click") {
+                cleaned.insert("can_approve".to_string(), Value::Bool(false));
+            }
+            normalized_templates.push(Value::Object(cleaned));
+        }
+
+        let pack_doc = json!({
+            "schema": "trillion.gesture-pool.v1",
+            "packs": [
+                {
+                    "id": pack_id,
+                    "title": title,
+                    "summary": summary,
+                    "origin": origin,
+                }
+            ],
+            "templates": normalized_templates,
+        });
+
+        let mut g = self.inner.lock().expect("sound_gestures lock");
+        fs::create_dir_all(&g.packs_dir)
+            .map_err(|e| format!("create gesture-packs dir failed: {e}"))?;
+        let dest = g.packs_dir.join(format!("{pack_id}.json"));
+        let tmp = dest.with_extension("json.tmp");
+        let encoded = serde_json::to_string_pretty(&pack_doc)
+            .map_err(|e| format!("encode pack json failed: {e}"))?;
+        fs::write(&tmp, encoded).map_err(|e| format!("write pack tmp failed: {e}"))?;
+        fs::rename(&tmp, &dest).map_err(|e| format!("rename pack json failed: {e}"))?;
+
+        reload_locked(&mut g);
+
+        Ok(json!({
+            "ok": true,
+            "pack_id": pack_id,
+            "title": title,
+            "template_count": normalized_templates.len(),
+            "saved_path": dest.to_string_lossy().to_string(),
+        }))
+    }
+
+    /// `op: "sound_gesture_practice_match"` — safely evaluates a recorded PCM16 burst against
+    /// loaded acoustic templates during interactive walkthrough practice WITHOUT firing any real
+    /// operation or approving any pending confirmation.
+    pub fn sound_gesture_practice_match(&self, req: &Map<String, Value>) -> Result<Value, String> {
+        let samples = extract_pcm16_from_req(req)?;
+        if samples.len() < 160 {
+            return Err("practice sample too short (need at least 10 ms of PCM16 audio)".to_string());
+        }
+        let sample_rate = req
+            .get("sample_rate")
+            .and_then(|v| v.as_u64())
+            .map(|r| r as u32)
+            .filter(|&r| (8_000..=96_000).contains(&r))
+            .unwrap_or(SOUND_GESTURE_SAMPLE_RATE);
+        let target_id = req
+            .get("target_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let g = self.inner.lock().expect("sound_gestures lock");
+        let try_classify = |candidates: &[SoundGestureTemplate]| -> Option<Value> {
+            if candidates.is_empty() {
+                return None;
+            }
+            if let Some(ref lib) = g.dylib {
+                if let Some(classify_fn) = lib.classify_sound_gesture_json {
+                    if let Ok(json_str) = serde_json::to_string(candidates) {
+                        if let Ok(c_json) = CString::new(json_str) {
+                            let ptr = unsafe {
+                                classify_fn(
+                                    samples.as_ptr(),
+                                    samples.len(),
+                                    sample_rate,
+                                    false,
+                                    c_json.as_ptr(),
+                                )
+                            };
+                            if let Some(raw) = lib.take_cstring(ptr) {
+                                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                                    if v.get("matched").and_then(|m| m.as_bool()) == Some(true) {
+                                        return Some(v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        };
+
+        // First test the exact requested target template (including opt-in pool templates
+        // whose `acoustic_spec` lives in `gesture-template-pool.json`), then fall back to all
+        // active templates so we can report what was actually heard.
+        let matched_val = if let Some(ref tid) = target_id {
+            let mut targeted: Vec<SoundGestureTemplate> = g
+                .templates
+                .iter()
+                .filter(|t| t.id.eq_ignore_ascii_case(tid))
+                .cloned()
+                .collect();
+            if targeted.is_empty() {
+                let (_, pool_templates) = load_merged_gesture_pool(&g);
+                for item in pool_templates {
+                    if item.get("id").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case(tid)).unwrap_or(false) {
+                        if let Some(spec) = item.get("acoustic_spec").and_then(|v| v.as_object()) {
+                            let mut merged = spec.clone();
+                            merged.insert("id".to_string(), Value::String(tid.clone()));
+                            if let Some(title) = item.get("title").and_then(|v| v.as_str()) {
+                                merged.entry("label".to_string()).or_insert_with(|| Value::String(title.to_string()));
+                            }
+                            if let Ok(t) = serde_json::from_value::<SoundGestureTemplate>(Value::Object(merged)) {
+                                targeted.push(t);
+                            }
+                        }
+                    }
+                }
+            }
+            try_classify(&targeted).or_else(|| try_classify(&g.templates))
+        } else {
+            try_classify(&g.templates)
+        };
+
+        let (rms, crest) = quick_rms_crest(&samples);
+        if let Some(v) = matched_val {
+            let matched_id = v
+                .get("template_id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let matched_target = target_id
+                .as_ref()
+                .map(|t| t.eq_ignore_ascii_case(&matched_id))
+                .unwrap_or(true);
+            return Ok(json!({
+                "ok": true,
+                "matched": true,
+                "matched_target": matched_target,
+                "template_id": matched_id,
+                "label": v.get("label").and_then(|x| x.as_str()).unwrap_or(&matched_id),
+                "confidence": v.get("confidence").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                "latency_us": v.get("latency_us").and_then(|x| x.as_u64()).unwrap_or(0),
+                "pulses": v.get("pulses").and_then(|x| x.as_u64()).unwrap_or(0),
+                "centroid_hz": v.get("centroid_hz").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                "rms": (rms * 10000.0).round() / 10000.0,
+                "crest": (crest * 100.0).round() / 100.0,
+            }));
+        }
+
+        Ok(json!({
+            "ok": true,
+            "matched": false,
+            "matched_target": false,
+            "template_id": Value::Null,
+            "label": Value::Null,
+            "confidence": 0.0,
+            "rms": (rms * 10000.0).round() / 10000.0,
+            "crest": (crest * 100.0).round() / 100.0,
+        }))
     }
 
     /// `op: "sound_gesture_list"` — returns all built-in + custom templates & active recording state.
@@ -1005,6 +1288,16 @@ fn reload_locked(g: &mut Inner) {
         templates.retain(|t| t.id != ct.id);
         templates.push(ct);
     }
+    // Also merge any inline `acoustic_spec` templates shipped in drop-in packs (`~/.xdive/gesture-packs/*.json`).
+    for pack_tpl in load_pack_acoustic_templates(&g.packs_dir, &g.user_pool_path) {
+        if !pack_tpl.action.is_empty() {
+            g.default_actions
+                .entry(pack_tpl.id.clone())
+                .or_insert_with(|| pack_tpl.action.clone());
+        }
+        templates.retain(|t| t.id != pack_tpl.id);
+        templates.push(pack_tpl);
+    }
     g.templates = templates;
 
     // Rebuild stateful native detector with all merged built-in + custom templates
@@ -1282,7 +1575,7 @@ pub fn dispatch_sound_gesture_operation(
             state,
             "party_set_mode",
             &req,
-            Some("sound_gesture"),
+            None,
             None,
         );
         let ok = matches!(&res, Ok(v) if v.get("ok").and_then(Value::as_bool) != Some(false));
@@ -1531,7 +1824,7 @@ pub fn dispatch_sound_gesture_operation(
                     req.insert(k.clone(), v.clone());
                 }
             }
-            let res = crate::socket::dispatch_op(state, &lower, &req, Some("trigger"), None);
+            let res = crate::socket::dispatch_op(state, &lower, &req, None, None);
             let ok = matches!(&res, Ok(v) if v.get("ok").and_then(Value::as_bool) != Some(false));
             let err_msg = match &res {
                 Err(e) => Some(format!("{e:?}")),
@@ -1612,6 +1905,183 @@ fn read_custom_templates_file(path: &Path) -> CustomTemplatesFile {
             schema: default_custom_schema(),
             templates: Vec::new(),
         })
+}
+
+fn load_pack_acoustic_templates(packs_dir: &Path, user_pool_path: &Path) -> Vec<SoundGestureTemplate> {
+    let mut out = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = fs::read_dir(packs_dir) {
+        let mut pack_files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        pack_files.sort();
+        paths.extend(pack_files);
+    }
+    if user_pool_path.is_file() {
+        paths.push(user_pool_path.to_path_buf());
+    }
+    for path in paths {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(arr) = root.get("templates").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for item in arr {
+            let Some(spec) = item.get("acoustic_spec").and_then(|v| v.as_object()) else {
+                continue;
+            };
+            let mut merged = spec.clone();
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                merged
+                    .entry("id".to_string())
+                    .or_insert_with(|| Value::String(id.to_string()));
+            }
+            if let Some(title) = item.get("title").and_then(|v| v.as_str()) {
+                merged
+                    .entry("label".to_string())
+                    .or_insert_with(|| Value::String(title.to_string()));
+            }
+            if let Some(action) = item.get("default_action").and_then(|v| v.as_str()) {
+                merged
+                    .entry("action".to_string())
+                    .or_insert_with(|| Value::String(action.to_string()));
+            }
+            merged
+                .entry("kind".to_string())
+                .or_insert_with(|| Value::String("pack".to_string()));
+            merged
+                .entry("modality".to_string())
+                .or_insert_with(|| Value::String("sound".to_string()));
+            if let Ok(t) = serde_json::from_value::<SoundGestureTemplate>(Value::Object(merged)) {
+                if !t.id.trim().is_empty() {
+                    out.retain(|e: &SoundGestureTemplate| e.id != t.id);
+                    out.push(t);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn resolve_canonical_pool_path() -> Option<PathBuf> {
+    let rel = CANONICAL_GESTURE_POOL_REL_PATH;
+    if let Ok(root) = std::env::var("XDIVE_ROOT") {
+        let p = PathBuf::from(root).join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors().take(6) {
+            let p = anc.join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn load_merged_gesture_pool(g: &Inner) -> (Vec<Value>, Vec<Value>) {
+    let mut packs: Vec<Value> = Vec::new();
+    let mut templates: Vec<Value> = Vec::new();
+
+    let mut merge_doc = |root: &Value| {
+        if let Some(arr) = root.get("packs").and_then(|v| v.as_array()) {
+            for p in arr {
+                let Some(id) = p.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                packs.retain(|existing| existing.get("id").and_then(|v| v.as_str()) != Some(id));
+                packs.push(p.clone());
+            }
+        }
+        if let Some(arr) = root.get("templates").and_then(|v| v.as_array()) {
+            for t in arr {
+                let Some(id) = t.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                templates.retain(|existing| existing.get("id").and_then(|v| v.as_str()) != Some(id));
+                templates.push(t.clone());
+            }
+        }
+    };
+
+    // 1. Canonical pool (disk if available, else compile-time embedded)
+    let canonical_raw = resolve_canonical_pool_path()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .unwrap_or_else(|| EMBEDDED_GESTURE_POOL_JSON.to_string());
+    if let Ok(root) = serde_json::from_str::<Value>(&canonical_raw) {
+        merge_doc(&root);
+    }
+
+    // 2. Drop-in packs from `~/.xdive/gesture-packs/*.json`
+    if let Ok(entries) = fs::read_dir(&g.packs_dir) {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        files.sort();
+        for file in files {
+            if let Ok(raw) = fs::read_to_string(&file) {
+                if let Ok(root) = serde_json::from_str::<Value>(&raw) {
+                    merge_doc(&root);
+                }
+            }
+        }
+    }
+
+    // 3. Optional user overlay `~/.xdive/gesture-pool.json`
+    if let Ok(raw) = fs::read_to_string(&g.user_pool_path) {
+        if let Ok(root) = serde_json::from_str::<Value>(&raw) {
+            merge_doc(&root);
+        }
+    }
+
+    // 4. User-recorded 3-take sounds from `~/.xdive/sound-gestures.json`
+    let custom_sounds = read_custom_templates_file(&g.custom_templates_path);
+    if !custom_sounds.templates.is_empty() {
+        let has_own_pack = packs
+            .iter()
+            .any(|p| p.get("id").and_then(|v| v.as_str()) == Some("your-recordings"));
+        if !has_own_pack {
+            packs.push(json!({
+                "id": "your-recordings",
+                "title": "Your recorded sounds",
+                "summary": "Custom sounds you taught xdive in 3 takes.",
+                "origin": "custom",
+            }));
+        }
+        for ct in custom_sounds.templates {
+            let entry = json!({
+                "id": ct.id,
+                "title": if ct.label.is_empty() { ct.id.replace('_', " ") } else { ct.label.clone() },
+                "cue": "Your recorded 3-take sound",
+                "use_for": if ct.description.is_empty() { "A custom sound you taught xdive yourself." } else { ct.description.as_str() },
+                "modality": "sound",
+                "detector_ref": format!("sound:{}", ct.id),
+                "default_action": ct.action,
+                "can_approve": true,
+                "recommended_reps": 2,
+                "stage_scene": "ripple_pond",
+                "symbol": "waveform.badge.mic",
+                "pack_id": "your-recordings",
+                "origin": "custom",
+                "tags": ["custom", "recorded"],
+            });
+            templates.retain(|existing| existing.get("id").and_then(|v| v.as_str()) != Some(ct.id.as_str()));
+            templates.push(entry);
+        }
+    }
+
+    (packs, templates)
 }
 
 fn write_custom_templates_file(path: &Path, data: &CustomTemplatesFile) -> Result<(), String> {
@@ -2083,6 +2553,7 @@ mod tests {
             "triple_clap",
             "desk_knock",
             "whistle_up",
+            "whistle_down",
             "shhh",
         ];
 
@@ -2094,7 +2565,7 @@ mod tests {
             resolved.display()
         );
         let from_disk = load_builtin_templates_from_json(&resolved);
-        assert_eq!(from_disk.len(), 6);
+        assert_eq!(from_disk.len(), 7);
         let disk_ids: Vec<&str> = from_disk.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(disk_ids, expected_ids);
         // Verify canonical field from sound-gestures.json (shhh lasts at least half a second, longer than any "s" in speech)
@@ -2105,7 +2576,7 @@ mod tests {
         // 2. Fallback to compile-time `include_str!` when path is absent
         let missing = std::env::temp_dir().join("nonexistent-sound-gestures-catalog-test.json");
         let from_embedded = load_builtin_templates_from_json(&missing);
-        assert_eq!(from_embedded.len(), 6);
+        assert_eq!(from_embedded.len(), 7);
         let emb_ids: Vec<&str> = from_embedded.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(emb_ids, expected_ids);
         assert_eq!(
@@ -2318,6 +2789,121 @@ mod tests {
         }));
 
         state.unsubscribe_ws(ws_id);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn gesture_pool_list_install_pack_and_practice_match_work_zero_code() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xdive-gesture-pool-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let mgr = SoundGestureManager::with_paths(
+            resolve_default_gestures_path(),
+            tmp.join("sound-gestures.json"),
+            tmp.join("profile-triggers.json"),
+        );
+
+        // 1. Canonical pool loads multiple whistles, snaps, hands, eyes, and head templates
+        let pool = mgr.handle_op("gesture_pool_list", &Map::new()).unwrap();
+        assert_eq!(pool["ok"], json!(true));
+        let templates = pool["templates"].as_array().unwrap();
+        assert!(templates.len() >= 20, "expected >= 20 pool templates, got {}", templates.len());
+        assert!(templates.iter().any(|t| t["id"] == "whistle_up"));
+        assert!(templates.iter().any(|t| t["id"] == "whistle_down"));
+        assert!(templates.iter().any(|t| t["id"] == "double_snap"));
+        assert!(templates.iter().any(|t| t["id"] == "pinch"));
+        assert!(templates.iter().any(|t| t["id"] == "head_nod_yes"));
+
+        // 2. Install an unseen drop-in pack with BOTH an inline acoustic_spec AND an unseen modality ("watch")
+        let install_req = json!({
+            "pack_id": "cafe-rituals",
+            "title": "Cafe rituals",
+            "summary": "Quiet signals for working in a cafe",
+            "templates": [
+                {
+                    "id": "soft_bell_chirp",
+                    "title": "Soft chirp",
+                    "cue": "Short gentle upward whistle",
+                    "use_for": "Open the message box quietly from a coffee shop.",
+                    "modality": "sound",
+                    "default_action": "coordinator.focus",
+                    "acoustic_spec": {
+                        "pulse_count": 0,
+                        "min_centroid_hz": 1200.0,
+                        "max_centroid_hz": 4400.0,
+                        "min_crest": 1.1,
+                        "min_duration_ms": 220,
+                        "min_tonality": 8.0,
+                        "min_pitch_delta_hz": 120.0,
+                        "cooldown_ms": 500
+                    }
+                },
+                {
+                    "id": "watch_double_pinch",
+                    "title": "Watch double tap",
+                    "cue": "Tap thumb and index twice on your watch hand",
+                    "use_for": "Approve a pending card while walking.",
+                    "modality": "watch",
+                    "default_action": "approve_pending"
+                }
+            ]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let installed = mgr.handle_op("gesture_pool_install_pack", &install_req).unwrap();
+        assert_eq!(installed["ok"], json!(true));
+        assert_eq!(installed["pack_id"], json!("cafe_rituals"));
+        assert_eq!(installed["template_count"], json!(2));
+        assert!(tmp.join("gesture-packs/cafe_rituals.json").is_file());
+
+        // 3. Hot-reloaded pool immediately exposes both the unseen sound template and unseen "watch" modality
+        let after = mgr.handle_op("gesture_pool_list", &Map::new()).unwrap();
+        let after_templates = after["templates"].as_array().unwrap();
+        assert!(after_templates.iter().any(|t| t["id"] == "soft_bell_chirp" && t["pack_id"] == "cafe_rituals"));
+        assert!(after_templates.iter().any(|t| t["id"] == "watch_double_pinch" && t["modality"] == "watch"));
+
+        // 4. Practice match detects rising vs falling whistle safely (when native DSP dylib is loaded)
+        let make_chirp = |f0: f64, f1: f64, ms: usize| -> Vec<i16> {
+            let sr = 16_000usize;
+            let n = (sr * ms) / 1000;
+            let mut phase = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    let frac = i as f64 / n.max(1) as f64;
+                    let freq = f0 + (f1 - f0) * frac;
+                    phase += 2.0 * PI * freq / sr as f64;
+                    (phase.sin() * 0.72 * 32767.0).round() as i16
+                })
+                .collect()
+        };
+        if mgr.using_native_dsp_dylib() {
+            let down_clip = make_chirp(2400.0, 1500.0, 420);
+            let req = json!({ "pcm16": down_clip, "sample_rate": 16000, "target_id": "whistle_down" })
+                .as_object()
+                .unwrap()
+                .clone();
+            let res = mgr.handle_op("sound_gesture_practice_match", &req).unwrap();
+            assert_eq!(res["ok"], json!(true));
+            assert_eq!(res["matched"], json!(true), "whistle_down should match falling chirp: {res:?}");
+            assert_eq!(res["matched_target"], json!(true));
+            assert_eq!(res["template_id"], json!("whistle_down"));
+
+            // Rising chirp must match soft_bell_chirp (installed dynamically from pack!)
+            let up_clip = make_chirp(1500.0, 2400.0, 420);
+            let req_pack = json!({ "pcm16": up_clip, "sample_rate": 16000, "target_id": "soft_bell_chirp" })
+                .as_object()
+                .unwrap()
+                .clone();
+            let res_pack = mgr.handle_op("sound_gesture_practice_match", &req_pack).unwrap();
+            assert_eq!(res_pack["matched"], json!(true), "pack template should match rising chirp: {res_pack:?}");
+            assert_eq!(res_pack["template_id"], json!("soft_bell_chirp"));
+        }
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

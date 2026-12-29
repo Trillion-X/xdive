@@ -2720,7 +2720,7 @@ fn note_genuine_mac_use(
     turn_queue: &SessionTurnQueue<QueuedTurn>,
     reason: &str,
 ) {
-    if turn_queue.is_the_persons.load(Ordering::Acquire) {
+    if turn_queue.is_owner_session.load(Ordering::Acquire) {
         if let Some(payload) = state.device_sync().note_mac_use(reason) {
             state.broadcast_ws(&json!({
                 "type": "devices.attention_changed",
@@ -2876,6 +2876,16 @@ fn handle_binary_frame(
                 started,
                 serde_json::to_value(&sev).unwrap_or_default(),
             );
+            state.broadcast_ws(&serde_json::json!({
+                "type": "sound_gesture:matched",
+                "template_id": sev.template_id,
+                "label": sev.label,
+                "kind": sev.kind,
+                "confidence": sev.confidence,
+                "pulses": sev.pulses,
+                "centroid_hz": sev.centroid_hz,
+                "timestamp_ms": sev.timestamp_ms,
+            }));
             if matches!(
                 sev.operation.as_str(),
                 "decision.dismiss" | "control.emergency_stop" | "audio.mute_all" | "stop_speaking" | "freedom_pause"
