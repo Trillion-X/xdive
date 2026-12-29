@@ -457,8 +457,9 @@ public enum Apps {
         return url.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL || Bundle(url: url)?.bundleIdentifier == xdive
     }
 
-    /// By its program: macOS doesn't always name the Dock among the running apps.
-    static func isDock(_ pid: pid_t) -> Bool { SecureFieldMask.processPath(pid) == "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock" }
+    /// The Dock and its helpers: the menu of an icon is drawn by one of them (seen on macOS 15.7). By the program, because macOS
+    /// doesn't always name the Dock among the running apps.
+    static func isDock(_ pid: pid_t) -> Bool { SecureFieldMask.processPath(pid)?.hasPrefix("/System/Library/CoreServices/Dock.app/") == true }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 

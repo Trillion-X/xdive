@@ -70,8 +70,10 @@ import XdiveCore
     @Test func aLineOfThatMenuIsNotPressedByNameEither() {
         let (hands, _) = hands(.background)
         hands.isInItsDockMenu = { _ in true }
-        let line = ElementSnapshot(role: "AXMenuItem", name: "Quit", frame: [0, 0, 10, 10], enabled: true, pid: dock)
-        #expect(hands.executeElement(.pressElement(n: 1), node: .application(pid: dock), expected: line, mapping: nil).error == Executor.ownWindows)
+        for pid in [dock, notes] {  // a helper of the Dock draws it, whatever that is called
+            let line = ElementSnapshot(role: "AXMenuItem", name: "Quit", frame: [0, 0, 10, 10], enabled: true, pid: pid)
+            #expect(hands.executeElement(.pressElement(n: 1), node: .application(pid: pid), expected: line, mapping: nil).error == Executor.ownWindows)
+        }
     }
 
     /// A drag in three commands is a drag as well. And a press without a place goes down where it was checked.
@@ -116,8 +118,8 @@ import XdiveCore
 
     @Test func theDockIsKnownByItsProgram() {
         let rows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
-        #expect(Set(rows.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t }).filter(Apps.isDock).count == 1)
-        #expect(!Apps.isDock(getpid()))
+        let itsOwn = Set(rows.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t }).filter(Apps.isDock).compactMap(SecureFieldMask.processPath)
+        #expect(itsOwn.contains { $0.hasSuffix("/MacOS/Dock") } && !Apps.isDock(getpid()))
     }
 
     /// Another running copy of xDive is xDive as well, and an app of somebody else isn't.

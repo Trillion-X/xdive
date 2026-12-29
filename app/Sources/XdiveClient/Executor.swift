@@ -1694,7 +1694,7 @@ public final class Executor {
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         // Showing the person something in xDive presses nothing.
         if !cmd.isShow || isClosed(pid), let why = refusal(pid, role: expected.role) { return fail(why) }
-        if !cmd.isShow, isDock(pid), isInItsDockMenu(node) { return fail(Self.ownWindows) }
+        if !cmd.isShow, expected.role == "AXMenuItem", isInItsDockMenu(node) { return fail(Self.ownWindows) }
         let now = lookAt(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
