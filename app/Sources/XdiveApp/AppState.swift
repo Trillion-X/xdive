@@ -2564,7 +2564,7 @@ final class AppState: ObservableObject {
         s.events.error = { [weak self] e in
             guard let self else { return }
             if e.code == "insert" || e.code == "bad_event" { self.insertFinished(ok: false, dryRun: false) }
-            self.triggerSoundCue(.agentError)
+            if e.code != "other_voice" { self.triggerSoundCue(.agentError) }  // the line was said, only with another voice
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)

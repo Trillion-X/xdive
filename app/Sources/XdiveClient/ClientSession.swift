@@ -1478,8 +1478,8 @@ public final class ClientSession {
                 if e.code == "insert" || e.code == "bad_event" { insertPending = false }  // that Insert will not come down
                 // A plain line that fits; the app puts the whole reason in the answer card.
                 let short = CompanionNotice.error(code: e.code, message: e.message).short
-                // Nobody can speak, but what is being done goes on.
-                if e.code == "voice" { overlay?.model.say(short) } else { overlay?.model.showError(short) }
+                // Nobody can speak, or with another voice, but what is being done goes on.
+                if ["voice", "other_voice"].contains(e.code) { overlay?.model.say(short) } else { overlay?.model.showError(short) }
                 events.error(e)
             }
         default:

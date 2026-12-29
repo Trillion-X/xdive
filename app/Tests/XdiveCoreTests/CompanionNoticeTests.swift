@@ -17,11 +17,16 @@ import Testing
     @Test func everyErrorSaysWhatHappenedInFortyCharacters() {
         let long = String(repeating: "detail ", count: 30)
         for code in ["timeout", "stuck", "max_turns", "unverified", "instant", "insert", "agent_acting", "acting_lock", "audio", "audio_busy",
-                     "audio_empty", "capture_start", "nobody_checks", "task", "error", "something_new"] {
+                     "audio_empty", "capture_start", "nobody_checks", "task", "error", "voice", "other_voice", "something_new"] {
             let n = CompanionNotice.error(code: code, message: long)
             #expect(n.short.count <= CompanionNotice.limit, "\(code): \(n.short)")
             #expect(!n.short.isEmpty && n.full == long.trimmingCharacters(in: .whitespaces))
         }
+    }
+
+    /// The line was said, so it is no silence.
+    @Test func anotherVoiceIsNotAnnouncedAsSilence() {
+        #expect(CompanionNotice.error(code: "other_voice", message: "It doesn't have that voice.").short == "You hear another voice for now")
     }
 
     @Test func aLongModelErrorGetsAPlainLineAndTheCardKeepsTheReason() {
