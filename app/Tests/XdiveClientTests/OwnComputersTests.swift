@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import Testing
 @testable import XdiveClient
+import XdiveCore
 
 /// Computers that are only a small shell script here. Nothing goes over the network.
 @MainActor @Suite final class OwnComputersTests {
@@ -56,17 +57,26 @@ import Testing
 
     @Test func theFileSaysWhichComputersThereAreAndInWhichOrder() throws {
         let file = folder.appendingPathComponent("computers.json")
-        #expect(OwnComputer.mine(file).isEmpty, "no file")
+        #expect(OwnComputer.mine(file) == [], "no file")
         try Data().write(to: file)
-        #expect(OwnComputer.mine(file).isEmpty, "an empty one")
+        #expect(OwnComputer.mine(file) == [], "an empty one")
         try Data(#"[{"name": "Studio Mac", "ssh": ["ssh", "studio"], "screen": true, "jobs": "jobs --json", "answers": {"Listening": 8080}}, {"name": "Build 1"}]"#.utf8).write(to: file)
         #expect(OwnComputer.mine(file) == [OwnComputer(name: "Studio Mac", ssh: ["ssh", "studio"], screen: true, jobs: "jobs --json", answers: ["Listening": 8080]), OwnComputer(name: "Build 1")])
         try Data(#"[{"name": "Studio Mac"}, {"ssh": "#.utf8).write(to: file)
-        #expect(OwnComputer.mine(file).isEmpty, "a broken one")
+        #expect(OwnComputer.mine(file) == nil, "a broken one")
     }
 
     @Test func everyComputerIsThereOnce() {
         #expect(watching(OwnComputer(name: "Build 1"), OwnComputer(name: "Build 2"), OwnComputer(name: "Build 1", screen: true)).all.map(\.id) == ["Build 1", "Build 2"])
+    }
+
+    @Test func thisMacComesFirstUnlessTheyGaveItAPlace() {
+        let other = OwnComputer(name: "Studio", ssh: ["ssh", "studio"])
+        let here = OwnComputer(name: "This Mac")
+        #expect(OwnComputer.withThisMac([]) == [here])
+        #expect(OwnComputer.withThisMac([other]) == [here, other])
+        let written = [other, OwnComputer(name: "Desk", screen: true, jobs: "jobs")]
+        #expect(OwnComputer.withThisMac(written) == written)
     }
 
     /// A shell stands in for ssh: both hand one text to a shell.
@@ -90,12 +100,127 @@ import Testing
     @Test func aJobWithoutANameShowsItsScriptAndNoOtherWord() async throws {
         let jobs = """
             [{"what": "bash /Users/me/night/job.sh --key abc/def", "seconds": 5}, {"what": "swift test --token abc/def"},
-             {"what": "env KEY=abc/def node there.mjs abc/def"}, {"what": "shop: new-door, tests 2 of 4", "seconds": 7}]
+             {"what": "env KEY=abc/def node there.mjs abc/def"}, {"what": "shop: new-door, tests 2 of 4", "seconds": 7, "chat": "chat-1"}]
             """
         let script = try #require(OwnComputer.script), here = OwnComputer(name: "Here", jobs: "echo '\(jobs)'")
         let line = try #require(ComputerLine(here.command(script), grace: 0.2))
-        #expect(await line.ask(0, within: 20)?.jobs.map(\.what) == ["shop: new-door, tests 2 of 4", "night/job.sh", "swift test", "there.mjs"])
+        let said = await line.ask(0, within: 20)
+        #expect(said?.jobs.first?.chat == "chat-1")
+        #expect(said?.jobs.map(\.what) == ["shop: new-door, tests 2 of 4", "night/job.sh", "swift test", "there.mjs"])
         line.hangUp()
+    }
+
+    // MARK: Who works where
+
+    /// Close the input so the reader finishes, then ask it about just the programs in the test.
+    private func reached(_ table: String, ais: [Int]) async throws -> [String: [Int]] {
+        let script = try #require(OwnComputer.script)
+        let words = OwnComputer(name: "Here").command(script + "\nsignal.alarm(2)\nprint(json.dumps(reached({\(table)}, \(ais))))")
+        let reader = Process(), output = Pipe()
+        reader.executableURL = URL(fileURLWithPath: words[0])
+        reader.arguments = Array(words.dropFirst())
+        reader.standardInput = FileHandle.nullDevice
+        reader.standardOutput = output
+        try reader.run()
+        defer { if reader.isRunning { reader.terminate() } }
+        while reader.isRunning { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(reader.terminationStatus == 0, "The reader should finish even when the parents form a circle")
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let last = try #require(text.split(separator: "\n").last)
+        return try JSONDecoder().decode([String: [Int]].self, from: Data(last.utf8))
+    }
+
+    @Test func onlyTheNearestUnambiguousAIGetsTheLine() async throws {
+        let table = """
+            10: (1, 0, 0, 'agent'),
+            11: (10, 0, 0, '/bin/xdive-mcp'),
+            12: (10, 0, 0, '/bin/zsh'),
+            13: (12, 0, 0, '/usr/bin/ssh me@studio'),
+            14: (12, 0, 0, 'ssh prebuild'),
+            15: (12, 0, 0, 'ssh build-2'),
+            20: (12, 0, 0, 'inner'),
+            21: (20, 0, 0, 'xdive'),
+            22: (20, 0, 0, 'ssh build'),
+            30: (12, 0, 0, 'shared'),
+            31: (30, 0, 0, 'xdive'),
+            32: (30, 0, 0, 'xdive'),
+            33: (30, 0, 0, 'ssh shared'),
+            40: (1, 0, 0, 'agent'),
+            41: (40, 0, 0, 'ssh desk echo studio'),
+            42: (40, 0, 0, 'ssh -J studio far'),
+            50: (1, 0, 0, 'ssh elsewhere')
+            """
+        let found = try await reached(table, ais: [11, 21, 31, 32, 40])
+        #expect(found == ["studio": [11], "prebuild": [11], "build-2": [11], "build": [21], "desk": [40], "far": [40]])
+    }
+
+    @Test func aComputerGoesByItsNameWhoeverSignsInThere() {
+        func address(_ ssh: [String]?) -> String? { OwnComputer(name: "Studio Mac", ssh: ssh).address }
+        #expect(address(["ssh", "me@studio"]) == "studio" && address(["/usr/bin/ssh", "-p", "22", "studio"]) == "studio")
+        #expect(address(["ssh", "ssh://me@studio"]) == "studio" && address(["ssh"]) == nil && address(nil) == nil)
+    }
+
+    @Test func aCircleOfParentsEndsTheSearch() async throws {
+        let table = """
+            10: (11, 0, 0, 'shell'),
+            11: (10, 0, 0, 'shell'),
+            12: (10, 0, 0, 'ssh studio'),
+            13: (1, 0, 0, 'agent')
+            """
+        let found = try await reached(table, ais: [13])
+        #expect(found.isEmpty)
+    }
+
+    private func ai(_ pid: Int32) -> ActorSeen {
+        var actor = ActorSeen(id: "ai-\(pid)", name: "AI", voice: nil, working_on: nil, speaking: false, sessionId: "session-\(pid)")
+        actor.activity = AIAtWork(id: "chat-\(pid)", session: "inner-\(pid)", say: "Working", pid: pid)
+        return actor
+    }
+
+    @Test func onlyThisMacHearsWhoTheAIsAreAndItIsNeverAskedForAPicture() async throws {
+        let echo = """
+            import json, sys
+            for line in sys.stdin:
+                print(json.dumps({"busy": 0, "jobs": [], "programs": [], "ready": [line.strip()], "picture": 0, "reached": {"Studio": [11]}}))
+            """
+        let here = OwnComputer(name: "Here", screen: true)
+        let studio = computer("Studio", screen: true, answers: try answer())
+        let own = OwnComputers([here, studio], script: echo)
+        own.ais = { [11, 22] }
+        defer { own.look(.nobody) }
+        own.look(.wall(seen: ["Here", "Studio"]))
+        try await until("both answer") { own.all.allSatisfy { $0.state == .answers } }
+        struct Question: Decodable { let edge: Int, ais: [Int32]? }
+        let local = try #require(own.all[0].last?.ready.first)
+        let remote = try #require(log("Studio").first { $0.hasPrefix("{") })
+        let a = try JSONDecoder().decode(Question.self, from: Data(local.utf8))
+        let b = try JSONDecoder().decode(Question.self, from: Data(remote.utf8))
+        #expect(a.edge == 0 && a.ais == [11, 22])
+        #expect(b.edge == 640 && b.ais == nil)
+        #expect(own.isAt(own.all[1], ai(11)))
+        #expect(!own.isAt(own.all[1], ai(22)))
+        #expect(!own.isAt(own.all[0], ai(11)))
+    }
+
+    @Test(arguments: ["session-11", "chat-11", "inner-11"])
+    func aJobNamesItsAIOnlyWhileTheComputerAnswers(_ chat: String) async throws {
+        let file = try answer(["jobs": [["what": "Night build", "lines": [String](), "chat": chat] as [String: Any]]])
+        let own = watching(computer("Studio", "[ -e \"$0\" ] && exit; echo started > \"$0\"; read q; cat '\(file)'; read q; sleep 1"))
+        defer { own.look(.nobody) }
+        own.look(.open("Studio"))
+        try await until("the job arrives") { own.all[0].state == .answers }
+        #expect(own.isAt(own.all[0], ai(11)) && !own.isAt(own.all[0], ai(22)))
+        try await until("it goes silent") { own.all[0].state == .silent }
+        #expect(!own.isAt(own.all[0], ai(11)))
+    }
+
+    @Test func whoWorkedThereIsForgottenWhenNobodyAsksAnyMore() async throws {
+        let file = try answer(["jobs": [["what": "Night build", "lines": [String](), "chat": "chat-11"] as [String: Any]]])
+        let own = OwnComputers([computer("Studio", answers: file)], pace: .init(wall: 0.05, remembers: 1), script: "")
+        own.look(.wall(seen: ["Studio"]))
+        try await until("the job arrives") { own.isAt(own.all[0], ai(11)) }
+        own.look(.nobody)
+        try await until("a while later nobody knows") { !own.isAt(own.all[0], ai(11)) }
     }
 
     // MARK: The line

@@ -718,38 +718,51 @@ public enum ActorSurfaceWindowMatcher {
         }
     }
 
-    /// Computes a deterministic match score between `actor` and an already-eligible `candidate` (`>= 30` qualifies).
-    public static func matchScore(for actor: ActorSeen, candidate: ActorSurfaceWindowCandidate) -> Int {
-        let context = contextLabel(for: actor).lowercased()
-        let hints = appHints(for: actor)
-        let short = ActiveActors.shortName(for: actor.name).lowercased()
-        let appLower = candidate.appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let titleLower = candidate.title.lowercased()
-        var score = 0
+    /// What a window is found by: the AI's own names, and its program.
+    private struct Clues {
+        let context: String, short: String, chat: [String], hints: [String]
 
-        if context != "workspace", context.count >= 3 {
-            if titleLower.contains(context) { score += 60 }
-            if appLower.contains(context) { score += 50 }
+        init(_ actor: ActorSeen) {
+            context = contextLabel(for: actor).lowercased()
+            short = ActiveActors.shortName(for: actor.name).lowercased()
+            chat = [actor.windowTitle, actor.sessionTitle, actor.activity?.title]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { $0.count >= 4 }
+            hints = appHints(for: actor)
         }
-        if short.count >= 3, !ActiveActors.isBareProviderName(short) {
-            if titleLower.contains(short) { score += 45 }
-            if appLower.contains(short) { score += 40 }
-        }
-        for (idx, hint) in hints.enumerated() where !hint.isEmpty {
-            if appLower.contains(hint) {
-                score += max(20, 42 - idx * 4)
-                break
+
+        /// How much of it stands in the title, which can be about this one AI alone, and how much in the name of the app, which many may have open.
+        func fit(_ candidate: ActorSurfaceWindowCandidate) -> (title: Int, app: Int) {
+            let app = candidate.appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), title = candidate.title.lowercased()
+            var fit = (title: chat.contains(where: title.contains) ? 70 : 0, app: 0)
+            if context != "workspace", context.count >= 3 {
+                if title.contains(context) { fit.title += 60 }
+                if app.contains(context) { fit.app += 50 }
             }
-            if titleLower.contains(hint) {
-                score += max(12, 24 - idx * 3)
-                break
+            if short.count >= 3, !ActiveActors.isBareProviderName(short) {
+                if title.contains(short) { fit.title += 45 }
+                if app.contains(short) { fit.app += 40 }
             }
+            for (idx, hint) in hints.enumerated() where !hint.isEmpty {
+                if app.contains(hint) {
+                    fit.app += max(20, 42 - idx * 4)
+                    break
+                }
+                if title.contains(hint) {
+                    fit.title += max(12, 24 - idx * 3)
+                    break
+                }
+            }
+            return fit
         }
-        if score > 0 && candidate.isOnScreen {
-            score += 6
+
+        func score(_ candidate: ActorSurfaceWindowCandidate) -> Int {
+            let fit = fit(candidate), score = fit.title + fit.app
+            return score > 0 && candidate.isOnScreen ? score + 6 : score
         }
-        return score
     }
+
+    /// Computes a deterministic match score between `actor` and an already-eligible `candidate` (`>= 30` qualifies).
+    public static func matchScore(for actor: ActorSeen, candidate: ActorSurfaceWindowCandidate) -> Int { Clues(actor).score(candidate) }
 
     /// Selects the strongest matching window candidate for `actor`, or `nil` when none matches cleanly
     /// (e.g., pure CLI subagent with no GUI window — triggers the native Live Activity Projection).
@@ -775,8 +788,11 @@ public enum ActorSurfaceWindowMatcher {
     /// Assigns distinct eligible windows across a batch of actors (`1 / K / All` viewer),
     /// honoring explicit pinned window IDs first and greedily pairing remaining actors by strongest score
     /// so unrelated or headless actors never steal another actor's window.
+    /// `everybody`: whoever else is here and may have the same window. One app can show a hundred chats in one window: then it belongs to the
+    /// one its title names, or to nobody.
     public static func matchBatch(
         for actors: [ActorSeen],
+        among everybody: [ActorSeen] = [],
         in candidates: [ActorSurfaceWindowCandidate],
         pinnedWindowIDs: [String: CGWindowID] = [:]
     ) -> [String: ActorSurfaceWindowCandidate] {
@@ -784,13 +800,13 @@ public enum ActorSurfaceWindowMatcher {
         let byWindowID = Dictionary(uniqueKeysWithValues: eligible.map { ($0.windowID, $0) })
 
         var assigned: [String: ActorSurfaceWindowCandidate] = [:]
-        var claimedWindows: Set<CGWindowID> = []
+        // A window chosen for somebody is nobody else's, also while nobody asks for theirs.
+        var claimedWindows = Set(pinnedWindowIDs.values)
 
         // 1. Explicit per-actor window pins always take precedence.
         for actor in actors {
             if let wid = pinnedWindowIDs[actor.id], let cand = byWindowID[wid] {
                 assigned[actor.id] = cand
-                claimedWindows.insert(wid)
             }
         }
 
@@ -803,14 +819,20 @@ public enum ActorSurfaceWindowMatcher {
         }
 
         var pairs: [ScoredPair] = []
+        let clues = Dictionary((actors + everybody).map { ($0.id, Clues($0)) }) { first, _ in first }
+        var others: [CGWindowID: [(id: String, title: Int)]] = [:]
         for (idx, actor) in actors.enumerated() where assigned[actor.id] == nil {
             // If an actor had a pinned window that no longer exists, don't silently hijack a random window.
             if pinnedWindowIDs[actor.id] != nil { continue }
+            guard let its = clues[actor.id] else { continue }
             for cand in eligible where !claimedWindows.contains(cand.windowID) {
-                let score = matchScore(for: actor, candidate: cand)
-                if score >= 30 {
-                    pairs.append(ScoredPair(actorIndex: idx, actorID: actor.id, candidate: cand, score: score))
-                }
+                let score = its.score(cand)
+                guard score >= 30 else { continue }
+                let all = others[cand.windowID] ?? clues.compactMap { id, clue in clue.score(cand) >= 30 ? (id, clue.fit(cand).title) : nil }
+                others[cand.windowID] = all
+                let title = its.fit(cand).title
+                guard all.allSatisfy({ $0.id == actor.id || $0.title < title }) else { continue }
+                pairs.append(ScoredPair(actorIndex: idx, actorID: actor.id, candidate: cand, score: score))
             }
         }
 

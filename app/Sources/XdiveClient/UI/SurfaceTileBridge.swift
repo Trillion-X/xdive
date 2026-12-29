@@ -22,6 +22,15 @@ public struct SharedScreen: Identifiable {
     }
 }
 
+/// Somebody in the room with the person, on a connection that was checked. They may share a screen or not.
+public struct RoomFriend: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    /// They see what this Mac shares.
+    public let watches: Bool
+    public init(id: String, name: String, watches: Bool) { (self.id, self.name, self.watches) = (id, name, watches) }
+}
+
 /// Host surface geometry used for pixel-locked normalized `(u, v)` -> target coordinate mapping.
 /// Mirrors `tools/share-live-screens-and-surfaces/do-work/surface_coords.py#SurfaceBounds`.
 public struct SurfaceCoordBounds: Codable, Equatable, Sendable {
@@ -65,6 +74,8 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
     public let windowID: CGWindowID?
     public let feedState: ActorSurfaceFeedState
     public let frameImage: CGImage?
+    /// The same picture as it is now, for whoever shows it.
+    public var live: LivePicture?
     public let bounds: SurfaceCoordBounds
     /// Whether the person can step into it here.
     public let supportsInputRouting: Bool
@@ -73,8 +84,12 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
     public let desktop: AIDesktop?
     /// The friend's screen this is, when it is one.
     public let shared: SharedScreen?
-    /// The person's own computer this is, when it is one. It is only looked at.
+    /// The person's own computer whose screen this shows. It is only looked at.
     public let computer: ComputerNow?
+    /// It stands for the computer itself, and not for an AI that works on it.
+    public var isComputer: Bool { providerID == "own_computer" }
+    /// There is a screen to see. Without one it is only somebody at work.
+    public var hasScreen: Bool { desktop != nil || shared != nil || frameImage != nil || windowID != nil || computer?.entry.hasScreen == true }
 
     public init(
         id: String,
@@ -114,6 +129,8 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
         self.computer = computer
     }
 
+    @MainActor public var picture: CGImage? { live?.image ?? frameImage }
+
     public static func == (lhs: SurfaceTile, rhs: SurfaceTile) -> Bool {
         lhs.id == rhs.id
             && lhs.actor == rhs.actor
@@ -131,8 +148,29 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             && lhs.desktop == rhs.desktop
             && lhs.shared?.id == rhs.shared?.id
             && lhs.computer == rhs.computer
-            && (lhs.frameImage === rhs.frameImage)
+            && lhs.frameImage === rhs.frameImage
+            && lhs.live === rhs.live
     }
+
+    /// Somebody who is here and shows nothing. There is nothing to open.
+    public static func fromFriend(_ friend: RoomFriend) -> SurfaceTile {
+        let id = "friend:\(friend.id)"
+        return SurfaceTile(
+            id: "tile:\(id)",
+            actor: ActorSeen(id: id, name: friend.name, voice: nil, working_on: friend.watches ? "Sees your screen" : nil, speaking: false),
+            providerID: "webrtc_peer",
+            locality: "remote",
+            title: friend.name,
+            computerID: id,
+            feedState: ActorSurfaceFeedState(actorID: id, providerID: "webrtc_peer", tierID: "dormant", status: .dormant),
+            supportsInputRouting: false
+        )
+    }
+
+    public var isFriendWithoutScreen: Bool { providerID == "webrtc_peer" && shared == nil }
+
+    /// An AI has another connection now and then, and is still the same one at the same place.
+    public static func id(of actor: ActorSeen) -> String { "tile:local:" + (actor.canonicalKey.flatMap { $0.isEmpty ? nil : $0 } ?? actor.id) }
 
     /// Build a unified `SurfaceTile` for any local actor from Phase S2 `ActorSurfaceStreamHub` state.
     public static func fromLocal(
@@ -140,7 +178,8 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
         feedState: ActorSurfaceFeedState?,
         frame: ActorSurfaceFrame?,
         attachment: ActorSurfaceAttachment?,
-        bounds: SurfaceCoordBounds? = nil
+        bounds: SurfaceCoordBounds? = nil,
+        on computer: ComputerNow? = nil
     ) -> SurfaceTile {
         let resolvedProvider = attachment?.providerID ?? frame?.providerID ?? feedState?.providerID ?? "activity_canvas"
         let resolvedState = feedState ?? ActorSurfaceFeedState(
@@ -150,16 +189,11 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             status: .noAttachedSurface(reason: "No desktop yet"),
             isIsolatedDesktop: resolvedProvider == "virtual_display"
         )
-        let resolvedBounds = bounds ?? SurfaceCoordBounds(
-            widthPt: CGFloat(max(1, frame?.width ?? 1280)),
-            heightPt: CGFloat(max(1, frame?.height ?? 800)),
-            backingScale: 1.0,
-            streamW: CGFloat(max(1, frame?.width ?? 1280)),
-            streamH: CGFloat(max(1, frame?.height ?? 800))
-        )
+        let there = computer?.last?.picture
+        let resolvedBounds = bounds ?? SurfaceCoordBounds(widthPt: CGFloat(max(1, frame?.width ?? there?.width ?? 1280)), heightPt: CGFloat(max(1, frame?.height ?? there?.height ?? 800)))
         let label = attachment?.label ?? frame?.windowTitle ?? frame?.appName ?? ActiveActors.shortName(for: actor.name)
         return SurfaceTile(
-            id: "tile:local:\(actor.id)",
+            id: id(of: actor),
             actor: actor,
             providerID: resolvedProvider,
             locality: "local",
@@ -172,7 +206,8 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             frameImage: frame?.image,
             bounds: resolvedBounds,
             supportsInputRouting: resolvedProvider == "virtual_display" || resolvedProvider == "desktop_independent_window",
-            frameSeq: resolvedState.frameCount
+            frameSeq: resolvedState.frameCount,
+            computer: computer
         )
     }
 

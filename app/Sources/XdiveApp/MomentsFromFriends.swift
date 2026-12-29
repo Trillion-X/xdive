@@ -31,6 +31,7 @@ import XdiveClient
     /// Also read by what a game says (`MomentGames.swift`).
     unowned let moments: Moments
     private var rooms: [RoomVideoSender] = []
+    @Published private(set) var people: [RoomFriend] = []
     /// The game with friends that is on (MomentGames.swift).
     var game: Game?
     /// What a game says to one connection (`room/id`). A test writes it down.
@@ -83,6 +84,8 @@ import XdiveClient
     /// In no room is another thing than alone in one: only from there on is somebody who comes, or goes, news.
     func tellWhoIsHere(again: Bool = true) {
         let open = rooms.filter { isIn($0) || !here($0).isEmpty }
+        let friends = open.flatMap { room in here(room).map { RoomFriend(id: $0.id, name: $0.name.isEmpty ? "Guest" : $0.name, watches: room === rooms.first) } }
+        if friends != self.people { self.people = friends }
         let list = open.flatMap { room in
             // Only who is in this person's own room, the first of the two, sees what is shared there.
             here(room).map { ["id": "\(room.openRoomID ?? "")/\($0.id)", "name": $0.name, "key": $0.key ?? NSNull(), "may": $0.may, "watches": room === rooms.first] as [String: Any] }

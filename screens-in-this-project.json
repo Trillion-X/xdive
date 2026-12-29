@@ -13,11 +13,23 @@
   ],
   "parts": [
     {
-      "symbol": "TwoLines",
+      "symbol": "WallSpotView",
       "part_of": "screen:xdive/surface-viewer"
     },
     {
-      "symbol": "ComputerDot",
+      "symbol": "WallSign",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "ThisMacPicture",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "StillPicture",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "MovingPicture",
       "part_of": "screen:xdive/surface-viewer"
     },
     {
@@ -125,15 +137,7 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
-      "symbol": "DesktopColumnView",
-      "part_of": "screen:xdive/surface-viewer"
-    },
-    {
       "symbol": "DesktopPicture",
-      "part_of": "screen:xdive/surface-viewer"
-    },
-    {
-      "symbol": "DesktopTileView",
       "part_of": "screen:xdive/surface-viewer"
     },
     {
@@ -1225,7 +1229,7 @@
     },
     {
       "address": "screen:xdive/surface-viewer",
-      "title": "Surface viewer",
+      "title": "Screens",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SurfaceViewerWindow.swift",
@@ -1234,11 +1238,11 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Surface viewer button in the popover header"
+      "opened_by": "Resting the pointer on its sign in the menu's header"
     },
     {
       "address": "screen:xdive/spatial-canvas",
-      "title": "Spatial canvas",
+      "title": "Screens, arranged by the person",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveClient/UI/SpatialCanvasView.swift",
@@ -1247,7 +1251,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Spatial mode button in the surface viewer"
+      "opened_by": "Dragging somebody in Screens"
     },
     {
       "address": "screen:xdive/gifs-and-stickers",

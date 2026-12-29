@@ -144,7 +144,8 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
             ActorSeen(id: "proc:zombie", name: "Background Terminal", voice: nil, working_on: "Idle", speaking: false, provider: "claude", on_call: false, is_idle_zombie: true),
         ]
 
-        let viewer = SurfaceViewerController(appState: state)
+        let mac = PretendMac()
+        let viewer = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: .pretend(mac), captureBackend: mac))
         viewer.open(actors: [state.actors[0], state.actors[1]])
         #expect(viewer.quietActors().count == 2, "No picture yet: they wait underneath, and the resting one is not there")
         viewer.query = "terminal"
@@ -462,10 +463,10 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(handle.mouseDownCanMoveWindow == false)
     }
 
-    // MARK: - 6. Surface Viewer Chrome, Responsive Action Buttons, Direct Surface Draw & Quick Drop
+    // MARK: - 6. Surface Viewer Chrome, Direct Surface Draw & Quick Drop
 
     @MainActor
-    @Test func surfaceViewerUnifiedHeaderResponsiveActionsInlineDrawingAndQuickDropSubmission() async throws {
+    @Test func surfaceViewerUnifiedHeaderInlineDrawingAndQuickDropSubmission() async throws {
         _ = NSApplication.shared
         let (state, store, suite) = makeIsolatedAppState()
         defer { store.removePersistentDomain(forName: suite) }
@@ -474,16 +475,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(SurfaceViewerChrome.headerHeight >= 34 && SurfaceViewerChrome.headerHeight <= 44)
         #expect(SurfaceViewerChrome.trafficLightLeadingClearance >= 60)
 
-        // 2. Responsive action buttons switch cleanly to icon-only + stacked full-width name below compact width
-        //    so actor names and Talk/Drop/Focus/Grid/Attach NEVER clip.
-        #expect(SurfaceTileActionLayout.showsTextLabels(forTileWidth: 280) == false)
-        #expect(SurfaceTileActionLayout.showsTextLabels(forTileWidth: 360) == false)
-        #expect(SurfaceTileActionLayout.showsTextLabels(forTileWidth: 380) == true)
-        #expect(SurfaceTileActionLayout.showsTextLabels(forTileWidth: 560) == true)
-        #expect(SurfaceTileActionLayout.usesStackedFooter(forTileWidth: 280) == true)
-        #expect(SurfaceTileActionLayout.usesStackedFooter(forTileWidth: 420) == false)
-
-        // 3. Direct-on-surface drawing state records normalized strokes cleanly, supports undo/clear,
+        // 2. Direct-on-surface drawing state records normalized strokes cleanly, supports undo/clear,
         //    and NSView input canvas never drags the window while drawing.
         var draw = SurfaceDrawingState()
         #expect(draw.hasStrokes == false)
@@ -507,7 +499,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(drawInput.mouseDownCanMoveWindow == false)
         #expect(drawInput.acceptsFirstMouse(for: nil) == true)
 
-        // 4. Quick Drop sends canonical `drop_send` with typed note + drawn strokes, AND stroke-only drops,
+        // 3. Quick Drop sends canonical `drop_send` with typed note + drawn strokes, AND stroke-only drops,
         //    AND falls back cleanly to `actor_steer` if an older brain rejects `drop_send`.
         let recorder = OpRecorder()
         let actor = ActorSeen(id: "present:mcp_alec", name: "Alec", voice: "bm_fable", working_on: "Working", speaking: false, provider: "codex", on_call: true)
@@ -544,12 +536,13 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(fallbackRecorder.ops.map { $0["op"] as? String } == ["drop_send", "actor_steer"])
         #expect((fallbackRecorder.ops.last?["modality"] as? String) == "gesture")
 
-        // 5. Single-actor PiP & narrow 2-column grid render cleanly without clipping in both schemes.
+        // 4. One open AI and the narrow wall render at the requested sizes.
         state.actors = [
             actor,
             ActorSeen(id: "present:mcp_jennifer", name: "Jennifer", voice: "af_bella", working_on: "Reviewing", speaking: false, provider: "antigravity", on_call: true),
         ]
-        let viewer = SurfaceViewerController(appState: state)
+        let mac = PretendMac()
+        let viewer = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: .pretend(mac), captureBackend: mac))
         viewer.open(actors: [actor])
         let singleImg = try #require({
             let renderer = ImageRenderer(
@@ -580,55 +573,53 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         viewer.stop()
     }
 
-    // MARK: - 7. The board, with a friend's screen on it
+    // MARK: - 7. A friend's screen on the wall
 
     @MainActor
-    @Test func withoutDesktopsTheWindowShowsOnlyWhatFriendsShare() async throws {
+    @Test func withoutDesktopsEveryoneShowsTheFriendAndTheAIAtWork() async throws {
         let (state, store, suite) = makeIsolatedAppState()
         defer { store.removePersistentDomain(forName: suite) }
-        let nova = ActorSeen(id: "present:nova", name: "Nova", voice: nil, working_on: "Notes", speaking: false, provider: "claude", on_call: true)
-        state.actors = [nova]
-        let window = SurfaceViewerWindowController(state: state, surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops()))
-        let viewer = window.controller
-        #expect(viewer.showsOnlyFriends && !viewer.canOpenDesktops && !viewer.canTakeApps)
-        viewer.surfaceHub.shared = [SharedScreen(id: "sam/1", name: "Sam", size: CGSize(width: 1600, height: 1000)) { NSView() }]
-        viewer.open(actors: [nova])
-        defer { viewer.stop() }
-        for _ in 0..<100 where viewer.shared.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(viewer.wallTiles().map(\.actor.name) == ["Sam"] && viewer.quietActors().isEmpty && viewer.openTileID == nil)
-    }
-
-    @MainActor
-    @Test func aFriendsScreenStandsOnTheBoardAndIsOnlyWatchedFromHere() async throws {
-        _ = NSApplication.shared
-        let (state, store, suite) = makeIsolatedAppState()
-        defer { store.removePersistentDomain(forName: suite) }
-        let nova = ActorSeen(id: "present:nova", name: "Nova", voice: "af_heart", working_on: "Notes", speaking: false, provider: "claude", on_call: true)
-        state.actors = [nova]
-        let poster = RecordingPoster()
-        let viewer = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops()), inputRouter: SurfaceInputRouter(poster: poster))
+        let mac = PretendMac()
+        mac.isAvailable = false
+        state.actors = [ActorSeen(id: "present:nova", name: "Nova", voice: nil, working_on: "Notes", speaking: false, on_call: true)]
+        let viewer = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: .pretend(mac), captureBackend: mac))
         defer { viewer.stop() }
         viewer.surfaceHub.shared = [SharedScreen(id: "sam/1", name: "Sam", size: CGSize(width: 1600, height: 1000)) { NSView() }]
         viewer.open(actors: [])
-        viewer.surfaceHub.attachWindow(ActorSurfaceWindowCandidate(windowID: 1, appName: "Notes", bundleIdentifier: "x", title: "", bounds: .zero), for: nova)
-        for _ in 0..<100 where viewer.attachments.isEmpty || viewer.shared.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
-        viewer.showBoard()
-        #expect(viewer.arranging && viewer.shouldDisableWindowBackgroundDrag)
-        #expect(viewer.wallTiles().map(\.actor.name) == ["Nova", "Sam"] && viewer.spatialCanvasState.placements.count == 2)
+        for _ in 0..<100 where viewer.shared.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!viewer.canOpenDesktops && !viewer.canTakeApps)
+        #expect(viewer.side == .everyone && viewer.openTileID == nil)
+        #expect(viewer.wall().screens.map(\.tile.actor.name) == ["Sam"])
+        #expect(viewer.wall().rest.map(\.tile.actor.name) == ["Nova"])
+    }
 
-        let sam = try #require(viewer.wallTiles().last)
-        #expect(await viewer.route(.click, at: CGPoint(x: 0.5, y: 0.5), on: sam) == nil, "whoever draws a friend's screen takes what the person does on it")
+    @MainActor
+    @Test func aFriendsScreenIsOnlyWatchedAndEndingItBringsBackTheWall() async throws {
+        _ = NSApplication.shared
+        let (state, store, suite) = makeIsolatedAppState()
+        defer { store.removePersistentDomain(forName: suite) }
+        let mac = PretendMac(), poster = RecordingPoster()
+        mac.isAvailable = false
+        let hub = ActorSurfaceStreamHub(desktops: .pretend(mac), captureBackend: mac)
+        let viewer = SurfaceViewerController(appState: state, surfaceHub: hub, inputRouter: SurfaceInputRouter(poster: poster))
+        defer { viewer.stop() }
+        hub.shared = [SharedScreen(id: "sam/1", name: "Sam", size: CGSize(width: 1600, height: 1000)) { NSView() }]
+        viewer.open(actors: [])
+        for _ in 0..<100 where viewer.shared.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let sam = try #require(viewer.wallTiles().first)
+        viewer.focusTile(sam)
+        #expect(viewer.openTile()?.shared?.id == "sam/1" && !sam.supportsInputRouting)
+        #expect(await viewer.route(.click, at: CGPoint(x: 0.5, y: 0.5), on: sam) == nil)
         #expect(poster.log.isEmpty)
 
         for scheme in [ColorScheme.dark, ColorScheme.light] {
             let renderer = ImageRenderer(content: SurfaceViewerView(state: state, controller: viewer).frame(width: 900, height: 560)
                 .environment(\.colorScheme, scheme).environment(\.popoverShotStatic, true).environment(\.livingAvatarStatic, true))
             renderer.scale = 1
-            #expect(renderer.cgImage?.width == 900, "The board failed to render in \(scheme)")
+            #expect(renderer.cgImage?.width == 900)
         }
-        viewer.focusTile(sam)
-        viewer.surfaceHub.shared = []
+        hub.shared = []
         for _ in 0..<100 where !viewer.shared.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(viewer.wallTiles().count == 1 && viewer.openTileID == nil, "a screen that ends while it's open leads back to the wall")
+        #expect(viewer.isVisible && viewer.openTileID == nil && viewer.wall().all.isEmpty)
     }
 }

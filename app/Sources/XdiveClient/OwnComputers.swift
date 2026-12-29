@@ -2,6 +2,7 @@ import Combine
 import CoreGraphics
 import Foundation
 import ImageIO
+import XdiveCore
 
 /// One of the person's own computers, as they wrote it down.
 public struct OwnComputer: Decodable, Equatable, Sendable {
@@ -17,21 +18,45 @@ public struct OwnComputer: Decodable, Equatable, Sendable {
     /// What it is ready for, and the port that answers when it is.
     public var answers: [String: Int]? = nil
 
-    /// From `~/.xdive/computers.json`, in the person's order. No file, or one that can't be read, is no computers.
-    public static func mine(_ file: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/computers.json")) -> [OwnComputer] {
-        guard let data = try? Data(contentsOf: file), !data.isEmpty else { return [] }
-        do { return try JSONDecoder().decode([OwnComputer].self, from: data) } catch {
-            NSLog("xdive: %@ can't be read, so none of its computers is shown: %@", file.path, "\(error)")
-            return []
+    /// Where the person, or an AI for them, writes down the computers. Each of them has their own.
+    public static let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/computers.json")
+
+    /// In the person's order. No file is no computers; nil is one that can't be read.
+    static func mine(_ file: URL) -> [OwnComputer]? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        do {
+            let data = try Data(contentsOf: file)
+            return data.isEmpty ? [] : try JSONDecoder().decode([OwnComputer].self, from: data)
+        } catch {
+            NSLog("xdive: %@ can't be read, so its computers stay as they were: %@", file.path, "\(error)")
+            return nil
         }
     }
+
+    /// This Mac is always one of them, and comes first when they didn't say where it stands.
+    public static func withThisMac(_ all: [OwnComputer]) -> [OwnComputer] {
+        all.contains(where: \.isThisMac) ? all : [OwnComputer(name: "This Mac")] + all
+    }
+
+    public var isThisMac: Bool { ssh == nil }
+    /// One that only shows up because an AI has a line to it is never spoken to.
+    var isAsked: Bool { ssh?.isEmpty != true }
+    /// There is a screen to look at. One without is only ever shown as who works there.
+    public var hasScreen: Bool { isThisMac || screen == true }
 
     /// What runs there. It is sent as text, so nothing has to be installed.
     static let script = Bundle.xdiveClient.file("look-from-here.py", in: "Resources").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
+    /// Where its line goes: ssh's last word, without who signs in there.
+    var address: String? {
+        guard let ssh, ssh.count > 1, let last = ssh.last?.split(separator: "@").last else { return nil }
+        return String((last.hasPrefix("ssh://") ? last.dropFirst(6) : last).prefix { $0 != "/" })
+    }
+
     func command(_ script: String) -> [String] {
         struct Entry: Encodable { let jobs: String?, answers: [String: Int]? }
-        let entry = (try? JSONEncoder().encode(Entry(jobs: jobs, answers: answers))).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        let said = Entry(jobs: jobs, answers: answers)
+        let entry = (try? JSONEncoder().encode(said)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         let words = ["-I", "-u", "-c", script, entry]
         guard let ssh else { return ["/usr/bin/python3"] + words }
         if let reader { return ssh + [reader] }
@@ -46,6 +71,8 @@ public struct ComputerAnswer: @unchecked Sendable {
         public let what: String
         public let seconds: Double?
         public let lines: [String]
+        /// The chat that started it, when the computer says so.
+        public var chat: String? = nil
     }
     public struct Program: Equatable, Sendable {
         public let name: String
@@ -59,6 +86,8 @@ public struct ComputerAnswer: @unchecked Sendable {
     public var jobs: [Job] = []
     public var programs: [Program] = []
     public var ready: [String] = []
+    /// Said by this Mac: the AIs with a line to each of the others, by the process that holds their connection.
+    public var reached: [String: Set<Int32>] = [:]
     /// Only in memory.
     public var picture: CGImage?
 }
@@ -85,8 +114,9 @@ public struct ComputerNow: Identifiable, Equatable, @unchecked Sendable {
 public final class OwnComputers: ObservableObject {
     public enum Look: Equatable {
         case nobody
-        case wall(seen: Set<String>)
-        case open(String)
+        /// `known` are asked too, but for no picture: what runs there says which AI is on it.
+        case wall(seen: Set<String>, known: Set<String> = [])
+        case open(String?, known: Set<String> = [])
     }
 
     /// In seconds.
@@ -98,31 +128,117 @@ public final class OwnComputers: ObservableObject {
         var again = [5.0, 15, 30]
         /// What still runs this long after its line was closed is ended.
         var grace = 2.0
+        /// This long an AI still counts as working where it was seen last.
+        var remembers = 90.0
     }
 
     private struct Wish: Equatable { let edge: Int, every: Double }
 
     @Published public internal(set) var all: [ComputerNow]
+    /// The processes that hold the AIs' connections now. This Mac is asked which computers they reach.
+    public var ais: () -> [Int32] = { [] }
+    /// When each of them was last seen with a line to which computer. Most lines are short: one that just closed still counts for a while.
+    private var lines: [Int32: [String: Date]] = [:]
+    /// Which computers do a job for a chat, and when each of them last said so.
+    private var jobs: [String: [String: Date]] = [:]
+    /// The person's list, and when its file changed last. It is read again whenever it did, so a computer comes and goes while xDive runs.
+    private var listed: [OwnComputer] { didSet { names = Self.names(listed) } }
+    /// What each of them is called, by the address its line goes to.
+    private var names: [String: String]
+    private let file: URL?
+    private var changedAt: Date?
     private let pace: Pace
     private let script: String?
     private var wishes: [String: Wish] = [:]
     private var asking: [String: Task<Void, Never>] = [:]
     private var naps: [String: Task<Void, Never>] = [:]
 
-    init(_ entries: [OwnComputer], pace: Pace = Pace(), script: String? = OwnComputer.script) {
+    init(_ entries: [OwnComputer], pace: Pace = Pace(), script: String? = OwnComputer.script, file: URL? = nil) {
         var names: Set<String> = []
-        all = entries.filter { names.insert($0.name).inserted }.map { ComputerNow(entry: $0) }
-        (self.pace, self.script) = (pace, script)
+        let listed = entries.filter { names.insert($0.name).inserted }
+        (self.listed, self.names) = (listed, Self.names(listed))
+        all = listed.map { ComputerNow(entry: $0) }
+        (self.pace, self.script, self.file) = (pace, script, file)
     }
+
+    /// This Mac and whatever the person's own list says, now and later.
+    public convenience init(following file: URL) {
+        self.init(OwnComputer.withThisMac([]), file: file)
+        readAgain()
+    }
+
+    private func readAgain() {
+        guard let file else { return }
+        let changed = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+        guard changed != changedAt else { return }
+        changedAt = changed
+        if let mine = OwnComputer.mine(file) { have(OwnComputer.withThisMac(mine)) }
+    }
+
+    /// These are the person's computers now, and after them the ones only an AI has a line to. Whichever stays keeps its own line and its picture.
+    func have(_ entries: [OwnComputer]) {
+        var names: Set<String> = []
+        listed = entries.filter { names.insert($0.name).inserted }
+        let met = Set(lines.values.flatMap(\.keys)).subtracting(names).sorted().map { OwnComputer(name: $0, ssh: []) }
+        let now = listed + met
+        guard now != all.map(\.entry) else { return }
+        let before = Dictionary(all.map { ($0.id, $0) }) { first, _ in first }
+        all = now.map { entry in before[entry.name].flatMap { $0.entry == entry ? $0 : nil } ?? ComputerNow(entry: entry) }
+        let stays = Set(all.filter { before[$0.id]?.entry == $0.entry }.map(\.id))
+        for name in Array(wishes.keys) where !stays.contains(name) { stopAsking(name) }
+    }
+
+    private func stopAsking(_ name: String) {
+        wishes[name] = nil
+        asking.removeValue(forKey: name)?.cancel()
+        naps.removeValue(forKey: name)?.cancel()
+        forgetJobs(on: name)
+    }
+
+    private func forgetJobs(on name: String) { jobs = jobs.mapValues { $0.filter { $0.key != name } }.filter { !$0.value.isEmpty } }
+
+    private static func names(_ entries: [OwnComputer]) -> [String: String] {
+        Dictionary(entries.compactMap { one in one.address.map { ($0, one.name) } }) { first, _ in first }
+    }
+
+    /// Where this AI works, besides here: it has a line to there, or had one a moment ago, or a job there says it is from its chat.
+    public func places(of actor: ActorSeen) -> Set<String> {
+        let reached = actor.activity?.pid.flatMap { lines[$0] } ?? [:]
+        let chats = [actor.sessionId, actor.activity?.id, actor.activity?.session].compactMap { $0 }
+        return Set(([reached] + chats.compactMap { jobs[$0] }).flatMap { $0.filter { counts($0.value) }.keys })
+    }
+
+    public func isAt(_ computer: ComputerNow, _ actor: ActorSeen) -> Bool { places(of: actor).contains(computer.id) }
+
+    private func counts(_ seen: Date) -> Bool { -seen.timeIntervalSinceNow < pace.remembers }
+
+    private func keep(_ answer: ComputerAnswer, from entry: OwnComputer) {
+        let chats = Set(answer.jobs.compactMap(\.chat)), now = Date()
+        forgetJobs(on: entry.name)
+        for chat in chats { jobs[chat, default: [:]][entry.name] = now }
+        guard entry.isThisMac else { return }
+        // One nobody wrote down goes by its address.
+        for (address, ais) in answer.reached { for ai in ais { lines[ai, default: [:]][names[address] ?? address] = now } }
+        lines = lines.mapValues { $0.filter { counts($0.value) } }.filter { !$0.value.isEmpty }
+        have(listed)
+    }
+
+    /// `/usr/bin/python3` only stands in for Apple's developer tools until they are there, and calling it would ask the person to install them.
+    private static let hasPython = ["/Library/Developer/CommandLineTools", "/Applications/Xcode.app/Contents/Developer"]
+        .contains { FileManager.default.isExecutableFile(atPath: $0 + "/usr/bin/python3") }
 
     /// Says what somebody looks at now. Saying the same again changes nothing.
     public func look(_ now: Look) {
+        if now != .nobody { readAgain() }
         let before = wishes
         switch now {
         case .nobody: wishes = [:]
-        case .wall(let seen): wishes = Dictionary(uniqueKeysWithValues: seen.map { ($0, Wish(edge: 640, every: pace.wall)) })
-        case .open(let name): wishes = [name: Wish(edge: 1728, every: pace.open)]
+        case .wall(let seen, let known): wishes = Dictionary(uniqueKeysWithValues: known.union(seen).map { ($0, Wish(edge: seen.contains($0) ? 640 : 0, every: pace.wall)) })
+        case .open(let name, let known):
+            wishes = Dictionary(uniqueKeysWithValues: known.map { ($0, Wish(edge: 0, every: pace.wall)) })
+            if let name { wishes[name] = Wish(edge: 1728, every: pace.open) }
         }
+        for computer in all where !computer.entry.isAsked || computer.entry.isThisMac && !Self.hasPython { wishes[computer.id] = nil }
         for name in before.keys where wishes[name] == nil {
             asking.removeValue(forKey: name)?.cancel()
             naps.removeValue(forKey: name)?.cancel()
@@ -146,8 +262,11 @@ public final class OwnComputers: ObservableObject {
                 await withTaskCancellationHandler {
                     while let wish = wishes[name] {
                         let asked = ContinuousClock.now
-                        guard let answer = await line.ask(entry.screen == true ? wish.edge : 0, within: pace.patience), !Task.isCancelled else { break }
+                        // This Mac's own screen comes from the app: a program of its own may not look at it.
+                        let edge = entry.hasScreen && !entry.isThisMac ? wish.edge : 0
+                        guard let answer = await line.ask(edge, ais: entry.isThisMac ? ais() : [], within: pace.patience), !Task.isCancelled else { break }
                         tries = 0
+                        keep(answer, from: entry)
                         change(name) { ($0.state, $0.last) = (.answers, answer) }
                         await rest(name, until: asked + .seconds(wishes[name]?.every ?? 0))
                     }
@@ -156,6 +275,7 @@ public final class OwnComputers: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             change(name) { $0.state = .silent }
+            forgetJobs(on: name)
             let wait = pace.again[min(tries, pace.again.count - 1)]
             tries += 1
             await rest(name, until: .now + .seconds(wait))
@@ -231,14 +351,14 @@ final class ComputerLine: @unchecked Sendable {
     }
 
     /// Nil when it doesn't answer in time or has ended. Then the line is closed.
-    func ask(_ edge: Int, within patience: Double) async -> ComputerAnswer? {
+    func ask(_ edge: Int, ais: [Int32] = [], within patience: Double) async -> ComputerAnswer? {
         let late = Task {
             guard (try? await Task.sleep(for: .seconds(patience))) != nil else { return }
             hangUp()
         }
         defer { late.cancel() }
         return await withCheckedContinuation { asker in
-            let question = Array("{\"edge\": \(edge)}\n".utf8)
+            let question = Array("{\"edge\": \(edge)\(ais.isEmpty ? "" : ", \"ais\": \(ais)")}\n".utf8)
             let isAsked = lock.withLock {
                 guard !isClosed, waiting == nil, write(into, question, question.count) == question.count else { return false }
                 waiting = asker
@@ -323,16 +443,17 @@ final class ComputerLine: @unchecked Sendable {
 
 /// The line of JSON before the picture.
 private struct Said: Decodable {
-    struct Job: Decodable { let what: String, seconds: Double?, lines: [String] }
+    struct Job: Decodable { let what: String, seconds: Double?, lines: [String], chat: String? }
     struct Program: Decodable { let name: String, share: Double, seconds: Double }
-    let busy: Double, jobs: [Job], programs: [Program], ready: [String], picture: Int
+    let busy: Double, jobs: [Job], programs: [Program], ready: [String], reached: [String: [Int32]]?, picture: Int
 
     var answer: ComputerAnswer {
         ComputerAnswer(
             busy: Self.whole(busy, most: 100),
-            jobs: jobs.prefix(20).map { ComputerAnswer.Job(what: Self.clean($0.what), seconds: $0.seconds, lines: $0.lines.prefix(20).map(Self.clean)) }.filter { !$0.what.isEmpty },
+            jobs: jobs.prefix(20).map { ComputerAnswer.Job(what: Self.clean($0.what), seconds: $0.seconds, lines: $0.lines.prefix(20).map(Self.clean), chat: $0.chat) }.filter { !$0.what.isEmpty },
             programs: programs.prefix(20).map { ComputerAnswer.Program(name: Self.clean($0.name), share: Self.whole($0.share, most: 100_000), seconds: $0.seconds) }.filter { !$0.name.isEmpty },
-            ready: ready.prefix(20).map(Self.clean).filter { !$0.isEmpty }
+            ready: ready.prefix(20).map(Self.clean).filter { !$0.isEmpty },
+            reached: (reached ?? [:]).mapValues(Set.init)
         )
     }
 

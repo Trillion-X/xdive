@@ -4,9 +4,6 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 
-// MARK: - Spatial Canvas Placement & Deterministic Geometry (Phase S3)
-
-/// One tile's spatial placement on the multi-actor Spatial Canvas board.
 public struct SpatialTilePlacement: Identifiable, Equatable, Codable, Sendable {
     public let id: String
     public var x: CGFloat
@@ -14,24 +11,14 @@ public struct SpatialTilePlacement: Identifiable, Equatable, Codable, Sendable {
     public var width: CGFloat
     public var height: CGFloat
     public var zIndex: Int
-    public var pinned: Bool
 
-    public init(
-        id: String,
-        x: CGFloat,
-        y: CGFloat,
-        width: CGFloat = SpatialCanvasMetrics.defaultTileSize.width,
-        height: CGFloat = SpatialCanvasMetrics.defaultTileSize.height,
-        zIndex: Int = 1,
-        pinned: Bool = false
-    ) {
+    public init(id: String, x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, zIndex: Int = 1) {
         self.id = id
         self.x = x.isFinite ? x : 0
         self.y = y.isFinite ? y : 0
-        self.width = max(SpatialCanvasMetrics.minTileWidth, width.isFinite ? width : SpatialCanvasMetrics.defaultTileSize.width)
-        self.height = max(SpatialCanvasMetrics.minTileHeight, height.isFinite ? height : SpatialCanvasMetrics.defaultTileSize.height)
+        self.width = max(120, width.isFinite ? width : 0)
+        self.height = max(32, height.isFinite ? height : 0)
         self.zIndex = zIndex
-        self.pinned = pinned
     }
 
     public var frame: CGRect {
@@ -43,73 +30,44 @@ public struct SpatialTilePlacement: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
-/// Pure, unit-testable layout & HUD constants guaranteeing zero clipped controls on Spatial Canvas.
-public enum SpatialCanvasMetrics {
-    public static let minZoom: CGFloat = 0.25
-    public static let maxZoom: CGFloat = 2.50
-    public static let zoomStep: CGFloat = 0.20
-    public static let defaultTileSize = CGSize(width: 400, height: 268)
-    public static let minTileWidth: CGFloat = 260
-    public static let minTileHeight: CGFloat = 180
-    public static let defaultSpacing: CGFloat = 28
-    public static let fitPadding: CGFloat = 44
-    /// Minimum width at which full HUD labels show; below this, buttons switch to crisp icon-only pills.
-    public static let compactHudThresholdWidth: CGFloat = 480
-
-    public static func showsHudTextLabels(forViewportWidth width: CGFloat) -> Bool {
-        width >= compactHudThresholdWidth
-    }
-}
-
-/// Pure deterministic math for Spatial Canvas pan, zoom-around-anchor, auto-layout, and fit-all framing.
 public enum SpatialCanvasMath {
     public static func clampZoom(_ value: CGFloat) -> CGFloat {
         guard value.isFinite else { return 1.0 }
-        return min(SpatialCanvasMetrics.maxZoom, max(SpatialCanvasMetrics.minZoom, value))
+        // A wall of many screens may need much less than 25% to fit.
+        return min(2.5, max(0.001, value))
     }
 
-    /// Deterministic non-overlapping grid placement for `tileIDs` centered around the canvas origin.
-    public static func autoLayout(
-        tileIDs: [String],
-        tileSize: CGSize = SpatialCanvasMetrics.defaultTileSize,
-        spacing: CGFloat = SpatialCanvasMetrics.defaultSpacing,
-        columns: Int? = nil
-    ) -> [String: SpatialTilePlacement] {
-        guard !tileIDs.isEmpty else { return [:] }
-        let resolvedCols: Int
-        if let columns, columns > 0 {
-            resolvedCols = columns
-        } else {
-            switch tileIDs.count {
-            case 1: resolvedCols = 1
-            case 2: resolvedCols = 2
-            case 3, 4: resolvedCols = 2
-            default: resolvedCols = 3
-            }
-        }
-        let rows = Int(ceil(Double(tileIDs.count) / Double(resolvedCols)))
-        let totalW = CGFloat(min(resolvedCols, tileIDs.count)) * tileSize.width
-            + CGFloat(max(0, min(resolvedCols, tileIDs.count) - 1)) * spacing
-        let totalH = CGFloat(rows) * tileSize.height + CGFloat(max(0, rows - 1)) * spacing
-        let startX = -totalW / 2
-        let startY = -totalH / 2
+    public static let spacing: CGFloat = 28
 
-        var result: [String: SpatialTilePlacement] = [:]
-        for (idx, id) in tileIDs.enumerated() {
-            let col = idx % resolvedCols
-            let row = idx / resolvedCols
-            let x = startX + CGFloat(col) * (tileSize.width + spacing)
-            let y = startY + CGFloat(row) * (tileSize.height + spacing)
-            result[id] = SpatialTilePlacement(
-                id: id,
-                x: x,
-                y: y,
-                width: tileSize.width,
-                height: tileSize.height,
-                zIndex: idx + 1
-            )
+    public static func flow(_ tiles: [(id: String, size: CGSize)], spacing: CGFloat = SpatialCanvasMath.spacing) -> [String: SpatialTilePlacement] {
+        let gap = max(0, spacing)
+        let places = tiles.enumerated().map { index, tile in
+            SpatialTilePlacement(id: tile.id, x: 0, y: 0, width: tile.size.width, height: tile.size.height, zIndex: index + 1)
         }
-        return result
+        let area = places.reduce(CGFloat.zero) { $0 + ($1.width + gap) * ($1.height + gap) }
+        let across = (area * 1.6).squareRoot()
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, width: CGFloat = 0
+        var result: [String: SpatialTilePlacement] = [:]
+        for var place in places {
+            // Break at the nearer edge of the tile. Short rows get a line of their own below the pictures.
+            if x > 0 && (x + place.width / 2 > across || place.height < rowHeight / 2) {
+                y += rowHeight + gap
+                x = 0
+                rowHeight = 0
+            }
+            place.x = x
+            place.y = y
+            result[place.id] = place
+            width = max(width, x + place.width)
+            rowHeight = max(rowHeight, place.height)
+            x += place.width + gap
+        }
+        return result.mapValues { place in
+            var centered = place
+            centered.x -= width / 2
+            centered.y -= (y + rowHeight) / 2
+            return centered
+        }
     }
 
     /// Union bounding rectangle enclosing all spatial tiles.
@@ -174,15 +132,15 @@ public enum SpatialCanvasMath {
     public static func fitAll(
         placements: [SpatialTilePlacement],
         viewportSize: CGSize,
-        padding: CGFloat = SpatialCanvasMetrics.fitPadding
+        padding: CGFloat = 44
     ) -> (pan: CGSize, zoom: CGFloat) {
         guard let bounds = boundingRect(of: placements),
               viewportSize.width > 0,
               viewportSize.height > 0 else {
             return (.zero, 1.0)
         }
-        let availW = max(60, viewportSize.width - padding * 2)
-        let availH = max(60, viewportSize.height - padding * 2)
+        let availW = max(1, viewportSize.width - padding * 2)
+        let availH = max(1, viewportSize.height - padding * 2)
         let scaleX = availW / max(1, bounds.width)
         let scaleY = availH / max(1, bounds.height)
         let fittedZoom = clampZoom(min(1.0, min(scaleX, scaleY)))
@@ -192,115 +150,122 @@ public enum SpatialCanvasMath {
         )
         return (pan, fittedZoom)
     }
-
-    /// Compute `(pan, zoom)` centering one tile cleanly in the viewport.
-    public static func centerOn(
-        placement: SpatialTilePlacement,
-        viewportSize: CGSize,
-        targetZoom: CGFloat = 1.0
-    ) -> (pan: CGSize, zoom: CGFloat) {
-        let z = clampZoom(targetZoom)
-        let pan = CGSize(
-            width: -placement.center.x * z,
-            height: -placement.center.y * z
-        )
-        return (pan, z)
-    }
 }
-
-// MARK: - Observable Spatial Canvas State
 
 @MainActor
 public final class SpatialCanvasState: ObservableObject {
-    @Published public var zoom: CGFloat = 1.0
-    @Published public var panOffset: CGSize = .zero
-    @Published public var placements: [String: SpatialTilePlacement] = [:]
-    @Published public var selectedTileID: String? = nil
-    @Published public var followActorID: String? = nil
+    @Published public var zoom: CGFloat = 1 { didSet { saveSoon() } }
+    @Published public var panOffset: CGSize = .zero { didSet { saveSoon() } }
+    @Published public var placements: [String: SpatialTilePlacement] = [:] { didSet { saveSoon() } }
 
-    private var nextZIndex: Int = 1
-
-    public init(
-        zoom: CGFloat = 1.0,
-        panOffset: CGSize = .zero,
-        placements: [String: SpatialTilePlacement] = [:]
-    ) {
-        self.zoom = SpatialCanvasMath.clampZoom(zoom)
-        self.panOffset = panOffset
-        self.placements = placements
-        self.nextZIndex = (placements.values.map(\.zIndex).max() ?? 0) + 1
+    private struct Saved: Codable {
+        // Oldest absence first, then the ones still here.
+        let places: [SpatialTilePlacement]
+        let pan: CGSize
+        let zoom: CGFloat
     }
 
-    /// Reconciles active tile IDs while preserving existing user-dragged placements
-    /// and placing any newly joined local or remote actor tiles cleanly without overlap.
-    public func reconcile(tileIDs: [String]) {
-        let activeSet = Set(tileIDs)
-        for existingID in Array(placements.keys) where !activeSet.contains(existingID) {
-            placements.removeValue(forKey: existingID)
-        }
-        if let selectedTileID, !activeSet.contains(selectedTileID) {
-            self.selectedTileID = nil
-        }
+    private let store: UserDefaults?
+    private let key: String
+    private var pending: Task<Void, Never>?
+    private var order: [String] = []
+    private var present: [String] = []
+    private var needsFit = false
 
-        let missing = tileIDs.filter { placements[$0] == nil }
-        guard !missing.isEmpty else { return }
+    public init(store: UserDefaults? = nil, key: String = "") {
+        self.store = store
+        self.key = key
+        guard let data = store?.data(forKey: key),
+              let saved = try? JSONDecoder().decode(Saved.self, from: data),
+              Set(saved.places.map(\.id)).count == saved.places.count,
+              saved.places.allSatisfy({ $0.width >= 120 && $0.height >= 32 && $0.zIndex < Int.max }),
+              saved.zoom == SpatialCanvasMath.clampZoom(saved.zoom) else { return }
+        order = saved.places.map(\.id)
+        placements = Dictionary(uniqueKeysWithValues: saved.places.map { ($0.id, $0) })
+        panOffset = saved.pan
+        zoom = saved.zoom
+    }
 
-        if placements.isEmpty {
-            let fresh = SpatialCanvasMath.autoLayout(tileIDs: tileIDs)
-            placements = fresh
-            nextZIndex = (fresh.values.map(\.zIndex).max() ?? 0) + 1
-            return
-        }
-
-        let existingBounds = SpatialCanvasMath.boundingRect(of: Array(placements.values))
-        var cursorX = (existingBounds?.maxX ?? 0) + SpatialCanvasMetrics.defaultSpacing
-        let cursorY = existingBounds?.minY ?? (-SpatialCanvasMetrics.defaultTileSize.height / 2)
-        for id in missing {
-            placements[id] = SpatialTilePlacement(
-                id: id,
-                x: cursorX,
-                y: cursorY,
-                width: SpatialCanvasMetrics.defaultTileSize.width,
-                height: SpatialCanvasMetrics.defaultTileSize.height,
-                zIndex: nextZIndex
-            )
-            nextZIndex += 1
-            cursorX += SpatialCanvasMetrics.defaultTileSize.width + SpatialCanvasMetrics.defaultSpacing
+    private func saveSoon() {
+        guard store != nil, pending == nil else { return }
+        pending = Task {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            saveNow()
         }
     }
 
-    public func autoArrange(tileIDs: [String], viewportSize: CGSize? = nil) {
-        let fresh = SpatialCanvasMath.autoLayout(tileIDs: tileIDs)
-        placements = fresh
-        nextZIndex = (fresh.values.map(\.zIndex).max() ?? 0) + 1
-        if let viewportSize, viewportSize.width > 0, viewportSize.height > 0 {
-            fitAll(viewportSize: viewportSize)
+    public func saveNow() {
+        guard let store, pending != nil else { return }
+        pending?.cancel()
+        pending = nil
+        let known = Set(order)
+        let all = order.compactMap { placements[$0] } + placements.values.filter { !known.contains($0.id) }
+        let saved = Saved(places: all, pan: panOffset, zoom: zoom)
+        if let data = try? JSONEncoder().encode(saved) { store.set(data, forKey: key) }
+    }
+
+    /// Everybody who is here now. Until somebody was put somewhere there is no board, and nobody gets a place.
+    public func reconcile(_ tiles: [(id: String, size: CGSize)]) {
+        guard !placements.isEmpty else { return }
+        present = tiles.map { $0.id }
+        let here = Set(present)
+        let absent = order.filter { !here.contains($0) }.suffix(300)
+        let nextOrder = Array(absent) + present
+        var kept: [String: SpatialTilePlacement] = [:]
+        for id in absent { kept[id] = placements[id] }
+
+        // Put everybody who came back in place before finding room for newcomers.
+        var visible: [SpatialTilePlacement] = []
+        for (id, size) in tiles {
+            guard let old = placements[id] else { continue }
+            let place = SpatialTilePlacement(id: id, x: old.x, y: old.y, width: size.width, height: size.height, zIndex: old.zIndex)
+            kept[id] = place
+            visible.append(place)
+        }
+        if visible.isEmpty {
+            kept.merge(SpatialCanvasMath.flow(tiles)) { _, new in new }
+            needsFit = true
         } else {
-            panOffset = .zero
-            zoom = 1.0
+            var front = visible.map(\.zIndex).max() ?? 0
+            for (id, size) in tiles where kept[id] == nil {
+                front += 1
+                var place = SpatialTilePlacement(id: id, x: 0, y: 0, width: size.width, height: size.height, zIndex: front)
+                let gap = SpatialCanvasMath.spacing
+                // Try the gaps to the right, one row at a time. The rightmost edge is always free.
+                for other in visible.sorted(by: { ($0.y, $0.x) < ($1.y, $1.x) }) {
+                    place.x = other.frame.maxX + gap
+                    place.y = other.y
+                    if !visible.contains(where: { $0.frame.intersects(place.frame) }) { break }
+                }
+                kept[id] = place
+                visible.append(place)
+            }
         }
+        guard order != nextOrder || placements != kept else { return }
+        order = nextOrder
+        placements = kept
+    }
+
+    func fitOnce(_ viewport: CGSize) {
+        if needsFit { fitAll(viewportSize: viewport) }
+    }
+
+    /// Everybody as they stand in the window now, measured from its middle.
+    public func take(_ places: [SpatialTilePlacement]) {
+        placements = Dictionary(places.map { ($0.id, $0) }) { first, _ in first }
+        order = places.map(\.id)
+        (panOffset, zoom, needsFit) = (.zero, 1, false)
+    }
+
+    /// Nobody has a place any more.
+    public func clear() {
+        (placements, order, present) = ([:], [], [])
+        (panOffset, zoom, needsFit) = (.zero, 1, false)
     }
 
     public func bringToFront(id: String) {
-        guard var placement = placements[id] else { return }
-        placement.zIndex = nextZIndex
-        nextZIndex += 1
-        placements[id] = placement
-        selectedTileID = id
-    }
-
-    public func zoomBy(_ deltaStep: CGFloat, around anchor: CGPoint? = nil, viewportSize: CGSize) {
-        let target = SpatialCanvasMath.clampZoom(zoom + deltaStep)
-        let resolvedAnchor = anchor ?? CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
-        let updated = SpatialCanvasMath.zoomAround(
-            anchor: resolvedAnchor,
-            currentPan: panOffset,
-            currentZoom: zoom,
-            targetZoom: target,
-            viewportSize: viewportSize
-        )
-        panOffset = updated.pan
-        zoom = updated.zoom
+        let front = placements.values.map(\.zIndex).max() ?? 0
+        placements[id]?.zIndex = front + 1
     }
 
     public func setZoomScale(_ targetZoom: CGFloat, around anchor: CGPoint? = nil, viewportSize: CGSize) {
@@ -322,187 +287,108 @@ public final class SpatialCanvasState: ObservableObject {
     }
 
     public func fitAll(viewportSize: CGSize) {
-        let fitted = SpatialCanvasMath.fitAll(
-            placements: Array(placements.values),
-            viewportSize: viewportSize
-        )
+        guard !present.isEmpty, viewportSize.width > 0, viewportSize.height > 0 else { return }
+        let fitted = SpatialCanvasMath.fitAll(placements: present.compactMap { placements[$0] }, viewportSize: viewportSize)
         panOffset = fitted.pan
         zoom = fitted.zoom
-    }
-
-    public func centerOn(tileID: String, viewportSize: CGSize, targetZoom: CGFloat? = nil) {
-        guard let placement = placements[tileID] else { return }
-        bringToFront(id: tileID)
-        let updated = SpatialCanvasMath.centerOn(
-            placement: placement,
-            viewportSize: viewportSize,
-            targetZoom: targetZoom ?? max(0.85, zoom)
-        )
-        panOffset = updated.pan
-        zoom = updated.zoom
-    }
-
-    public func setFollowActor(_ actorID: String?) {
-        let trimmed = actorID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        followActorID = (trimmed?.isEmpty == false) ? trimmed : nil
-    }
-
-    /// Smoothly pans the spatial camera so `worldPoint` stays centered when following `actorID`.
-    public func applyActorCursor(actorID: String, worldPoint: CGPoint, viewportSize: CGSize) {
-        guard followActorID == actorID,
-              viewportSize.width > 0,
-              viewportSize.height > 0 else { return }
-        let z = SpatialCanvasMath.clampZoom(zoom)
-        panOffset = CGSize(
-            width: -worldPoint.x * z,
-            height: -worldPoint.y * z
-        )
+        needsFit = false
     }
 }
 
-// MARK: - Spatial Canvas Multi-Tile SwiftUI View
-
-/// Smooth pan/zoom spatial board of all live actor tiles (local human, local AI, and remote WebRTC peers).
-/// Zero clipped controls at every supported window width; uses `@ViewState` for Command Line Tools compatibility.
 public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View where TileItem.ID == String {
     public let items: [TileItem]
     @ObservedObject public var canvasState: SpatialCanvasState
-    public let tileContent: (TileItem, SpatialTilePlacement, Bool) -> TileContent
+    public let size: (TileItem) -> CGSize
+    public let onCleanUp: () -> Void
+    public let tileContent: (TileItem) -> TileContent
 
     @Environment(\.colorScheme) private var colorScheme
     @ViewState private var dragStartPan: CGSize? = nil
-    @ViewState private var activeTileDragStart: [String: CGPoint] = [:]
+    @ViewState private var dragStart: (id: String, origin: CGPoint)? = nil
     @ViewState private var pinchStartZoom: CGFloat? = nil
-    @ViewState private var didInitialFit: Bool = false
 
     public init(
         items: [TileItem],
         canvasState: SpatialCanvasState,
-        @ViewBuilder tileContent: @escaping (TileItem, SpatialTilePlacement, Bool) -> TileContent
+        size: @escaping (TileItem) -> CGSize,
+        onCleanUp: @escaping () -> Void,
+        @ViewBuilder tileContent: @escaping (TileItem) -> TileContent
     ) {
         self.items = items
         self.canvasState = canvasState
+        self.size = size
+        self.onCleanUp = onCleanUp
         self.tileContent = tileContent
-    }
-
-    private var orderedItems: [TileItem] {
-        items.sorted { lhs, rhs in
-            let zl = canvasState.placements[lhs.id]?.zIndex ?? 0
-            let zr = canvasState.placements[rhs.id]?.zIndex ?? 0
-            if zl != zr { return zl < zr }
-            return lhs.id < rhs.id
-        }
     }
 
     public var body: some View {
         GeometryReader { proxy in
             let viewport = proxy.size
-            let showLabels = SpatialCanvasMetrics.showsHudTextLabels(forViewportWidth: viewport.width)
-
+            let tiles = items.map { (id: $0.id, size: size($0)) }
             ZStack {
-                spatialDotBackground(viewport: viewport)
+                spatialDotBackground()
                     .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 2)
-                            .onChanged { value in
-                                if dragStartPan == nil {
-                                    dragStartPan = canvasState.panOffset
-                                }
-                                if let base = dragStartPan {
-                                    canvasState.panOffset = CGSize(
-                                        width: base.width + value.translation.width,
-                                        height: base.height + value.translation.height
-                                    )
-                                }
-                            }
-                            .onEnded { _ in
-                                dragStartPan = nil
-                            }
-                    )
-                    .gesture(
-                        MagnifyGesture()
-                            .onChanged { value in
-                                if pinchStartZoom == nil {
-                                    pinchStartZoom = canvasState.zoom
-                                }
-                                if let base = pinchStartZoom {
-                                    canvasState.pinch(from: base, magnification: value.magnification, at: value.startLocation, viewportSize: viewport)
-                                }
-                            }
-                            .onEnded { _ in
-                                pinchStartZoom = nil
-                            }
-                    )
+                    .gesture(DragGesture(minimumDistance: 2).onChanged { value in
+                        let base = dragStartPan ?? canvasState.panOffset
+                        dragStartPan = base
+                        canvasState.panOffset = CGSize(width: base.width + value.translation.width, height: base.height + value.translation.height)
+                    }.onEnded { _ in dragStartPan = nil })
 
-                // World layer containing every local & remote actor tile at its spatial coordinates
-                ForEach(orderedItems, id: \.id) { item in
-                    if let placement = canvasState.placements[item.id] {
-                        let screenCenter = SpatialCanvasMath.canvasToScreen(
-                            placement.center,
-                            panOffset: canvasState.panOffset,
-                            zoom: canvasState.zoom,
-                            viewportSize: viewport
-                        )
-                        let isSelected = canvasState.selectedTileID == item.id
-
-                        tileContent(item, placement, isSelected)
-                            .frame(width: placement.width, height: placement.height)
+                ForEach(items) { item in
+                    if let place = canvasState.placements[item.id] {
+                        tileContent(item)
+                            .frame(width: place.width, height: place.height, alignment: .topLeading)
+                            .contentShape(Rectangle())
+                            .highPriorityGesture(move(place))
                             .scaleEffect(canvasState.zoom)
-                            .position(screenCenter)
-                            .zIndex(Double(placement.zIndex))
-                            .simultaneousGesture(
-                                TapGesture().onEnded {
-                                    canvasState.bringToFront(id: item.id)
-                                }
-                            )
-                            .highPriorityGesture(
-                                DragGesture(minimumDistance: 6)
-                                    .onChanged { value in
-                                        if activeTileDragStart[item.id] == nil {
-                                            canvasState.bringToFront(id: item.id)
-                                            activeTileDragStart[item.id] = CGPoint(x: placement.x, y: placement.y)
-                                        }
-                                        if let start = activeTileDragStart[item.id] {
-                                            let z = SpatialCanvasMath.clampZoom(canvasState.zoom)
-                                            var updated = placement
-                                            updated.x = start.x + value.translation.width / z
-                                            updated.y = start.y + value.translation.height / z
-                                            canvasState.placements[item.id] = updated
-                                        }
-                                    }
-                                    .onEnded { _ in
-                                        activeTileDragStart.removeValue(forKey: item.id)
-                                    }
-                            )
+                            .position(SpatialCanvasMath.canvasToScreen(place.center, panOffset: canvasState.panOffset,
+                                                                      zoom: canvasState.zoom, viewportSize: viewport))
+                            .zIndex(Double(place.zIndex))
                     }
-                }
-
-                // Compact floating spatial HUD (bottom trailing) — zero clipped controls
-                VStack {
-                    Spacer(minLength: 0)
-                    HStack(spacing: 8) {
-                        spatialStatusPill
-                        Spacer(minLength: 8)
-                        spatialHudBar(viewport: viewport, showLabels: showLabels)
-                    }
-                    .padding(10)
                 }
             }
+            .frame(width: viewport.width, height: viewport.height)
             .clipped()
-            .onAppear {
-                canvasState.reconcile(tileIDs: items.map(\.id))
-                if !didInitialFit && !items.isEmpty && viewport.width > 0 && viewport.height > 0 {
-                    canvasState.fitAll(viewportSize: viewport)
-                    didInitialFit = true
-                }
+            .contentShape(Rectangle())
+            .simultaneousGesture(MagnifyGesture().onChanged { value in
+                let base = pinchStartZoom ?? canvasState.zoom
+                pinchStartZoom = base
+                canvasState.pinch(from: base, magnification: value.magnification, at: value.startLocation, viewportSize: viewport)
+            }.onEnded { _ in pinchStartZoom = nil })
+            .overlay { CanvasWheel(state: canvasState) }
+            .overlay(alignment: .bottomTrailing) {
+                spatialHudBar(viewport: viewport, showLabels: viewport.width >= 480).padding(12)
             }
-            .onChange(of: items.map(\.id)) { _, newIDs in
-                canvasState.reconcile(tileIDs: newIDs)
+            .onChange(of: tiles.map { $0.id }, initial: true) {
+                canvasState.reconcile(tiles)
+                canvasState.fitOnce(viewport)
+            }
+            .onChange(of: tiles.map { $0.size }) { canvasState.reconcile(tiles) }
+            .onChange(of: viewport) { canvasState.fitOnce(viewport) }
+            .onDisappear {
+                dragStart = nil
+                canvasState.saveNow()
             }
         }
     }
 
-    private func spatialDotBackground(viewport: CGSize) -> some View {
+    private func move(_ place: SpatialTilePlacement) -> some Gesture {
+        // A click still belongs to the button. Measure in the window so moving the tile doesn't move the start.
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { value in
+                if dragStart?.id != place.id {
+                    dragStart = (place.id, place.frame.origin)
+                    canvasState.bringToFront(id: place.id)
+                }
+                guard let start = dragStart?.origin, var moved = canvasState.placements[place.id] else { return }
+                moved.x = start.x + value.translation.width / canvasState.zoom
+                moved.y = start.y + value.translation.height / canvasState.zoom
+                canvasState.placements[place.id] = moved
+            }
+            .onEnded { _ in dragStart = nil }
+    }
+
+    private func spatialDotBackground() -> some View {
         let isDark = colorScheme == .dark
         let step = max(14, 26 * canvasState.zoom)
         let dotColor = isDark ? Color.white.opacity(0.085) : Color.black.opacity(0.085)
@@ -528,39 +414,17 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
         .accessibilityHidden(true)
     }
 
-    private var spatialStatusPill: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "square.grid.2x2")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Theme.Palette.ink3)
-            Text("\(items.count) \(items.count == 1 ? "tile" : "tiles")")
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(Theme.Palette.ink2)
-                .fixedSize()
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 26)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                .fill(Theme.Palette.surface.opacity(0.92))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
-        )
-    }
-
     private func spatialHudBar(viewport: CGSize, showLabels: Bool) -> some View {
-        let zoomPct = Int((canvasState.zoom * 100).rounded())
+        let zoomPct = Double(canvasState.zoom).formatted(.percent.precision(.fractionLength(0...1)))
         return HStack(spacing: 4) {
             hudButton(icon: "minus", label: nil, tooltip: "Zoom out") {
                 withAnimation(Theme.Motion.snappy) {
-                    canvasState.zoomBy(-SpatialCanvasMetrics.zoomStep, viewportSize: viewport)
+                    canvasState.setZoomScale(max(canvasState.zoom / 2, canvasState.zoom - 0.2), viewportSize: viewport)
                 }
             }
 
             ScreenLookTactileButton(
-                title: "\(zoomPct)%",
+                title: zoomPct,
                 variant: .subtle,
                 tooltip: "Reset zoom to 100%",
                 action: {
@@ -572,7 +436,7 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
 
             hudButton(icon: "plus", label: nil, tooltip: "Zoom in") {
                 withAnimation(Theme.Motion.snappy) {
-                    canvasState.zoomBy(SpatialCanvasMetrics.zoomStep, viewportSize: viewport)
+                    canvasState.setZoomScale(canvasState.zoom + 0.2, viewportSize: viewport)
                 }
             }
 
@@ -584,7 +448,7 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
             hudButton(
                 icon: "arrow.up.left.and.arrow.down.right",
                 label: showLabels ? "Fit" : nil,
-                tooltip: "Fit all tiles in view"
+                tooltip: "See everything"
             ) {
                 withAnimation(Theme.Motion.snappy) {
                     canvasState.fitAll(viewportSize: viewport)
@@ -593,33 +457,13 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
 
             hudButton(
                 icon: "rectangle.3.group",
-                label: showLabels ? "Arrange" : nil,
-                tooltip: "Auto-arrange all tiles cleanly"
-            ) {
-                withAnimation(Theme.Motion.snappy) {
-                    canvasState.autoArrange(tileIDs: items.map(\.id), viewportSize: viewport)
-                }
-            }
-
-            let followTargetID = canvasState.selectedTileID ?? items.first?.id
-            let isFollowing = canvasState.followActorID != nil
-            hudButton(
-                icon: isFollowing ? "location.fill" : "location",
-                label: showLabels ? (isFollowing ? "Following" : "Follow") : nil,
-                tooltip: isFollowing ? "Stop following actor cursor" : "Follow selected actor's cursor"
-            ) {
-                withAnimation(Theme.Motion.snappy) {
-                    if isFollowing {
-                        canvasState.setFollowActor(nil)
-                    } else if let targetID = followTargetID {
-                        canvasState.setFollowActor(targetID)
-                        canvasState.centerOn(tileID: targetID, viewportSize: viewport)
-                    }
-                }
-            }
+                label: showLabels ? "Clean up" : nil,
+                tooltip: "Put them in order",
+                action: onCleanUp
+            )
         }
         .padding(.horizontal, 6)
-        .frame(height: 28)
+        .frame(height: ScreenLookControlMetrics.height)
         .background(
             RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
                 .fill(Theme.Palette.surface.opacity(0.94))
@@ -645,5 +489,37 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
             action: action
         )
         .accessibilityLabel(tooltip)
+    }
+}
+
+/// Only a wheel event hits this view. AppKit removes it with the board, with no window-wide listener.
+private struct CanvasWheel: NSViewRepresentable {
+    let state: SpatialCanvasState
+
+    func makeNSView(context: Context) -> WheelView { WheelView() }
+    func updateNSView(_ view: WheelView, context: Context) { view.state = state }
+
+    final class WheelView: NSView {
+        weak var state: SpatialCanvasState?
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            NSApp.currentEvent?.type == .scrollWheel ? super.hitTest(point) : nil
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            guard let state, event.window === window, visibleRect.contains(point) else {
+                super.scrollWheel(with: event)
+                return
+            }
+            let step: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
+            let dy = event.scrollingDeltaY * step
+            if event.modifierFlags.contains(.command) {
+                state.setZoomScale(state.zoom * exp(dy / 240), around: point, viewportSize: bounds.size)
+            } else {
+                state.panOffset = CGSize(width: state.panOffset.width + event.scrollingDeltaX * step, height: state.panOffset.height + dy)
+            }
+        }
     }
 }

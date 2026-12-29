@@ -33,10 +33,10 @@ import XdiveCore
             state = AppState(store: store)
             state.actors = names.map { ActorSeen(id: "present:\($0)", name: $0, voice: nil, working_on: "Answering Acme", speaking: false, provider: "claude", on_call: true, lifecycle: "active") }
             state.overlay.opensWindows = false
+            mac.isAvailable = haveDesktops
             desktops = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops.pretend(mac), captureBackend: mac))
-            desktops.showsOnlyFriends = !haveDesktops
             var me: () -> Day? = { nil }
-            screens = OwnScreens { id, care, show in
+            screens = OwnScreens { id, care, show, _ in
                 await MainActor.run {
                     me()?.asked.append((id, care.edge))
                     guard mayLook else { return nil }
@@ -393,7 +393,6 @@ import XdiveCore
         #expect(day.step.held == nil, "nobody has a place to put it")
         day.step.goHome()
         await day.until("you are home") { day.isHome }
-        #expect(day.desktops.quietActors().isEmpty, "the wall is only about friends")
     }
 
     @Test func lettingGoAnywhereElseChangesNothing() async throws {

@@ -1462,15 +1462,7 @@ struct PopoverView: View {
                 }
                 .iconTooltip(Self.allCursorsTooltip(showAll: cursorVisibility.showsEverybody))
 
-                if AIDesktops.areOn, !liveAgents.visible.isEmpty {
-                    ScreenLookTactileButton(symbol: "square.grid.2x2", variant: .subtle) {
-                        openSurfaceViewer(targetedActors.isEmpty ? liveAgents.visible : targetedActors)
-                    }
-                    .iconTooltip(targetedActors.isEmpty ? "View all live actor surfaces" : "View \(targetedActors.count) selected actor surfaces")
-                } else if !AIDesktops.areOn, !state.actorSurfaceHub.computers.all.isEmpty {
-                    ScreenLookTactileButton(symbol: "square.grid.2x2", variant: .subtle) { openSurfaceViewer([]) }
-                        .iconTooltip("See every computer")
-                }
+                WallSign(state: state, group: hoverPopoverGroup) { openSurfaceViewer([]) }
 
                 if let onToggleDock {
                     ScreenLookTactileButton(symbol: isFloating ? "pin.slash" : "pin", variant: .subtle, isActive: isFloating) {

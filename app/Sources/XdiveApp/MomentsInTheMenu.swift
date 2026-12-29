@@ -108,6 +108,7 @@ extension Moments {
                     .receive(on: DispatchQueue.main).sink { [weak moments] _ in moments?.levelSounds() },
                 // Both tell before they change, so the look comes one turn later.
                 engine.objectWillChange.receive(on: DispatchQueue.main).sink { [weak moments] _ in moments?.levelSounds() },
+                moments.friends.$people.sink { [weak state] in state?.actorSurfaceHub.friends = $0 },
                 share.objectWillChange.receive(on: DispatchQueue.main).sink { [weak moments, weak share] _ in
                     if let share { moments?.app.busy.set("own-room", share.isLive) }
                 },

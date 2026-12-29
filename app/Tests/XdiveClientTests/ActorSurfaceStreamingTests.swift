@@ -225,6 +225,24 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
         #expect(matched[pinnedMissingActor.id] == nil, "Closed pinned window must not silently hijack another window")
     }
 
+    @Test func oneWindowForManyChatsBelongsOnlyToTheChatInItsTitle() {
+        let nova = ActorSeen(id: "n", name: "Nova", voice: nil, working_on: "Writing in Notes", speaking: false, sessionTitle: "Night build")
+        let kai = ActorSeen(id: "k", name: "Kai", voice: nil, working_on: "Writing in Notes", speaking: false, sessionTitle: "Travel plans")
+        func window(_ title: String) -> ActorSurfaceWindowCandidate {
+            ActorSurfaceWindowCandidate(windowID: 20, appName: "Notes", bundleIdentifier: "com.apple.Notes", title: title,
+                                        bounds: CGRect(x: 0, y: 0, width: 900, height: 600))
+        }
+        let named = ActorSurfaceWindowMatcher.matchBatch(for: [nova, kai], in: [window("Travel plans")])
+        #expect(named[kai.id]?.windowID == 20 && named[nova.id] == nil)
+
+        let unnamed = [window("Untitled")]
+        #expect(ActorSurfaceWindowMatcher.matchBatch(for: [nova, kai], in: unnamed).isEmpty)
+        #expect(ActorSurfaceWindowMatcher.matchBatch(for: [nova], among: [kai], in: unnamed).isEmpty)
+        #expect(ActorSurfaceWindowMatcher.matchBatch(for: [nova], among: [kai], in: [window("Travel plans")]).isEmpty)
+        #expect(ActorSurfaceWindowMatcher.matchBatch(for: [nova], in: unnamed)[nova.id]?.windowID == 20)
+        #expect(ActorSurfaceWindowMatcher.matchBatch(for: [nova], in: unnamed, pinnedWindowIDs: ["k": 20]).isEmpty, "It was chosen for Kai, whom nobody asks for now.")
+    }
+
     @MainActor
     @Test func streamHubStreamsVirtualDisplaysAndIsolatedWindowsAndFallsBackHonestlyWithZeroFakeFrames() async throws {
         let vdBackend = MockVirtualDisplayBackend(available: true)

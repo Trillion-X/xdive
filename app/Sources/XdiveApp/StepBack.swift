@@ -385,7 +385,7 @@ extension StepBack {
               let world = one.tile.displayID.flatMap(places.frame(displayID:)) else { return nil }
         return stands(in: one.place, of: world, desktops.windows(on: desktop), desktop: desktop).map { found in
             (found.stands, {
-                guard let picture = one.tile.frameImage else { return nil }
+                guard let picture = one.tile.picture else { return nil }
                 let all = CGRect(x: 0, y: 0, width: picture.width, height: picture.height)
                 return picture.cropping(to: RoomCamera(on: world, within: all).sees(found.seen).integral.intersection(all))
             })

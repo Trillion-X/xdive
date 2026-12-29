@@ -17,26 +17,6 @@ enum SurfaceViewerChrome {
     static let trafficLightLeadingClearance: CGFloat = 68
 }
 
-/// Pure, unit-testable responsive toolbar rule preventing `Talk`, `Drop` and `Step in`
-/// from ever clipping to `T` / `D` / `Fc` or wrapping onto a second line when a tile is narrow.
-enum SurfaceTileActionLayout {
-    /// Below this tile width, tile footer action buttons switch cleanly from icon+label
-    /// to icon-only buttons with crisp hover tooltips and stack below the full-width actor name
-    /// so names NEVER clip to `Bl...` / `C...` / `Cr...` / `N...`.
-    static let compactLabelThresholdWidth: CGFloat = 380
-
-    static func showsTextLabels(forTileWidth width: CGFloat) -> Bool {
-        width >= compactLabelThresholdWidth
-    }
-
-    /// Below this tile width, identity occupies its own full-width row above compact actions
-    /// so multi-actor grid cards never truncate actor names.
-    static func usesStackedFooter(forTileWidth width: CGFloat) -> Bool {
-        width < compactLabelThresholdWidth
-    }
-
-}
-
 // MARK: - Direct-on-Surface Drawing State (Normalized `0...1` Coordinates Per Actor Surface)
 
 /// One freehand stroke drawn directly over an actor's live surface preview in normalized `0...1` coordinates.
@@ -179,8 +159,15 @@ enum PictureCare {
 final class SurfaceViewerController: ObservableObject {
     /// The one picture that is open. Nil shows the wall.
     @Published private(set) var openTileID: String?
-    /// Every picture on a board the person arranges.
-    @Published private(set) var arranging = false
+    /// The side the person looks from, the same next time as now.
+    @Published var order: WallOrder {
+        didSet {
+            guard order != oldValue else { return }
+            appState?.defaults.set(order.rawValue, forKey: Self.orderKey)
+            most = Self.page
+            if isVisible { syncActiveStreams() }
+        }
+    }
     /// Only these AIs, when the window was opened for a few of them.
     @Published var chosenActorIDs: Set<String> = []
     @Published var query = ""
@@ -191,9 +178,10 @@ final class SurfaceViewerController: ObservableObject {
     @Published var attachments: [String: ActorSurfaceAttachment] = [:]
     @Published var availableWindows: [ActorSurfaceWindowCandidate] = []
     @Published private(set) var shared: [SharedScreen] = []
+    @Published private(set) var friends: [RoomFriend] = []
     @Published private(set) var computers: [ComputerNow]
-    /// The person's own screens can stand in this window, so all of it stays out of recordings, also while one of them fades out.
-    @Published private(set) var showsOwnScreen = false
+    /// Said in the window while it is left out of what others get to see. Nil: it can be photographed like any other.
+    @Published var keptOut: KeptOut?
     /// Where the window the person is carrying would land.
     @Published var landing: HandOverTarget?
     /// What happened to an app that was let go there.
@@ -203,76 +191,96 @@ final class SurfaceViewerController: ObservableObject {
     private var steppedInto: String?
     @Published var lastInputStatus: String? = nil
     @Published var isVisible: Bool = false
-    /// Actor IDs currently in inline surface-draw mode (disables window-background drag while drawing).
-    @Published var activeDrawingActorIDs: Set<String> = []
+    /// How many stand on the wall. With thousands, more come when the last of them is in sight.
+    @Published private(set) var most = SurfaceViewerController.page
+    private static let page = 120
 
-    /// Only the screens friends share: the AIs' desktops are not in this version yet.
-    var showsOnlyFriends = false
-    /// You stepped back into the room: there everybody has at least a face.
+    /// You stepped back into the room: it is for people, and there everybody has at least a face.
     var isRoom = false
 
     let surfaceHub: ActorSurfaceStreamHub
-    let spatialCanvasState = SpatialCanvasState()
     let inputRouter: SurfaceInputRouter
+    /// This Mac's own screens, live, while their place is in sight.
+    let ownScreens: OwnScreens
+    private let mine: () -> [OwnScreen]
+    private var ownEdge = 0
+    /// Where the person put everybody, on each side. Until they move somebody it is empty, and the wall keeps itself in order.
+    private let boards: [WallOrder: SpatialCanvasState]
 
     private var topologyTask: Task<Void, Never>?
     private var inputLine: Task<Void, Never>?
+    /// Whoever is on the wall keeps their seat while it is open, also when somebody else speaks up.
+    private var seats: [String: Int] = [:]
     /// Pictures scrolled out of sight. They keep their last picture and cost nothing.
     private var outOfSight: Set<String> = []
-    /// Which view shows a picture now. When a picture changes its row, the new view comes before the old one goes.
+    /// Until the wall has said where anybody stands, only the first of them count as seen.
+    private var knowsPlaces = false
+    /// Which view shows a picture now. When a picture changes its place, the new view comes before the old one goes.
     private var shownBy: [String: UUID] = [:]
+    private var syncsSoon = false
+    private var pictures: [String: LivePicture] = [:]
+    /// What is captured now.
+    private var captured: [String]?
     /// False while the whole window is covered, minimised or on another Space.
     private var windowIsSeen = true
     /// The shelf an app is carried to is out, and shows every desktop.
     private var shelfIsOpen = false
-    /// Where each picture on the wall is, from the top-left corner of the window.
-    var wallPlaces: [String: CGRect] = [:]
+    /// Where each picture is, from the top-left corner of the wall.
+    private(set) var wallPlaces: [String: CGRect] = [:]
     /// Where the window is on the screen, in Quartz points. Nil while it can't be seen.
     var windowFrame: () -> CGRect? = { nil }
     private var cancellables: Set<AnyCancellable> = []
     private weak var appState: AppState?
 
-    /// The same cursors that stand on the screens.
+    private static let orderKey = "wallOrder", here = "this Mac"
+    /// So many computers are asked who works there, also while they are out of sight. The others are asked once they are seen.
+    private static let known = 12
+
+    /// The same cursors and marks that stand on the screens.
     var cursors: LiveCursors? { appState?.overlay.cursors }
-    var canOpenDesktops: Bool { !showsOnlyFriends && surfaceHub.desktops.canOpen }
+    var marks: LiveMarks? { appState?.overlay.marks }
+    var canOpenDesktops: Bool { surfaceHub.desktops.canOpen }
     var screenRecordingGranted: Bool { surfaceHub.screenRecordingGranted }
-    var isDrawingAnySurface: Bool { !activeDrawingActorIDs.isEmpty }
-    var shouldDisableWindowBackgroundDrag: Bool { isDrawingAnySurface || arranging || steppedIn }
+    /// A few AIs are always looked at from their side.
+    var side: WallOrder { isRoom || !chosenActorIDs.isEmpty ? .everyone : order }
+    var board: SpatialCanvasState { boards[side] ?? SpatialCanvasState() }
+    /// What is searched for stands in order, and so does a wall for a few.
+    var isArranged: Bool { canArrange && !board.placements.isEmpty }
 
     init(
         appState: AppState,
         surfaceHub: ActorSurfaceStreamHub? = nil,
-        inputRouter: SurfaceInputRouter? = nil
+        inputRouter: SurfaceInputRouter? = nil,
+        ownScreens: OwnScreens? = nil,
+        mine: @escaping () -> [OwnScreen] = { [] }
     ) {
+        let hub = surfaceHub ?? appState.actorSurfaceHub, store = appState.defaults
         self.appState = appState
-        let hub = surfaceHub ?? appState.actorSurfaceHub
         self.surfaceHub = hub
         self.computers = hub.computers.all
         self.inputRouter = inputRouter ?? SurfaceInputRouter(poster: CGEventPoster())
+        self.ownScreens = ownScreens ?? OwnScreens()
+        self.mine = mine
+        self.boards = Dictionary(uniqueKeysWithValues: WallOrder.allCases.map { ($0, SpatialCanvasState(store: store, key: "wallPlaces.\($0.rawValue)")) })
+        self.order = store.string(forKey: Self.orderKey).flatMap(WallOrder.init) ?? .everyone
         bindHub(hub)
         bindActors(appState)
-    }
-
-    func setDrawing(_ active: Bool, for actorID: String) {
-        if active {
-            activeDrawingActorIDs.insert(actorID)
-        } else {
-            activeDrawingActorIDs.remove(actorID)
-        }
+        hub.computers.ais = { [weak appState] in appState?.displayedActors.compactMap { $0.activity?.pid } ?? [] }
     }
 
     private func bindHub(_ hub: ActorSurfaceStreamHub) {
         hub.$frames
             .receive(on: RunLoop.main)
             .sink { [weak self] frames in
-                self?.frames = frames
+                self?.show(frames)
             }
             .store(in: &cancellables)
 
         hub.$feedStates
             .receive(on: RunLoop.main)
             .sink { [weak self] states in
-                self?.feedStates = states
+                guard let self, states.count != feedStates.count || states.contains(where: { id, new in self.feedStates[id].map(new.looksLike) != true }) else { return }
+                feedStates = states
             }
             .store(in: &cancellables)
 
@@ -281,8 +289,7 @@ final class SurfaceViewerController: ObservableObject {
             .sink { [weak self] all in
                 guard let self else { return }
                 withAnimation(Theme.Motion.snappy) { self.desktops = all }
-                if let open = self.openTileID, open.hasPrefix("tile:desktop:"), !all.contains(where: { "tile:\($0.id)" == open }) { self.showWall() }
-                if self.isVisible { self.syncActiveStreams() }
+                self.somebodyCameOrWent()
             }
             .store(in: &cancellables)
 
@@ -291,15 +298,22 @@ final class SurfaceViewerController: ObservableObject {
             .sink { [weak self] screens in
                 guard let self else { return }
                 withAnimation(Theme.Motion.snappy) { self.shared = screens }
-                if let open = self.openTileID, open.hasPrefix("tile:shared:"), self.openTile() == nil { self.showWall() }
-                if self.arranging { self.spatialCanvasState.reconcile(tileIDs: self.wallTiles().map(\.id)) }
+                self.somebodyCameOrWent()
             }
+            .store(in: &cancellables)
+
+        hub.$friends
+            .receive(on: RunLoop.main)
+            .sink { [weak self] now in withAnimation(Theme.Motion.snappy) { self?.friends = now } }
             .store(in: &cancellables)
 
         hub.computers.$all
             .receive(on: RunLoop.main)
             .sink { [weak self] all in
-                self?.computers = all
+                guard let self else { return }
+                let isSame = self.computers.map(\.id) == all.map(\.id)
+                if isSame { self.computers = all } else { withAnimation(Theme.Motion.snappy) { self.computers = all } }
+                if !isSame { self.somebodyCameOrWent() }
             }
             .store(in: &cancellables)
 
@@ -318,6 +332,22 @@ final class SurfaceViewerController: ObservableObject {
             .store(in: &cancellables)
     }
 
+    /// Each picture is told of the next one by itself. The wall is only drawn again when somebody gets one, loses it, or it has another size.
+    private func show(_ now: [String: ActorSurfaceFrame]) {
+        var isSame = now.count == frames.count
+        for (id, frame) in now {
+            if let live = pictures[id] {
+                if live.image !== frame.image { live.image = frame.image }
+            } else {
+                pictures[id] = LivePicture(frame.image)
+            }
+            isSame = isSame && frames[id].map { ($0.width, $0.height, $0.windowID, $0.displayID) == (frame.width, frame.height, frame.windowID, frame.displayID) } == true
+        }
+        guard !isSame else { return }
+        pictures = pictures.filter { now[$0.key] != nil }
+        frames = now
+    }
+
     private func bindActors(_ state: AppState) {
         state.$displayedActors
             .dropFirst()
@@ -325,11 +355,15 @@ final class SurfaceViewerController: ObservableObject {
             .sink { [weak self] actors in
                 self?.objectWillChange.send()
                 self?.surfaceHub.desktops.follow(actors)
-                guard let self, self.isVisible else { return }
-                self.syncActiveStreams()
-                if self.arranging { self.spatialCanvasState.reconcile(tileIDs: self.wallTiles().map(\.id)) }
+                self?.somebodyCameOrWent(again: false)
             }
             .store(in: &cancellables)
+    }
+
+    /// Whoever is open and leaves gives way to the wall.
+    private func somebodyCameOrWent(again: Bool = true) {
+        guard isVisible else { return }
+        if openTileID != nil, openSpot() == nil { showWall() } else { syncActiveStreams(again: again) }
     }
 
     func activeStrip() -> ActiveActors.Strip {
@@ -337,100 +371,208 @@ final class SurfaceViewerController: ObservableObject {
         return ActiveActors.strip(from: state.displayedActors, connectedNames: state.connectedActorNames)
     }
 
-    // MARK: What is on the wall
+    // MARK: Who is on the wall, and where they are
 
     private func owner(of desktop: AIDesktop) -> ActorSeen? {
         guard let id = desktop.ownerID, let actors = appState?.displayedActors else { return nil }
         return actors.first { $0.id == id || $0.id == desktop.shownAs } ?? actors.first { $0.name == id || ActiveActors.shortName(for: $0.name) == id }
     }
 
+    private var owners: Set<String> { Set(desktops.compactMap { owner(of: $0)?.id }) }
+
     func status(of actor: ActorSeen) -> ActorAvatarStatus { ActiveActors.status(for: actor, needsAttention: false) }
 
-    /// The AIs this window is about. A search also finds the ones that are resting.
+    /// The AIs that are at work, speak or need the person. One that rests is found by its name, and has a face in the room.
     private func actors() -> [ActorSeen] {
-        guard !showsOnlyFriends || isRoom else { return [] }
-        let strip = activeStrip()
-        let all = strip.visible + (query.isEmpty ? [] : strip.idleZombies)
-        return chosenActorIDs.isEmpty ? all : all.filter { chosenActorIDs.contains($0.id) }
+        let strip = activeStrip(), everybody = strip.visible + strip.idleZombies
+        guard chosenActorIDs.isEmpty else { return seated(everybody.filter { chosenActorIDs.contains($0.id) }) }
+        return seated((query.isEmpty ? strip.visible : everybody).filter { actor in
+            let status = status(of: actor)
+            return isRoom || status != .idle || !query.isEmpty && DesktopWall.matches(query, [actor.name, actor.working_on ?? "", DesktopWall.asked(status)])
+        })
     }
 
-    /// Every desktop, then the window of each AI that has no desktop, then the person's own computers, then friends' screens. Not searched.
-    /// The room is for people, so no computer stands there.
-    private func everyTile() -> [SurfaceTile] {
-        let owned = desktops.map { ($0, owner(of: $0)) }
-        let withDesktop = Set(owned.compactMap(\.1?.id))
-        let own = owned
-            .filter { chosenActorIDs.isEmpty || $0.1.map { chosenActorIDs.contains($0.id) } == true }
-            .map { SurfaceTile.fromDesktop($0.0, owner: $0.1, feedState: feedStates[$0.0.id], frame: frames[$0.0.id]) }
-        let windows = showsOnlyFriends ? [] : actors()
-            .filter { !withDesktop.contains($0.id) && (frames[$0.id] != nil || attachments[$0.id] != nil) }
-            .map(windowTile)
-        guard chosenActorIDs.isEmpty else { return own + windows }
-        return own + windows + (isRoom ? [] : computers.map(SurfaceTile.fromComputer)) + shared.map(SurfaceTile.fromShared)
+    /// Who needs the person sits in front when the wall opens. After that nobody changes seats, and whoever comes sits down at the end.
+    private func seated(_ actors: [ActorSeen]) -> [ActorSeen] {
+        let new = actors.filter { seats[SurfaceTile.id(of: $0)] == nil }
+        for actor in new.filter({ status(of: $0) == .needsYou }) + new.filter({ status(of: $0) != .needsYou }) { seats[SurfaceTile.id(of: actor)] = seats.count }
+        return actors.sorted { seats[SurfaceTile.id(of: $0), default: 0] < seats[SurfaceTile.id(of: $1), default: 0] }
     }
 
-    private func windowTile(_ actor: ActorSeen) -> SurfaceTile {
-        SurfaceTile.fromLocal(actor: actor, feedState: feedStates[actor.id], frame: frames[actor.id], attachment: attachments[actor.id])
+    /// The computers this AI works on besides this one, in the wall's order.
+    private func places(of actor: ActorSeen) -> [ComputerNow] {
+        let names = isRoom ? [] : surfaceHub.computers.places(of: actor)
+        return names.isEmpty ? [] : computers.filter { names.contains($0.id) && !$0.entry.isThisMac }
     }
 
-    func wallTiles() -> [SurfaceTile] {
-        guard !query.isEmpty else { return everyTile() }
-        return everyTile().filter { DesktopWall.matches(query, DesktopWall.words(for: $0, status: status(of: $0.actor))) }
+    /// An AI at the computer it works on, or else at its own window here. The window a person chose for it comes before both.
+    private func tile(of actor: ActorSeen, at places: [ComputerNow]) -> SurfaceTile {
+        let computer = attachments[actor.id] == nil ? places.first(where: \.entry.hasScreen) : nil
+        guard computer == nil else { return .fromLocal(actor: actor, feedState: nil, frame: nil, attachment: nil, on: computer) }
+        var tile = SurfaceTile.fromLocal(actor: actor, feedState: feedStates[actor.id], frame: frames[actor.id], attachment: attachments[actor.id])
+        tile.live = pictures[actor.id]
+        return tile
     }
 
-    /// AIs with nothing to show: no desktop, and no window xDive can find.
-    func quietActors() -> [ActorSeen] {
-        let shown = Set(everyTile().map(\.actor.id))
-        return actors().filter { actor in
-            !shown.contains(actor.id) && DesktopWall.matches(query, [actor.name, actor.working_on ?? "", DesktopWall.asked(status(of: actor))])
+    private func spot(of actor: ActorSeen) -> WallSpot {
+        let places = places(of: actor), tile = tile(of: actor, at: places)
+        return WallSpot(tile: tile, on: isRoom ? [] : (places.isEmpty || tile.windowID != nil ? [Self.here] : []) + places.map(\.entry.name))
+    }
+
+    private func tile(of desktop: AIDesktop, _ owner: ActorSeen?) -> SurfaceTile {
+        var tile = SurfaceTile.fromDesktop(desktop, owner: owner, feedState: feedStates[desktop.id], frame: frames[desktop.id])
+        tile.live = pictures[desktop.id]
+        return tile
+    }
+
+    private func spot(of desktop: AIDesktop) -> WallSpot {
+        let owner = owner(of: desktop)
+        return WallSpot(tile: tile(of: desktop, owner), people: owner.map { [$0] } ?? [], on: isRoom ? [] : [Self.here])
+    }
+
+    /// A screen stands there once, with everybody who works on it.
+    private func spot(at computer: ComputerNow, _ people: [ActorSeen]) -> WallSpot {
+        // Whoever is alone there may be on computers without a screen as well, and nothing else would say so.
+        let more = people.count == 1 ? people.flatMap(places(of:)).filter { !$0.entry.hasScreen } : []
+        return WallSpot(tile: .fromComputer(computer), people: people, on: ([computer] + more).map(\.entry.name))
+    }
+
+    private func spot(of screen: SharedScreen) -> WallSpot { WallSpot(tile: .fromShared(screen), on: [screen.computer].compactMap { $0 }) }
+
+    /// Who works on which computer. Whoever is on no other one, and has no desktop of their own, is on this Mac.
+    private func whoIsWhere() -> (here: [ActorSeen], there: [String: [ActorSeen]]) {
+        let owners = owners
+        var here: [ActorSeen] = [], there: [String: [ActorSeen]] = [:]
+        for actor in actors() {
+            let places = places(of: actor)
+            for computer in places { there[computer.id, default: []].append(actor) }
+            if places.isEmpty, !owners.contains(actor.id) { here.append(actor) }
         }
+        return (here, there)
     }
 
-    /// The picture that is open. An AI without one still opens, to talk to it or give it a desktop.
-    func openTile() -> SurfaceTile? {
-        guard let openTileID else { return nil }
-        if let tile = everyTile().first(where: { $0.id == openTileID }) { return tile }
-        let strip = activeStrip()
-        return (strip.visible + strip.idleZombies).first { "tile:local:\($0.id)" == openTileID }.map(windowTile)
+    /// Everybody, each with where they are and that screen when there is one: the person, the AIs, and the friends.
+    private func everybody() -> [WallSpot] {
+        let owners = owners
+        let own = desktops.filter { desktop in chosenActorIDs.isEmpty || owner(of: desktop).map { chosenActorIDs.contains($0.id) } == true }.map { spot(of: $0) }
+        let (_, there) = whoIsWhere()
+        var others: [WallSpot] = [], shown: Set<String> = []
+        for actor in actors() {
+            let screens = attachments[actor.id] == nil ? places(of: actor).filter(\.entry.hasScreen) : []
+            for computer in screens where shown.insert(computer.id).inserted { others.append(spot(at: computer, (there[computer.id] ?? []).filter { attachments[$0.id] == nil })) }
+            if screens.isEmpty, !owners.contains(actor.id) { others.append(spot(of: actor)) }
+        }
+        guard chosenActorIDs.isEmpty else { return own + others }
+        let you = isRoom ? [] : computers.filter(\.entry.isThisMac).map { WallSpot(tile: .fromComputer($0)) }
+        let onlyHere = isRoom ? [] : friends.filter { friend in !shared.contains { $0.id.hasPrefix(friend.id + "/") } }.map { WallSpot(tile: .fromFriend($0)) }
+        return you + own + others + shared.map { spot(of: $0) } + onlyHere
     }
+
+    /// Every computer with everybody who works on it. The AIs' own desktops stand beside this Mac, since that is where they are.
+    private func everyComputer() -> [WallSpot] {
+        let (here, there) = whoIsWhere()
+        // With more of them than anybody can look at, those where somebody works come first.
+        let peopled = { (computer: ComputerNow) in computer.entry.isThisMac || there[computer.id] != nil }
+        let all = computers.count <= Self.page ? computers : computers.filter(peopled) + computers.filter { !peopled($0) }
+        var spots: [WallSpot] = []
+        for computer in query.isEmpty ? Array(all.prefix(most)) : all {
+            spots.append(WallSpot(tile: .fromComputer(computer), people: computer.entry.isThisMac ? here : there[computer.id] ?? []))
+            if computer.entry.isThisMac { spots += desktops.map { spot(of: $0) } }
+        }
+        for tile in shared.map(SurfaceTile.fromShared) { spots.append(WallSpot(tile: tile, people: [tile.actor])) }
+        return spots
+    }
+
+    func wall() -> Wall {
+        var ids: Set<String> = []
+        let found = (side == .everyone ? everybody() : everyComputer()).filter { spot in
+            ids.insert(spot.id).inserted && (query.isEmpty || DesktopWall.matches(query, DesktopWall.words(for: spot, from: side, status: status(of:))))
+        }
+        var wall = Wall(found, most: most)
+        if side == .computers, query.isEmpty, computers.count > most { wall.isMore = true }
+        return wall
+    }
+
+    /// Everybody there is something to see of.
+    func wallTiles() -> [SurfaceTile] { wall().screens.map(\.tile) }
+
+    /// AIs with nothing to show: no desktop, no window xDive can find, and no screen where they work.
+    func quietActors() -> [ActorSeen] { wall().rest.filter { !$0.tile.isComputer }.map(\.tile.actor) }
+
+    /// What is open, with who works there. An AI without a picture opens too, to talk to it or give it a desktop.
+    func openSpot() -> WallSpot? {
+        guard let openTileID else { return nil }
+        if let computer = computers.first(where: { "tile:computer:\($0.id)" == openTileID }) {
+            let (here, there) = whoIsWhere()
+            return WallSpot(tile: .fromComputer(computer), people: computer.entry.isThisMac ? here : there[computer.id] ?? [])
+        }
+        if let desktop = desktops.first(where: { "tile:\($0.id)" == openTileID }) { return spot(of: desktop) }
+        if let screen = shared.first(where: { "tile:shared:\($0.id)" == openTileID }) { return spot(of: screen) }
+        let strip = activeStrip()
+        return (strip.visible + strip.idleZombies).first { SurfaceTile.id(of: $0) == openTileID }.map { spot(of: $0) }
+    }
+
+    func openTile() -> SurfaceTile? { openSpot()?.tile }
 
     // MARK: Moving around
 
     func open(actors: [ActorSeen]) {
+        if !isVisible { (seats, most) = ([:], Self.page) }
         isVisible = true
-        let everybody = Set(activeStrip().visible.map(\.id))
-        chosenActorIDs = !showsOnlyFriends && actors.count > 1 && Set(actors.map(\.id)) != everybody ? Set(actors.map(\.id)) : []
-        if !showsOnlyFriends, actors.count == 1, let only = actors.first { focusActor(only) } else { showWall() }
+        let these = Set(actors.map(\.id))
+        chosenActorIDs = actors.count > 1 && these != Set(activeStrip().visible.map(\.id)) ? these : []
+        if actors.count == 1, let only = actors.first { focusActor(only) } else { showWall() }
         startTopologyWatchdog()
     }
 
-    /// Opens this AI's desktop, or its window when it has none.
+    /// Opens this AI's desktop, or where it works when it has none.
     func focusActor(_ actor: ActorSeen) {
         let own = desktops.first { owner(of: $0)?.id == actor.id }
-        go { $0.openTileID = own.map { "tile:\($0.id)" } ?? "tile:local:\(actor.id)" }
+        open(own.map { "tile:\($0.id)" } ?? SurfaceTile.id(of: actor))
+    }
+
+    /// A press on it. Whoever is alone at a computer is opened themselves, to talk to them, when that shows this same computer.
+    func open(_ spot: WallSpot) {
+        guard !spot.tile.isFriendWithoutScreen else { return }
+        if side == .everyone, let computer = spot.tile.computer, spot.people.count == 1, !owners.contains(spot.people[0].id),
+           tile(of: spot.people[0], at: places(of: spot.people[0])).computer?.id == computer.id { focusActor(spot.people[0]) } else { focusTile(spot.tile) }
     }
 
     func focusTile(_ tile: SurfaceTile) { open(tile.id) }
-    func open(_ tileID: String?) { go { $0.openTileID = tileID } }
+    func focusDesktop(_ id: String) { open("tile:\(id)") }
+    func showWall() { open(nil) }
 
-    func focusDesktop(_ id: String) { go { $0.openTileID = "tile:\(id)" } }
-
-    func showWall() { go { _ in } }
-
-    func showBoard() {
-        go { $0.arranging = true }
-        spatialCanvasState.reconcile(tileIDs: wallTiles().map(\.id))
-    }
-
-    private func go(_ there: (SurfaceViewerController) -> Void) {
+    func open(_ tileID: String?) {
         handBack()
-        withAnimation(Theme.Motion.snappy) {
-            openTileID = nil
-            arranging = false
-            there(self)
-        }
+        withAnimation(Theme.Motion.snappy) { openTileID = tileID }
         syncActiveStreams()
     }
+
+    /// While only some of them stand here, moving one would forget where the others were.
+    var canArrange: Bool { !isRoom && query.isEmpty && chosenActorIDs.isEmpty }
+
+    /// Somebody was let go at another place. From now on everybody stays where they are.
+    func arrange(_ id: String, by way: CGSize, in room: CGSize) {
+        guard canArrange else { return }
+        let places = wall().all.enumerated().compactMap { n, spot -> SpatialTilePlacement? in
+            guard var frame = wallPlaces[spot.id] else { return nil }
+            if spot.id == id { frame = frame.offsetBy(dx: way.width, dy: way.height) }
+            return SpatialTilePlacement(id: spot.id, x: frame.minX - room.width / 2, y: frame.minY - room.height / 2, width: frame.width, height: frame.height, zIndex: spot.id == id ? wallPlaces.count + 1 : n + 1)
+        }
+        guard !places.isEmpty else { return }
+        objectWillChange.send()
+        board.take(places)
+    }
+
+    /// The wall keeps itself in order again.
+    func cleanUp() {
+        withAnimation(Theme.Motion.snappy) {
+            objectWillChange.send()
+            board.clear()
+        }
+    }
+
+    func showMore() { most += Self.page }
 
     /// The person takes the hands. The AI waits, and is told why when it tries something.
     func stepIn() {
@@ -467,7 +609,7 @@ final class SurfaceViewerController: ObservableObject {
 
     /// The first AI here that has no desktop yet.
     func nextOwner(_ actors: [ActorSeen]) -> ActorSeen? {
-        let have = Set(desktops.compactMap { owner(of: $0)?.id })
+        let have = owners
         return actors.first { !have.contains($0.id) }
     }
 
@@ -480,12 +622,11 @@ final class SurfaceViewerController: ObservableObject {
 
     /// Everywhere an app can go: this computer's desktops, then the AIs that get one when it arrives.
     func takers() -> [SurfaceTile] {
-        let owned = desktops.map { ($0, owner(of: $0)) }
-        let withDesktop = Set(owned.compactMap(\.1?.id))
-        return owned
-            .filter { if case .failed = $0.0.state { return false } else { return true } }
-            .map { SurfaceTile.fromDesktop($0.0, owner: $0.1, feedState: feedStates[$0.0.id], frame: frames[$0.0.id]) }
-            + activeStrip().visible.filter { !withDesktop.contains($0.id) }.map(windowTile)
+        let owners = owners
+        return desktops
+            .filter { if case .failed = $0.state { return false } else { return true } }
+            .map { tile(of: $0, owner(of: $0)) }
+            + activeStrip().visible.filter { !owners.contains($0.id) }.map { tile(of: $0, at: []) }
     }
 
     func avatarKey(for actor: ActorSeen) -> String {
@@ -493,13 +634,17 @@ final class SurfaceViewerController: ObservableObject {
         return PopoverView.distinctAvatarKeys(for: strip.visible + strip.idleZombies)[actor.id] ?? actor.id
     }
 
-    /// The picture in the window at this spot of the screen.
+    /// Who gets what is let go at this spot of the screen. A computer and a friend take nothing.
     func wallTarget(at point: CGPoint) -> HandOverTarget? {
         guard isVisible, windowIsSeen, let window = windowFrame(), window.contains(point) else { return nil }
-        if let open = openTile() { return open.shared != nil || open.computer != nil ? nil : HandOverTarget(open) }
-        let spot = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
-        guard !arranging, spot.y > SurfaceViewerChrome.headerHeight else { return nil }
-        return wallTiles().first { $0.shared == nil && $0.computer == nil && wallPlaces[$0.id]?.contains(spot) == true }.map(HandOverTarget.init)
+        let takes = { (tile: SurfaceTile) in tile.shared == nil && !tile.isComputer && !tile.isFriendWithoutScreen }
+        if let open = openTile() { return takes(open) ? HandOverTarget(open) : nil }
+        let spot = CGPoint(x: point.x - window.minX, y: point.y - window.minY - SurfaceViewerChrome.headerHeight)
+        guard spot.y > 0 else { return nil }
+        // Where one lies over another, the one in front gets it.
+        let there = wall().all.map(\.tile).filter { wallPlaces[$0.id]?.contains(spot) == true }
+        let front = there.max { (board.placements[$0.id]?.zIndex ?? 0) < (board.placements[$1.id]?.zIndex ?? 0) }
+        return front.flatMap { takes($0) ? HandOverTarget($0) : nil }
     }
 
     func setShelfOpen(_ open: Bool) {
@@ -548,15 +693,36 @@ final class SurfaceViewerController: ObservableObject {
         if let owner { _ = await appState?.steerActor(owner, text: "I took my \(window.appName) window back from your desktop.") }
     }
 
-    /// Told by the wall as pictures scroll in and out of sight.
-    func setSeen(_ seen: Bool, _ tile: SurfaceTile, by view: UUID? = nil) {
-        if seen { shownBy[tile.id] = view } else {
-            guard view == nil || shownBy[tile.id] == view else { return }
-            shownBy[tile.id] = nil
-            wallPlaces[tile.id] = nil
+    // MARK: Only what somebody looks at costs anything
+
+    /// Told by the wall where a picture is now.
+    func stands(_ tile: SurfaceTile, at frame: CGRect, in room: CGSize, by view: UUID) {
+        (shownBy[tile.id], wallPlaces[tile.id]) = (view, frame)
+        if !knowsPlaces {
+            knowsPlaces = true
+            syncsSoonAgain()
         }
-        let changed = seen ? outOfSight.remove(tile.id) != nil : outOfSight.insert(tile.id).inserted
-        if changed, openTileID == nil, isVisible { syncActiveStreams() }
+        setSeen(frame.intersects(CGRect(origin: .zero, size: room)), tile.id)
+    }
+
+    func leaves(_ tile: SurfaceTile, by view: UUID) {
+        guard shownBy[tile.id] == view else { return }
+        (shownBy[tile.id], wallPlaces[tile.id]) = (nil, nil)
+        setSeen(false, tile.id)
+    }
+
+    private func setSeen(_ seen: Bool, _ id: String) {
+        if seen ? outOfSight.remove(id) != nil : outOfSight.insert(id).inserted { syncsSoonAgain() }
+    }
+
+    /// Many come and go in one turn, and are looked after together.
+    private func syncsSoonAgain() {
+        guard openTileID == nil, isVisible, !syncsSoon else { return }
+        syncsSoon = true
+        DispatchQueue.main.async { [weak self] in
+            self?.syncsSoon = false
+            self?.syncActiveStreams(again: false)
+        }
     }
 
     func setWindowSeen(_ seen: Bool) {
@@ -600,10 +766,9 @@ final class SurfaceViewerController: ObservableObject {
     func stop() {
         handBack()
         isVisible = false
-        activeDrawingActorIDs.removeAll()
         topologyTask?.cancel()
         topologyTask = nil
-        surfaceHub.stopAll()
+        syncActiveStreams()
     }
 
     @discardableResult
@@ -619,42 +784,56 @@ final class SurfaceViewerController: ObservableObject {
         await surfaceHub.refreshAvailableWindows()
     }
 
-    /// Asks the person's own computers by the same rules as the desktops: only what somebody looks at.
-    private func lookAtComputers() {
-        let shown = openTileID == nil ? everyTile() : openTile().map { [$0] } ?? []
-        let owns = !isRoom && computers.contains { $0.entry.screen == true }
-        if showsOwnScreen != owns { showsOwnScreen = owns }
-        let seen = shown.filter { arranging || !outOfSight.contains($0.id) }.compactMap(\.computer?.id)
-        let now: OwnComputers.Look = openTileID == nil ? .wall(seen: Set(seen)) : shown.first?.computer.map { OwnComputers.Look.open($0.id) } ?? .nobody
-        surfaceHub.computers.look(isVisible && windowIsSeen ? now : .nobody)
+    /// A picture is only fetched of what somebody looks at. The first of them are asked without one as well: both sides say who works where.
+    private func lookAtComputers(_ inSight: Set<String>) {
+        guard isVisible, windowIsSeen, !isRoom else { return surfaceHub.computers.look(.nobody) }
+        let known = Set((computers.filter(\.entry.isThisMac) + computers.filter { !$0.entry.isThisMac }.prefix(Self.known)).map(\.id))
+        if openTileID != nil { return surfaceHub.computers.look(.open(openTile()?.computer?.id, known: known)) }
+        surfaceHub.computers.look(.wall(seen: Set(computers.map(\.id).filter { inSight.contains("tile:computer:\($0)") }), known: known))
     }
 
-    private func syncActiveStreams() {
-        lookAtComputers()
-        if shelfIsOpen {
-            surfaceHub.setActiveTargets([], desktops: desktops.map(\.id), maxEdgePx: PictureCare.wall.edge, targetFPS: PictureCare.wall.fps)
+    /// The same screens stay the same ones, so a picture that grows doesn't blink.
+    private func lookAtThisMac(_ inSight: Set<String>) {
+        let id = computers.first(where: \.entry.isThisMac).map { "tile:computer:\($0.id)" }
+        let isOpen = id != nil && openTileID == id
+        let isSeen = isOpen || openTileID == nil && !shelfIsOpen && id.map(inSight.contains) == true
+        guard isVisible, windowIsSeen, !isRoom, isSeen else {
+            if !ownScreens.all.isEmpty { ownScreens.close() }
             return
         }
+        let ofAIs = Set(desktops.compactMap(\.displayID)), now = mine().filter { !ofAIs.contains($0.id) }
+        let care = isOpen ? PictureCare.open : PictureCare.wall
+        let isSame = now.map(\.id) == ownScreens.all.map(\.id) && now.map(\.frame) == ownScreens.all.map(\.frame)
+        guard !isSame || ownEdge != care.edge || ownScreens.hasEnded else { return }
+        ownEdge = care.edge
+        ownScreens.open(isSame ? ownScreens.all : now, near: care, far: care)
+    }
+
+    /// `again` looks for windows and desktops that came or went, also when the same ones are asked for as before.
+    private func syncActiveStreams(again: Bool = true) {
+        let inSight = isVisible && windowIsSeen && openTileID == nil ? Set(wall().all.prefix(knowsPlaces || isRoom ? .max : Self.known).map(\.id)).subtracting(outOfSight) : []
+        lookAtComputers(inSight)
+        lookAtThisMac(inSight)
+        if shelfIsOpen { return capture([], desktops.map(\.id), PictureCare.wall, again) }
         guard isVisible, windowIsSeen else {
+            captured = nil
             surfaceHub.stopAll()
             return
         }
         if openTileID != nil {
-            let tile = openTile()
-            surfaceHub.setActiveTargets(
-                tile.map { $0.desktop == nil && $0.shared == nil && $0.computer == nil ? [$0.actor] : [] } ?? [],
-                desktops: tile?.desktop.map { [$0.id] } ?? [],
-                maxEdgePx: PictureCare.open.edge, targetFPS: PictureCare.open.fps
-            )
-            return
+            let tile = openTile(), isWindow = tile.map { $0.desktop == nil && $0.shared == nil && $0.computer == nil } == true
+            return capture(isWindow ? tile.map { [$0.actor] } ?? [] : [], tile?.desktop.map { [$0.id] } ?? [], PictureCare.open, again)
         }
-        // An AI without a desktop is always asked for, so its window shows up when it opens one.
-        let withDesktop = Set(desktops.compactMap { owner(of: $0)?.id })
-        surfaceHub.setActiveTargets(
-            showsOnlyFriends ? [] : actors().filter { !withDesktop.contains($0.id) && (arranging || !outOfSight.contains("tile:local:\($0.id)")) },
-            desktops: desktops.map(\.id).filter { arranging || !outOfSight.contains("tile:\($0)") },
-            maxEdgePx: PictureCare.wall.edge, targetFPS: PictureCare.wall.fps
-        )
+        // An AI without a desktop is always asked for, so its window shows up when it opens one. One at another computer is seen there.
+        let owners = owners, here = side == .everyone ? actors().filter { !owners.contains($0.id) && tile(of: $0, at: places(of: $0)).computer == nil } : []
+        capture(here.filter { inSight.contains(SurfaceTile.id(of: $0)) }, desktops.map(\.id).filter { inSight.contains("tile:\($0)") }, PictureCare.wall, again)
+    }
+
+    private func capture(_ actors: [ActorSeen], _ desktops: [String], _ care: (edge: Int, fps: Int), _ again: Bool) {
+        let now = actors.map(\.id) + desktops + ["\(care.edge)"]
+        guard again || now != captured else { return }
+        captured = now
+        surfaceHub.setActiveTargets(actors, among: appState?.displayedActors ?? [], desktops: desktops, maxEdgePx: care.edge, targetFPS: care.fps)
     }
 
     /// Lightweight topology refresh while the viewer is open so newly opened background windows
@@ -674,10 +853,11 @@ final class SurfaceViewerController: ObservableObject {
 
 // MARK: - The window (it never takes the focus from the app in front)
 
-/// Floating `NSPanel` that displays live actor surfaces alongside Jibran's active Dia tab or T3 Code
-/// without stealing application focus (`nonactivatingPanel` + `becomesKeyOnlyIfNeeded = true`).
-/// Clicking into a Talk or Drop text field still receives keyboard input seamlessly.
+/// Stands beside whatever the person has in front and never takes the keys from it. A text field in it still gets what they type.
 final class SurfaceViewerPanel: NSPanel {
+    /// Somebody pressed or typed something in it.
+    var onUse: (() -> Void)?
+
     init(contentViewController: NSViewController) {
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 430),
@@ -689,7 +869,6 @@ final class SurfaceViewerPanel: NSPanel {
         title = ""
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
-        isMovableByWindowBackground = true
         level = .floating
         isFloatingPanel = true
         hidesOnDeactivate = false
@@ -697,6 +876,12 @@ final class SurfaceViewerPanel: NSPanel {
         isReleasedWhenClosed = false
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         sharingType = .readOnly
+        setAccessibilityLabel("Screens")
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown].contains(event.type) { onUse?() }
+        super.sendEvent(event)
     }
 }
 
@@ -705,73 +890,161 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
     private let state: AppState
     let controller: SurfaceViewerController
     private(set) var window: NSWindow?
-    private var drawingCancellable: AnyCancellable?
-    private var recordingCancellable: AnyCancellable?
+    private let recording: RecordingWatch
+    private let pointer: () -> CGPoint
+    private var keepsOut: AnyCancellable?
+    private var isOut = true
+    private var saysSoon: Task<Void, Never>?
 
-    init(state: AppState, surfaceHub: ActorSurfaceStreamHub? = nil) {
+    /// It opened because the pointer rests on its sign, and nobody has done anything in it yet.
+    private(set) var isPeek = false
+    private var peeking: Task<Void, Never>?
+    private weak var panels: ScreenLookHoverPopoverGroup?
+    /// The wall's name among the panels of the menu.
+    static let sign = "screens"
+    private static let frameName = "xdive-desktops"
+
+    init(state: AppState, surfaceHub: ActorSurfaceStreamHub? = nil, recording: RecordingWatch? = nil, saysAfter: Duration = .milliseconds(800),
+         pointer: @escaping () -> CGPoint = { NSEvent.mouseLocation }) {
         self.state = state
-        self.controller = SurfaceViewerController(appState: state, surfaceHub: surfaceHub)
+        self.controller = SurfaceViewerController(appState: state, surfaceHub: surfaceHub, mine: StepBack.yourScreens)
+        let recording = recording ?? RecordingWatch(films: WhoFilms())
+        (self.recording, self.pointer) = (recording, pointer)
         super.init()
-        controller.showsOnlyFriends = !AIDesktops.areOn
-        self.drawingCancellable = Publishers.CombineLatest3(
-            controller.$activeDrawingActorIDs,
-            controller.$arranging,
-            controller.$steppedIn
-        )
-        .receive(on: RunLoop.main)
-        .sink { [weak self] drawing, arranging, steppedIn in
-            self?.window?.isMovableByWindowBackground = drawing.isEmpty && !arranging && !steppedIn
+        // At once, so a recording gets as little of it as macOS allows.
+        let share = state.surfaceShare
+        keepsOut = recording.$now.combineLatest(share.$isSharing, share.$isLinkOnly, share.$sharedInRoom).sink { [weak self] uses, isSharing, isLinkOnly, inRoom in
+            guard let self else { return }
+            let isShared = isSharing && !isLinkOnly || inRoom != nil
+            isOut = isShared || !uses.isEmpty
+            markWindow()
+            say(DesktopWall.keptOut(of: uses, isShared: isShared), after: saysAfter)
         }
-        // At once, so no recording gets even one picture of it.
-        self.recordingCancellable = controller.$showsOwnScreen.sink { [weak self] shows in self?.keepOutOfRecordings(shows) }
         controller.windowFrame = { [weak self] in
             guard let window = self?.window, window.isVisible else { return nil }
             return CGRect(origin: Displays.toAppKit(CGPoint(x: window.frame.minX, y: window.frame.maxY)), size: window.frame.size)
         }
     }
 
-    private func keepOutOfRecordings(_ out: Bool) {
-        window?.sharingType = out ? NSWindow.SharingType.none : NSWindow.SharingType.readOnly
+    /// macOS has one mark for both: what a recording doesn't get isn't in the person's own screenshots either. So it is only set while something records.
+    private func markWindow() { window?.sharingType = isOut ? NSWindow.SharingType.none : NSWindow.SharingType.readOnly }
+
+    /// A screenshot looks like the beginning of a film, for up to 0.6 seconds as measured. The window is marked, but nothing is said about it.
+    private func say(_ words: KeptOut?, after wait: Duration) {
+        saysSoon?.cancel()
+        guard let words, controller.keptOut == nil else { return controller.keptOut = words }
+        saysSoon = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            if !Task.isCancelled { self?.controller.keptOut = words }
+        }
     }
 
     func show(actors: [ActorSeen]) {
+        stays()
+        let window = readyWindow()
+        window.level = .floating
+        if !window.isVisible, !window.setFrameUsingName(Self.frameName) { window.center() }
         controller.open(actors: actors)
+        window.orderFront(nil)
+    }
 
-        if let existing = window {
-            existing.appearance = state.appearanceMode.nsAppearance
-            existing.isMovableByWindowBackground = !controller.shouldDisableWindowBackgroundDrag
-            existing.orderFront(nil)
-            return
+    /// What the person chose in the settings: the room that shows these pictures looks the same.
+    var appearance: NSAppearance? { state.appearanceMode.nsAppearance }
+
+    private func readyWindow() -> NSWindow {
+        // Before anybody can see it, it is known whether a recording runs.
+        recording.start()
+        if let window {
+            window.appearance = appearance
+            return window
         }
-
-        let root = SurfaceViewerView(
-            state: state,
-            controller: controller,
-            onClose: { [weak self] in self?.close() }
-        )
+        let root = SurfaceViewerView(state: state, controller: controller)
         let host = NSHostingController(rootView: ScreenOpener.open("screen:xdive/surface-viewer") { root })
-        // Collapse macOS's default top titlebar safe-area inset so the single 36pt unified
-        // toolbar sits flush with the traffic lights (zero double top bar).
+        // Collapse macOS's default top titlebar safe-area inset so the header sits flush with the traffic lights (zero double top bar).
         host.safeAreaRegions = []
         let panel = SurfaceViewerPanel(contentViewController: host)
-        panel.appearance = state.appearanceMode.nsAppearance
+        panel.appearance = appearance
         panel.minSize = NSSize(width: 480, height: 340)
         panel.setContentSize(NSSize(width: 1080, height: 680))
-        panel.center()
-        panel.setFrameAutosaveName("xdive-desktops")
         panel.delegate = self
-        panel.setAccessibilityLabel(controller.showsOnlyFriends ? controller.computers.isEmpty ? "Your friends' screens" : "Every computer" : "Every AI's desktop")
+        panel.onUse = { [weak self] in self?.stays() }
         window = panel
-        keepOutOfRecordings(controller.showsOwnScreen)
-        panel.orderFront(nil)
+        markWindow()
+        return panel
     }
 
     func close() {
+        endPeek()
+        recording.stop()
         controller.stop()
         window?.orderOut(nil)
     }
 
-    var appearance: NSAppearance? { state.appearanceMode.nsAppearance }
+    // MARK: Opening from its sign
+
+    /// It is one of the panels of the menu: it opens like the others when the pointer rests on its sign, and goes when the pointer has left both.
+    /// Whoever does something in it keeps it.
+    func joins(_ group: ScreenLookHoverPopoverGroup, at sign: @escaping () -> CGRect) {
+        group.register(
+            id: Self.sign,
+            onPresent: { [weak self, weak group] in
+                guard let self, let group, self.window?.isVisible != true, !sign().isEmpty else {
+                    group?.dismiss(id: Self.sign, recordWarmTimestamp: false)
+                    return
+                }
+                peek(from: sign, in: group)
+            },
+            onDismiss: { [weak self] in self?.goes() },
+            isPointerProtected: { true },
+            isPanelVisible: { [weak self] in self?.isPeek == true }
+        )
+    }
+
+    private func peek(from sign: @escaping () -> CGRect, in group: ScreenLookHoverPopoverGroup) {
+        let window = readyWindow(), there = sign()
+        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: there.midX, y: there.midY)) } ?? NSScreen.main
+        let room = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        // It hangs from its sign and never covers it.
+        let size = CGSize(width: window.frame.width, height: min(window.frame.height, max(window.minSize.height, there.minY - room.minY - 12)))
+        (isPeek, panels) = (true, group)
+        window.level = NSWindow.Level(rawValue: ScreenLookHoverPopoverPanel.defaultPopoverLevel.rawValue)
+        window.setFrame(ScreenLookHoverPopoverPlacement.compute(bubbleSize: size, triggerRect: there, visibleFrame: room).frame, display: false)
+        controller.open(actors: [])
+        window.orderFrontRegardless()
+        peeking = Task { [weak self, weak group] in
+            var away = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, let group, !Task.isCancelled else { return }
+                let near = [window.frame, sign()].contains { !$0.isEmpty && $0.insetBy(dx: -4, dy: -4).contains(self.pointer()) }
+                away = near || NSEvent.pressedMouseButtons != 0 ? 0 : away + 100
+                if away >= group.leaveGraceMs { return self.goes() }
+            }
+        }
+    }
+
+    /// Another panel opened, the menu closed, or the pointer left. The press that closes the menu may be one in here: then it stays.
+    private func goes() {
+        guard isPeek, let window, !(NSEvent.pressedMouseButtons != 0 && window.frame.contains(pointer())) else { return }
+        close()
+    }
+
+    private func stays() {
+        guard isPeek else { return }
+        endPeek()
+        window?.level = .floating
+    }
+
+    private func endPeek() {
+        guard isPeek else { return }
+        isPeek = false
+        peeking?.cancel()
+        peeking = nil
+        panels?.dismiss(id: Self.sign)
+    }
+
+    // MARK: Stepping aside
+
     /// While you are in the room that shows these pictures: whether this window was here, what was open in it, and whom it was about.
     private var aside: (isShown: Bool, open: String?, chosen: Set<String>)?
 
@@ -795,45 +1068,90 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         controller.setWindowSeen(window.occlusionState.contains(.visible))
     }
 
+    /// Where the person put it is where it opens the next time. Where a look in passing hung is not.
+    func windowDidMove(_ notification: Notification) { keepsPlace() }
+    func windowDidEndLiveResize(_ notification: Notification) { keepsPlace() }
+    private func keepsPlace() { if !isPeek, let window, window.isVisible { window.saveFrame(usingName: Self.frameName) } }
+
     nonisolated func windowWillClose(_ notification: Notification) {
         Task { @MainActor [weak self] in
-            self?.controller.stop()
+            self?.close()
         }
     }
+}
+
+// MARK: - Its sign in the menu
+
+/// The wall opens when the pointer rests here, like what its neighbours open, and a press keeps it.
+struct WallSign: View {
+    let state: AppState
+    @ObservedObject var group: ScreenLookHoverPopoverGroup
+    var title: String? = nil
+    let open: () -> Void
+    @ViewState private var place = OnScreen.Place()
+
+    var body: some View {
+        let id = SurfaceViewerWindowController.sign
+        ScreenLookTactileButton(title: title, symbol: "square.grid.2x2", variant: .subtle, isOpen: group.activeID == id, accessibilityLabelText: "Screens", action: open)
+            .background(OnScreen(place: place) { $0 ? group.beginHover(id: id) : group.endHover(id: id) })
+            .onAppear { state.onWallSign?(group) { [place] in place.frame } }
+            .onDisappear { group.unregister(id: id) }
+    }
+}
+
+/// Where a part of a window is on the screen, and whether the pointer is over it, also while another app is in front.
+private struct OnScreen: NSViewRepresentable {
+    @MainActor final class Place {
+        weak var view: NSView?
+        /// Empty while nobody can see it.
+        var frame: CGRect {
+            guard let view, let window = view.window, window.isVisible else { return .zero }
+            return window.convertToScreen(view.convert(view.bounds, to: nil))
+        }
+    }
+
+    final class Watch: NSView {
+        var over: (Bool) -> Void = { _ in }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        }
+        override func mouseEntered(with event: NSEvent) { over(true) }
+        override func mouseExited(with event: NSEvent) { over(false) }
+    }
+
+    let place: Place
+    let over: (Bool) -> Void
+    func makeNSView(context: Context) -> Watch { Watch() }
+    func updateNSView(_ view: Watch, context: Context) { (place.view, view.over) = (view, over) }
 }
 
 // MARK: - What the window shows
 
 struct SurfaceViewerView: View {
-    @ObservedObject var state: AppState
+    let state: AppState
     @ObservedObject var controller: SurfaceViewerController
-    var onClose: () -> Void = {}
 
     @Environment(\.popoverShotStatic) private var shotStatic
 
     private var strip: ActiveActors.Strip { controller.activeStrip() }
 
     private var avatarKeys: [String: String] {
-        PopoverView.distinctAvatarKeys(for: strip.visible + strip.idleZombies + controller.shared.map { SurfaceTile.fromShared($0).actor })
+        PopoverView.distinctAvatarKeys(for: strip.visible + strip.idleZombies + (controller.shared.map(SurfaceTile.fromShared) + controller.friends.map(SurfaceTile.fromFriend)).map(\.actor))
     }
 
     var body: some View {
-        let open = controller.openTile()
+        let open = controller.openSpot()
         VStack(spacing: 0) {
-            toolbar(open)
+            header(isOpen: open != nil)
             if let open {
-                tileView(for: open, isOpen: true)
+                opened(open)
                     .padding([.horizontal, .bottom], Theme.Space.s16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if controller.arranging {
-                ScreenOpener.open("screen:xdive/spatial-canvas") {
-                    SpatialCanvasView(items: controller.wallTiles(), canvasState: controller.spatialCanvasState) { tile, _, isSelected in
-                        tileView(for: tile, isSelectedInCanvas: isSelected)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                DesktopWallView(controller: controller, avatarKeys: avatarKeys, status: controller.status(of:))
+                ScreenOpener.open("screen:xdive/spatial-canvas") { DesktopWallView(controller: controller, avatarKeys: avatarKeys) }
             }
         }
         .background(P.surfaceBase)
@@ -856,37 +1174,33 @@ struct SurfaceViewerView: View {
     }
 
     @ViewBuilder
-    private func tileView(for tile: SurfaceTile, isOpen: Bool = false, isSelectedInCanvas: Bool = false) -> some View {
-        if let computer = tile.computer {
-            ComputerCard(tile: tile, computer: computer, isOpen: isOpen, isSelected: isSelectedInCanvas) { controller.focusTile(tile) }
+    private func opened(_ spot: WallSpot) -> some View {
+        if spot.tile.isComputer, let computer = spot.tile.computer {
+            ComputerCard(spot: spot, computer: computer, controller: controller, avatarKeys: avatarKeys)
         } else {
-            actorTile(tile, isOpen: isOpen, isSelectedInCanvas: isSelectedInCanvas)
+            actorTile(spot)
         }
     }
 
-    private func actorTile(_ tile: SurfaceTile, isOpen: Bool, isSelectedInCanvas: Bool) -> some View {
-        let actor = tile.actor
+    private func actorTile(_ spot: WallSpot) -> some View {
+        let tile = spot.tile, actor = tile.actor
         return ActorSurfaceTileView(
             actor: actor,
             tile: tile,
+            place: DesktopWall.name(spot, from: .everyone).place,
             avatarKey: avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor),
             connectedNames: state.connectedActorNames,
             attachment: controller.attachments[actor.id],
             availableWindows: controller.availableWindows,
             canGiveDesktop: controller.canOpenDesktops && tile.desktop == nil && tile.shared == nil,
             screenRecordingGranted: controller.screenRecordingGranted,
-            isOpen: isOpen,
-            steppedIn: isOpen && controller.steppedIn,
+            steppedIn: controller.steppedIn,
             cursors: controller.cursors,
-            isSelectedInCanvas: isSelectedInCanvas,
             onTalk: { text in
                 await state.steerActor(actor, text: text)
             },
             onDrop: { note, strokes, imageData in
                 await state.sendQuickDrop(to: actor, text: note, strokes: strokes, imageData: imageData)
-            },
-            onDrawingModeChanged: { active in
-                controller.setDrawing(active, for: actor.id)
             },
             onInput: { controller.input($0, at: $1, $2, on: tile) },
             onStepIn: { controller.steppedIn ? controller.handBack() : controller.stepIn() },
@@ -908,15 +1222,14 @@ struct SurfaceViewerView: View {
             },
             onRefreshWindows: {
                 Task { await controller.refreshAvailableWindows() }
-            },
-            onFocus: { controller.focusTile(tile) }
+            }
         )
     }
 
-    private func toolbar(_ open: SurfaceTile?) -> some View {
+    private func header(isOpen: Bool) -> some View {
         HStack(spacing: Theme.Space.s8) {
             Spacer().frame(width: SurfaceViewerChrome.trafficLightLeadingClearance)
-            if open != nil {
+            if isOpen {
                 ScreenLookTactileButton(symbol: "chevron.left", variant: .subtle, tooltip: "Back", accessibilityLabelText: "Back to every screen") {
                     controller.showWall()
                 }
@@ -925,19 +1238,24 @@ struct SurfaceViewerView: View {
                     Text(trouble).font(T.callout).foregroundStyle(P.hold).lineLimit(1)
                 }
                 Spacer(minLength: Theme.Space.s8)
+                keptOut
             } else {
-                ScreenLookSearchField(prompt: "Search", text: $controller.query, isStatic: shotStatic, height: ScreenLookControlMetrics.height)
-                    .frame(maxWidth: 260)
-                Spacer(minLength: Theme.Space.s8)
-                if !controller.chosenActorIDs.isEmpty {
+                if controller.chosenActorIDs.isEmpty {
+                    ScreenLookSegmentedControl(
+                        selection: Binding(get: { controller.order }, set: { side in withAnimation(Theme.Motion.snappy) { controller.order = side } }),
+                        options: WallOrder.allCases.map { SegmentOption(value: $0, label: $0.title) }, accessibilityLabel: "Look from"
+                    )
+                    .frame(width: 204)
+                } else {
                     ScreenLookTactileButton(title: "Show everyone", variant: .subtle) {
                         controller.chosenActorIDs = []
                         controller.showWall()
                     }
                 }
-                ScreenLookTactileButton(symbol: "square.on.square.dashed", variant: .subtle, isActive: controller.arranging, tooltip: "Arrange them yourself") {
-                    controller.arranging ? controller.showWall() : controller.showBoard()
-                }
+                Spacer(minLength: Theme.Space.s8)
+                keptOut
+                ScreenLookSearchField(prompt: "Search", text: $controller.query, isStatic: shotStatic, height: ScreenLookControlMetrics.height)
+                    .frame(maxWidth: 200)
                 if controller.canOpenDesktops {
                     ScreenLookTactileButton(title: "New", symbol: "plus") { controller.makingNew = true }
                         .keyboardShortcut("n")
@@ -946,7 +1264,31 @@ struct SurfaceViewerView: View {
         }
         .padding(.trailing, Theme.Space.s12)
         .frame(height: SurfaceViewerChrome.headerHeight)
+        .background(TakesTheWindow())
     }
+
+    /// The person looks for this window in their film or their screenshot, and it isn't there. This says so before they wonder.
+    @ViewBuilder
+    private var keptOut: some View {
+        if let keptOut = controller.keptOut {
+            ViewThatFits(in: .horizontal) {
+                Label(keptOut.words, systemImage: "eye.slash").lineLimit(1)
+                Image(systemName: "eye.slash").accessibilityLabel(keptOut.words)
+            }
+            .font(T.callout).foregroundStyle(P.ink2)
+            .xdiveTooltip(keptOut.why)
+        }
+    }
+}
+
+/// The header takes the window along. Everywhere else a drag moves what is under the pointer.
+private struct TakesTheWindow: NSViewRepresentable {
+    final class Handle: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+    func makeNSView(context: Context) -> Handle { Handle() }
+    func updateNSView(_ view: Handle, context: Context) {}
 }
 
 // MARK: - AppKit First-Mouse Direct-on-Surface Drawing Input View
@@ -1028,21 +1370,19 @@ private struct SurfaceDrawInputOverlay: NSViewRepresentable {
 struct ActorSurfaceTileView: View {
     let actor: ActorSeen
     let tile: SurfaceTile
+    /// "on Mac 2"
+    let place: String?
     let avatarKey: String
     let connectedNames: Set<String>
     let attachment: ActorSurfaceAttachment?
     let availableWindows: [ActorSurfaceWindowCandidate]
     let canGiveDesktop: Bool
     let screenRecordingGranted: Bool
-    /// Open in the window, rather than one of many on the board.
-    let isOpen: Bool
     /// The person has the hands here.
     let steppedIn: Bool
     let cursors: LiveCursors?
-    var isSelectedInCanvas: Bool = false
     let onTalk: (String) async -> Bool
     let onDrop: (String, [[String: Any]], Data?) async -> Bool
-    var onDrawingModeChanged: (Bool) -> Void = { _ in }
     let onInput: (SurfaceInputEventKind, CGPoint?, StepInNSView.More) -> Void
     let onStepIn: () -> Void
     let onGiveDesktop: () -> Void
@@ -1052,7 +1392,6 @@ struct ActorSurfaceTileView: View {
     let onAttachWindow: (ActorSurfaceWindowCandidate) -> Void
     let onDetachSurface: () -> Void
     let onRefreshWindows: () -> Void
-    let onFocus: () -> Void
 
     @ViewState private var activeComposer: String = "" // "" | "talk" | "drop"
     @ViewState private var draftText: String = ""
@@ -1064,16 +1403,7 @@ struct ActorSurfaceTileView: View {
     @ViewState private var isDrawingOnSurface: Bool = false
     @ViewState private var drawingState = SurfaceDrawingState()
     @ViewState private var escMonitor: Any? = nil
-    @ViewState private var tileWidth: CGFloat = 0
     @Environment(\.popoverShotStatic) private var shotStatic
-
-    private var effectiveTileWidth: CGFloat {
-        tileWidth > 1 ? tileWidth : (isOpen ? 580 : 340)
-    }
-
-    private var showsActionLabels: Bool {
-        SurfaceTileActionLayout.showsTextLabels(forTileWidth: effectiveTileWidth)
-    }
 
     private var canSubmitComposer: Bool {
         if sending { return false }
@@ -1097,9 +1427,13 @@ struct ActorSurfaceTileView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ZStack {
-                DesktopPicture(tile: tile, cursors: cursors)
-                    .allowsHitTesting(isOpen && !isDrawingOnSurface)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if tile.hasScreen {
+                    DesktopPicture(tile: tile, cursors: cursors)
+                        .allowsHitTesting(!isDrawingOnSurface)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    withoutAScreen
+                }
 
                 // Rendered freehand strokes directly over this actor's live surface preview
                 if drawingState.hasStrokes {
@@ -1121,7 +1455,7 @@ struct ActorSurfaceTileView: View {
                 }
 
                 // Open and only looking: one more click and the person is in.
-                if isOpen, !steppedIn, !isDrawingOnSurface, tile.supportsInputRouting, !shotStatic {
+                if !steppedIn, !isDrawingOnSurface, tile.supportsInputRouting, !shotStatic {
                     Color.clear.contentShape(Rectangle()).onTapGesture(perform: onStepIn)
                 }
 
@@ -1145,70 +1479,20 @@ struct ActorSurfaceTileView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(alignment: .leading, spacing: 6) {
-                if SurfaceTileActionLayout.usesStackedFooter(forTileWidth: effectiveTileWidth) {
-                    // Narrow grid tile: give actor name full row width so names NEVER clip to `Bl...` / `C...` / `N...`
-                    HStack(spacing: 7) {
-                        ActorIdentityStack(
-                            actorId: avatarKey,
-                            size: 20,
-                            status: projection.status,
-                            speechLevel: actor.speaking ? 0.5 : 0,
-                            provider: projection.providerSlug
-                        )
-                        Text(tile.desktop?.name ?? projection.spokenName)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(P.ink)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .layoutPriority(2)
-                        Spacer(minLength: 4)
+                HStack(spacing: Theme.Space.s8) {
+                    if tile.hasScreen { face(24) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        (Text(tile.desktop?.name ?? projection.spokenName).font(T.headline).foregroundStyle(P.ink)
+                            + Text(place.map { " " + $0 } ?? "").font(T.body).foregroundStyle(P.ink3)).lineLimit(1)
+                        if tile.hasScreen, let doing = DesktopWall.doing(tile) { Text(doing).font(T.callout).foregroundStyle(P.ink2).lineLimit(1) }
                     }
-                    HStack(spacing: 4) {
-                        if let subtitle = quietTileSubtitle {
-                            Text(subtitle)
-                                .font(.system(size: 10))
-                                .foregroundStyle(P.ink3)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .layoutPriority(0)
-                        }
-                        Spacer(minLength: 4)
-                        tileActionControlsRow
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(1)
-                    }
-                } else {
-                    // Wide tile / single PiP: sleek single footer row with high-priority actor name
-                    HStack(spacing: 8) {
-                        ActorIdentityStack(
-                            actorId: avatarKey,
-                            size: 24,
-                            status: projection.status,
-                            speechLevel: actor.speaking ? 0.5 : 0,
-                            provider: projection.providerSlug
-                        )
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(tile.desktop?.name ?? projection.spokenName)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(P.ink)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                            if let subtitle = quietTileSubtitle {
-                                Text(subtitle)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(P.ink3)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                        }
-                        .layoutPriority(2)
+                    .layoutPriority(2)
 
-                        Spacer(minLength: 4)
+                    Spacer(minLength: Theme.Space.s4)
 
-                        tileActionControlsRow
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(1)
-                    }
+                    tileActionControlsRow
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
 
                 if !activeComposer.isEmpty {
@@ -1305,16 +1589,24 @@ struct ActorSurfaceTileView: View {
             }
             .padding(.top, Theme.Space.s12)
         }
-        .padding(isOpen ? 0 : Theme.Space.s8)
-        .overlay {
-            if isSelectedInCanvas { DesktopPicture.shape.strokeBorder(P.sky, lineWidth: 1.25) }
-        }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
-            if width > 1 { tileWidth = width }
-        }
         .onDisappear {
             exitDrawingMode()
         }
+    }
+
+    private func face(_ size: CGFloat) -> some View {
+        ActorIdentityStack(actorId: avatarKey, size: size, status: projection.status, speechLevel: actor.speaking ? 0.5 : 0, provider: projection.providerSlug)
+    }
+
+    /// Nothing to look at: who it is, and what they do instead.
+    private var withoutAScreen: some View {
+        VStack(spacing: Theme.Space.s16) {
+            face(96)
+            if let doing = DesktopWall.doing(tile) {
+                Text(doing).font(T.title).foregroundStyle(P.ink).multilineTextAlignment(.center).lineLimit(4).frame(maxWidth: 420)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var drawButtonLabel: String {
@@ -1433,7 +1725,6 @@ struct ActorSurfaceTileView: View {
         withAnimation(Theme.Motion.snappy) {
             isDrawingOnSurface = true
         }
-        onDrawingModeChanged(true)
         installEscMonitor()
     }
 
@@ -1444,7 +1735,6 @@ struct ActorSurfaceTileView: View {
         withAnimation(Theme.Motion.snappy) {
             isDrawingOnSurface = false
         }
-        onDrawingModeChanged(false)
     }
 
     private func installEscMonitor() {
@@ -1467,8 +1757,6 @@ struct ActorSurfaceTileView: View {
         }
     }
 
-    private var quietTileSubtitle: String? { DesktopWall.doing(tile) }
-
     private var tileActionControlsRow: some View {
         HStack(spacing: 4) {
             // A friend is spoken to in the room, not here.
@@ -1479,7 +1767,6 @@ struct ActorSurfaceTileView: View {
                     icon: "bubble.left",
                     label: "Talk",
                     active: activeComposer == "talk",
-                    showsLabel: showsActionLabels,
                     tooltip: "Send a message to \(projection.spokenName)"
                 ) {
                     withAnimation(Theme.Motion.snappy) {
@@ -1496,7 +1783,6 @@ struct ActorSurfaceTileView: View {
                     icon: "scribble.variable",
                     label: "Drop",
                     active: activeComposer == "drop",
-                    showsLabel: showsActionLabels,
                     tooltip: "Drop a note or draw on \(projection.spokenName)'s screen"
                 ) {
                     withAnimation(Theme.Motion.snappy) {
@@ -1510,12 +1796,7 @@ struct ActorSurfaceTileView: View {
                 }
             }
 
-            if !isOpen {
-                tileActionButton(
-                    icon: "arrow.up.left.and.arrow.down.right", label: "Open", active: false, showsLabel: showsActionLabels,
-                    tooltip: "Open \(projection.spokenName)", action: onFocus
-                )
-            } else if tile.supportsInputRouting {
+            if tile.supportsInputRouting {
                 ScreenLookTactileButton(
                     title: steppedIn ? "Hand back" : "Step in",
                     symbol: steppedIn ? "arrow.uturn.backward" : "cursorarrow",
@@ -1571,12 +1852,11 @@ struct ActorSurfaceTileView: View {
         icon: String,
         label: String,
         active: Bool,
-        showsLabel: Bool,
         tooltip: String,
         action: @escaping () -> Void
     ) -> some View {
         ScreenLookTactileButton(
-            title: showsLabel ? label : nil,
+            title: label,
             symbol: icon,
             variant: .subtle,
             isActive: active,

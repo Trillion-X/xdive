@@ -3,6 +3,8 @@
 xdive sends this text over ssh and keeps the line open. Nothing is installed here and nothing is written to the disk.
 One line in: {"edge": the picture's longest side in pixels, 0 for none}. One line out as JSON, then as many bytes of JPEG as "picture" says.
 The first argument is the computer's entry: "jobs", a command that prints the named jobs here as JSON, and "answers", {name: port}.
+The person's own computer also gets "ais" with each question, the processes that hold the AIs' connections to xdive. It answers with "reached",
+{the address ssh goes to: those of them that have a line to it now}.
 """
 import ctypes
 import json
@@ -96,7 +98,7 @@ def processor():
 
 
 def jobs():
-    """The jobs somebody gave a name: [{"what", "seconds", "log"}]. The entry says how to ask for them."""
+    """The jobs somebody gave a name: [{"what", "seconds", "log", "chat"}]. The entry says how to ask for them."""
     if not ENTRY.get("jobs"):
         return []
     try:
@@ -181,6 +183,40 @@ def at_work(before, now, apart):
     return [{"name": name, "share": round(100 * share), "seconds": round(age)} for name, (share, age) in sorted(found.items(), key=lambda one: -one[1][0])[:8]]
 
 
+def address_in(words):
+    """Where ssh goes: its first word that is neither an option nor what an option takes."""
+    words = iter(words)
+    for word in words:
+        if not word.startswith("-"):
+            return word.removeprefix("ssh://").rsplit("@", 1)[-1].split("/")[0]
+        takes = next((at for at, letter in enumerate(word) if at and letter in "BbcDEeFIiJkLlmOoPpQRSWw"), None)
+        if takes == len(word) - 1:
+            next(words, None)
+
+
+def reached(now, ais):
+    """{address: the AIs with a line to it}. Up from the line, the first program that is an AI's says whose it is. When several AIs share that
+    program, nobody can say. Git's own lines carry files to a server, and nobody works there."""
+    theirs, found = {}, {}
+    for ai in ais:
+        if ai in now:
+            # An AI's connection is held by xdive's own small program, which the AI's program started, or by that program itself.
+            theirs.setdefault(now[ai][0] if name_of(now[ai][3]).startswith("xdive") else ai, []).append(ai)
+    for parent, _, _, words in now.values():
+        program, *rest = words.split(" ")
+        program = program.rsplit("/", 1)[-1]
+        computer = address_in(rest) if program == "ssh" else None
+        seen = set()
+        while computer and parent > 1 and parent in now and parent not in theirs and parent not in seen:
+            if name_of(now[parent][3]) == "git":
+                computer = None
+            seen.add(parent)
+            parent = now[parent][0]
+        if computer and len(theirs.get(parent, [])) == 1:
+            found.setdefault(computer, set()).update(theirs[parent])
+    return {computer: sorted(ais) for computer, ais in found.items()}
+
+
 def main():
     signal.alarm(NOBODY_ASKS)
     screen, told, named, asked = None, {}, [], -math.inf
@@ -188,7 +224,8 @@ def main():
     time.sleep(0.5)
     for line in sys.stdin:
         signal.alarm(NOBODY_ASKS)
-        edge = int(json.loads(line).get("edge", 0))
+        asks = json.loads(line)
+        edge = int(asks.get("edge", 0))
         apart = time.monotonic() - at
         if not told or apart >= LOOKS_APART:
             now, count = programs(), processor()
@@ -196,9 +233,10 @@ def main():
                 named, asked = jobs(), time.monotonic()
             told = {
                 "busy": round(100 * (count[0] - load[0]) / max(1, count[1] - load[1])),
-                "jobs": [{"what": one["what"], "seconds": one.get("seconds"), "lines": last_lines(one.get("log"))} for one in named],
+                "jobs": [{"what": one["what"], "seconds": one.get("seconds"), "lines": last_lines(one.get("log")), "chat": one.get("chat")} for one in named],
                 "programs": at_work(before, now, max(0.2, apart)),
                 "ready": [name for name, port in ENTRY.get("answers", {}).items() if answers(port)],
+                "reached": reached(now, asks.get("ais", [])),
             }
             before, at, load = now, time.monotonic(), count
         picture = b""

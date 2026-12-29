@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import ScreenLookMacChrome
 import SwiftUI
 import Testing
 @testable import XdiveClient
@@ -9,6 +11,7 @@ import XdiveCore
 final class PretendMac: VirtualDisplayBackend, ActorSurfaceCaptureBackend, SurfacePlaces, WindowMover, @unchecked Sendable {
     var standing: [PlacedWindow] = []
     var movesWindows = true
+    var candidates: [ActorSurfaceWindowCandidate] = []
     private(set) var moved: [(CGWindowID, CGRect)] = []
     func move(_ window: PlacedWindow, to frame: CGRect) async -> Bool {
         guard movesWindows, let n = standing.firstIndex(where: { $0.windowID == window.windowID }) else { return false }
@@ -24,10 +27,14 @@ final class PretendMac: VirtualDisplayBackend, ActorSurfaceCaptureBackend, Surfa
     private var next: CGDirectDisplayID = 9000
     private var asks: [(id: String, edge: Int, fps: Int)] = []
     private var stopped = 0
+    private var lists = 0
+    private var send: [String: @Sendable (ActorSurfaceFrame) -> Void] = [:]
+    var windowRequests: Int { lock.withLock { lists } }
+    func show(_ frame: ActorSurfaceFrame) { lock.withLock { send[frame.actorID] }?(frame) }
     /// The pictures are asked for on other threads while a test looks here.
     var asked: [(id: String, edge: Int, fps: Int)] { lock.withLock { asks } }
     var running: Int { lock.withLock { asks.count - stopped } }
-    var isAvailable: Bool { true }
+    var isAvailable = true
     var hasScreenRecordingAccess: Bool { true }
 
     func createDisplay(actorID: String, spec: VirtualDisplaySpec, onTerminated: (@Sendable () -> Void)?) -> VirtualDisplayHandle? {
@@ -38,12 +45,22 @@ final class PretendMac: VirtualDisplayBackend, ActorSurfaceCaptureBackend, Surfa
     var neverReady: Set<CGDirectDisplayID> = []
     func frame(displayID: CGDirectDisplayID) -> CGRect? { neverReady.contains(displayID) ? nil : CGRect(x: -1280, y: 0, width: 1280, height: 800) }
     func windows() -> [PlacedWindow] { standing }
-    func listWindowCandidates() async -> [ActorSurfaceWindowCandidate] { [] }
+    func listWindowCandidates() async -> [ActorSurfaceWindowCandidate] {
+        lock.withLock { lists += 1 }
+        return candidates
+    }
     func startWindowStream(actorID: String, candidate: ActorSurfaceWindowCandidate, maxEdgePx: Int, maxFPS: Int,
-                           onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? { nil }
+                           onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? {
+        onFrame(ActorSurfaceFrame(actorID: actorID, providerID: "desktop_independent_window", image: Self.picture(candidate.appName),
+                                  appName: candidate.appName, windowTitle: candidate.title, windowID: candidate.windowID))
+        return ActorSurfaceStreamToken {}
+    }
     func startDisplayStream(actorID: String, displayID: CGDirectDisplayID, label: String, maxEdgePx: Int, maxFPS: Int,
                             onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void, onEnded: @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken? {
-        lock.withLock { asks.append((actorID, maxEdgePx, maxFPS)) }
+        lock.withLock {
+            asks.append((actorID, maxEdgePx, maxFPS))
+            send[actorID] = onFrame
+        }
         onFrame(ActorSurfaceFrame(actorID: actorID, providerID: "virtual_display", image: Self.picture(label), appName: label, displayID: displayID))
         return ActorSurfaceStreamToken { [self] in lock.withLock { stopped += 1 } }
     }
@@ -78,9 +95,10 @@ extension PlacedWindow {
 }
 
 @MainActor
-@Suite struct DesktopWallTests {
-    private func ai(_ id: String, _ name: String, _ work: String?, speaking: Bool = false) -> ActorSeen {
-        ActorSeen(id: "present:\(id)", name: name, voice: "af_heart", working_on: work, speaking: speaking, provider: "claude", on_call: true)
+@Suite(.serialized) struct DesktopWallTests {
+    private func ai(_ name: String, _ work: String? = nil, speaking: Bool = false) -> ActorSeen {
+        ActorSeen(id: "present:\(name)", name: name, voice: "af_heart", working_on: work, speaking: speaking,
+                  provider: "claude", on_call: false, sessionId: name, atWork: work != nil)
     }
 
     private func friend(_ computer: String?, _ who: String) -> SharedScreen {
@@ -91,60 +109,24 @@ extension PlacedWindow {
         }
     }
 
-    private func friendTile(_ computer: String?, _ who: String) -> SurfaceTile { .fromShared(friend(computer, who)) }
-
-    private func computer(_ name: String, ssh: [String]? = ["/usr/bin/false"], screen: Bool = false, _ state: ComputerNow.State = .answers, _ last: ComputerAnswer? = ComputerAnswer()) -> ComputerNow {
-        ComputerNow(entry: OwnComputer(name: name, ssh: ssh, screen: screen), state: state, last: last)
-    }
-
-    private func job(_ what: String, _ seconds: Double?, _ lines: [String] = []) -> ComputerAnswer.Job { .init(what: what, seconds: seconds, lines: lines) }
-
-    private func make(_ actors: [ActorSeen], _ computers: OwnComputers? = nil) -> (AppState, SurfaceViewerController, AIDesktops, PretendMac, () -> Void) {
+    private func make(_ actors: [ActorSeen], _ computers: OwnComputers? = nil, screens: OwnScreens? = nil,
+                      mine: @escaping () -> [OwnScreen] = { [] }) -> (AppState, SurfaceViewerController, AIDesktops, PretendMac, () -> Void) {
         let suite = "ai.xdive.desktops.\(UUID().uuidString)"
         let store = UserDefaults(suiteName: suite)!
+        _ = NSApplication.shared
         let state = AppState(store: store)
+        state.overlay.opensWindows = false
         state.actors = actors
         let mac = PretendMac()
         let desktops = AIDesktops.pretend(mac)
-        let viewer = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: desktops, computers: computers, captureBackend: mac))
+        let hub = ActorSurfaceStreamHub(desktops: desktops, computers: computers, captureBackend: mac)
+        let viewer = SurfaceViewerController(appState: state, surfaceHub: hub, ownScreens: screens, mine: mine)
         return (state, viewer, desktops, mac, { withExtendedLifetime(state) { viewer.stop() }; store.removePersistentDomain(forName: suite) })
     }
 
     private func until(_ done: () -> Bool) async throws {
         for _ in 0..<400 where !done() { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(done())
-    }
-
-    @Test func thisComputerStandsFirstAndEveryOtherOneHasItsOwnColumn() {
-        let mine = SurfaceTile.fromDesktop(AIDesktop(id: "desktop:1", name: "Inbox"), owner: nil, feedState: nil, frame: nil)
-        let columns = DesktopWall.columns([friendTile("Studio", "Sam"), mine, friendTile(nil, "Ana"), friendTile("Studio", "Sam 2")])
-        #expect(columns.map(\.title) == ["This Mac", "Ana's computer", "Studio"])
-        #expect(columns.map(\.tiles.count) == [1, 1, 2])
-    }
-
-    @Test func thePersonsOwnComputersStandInTheirOrderBeforeFriends() {
-        let mine = SurfaceTile.fromDesktop(AIDesktop(id: "desktop:1", name: "Inbox"), owner: nil, feedState: nil, frame: nil)
-        let own = [computer("Windows PC"), computer("Laptop", ssh: nil), computer("Build 1")].map(SurfaceTile.fromComputer)
-        let columns = DesktopWall.columns([friendTile("Attic", "Sam"), mine] + own)
-        #expect(columns.map(\.title) == ["This Mac", "Windows PC", "Build 1", "Attic"])
-        #expect(columns.map(\.tiles.count) == [2, 1, 1, 1], "this Mac's own entry stands with its desktops")
-    }
-
-    @Test func underAComputerStandsWhatItDoesAndSinceWhen() {
-        func says(_ state: ComputerNow.State, _ last: ComputerAnswer?) -> [String?] {
-            let lines = DesktopWall.lines(.fromComputer(computer("Build 1", state, last)))
-            return [lines.first, lines.second]
-        }
-        let programs = ["swift-frontend", "node", "clang", "ld"].enumerated().map { ComputerAnswer.Program(name: $1, share: 90, seconds: Double(60 * (4 + $0))) }
-        let answered = ComputerAnswer(jobs: [job("Night build", 32 * 60)])
-        #expect(says(.answers, answered) == ["Night build", "32 min"])
-        #expect(says(.answers, ComputerAnswer(jobs: [job("Night build", 32 * 60), job("Tests", 5), job("Upload", nil)], programs: programs)) == ["Night build", "32 min, and 2 more"])
-        #expect(says(.answers, ComputerAnswer(jobs: [job("Night build", nil)])) == ["Night build", nil])
-        #expect(says(.answers, ComputerAnswer(programs: programs)) == ["At work: swift-frontend, node, clang", "7 min"])
-        #expect(says(.answers, ComputerAnswer(ready: ["Listening"])) == ["Nothing to do right now", nil])
-        #expect(says(.asking, nil) == ["Asking…", nil])
-        #expect(says(.silent, answered) == ["No answer since \(answered.at.formatted(date: .omitted, time: .shortened))", nil])
-        #expect(says(.silent, nil) == ["It doesn't answer", nil])
+        try #require(done())
     }
 
     @Test func timesAreSaidAsAPersonSaysThem() {
@@ -153,214 +135,771 @@ extension PlacedWindow {
         #expect(DesktopWall.time(.greatestFiniteMagnitude).hasSuffix("days"), "another computer can say any number")
     }
 
-    @Test func underAnAIsPictureStandsWhatItDoesAndThenWho() {
-        let busy = SurfaceTile.fromDesktop(AIDesktop(id: "desktop:1", name: "Inbox"), owner: ai("n", "Nova", "Answering Acme"), feedState: nil, frame: nil)
-        let quiet = SurfaceTile.fromDesktop(AIDesktop(id: "desktop:2", name: "Budget"), owner: nil, feedState: nil, frame: nil)
-        #expect(DesktopWall.lines(busy).first == DesktopWall.doing(busy) && DesktopWall.lines(busy).second == "Inbox")
-        #expect(DesktopWall.lines(quiet).first == "Budget" && DesktopWall.lines(quiet).second == nil)
-        #expect(DesktopWall.lines(quiet, words: "Notes is here now").first == "Notes is here now")
+    /// The answer says whether the wall asked for a picture, and whose chats started the jobs.
+    private func remote(_ name: String, screen: Bool = false, chats: [String] = []) -> OwnComputer {
+        let jobs = chats.map { #"{"what":"Night build","chat":"\#($0)","lines":[],"seconds":420}"# }.joined(separator: ",")
+        let answer = """
+            while read -r q; do
+                case "$q" in *'edge": 0}'*) size=status;; *'edge": 640}'*) size=small;; *'edge": 1728}'*) size=large;; *) size=unknown;; esac
+                echo '{"busy":30,"jobs":[\(jobs)],"programs":[],"ready":["'"$size"'"],"picture":0}'
+            done
+            """
+        return OwnComputer(name: name, ssh: ["/bin/sh", "-c", answer], screen: screen)
     }
 
-    @Test func searchFindsAComputerByItsNameAndItsWork() {
-        let busy = DesktopWall.words(for: .fromComputer(computer("Build 1", .answers, ComputerAnswer(jobs: [job("Night build", 60), job("Upload", 5)], programs: [.init(name: "node", share: 80, seconds: 9)]))), status: .idle)
-        for typed in ["build 1", "night", "upload", "node", "working"] { #expect(DesktopWall.matches(typed, busy), "\(typed)") }
-        #expect(!DesktopWall.matches("resting", busy) && !DesktopWall.matches("idle", busy))
-        let idle = DesktopWall.words(for: .fromComputer(computer("Build 2")), status: .idle)
-        #expect(DesktopWall.matches("resting", idle) && DesktopWall.matches("idle", idle) && !DesktopWall.matches("working", idle))
-        let silent = DesktopWall.words(for: .fromComputer(computer("Build 2", .silent)), status: .idle)
-        #expect(!DesktopWall.matches("idle", silent) && !DesktopWall.matches("working", silent), "nobody knows what it does now")
-    }
-
-    @Test func onlyComputersInSightAreAskedAndNoneIsAPersonInTheRoom() async throws {
-        let answers = "while read q; do echo '{\"busy\":0,\"jobs\":[],\"programs\":[],\"ready\":[],\"picture\":0}'; done"
-        let own = OwnComputers(["Studio Mac", "Build 1"].map { OwnComputer(name: $0, ssh: ["/bin/sh", "-c", answers], screen: $0 == "Studio Mac") }, pace: .init(wall: 0.02, open: 0.02), script: "")
-        let (_, viewer, _, _, done) = make([ai("n", "Nova", nil), ai("k", "Kai", nil)], own)
-        defer { done() }
-        viewer.showsOnlyFriends = true
-        func asked(_ n: Int) async throws -> Bool {
-            // What was on its way when it was closed may still come.
-            try await Task.sleep(for: .milliseconds(100))
-            let before = own.all[n].version
-            try await Task.sleep(for: .milliseconds(400))
-            return own.all[n].version > before
-        }
-        viewer.open(actors: [])
-        #expect(viewer.wallTiles().map(\.title) == ["Studio Mac", "Build 1"] && viewer.quietActors().isEmpty)
-        #expect(viewer.showsOwnScreen, "it stays out of recordings")
+    private func answered(_ entries: [OwnComputer]) async throws -> OwnComputers {
+        let own = OwnComputers(entries, script: "")
+        defer { own.look(.nobody) }
+        own.look(.wall(seen: Set(entries.map(\.name))))
         try await until { own.all.allSatisfy { $0.state == .answers } }
+        return own
+    }
 
-        let one = UUID(), other = UUID()
-        viewer.setSeen(true, viewer.wallTiles()[1], by: one)
-        viewer.setSeen(true, viewer.wallTiles()[1], by: other)
-        viewer.setSeen(false, viewer.wallTiles()[1], by: one)
-        #expect(try await asked(1), "it only changed its row")
-        viewer.setSeen(false, viewer.wallTiles()[1], by: other)
-        #expect(try await asked(0))
-        #expect(try await !asked(1))
-        viewer.focusTile(viewer.wallTiles()[1])
-        #expect(viewer.openTile()?.title == "Build 1" && viewer.showsOwnScreen, "the other screen may still be fading out")
-        #expect(try await asked(1))
-        #expect(try await !asked(0))
+    @Test(arguments: [0, 1, 7, 120])
+    func picturesHaveRoomEvenBeforeTheWindowHasASize(_ count: Int) throws {
+        for room in [CGSize.zero, CGSize(width: 260, height: 500), CGSize(width: 1440, height: 900)] {
+            let kinds = Array(repeating: WallPlan.Kind.screen, count: count)
+            let plan = WallPlan(kinds, in: room) { i, wide in wide / 1.6 + (i.isMultiple(of: 2) ? 48 : 76) }
+            try #require(plan.frames.count == count)
+            #expect(plan.size.height == (plan.frames.map(\.maxY).max() ?? 0))
+            for (i, frame) in plan.frames.enumerated() {
+                #expect(frame.width > 0 && frame.maxX <= max(1, room.width) && frame.minX >= 0)
+                #expect(!plan.frames.prefix(i).contains { frame.intersects($0) })
+                if room.width <= 260 { #expect(frame.minX == 0) }
+            }
+        }
+    }
+
+    @Test func thoseWithoutScreensStandBelowTheHeadingAndAllThePictures() throws {
+        let kinds: [WallPlan.Kind] = [.rest, .screen, .rest, .screen, .heading]
+        for room in [CGSize.zero, CGSize(width: 300, height: 500), CGSize(width: 1100, height: 700)] {
+            let frames = WallPlan(kinds, in: room) { i, wide in
+                kinds[i] == .screen ? wide / 1.6 + 48 : kinds[i] == .heading ? 24 : 44
+            }.frames
+            try #require(frames.count == kinds.count)
+            #expect(frames.allSatisfy { $0.width > 0 })
+            #expect(max(frames[1].maxY, frames[3].maxY) < frames[4].minY)
+            #expect(frames[4].maxY < min(frames[0].minY, frames[2].minY))
+            #expect(!frames[0].intersects(frames[2]))
+        }
+    }
+
+    @Test func picturesThatFitExactlyStayFullSize() {
+        let wide = WallPlan.screenWidths.upperBound, high = wide / 1.6 + 48
+        let room = CGSize(width: 900, height: 2 * high + WallPlan.gap)
+        let plan = WallPlan([.screen, .screen], in: room) { _, width in width / 1.6 + 48 }
+        #expect(plan.frames.map(\.width) == [wide, wide])
+        #expect(plan.size.height == room.height)
+    }
+
+    @Test func aComputerSaysWhenItLastAnsweredAndWhatItWasDoing() {
+        let entry = OwnComputer(name: "Build 1", ssh: [])
+        let work = ComputerAnswer(jobs: [.init(what: "Night build", seconds: 1900, lines: [])])
+        func says(_ state: ComputerNow.State, _ answer: ComputerAnswer?) -> String? {
+            DesktopWall.state(ComputerNow(entry: entry, state: state, last: answer))
+        }
+        #expect(says(.asking, nil) == "Asking…")
+        #expect(says(.answers, work) == "Night build, 31 min")
+        #expect(says(.answers, ComputerAnswer()) == "Nothing to do right now")
+        #expect(says(.silent, work) == "No answer since \(work.at.formatted(date: .omitted, time: .shortened))")
+        #expect(says(.silent, nil) == "It doesn't answer")
+    }
+
+    @Test func searchFindsJobsAndProgramsWithoutCallingASilentComputerIdle() {
+        let busy = ComputerAnswer(jobs: [.init(what: "Night build", seconds: 60, lines: []), .init(what: "Upload", seconds: 5, lines: [])],
+                                  programs: [.init(name: "node", share: 80, seconds: 9)])
+        func words(_ state: ComputerNow.State, _ last: ComputerAnswer) -> [String] {
+            let now = ComputerNow(entry: OwnComputer(name: "Build 1", ssh: []), state: state, last: last)
+            return DesktopWall.words(for: WallSpot(tile: .fromComputer(now)), from: .computers) { _ in .idle }
+        }
+        let working = words(.answers, busy), idle = words(.answers, ComputerAnswer()), silent = words(.silent, busy)
+        #expect(DesktopWall.matches("build 1 NIGHT upload node working", working))
+        #expect(!DesktopWall.matches("idle", working))
+        #expect(DesktopWall.matches("resting idle", idle) && !DesktopWall.matches("working", idle))
+        #expect(!DesktopWall.matches("idle", silent) && !DesktopWall.matches("working", silent))
+    }
+
+    @Test func everyoneNamesThePersonAndComputersNamesTheirScreen() async throws {
+        let nova = ai("Nova", "Reading notes")
+        let own = OwnComputers([OwnComputer(name: "Desk")], script: nil)
+        let (_, viewer, _, _, done) = make([nova], own)
+        defer { done() }
+        viewer.surfaceHub.shared = [friend("Studio Mac", "Sam")]
+        let id = viewer.newDesktop(name: "Inbox", owner: nova)
+        try await until { viewer.shared.count == 1 && viewer.desktops.first?.id == id }
+        let everyone = viewer.wall().screens.map { DesktopWall.name($0, from: viewer.side) }
+        #expect(everyone.map(\.first) == ["You", "Nova", "Sam"])
+        #expect(everyone.map(\.place) == ["on this Mac", "on this Mac", "on Studio Mac"])
+        viewer.query = "NOVA inbox this mac reading"
+        #expect(viewer.wall().all.map(\.id) == ["tile:\(id)"])
+        viewer.query = ""
+        viewer.order = .computers
+        let machines = viewer.wall().screens.map { DesktopWall.name($0, from: viewer.side) }
+        #expect(machines.map(\.first) == ["This Mac", "Inbox", "Studio Mac"])
+        #expect(machines.allSatisfy { $0.place == nil })
+    }
+
+    @Test func everyoneNamesEachComputerWhereTheAIWorks() async throws {
+        let own = try await answered([remote("Studio Mac", screen: true, chats: ["Kai"]), remote("Build 1", chats: ["Kai"])])
+        let kai = ai("Kai", "Writing notes")
+        let (_, viewer, _, _, done) = make([kai, ai("Lena", "Reading")], own)
+        defer { done() }
+        let names = viewer.wall().all.map { DesktopWall.name($0, from: .everyone) }
+        #expect(names.map(\.first) == ["Kai", "Lena"])
+        #expect(names.map(\.place) == ["on Studio Mac and Build 1", "on this Mac"])
+        let alone = try #require(viewer.wall().screens.first)
+        #expect(DesktopWall.says(alone, from: .everyone) == "Writing notes")
+        viewer.open(alone)
+        #expect(viewer.openTile()?.actor.id == kai.id && viewer.openTile()?.computer?.id == "Studio Mac")
+    }
+
+    @Test func aPressOpensTheComputerThatWasPressed() async throws {
+        let own = try await answered([remote("Studio Mac", screen: true, chats: ["Kai", "Juno"]), remote("Desk", screen: true, chats: ["Kai"])])
+        let (_, viewer, _, _, done) = make([ai("Kai", "Writing"), ai("Juno", "Building")], own)
+        defer { done() }
+        let desk = try #require(viewer.wall().screens.first { $0.tile.computer?.id == "Desk" })
+        #expect(desk.people.map(\.name) == ["Kai"])
+        viewer.open(desk)
+        #expect(viewer.openTile()?.computer?.id == "Desk")
+    }
+
+    @Test func beforeAnybodyHasAPlaceOnlyTheFirstOfThemSendPictures() async throws {
+        let own = OwnComputers((1...14).map { remote("Mac \($0)", screen: true) }, pace: .init(wall: 0.02, open: 0.02), script: "")
+        let (_, viewer, _, _, done) = make([], own)
+        defer { done() }
+        viewer.order = .computers
+        let last = try #require(viewer.wallTiles().last)
+        viewer.open(actors: [])
+        try await until { own.all.prefix(12).allSatisfy { $0.last?.ready == ["small"] } }
+        #expect(own.all.suffix(2).allSatisfy { $0.last == nil })
+        viewer.stands(last, at: first, in: room, by: UUID())
+        try await until { own.all.last?.last?.ready == ["small"] }
+    }
+
+    @Test func aPictureOnlyFillsItsPlaceWhenASliverIsLost() {
+        let place = CGSize(width: 320, height: 200)
+        #expect(DesktopWall.size(of: CGSize(width: 1728, height: 1117), in: place, fills: true).width == 320)
+        #expect(DesktopWall.size(of: CGSize(width: 1728, height: 1117), in: place, fills: false).height == 200)
+        #expect(DesktopWall.size(of: CGSize(width: 1920, height: 1080), in: place, fills: true).width == 320)
+        #expect(DesktopWall.size(of: CGSize(width: 1080, height: 1920), in: place, fills: true).height == 200)
+    }
+
+    @Test func aSharedComputerKeepsOnePlaceAsMorePeopleJoin() async throws {
+        let own = try await answered([remote("Studio Mac", screen: true, chats: ["Kai", "Juno", "Rex", "Theo"])])
+        let (state, viewer, _, _, done) = make([ai("Kai", "Writing"), ai("Juno", "Building")], own)
+        defer { done() }
+        let shared = try #require(viewer.wall().screens.first)
+        #expect(viewer.wall().all.count == 1 && shared.tile.isComputer)
+        #expect(shared.people.map(\.name) == ["Kai", "Juno"])
+        let name = DesktopWall.name(shared, from: .everyone)
+        #expect(name.first == "Kai and Juno" && name.place == "on Studio Mac")
+        viewer.open(shared)
+        #expect(viewer.openTile()?.isComputer == true && viewer.openSpot()?.people == shared.people)
+        viewer.showWall()
+        viewer.stands(shared.tile, at: first, in: room, by: UUID())
+        viewer.arrange(shared.id, by: CGSize(width: 36, height: 50), in: room)
+        let before = try #require(viewer.board.placements[shared.id])
+        state.actors.insert(ai("Rex", "Reading"), at: 0)
+        #expect(viewer.wall().all.map(\.id) == [shared.id])
+        #expect(viewer.wall().screens.first?.people.map(\.name) == ["Kai", "Juno", "Rex"])
+        #expect(viewer.board.placements[shared.id] == before)
+        viewer.board.saveNow()
+        state.actors.append(ai("Theo", "Writing"))
+        let four = try #require(viewer.wall().screens.first)
+        #expect(DesktopWall.name(four, from: .everyone).first == "Kai, Juno and 2 others")
+        viewer.order = .computers
+        #expect(viewer.wall().screens.first?.people == four.people)
+    }
+
+    @Test func aRestingAIOnlyAppearsWhenSearchedFor() {
+        let people = [ai("Nova", "Writing"), ai("Kai", speaking: true), ai("Theo"), ai("Mira")]
+        let (state, viewer, _, _, done) = make(people)
+        defer { done() }
+        state.pendingDecisions = [.init(id: "pick", title: "Which one?", madeBy: "Theo")]
+        #expect(Set(viewer.quietActors().map(\.name)) == ["Nova", "Kai", "Theo"])
+        viewer.query = "needs me"
+        #expect(viewer.quietActors().map(\.name) == ["Theo"])
+        viewer.query = "MIRA"
+        #expect(viewer.quietActors().map(\.name) == ["Mira"])
+        viewer.query = ""
+        #expect(!viewer.quietActors().contains { $0.name == "Mira" })
+    }
+
+    @Test func aChosenWindowComesBeforeTheComputerAndADesktopBeforeBoth() async throws {
+        let nova = ai("Nova", "Reading notes")
+        let own = try await answered([remote("Studio Mac", screen: true, chats: ["Nova"])])
+        own.all[0].last?.picture = PretendMac.picture("Notes")
+        let (_, viewer, _, mac, done) = make([nova], own)
+        defer { done() }
+        let studio = try #require(viewer.wall().screens.first)
+        let name = DesktopWall.name(studio, from: .everyone)
+        #expect(name.first == "Nova" && name.place == "on Studio Mac")
+        #expect(studio.people == [nova] && studio.tile.computer?.last?.picture != nil)
+        let notes = ActorSurfaceWindowCandidate(windowID: 42, appName: "Notes", bundleIdentifier: "com.apple.Notes", title: "Inbox", bounds: CGRect(origin: .zero, size: room))
+        mac.candidates = [notes]
+        viewer.attachWindow(notes, for: nova)
+        try await until { viewer.wallTiles().first?.windowID == 42 }
+        viewer.open(actors: [])
+        try await until { viewer.frames[nova.id]?.windowID == 42 }
+        #expect(viewer.wall().all.count == 1 && viewer.wallTiles().first?.computer == nil)
+        #expect(viewer.wallTiles().first?.picture === viewer.frames[nova.id]?.image)
+        let id = viewer.newDesktop(name: "Inbox", owner: nova)
+        try await until { viewer.wallTiles().first?.desktop?.id == id && viewer.frames[id] != nil }
+        #expect(viewer.wall().all.count == 1 && viewer.wallTiles().first?.picture === viewer.frames[id]?.image)
+        viewer.focusActor(nova)
+        #expect(viewer.openTile()?.desktop?.id == id)
+    }
+
+    @Test func theSamePeopleWorkOnBuildOneFromEitherSideWithoutAPicture() async throws {
+        let own = try await answered([remote("Build 1", chats: ["Nova", "Kai"])])
+        let (_, viewer, _, _, done) = make([ai("Nova", "Writing"), ai("Kai", "Building"), ai("Lena", "Reading")], own)
+        defer { done() }
+        let there = viewer.wall().rest.filter { DesktopWall.name($0, from: .everyone).place == "on Build 1" }
+        #expect(there.map(\.tile.actor.name) == ["Nova", "Kai"] && viewer.wallTiles().isEmpty)
+        viewer.order = .computers
+        let build = try #require(viewer.wall().rest.first { $0.tile.title == "Build 1" })
+        #expect(build.people.map(\.id) == there.map(\.tile.actor.id))
+        viewer.query = "nova night build"
+        #expect(viewer.wall().all.map(\.id) == [build.id])
+    }
+
+    @Test func seatsStayPutUntilTheWallReopens() {
+        let (state, viewer, _, _, done) = make([ai("Nova", "Writing"), ai("Kai", "Building"), ai("Theo")])
+        defer { done() }
+        state.pendingDecisions = [.init(id: "pick", title: "Which one?", madeBy: "Theo")]
+        viewer.open(actors: [])
+        #expect(viewer.quietActors().map(\.name) == ["Theo", "Nova", "Kai"])
+        state.actors[1].speaking = true
+        #expect(viewer.quietActors().map(\.name) == ["Theo", "Nova", "Kai"])
+        state.actors.insert(ai("Juno", "Reading"), at: 0)
+        state.pendingDecisions = [.init(id: "pick", title: "Which one?", madeBy: "Juno")]
+        #expect(viewer.quietActors().map(\.name) == ["Nova", "Kai", "Juno"])
+        viewer.stop()
+        viewer.open(actors: [])
+        #expect(viewer.quietActors().map(\.name) == ["Juno", "Kai", "Nova"])
+    }
+
+    /// What to call for each picture so that it ends by itself, as when a screen goes away.
+    @MainActor private final class Ends {
+        var all: [@Sendable () -> Void] = []
+        func add(_ one: @escaping @Sendable () -> Void) { all.append(one) }
+    }
+
+    private let room = CGSize(width: 800, height: 600)
+    private let first = CGRect(x: 24, y: 16, width: 320, height: 220)
+
+    @Test func lettingGoMovesOnlyTheOneInHand() throws {
+        let (_, viewer, _, _, done) = make([ai("Nova", "Reading"), ai("Kai", "Writing")])
+        defer { done() }
+        let nova = try #require(viewer.wall().rest.first { $0.tile.actor.name == "Nova" })
+        let kai = try #require(viewer.wall().rest.first { $0.tile.actor.name == "Kai" })
+        let second = first.offsetBy(dx: 350, dy: 0)
+        viewer.stands(nova.tile, at: first, in: room, by: UUID())
+        viewer.stands(kai.tile, at: second, in: room, by: UUID())
+        #expect(!viewer.isArranged)
+        viewer.arrange(nova.id, by: CGSize(width: 50, height: 100), in: room)
+        let board = viewer.board
+        #expect(viewer.isArranged && board.panOffset == .zero && board.zoom == 1)
+        func whereOnScreen(_ id: String) throws -> CGRect {
+            let place = try #require(board.placements[id])
+            let origin = SpatialCanvasMath.canvasToScreen(place.frame.origin, panOffset: board.panOffset, zoom: board.zoom, viewportSize: room)
+            return CGRect(origin: origin, size: place.frame.size)
+        }
+        #expect(try whereOnScreen(nova.id) == first.offsetBy(dx: 50, dy: 100))
+        #expect(try whereOnScreen(kai.id) == second)
+        board.saveNow()
+    }
+
+    @Test func eachSideRemembersItsOwnBoardAndCleanUpLasts() throws {
+        let own = OwnComputers([OwnComputer(name: "Desk")], script: nil)
+        let (state, viewer, _, _, done) = make([], own)
+        defer { done() }
+        let tile = try #require(viewer.wallTiles().first)
+        viewer.stands(tile, at: first, in: room, by: UUID())
+        viewer.arrange(tile.id, by: CGSize(width: 36, height: 50), in: room)
+        let everyone = viewer.board.placements
+        #expect(!everyone.isEmpty)
+        viewer.query = "this mac"
+        #expect(!viewer.isArranged && viewer.wallTiles().count == 1)
+        viewer.arrange(tile.id, by: CGSize(width: 90, height: 90), in: room)
+        viewer.query = ""
+        #expect(viewer.isArranged && viewer.board.placements == everyone)
+        viewer.board.saveNow()
+        viewer.order = .computers
+        #expect(!viewer.isArranged)
+        viewer.stands(tile, at: first, in: room, by: UUID())
+        viewer.arrange(tile.id, by: CGSize(width: 12, height: 20), in: room)
+        viewer.board.saveNow()
+
+        let next = SurfaceViewerController(appState: state, surfaceHub: viewer.surfaceHub)
+        #expect(next.side == .computers && next.isArranged && next.board.placements == viewer.board.placements)
+        #expect(next.board.placements != everyone)
+        next.order = .everyone
+        #expect(next.isArranged && next.board.placements == everyone)
+        next.cleanUp()
+        #expect(!next.isArranged)
+        next.board.saveNow()
+        let again = SurfaceViewerController(appState: state, surfaceHub: viewer.surfaceHub)
+        #expect(again.side == .everyone && !again.isArranged)
+        again.order = .computers
+        #expect(again.isArranged && again.board.placements == viewer.board.placements)
+    }
+
+    @Test func computersWithPeopleComeFirstAndMoreArriveAPageAtATime() async throws {
+        let own = try await answered([remote("Build 300", chats: ["Nova"])])
+        own.have((1..<300).map { OwnComputer(name: "Build \($0)", ssh: []) } + own.all.map(\.entry))
+        let (_, viewer, _, _, done) = make([ai("Nova", "Building")], own)
+        defer { done() }
+        viewer.order = .computers
+        let page = viewer.wall()
+        #expect(page.all.count == 120 && page.isMore)
+        #expect(page.all.first?.tile.title == "Build 300" && page.all.first?.people.first?.name == "Nova")
+        viewer.showMore()
+        let two = viewer.wall()
+        #expect(two.all.count == 240 && two.isMore && two.all.starts(with: page.all))
+        viewer.showMore()
+        let full = viewer.wall()
+        #expect(full.all.count == 300 && !full.isMore)
+        #expect(Set(full.all.map(\.tile.title)) == Set(own.all.map(\.id)))
+        #expect(full.all.starts(with: two.all), "loading the last page keeps people in place")
+    }
+
+    @Test func aComputerCanJoinAndLeaveWhileTheWallIsOpen() async throws {
+        let own = OwnComputers([], script: nil)
+        let (_, viewer, _, _, done) = make([], own)
+        defer { done() }
+        viewer.order = .computers
+        viewer.open(actors: [])
+        #expect(viewer.wall().all.isEmpty)
+        own.have([OwnComputer(name: "Build 1", ssh: [])])
+        try await until { viewer.wall().rest.first?.tile.title == "Build 1" }
+        viewer.focusTile(try #require(viewer.wall().rest.first?.tile))
+        #expect(viewer.openTile()?.title == "Build 1")
+        own.have([])
+        try await until { viewer.openTileID == nil && viewer.wall().all.isEmpty }
+        #expect(viewer.isVisible)
+    }
+
+    @Test func onlyComputersInSightSendPicturesAndTheOldViewCanLeaveLast() async throws {
+        let entries = [remote("Studio Mac", screen: true)] + (1...11).map { OwnComputer(name: "Build \($0)", ssh: []) }
+        let own = OwnComputers(entries + [remote("Desk", screen: true)], pace: .init(wall: 0.02, open: 0.02), script: "")
+        let (_, viewer, _, _, done) = make([], own)
+        defer { done() }
+        viewer.order = .computers
+        let studio = try #require(viewer.wallTiles().first { $0.title == "Studio Mac" })
+        let desk = try #require(viewer.wallTiles().first { $0.title == "Desk" })
+        let old = UUID(), new = UUID(), away = first.offsetBy(dx: 0, dy: room.height)
+        viewer.stands(studio, at: away, in: room, by: UUID())
+        viewer.stands(desk, at: first, in: room, by: old)
+        viewer.stands(desk, at: first, in: room, by: new)
+        viewer.leaves(desk, by: old)
+        viewer.open(actors: [])
+        try await until { own.all.first?.last?.ready == ["status"] && own.all.last?.last?.ready == ["small"] }
+        #expect(viewer.wallPlaces[desk.id] == first)
+        viewer.leaves(desk, by: new)
+        viewer.stands(studio, at: first, in: room, by: UUID())
+        try await until { own.all.first?.last?.ready == ["small"] }
+        try await Task.sleep(for: .milliseconds(50))
+        let before = own.all.last?.version
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(own.all.last?.version == before && viewer.wallPlaces[desk.id] == nil)
+        viewer.focusTile(desk)
+        try await until { own.all.last?.last?.ready == ["large"] && own.all.first?.last?.ready == ["status"] }
         viewer.setWindowSeen(false)
-        #expect(try await !asked(1))
+        try await Task.sleep(for: .milliseconds(50))
+        let paused = own.all.map(\.version)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(own.all.map(\.version) == paused)
         viewer.setWindowSeen(true)
         viewer.showWall()
-        #expect(try await asked(0))
-
+        try await until { own.all.first?.last?.ready == ["small"] }
         viewer.isRoom = true
         viewer.open(actors: [])
-        #expect(viewer.wallTiles().isEmpty && !viewer.showsOwnScreen, "a computer is nobody")
-        #expect(try await !asked(0))
-        viewer.isRoom = false
-        viewer.showsOnlyFriends = false
-        viewer.chosenActorIDs = ["present:n"]
-        #expect(viewer.wallTiles().isEmpty, "a wall for a few AIs is only about them")
-    }
-
-    @Test func theScreenOfAnOwnComputerStaysOutOfRecordings() throws {
-        _ = NSApplication.shared
-        let own = OwnComputers(["Studio Mac", "Build 1"].map { OwnComputer(name: $0, ssh: ["/usr/bin/false"], screen: $0 == "Studio Mac") })
-        let (state, _, desktops, mac, done) = make([])
-        defer { done() }
-        let viewer = SurfaceViewerWindowController(state: state, surfaceHub: ActorSurfaceStreamHub(desktops: desktops, computers: own, captureBackend: mac))
-        viewer.controller.showsOnlyFriends = true
-        viewer.show(actors: [])
-        defer { viewer.close() }
-        let window = try #require(viewer.window)
-        #expect(window.sharingType == NSWindow.SharingType.none && window.accessibilityLabel() == "Every computer")
-        viewer.controller.focusTile(viewer.controller.wallTiles()[1])
-        #expect(window.sharingType == NSWindow.SharingType.none, "the other screen may still be fading out")
-    }
-
-    @Test func withoutOwnComputersNothingIsThere() {
-        let (_, viewer, _, _, done) = make([])
-        defer { done() }
-        viewer.showsOnlyFriends = true
-        viewer.open(actors: [])
-        #expect(viewer.computers.isEmpty && viewer.wallTiles().isEmpty && !viewer.showsOwnScreen)
-    }
-
-    @Test func moreComputersThanFitStandInEvenRows() {
-        for (count, slots, inRow) in [(4, 4, 4), (6, 4, 3), (5, 4, 3), (6, 2, 2), (3, 1, 1), (0, 4, 1)] {
-            #expect(DesktopWall.inRow(count, slots: slots) == inRow, "\(count) computers, room for \(slots)")
-        }
-    }
-
-    @Test func roomGoesWhereThePicturesAreMostStacked() {
-        #expect(DesktopWall.widths([5], slots: 3) == [3])
-        #expect(DesktopWall.widths([2], slots: 6) == [2])
-        #expect(DesktopWall.widths([6, 1, 2], slots: 5) == [3, 1, 1])
-        #expect(DesktopWall.widths([1, 1, 1, 1], slots: 2) == [1, 1, 1, 1], "never none")
-        #expect(DesktopWall.widths([], slots: 4) == [])
-    }
-
-    @Test func searchFindsWhoWhereWhatAndWhoNeedsMe() {
-        let tile = SurfaceTile.fromDesktop(AIDesktop(id: "desktop:1", name: "Inbox"), owner: ai("n", "Nova", "Answering Acme"), feedState: nil, frame: nil)
-        for typed in ["inbox", "nova", "acme", "this mac", "nova working", "INBOX acme"] {
-            #expect(DesktopWall.matches(typed, DesktopWall.words(for: tile, status: .working)), "\(typed)")
-        }
-        #expect(DesktopWall.matches("needs me", DesktopWall.words(for: tile, status: .needsYou)))
-        #expect(!DesktopWall.matches("needs me", DesktopWall.words(for: tile, status: .working)))
+        #expect(viewer.wall().all.isEmpty)
+        try await Task.sleep(for: .milliseconds(50))
+        let inRoom = own.all.map(\.version)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(own.all.map(\.version) == inRoom)
     }
 
     @Test func aNewDesktopIsOnTheWallAtOnceAndOnlyWhatIsSeenIsCaptured() async throws {
-        let nova = ai("n", "Nova", "Answering Acme"), kai = ai("k", "Kai", nil)
+        let nova = ai("Nova", "Reading notes"), kai = ai("Kai", "Building")
         let (_, viewer, desktops, mac, done) = make([nova, kai])
         defer { done() }
-        viewer.open(actors: [nova, kai])
+        viewer.open(actors: [])
         #expect(Set(viewer.quietActors().map(\.name)) == ["Nova", "Kai"])
-
         let id = viewer.newDesktop(name: "Inbox", owner: nova)
-        try await until { viewer.wallTiles().contains { $0.desktop?.id == id } }
-        #expect(viewer.quietActors().map(\.name) == ["Kai"])
         try await until { viewer.frames[id] != nil && mac.running == 1 }
-        #expect(mac.asked.last?.edge == 960 && mac.asked.last?.fps == 10)
         let tile = try #require(viewer.wallTiles().first)
-        #expect(tile.title == "Inbox" && tile.actor.id == nova.id && tile.supportsInputRouting)
-
-        viewer.setSeen(false, tile)
+        #expect(tile.desktop?.id == id && tile.actor.id == nova.id && tile.supportsInputRouting)
+        #expect(viewer.quietActors().map(\.name) == ["Kai"])
+        #expect(mac.asked.last?.edge == PictureCare.wall.edge && mac.asked.last?.fps == PictureCare.wall.fps)
+        let old = UUID(), new = UUID()
+        viewer.stands(tile, at: first, in: room, by: old)
+        viewer.stands(tile, at: first, in: room, by: new)
+        viewer.leaves(tile, by: old)
+        #expect(viewer.wallPlaces[tile.id] == first && mac.running == 1)
+        viewer.stands(tile, at: first.offsetBy(dx: room.width, dy: 0), in: room, by: new)
         try await until { mac.running == 0 }
-        #expect(viewer.wallTiles().first?.frameImage != nil, "out of sight it keeps its last picture")
-        viewer.setSeen(true, tile)
+        #expect(viewer.wallTiles().first?.picture != nil)
+        viewer.stands(tile, at: first, in: room, by: new)
         try await until { mac.running == 1 }
+        viewer.leaves(tile, by: new)
+        try await until { mac.running == 0 }
+        viewer.focusActor(nova)
+        #expect(viewer.openTile()?.desktop?.id == id)
+        try await until { mac.asked.last?.fps == PictureCare.open.fps && mac.running == 1 }
         viewer.setWindowSeen(false)
         try await until { mac.running == 0 }
         viewer.setWindowSeen(true)
-
-        viewer.focusActor(nova)
-        #expect(viewer.openTile()?.desktop?.id == id, "an AI opens at its own desktop")
-        try await until { mac.asked.last?.fps == PictureCare.open.fps && mac.running == 1 }
+        try await until { mac.running == 1 }
         viewer.stepIn()
         #expect(viewer.steppedIn)
         viewer.showWall()
-        #expect(!viewer.steppedIn, "leaving hands it back")
-
+        #expect(!viewer.steppedIn)
         viewer.focusActor(nova)
         desktops.close(id)
-        try await until { viewer.openTile() == nil && viewer.desktops.isEmpty }
-        #expect(viewer.wallTiles().isEmpty)
+        try await until { viewer.openTileID == nil && viewer.desktops.isEmpty }
+        #expect(viewer.wallTiles().isEmpty && viewer.quietActors().count == 2)
     }
 
-    /// Pictures to look at, written only when asked for. Drawn by a real window that is never shown.
-    @Test func theWallDrawsInEveryLookAndSize() async throws {
+    @Test func thisMacShowsOnlyMyScreensAndOnlyWhileIAmLooking() async throws {
+        let counter = PretendMac()
+        let ends = Ends()
+        let screens = OwnScreens { id, care, _, ended in
+            await ends.add(ended)
+            return await counter.startDisplayStream(actorID: String(id), displayID: id, label: "Desk", maxEdgePx: care.edge,
+                                             maxFPS: care.fps, onFrame: { _ in }, onEnded: { _ in })
+        }
+        let own = OwnComputers([OwnComputer(name: "Desk")], script: nil)
+        let mine = OwnScreen(id: 1, frame: first), other = OwnScreen(id: 2, frame: first.offsetBy(dx: 320, dy: 0))
+        var displays = [mine, other]
+        let nova = ai("Nova", "Writing")
+        let (_, viewer, desktops, _, done) = make([nova], own, screens: screens, mine: { displays })
+        defer { done() }
+        let id = viewer.newDesktop(name: "Inbox", owner: nova)
+        _ = await desktops.ready(id)
+        try await until { viewer.desktops.first?.displayID != nil }
+        let virtual = try #require(viewer.desktops.first?.displayID)
+        displays.append(OwnScreen(id: virtual, frame: first.offsetBy(dx: -320, dy: 0)))
+        let desk = try #require(viewer.wallTiles().first { $0.isComputer })
+        let view = UUID()
+        viewer.stands(desk, at: first.offsetBy(dx: room.width, dy: 0), in: room, by: view)
+        viewer.open(actors: [])
+        #expect(screens.all.isEmpty && counter.asked.isEmpty)
+        viewer.stands(desk, at: first, in: room, by: view)
+        try await until { counter.running == 2 }
+        #expect(screens.all.map(\.id) == [1, 2])
+        #expect(counter.asked.allSatisfy { $0.edge == PictureCare.wall.edge })
+        ends.all.first?()
+        try await until { screens.hasEnded }
+        viewer.setWindowSeen(false)
+        viewer.setWindowSeen(true)
+        try await until { counter.asked.count == 4 && counter.running == 2 && !screens.hasEnded }
+        viewer.focusTile(desk)
+        viewer.leaves(desk, by: view)
+        try await until { counter.asked.count == 6 && counter.running == 2 }
+        #expect(counter.asked.suffix(2).allSatisfy { $0.edge == PictureCare.open.edge && $0.fps == PictureCare.open.fps })
+        #expect(PictureCare.open.edge > PictureCare.wall.edge)
+        #expect(Set(counter.asked.map(\.id)) == ["1", "2"])
+        viewer.showWall()
+        try await until { screens.all.isEmpty && counter.running == 0 }
+        viewer.stands(desk, at: first, in: room, by: view)
+        try await until { counter.running == 2 }
+        viewer.setWindowSeen(false)
+        try await until { counter.running == 0 }
+    }
+
+    @Test func theMarkNamesWhatCannotSeeTheWall() {
+        #expect(DesktopWall.keptOut(of: [], isShared: false) == nil)
+        #expect(DesktopWall.keptOut(of: [.stream], isShared: false)?.words == "Kept out of your stream")
+        #expect(DesktopWall.keptOut(of: [.recording], isShared: false)?.words == "Kept out of your recording")
+        #expect(DesktopWall.keptOut(of: [.camera], isShared: false)?.words == "Kept out of your camera picture")
+        #expect(DesktopWall.keptOut(of: [.unknown], isShared: false)?.words == "Kept out of OBS")
+        #expect(DesktopWall.keptOut(of: [.stream, .recording], isShared: false)?.words == "Kept out of your stream and your recording")
+        #expect(DesktopWall.keptOut(of: [], isShared: true)?.words == "Kept out of what you share")
+        #expect(DesktopWall.keptOut(of: [.stream, .app("zoom.us"), .app("Google Chrome")], isShared: false)?.words == "Kept out of your stream, Google Chrome and zoom.us")
+        #expect(DesktopWall.keptOut(of: [.nobodySays], isShared: false)?.words == "Kept out of screenshots")
+        #expect(DesktopWall.keptOut(of: [.notYet], isShared: false) == nil, "Nothing is said about a moment nobody notices.")
+    }
+
+    /// Both ways of opening set the frame, publish visibility, then order the panel in.
+    /// Read its intended place and move it past every display before it can appear.
+    private func offscreen(_ viewer: SurfaceViewerWindowController, placed: @escaping (CGRect) -> Void = { _ in }) -> AnyCancellable {
+        viewer.controller.$isVisible.sink { [weak viewer] visible in
+            guard visible, let window = viewer?.window else { return }
+            window.delegate = nil // Never save the offscreen position as the person’s own.
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            placed(window.frame)
+            let right = NSScreen.screens.map { $0.frame.maxX }.max() ?? 0
+            window.setFrameOrigin(CGPoint(x: right + 2000, y: 0))
+        }
+    }
+
+    @Test func theWindowStaysOutOnlyWhileARecordingRuns() async throws {
         _ = NSApplication.shared
-        let people = [ai("n", "Nova", "Answering Acme about the invoice"), ai("k", "Kai", "Adding up the third quarter"), ai("j", "Juno", "Building the app"),
-                      ai("r", "Rex", "Reading three reports", speaking: true), ai("m", "Mira", nil), ai("t", "Theo", nil), ai("l", "Lena", "Checking tests")]
-        let (state, viewer, desktops, mac, done) = make(people)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = folder.appendingPathComponent("2026-12-28 18-32-03.txt")
+        try Data().write(to: log)
+        let handle = try FileHandle(forWritingTo: log)
+        defer { try? handle.close() }
+        let watch = RecordingWatch(logs: folder, isRunning: { true })
+        let (state, wall, _, _, done) = make([])
+        defer { done() }
+        let viewer = SurfaceViewerWindowController(state: state, surfaceHub: wall.surfaceHub, recording: watch, saysAfter: .zero)
+        let hide = offscreen(viewer)
+        defer { viewer.close(); hide.cancel() }
+        viewer.show(actors: [])
+        let window = try #require(viewer.window)
+        #expect(window.sharingType == .readOnly && viewer.controller.keptOut == nil)
+        try handle.write(contentsOf: Data("18:32:03.390: ==== Recording Start ====\n".utf8))
+        try await until { watch.now == [.recording] }
+        #expect(window.sharingType == NSWindow.SharingType.none)
+        try await until { viewer.controller.keptOut?.words == "Kept out of your recording" }
+        try handle.write(contentsOf: Data("18:32:04.390: ==== Recording Stop ====\n".utf8))
+        try await until { watch.now.isEmpty }
+        #expect(window.sharingType == .readOnly && viewer.controller.keptOut == nil)
+    }
+
+    /// macOS lists whoever takes a screenshot for a moment, like somebody who begins to film.
+    @Test func aScreenshotMarksTheWindowButNothingIsSaid() async throws {
+        _ = NSApplication.shared
+        func line(_ list: String) -> String { #"echo '{"eventMessage":"Sorted active attributions from SystemStatus update: [\#(list)]"}'"# }
+        let script = [line(""), "sleep 0.3", line("[scr] zoom.us (us.zoom.xos)"), "sleep 0.3", line(""), "exec sleep 20"].joined(separator: "; ")
+        let watch = RecordingWatch(isRunning: { false }, films: WhoFilms(command: ["/bin/sh", "-c", script]), waits: .seconds(20))
+        let (state, wall, _, _, done) = make([])
+        defer { done() }
+        let viewer = SurfaceViewerWindowController(state: state, surfaceHub: wall.surfaceHub, recording: watch, saysAfter: .seconds(15))
+        let hide = offscreen(viewer)
+        defer { viewer.close(); hide.cancel() }
+        var said = 0, marked = 0
+        let hears = viewer.controller.$keptOut.sink { if $0 != nil { said += 1 } }
+        defer { hears.cancel() }
+        viewer.show(actors: [])
+        let window = try #require(viewer.window)
+        #expect(window.sharingType == NSWindow.SharingType.none, "Nobody knows yet.")
+        let marks = watch.$now.sink { if $0 == [.app("zoom.us")] { marked += 1 } }
+        defer { marks.cancel() }
+        try await until { marked == 1 && watch.now.isEmpty }
+        #expect(window.sharingType == .readOnly && said == 0)
+    }
+
+    @Test func restingOnTheSignOpensTheWallUntilThePointerLeavesBoth() async throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.main?.visibleFrame)
+        let sign = CGRect(x: screen.midX - 12, y: screen.maxY - 32, width: 24, height: 24)
+        var pointer = CGPoint(x: sign.midX, y: sign.midY), placed = CGRect.zero
+        let (state, wall, _, _, done) = make([])
+        defer { done() }
+        let viewer = SurfaceViewerWindowController(state: state, surfaceHub: wall.surfaceHub,
+                                                   recording: RecordingWatch(isRunning: { false }), pointer: { pointer })
+        let hide = offscreen(viewer) { placed = $0 }
+        defer { viewer.close(); hide.cancel() }
+        let group = ScreenLookHoverPopoverGroup(coldDwellMs: 15, leaveGraceMs: 150)
+        let id = SurfaceViewerWindowController.sign
+        viewer.joins(group, at: { sign })
+        group.beginHover(id: id)
+        #expect(!viewer.isPeek)
+        try await until { viewer.isPeek && viewer.window?.isVisible == true }
+        let panel = try #require(viewer.window as? SurfaceViewerPanel)
+        #expect(!placed.isEmpty && screen.contains(placed) && placed.maxY <= sign.minY)
+        #expect(abs(placed.midX - sign.midX) <= 1)
+        pointer = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
+        group.endHover(id: id)
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(viewer.isPeek && panel.isVisible && group.activeID == id)
+        pointer = CGPoint(x: -20_000, y: -20_000)
+        try await until { !viewer.isPeek && !panel.isVisible }
+        #expect(group.activeID == nil && !viewer.controller.isVisible)
+    }
+
+    @Test func anotherPanelClosesAPeekButAPressOrAnExplicitOpenKeepsIt() async throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.main?.visibleFrame)
+        let sign = CGRect(x: screen.midX, y: screen.maxY - 32, width: 24, height: 24)
+        var pointer = CGPoint(x: sign.midX, y: sign.midY)
+        let (state, wall, _, _, done) = make([])
+        defer { done() }
+        let viewer = SurfaceViewerWindowController(state: state, surfaceHub: wall.surfaceHub,
+                                                   recording: RecordingWatch(isRunning: { false }), pointer: { pointer })
+        let hide = offscreen(viewer)
+        defer { viewer.close(); hide.cancel() }
+        let group = ScreenLookHoverPopoverGroup(coldDwellMs: 0, leaveGraceMs: 100)
+        let id = SurfaceViewerWindowController.sign
+        viewer.joins(group, at: { sign })
+        group.register(id: "invite", onPresent: {}, onDismiss: {})
+        group.beginHover(id: id)
+        let panel = try #require(viewer.window as? SurfaceViewerPanel)
+        #expect(viewer.isPeek && panel.isVisible)
+        group.beginHover(id: "invite")
+        #expect(!viewer.isPeek && !panel.isVisible && group.activeID == "invite")
+        group.beginHover(id: id)
+        #expect(viewer.isPeek)
+        panel.onUse?()
+        pointer = CGPoint(x: screen.midX, y: screen.minY)
+        group.endHover(id: id)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(panel.isVisible && !viewer.isPeek && group.activeID == nil)
+        viewer.close()
+        viewer.show(actors: [])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(panel.isVisible && !viewer.isPeek && viewer.controller.isVisible)
+    }
+
+    @Test func aNewPictureChangesOnlyItsScreenUntilItsSizeChanges() async throws {
+        let (_, viewer, _, mac, done) = make([])
         defer { done() }
         viewer.open(actors: [])
-        for (n, name) in ["Inbox", "Budget", "Build runner", "Research"].enumerated() { viewer.newDesktop(name: name, owner: people[n]) }
-        for desktop in desktops.all { _ = await desktops.ready(desktop.id) }
-        mac.neverReady = [9005]
-        viewer.newDesktop(name: "Design review", owner: people[4])
-        viewer.surfaceHub.shared = [friend("Sam's Studio", "Sam")]
-        try await until { viewer.frames.count == 4 && viewer.wallTiles().count == 6 }
-        #expect(viewer.nextOwner(people)?.name == "Theo", "the first one without a desktop")
+        let id = viewer.newDesktop(name: "Inbox", owner: nil)
+        try await until { viewer.feedStates[id]?.isLiveStreaming == true && viewer.wallTiles().first?.picture != nil }
+        let tile = try #require(viewer.wallTiles().first)
+        let display = try #require(tile.displayID)
+        var changes = 0
+        let listen = viewer.objectWillChange.sink { changes += 1 }
+        defer { listen.cancel() }
+        func send(_ image: CGImage) {
+            mac.show(ActorSurfaceFrame(actorID: id, providerID: "virtual_display", image: image, appName: "Inbox", displayID: display))
+        }
+        for n in 0..<20 {
+            let image = PretendMac.picture(n.isMultiple(of: 2) ? "Build" : "Inbox")
+            send(image)
+            try await until { tile.picture === image }
+        }
+        #expect(changes == 0)
+        let smaller = try #require(PretendMac.picture("Build").cropping(to: CGRect(x: 0, y: 0, width: 480, height: 300)))
+        send(smaller)
+        try await until { viewer.frames[id]?.image === smaller }
+        #expect(changes > 0 && tile.picture === smaller)
+    }
 
-        for (looks, dark) in [("dark", true), ("light", false)] {
-            for (size, width, height) in [("large", 1240.0, 760.0), ("small", 560.0, 420.0)] {
-                try draw(SurfaceViewerView(state: state, controller: viewer), "wall-\(looks)-\(size)", width, height, dark)
+    @Test func changingSpeakersDoesNotKeepAskingForWindows() async throws {
+        let (state, viewer, _, mac, done) = make([ai("Nova", "Writing"), ai("Kai", "Reading")])
+        defer { done() }
+        viewer.open(actors: [])
+        try await until { mac.windowRequests > 0 && viewer.feedStates.count == 2 }
+        let before = mac.windowRequests
+        var changes = 0
+        let listen = viewer.objectWillChange.sink { changes += 1 }
+        defer { listen.cancel() }
+        for n in 0..<10 {
+            let last = changes
+            state.actors = [ai("Nova", "Writing", speaking: n.isMultiple(of: 2)), ai("Kai", "Reading", speaking: !n.isMultiple(of: 2))]
+            try await until { changes > last }
+        }
+        #expect(mac.windowRequests <= before + 1)
+    }
+
+    /// The window draws without ever being shown. All the screens, including this Mac, are drawn here.
+    @Test func theWallDrawsInEveryLookAndSize() async throws {
+        _ = NSApplication.shared
+        let nova = ai("Nova", "Answering the mail"), kai = ai("Kai", "Adding up the third quarter"), lena = ai("Lena", "Reading three reports")
+        let people = [nova, kai, ai("Juno", "Cutting the film"), ai("Rex", "Building the app"),
+                      lena, ai("Theo"), ai("Mira")]
+        let own = try await answered([remote("Studio Mac", screen: true, chats: ["Kai", "Juno"]), remote("Build 1", chats: ["Rex"])])
+        own.all[0].last?.picture = PretendMac.picture("Notes")
+        own.all[0].last?.jobs = [.init(what: "Cutting the film", seconds: 1900, lines: ["Scene 15 of 31"])]
+        own.all[1].last?.jobs = [.init(what: "Night build", seconds: 420, lines: ["Compiling 213 of 640", "Compiling 214 of 640"])]
+        own.all.insert(ComputerNow(entry: OwnComputer(name: "This Mac"), state: .answers, last: ComputerAnswer()), at: 0)
+        own.all += [
+            ComputerNow(entry: OwnComputer(name: "Windows PC", ssh: [], screen: true), state: .answers, last: ComputerAnswer(picture: PretendMac.picture("Build"))),
+            ComputerNow(entry: OwnComputer(name: "Build 2", ssh: []), state: .asking),
+            ComputerNow(entry: OwnComputer(name: "Desk", ssh: []), state: .silent, last: ComputerAnswer(at: Date().addingTimeInterval(-600))),
+        ]
+        let screen = OwnScreen(id: 1, frame: CGRect(x: 0, y: 0, width: 1728, height: 1117))
+        screen.show(StepBackRoomTests.Day.screen(864, 558))
+        let screens = OwnScreens { _, _, _, _ in ActorSurfaceStreamToken {} }
+        let (state, viewer, desktops, _, done) = make(people, own, screens: screens, mine: { [screen] })
+        defer { done() }
+        state.pendingDecisions = [.init(id: "pick", title: "Which cut should I use?", madeBy: "Theo")]
+        viewer.surfaceHub.shared = [friend("Sam’s Mac", "Sam")]
+        viewer.surfaceHub.friends = [RoomFriend(id: "Sam", name: "Sam", watches: false), RoomFriend(id: "Pax", name: "Pax", watches: true)]
+        let desktop = viewer.newDesktop(name: "Inbox", owner: nova)
+        _ = await desktops.ready(desktop)
+        // Keep the answers above still while the drawn desktop sends its first picture.
+        viewer.surfaceHub.setActiveTargets([], desktops: [desktop])
+        try await until { viewer.frames[desktop] != nil && viewer.shared.count == 1 && viewer.friends.count == 2 && viewer.desktops.first?.displayID != nil }
+        let view = SurfaceViewerView(state: state, controller: viewer)
+        #expect(viewer.wall().screens.count == 4)
+        #expect(Set(viewer.quietActors().map(\.name)) == ["Rex", "Lena", "Theo", "Pax"])
+        #expect(viewer.nextOwner(people)?.id == kai.id)
+
+        for (look, dark) in [("dark", true), ("light", false)] {
+            screens.open([screen], near: PictureCare.wall, far: PictureCare.wall)
+            for side in WallOrder.allCases {
+                viewer.order = side
+                for (size, width, height) in [("large", 1240.0, 760.0), ("small", 560.0, 420.0)] {
+                    try draw(view, "wall-\(side.rawValue)-\(look)-\(size)", width, height, dark)
+                }
             }
+            viewer.order = .everyone
+            arrangeForPicture(viewer)
+            try draw(view, "wall-arranged-\(look)", 1240, 760, dark)
+            viewer.cleanUp()
+            viewer.board.saveNow()
+            viewer.query = "Studio Mac"
+            try draw(view, "wall-search-\(look)", 900, 640, dark)
+            viewer.query = ""
+            viewer.keptOut = DesktopWall.keptOut(of: [.recording], isShared: false)
+            try draw(view, "wall-kept-out-\(look)", 1240, 760, dark)
+            viewer.keptOut = nil
             viewer.makingNew = true
-            try draw(SurfaceViewerView(state: state, controller: viewer), "new-\(looks)", 900, 640, dark)
+            try draw(view, "new-\(look)", 900, 640, dark)
             viewer.makingNew = false
-            viewer.focusActor(people[0])
-            try draw(SurfaceViewerView(state: state, controller: viewer), "open-\(looks)", 900, 640, dark)
-            viewer.stepIn()
-            try draw(SurfaceViewerView(state: state, controller: viewer), "stepped-in-\(looks)", 900, 640, dark)
-            viewer.focusActor(people[5])
-            try draw(SurfaceViewerView(state: state, controller: viewer), "no-desktop-\(looks)", 900, 640, dark)
+
+            viewer.focusActor(kai)
+            #expect(viewer.openTile()?.computer?.id == "Studio Mac" && viewer.openTile()?.isComputer == false)
+            try draw(view, "open-ai-at-a-computer-\(look)", 900, 640, dark)
+            viewer.focusActor(lena)
+            #expect(viewer.openTile()?.hasScreen == false)
+            try draw(view, "open-ai-without-a-screen-\(look)", 900, 640, dark)
+            viewer.order = .computers
+            for (name, file) in [("Studio Mac", "open-computer"), ("Build 1", "open-computer-without-a-screen")] {
+                let spot = try #require(viewer.wall().all.first { $0.tile.title == name })
+                viewer.open(spot)
+                #expect(viewer.openTile()?.isComputer == true)
+                try draw(view, "\(file)-\(look)", 900, 640, dark)
+            }
             viewer.showWall()
         }
+        try await drawManyAndNobody()
+    }
 
-        // The person's own computers, without the AIs' desktops. The window isn't open, so nobody is asked.
-        let own = OwnComputers([])
-        own.all = [
-            computer("Studio Mac", screen: true, .answers, ComputerAnswer(busy: 64, jobs: [job("Cutting the film", 32 * 60, ["Scene 14 of 31", "Scene 15 of 31"]), job("Backup", 3 * 3600, ["812 GB of 1.2 TB"])],
-                                                                          programs: [.init(name: "ffmpeg", share: 412, seconds: 1900)], ready: ["Listening", "Speaking"], picture: PretendMac.picture("Safari"))),
-            computer("Build 1", .answers, ComputerAnswer(busy: 91, jobs: [job("Night build", 7 * 60, ["Compiling 212 of 640", "Compiling 213 of 640", "warning: unused variable 'edge'", "Compiling 214 of 640"])],
-                                                         programs: [.init(name: "swift-frontend", share: 780, seconds: 420), .init(name: "node", share: 35, seconds: 60)], ready: ["Listening"])),
-            computer("Build 2", .answers, ComputerAnswer(ready: ["Listening", "Speaking"])),
-            computer("Build 3", .answers, ComputerAnswer(busy: 12, programs: [.init(name: "node", share: 88, seconds: 30)])),
-            computer("Desk", .asking, nil),
-            computer("Windows PC", screen: true, .silent, ComputerAnswer(jobs: [job("Rendering", 60)], picture: PretendMac.picture("Build"))),
-        ]
-        let (alone, wall, _, _, finished) = make([], own)
-        defer { finished() }
-        wall.showsOnlyFriends = true
-        #expect(wall.wallTiles().count == 6 && !wall.canOpenDesktops && !wall.canTakeApps, "no new desktop while they are switched off")
-        for (looks, dark) in [("dark", true), ("light", false)] {
-            for (size, width, height) in [("large", 1240.0, 760.0), ("small", 560.0, 420.0)] {
-                try draw(SurfaceViewerView(state: alone, controller: wall), "computers-\(looks)-\(size)", width, height, dark)
-            }
-            for (n, name) in [(0, "picture"), (1, "terminal")] {
-                wall.focusTile(wall.wallTiles()[n])
-                try draw(SurfaceViewerView(state: alone, controller: wall), "computer-open-\(name)-\(looks)", 900, 640, dark)
-                wall.showWall()
-            }
-            wall.showBoard()
-            try draw(SurfaceViewerView(state: alone, controller: wall), "computers-board-\(looks)", 1240, 760, dark)
-            wall.showWall()
+    private func arrangeForPicture(_ viewer: SurfaceViewerController) {
+        let room = CGSize(width: 1240, height: 716)
+        let wall = viewer.wall()
+        for (i, spot) in wall.screens.enumerated() {
+            let frame = CGRect(x: 48 + (i % 2) * 408, y: 28 + (i / 2) * 336, width: 360, height: 274)
+            viewer.stands(spot.tile, at: frame, in: room, by: UUID())
+        }
+        for (i, spot) in wall.rest.enumerated() {
+            viewer.stands(spot.tile, at: CGRect(x: 902, y: 95 + i * 100, width: 278, height: 54), in: room, by: UUID())
+        }
+        if let inbox = wall.screens.first(where: { $0.tile.desktop != nil }) {
+            viewer.arrange(inbox.id, by: CGSize(width: 24, height: 48), in: room)
+        }
+    }
+
+    private func drawManyAndNobody() async throws {
+        let names = ["Nova", "Kai", "Juno", "Rex", "Lena", "Theo"]
+        let people = (0..<30).map { ai("\(names[$0 % names.count]) \($0 / names.count + 1)", $0.isMultiple(of: 2) ? "Reading notes" : "Building the app") }
+        let entries = (0..<4).map { i in
+            remote("Studio Mac \(i + 1)", screen: true, chats: [people[2 * i].name, people[2 * i + 1].name])
+        }
+        let own = try await answered(entries)
+        for i in own.all.indices { own.all[i].last?.picture = PretendMac.picture(i.isMultiple(of: 2) ? "Build" : "Notes") }
+        own.all += (1...10).map { ComputerNow(entry: OwnComputer(name: "Build \($0)", ssh: []), state: .answers, last: ComputerAnswer()) }
+        let (state, viewer, _, _, done) = make(people, own)
+        defer { done() }
+        let (empty, nobody, _, _, finish) = make([])
+        defer { finish() }
+        #expect(viewer.computers.count == 14 && viewer.wall().screens.count == 4 && viewer.quietActors().count == 22)
+        #expect(nobody.wall().all.isEmpty)
+        for (look, dark) in [("dark", true), ("light", false)] {
+            try draw(SurfaceViewerView(state: state, controller: viewer), "wall-many-\(look)", 1240, 760, dark)
+            try draw(SurfaceViewerView(state: empty, controller: nobody), "wall-nobody-\(look)", 900, 640, dark)
         }
     }
 

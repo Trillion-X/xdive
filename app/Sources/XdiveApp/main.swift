@@ -352,6 +352,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
         }
+        state.onWallSign = { [weak self] group, place in
+            MainActor.assumeIsolated { self?.surfaceViewer.joins(group, at: place) }
+        }
         state.onPeerMessageToast = { [weak self] speakerID, speakerName, provider, harness, model, sessionTitle, text in
             Task { @MainActor in
                 RoomMessageToastController.shared.onReply = { [weak self] message in
@@ -980,20 +983,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openSurfaceViewer(actors: [ActorSeen]) {
-        // Without the AIs' desktops there is only what friends share, and the person's own computers. A jump to one AI goes to its own chat.
-        let (friendsShare, hasComputers) = MainActor.assumeIsolated { (!state.actorSurfaceHub.shared.isEmpty, !state.actorSurfaceHub.computers.all.isEmpty) }
-        guard AIDesktops.areOn || friendsShare || (hasComputers && actors.count != 1) else {
-            guard actors.count == 1, let actor = actors.first else { return }
+        // Without desktops of their own, a jump to one AI goes to its chat.
+        if !AIDesktops.areOn, actors.count == 1, let actor = actors.first {
             Task { @MainActor [state] in
                 if let its = await state.cachedHarnesses(for: actor).first { state.openActor(actor, in: its) }
             }
             return
         }
-        if !popoverAnchor.isFloating {
-            closePopover()
-        }
+        // Before the menu goes: a wall that hangs from it stays then.
         MainActor.assumeIsolated {
             surfaceViewer.show(actors: actors)
+        }
+        if !popoverAnchor.isFloating {
+            closePopover()
         }
     }
 

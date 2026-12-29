@@ -869,6 +869,8 @@ final class AppState: ObservableObject {
     var onOpenMenu: (() -> Void)?
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
+    /// The sign of the screens stands in the menu now, among these panels, at this place on the screen.
+    var onWallSign: ((ScreenLookHoverPopoverGroup, @escaping () -> CGRect) -> Void)?
     var onPeerMessageToast: ((String, String, String?, String?, String?, String?, String) -> Void)?
     /// Somebody came, for the first time ever or once more.
     var onJoined: ((ActorSeen, Bool) -> Void)?

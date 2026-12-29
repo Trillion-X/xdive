@@ -477,6 +477,13 @@ public struct ActorSurfaceFrame: @unchecked Sendable {
     }
 }
 
+/// The newest picture of one desktop or window. Only the view that shows it hears of the next one, so nothing around it is drawn again.
+@MainActor
+public final class LivePicture: ObservableObject {
+    @Published public var image: CGImage
+    public init(_ image: CGImage) { self.image = image }
+}
+
 /// Honest, transparent per-actor live surface state rendered in `SurfaceViewerWindow` and hover glances.
 public struct ActorSurfaceFeedState: Equatable, Sendable {
     public enum Status: Equatable, Sendable {
@@ -513,6 +520,14 @@ public struct ActorSurfaceFeedState: Equatable, Sendable {
         self.isIsolatedDesktop = isIsolatedDesktop
         self.lastFrameAt = lastFrameAt
         self.frameCount = frameCount
+    }
+
+    /// Nothing but the next picture came.
+    public func looksLike(_ other: Self) -> Bool {
+        let sameStatus = if case .streaming(_, let width, let height) = status, case .streaming(_, let otherWidth, let otherHeight) = other.status {
+            width == otherWidth && height == otherHeight
+        } else { status == other.status }
+        return sameStatus && providerID == other.providerID && tierID == other.tierID && attachmentLabel == other.attachmentLabel && isIsolatedDesktop == other.isIsolatedDesktop
     }
 
     public var isLiveStreaming: Bool {
@@ -973,10 +988,11 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
 
     /// One of your own screens, for your own eyes. Your pointer is not in it: it is over it already.
     public func startOwnScreen(
-        _ displayID: CGDirectDisplayID, maxEdgePx: Int, maxFPS: Int, onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void
+        _ displayID: CGDirectDisplayID, maxEdgePx: Int, maxFPS: Int, onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onEnded: @escaping @Sendable () -> Void
     ) async -> ActorSurfaceStreamToken? {
         await startDisplay(actorID: "", displayID: displayID, label: "", maxEdgePx: maxEdgePx, maxFPS: maxFPS, keepOut: ScreenKeepOutInputs(),
-                           output: .own(onBuffer), showsPointer: false, onEnded: { _ in })
+                           output: .own(onBuffer), showsPointer: false, onEnded: { _ in onEnded() })
     }
 
     /// The filter a whole-screen share uses. Nothing kept out: everything but xDive's own windows and the apps that keep the
@@ -1222,7 +1238,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
 /// Only what somebody looks at is captured. With nothing to show it captures nothing.
 @MainActor
 public final class ActorSurfaceStreamHub: ObservableObject {
-    public static let shared = ActorSurfaceStreamHub(computers: OwnComputers(OwnComputer.mine()))
+    public static let shared = ActorSurfaceStreamHub(computers: OwnComputers(following: OwnComputer.file))
 
     private struct ActiveStreamKey: Equatable {
         let displayID: CGDirectDisplayID?
@@ -1245,6 +1261,8 @@ public final class ActorSurfaceStreamHub: ObservableObject {
     @Published public private(set) var screenRecordingGranted: Bool
     /// The screens friends share with this computer now. Whoever receives them says which.
     @Published public var shared: [SharedScreen] = []
+    /// Everybody in the room with the person, also those who share nothing.
+    @Published public var friends: [RoomFriend] = []
 
     public let registry: ActorSurfaceProviderRegistry
     public let desktops: AIDesktops
@@ -1256,6 +1274,7 @@ public final class ActorSurfaceStreamHub: ObservableObject {
     private var frameTimestamps: [String: [Date]] = [:]
     private var reconcileTask: Task<Void, Never>?
     private var currentTargets: [ActorSeen] = []
+    private var currentEverybody: [ActorSeen] = []
     private var currentDesktops: [String] = []
     private var currentTierID: String = "dormant"
     private var currentMaxEdgePx: Int = 0
@@ -1278,10 +1297,11 @@ public final class ActorSurfaceStreamHub: ObservableObject {
 
     // MARK: What is shown
 
-    /// Says which desktops and which AIs' windows somebody looks at now, how big, and how often.
+    /// Says which desktops and which AIs' windows somebody looks at now, how big, and how often. `everybody` is whoever else is here.
     /// `tierID == "dormant"`, or nothing to show, stops every capture at once.
     public func setActiveTargets(
         _ actors: [ActorSeen],
+        among everybody: [ActorSeen] = [],
         desktops desktopIDs: [String] = [],
         tierID: String = "live",
         maxEdgePx: Int = 720,
@@ -1292,7 +1312,7 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         let tierMaxFPS = tier.map { $0.maxFPS > 0 ? min(targetFPS, $0.maxFPS) : 0 } ?? targetFPS
         let tierMaxEdge = tier.map { $0.maxEdgePx > 0 ? min(maxEdgePx, $0.maxEdgePx) : maxEdgePx } ?? maxEdgePx
 
-        currentTargets = actors
+        (currentTargets, currentEverybody) = (actors, everybody)
         currentDesktops = desktopIDs
         currentTierID = tierID
         currentMaxEdgePx = max(120, tierMaxEdge)
@@ -1311,7 +1331,7 @@ public final class ActorSurfaceStreamHub: ObservableObject {
 
     /// Stops every capture at once, and asks no computer any more. The desktops stay, and so does the last picture of each.
     public func stopAll() {
-        currentTargets = []
+        (currentTargets, currentEverybody) = ([], [])
         currentDesktops = []
         currentTierID = "dormant"
         currentTargetFPS = 0
@@ -1371,7 +1391,7 @@ public final class ActorSurfaceStreamHub: ObservableObject {
 
     private func reconcileCurrentTargetsIfActive() {
         guard currentTierID != "dormant", currentTargetFPS > 0 else { return }
-        setActiveTargets(currentTargets, desktops: currentDesktops, tierID: currentTierID, maxEdgePx: currentMaxEdgePx, targetFPS: currentTargetFPS)
+        setActiveTargets(currentTargets, among: currentEverybody, desktops: currentDesktops, tierID: currentTierID, maxEdgePx: currentMaxEdgePx, targetFPS: currentTargetFPS)
     }
 
     private func stopAllStreams() {
@@ -1432,9 +1452,14 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         guard !actors.isEmpty, !Task.isCancelled else { return }
         let candidates = await captureBackend.listWindowCandidates()
         guard !Task.isCancelled else { return }
-        availableWindows = ActorSurfaceWindowMatcher.eligibleCandidates(from: candidates)
-        let matched = ActorSurfaceWindowMatcher.matchBatch(
-            for: actors, in: availableWindows, pinnedWindowIDs: attachments.compactMapValues(\.windowID))
+        let windows = ActorSurfaceWindowMatcher.eligibleCandidates(from: candidates)
+        availableWindows = windows
+        // With a hundred AIs and as many windows this takes a moment, and nobody waits for it.
+        let everybody = currentEverybody, chosen = attachments.compactMapValues(\.windowID)
+        let matched = await Task.detached(priority: .userInitiated) {
+            ActorSurfaceWindowMatcher.matchBatch(for: actors, among: everybody, in: windows, pinnedWindowIDs: chosen)
+        }.value
+        guard !Task.isCancelled else { return }
 
         for actor in actors {
             guard !Task.isCancelled else { return }

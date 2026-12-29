@@ -17,21 +17,31 @@ public final class OwnScreen: ObservableObject, Identifiable {
     public private(set) var isBlank = false
     /// Once it is clear which of the two.
     public var onSeen: (() -> Void)?
-    fileprivate let layer = CALayer()
+    /// Every view that shows it has a layer of its own, so one may come before the other has gone.
+    private let layers = NSHashTable<CALayer>.weakObjects()
+    private var contents: Any?
     /// Ours until the next one is shown, so macOS never draws over what you look at.
     private var picture: CVPixelBuffer?
 
     public init(id: CGDirectDisplayID, frame: CGRect) {
         (self.id, self.frame) = (id, frame)
+    }
+
+    fileprivate func newLayer() -> CALayer {
+        let layer = CALayer()
         layer.contentsGravity = .resize
         layer.minificationFilter = .trilinear
+        layer.contents = contents
+        layers.add(layer)
+        return layer
     }
 
     public func show(_ picture: CVPixelBuffer) {
-        self.picture = picture
+        (self.picture, isBlank) = (picture, false)
+        contents = CVPixelBufferGetIOSurface(picture)?.takeUnretainedValue() ?? still()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if let surface = CVPixelBufferGetIOSurface(picture)?.takeUnretainedValue() { layer.contents = surface } else { layer.contents = still() }
+        for layer in layers.allObjects { layer.contents = contents }
         CATransaction.commit()
         guard !isSeen else { return }
         isSeen = true
@@ -39,7 +49,9 @@ public final class OwnScreen: ObservableObject, Identifiable {
     }
 
     fileprivate func staysBlank() {
-        isBlank = true
+        // What stood there last would look like now.
+        (picture, contents, isBlank, isSeen) = (nil, nil, true, false)
+        for layer in layers.allObjects { layer.contents = nil }
         onSeen?()
     }
 
@@ -90,11 +102,13 @@ public final class OwnScreen: ObservableObject, Identifiable {
 public final class OwnScreens: ObservableObject {
     /// The longest edge in pixels, and how many pictures a second.
     public typealias Care = (edge: Int, fps: Int)
-    /// Shows one screen until the token stops. Nil: it can't be shown. Tests have their own.
-    public typealias Show = @Sendable (CGDirectDisplayID, Care, @escaping @Sendable (CVPixelBuffer) -> Void) async -> ActorSurfaceStreamToken?
+    /// Shows one screen until the token stops, or says that it ended by itself. Nil: it can't be shown. Tests have their own.
+    public typealias Show = @Sendable (CGDirectDisplayID, Care, @escaping @Sendable (CVPixelBuffer) -> Void, @escaping @Sendable () -> Void) async -> ActorSurfaceStreamToken?
 
     /// The one you stepped back from comes first.
     @Published public private(set) var all: [OwnScreen] = []
+    /// One of them ended by itself, so what it shows is old until they are opened again.
+    public private(set) var hasEnded = false
     private let show: Show
     private var running: [ActorSurfaceStreamToken] = []
     private var round = 0
@@ -107,12 +121,17 @@ public final class OwnScreens: ObservableObject {
         let round = round
         for screen in screens {
             Task {
-                let token = await show(screen.id, screen === screens.first ? near : far) { picture in
+                let token = await show(screen.id, screen === screens.first ? near : far, { picture in
                     nonisolated(unsafe) let picture = picture
                     Task { @MainActor in screen.show(picture) }
+                }, { [weak self] in
+                    Task { @MainActor in if let self, self.round == round { self.hasEnded = true } }
+                })
+                guard self.round == round else { return token?.stop() ?? () }
+                if let token { running.append(token) } else {
+                    objectWillChange.send()
+                    screen.staysBlank()
                 }
-                if self.round == round, let token { running.append(token) } else { token?.stop() }
-                if token == nil { screen.staysBlank() }
             }
         }
     }
@@ -120,11 +139,11 @@ public final class OwnScreens: ObservableObject {
     public func close() {
         round += 1
         running.forEach { $0.stop() }
-        (running, all) = ([], [])
+        (running, all, hasEnded) = ([], [], false)
     }
 
-    public static let capture: Show = { screen, care, picture in
-        await ScreenCaptureKitSurfaceBackend.shared.startOwnScreen(screen, maxEdgePx: care.edge, maxFPS: care.fps, onBuffer: picture)
+    public static let capture: Show = { screen, care, picture, ended in
+        await ScreenCaptureKitSurfaceBackend.shared.startOwnScreen(screen, maxEdgePx: care.edge, maxFPS: care.fps, onBuffer: picture, onEnded: ended)
     }
 }
 
@@ -145,7 +164,7 @@ public struct OwnScreenPicture: View {
         GeometryReader { place in
             let scale = place.size.width / max(1, screen.frame.width)
             ZStack(alignment: .topLeading) {
-                if isStill, let still = screen.still() { Image(decorative: still, scale: 1).resizable() } else { Showing(layer: screen.layer) }
+                if isStill, let still = screen.still() { Image(decorative: still, scale: 1).resizable() } else { Showing(screen: screen) }
                 LiveMarksView(marks: marks, screen: screen.frame, isPicture: true)
                     .frame(width: screen.frame.width, height: screen.frame.height)
                     .scaleEffect(scale, anchor: .topLeading)
@@ -156,10 +175,10 @@ public struct OwnScreenPicture: View {
     }
 
     private struct Showing: NSViewRepresentable {
-        let layer: CALayer
+        let screen: OwnScreen
         func makeNSView(context: Context) -> NSView {
             let view = NSView()
-            view.layer = layer
+            view.layer = screen.newLayer()
             view.wantsLayer = true
             return view
         }
