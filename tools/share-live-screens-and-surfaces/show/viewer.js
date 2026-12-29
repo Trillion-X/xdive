@@ -1747,7 +1747,13 @@ function initViewer() {
       let points = [];
       let toolRef = 'tool:draw';
       let closed = false;
-      if (kind === 'stroke' && Array.isArray(ev.points || m.points)) {
+      let text;
+      if (kind === 'label' && typeof ev.text === 'string') {
+        const at = pictureToWorld(m.u ?? 0.5, m.v ?? 0.5);
+        points = [{ values: [at.x, at.y] }];
+        text = { content: ev.text, font_size: 16 };
+        toolRef = 'tool:text';
+      } else if (kind === 'stroke' && Array.isArray(ev.points || m.points)) {
         const rawPts = ev.points || m.points;
         points = rawPts.map((p) => {
           const u = Array.isArray(p) ? p[0] : p.u;
@@ -1762,7 +1768,7 @@ function initViewer() {
         toolRef = kind === 'arrow' ? 'tool:arrow' : 'tool:line';
       } else if (kind === 'circle') {
         const c = pictureToWorld(m.u ?? 0.5, m.v ?? 0.5);
-        const r = (ev.radius_norm || 0.04) * Math.min(c.fit.renderW, c.fit.renderH);
+        const r = (ev.radius_norm || 0.04) * Math.min(c.fit.renderW, c.fit.renderH) / cameraOf().zoom;
         for (let i = 0; i <= 24; i += 1) {
           const a = (i / 24) * Math.PI * 2;
           points.push({ values: [c.x + Math.cos(a) * r, c.y + Math.sin(a) * r] });
@@ -1780,13 +1786,14 @@ function initViewer() {
         closed = true;
       }
 
-      if (points.length >= 2) {
+      if (text || points.length >= 2) {
         bridge.pushOperation({
           ...baseOp,
           tool_ref: toolRef,
           style_ref: 'style:ink-accent',
           body: {
-            coordinate_sets: [{ id: 'path:0', closed, points }],
+            coordinate_sets: [{ id: 'path:0', closed, points, ...(text && { text }),
+              ...(kind === 'arrow' && { head: { kind: 'chevron' } }) }],
             style: { stroke: ev.color || '#ff1d1d', stroke_width: ev.width || 3, glow: false },
             effects: {},
           },
