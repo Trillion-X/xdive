@@ -1296,8 +1296,7 @@ final class AppState: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let isKept = await postPeerIdentity(actor.canonicalKey ?? actor.id, ["voice": voice])
-            voiceProblem = isKept ? nil : "That voice wasn't saved. Try it again or pick another one."
-            if isKept { setVoice(voice, of: actor.name) }
+            if isKept { setVoice(voice, of: actor.name) } else { NoticeFeed.shared.voiceProblem("That voice wasn't saved. Try it again or pick another one.") }
         }
     }
     /// Behind a locked screen nobody can see who hears them, so nobody does. What listens all the time goes on with the unlocking.
