@@ -421,6 +421,10 @@ export function createSignalServer({
   }
 
   function emitRoomEvent(roomId, eventName, data, { targetActorId = null, excludeActorId = null } = {}) {
+    // SSE event names occupy exactly one line, regardless of which route supplied them.
+    if (typeof eventName !== 'string' || /[\r\n]/.test(eventName)) {
+      throw new SurfaceValidationError('Invalid room event name', 'INVALID_EVENT_NAME');
+    }
     const clients = sseClients.get(roomId);
     if (!clients || clients.size === 0) return 0;
     const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -1263,7 +1267,11 @@ export function createSignalServer({
       if (req.method === 'POST' && subPath === 'signal') {
         const body = await readJson(req);
         const token = extractToken(req, body);
-        const sigType = String(body.type || body.event || 'cursor_handoff').toLowerCase();
+        const { event = 'cursor_handoff', type: sigType = event } = body ?? {};
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            typeof sigType !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(sigType)) {
+          throw new SurfaceValidationError('Invalid room signal type', 'INVALID_SIGNAL_TYPE');
+        }
         if (sigType === 'cursor_handoff') {
           const payload = body.payload && typeof body.payload === 'object' ? body.payload : body;
           const result = room.applyCursorHandoff(token, payload);

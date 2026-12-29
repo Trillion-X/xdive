@@ -524,3 +524,31 @@ test('the app end times, one hour and eight hours, end on time, and the one-day 
     }),
   );
 });
+
+test('signals accept only bounded single-line names and keep the event stream usable', async () => {
+  await withServer(0, async ({ url, streams }) => {
+    const created = await call(url, 'POST', '/rooms', {
+      body: { host_actor: 'host', invites: [{ actor_id: 'guest', acl_mode: 'draw' }] },
+    });
+    assert.equal(created.status, 201);
+    const { room_id, host_token, invites } = created.json;
+    const host = await openStream(url, room_id, host_token, streams);
+    const send = body => call(url, 'POST', `/rooms/${room_id}/signal`, { token: invites.guest.token, body });
+    for (const field of ['type', 'event']) {
+      for (const value of ['', null, 1, [], {}, 'UPPER', '.start', 'a b', 'a\r', 'a\n', 'a'.repeat(65)]) {
+        const result = await send({ [field]: value });
+        assert.equal(result.status, 400);
+        assert.equal(result.json.code, 'INVALID_SIGNAL_TYPE');
+      }
+    }
+    const longest = '0'.repeat(64);
+    for (const body of [{ type: longest }, { event: 'voice_state' }, { type: 'video.ready-1' }]) {
+      const result = await send(body);
+      assert.equal(result.status, 200);
+      assert.equal(result.json.delivered, 1);
+    }
+    await waitFor(() => host.text().includes('event: room.signal.video.ready-1\n'), 'last valid signal');
+    const names = host.text().split('\n').filter(line => line.startsWith('event: room.signal.'));
+    assert.deepEqual(names, [`event: room.signal.${longest}`, 'event: room.signal.voice_state', 'event: room.signal.video.ready-1']);
+  });
+});
