@@ -581,9 +581,10 @@ pub(crate) mod stand_in {
         (address, asked)
     }
 
-    /// An address on this Mac where nobody is.
+    /// An address on this Mac where nobody is. A free port could go to another test in the next moment, and these are reserved: no system hands them out.
     pub fn nobody() -> String {
-        format!("http://{}/v1", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap())
+        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+        format!("http://127.0.0.1:{}/v1", 225 + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 17)
     }
 
     /// An address of this computer in its network. To xdive it is no address on this Mac, so it stands for another computer.
