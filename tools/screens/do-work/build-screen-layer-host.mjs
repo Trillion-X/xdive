@@ -128,16 +128,36 @@ function makeScreenLayerPlugin() {
   };
 }
 
-export async function buildScreenLayerHost() {
+function copyOutputs(only) {
+  for (const { folder, files } of COPIES) {
+    if (!existsSync(dirname(folder))) continue;
+    mkdirSync(folder, { recursive: true });
+    for (const file of files) {
+      const source = resolve(OUT_DIR, file);
+      if (!only || source === only) copyFileSync(source, resolve(folder, file));
+    }
+  }
+}
+
+export async function buildScreenLayerHost({ cssOnly = false } = {}) {
   mkdirSync(OUT_DIR, { recursive: true });
-  const uiCatalog = generateUiCatalog();
   const esbuild = loadEsbuildApi();
   const nodePaths = candidateNodeModulesDirs();
 
   // The app shows this in WebKit, down to macOS 14, and that has names of its own for some of the styles.
-  const styles = async (files, first = '') =>
-    (await esbuild.transform([first, ...files.map((file) => readFileSync(resolve(SRC_DIR, file), 'utf8'))].join('\n'), { loader: 'css', target: 'safari17' })).code;
+  const styles = async (files) =>
+    (await esbuild.transform(files.map((file) => readFileSync(resolve(SRC_DIR, file), 'utf8')).join('\n'), { loader: 'css', target: 'safari17' })).code;
 
+  // Keep the theme's selectors as written. esbuild drops their quotes.
+  const components = await styles(['screen-layer-host.css', 'sheet.css']);
+  writeFileSync(OUT_CSS, buildOverlayThemeStylesheet() + '\n' + components, 'utf8');
+  const css = { path: OUT_CSS, bytes: statSync(OUT_CSS).size };
+  if (cssOnly) {
+    copyOutputs(OUT_CSS);
+    return { css };
+  }
+
+  const uiCatalog = generateUiCatalog();
   const bundled = { bundle: true, format: 'iife', platform: 'browser', target: 'es2022', minify: true };
   const [, sheet] = await Promise.all([
     esbuild.build({
@@ -165,9 +185,6 @@ ${await styles(['sheet.css'])}</style>
 </html>
 `, 'utf8');
 
-  // Compose built CSS directly from canonical tools/screen-look tokens + component stylesheet.
-  writeFileSync(OUT_CSS, await styles(['screen-layer-host.css', 'sheet.css'], buildOverlayThemeStylesheet()), 'utf8');
-
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -184,22 +201,18 @@ ${await styles(['sheet.css'])}</style>
 `;
   writeFileSync(OUT_HTML, html, 'utf8');
 
-  for (const { folder, files } of COPIES) {
-    if (!existsSync(dirname(folder))) continue;
-    mkdirSync(folder, { recursive: true });
-    for (const file of files) copyFileSync(resolve(OUT_DIR, file), resolve(folder, file));
-  }
+  copyOutputs();
 
   return {
     uiCatalog,
     js: { path: OUT_JS, bytes: statSync(OUT_JS).size },
-    css: { path: OUT_CSS, bytes: statSync(OUT_CSS).size },
+    css,
     html: { path: OUT_HTML, bytes: statSync(OUT_HTML).size },
     sheet: { path: OUT_SHEET, bytes: statSync(OUT_SHEET).size },
   };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const result = await buildScreenLayerHost();
+  const result = await buildScreenLayerHost({ cssOnly: process.argv.includes('--css-only') });
   console.log(JSON.stringify({ built: result }, null, 2));
 }

@@ -355,6 +355,11 @@ export function resolveOverlayLookTokens(input = CANONICAL_DARK_LOOK, catalog = 
     '--swatch-ring': alphaColor(fg, dark ? 0.28 : 0.22, borderStrong),
     '--media-backdrop': '#0d0d0d',
     '--pdf-backdrop': '#fffdf8',
+    '--paper-shadow': '0 1px 2px rgb(40 28 12 / 0.16), 0 18px 48px rgb(40 28 12 / 0.24)',
+    '--paper-stack-shadow': '0 1px 2px rgb(40 28 12 / 0.16), 3px 3px 0 -1px #f3eee3, 3px 3px 3px rgb(40 28 12 / 0.2), 0 18px 48px rgb(40 28 12 / 0.3)',
+    '--page-shadow': '0 0 0 1px rgb(0 0 0 / 0.1), 0 24px 64px rgb(0 0 0 / 0.34)',
+    '--page-background': '#fff',
+    '--paper-outline': '#57503f',
   };
 
   return {
@@ -476,6 +481,11 @@ const CSS_TOKEN_ORDER = [
   '--swatch-ring',
   '--media-backdrop',
   '--pdf-backdrop',
+  '--paper-shadow',
+  '--paper-stack-shadow',
+  '--page-shadow',
+  '--page-background',
+  '--paper-outline',
 ];
 
 function serializeTokenBlock(palette) {

@@ -1,5 +1,6 @@
+/* Generated from tools/screen-look/read-data/overlay-look-tokens.js (trillion-black & trillion-light) */
 :root,
-:root[data-look-scheme=dark] {
+:root[data-look-scheme="dark"] {
   --bg-primary: #0d0d0d;
   --bg-surface: #141414;
   --surface-panel: rgba(20, 20, 20, 0.9);
@@ -22,11 +23,7 @@
   --button-primary-bg: #ff1d1d;
   --button-primary-text: #ffffff;
   --button-primary-bg-hover: rgba(255, 29, 29, 0.88);
-  --button-sheen:
-    linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.16),
-      rgba(0, 0, 0, 0.1));
+  --button-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.1));
   --button-highlight: inset 0 0 0 1px rgba(0, 0, 0, 0.22), inset 0 2px 0px rgba(255, 255, 255, 0.3);
   --button-shadow: 0 1px 1px rgba(25, 25, 25, 0.16), 0 3px 8px rgba(25, 25, 25, 0.14);
   --button-pressed-highlight: inset 0 0 0 1px rgba(0, 0, 0, 0.22), inset 0 2px 0px rgba(0, 0, 0, 0.12);
@@ -44,47 +41,27 @@
   --radius-chip: 6px;
   --radius-check: 4px;
   --radius-pill: 999px;
-  --font-primary:
-    Instrument Sans,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
-  --font-sans:
-    Instrument Sans,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
-  --font-display:
-    Instrument Sans,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
-  --font-mono:
-    ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    Consolas,
-    monospace;
+  --font-primary: Instrument Sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: Instrument Sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: Instrument Sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --shadow-floating: inset 0 1px 0 0 rgba(244, 240, 232, 0.08), 0 8px 32px 0px rgba(0, 0, 0, 0.6);
   --shadow-card: inset 0 1px 0 0 rgba(244, 240, 232, 0.08), 0 4px 16px 0px rgba(0, 0, 0, 0.5);
-  --focus-ring:
-    0 0 0 2px #0d0d0d,
-    0 0 0 4px rgba(244, 240, 232, 0.9),
-    0 0 8px 4px rgba(255, 29, 29, 0.22);
+  --focus-ring: 0 0 0 2px #0d0d0d, 0 0 0 4px rgba(244, 240, 232, 0.9), 0 0 8px 4px rgba(255, 29, 29, 0.22);
   --code-surface: rgba(0, 0, 0, 0.34);
   --dot-grid: rgba(244, 240, 232, 0.13);
   --swatch-ring: rgba(244, 240, 232, 0.28);
   --media-backdrop: #0d0d0d;
   --pdf-backdrop: #fffdf8;
+  --paper-shadow: 0 1px 2px rgb(40 28 12 / 0.16), 0 18px 48px rgb(40 28 12 / 0.24);
+  --paper-stack-shadow: 0 1px 2px rgb(40 28 12 / 0.16), 3px 3px 0 -1px #f3eee3, 3px 3px 3px rgb(40 28 12 / 0.2), 0 18px 48px rgb(40 28 12 / 0.3);
+  --page-shadow: 0 0 0 1px rgb(0 0 0 / 0.1), 0 24px 64px rgb(0 0 0 / 0.34);
+  --page-background: #fff;
+  --paper-outline: #57503f;
 }
+
 @media (prefers-color-scheme: light) {
-  :root:not([data-look-scheme=dark]) {
+  :root:not([data-look-scheme="dark"]) {
     --bg-primary: #f4f0e8;
     --bg-surface: #fffdf8;
     --surface-panel: rgba(255, 253, 248, 0.92);
@@ -107,11 +84,7 @@
     --button-primary-bg: #ff1d1d;
     --button-primary-text: #ffffff;
     --button-primary-bg-hover: rgba(255, 29, 29, 0.88);
-    --button-sheen:
-      linear-gradient(
-        180deg,
-        rgba(255, 255, 255, 0.16),
-        rgba(0, 0, 0, 0.1));
+    --button-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.1));
     --button-highlight: inset 0 0 0 1px rgba(0, 0, 0, 0.22), inset 0 2px 0px rgba(255, 255, 255, 0.3);
     --button-shadow: 0 1px 1px rgba(25, 25, 25, 0.16), 0 3px 8px rgba(25, 25, 25, 0.14);
     --button-pressed-highlight: inset 0 0 0 1px rgba(0, 0, 0, 0.22), inset 0 2px 0px rgba(0, 0, 0, 0.12);
@@ -129,47 +102,27 @@
     --radius-chip: 6px;
     --radius-check: 4px;
     --radius-pill: 999px;
-    --font-primary:
-      Instrument Sans,
-      system-ui,
-      -apple-system,
-      BlinkMacSystemFont,
-      "Segoe UI",
-      sans-serif;
-    --font-sans:
-      Instrument Sans,
-      system-ui,
-      -apple-system,
-      BlinkMacSystemFont,
-      "Segoe UI",
-      sans-serif;
-    --font-display:
-      Instrument Sans,
-      system-ui,
-      -apple-system,
-      BlinkMacSystemFont,
-      "Segoe UI",
-      sans-serif;
-    --font-mono:
-      ui-monospace,
-      SFMono-Regular,
-      Menlo,
-      Consolas,
-      monospace;
+    --font-primary: Instrument Sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-sans: Instrument Sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-display: Instrument Sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --shadow-floating: 0 8px 32px 0px rgba(25, 25, 25, 0.07), 0 24px 72px -24px rgba(25, 25, 25, 0.18);
     --shadow-card: 0 2px 6px 0px rgba(25, 25, 25, 0.05), 0 8px 16px -4px rgba(25, 25, 25, 0.07);
-    --focus-ring:
-      0 0 0 2px #f4f0e8,
-      0 0 0 4px rgba(25, 25, 25, 0.9),
-      0 0 8px 4px rgba(255, 29, 29, 0.22);
+    --focus-ring: 0 0 0 2px #f4f0e8, 0 0 0 4px rgba(25, 25, 25, 0.9), 0 0 8px 4px rgba(255, 29, 29, 0.22);
     --code-surface: rgba(25, 25, 25, 0.06);
     --dot-grid: rgba(25, 25, 25, 0.11);
     --swatch-ring: rgba(25, 25, 25, 0.22);
     --media-backdrop: #0d0d0d;
     --pdf-backdrop: #fffdf8;
+    --paper-shadow: 0 1px 2px rgb(40 28 12 / 0.16), 0 18px 48px rgb(40 28 12 / 0.24);
+    --paper-stack-shadow: 0 1px 2px rgb(40 28 12 / 0.16), 3px 3px 0 -1px #f3eee3, 3px 3px 3px rgb(40 28 12 / 0.2), 0 18px 48px rgb(40 28 12 / 0.3);
+    --page-shadow: 0 0 0 1px rgb(0 0 0 / 0.1), 0 24px 64px rgb(0 0 0 / 0.34);
+    --page-background: #fff;
+    --paper-outline: #57503f;
   }
 }
-:root[data-look-scheme=light] {
+
+:root[data-look-scheme="light"] {
   --bg-primary: #f4f0e8;
   --bg-surface: #fffdf8;
   --surface-panel: rgba(255, 253, 248, 0.92);
@@ -192,11 +145,7 @@
   --button-primary-bg: #ff1d1d;
   --button-primary-text: #ffffff;
   --button-primary-bg-hover: rgba(255, 29, 29, 0.88);
-  --button-sheen:
-    linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.16),
-      rgba(0, 0, 0, 0.1));
+  --button-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.1));
   --button-highlight: inset 0 0 0 1px rgba(0, 0, 0, 0.22), inset 0 2px 0px rgba(255, 255, 255, 0.3);
   --button-shadow: 0 1px 1px rgba(25, 25, 25, 0.16), 0 3px 8px rgba(25, 25, 25, 0.14);
   --button-pressed-highlight: inset 0 0 0 1px rgba(0, 0, 0, 0.22), inset 0 2px 0px rgba(0, 0, 0, 0.12);
@@ -214,45 +163,25 @@
   --radius-chip: 6px;
   --radius-check: 4px;
   --radius-pill: 999px;
-  --font-primary:
-    Instrument Sans,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
-  --font-sans:
-    Instrument Sans,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
-  --font-display:
-    Instrument Sans,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
-  --font-mono:
-    ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    Consolas,
-    monospace;
+  --font-primary: Instrument Sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: Instrument Sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: Instrument Sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --shadow-floating: 0 8px 32px 0px rgba(25, 25, 25, 0.07), 0 24px 72px -24px rgba(25, 25, 25, 0.18);
   --shadow-card: 0 2px 6px 0px rgba(25, 25, 25, 0.05), 0 8px 16px -4px rgba(25, 25, 25, 0.07);
-  --focus-ring:
-    0 0 0 2px #f4f0e8,
-    0 0 0 4px rgba(25, 25, 25, 0.9),
-    0 0 8px 4px rgba(255, 29, 29, 0.22);
+  --focus-ring: 0 0 0 2px #f4f0e8, 0 0 0 4px rgba(25, 25, 25, 0.9), 0 0 8px 4px rgba(255, 29, 29, 0.22);
   --code-surface: rgba(25, 25, 25, 0.06);
   --dot-grid: rgba(25, 25, 25, 0.11);
   --swatch-ring: rgba(25, 25, 25, 0.22);
   --media-backdrop: #0d0d0d;
   --pdf-backdrop: #fffdf8;
+  --paper-shadow: 0 1px 2px rgb(40 28 12 / 0.16), 0 18px 48px rgb(40 28 12 / 0.24);
+  --paper-stack-shadow: 0 1px 2px rgb(40 28 12 / 0.16), 3px 3px 0 -1px #f3eee3, 3px 3px 3px rgb(40 28 12 / 0.2), 0 18px 48px rgb(40 28 12 / 0.3);
+  --page-shadow: 0 0 0 1px rgb(0 0 0 / 0.1), 0 24px 64px rgb(0 0 0 / 0.34);
+  --page-background: #fff;
+  --paper-outline: #57503f;
 }
+
 html,
 body {
   margin: 0;
@@ -367,15 +296,11 @@ body {
   position: absolute;
   z-index: 12;
   border-radius: 3px;
-  box-shadow: 0 1px 2px rgb(40 28 12 / 0.16), 0 18px 48px rgb(40 28 12 / 0.24);
+  box-shadow: var(--paper-shadow);
   pointer-events: none;
 }
 .sl-paper[data-sheets="2"] {
-  box-shadow:
-    0 1px 2px rgb(40 28 12 / 0.16),
-    3px 3px 0 -1px #f3eee3,
-    3px 3px 3px rgb(40 28 12 / 0.2),
-    0 18px 48px rgb(40 28 12 / 0.3);
+  box-shadow: var(--paper-stack-shadow);
 }
 .sl-paper canvas {
   display: block;
@@ -393,8 +318,8 @@ body {
   position: absolute;
   overflow: hidden;
   border-radius: 10px;
-  background: #fff;
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.1), 0 24px 64px rgb(0 0 0 / 0.34);
+  background: var(--page-background);
+  box-shadow: var(--page-shadow);
   pointer-events: auto;
 }
 .sl-page iframe {
@@ -3443,11 +3368,11 @@ body {
   height: 36px;
 }
 .sl-tool-btn[data-sheets="1"] path {
-  fill: rgb(255 253 248 / 0.45);
+  fill: color-mix(in srgb, var(--pdf-backdrop) 45%, transparent);
 }
 .sl-tool-btn[data-sheets="2"] path {
-  fill: #fffdf8;
-  stroke: #57503f;
+  fill: var(--pdf-backdrop);
+  stroke: var(--paper-outline);
 }
 .sl-toolbar-shell .sl-give {
   gap: var(--space-2);
