@@ -137,7 +137,7 @@ import MomentMaker
         let card = try #require(moments.maker.card)
         #expect(moments.makerOpen && card.friends?.last?.name == "Everybody here")
         card.send(to: try #require(card.friends?.first))
-        #expect(await app.until { app.heard("moments_send").count == 1 })
+        try #require(await app.until { app.heard("moments_send").count == 1 })
         #expect(app.heard("moments_send")[0]["to"] as? [String] == ["r/juno"])
         await app.quiet()
         for (word, words) in [("playing", "Playing for Juno"), ("stopped", "Stopped")] {

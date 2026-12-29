@@ -13,6 +13,42 @@
   ],
   "parts": [
     {
+      "symbol": "TwoLines",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "ComputerDot",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "ComputerTerminal",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "ComputerCard",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "ShowCue",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "CursorNotice",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "NoticeText",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "NoticeButtons",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "XdiveSign",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
       "symbol": "SurprisesRow",
       "part_of": "screen:xdive/pane-general"
     },
