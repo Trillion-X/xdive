@@ -27,7 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+pub const REMOTE_PLAYER_LOSS_GRACE_MS: u64 = 10_000;
 
 pub const DEFAULT_PUBLIC_WORKSPACE_ORIGIN: &str = "https://join.goxdive.com";
 pub const DEFAULT_URL_SCHEME: &str = "xdive";
@@ -170,6 +172,8 @@ pub struct ReplyFollowPolicy {
     pub attention_ordering: String,
     pub forbid_wall_clock_tiebreak: bool,
     pub require_holder_match_for_play: bool,
+    /// Reasons a device gives by itself. They never undo what the person chose.
+    pub automatic_reasons: Vec<String>,
     pub allow_part_replay: bool,
     pub allow_part_skip: bool,
     pub speed_budget_ms: f64,
@@ -1417,6 +1421,10 @@ impl RemoteComputerRouter {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttentionTouch {
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub companion_input_id: Option<String>,
     pub seq: u64,
     pub device: String,
 }
@@ -1453,11 +1461,31 @@ impl Default for OutboxState {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct KeyedReplyPart {
     pub key: usize,
     pub text: String,
     pub voice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_actor: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) voice_requested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) mute_actor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PartDestination {
+    surface: String,
+    attention_seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1471,7 +1499,13 @@ pub struct PlaybackAckRecord {
 pub struct ReplyPlaybackRecord {
     pub parts: Vec<KeyedReplyPart>,
     pub acked: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled_through: Option<i64>,
     pub by: Vec<PlaybackAckRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    offered: BTreeMap<usize, PartDestination>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    cancelled_parts: BTreeSet<usize>,
 }
 
 impl Default for ReplyPlaybackRecord {
@@ -1479,8 +1513,19 @@ impl Default for ReplyPlaybackRecord {
         Self {
             parts: Vec::new(),
             acked: -1,
+            cancelled_through: None,
             by: Vec::new(),
+            offered: BTreeMap::new(),
+            cancelled_parts: BTreeSet::new(),
         }
+    }
+}
+
+impl ReplyPlaybackRecord {
+    fn next_key(&self) -> usize {
+        let mut key = (self.acked.max(self.cancelled_through.unwrap_or(-1)) + 1) as usize;
+        while self.cancelled_parts.contains(&key) { key += 1; }
+        key
     }
 }
 
@@ -1489,11 +1534,34 @@ pub struct PlaybackState {
     pub replies: BTreeMap<String, ReplyPlaybackRecord>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct RemotePlayerLossState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away_since_ms: Option<i64>,
+    #[serde(default)]
+    pub ordinary_fallback_to_mac: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ReplyFollowSnapshot {
     pub attention: AttentionState,
     pub outbox: OutboxState,
     pub playback: PlaybackState,
+    /// Pointers only, in arrival order. Parts that were offered to any player never enter this list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsent_speech: Vec<(String, usize, u64, Option<String>)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub output_preferences: BTreeMap<String, Value>,
+    /// Only previously registered players get a grace period on disconnect.
+    /// Selecting a device without a player leaves ordinary speech on this Mac.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub playback_surfaces: BTreeSet<String>,
+    /// Tracks away-grace timestamps and ordinary-reply Mac fallback per registered
+    /// remote surface so loss fallback survives daemon restarts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remote_player_loss: BTreeMap<String, RemotePlayerLossState>,
 }
 
 #[derive(Debug, Clone)]
@@ -1505,12 +1573,16 @@ pub struct ReplyFollowCoordinator {
 
 impl ReplyFollowCoordinator {
     pub fn new(policy: ReplyFollowPolicy, persist_path: Option<PathBuf>) -> Self {
-        let state = persist_path
+        let mut state: ReplyFollowSnapshot = persist_path
             .as_deref()
             .filter(|p| p.is_file())
             .and_then(|p| fs::read_to_string(p).ok())
             .and_then(|raw| serde_json::from_str::<ReplyFollowSnapshot>(&raw).ok())
             .unwrap_or_default();
+        // The previous run's turns are older than any new question this run.
+        for part in state.playback.replies.values_mut().flat_map(|reply| &mut reply.parts) {
+            if part.turn_epoch.is_some() { part.turn_epoch = Some(0); }
+        }
         Self {
             policy,
             state,
@@ -1526,19 +1598,21 @@ impl ReplyFollowCoordinator {
             .unwrap_or_else(|| fallback.to_string())
     }
 
-    pub fn save(&self) {
+    pub fn save(&self) -> Result<(), String> {
         let Some(ref path) = self.persist_path else {
-            return;
+            return Ok(()); // explicitly in-memory coordinator
         };
+        let failure = |e: std::io::Error| format!("Could not save reply state: {e}");
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent).map_err(failure)?;
         }
         let tmp = path.with_extension("json.tmp");
-        if let Ok(raw) = serde_json::to_string_pretty(&self.state) {
-            if fs::write(&tmp, format!("{raw}\n")).is_ok() {
-                let _ = fs::rename(&tmp, path);
-            }
+        let raw = serde_json::to_string_pretty(&self.state).map_err(|e| e.to_string())?;
+        if let Err(e) = fs::write(&tmp, format!("{raw}\n")).and_then(|_| fs::rename(&tmp, path)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(failure(e));
         }
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Value {
@@ -1548,15 +1622,44 @@ impl ReplyFollowCoordinator {
     // --- Attention row (monotonic seq, never wall clock) ---
 
     pub fn touch(&mut self, surface_id: &str) -> Value {
+        self.touch_with_context(surface_id, None, None)
+    }
+
+    fn is_automatic(&self, reason: Option<&str>) -> bool {
+        reason.is_some_and(|why| self.policy.automatic_reasons.iter().any(|known| known == why))
+    }
+
+    fn is_chosen(&self) -> bool {
+        let attention = &self.state.attention;
+        attention.holder.is_some() && !self.is_automatic(attention.touches.last().and_then(|t| t.reason.as_deref()))
+    }
+
+    fn touch_with_context(&mut self, surface_id: &str, reason: Option<&str>, companion_input_id: Option<&str>) -> Value {
+        let previous = self.state.attention.holder.clone();
+        let is_same = || previous.as_deref() == Some(surface_id)
+            && self.state.attention.touches.last().is_some_and(|t| t.companion_input_id.as_deref() == companion_input_id);
+        if self.is_automatic(reason) && (self.is_chosen() || is_same()) {
+            return self.holder();
+        }
+        // Every sentence into a microphone may add one, and the whole list is written each time.
+        let extra = (self.state.attention.touches.len() + 1).saturating_sub(64);
+        self.state.attention.touches.drain(..extra);
         self.state.attention.seq += 1;
         let seq = self.state.attention.seq;
         self.state.attention.holder = Some(surface_id.to_string());
         self.state.attention.touches.push(AttentionTouch {
             seq,
             device: surface_id.to_string(),
+            reason: reason.map(String::from),
+            companion_input_id: companion_input_id.map(String::from),
         });
-        self.save();
-        json!({ "ok": true, "seq": seq, "holder": surface_id })
+        if let Err(error) = self.save() {
+            self.state.attention.seq -= 1;
+            self.state.attention.holder = previous;
+            self.state.attention.touches.pop();
+            return json!({"ok":false, "error":error});
+        }
+        self.holder()
     }
 
     pub fn holder(&self) -> Value {
@@ -1564,12 +1667,22 @@ impl ReplyFollowCoordinator {
             "ok": true,
             "seq": self.state.attention.seq,
             "holder": self.state.attention.holder,
+            "chosen": self.is_chosen(),
+            "has_player": self.state.attention.holder.as_ref().is_some_and(|h| self.state.playback_surfaces.contains(h)),
+            "reason": self.state.attention.touches.last().and_then(|t| t.reason.as_deref()),
+            "companion_input_id": self.state.attention.touches.last().and_then(|t| t.companion_input_id.as_deref()),
         })
     }
 
     // --- Keyed playback row (mid-reply device handoff) ---
 
     pub fn add_part(&mut self, reply_id: &str, text: &str, voice: &str) -> Value {
+        self.push_part(reply_id, KeyedReplyPart {
+            text: text.to_owned(), voice: voice.to_owned(), ..Default::default()
+        }, None)
+    }
+
+    fn push_part(&mut self, reply_id: &str, mut part: KeyedReplyPart, offered: Option<PartDestination>) -> Value {
         let reply = self
             .state
             .playback
@@ -1577,13 +1690,32 @@ impl ReplyFollowCoordinator {
             .entry(reply_id.to_string())
             .or_default();
         let key = reply.parts.len();
-        reply.parts.push(KeyedReplyPart {
-            key,
-            text: text.to_string(),
-            voice: voice.to_string(),
-        });
-        self.save();
+        part.key = key;
+        reply.parts.push(part);
+        if let Some(offered) = offered { reply.offered.insert(key, offered); }
+        if let Err(error) = self.save() {
+            let replies = &mut self.state.playback.replies;
+            if key == 0 { replies.remove(reply_id); }
+            else if let Some(reply) = replies.get_mut(reply_id) { reply.parts.pop(); reply.offered.remove(&key); }
+            return json!({"ok":false, "error":error});
+        }
         json!({ "ok": true, "key": key })
+    }
+
+    fn cancel_part(&mut self, id: &str, key: usize) -> bool {
+        let Some(reply) = self.state.playback.replies.get_mut(id) else { return false };
+        if !reply.cancelled_parts.insert(key) { return true; }
+        let part = std::mem::replace(&mut reply.parts[key], KeyedReplyPart { key, ..Default::default() });
+        let offered = reply.offered.remove(&key);
+        let pending = self.state.unsent_speech.iter().position(|(reply, k, _, _)| reply == id && *k == key)
+            .map(|i| (i, self.state.unsent_speech.remove(i)));
+        if self.save().is_ok() { return true; }
+        let reply = self.state.playback.replies.get_mut(id).unwrap();
+        reply.cancelled_parts.remove(&key);
+        reply.parts[key] = part;
+        if let Some(offered) = offered { reply.offered.insert(key, offered); }
+        if let Some((i, pending)) = pending { self.state.unsent_speech.insert(i, pending); }
+        false
     }
 
     pub fn next_part(&self, reply_id: &str, surface_id: Option<&str>) -> Value {
@@ -1607,8 +1739,10 @@ impl ReplyFollowCoordinator {
                 }
             }
         }
-        let next_idx = (reply.acked + 1) as usize;
-        let part = reply.parts.get(next_idx);
+        let next_idx = reply.next_key();
+        let part = reply.parts.get(next_idx).filter(|part| part.actor.is_none()
+            || (surface_id.is_some() && surface_id == self.state.attention.holder.as_deref()
+                && !reply.offered.contains_key(&next_idx)));
         json!({
             "ok": true,
             "acked": reply.acked,
@@ -1654,17 +1788,34 @@ impl ReplyFollowCoordinator {
         if key <= reply.acked {
             return json!({ "ok": false, "reason": reason_played, "key": key, "acked": reply.acked });
         }
-        if key != reply.acked + 1 {
+        if key as usize != reply.next_key() {
             return json!({ "ok": false, "reason": reason_ooo, "key": key, "acked": reply.acked });
         }
+        let part = &reply.parts[key as usize];
+        if part.actor.is_some() && !reply.offered.get(&(key as usize)).is_some_and(|offered| {
+            offered.surface == surface_id && offered.attention_seq == attention_seq
+        }) {
+            return json!({"ok":false,"reason":"part was not sent to this surface"});
+        }
+        let (actor, engine) = (part.actor.clone(), part.engine.clone());
+        let previous = reply.acked;
         reply.acked = key;
         reply.by.push(PlaybackAckRecord {
             key: key as usize,
             surface: surface_id.to_string(),
             attention_seq,
         });
-        self.save();
-        json!({ "ok": true, "key": key, "acked": key, "surface": surface_id })
+        if let Err(error) = self.save() {
+            if let Some(reply) = self.state.playback.replies.get_mut(reply_id) {
+                reply.acked = previous;
+                reply.by.pop();
+            }
+            return json!({"ok":false, "error":error});
+        }
+        let mut result = json!({ "ok": true, "key": key, "acked": key, "surface": surface_id });
+        if let Some(actor) = actor { result["actor"] = json!(actor); }
+        if let Some(engine) = engine { result["engine"] = json!(engine); }
+        result
     }
 
     // --- Offline line outbox ---
@@ -1677,7 +1828,11 @@ impl ReplyFollowCoordinator {
             text: text.to_string(),
             surface: origin_surface.map(String::from),
         });
-        self.save();
+        if let Err(error) = self.save() {
+            self.state.outbox.lines.pop();
+            self.state.outbox.next = seq;
+            return json!({"ok":false, "error":error});
+        }
         json!({ "ok": true, "seq": seq })
     }
 
@@ -1694,7 +1849,10 @@ impl ReplyFollowCoordinator {
         due.sort_by_key(|line| line.seq);
         if let Some(last) = due.last() {
             self.state.outbox.delivered_through = last.seq;
-            self.save();
+            if let Err(error) = self.save() {
+                self.state.outbox.delivered_through = through;
+                return json!({"ok":false, "error":error});
+            }
         }
         json!({
             "ok": true,
@@ -2431,8 +2589,44 @@ fn generate_watch_room_token() -> String {
     hex
 }
 
+#[derive(Debug, Clone, Copy)]
+struct AwayTimer {
+    since: Instant,
+    prior_elapsed: Duration,
+}
+
+impl AwayTimer {
+    fn now(now: Instant) -> Self {
+        Self {
+            since: now,
+            prior_elapsed: Duration::ZERO,
+        }
+    }
+
+    fn with_prior(now: Instant, prior_elapsed: Duration) -> Self {
+        Self {
+            since: now,
+            prior_elapsed,
+        }
+    }
+
+    fn elapsed(&self, now: Instant) -> Duration {
+        self.prior_elapsed
+            .saturating_add(now.saturating_duration_since(self.since))
+    }
+}
+
 #[derive(Debug)]
+struct EphemeralPlayback {
+    destination: PartDestination,
+    actor: Option<String>,
+    engine: Option<String>,
+    expires: Instant,
+}
+
 struct DeviceSyncInner {
+    sinks: crate::output_router::OutputRouter,
+    output_policy: crate::output_router::OutputRoutingPolicy,
     router: RemoteComputerRouter,
     reply_follow: ReplyFollowCoordinator,
     watch_debounce: WatchHapticDebounceState,
@@ -2442,22 +2636,332 @@ struct DeviceSyncInner {
     watch_pair_codes: BTreeMap<String, WatchPairCodeRecord>,
     watch_room_tokens: BTreeMap<String, WatchRoomTokenRecord>,
     revoked_watch_rooms: BTreeSet<String>,
+    remote_away_since: BTreeMap<String, AwayTimer>,
+    disconnected_surfaces: BTreeSet<String>,
+    remote_loss_grace: Duration,
+    fallback_notice_pending: bool,
+    ephemeral_playback: BTreeMap<String, EphemeralPlayback>,
+}
+
+impl DeviceSyncInner {
+    fn is_remote_surface_connected_at(&self, surface_id: &str, now: Instant) -> bool {
+        !self.disconnected_surfaces.contains(surface_id)
+            && self.sinks.has_live_speech_sink_at(surface_id, now)
+    }
+
+    fn mark_surface_away_locked(&mut self, surface: &str, now: Instant, now_ms: i64) {
+        if surface == self.sinks.this_mac()
+            || !self.reply_follow.state.playback_surfaces.contains(surface)
+        {
+            return;
+        }
+        self.remote_away_since
+            .entry(surface.to_owned())
+            .or_insert_with(|| AwayTimer::now(now));
+        let entry = self
+            .reply_follow
+            .state
+            .remote_player_loss
+            .entry(surface.to_owned())
+            .or_default();
+        if entry.away_since_ms.is_none() {
+            entry.away_since_ms = Some(now_ms);
+            let _ = self.reply_follow.save();
+        }
+    }
+
+    fn clear_surface_away_locked(&mut self, surface: &str) -> bool {
+        self.disconnected_surfaces.remove(surface);
+        self.remote_away_since.remove(surface);
+        let removed = self.reply_follow.state.remote_player_loss.remove(surface);
+        let was_fallback = removed.as_ref().is_some_and(|l| l.ordinary_fallback_to_mac);
+        if self.reply_follow.state.attention.holder.as_deref() == Some(surface) {
+            self.fallback_notice_pending = false;
+        }
+        if removed.is_some() {
+            let _ = self.reply_follow.save();
+        }
+        was_fallback
+    }
+
+    /// Reconcile expired leases and remote-player away timers for the current holder.
+    /// Returns `true` when ordinary-reply Mac fallback transitions from inactive -> active.
+    fn reconcile_remote_loss(&mut self) -> bool {
+        let now = Instant::now();
+        let now_ms = now_epoch_ms();
+        let expired = self.sinks.expire_and_report_speech_surfaces(now);
+        let mac = self.sinks.this_mac().to_owned();
+        let mut need_save = false;
+
+        for (surface, expired_at) in expired {
+            if surface == mac || !self.reply_follow.state.playback_surfaces.contains(&surface) {
+                continue;
+            }
+            if !self.sinks.has_live_speech_sink_at(&surface, now) {
+                let expired_timer = AwayTimer::now(expired_at);
+                let elapsed_ms = now.saturating_duration_since(expired_at).as_millis() as i64;
+                let since_ms = now_ms.saturating_sub(elapsed_ms);
+                self.remote_away_since
+                    .entry(surface.clone())
+                    .and_modify(|existing| {
+                        if expired_timer.elapsed(now) > existing.elapsed(now) {
+                            *existing = expired_timer;
+                        }
+                    })
+                    .or_insert(expired_timer);
+                let entry = self
+                    .reply_follow
+                    .state
+                    .remote_player_loss
+                    .entry(surface)
+                    .or_default();
+                if entry.away_since_ms.is_none_or(|prev| since_ms < prev) {
+                    entry.away_since_ms = Some(since_ms);
+                    need_save = true;
+                }
+            }
+        }
+
+        let Some(holder) = self.reply_follow.state.attention.holder.clone() else {
+            if need_save {
+                let _ = self.reply_follow.save();
+            }
+            return false;
+        };
+        if holder == mac || !self.reply_follow.state.playback_surfaces.contains(&holder) {
+            if need_save {
+                let _ = self.reply_follow.save();
+            }
+            return false;
+        }
+
+        if self.is_remote_surface_connected_at(&holder, now) {
+            self.remote_away_since.remove(&holder);
+            if self
+                .reply_follow
+                .state
+                .remote_player_loss
+                .remove(&holder)
+                .is_some()
+            {
+                need_save = true;
+            }
+            self.fallback_notice_pending = false;
+            if need_save {
+                let _ = self.reply_follow.save();
+            }
+            return false;
+        }
+
+        let away_timer = *self
+            .remote_away_since
+            .entry(holder.clone())
+            .or_insert_with(|| AwayTimer::now(now));
+        let already_fallback = self
+            .reply_follow
+            .state
+            .remote_player_loss
+            .get(&holder)
+            .is_some_and(|l| l.ordinary_fallback_to_mac);
+        if already_fallback
+            || self
+                .sinks
+                .has_remote_pin(&self.reply_follow.state.output_preferences)
+        {
+            if need_save {
+                let _ = self.reply_follow.save();
+            }
+            return false;
+        }
+
+        if away_timer.elapsed(now) >= self.remote_loss_grace {
+            let entry = self
+                .reply_follow
+                .state
+                .remote_player_loss
+                .entry(holder)
+                .or_default();
+            entry.away_since_ms.get_or_insert(now_ms);
+            entry.ordinary_fallback_to_mac = true;
+            entry.fallback_reason = Some("remote_player_timeout".to_string());
+            self.fallback_notice_pending = true;
+            let _ = self.reply_follow.save();
+            return true;
+        }
+
+        if need_save {
+            let _ = self.reply_follow.save();
+        }
+        false
+    }
+
+    fn attention_holder(&mut self) -> Value {
+        self.reconcile_remote_loss();
+        let now = Instant::now();
+        let mut out = self.reply_follow.holder();
+        let mac = self.sinks.this_mac();
+        let has_remote_pin = self
+            .sinks
+            .has_remote_pin(&self.reply_follow.state.output_preferences);
+        let holder = self.reply_follow.state.attention.holder.as_deref();
+        let is_remote_player = holder.is_some_and(|h| {
+            !h.is_empty() && h != mac && self.reply_follow.state.playback_surfaces.contains(h)
+        });
+        let player_connected = is_remote_player
+            && holder.is_some_and(|h| self.is_remote_surface_connected_at(h, now));
+        let loss = holder.and_then(|h| self.reply_follow.state.remote_player_loss.get(h));
+        let ordinary_fallback = is_remote_player
+            && !player_connected
+            && !has_remote_pin
+            && loss.is_some_and(|l| l.ordinary_fallback_to_mac);
+        let fallback_reason = if ordinary_fallback {
+            loss.and_then(|l| l.fallback_reason.as_deref())
+        } else {
+            None
+        };
+        let away_since_ms = if is_remote_player && !player_connected {
+            loss.and_then(|l| l.away_since_ms).or_else(|| {
+                holder.and_then(|h| {
+                    self.remote_away_since.get(h).map(|t| {
+                        now_epoch_ms().saturating_sub(t.elapsed(now).as_millis() as i64)
+                    })
+                })
+            })
+        } else {
+            None
+        };
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("player_connected".to_string(), json!(player_connected));
+            obj.insert(
+                "ordinary_fallback_to_mac".to_string(),
+                json!(ordinary_fallback),
+            );
+            obj.insert("fallback_reason".to_string(), json!(fallback_reason));
+            obj.insert("away_since_ms".to_string(), json!(away_since_ms));
+        }
+        out
+    }
+
+    fn attention_payload(&mut self, ordering: &str) -> Value {
+        let mut out = self.attention_holder();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert(
+                "touches".to_string(),
+                json!(self.reply_follow.state.attention.touches),
+            );
+            obj.insert("ordering".to_string(), json!(ordering));
+        }
+        out
+    }
+
+    fn touch_attention_locked(
+        &mut self,
+        surface: &str,
+        reason: Option<&str>,
+        companion_input_id: Option<&str>,
+    ) -> Value {
+        let before_seq = self.reply_follow.state.attention.seq;
+        let touched = self
+            .reply_follow
+            .touch_with_context(surface, reason, companion_input_id);
+        if touched["error"].is_string() {
+            return touched;
+        }
+        if self.reply_follow.state.attention.seq != before_seq {
+            let now = Instant::now();
+            let now_ms = now_epoch_ms();
+            let mac = self.sinks.this_mac().to_owned();
+            self.fallback_notice_pending = false;
+            if surface != mac.as_str() && self.reply_follow.state.playback_surfaces.contains(surface) {
+                self.remote_away_since.remove(surface);
+                self.reply_follow.state.remote_player_loss.remove(surface);
+                if !self.is_remote_surface_connected_at(surface, now) {
+                    self.remote_away_since
+                        .insert(surface.to_owned(), AwayTimer::now(now));
+                    self.reply_follow.state.remote_player_loss.insert(
+                        surface.to_owned(),
+                        RemotePlayerLossState {
+                            away_since_ms: Some(now_ms),
+                            ordinary_fallback_to_mac: false,
+                            fallback_reason: None,
+                        },
+                    );
+                }
+                let _ = self.reply_follow.save();
+            }
+        }
+        self.attention_holder()
+    }
 }
 
 pub struct DeviceSyncStore {
+    pub(crate) surface_playback: Mutex<()>,
+    /// The attention the person was last told about, when its device couldn't play a line.
+    pub(crate) told_elsewhere: std::sync::atomic::AtomicU64,
+    /// The same for a live voice, which has its own reason to be silent.
+    pub(crate) told_live_is_silent: std::sync::atomic::AtomicU64,
     policies: DeviceSyncPolicies,
     inner: Mutex<DeviceSyncInner>,
 }
 
 impl DeviceSyncStore {
     pub fn new(data_dir: Option<&Path>) -> Self {
+        Self::with_output_roots(data_dir, &discovery_roots())
+    }
+
+    fn with_output_roots(data_dir: Option<&Path>, roots: &[PathBuf]) -> Self {
         let policies = DeviceSyncPolicies::load_from_discovery_roots();
         let persist_path = data_dir.map(|d| d.join("reply-follow-state.json"));
         let router = RemoteComputerRouter::new(policies.remote_reach.clone());
         let reply_follow = ReplyFollowCoordinator::new(policies.reply_follow.clone(), persist_path);
+        let output_policy = load_json_from_roots(roots, &[
+            "tools/say-which-device-has-attention/read-data/output-routing-policy.json",
+            "Contents/Resources/brain/tools/say-which-device-has-attention/read-data/output-routing-policy.json",
+        ]).filter(crate::output_router::OutputRoutingPolicy::valid).unwrap_or_default();
+        let sinks = crate::output_router::OutputRouter::new(load_json_from_roots(roots, &[
+            "tools/say-which-device-has-attention/read-data/output-sinks-catalog.json",
+            "Contents/Resources/brain/tools/say-which-device-has-attention/read-data/output-sinks-catalog.json",
+        ]).filter(crate::output_router::SinkCatalog::valid).unwrap_or_default());
+
+        let now = Instant::now();
+        let now_ms = now_epoch_ms();
+        let remote_loss_grace = Duration::from_millis(REMOTE_PLAYER_LOSS_GRACE_MS);
+        let mac = sinks.this_mac().to_owned();
+        let mut remote_away_since = BTreeMap::new();
+        for (surface, loss) in &reply_follow.state.remote_player_loss {
+            if surface == &mac || loss.ordinary_fallback_to_mac {
+                continue;
+            }
+            if let Some(since_ms) = loss.away_since_ms {
+                let prior_ms = now_ms.saturating_sub(since_ms).max(0) as u64;
+                remote_away_since.insert(
+                    surface.clone(),
+                    AwayTimer::with_prior(now, Duration::from_millis(prior_ms)),
+                );
+            }
+        }
+        if let Some(holder) = reply_follow.state.attention.holder.as_deref() {
+            if holder != mac.as_str()
+                && reply_follow.state.playback_surfaces.contains(holder)
+                && !reply_follow
+                    .state
+                    .remote_player_loss
+                    .get(holder)
+                    .is_some_and(|l| l.ordinary_fallback_to_mac)
+                && !remote_away_since.contains_key(holder)
+            {
+                remote_away_since.insert(holder.to_owned(), AwayTimer::now(now));
+            }
+        }
+
         Self {
             policies,
+            surface_playback: Mutex::new(()),
+            told_elsewhere: Default::default(),
+            told_live_is_silent: Default::default(),
             inner: Mutex::new(DeviceSyncInner {
+                output_policy,
+                sinks,
                 router,
                 reply_follow,
                 watch_debounce: WatchHapticDebounceState::default(),
@@ -2467,6 +2971,11 @@ impl DeviceSyncStore {
                 watch_pair_codes: BTreeMap::new(),
                 watch_room_tokens: BTreeMap::new(),
                 revoked_watch_rooms: BTreeSet::new(),
+                remote_away_since,
+                disconnected_surfaces: BTreeSet::new(),
+                remote_loss_grace,
+                fallback_notice_pending: false,
+                ephemeral_playback: BTreeMap::new(),
             }),
         }
     }
@@ -2475,29 +2984,518 @@ impl DeviceSyncStore {
         &self.policies
     }
 
-    pub fn device_attention_get(&self) -> Value {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = guard.reply_follow.holder();
-        if let Some(obj) = out.as_object_mut() {
-            obj.insert(
-                "touches".to_string(),
-                json!(guard.reply_follow.state.attention.touches),
-            );
-            obj.insert(
-                "ordering".to_string(),
-                json!(self.policies.reply_follow.attention_ordering),
-            );
+    /// Override the grace period before a lost remote player falls back to this Mac
+    /// for ordinary replies (defaults to `REMOTE_PLAYER_LOSS_GRACE_MS`, 10s).
+    pub fn set_remote_loss_grace(&self, grace: Duration) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remote_loss_grace = grace;
+    }
+
+    /// Sweep expired sink leases and remote-player away timers.
+    /// Returns `Some(attention_payload)` once when ordinary-reply Mac fallback
+    /// activates so the caller can broadcast `devices.attention_changed`.
+    pub fn poll_remote_player_loss(&self) -> Option<Value> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reconcile_remote_loss();
+        if !guard.fallback_notice_pending {
+            return None;
         }
-        out
+        guard.fallback_notice_pending = false;
+        let payload = guard.attention_payload(&self.policies.reply_follow.attention_ordering);
+        (payload["ordinary_fallback_to_mac"] == true).then_some(payload)
+    }
+
+    /// Send one event when a loss begins, ends or expires. Don't serialize
+    /// the complete touch history on every tick while nothing changes.
+    pub(crate) fn poll_output_change(&self, previous_loss: &mut Option<u64>) -> Option<Value> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reconcile_remote_loss();
+        let attention = &guard.reply_follow.state.attention;
+        let loss = attention.holder.as_ref()
+            .filter(|holder| guard.remote_away_since.contains_key(*holder))
+            .map(|_| attention.seq);
+        if !guard.fallback_notice_pending && *previous_loss == loss { return None }
+        *previous_loss = loss;
+        guard.fallback_notice_pending = false;
+        Some(guard.attention_payload(&self.policies.reply_follow.attention_ordering))
+    }
+
+    /// Remaining duration until an away registered remote holder falls back to this
+    /// Mac for ordinary replies (or `Some(Duration::ZERO)` if due now). Returns `None`
+    /// when no remote loss countdown or leased remote player is active.
+    pub fn next_remote_loss_deadline(&self) -> Option<Duration> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let holder = guard.reply_follow.state.attention.holder.as_deref()?;
+        if holder == guard.sinks.this_mac()
+            || !guard.reply_follow.state.playback_surfaces.contains(holder)
+            || guard
+                .sinks
+                .has_remote_pin(&guard.reply_follow.state.output_preferences)
+        {
+            return None;
+        }
+        if guard
+            .reply_follow
+            .state
+            .remote_player_loss
+            .get(holder)
+            .is_some_and(|l| l.ordinary_fallback_to_mac)
+        {
+            return guard.fallback_notice_pending.then_some(Duration::ZERO);
+        }
+        let now = Instant::now();
+        if guard.is_remote_surface_connected_at(holder, now) {
+            return guard
+                .sinks
+                .next_speech_lease_expiry(holder)
+                .map(|deadline| deadline.saturating_duration_since(now));
+        }
+        let elapsed = guard
+            .remote_away_since
+            .get(holder)
+            .map(|t| t.elapsed(now))
+            .unwrap_or(Duration::ZERO);
+        Some(guard.remote_loss_grace.saturating_sub(elapsed))
+    }
+
+    /// Record genuine user activity on this Mac (e.g. Mac UI action, typed input,
+    /// push-to-talk, explicit local control op — not ambient room mic VAD or AI calls).
+    ///
+    /// When the current attention holder is a registered remote player that is away
+    /// and not remotely pinned, immediately activates persisted ordinary-reply Mac
+    /// fallback and returns `Some(attention_payload)` so the caller can broadcast
+    /// `devices.attention_changed`.
+    pub fn note_mac_use(&self, reason: &str) -> Option<Value> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let transitioned_by_timeout = guard.reconcile_remote_loss();
+        let now = Instant::now();
+        let now_ms = now_epoch_ms();
+        let Some(holder) = guard.reply_follow.state.attention.holder.clone() else {
+            return None;
+        };
+        if holder == guard.sinks.this_mac()
+            || !guard.reply_follow.state.playback_surfaces.contains(&holder)
+            || guard.is_remote_surface_connected_at(&holder, now)
+            || guard
+                .sinks
+                .has_remote_pin(&guard.reply_follow.state.output_preferences)
+        {
+            return None;
+        }
+        let already_fallback = guard
+            .reply_follow
+            .state
+            .remote_player_loss
+            .get(&holder)
+            .is_some_and(|l| l.ordinary_fallback_to_mac);
+        if already_fallback {
+            if transitioned_by_timeout || guard.fallback_notice_pending {
+                guard.fallback_notice_pending = false;
+                return Some(
+                    guard.attention_payload(&self.policies.reply_follow.attention_ordering),
+                );
+            }
+            return None;
+        }
+        let clean_reason = reason.trim();
+        let why = if clean_reason.is_empty() {
+            "mac_use"
+        } else {
+            clean_reason
+        };
+        let entry = guard
+            .reply_follow
+            .state
+            .remote_player_loss
+            .entry(holder)
+            .or_default();
+        entry.away_since_ms.get_or_insert(now_ms);
+        entry.ordinary_fallback_to_mac = true;
+        entry.fallback_reason = Some(why.to_string());
+        guard.fallback_notice_pending = false;
+        let _ = guard.reply_follow.save();
+        Some(guard.attention_payload(&self.policies.reply_follow.attention_ordering))
+    }
+
+    /// Notify that the last bound WebSocket for `surface_id` disconnected.
+    /// Starts the ~10-second remote-player loss grace timer even if the sink lease
+    /// TTL has not expired yet.
+    pub fn note_surface_disconnected(&self, surface_id: &str) {
+        let clean = surface_id.trim();
+        if clean.is_empty() {
+            return;
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if clean == guard.sinks.this_mac()
+            || !guard.reply_follow.state.playback_surfaces.contains(clean)
+        {
+            return;
+        }
+        let now = Instant::now();
+        let now_ms = now_epoch_ms();
+        guard.disconnected_surfaces.insert(clean.to_owned());
+        guard.mark_surface_away_locked(clean, now, now_ms);
+    }
+
+    /// Notify that a bound WebSocket for `surface_id` connected.
+    /// If `surface_id` holds attention and has a live speech sink lease, clears
+    /// ordinary Mac fallback and returns `Some(attention_payload)` when playback
+    /// transitions back from this Mac to `surface_id` (caller should call
+    /// `voice_runtime().leave_this_mac()` and broadcast `devices.attention_changed`).
+    pub fn note_surface_connected(&self, surface_id: &str) -> Option<Value> {
+        let clean = surface_id.trim();
+        if clean.is_empty() {
+            return None;
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if clean == guard.sinks.this_mac() {
+            return None;
+        }
+        let was_local = {
+            let attention = guard.attention_holder();
+            guard
+                .sinks
+                .elsewhere(&attention, &guard.reply_follow.state.output_preferences)
+                .is_none()
+        };
+        guard.disconnected_surfaces.remove(clean);
+        let now = Instant::now();
+        if guard.sinks.has_live_speech_sink_at(clean, now) {
+            if guard.clear_surface_away_locked(clean) {
+                self.told_elsewhere
+                    .store(0, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let attention = guard.attention_holder();
+        let now_elsewhere = guard
+            .sinks
+            .elsewhere(&attention, &guard.reply_follow.state.output_preferences)
+            .is_some();
+        if was_local && now_elsewhere {
+            Some(guard.attention_payload(&self.policies.reply_follow.attention_ordering))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn note_surface_dispatched_ok(&self, surface_id: &str) {
+        let _ = self.note_surface_connected(surface_id);
+    }
+
+    pub fn device_attention_get(&self) -> Value {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.attention_payload(&self.policies.reply_follow.attention_ordering)
+    }
+
+    pub fn attention_seq(&self) -> u64 {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).reply_follow.state.attention.seq
+    }
+
+    pub fn output_policy(&self) -> crate::output_router::OutputRoutingPolicy {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).output_policy.clone()
+    }
+
+    pub fn output_op(&self, op: &str, req: &Value) -> (u16, Value) {
+        if op == "output_plan" {
+            return (200, json!({"ok":true,"plan":self.output_plan(req)}));
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reconcile_remote_loss();
+        if op == "sink_list" {
+            let DeviceSyncInner { sinks, output_policy, reply_follow, .. } = &mut *guard;
+            return sinks.operation(op, req, output_policy, &mut reply_follow.state.output_preferences);
+        }
+        let req_row = req.get("sink").unwrap_or(req);
+        let req_id = req_row["sink_id"].as_str().or(req_row["id"].as_str()).unwrap_or("");
+        let prior_speech_surface = guard.sinks.speech_surface(req_id).map(str::to_owned);
+
+        if matches!(op, "sink_set_policy" | "sink_register") {
+            let (result, registered_surface, was_fallback) = {
+                let DeviceSyncInner { sinks, output_policy, reply_follow, .. } = &mut *guard;
+                // The lease and persisted preferences must always describe the same pin.
+                let mut staged = sinks.clone();
+                let previous = reply_follow.state.output_preferences.clone();
+                let previous_loss = reply_follow.state.remote_player_loss.clone();
+                let result = staged.operation(op, req, output_policy, &mut reply_follow.state.output_preferences);
+                let mut registered_surface = None;
+                let mut was_fallback = false;
+                if result.0 == 200 {
+                    let mut added = None;
+                    if op == "sink_register" {
+                        if let Some(surface) = result.1["sink_id"]
+                            .as_str()
+                            .and_then(|id| staged.speech_surface(id))
+                            .map(str::to_owned)
+                        {
+                            if reply_follow.state.playback_surfaces.insert(surface.clone()) {
+                                added = Some(surface.clone());
+                            }
+                            let now = Instant::now();
+                            if surface.as_str() != staged.this_mac() {
+                                if staged.has_live_speech_sink_at(&surface, now) {
+                                    was_fallback = previous_loss
+                                        .get(&surface)
+                                        .is_some_and(|l| l.ordinary_fallback_to_mac);
+                                    reply_follow.state.remote_player_loss.remove(&surface);
+                                } else {
+                                    reply_follow
+                                        .state
+                                        .remote_player_loss
+                                        .entry(surface.clone())
+                                        .or_default()
+                                        .away_since_ms
+                                        .get_or_insert_with(now_epoch_ms);
+                                }
+                            }
+                            registered_surface = Some(surface);
+                        }
+                    }
+                    let loss_changed = reply_follow.state.remote_player_loss != previous_loss;
+                    let save = if op == "sink_set_policy" || added.is_some() || loss_changed {
+                        reply_follow.save()
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(error) = save {
+                        if let Some(surface) = added {
+                            reply_follow.state.playback_surfaces.remove(&surface);
+                        }
+                        reply_follow.state.output_preferences = previous;
+                        reply_follow.state.remote_player_loss = previous_loss;
+                        return (500, json!({"ok":false, "error":error, "error_code":"PERSISTENCE_FAILED"}));
+                    }
+                    *sinks = staged;
+                }
+                (result, registered_surface, was_fallback)
+            };
+            if result.0 == 200 {
+                if let Some(surface) = registered_surface {
+                    let now = Instant::now();
+                    if surface.as_str() != guard.sinks.this_mac() {
+                        if guard.sinks.has_live_speech_sink_at(&surface, now) {
+                            guard.disconnected_surfaces.remove(&surface);
+                            guard.remote_away_since.remove(&surface);
+                            if guard.reply_follow.state.attention.holder.as_deref()
+                                == Some(surface.as_str())
+                            {
+                                guard.fallback_notice_pending = false;
+                            }
+                            if was_fallback {
+                                self.told_elsewhere
+                                    .store(0, std::sync::atomic::Ordering::Release);
+                            }
+                        } else {
+                            guard
+                                .remote_away_since
+                                .entry(surface)
+                                .or_insert_with(|| AwayTimer::now(now));
+                        }
+                    }
+                }
+            }
+            return result;
+        }
+
+        let result = {
+            let DeviceSyncInner { sinks, output_policy, reply_follow, .. } = &mut *guard;
+            sinks.operation(op, req, output_policy, &mut reply_follow.state.output_preferences)
+        };
+        if result.0 == 200 {
+            if let Some(surface) = prior_speech_surface {
+                let now = Instant::now();
+                let now_ms = now_epoch_ms();
+                if surface.as_str() != guard.sinks.this_mac()
+                    && guard.reply_follow.state.playback_surfaces.contains(&surface)
+                {
+                    if !guard.sinks.has_live_speech_sink_at(&surface, now) {
+                        guard.mark_surface_away_locked(&surface, now, now_ms);
+                    } else if op != "sink_unregister" && !guard.disconnected_surfaces.contains(&surface)
+                    {
+                        if guard.clear_surface_away_locked(&surface) {
+                            self.told_elsewhere
+                                .store(0, std::sync::atomic::Ordering::Release);
+                        }
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    pub fn sync_local_audio_sinks(&self, devices: &Value) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let DeviceSyncInner { sinks, output_policy, reply_follow, .. } = &mut *guard;
+        sinks.sync_local_audio_sinks(devices, output_policy, &reply_follow.state.output_preferences);
+    }
+
+    pub fn plan_with_inventory(&self, req: &Value, devices: &Value) -> crate::output_router::RoutingPlan {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let attention = guard.attention_holder();
+        let DeviceSyncInner { sinks, output_policy, reply_follow, .. } = &mut *guard;
+        sinks.sync_local_audio_sinks(devices, output_policy, &reply_follow.state.output_preferences);
+        sinks.plan(output_policy, req, &attention, &reply_follow.state.output_preferences)
+    }
+
+    pub fn output_plan(&self, req: &Value) -> crate::output_router::RoutingPlan {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let attention = guard.attention_holder();
+        let DeviceSyncInner { sinks, output_policy, reply_follow, .. } = &mut *guard;
+        sinks.plan(output_policy, req, &attention, &reply_follow.state.output_preferences)
+    }
+
+    /// The device replies play on, when this Mac must stay quiet.
+    pub fn replies_play_on(&self) -> Option<String> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let attention = guard.attention_holder();
+        guard
+            .sinks
+            .elsewhere(&attention, &guard.reply_follow.state.output_preferences)
+    }
+
+    pub(crate) fn this_mac(&self) -> String {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).sinks.this_mac().to_owned()
+    }
+
+    /// The CoreAudio UID pinned by the user on this Mac, if any.
+    pub(crate) fn pinned_local_audio_uid(&self) -> Option<String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reply_follow.state.output_preferences.iter()
+            .find(|(id, policy)| id.starts_with("ca:") && policy["pinned_by_user"] == true)
+            .and_then(|(id, _)| id.strip_prefix("ca:"))
+            .filter(|uid| !uid.trim().is_empty())
+            .map(str::to_owned)
+    }
+
+    pub(crate) fn cancel_pending_parts(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.ephemeral_playback.clear();
+        let follow = &mut guard.reply_follow;
+        let mut changed = !follow.state.unsent_speech.is_empty();
+        follow.state.unsent_speech.clear();
+        for reply in follow.state.playback.replies.values_mut() {
+            let last = reply.parts.len() as i64 - 1;
+            if last > reply.acked.max(reply.cancelled_through.unwrap_or(-1)) {
+                reply.cancelled_through = Some(last);
+                changed = true;
+            }
+        }
+        if changed {
+            if let Err(error) = follow.save() {
+                eprintln!("Could not persist cancelled playback: {error}");
+            }
+        }
+    }
+
+    pub(crate) fn mark_unsent_speech(&self, id: &str, key: usize, seq: u64, actor: Option<&str>, mac_fallback: bool) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let follow = &mut guard.reply_follow;
+        if follow.state.attention.seq != seq { return }
+        // A successful send stays claimed even if the acknowledgement is lost.
+        let offered = follow.state.playback.replies.get_mut(id).and_then(|reply| reply.offered.remove(&key));
+        if mac_fallback { follow.state.unsent_speech.push((id.into(), key, seq, actor.map(str::to_owned))); }
+        if follow.save().is_err() {
+            if mac_fallback { follow.state.unsent_speech.pop(); }
+            if let (Some(reply), Some(offered)) = (follow.state.playback.replies.get_mut(id), offered) {
+                reply.offered.insert(key, offered);
+            }
+        }
+    }
+
+    pub(crate) fn has_unsent_speech(&self) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        !guard.reply_follow.state.unsent_speech.is_empty()
+            && guard.attention_holder()["ordinary_fallback_to_mac"] == true
+    }
+
+    pub(crate) fn claim_unsent_speech(&self, seq: u64, stale: &dyn Fn(&KeyedReplyPart) -> bool,
+        can_play: &dyn Fn(&KeyedReplyPart) -> bool) -> Option<(KeyedReplyPart, Option<String>)> {
+        let _turn = self.surface_playback.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.attention_holder()["ordinary_fallback_to_mac"] != true
+            || guard.reply_follow.state.attention.seq != seq { return None }
+        let follow = &mut guard.reply_follow;
+        let mut i = 0;
+        while let Some((id, key, selected, _)) = follow.state.unsent_speech.get(i) {
+            let part = follow.state.playback.replies.get(id).and_then(|reply| {
+                (*selected == seq && *key == reply.next_key())
+                    .then(|| reply.parts.get(*key)).flatten().cloned()
+            });
+            let expired = part.as_ref().is_some_and(stale);
+            if !expired && part.as_ref().is_some_and(|part| !can_play(part)) {
+                i += 1;
+                continue;
+            }
+            let pending = follow.state.unsent_speech.remove(i);
+            if part.is_some() {
+                if !follow.cancel_part(&pending.0, pending.1) {
+                    follow.state.unsent_speech.insert(i, pending);
+                    return None;
+                }
+                if !expired { return part.map(|part| (part, pending.3)); }
+            }
+        }
+        let _ = follow.save();
+        None
+    }
+
+    pub(crate) fn drop_older_speech(&self, who: &str, epoch: u64) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let follow = &mut guard.reply_follow;
+        let stale: Vec<_> = follow.state.playback.replies.iter().flat_map(|(id, reply)| {
+            reply.parts.iter().skip(reply.next_key()).filter_map(move |part| {
+                (part.turn_actor.as_deref() == Some(who) && part.turn_epoch.is_some_and(|old| old < epoch))
+                    .then(|| (id.clone(), part.key))
+            })
+        }).collect();
+        for (id, key) in stale { follow.cancel_part(&id, key); }
+    }
+
+    pub(crate) fn cancel_unsent_part(&self, id: &str, key: usize) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.reply_follow.cancel_part(id, key);
+    }
+
+    pub(crate) fn queue_output_part(&self, reply_id: &str, mut part: KeyedReplyPart, surface: &str, seq: u64, offer: bool) -> Option<KeyedReplyPart> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let follow = &mut guard.reply_follow;
+        let attention = &follow.state.attention;
+        if reply_id.is_empty() || attention.seq != seq || attention.holder.as_deref() != Some(surface) {
+            return None;
+        }
+        let destination = offer.then(|| PartDestination { surface: surface.to_owned(), attention_seq: seq });
+        part.key = follow.push_part(reply_id, part.clone(), destination)["key"].as_u64()? as usize;
+        Some(part)
+    }
+
+    /// Ephemeral replies have receipts in memory only, and only for the device that got the text.
+    pub(crate) fn remember_ephemeral_playback(&self, id: &str, part: &KeyedReplyPart, surface: &str, seq: u64) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        guard.ephemeral_playback.retain(|_, record| record.expires > now);
+        if guard.ephemeral_playback.len() >= 128 { return; }
+        guard.ephemeral_playback.insert(id.to_owned(), EphemeralPlayback {
+            destination: PartDestination { surface: surface.to_owned(), attention_seq: seq },
+            actor: part.actor.clone(), engine: part.engine.clone(), expires: now + Duration::from_secs(120),
+        });
+    }
+
+    pub fn keep_offline_line(&self, text: &str, origin: Option<&str>) -> Value {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).reply_follow.keep_offline_line(text, origin)
     }
 
     pub fn device_attention_set(&self, surface_id: &str) -> Result<Value, String> {
+        self.device_attention_set_with_context(surface_id, None, None)
+    }
+
+    pub fn device_attention_set_with_context(&self, surface_id: &str, reason: Option<&str>, companion_input_id: Option<&str>) -> Result<Value, String> {
         let clean = surface_id.trim();
         if clean.is_empty() {
             return Err("surface_id cannot be empty".to_string());
         }
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(guard.reply_follow.touch(clean))
+        let result = guard.touch_attention_locked(clean, reason, companion_input_id);
+        if let Some(error) = result["error"].as_str() { return Err(error.into()); }
+        Ok(result)
     }
 
     pub fn reply_follow_state(&self) -> Value {
@@ -2514,11 +3512,17 @@ impl DeviceSyncStore {
     }
 
     pub fn reply_follow_op(&self, req: &Map<String, Value>) -> Value {
+        self.reply_follow_op_with_freshness(req, &|_| false, &|_| None)
+    }
+
+    fn reply_follow_op_with_freshness(&self, req: &Map<String, Value>, stale: &dyn Fn(&KeyedReplyPart) -> bool,
+        silence: &dyn Fn(&KeyedReplyPart) -> Option<&'static str>) -> Value {
         let op = req
             .get("action")
             .or_else(|| req.get("op"))
             .and_then(|v| v.as_str())
             .unwrap_or("state");
+        let _turn = matches!(op, "next_part" | "ack_part" | "start_part").then(|| self.surface_playback.lock().unwrap_or_else(|e| e.into_inner()));
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match op {
             "touch" | "device_attention_set" => {
@@ -2530,9 +3534,9 @@ impl DeviceSyncStore {
                 if surface.trim().is_empty() {
                     return json!({ "ok": false, "error": "surface_id is required" });
                 }
-                guard.reply_follow.touch(surface.trim())
+                guard.touch_attention_locked(surface.trim(), req.get("reason").and_then(Value::as_str), req.get("companion_input_id").and_then(Value::as_str))
             }
-            "holder" | "device_attention_get" => guard.reply_follow.holder(),
+            "holder" | "device_attention_get" => guard.attention_holder(),
             "add_part" => {
                 let reply_id = req.get("reply_id").and_then(|v| v.as_str()).unwrap_or("");
                 let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
@@ -2543,14 +3547,73 @@ impl DeviceSyncStore {
                 guard.reply_follow.add_part(reply_id, text, voice)
             }
             "next_part" => {
-                let reply_id = req.get("reply_id").and_then(|v| v.as_str()).unwrap_or("");
-                let surface = req.get("surface_id").and_then(|v| v.as_str());
-                guard.reply_follow.next_part(reply_id, surface)
+                let reply_id = req.get("reply_id").and_then(Value::as_str).unwrap_or("");
+                let surface = req.get("surface_id").and_then(Value::as_str);
+                let follow = &mut guard.reply_follow;
+                let next = loop {
+                    let next = follow.next_part(reply_id, surface);
+                    let Some(key) = next["part"]["key"].as_u64().map(|key| key as usize) else { break next };
+                    let part = &follow.state.playback.replies[reply_id].parts[key];
+                    if !stale(part) {
+                        if let Some(reason) = silence(part) { return json!({"ok":false,"reason":reason}); }
+                        break next;
+                    }
+                    if !follow.cancel_part(reply_id, key) {
+                        return json!({"ok":false,"error":"Could not discard a superseded reply"});
+                    }
+                };
+                if let Some(key) = next["part"]["key"].as_u64().map(|k| k as usize) {
+                    let pending = follow.state.unsent_speech.iter().position(|(id, k, _, _)| id == reply_id && *k == key)
+                        .map(|i| (i, follow.state.unsent_speech.remove(i)));
+                    let offered = surface.zip(next["part"]["actor"].as_str()).map(|(surface, _)| PartDestination {
+                        surface: surface.to_owned(), attention_seq: follow.state.attention.seq
+                    });
+                    let reply = follow.state.playback.replies.get_mut(reply_id).expect("part was found");
+                    let offering = offered.is_some();
+                    if let Some(offered) = offered { reply.offered.insert(key, offered); }
+                    let saved = if pending.is_some() || offering { follow.save() } else { Ok(()) };
+                    if let Err(error) = saved {
+                        if let Some((i, pending)) = pending { follow.state.unsent_speech.insert(i, pending); }
+                        if offering { follow.state.playback.replies.get_mut(reply_id).unwrap().offered.remove(&key); }
+                        return json!({"ok":false,"error":error});
+                    }
+                }
+                next
             }
-            "ack_part" => {
-                let reply_id = req.get("reply_id").and_then(|v| v.as_str()).unwrap_or("");
-                let key = req.get("key").and_then(|v| v.as_i64()).unwrap_or(-1);
-                let surface = req.get("surface_id").and_then(|v| v.as_str()).unwrap_or("");
+            "start_part" | "ack_part" => {
+                let reply_id = req.get("reply_id").and_then(Value::as_str).unwrap_or("");
+                let key = req.get("key").and_then(Value::as_i64).unwrap_or(-1);
+                let surface = req.get("surface_id").and_then(Value::as_str).unwrap_or("");
+                let attention = &guard.reply_follow.state.attention;
+                let seq = attention.seq;
+                let holder = attention.holder.as_deref() == Some(surface);
+                let current = |destination: &PartDestination| {
+                    holder && destination.surface == surface && destination.attention_seq == seq
+                        && req.get("attention_seq").and_then(Value::as_u64).is_none_or(|given| given == seq)
+                };
+                if op == "start_part" {
+                    let Some(part) = usize::try_from(key).ok().and_then(|key| {
+                        let reply = guard.reply_follow.state.playback.replies.get(reply_id)?;
+                        (key == reply.next_key()
+                            && reply.offered.get(&key).is_some_and(current)).then(|| reply.parts.get(key)).flatten()
+                    }) else { return json!({"ok":false,"reason":"part was not sent to this surface"}); };
+                    if stale(part) {
+                        guard.reply_follow.cancel_part(reply_id, key as usize);
+                        return json!({"ok":false,"reason":"part was superseded"});
+                    }
+                    if let Some(reason) = silence(part) { return json!({"ok":false,"reason":reason}); }
+                    return json!({"ok":true,"part":part});
+                }
+                if let Some(ephemeral) = guard.ephemeral_playback.get(reply_id) {
+                    if key != 0 || ephemeral.expires <= Instant::now() || !current(&ephemeral.destination) {
+                        return json!({"ok":false,"reason":"part was not sent to this surface"});
+                    }
+                    let part = guard.ephemeral_playback.remove(reply_id).unwrap();
+                    return json!({"ok":true,"key":0,"surface":surface,"actor":part.actor,"engine":part.engine});
+                }
+                if req.get("attention_seq").and_then(Value::as_u64).is_some_and(|given| given != seq) {
+                    return json!({"ok":false,"reason":"attention moved to another device"});
+                }
                 guard.reply_follow.ack_part(reply_id, key, surface)
             }
             "keep_offline_line" => {
@@ -3184,6 +4247,54 @@ pub fn handle_post_devices_iphone_mirror(
     }
 }
 
+/// Broadcast the preference immediately. Only a device with a speech player takes over playback.
+pub(crate) fn move_attention(store: &DeviceSyncStore, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, String> {
+    let field = |key: &str| req.get(key).and_then(Value::as_str);
+    let (was_elsewhere, seq) = (store.replies_play_on().is_some(), store.attention_seq());
+    let surface = field("surface_id").or_else(|| field("device")).unwrap_or("");
+    let now = store.device_attention_set_with_context(surface, field("reason"), field("companion_input_id"))?;
+    if now["seq"] != seq {
+        state.broadcast_ws(&json!({ "type": "devices.attention_changed", "payload": now }));
+        if !was_elsewhere && store.replies_play_on().is_some() {
+            state.voice_runtime().leave_this_mac();
+        }
+    }
+    Ok(now)
+}
+
+fn reply_follow(store: &DeviceSyncStore, state: &DaemonState, req: &Map<String, Value>) -> Value {
+    match req.get("action").or_else(|| req.get("op")).and_then(Value::as_str) {
+        Some("touch" | "device_attention_set") => {
+            move_attention(store, state, req).unwrap_or_else(|error| json!({ "ok": false, "error": error }))
+        }
+        Some("start_part" | "next_part" | "ack_part") => {
+            let action = req.get("action").or_else(|| req.get("op")).and_then(Value::as_str);
+            let mut result = store.reply_follow_op_with_freshness(req, &|part| state.speech_part_is_stale(part),
+                &|part| state.kept_speech_silence(part));
+            if result["ok"] != true { return result; }
+            if action == Some("ack_part") {
+                let voice = req.get("played_voice").and_then(Value::as_str).filter(|voice| !voice.trim().is_empty());
+                if req.get("played").and_then(Value::as_bool) != Some(false) {
+                    if let (Some(actor), Some(engine), Some(voice)) = (result["actor"].as_str(), result["engine"].as_str(), voice) {
+                        if req.get("played_engine").and_then(Value::as_str).is_none_or(|played| played == engine) {
+                            state.note_surface_voice(actor, engine, voice);
+                        }
+                    }
+                }
+            } else if result["part"]["actor"].is_string() {
+                if let Some(text) = result["part"]["text"].as_str() {
+                    let voice = req.get("played_voice").and_then(Value::as_str)
+                        .or(result["part"]["voice"].as_str()).unwrap_or_default();
+                    state.tts_echo().mark_remote_tts(voice, text);
+                }
+                if action == Some("start_part") { result.as_object_mut().unwrap().remove("part"); }
+            }
+            result
+        }
+        _ => store.reply_follow_op(req),
+    }
+}
+
 /// `GET /api/devices/attention` / `POST /api/devices/attention`
 pub fn handle_get_devices_attention(store: &DeviceSyncStore) -> (u16, Value) {
     (200, store.device_attention_get())
@@ -3198,19 +4309,8 @@ pub fn handle_post_devices_attention(
         Ok(o) => o,
         Err(e) => return e,
     };
-    let surface = obj
-        .get("surface_id")
-        .or_else(|| obj.get("device"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    match store.device_attention_set(surface) {
-        Ok(resp) => {
-            state.broadcast_ws(&json!({
-                "type": "devices.attention_changed",
-                "payload": resp,
-            }));
-            (200, resp)
-        }
+    match move_attention(store, state, &obj) {
+        Ok(resp) => (200, resp),
         Err(err) => (400, json!({ "ok": false, "error": err })),
     }
 }
@@ -3235,12 +4335,12 @@ pub fn handle_get_devices_reply_follow(store: &DeviceSyncStore) -> (u16, Value) 
     (200, store.reply_follow_state())
 }
 
-pub fn handle_post_devices_reply_follow(store: &DeviceSyncStore, body: &[u8]) -> (u16, Value) {
+pub fn handle_post_devices_reply_follow(store: &DeviceSyncStore, state: &DaemonState, body: &[u8]) -> (u16, Value) {
     let obj = match parse_body_obj(body) {
         Ok(o) => o,
         Err(e) => return e,
     };
-    let resp = store.reply_follow_op(&obj);
+    let resp = reply_follow(store, state, &obj);
     let status = if resp.get("ok") == Some(&Value::Bool(true)) {
         200
     } else {
@@ -3345,20 +4445,10 @@ pub fn handle_socket_op(
 ) -> Option<Value> {
     match op {
         "device_attention_get" => Some(store.device_attention_get()),
-        "device_attention_set" => {
-            let surface = req
-                .get("surface_id")
-                .or_else(|| req.get("device"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            Some(match store.device_attention_set(surface) {
-                Ok(v) => v,
-                Err(e) => json!({ "ok": false, "error": e }),
-            })
-        }
+        "device_attention_set" => Some(move_attention(store, state, req).unwrap_or_else(|error| json!({ "ok": false, "error": error }))),
         "remote_computer_route" => Some(store.remote_computer_route(req)),
         "reply_follow_state" => Some(store.reply_follow_state()),
-        "reply_follow_op" => Some(store.reply_follow_op(req)),
+        "reply_follow_op" => Some(reply_follow(store, state, req)),
         "device_item_qr" => {
             let item_id = req.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
             let layer = req.get("layer_path").and_then(|v| v.as_str());
@@ -4071,4 +5161,36 @@ mod tests {
             assert_eq!(dup["debounced"], true);
         }
     }
+}
+
+#[test]
+fn malformed_output_files_use_embedded_routing_and_audio_capabilities() {
+    let root = std::env::temp_dir().join(format!("xdive-routing-files-{}", std::process::id()));
+    let data = root.join("tools/say-which-device-has-attention/read-data");
+    std::fs::create_dir_all(&data).unwrap();
+    let policy: Value = serde_json::from_str(include_str!("../../../tools/say-which-device-has-attention/read-data/output-routing-policy.json")).unwrap();
+    let catalog: Value = serde_json::from_str(include_str!("../../../tools/say-which-device-has-attention/read-data/output-sinks-catalog.json")).unwrap();
+    for case in ["missing_profile", "empty_event", "bad_type", "empty_capabilities"] {
+        let (mut p, mut c) = (policy.clone(), catalog.clone());
+        p["lease_ttl_ms"] = json!(4321);
+        c["local_audio"]["surface_id"] = json!("test-surface");
+        match case {
+            "missing_profile" => p["profiles"] = json!({}),
+            "empty_event" => p["visual_fallback"]["event"] = json!("  "),
+            "bad_type" => {
+                p["visual_fallback"] = json!([]);
+                c["local_audio"]["capabilities"] = json!([false]);
+            }
+            _ => c["local_audio"]["capabilities"] = json!([]),
+        }
+        std::fs::write(data.join("output-routing-policy.json"), p.to_string()).unwrap();
+        std::fs::write(data.join("output-sinks-catalog.json"), c.to_string()).unwrap();
+        let store = DeviceSyncStore::with_output_roots(None, std::slice::from_ref(&root));
+        let loaded = store.output_policy();
+        assert_eq!(loaded.visual_fallback.event, "desk:event");
+        assert_eq!(loaded.lease_ttl_ms, if case == "empty_capabilities" { 4321 } else { 15000 });
+        let plan = store.plan_with_inventory(&json!({}), &json!({"devices":[{"device_uid":"speaker","alive":true}]}));
+        assert_eq!(plan.candidates[0].sink.surface_id, if matches!(case, "empty_capabilities" | "bad_type") { "mac" } else { "test-surface" });
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

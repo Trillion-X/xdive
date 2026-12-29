@@ -18,6 +18,7 @@
 
 pub mod audio_capture;
 pub mod clause_fsm;
+pub mod delivery_receipt;
 pub mod fast_reply;
 pub mod hears_with;
 pub mod kaldi_fbank;
@@ -27,6 +28,7 @@ pub mod names;
 pub mod own_voice;
 pub mod own_voice_echo;
 pub mod own_voice_level;
+pub(crate) mod private_replies;
 pub mod parakeet_stt;
 pub mod ring_buffer;
 pub(crate) mod room;
@@ -767,6 +769,7 @@ pub struct VoiceRuntime {
     tts_echo: Arc<TtsEchoTracker>,
     /// What is said out loud now.
     speaking: Arc<speaks_with::Now>,
+    pub(crate) stop_surfaces: Option<Box<dyn Fn() + Send + Sync>>,
     /// Who couldn't hear at the last try.
     hearing: Arc<hears_with::Now>,
     /// Counts up with every turn that is answered and every stop. An answer to an older one is out of date.
@@ -842,6 +845,7 @@ impl VoiceRuntime {
             config_path,
             tts_echo,
             speaking: Arc::default(),
+            stop_surfaces: None,
             hearing: Arc::default(),
             turns: AtomicU64::new(0),
             ai_interruption_mode: RwLock::new(initial_mode),
@@ -958,14 +962,23 @@ impl VoiceRuntime {
         self.stop_speaker(&self.speaker());
     }
 
+    /// `speaker` may be the one from before a change of voice: its server still says the line.
     fn stop_speaker(&self, speaker: &speaks_with::Speaker) {
-        #[cfg(not(test))]
-        speaker.stop();
-        #[cfg(test)]
-        {
-            let _ = speaker;
-            self.tts_echo.mark_tts_stopped();
+        self.stop_on_this_mac(speaker);
+        if let Some(stop) = &self.stop_surfaces {
+            stop();
         }
+    }
+
+    fn stop_on_this_mac(&self, speaker: &speaks_with::Speaker) {
+        speaker.cancel_pending();
+        #[cfg(not(test))]
+        speaker.stop_servers();
+    }
+
+    /// The person listens on another device from now on. What waits for that device goes on there.
+    pub(crate) fn leave_this_mac(&self) {
+        self.speaker().interrupt_local_playback();
     }
 
     /// Nobody goes on: neither an answer that is still on its way nor the line that is said now.

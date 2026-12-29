@@ -103,6 +103,7 @@ struct News {
     rules: Value,
     since: u64,
     stops: u64,
+    voice_requested: bool,
 }
 
 /// Ends the pause they are in as early as one after a question.
@@ -256,10 +257,10 @@ impl DaemonState {
     }
 
     /// What its chat has finished is said by the same mouth, after whatever is being said there. When it went wrong, it says so in its own words.
-    pub(crate) fn quick_half_tells(&self, who: &str, answer: &str, went_wrong: Option<&str>, rules: &Value) -> bool {
+    pub(crate) fn quick_half_tells(&self, who: &str, answer: &str, went_wrong: Option<&str>, rules: &Value, voice_requested: bool) -> bool {
         let key = self.line_key(who, &mut None);
         let door = held(&self.live_halves().doors).get(&key).cloned();
-        let news = || News { answer: answer.to_string(), went_wrong: went_wrong.map(String::from), rules: rules.clone(), since: self.current_turn_epoch(), stops: self.live_halves().stops() };
+        let news = || News { answer: answer.to_string(), went_wrong: went_wrong.map(String::from), rules: rules.clone(), since: self.current_turn_epoch(), stops: self.live_halves().stops(), voice_requested };
         door.is_some_and(|door| door.send(Comes::News(news())).is_ok())
     }
 
@@ -419,9 +420,10 @@ impl Mouth {
                 let notes = |is_shown, is_being_said| for it in held(&unheard).iter_mut().filter(|it| it.sentence.0 == words) { (it.sentence.1, it.is_being_said) = (is_shown, is_being_said) };
                 // Its words are there before its voice, and stay when they talk over it.
                 notes(is_shown || !state.has_newer_words(&who, epoch), true);
-                let said = crate::socket::dispatch_op(state, "say", &ask, Some(&who), None).unwrap_or_default();
-                // Where nobody can speak, they read it.
-                let is_cut = if said["ok"] == true { said["bytes"] == 0 } else { state.has_newer_words(&who, epoch) };
+                let said = crate::socket::dispatch_speech_reply(state, &ask, &who, true).unwrap_or_default();
+                // A dispatch or a kept part already belongs to the output router. Only repeat
+                // this line when the local playback was interrupted and their words still count.
+                let is_cut = said["cut_before_playback"] == true || said["stale_turn"] == true;
                 if !is_cut { return held(&unheard).retain(|it| it.sentence.0 != words); }
                 is_shown |= said["stale_turn"] != true;
                 notes(is_shown, false);
@@ -438,7 +440,7 @@ impl Mouth {
                 news.since = state.current_turn_epoch();
                 news = match door.send(Comes::News(news)) { Err(SendError(Comes::News(news))) => news, _ => return };
             }
-            state.says_answer(&chat.looks_up(state), words.as_ref().unwrap_or(&news.answer), news.since, &news.rules, is_wanted);
+            state.says_answer(&chat.looks_up(state), words.as_ref().unwrap_or(&news.answer), news.since, &news.rules, is_wanted, news.voice_requested);
         });
     }
 
@@ -447,6 +449,7 @@ impl Mouth {
         self.does(move |state, chat| {
             state.complete_actor_turn_epoch(&chat.key, epoch);
             state.release_actor_user_turn_grant(&chat.key, epoch);
+            state.clear_spoken_turn(&chat.key, epoch);
         });
     }
 }
@@ -1409,7 +1412,7 @@ pub(crate) mod tests {
         }
 
         fn news(&self, answer: &str, went_wrong: Option<&str>) -> News {
-            News { answer: answer.into(), went_wrong: went_wrong.map(String::from), rules: json!({}), since: self.state.current_turn_epoch(), stops: self.state.live_halves().stops() }
+            News { answer: answer.into(), went_wrong: went_wrong.map(String::from), rules: json!({}), since: self.state.current_turn_epoch(), stops: self.state.live_halves().stops(), voice_requested: true }
         }
 
         /// Everything that came before these words, if they came at all.
@@ -1769,7 +1772,7 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
                 thread::sleep(Duration::from_millis(700)); // somebody writes down what they said
                 state.open_user_turn(&bot, false, false);
             });
-            b""
+            br#"{"stopped":true,"rendered_frames":0,"audible":false}"#
         });
         let first = test.state.open_user_turn(std::slice::from_ref(&test.who), false, false);
         test.told("Read it");
@@ -1786,7 +1789,11 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
         let asked = speaks(&test, move |line, before| {
             thread::sleep(Duration::from_millis(400));
             if line == "One onion." && before == 0 { cough(&state.upgrade().unwrap()); }
-            if line == "One onion." && matches!(before, 0 | 2) { b"" } else { b"{}" }
+            if line == "One onion." && matches!(before, 0 | 2) {
+                br#"{"stopped":true,"rendered_frames":0,"audible":false}"#
+            } else {
+                b"{}"
+            }
         });
         let bot = std::slice::from_ref(&test.who);
         test.state.open_user_turn(bot, false, false);
@@ -2108,6 +2115,32 @@ while read -r line; do printf '%s\n' "$line" >> {dir}/heard.log; case "$line" in
         assert!(test.shown("Low Tide."));
         assert!(comes_true(|| !test.has_grant()), "its turn is over");
         assert!(!std::path::Path::new(&test.dir.join("chat.log")).exists(), "they wanted quiet, so nobody else answers");
+    }
+
+    #[test]
+    fn quick_half_answers_out_loud_during_quiet_hours() {
+        let test = half("quiet-hours", "*'Which one'*) says 'Low Tide.'; over;;");
+        std::fs::write(test.dir.join("chimes-schedules.json"), json!({"schedules":[{
+            "enabled":true,"start_hhmm":"00:00","end_hhmm":"00:00",
+            "days":["sun","mon","tue","wed","thu","fri","sat"],"posture":"dnd"
+        }]}).to_string()).unwrap();
+        assert!(test.state.surfaces_party().speech_silence(false).is_some());
+        std::fs::write(test.dir.join("voice-config.json"), json!({"speak_replies":true}).to_string()).unwrap();
+        test.state.device_sync().device_attention_set("phone").unwrap();
+        let (_, phone) = test.state.subscribe_ws_for_surface(Some("phone"));
+        let sink = json!({"sink_id":"phone","surface_id":"phone","capabilities":["speech.text"],
+            "transport":{"kind":"xdive_ws_surface"}});
+        assert_eq!(test.state.device_sync().output_op("sink_register", &sink).0, 200);
+        test.told("Which one do you like?");
+        while let Ok(event) = phone.recv_timeout(Duration::from_secs(3)) {
+            let event: Value = serde_json::from_str(&event).unwrap();
+            if event["type"] == "output:dispatch" {
+                assert_eq!(event["part"]["text"], "Low Tide.");
+                assert_eq!(event["part"]["voice_requested"], true);
+                return;
+            }
+        }
+        panic!("the quick half did not dispatch speech during quiet hours");
     }
 
     #[test]

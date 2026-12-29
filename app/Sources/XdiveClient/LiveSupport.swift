@@ -14,7 +14,20 @@ public final class VoicePlayer {
     var started = false
     public var onLevel: ((Double) -> Void)?
 
-    public init() {}
+    private let targetUID: String?
+    private let skipVirtualCapture: Bool
+
+    public init(targetUID: String? = nil, skipVirtualCapture: Bool = true) {
+        self.targetUID = targetUID
+        self.skipVirtualCapture = skipVirtualCapture
+        engine.attach(node)
+    }
+
+    private func acceptsOutput() -> Bool {
+        let route = OutputDevice.route(engine)
+        let followsDefault = targetUID == nil && route?["is_default"] as? Bool == true
+        return OutputDevice.permits(route, target: targetUID, allowVirtual: followsDefault || !skipVirtualCapture)
+    }
 
     public func play(_ pcm: Data) {
         let n = pcm.count / 2
@@ -25,10 +38,16 @@ public final class VoicePlayer {
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
+        if started && (!engine.isRunning || !acceptsOutput()) { stop() }
         if !started {
-            engine.attach(node)
+            if let targetUID {
+                guard let id = OutputDevice.translate(targetUID),
+                      OutputDevice.currentDevice(engine, bind: id) == id else { return }
+            }
+            guard acceptsOutput() else { return }
             engine.connect(node, to: engine.mainMixerNode, format: format)
             do { try engine.start() } catch { return }
+            guard acceptsOutput() else { engine.stop(); return }
             node.play()
             started = true
         }
@@ -39,6 +58,7 @@ public final class VoicePlayer {
     public func flush() {
         guard started else { return }
         node.stop()
+        guard acceptsOutput(), engine.isRunning else { stop(); return }
         node.play()
     }
 

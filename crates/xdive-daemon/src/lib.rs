@@ -15,6 +15,7 @@ pub mod context_pointer;
 mod cut_off;
 pub mod decision_exec;
 pub mod device_sync;
+pub mod output_router;
 pub mod doctor;
 mod doors;
 pub mod element_store;
@@ -120,6 +121,20 @@ impl DaemonHandle {
             .spawn(move || http_server.run(st_http, sd_http))?;
 
         crate::at_work::start(Arc::clone(&state), Arc::clone(&shutdown))?;
+        let routing = Arc::downgrade(&state);
+        let stopping = Arc::clone(&shutdown);
+        thread::Builder::new().name("xdive-output".into()).spawn(move || {
+            let mut previous_loss = None;
+            while !stopping.load(std::sync::atomic::Ordering::Acquire) {
+                let Some(state) = routing.upgrade() else { break };
+                if let Some(payload) = state.device_sync().poll_output_change(&mut previous_loss) {
+                    state.broadcast_ws(&serde_json::json!({"type":"devices.attention_changed","payload":payload}));
+                }
+                state.resume_waiting_speech();
+                drop(state);
+                thread::sleep(std::time::Duration::from_millis(500));
+            }
+        })?;
         crate::lists::arrive::start(Arc::clone(&state), Arc::clone(&shutdown))?;
         crate::moments::start(&state, Arc::clone(&shutdown))?;
 

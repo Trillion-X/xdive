@@ -885,6 +885,16 @@ pub struct SurfacesPartyStore {
 }
 
 impl SurfacesPartyStore {
+    pub(crate) fn speech_silence(&self, voice_requested: bool) -> Option<(&'static str, &'static str)> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, posture, _, _) = resolve_actor_posture_locked(&guard, OWNER, None);
+        match posture.as_str() {
+            "lock" => Some(("voice_locked", "Replies are silent while xDive is locked")),
+            "dnd" if !voice_requested => Some(("quiet_hours", "Quiet hours or Do Not Disturb are active")),
+            _ => None,
+        }
+    }
+
     pub fn attach_owner(&self, owner: Weak<DaemonState>) {
         let _ = self.owner.set(owner);
     }

@@ -6,6 +6,8 @@
   "endpoints": [
     "GET /v1/audio/voices",
     "GET /v1/audio/playback",
+    "GET /v1/audio/devices",
+    "PUT /v1/audio/route",
     "POST /v1/audio/speech (answers audio/wav or streamed audio/pcm)",
     "POST /v1/audio/speech/stream (chunked non-blocking PCM/WAV stream)",
     "POST /v1/audio/say",

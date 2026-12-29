@@ -10,6 +10,15 @@ import Testing
 
 /// Everything here is offline: no screen capture, no microphone, no posted events.
 @Suite struct ClientTests {
+    @Test func missingVoiceOutputNeverFallsBackToTheDefaultDevice() {
+        let before = OutputDevice.defaultID
+        let player = VoicePlayer(targetUID: "xdive-missing-device", skipVirtualCapture: true)
+        player.play(Data(repeating: 0, count: 480))
+        #expect(!player.started)
+        #expect(OutputDevice.defaultID == before)
+        #expect(!VoicePlayer().started)
+    }
+
     // MARK: Self-test session switches
 
     @Test func sessionsCaptureAndTapByDefaultAndBlankFramesHoldNoPixels() throws {

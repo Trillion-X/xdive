@@ -391,7 +391,7 @@ fn wave_b_ws_session_handshake_hmac_clock_sync_reply_and_protocol_events() {
 }
 
 #[test]
-fn wave_b_potion32m_onnx_turn_router_sub1ms_and_snappy_defaults() {
+fn wave_b_native_turn_router_and_snappy_defaults() {
     let (dir, cfg) = temp_config("potion-router", None);
     let state = DaemonState::new(cfg);
     let roots = vec![repo_root()];
@@ -405,14 +405,21 @@ fn wave_b_potion32m_onnx_turn_router_sub1ms_and_snappy_defaults() {
         profile.vad_min_hangover_ms
     );
 
-    let dec = route_voice_turn(&state, &profile, "Hey xdive fix the Rust build");
-    assert!(dec.fast_spoke, "expected fast_spoke=true on snappy ack_and_deliver: {dec:?}");
-        assert!(work.wake_actors);
+    let mut times = Vec::new();
+    for _ in 0..50 {
+        let work = route_voice_turn(&state, &profile, "Hey xdive fix the Rust build");
+        assert!(work.fast_spoke, "the snappy profile acknowledges the work: {work:?}");
         assert_eq!(work.coalesce_grace_ms, 0);
-
-        let chat = route_voice_turn(&state, Some(p), &profile, "Hey xdive what is 2 plus 2?");
-        assert!(chat.fast_spoke);
+        times.push(work.router_us);
     }
+    times.sort_unstable();
+    assert!(times[times.len() / 2] < 2_000, "native routing median: {times:?}");
+    let chat = route_voice_turn(&state, &profile, "Hey xdive what is 2 plus 2?");
+    assert!(chat.fast_spoke);
+    assert_eq!(chat.action, "answer_now");
+    let quiet = route_voice_turn(&state, &profile, "");
+    assert_eq!(quiet.action, "stay_quiet");
+    assert!(!quiet.fast_spoke && !quiet.wake_actors);
 
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -536,7 +543,9 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
     assert!(saw_say, "expected fast spoken `say` over /v1/session");
     let report = saw_clock_report.expect("expected clock.report telemetry frame");
     eprintln!("[wave-b-e2e] WS clock.report: {}", report["data"]);
-    assert_eq!(report["data"]["fast_spoke"], true);
+    assert_eq!(report["data"]["fast_spoke"], false, "silent synthesis never certifies playback");
+    let attention = state.device_sync().device_attention_get();
+    assert_ne!(attention["reason"], "mic_speech_onset", "synthetic unverified audio cannot move attention");
 
     // 5. Also verify direct text turn (`input.text.append`) hits Splash :8181 + Kokoro :8179 fast!
     let cancel = Arc::new(AtomicBool::new(false));
@@ -560,7 +569,8 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
         "[wave-b-e2e] Direct Splash+Kokoro: llm_ttft_ms={:.1} speaking_ms={:.1} tts_bytes={} reply={:?}",
         outcome.llm_ttft_ms, outcome.speaking_ms, outcome.tts_bytes, outcome.reply_text
     );
-    assert!(outcome.fast_spoke);
+    assert!(!outcome.fast_spoke);
+    assert!(outcome.tts_bytes > 0, "expected synthesized audio");
     assert!(!clauses.is_empty());
 
     handle.stop();

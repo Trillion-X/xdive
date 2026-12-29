@@ -118,6 +118,9 @@ impl DaemonState {
         let is_for_nobody = from.is_none() && modality == "voice" && targets.is_empty() && !said.answered;
         if !is_for_nobody { let _ = self.append_or_update_desk_event(&event); }
         let dispatched = if is_for_nobody { Vec::new() } else if from.is_none() {
+            for target in targets {
+                self.device_sync().drop_older_speech(&self.canonical_epoch_key(target), effective_epoch);
+            }
             self.tell_each(said, targets, effective_epoch)
         } else if targets.is_empty() { Vec::new() } else {
             let among = said.from.and_then(|ai| self.may_know_what_it_says(ai)).unwrap_or_else(|| self.room_keys(targets));
@@ -209,9 +212,23 @@ impl DaemonState {
         }
         let mut dispatched = Vec::new();
         for ((target, key), line) in targets.iter().zip(takers).zip(lines) {
+            // The AI can start answering as soon as it gets the line.
+            let spoken = (said.modality == "voice").then(|| self.canonical_epoch_key(target));
+            let remembered = spoken.as_ref().and_then(|who| {
+                let mut turns = self.spoken_turns.lock().unwrap_or_else(|e| e.into_inner());
+                let previous = turns.get(who).copied();
+                if previous.is_some_and(|epoch| epoch >= origin_epoch) { return None; }
+                turns.insert(who.clone(), origin_epoch);
+                Some((who, previous))
+            });
             let told = self.tell_among_at(&line, std::slice::from_ref(target), said.modality, said.wakes, &keys, said.speaker, origin_epoch);
             if !told.iter().any(is_missed) {
                 self.told_in_room(key, when);
+            } else if let Some((who, previous)) = remembered {
+                let mut turns = self.spoken_turns.lock().unwrap_or_else(|e| e.into_inner());
+                if turns.get(who) == Some(&origin_epoch) {
+                    if let Some(previous) = previous { turns.insert(who.clone(), previous); } else { turns.remove(who); }
+                }
             }
             dispatched.extend(told);
         }
@@ -242,6 +259,7 @@ impl DaemonState {
             return format!("{who} didn't get this yet: xDive can't wake it. It hears it the next time it listens.");
         }
         match told["reason"].as_str() {
+            Some("replies_elsewhere") => format!("{who} can only talk on your Mac, so go back there or ask somebody else."),
             Some("binary_not_found") => format!("{who} didn't get this: its command isn't on this computer."),
             Some("no_command") => format!("{who} didn't get this: it has no command to run."),
             _ => format!("{who} didn't get this: its voice server isn't connected."),

@@ -70,6 +70,10 @@ impl Speaker {
         Self { name: Self::clean_name(name), sure: g.decision == "me" && g.is_me && g.admitted, checked: true }
     }
 
+    pub(super) fn is_verified_owner(&self) -> bool {
+        self.checked && self.sure
+    }
+
     fn clean_name(name: Option<&str>) -> Option<String> {
         let cleaned = name?.replace(['[', ']'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
         let cleaned: String = cleaned.chars().filter(|c| !c.is_control()).take(40).collect();

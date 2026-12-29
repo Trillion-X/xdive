@@ -8,10 +8,12 @@
 //       [--warm <engine ids kept loaded, default kokoro>] [--playback coreaudio|stream|mute] [--mute]
 //
 //   GET  /v1/audio/voices         -> { voices: [{ id, name, engine, paid, default, sex }] }
-//   GET  /v1/audio/playback       -> { backend, held, generation, output_latency_ms, hold_resume }
+//   GET  /v1/audio/devices        -> live HAL inventory, ?fresh=1 forces a refresh
+//   PUT  /v1/audio/route          { target_uid: string | null } -> sticky local selection for future lines
+//   GET  /v1/audio/playback       -> { backend, held, generation, target_uid, output_route, output_latency_ms, hold_resume }
 //   POST /v1/audio/speech         { input, voice?, response_format?: "wav"|"pcm", stream?: bool } -> audio/wav or audio/pcm
 //   POST /v1/audio/speech/stream  { input, voice?, response_format?: "pcm"|"wav" } -> chunked non-blocking audio stream
-//   POST /v1/audio/say            { input, voice? } -> plays via native CoreAudio (or configured backend), returns timing
+//   POST /v1/audio/say            { input, voice?, volume?, while_listening?, target_uid?, user_pinned? } -> playback receipt
 //   POST /v1/audio/ready          { input, voice? } -> makes a line that will be said soon, so its `say` begins at once; answers at once
 //   POST /v1/audio/volume         { volume: 0..1 } -> changes the line playing now; `say` takes { volume } for its own line
 //   POST /v1/audio/hold           pauses active playback at the current frame/sentence (PR #40 V4.1) -> { held: true }
@@ -21,7 +23,9 @@
 // Non-negotiable invariants
 //   1. Voices are rows, never a list here: `--rows` prints a JSON array of { id, label, engine, speaker?, reference?,
 //      reference_text?, lang_code?, speed?, agents }, and only rows whose `agents` is "default" or "offered" are spoken
-//      or listed; exactly one row is "default" and speaks when a request names no voice. Adding a voice is adding a row;
+//      or listed; exactly one row is "default" and speaks when a request names no voice. A person's own voice is a row
+//      with `agents` "asked": it's never listed, and speaks only for a request that says the person asked for it
+//      (`asked: true`), so no AI can be given it and none that still holds its id speaks with it. Adding a voice is adding a row;
 //      the rows are read at start and again in the background when older than ROWS_FRESH_MS, so a changed row speaks
 //      within seconds and no request waits on the store.
 //   2. The speaking itself is the speech tool's own code (`speak.mjs` of tool:generate-speech: sayHere, warmSpeaker and
@@ -39,8 +43,11 @@
 //      with read-only compat fallback to legacy ~/.config/freefall/.
 //   8. Playback (PR #40 V4.1 + V8): native non-blocking CoreAudio / AVFoundation persistent daemon (`coreaudio_player.swift`)
 //      or non-blocking PCM HTTP streaming (`/v1/audio/speech/stream`) by default — never hard-requires blocking `afplay`.
-import { execFile, execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+//   9. A line that has played on a device that may be in somebody's ear never goes on in the room: not when the device goes
+//      away in the middle of a sentence (coreaudio_player.swift), and not with the next sentence (private_uid).
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -203,15 +210,14 @@ export function stripWavHeader(buffer) {
 }
 
 // Native persistent CoreAudio / AVFoundation player daemon (do-work/coreaudio_player.swift).
-function createCoreAudioBridge(cacheDir) {
-  const sourcePath = path.join(HERE, PLAYBACK.coreaudio?.source ?? 'do-work/coreaudio_player.swift');
-  let child = null;
-  let nextId = 1;
-  let outputLatencyMs = null;
-  let outputRoute = null;
-  const pending = new Map();
+export function createCoreAudioBridge(cacheDir, launch = null) {
+  const sourcePath = path.join(HERE, PLAYBACK.coreaudio.source);
+  let child = null, starting = null, nextId = 1, epoch = 0, held = false;
+  let targetUid = null, pendingVolume = null;
+  const empty = () => ({ devices: null, default_uid: null, output_route: null, output_latency_ms: null, revision: 0, fresh: false });
+  let cache = empty();
 
-  function ensureBinary() {
+  async function ensureBinary() {
     if (!existsSync(sourcePath)) {
       throw new Error(`CoreAudio player source missing at ${sourcePath}`);
     }
@@ -220,72 +226,138 @@ function createCoreAudioBridge(cacheDir) {
     const binPath = path.join(cacheDir, binName);
     if (!existsSync(binPath)) {
       mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-      const tmp = `${binPath}.${process.pid}.tmp`;
-      execFileSync('/usr/bin/swiftc', ['-O', sourcePath, '-o', tmp], { timeout: 60_000, stdio: 'pipe' });
-      renameSync(tmp, binPath);
+      const tmp = `${binPath}.${randomUUID()}.tmp`;
+      try {
+        await promisify(execFile)('/usr/bin/swiftc', ['-O', sourcePath, '-o', tmp], { timeout: 60_000 });
+        renameSync(tmp, binPath);
+      } finally { rmSync(tmp, { force: true }); }
     }
     return binPath;
   }
 
-  function ensureChild() {
-    if (child && !child.killed && child.exitCode === null) return child;
-    const binPath = ensureBinary();
-    child = spawn(binPath, [], { stdio: ['pipe', 'pipe', 'ignore'] });
-    const rl = readline.createInterface({ input: child.stdout });
-    rl.on('line', line => {
-      let msg;
-      try { msg = JSON.parse(line); } catch { return; }
-      if (typeof msg.output_latency_ms === 'number') outputLatencyMs = msg.output_latency_ms;
-      if (msg.output_route && typeof msg.output_route === 'object') outputRoute = msg.output_route;
-      if (msg.event === 'done' && pending.has(msg.id)) {
-        const resolve = pending.get(msg.id);
-        pending.delete(msg.id);
-        resolve({ stopped: Boolean(msg.stopped), error: msg.error ?? null });
-      }
-    });
-    child.on('exit', () => {
+  function retire(state, error = 'CoreAudio player exited', errorCode = 'player_unavailable') {
+    if (child === state) {
       child = null;
-      for (const resolve of pending.values()) resolve({ stopped: true });
-      pending.clear();
-    });
-    child.on('error', () => {
-      child = null;
-      for (const resolve of pending.values()) resolve({ stopped: true });
-      pending.clear();
-    });
-    return child;
+      cache = empty();
+    }
+    for (const { op, resolve, timer } of state.pending.values()) {
+      if (timer) clearTimeout(timer);
+      resolve({ stopped: false, interrupted_by: 'error', error, error_code: errorCode, rendered_frames: op === 'play' ? null : 0, output_route: null });
+    }
+    state.pending.clear();
+    if (!state.proc.killed && state.proc.exitCode === null) state.proc.kill();
   }
 
-  function send(cmd) {
-    if (!child || child.killed || child.exitCode !== null || !child.stdin?.writable) return;
-    child.stdin.write(`${JSON.stringify(cmd)}\n`);
+  async function start() {
+    const session = randomUUID();
+    const args = ['--session', session, '--max-rebuilds', String(PLAYBACK.coreaudio.max_rebuilds_per_sentence),
+      '--overlap-ms', String(PLAYBACK.coreaudio.resume_overlap_ms), ...(targetUid === null ? [] : ['--target-uid', targetUid])];
+    const proc = launch ? launch(args) : spawn(await ensureBinary(), args, { stdio: ['pipe', 'pipe', 'ignore'] });
+    const state = { proc, session, pending: new Map(), seq: 0 };
+    child = state;
+    readline.createInterface({ input: proc.stdout }).on('line', line => {
+      if (child !== state) return;
+      let msg;
+      try { msg = JSON.parse(line); } catch { return; }
+      if (msg?.session !== session || msg.v !== PLAYBACK.coreaudio.protocol || !(msg.seq > state.seq)) return;
+      state.seq = msg.seq;
+      for (const key of ['output_latency_ms', 'output_route', 'devices', 'default_uid', 'revision']) {
+        if (Object.hasOwn(msg, key)) cache[key] = msg[key];
+      }
+      if (Object.hasOwn(msg, 'devices')) cache.fresh = Array.isArray(msg.devices);
+      const job = state.pending.get(msg.rid);
+      if (!job || (msg.event !== 'error' && (job.op === 'play'
+        ? msg.event !== 'done' || msg.id !== msg.rid : msg.event !== 'ack'))) return;
+      state.pending.delete(msg.rid);
+      if (job.timer) clearTimeout(job.timer);
+      job.resolve(msg);
+    });
+    proc.once('exit', () => retire(state));
+    for (const stream of [proc, proc.stdin, proc.stdout]) stream.on('error', e => retire(state, e.message));
+    return state;
+  }
+
+  function send(cmd, state = child) {
+    if (!state || state !== child) return;
+    if (!state.proc.stdin.writable) return retire(state);
+    state.proc.stdin.write(JSON.stringify({ v: PLAYBACK.coreaudio.protocol, ...cmd }) + '\n');
+  }
+
+  // A player that says nothing is ended, so it cannot hold up the lines after it. Time spent on hold does not count.
+  function arm(state, rid, ms = state.pending.get(rid).ms) {
+    const job = state.pending.get(rid);
+    clearTimeout(job.timer);
+    job.timer = setTimeout(() => {
+      if (job.op === 'play' && held) return;
+      retire(state, `CoreAudio ${job.op} timed out`, 'player_timeout');
+    }, ms);
+    job.timer.unref?.();
+  }
+  function armPlays(ms) {
+    for (const [rid, job] of child?.pending ?? []) if (job.op === 'play') arm(child, rid, ms);
+  }
+
+  async function request(op, { seconds = 0, ...fields } = {}) {
+    const mine = epoch;
+    if (child && (child.proc.killed || child.proc.exitCode !== null || !child.proc.stdin.writable)) retire(child);
+    const state = child ?? await (starting ??= start().finally(() => { starting = null; }));
+    if (op === 'play' && mine !== epoch) return { stopped: true, interrupted_by: 'user_stop' };
+    if (state !== child) throw new Error('CoreAudio player retired');
+    const rid = nextId++;
+    return new Promise(resolve => {
+      const { play_timeout_ms, command_timeout_ms } = PLAYBACK.coreaudio;
+      state.pending.set(rid, { op, resolve, ms: op === 'play' ? play_timeout_ms + (seconds || 0) * 1000 : command_timeout_ms });
+      arm(state, rid);
+      if (op === 'play') {
+        if (held) send({ op: 'hold' }, state);
+        fields.volume = pendingVolume ?? fields.volume;
+        pendingVolume = null;
+      }
+      send({ op, rid, ...fields, ...(op === 'play' ? { id: rid } : {}) }, state);
+    });
+  }
+
+  function snapshot() {
+    return { ...cache, target_uid: targetUid,
+      bluetooth_output_present: cache.devices?.some(d => d.alive && ['bluetooth', 'bluetooth_le'].includes(d.route_kind)) ?? false };
   }
 
   return {
-    play(file, isHeld, volume) {
-      const proc = ensureChild();
-      const id = nextId++;
-      if (isHeld) send({ op: 'hold' });
-      return new Promise(resolve => {
-        pending.set(id, resolve);
-        if (!proc.stdin?.writable) {
-          pending.delete(id);
-          return resolve({ stopped: true });
-        }
-        proc.stdin.write(`${JSON.stringify({ op: 'play', id, file, volume })}\n`);
-      });
+    snapshot,
+    async listDevices({ fresh = false } = {}) {
+      if (fresh || !cache.fresh) {
+        const result = await request('devices');
+        if (result.error) throw Object.assign(new Error(result.error), { status: 503, code: result.error_code });
+      }
+      return snapshot();
     },
-    setVolume(volume) { send({ op: 'volume', volume }); },
-    hold() { send({ op: 'hold' }); },
-    resume() { send({ op: 'resume' }); },
-    stop() { send({ op: 'stop' }); },
+    async setRoute(uid) {
+      const result = await request('route', { target_uid: uid });
+      if (result.error) throw Object.assign(new Error(result.error), {
+        status: result.error_code === 'target_unavailable' ? 409 : 503, code: result.error_code });
+      targetUid = uid;
+      return snapshot();
+    },
+    play(file, isHeld, volume, whileListening, uid = targetUid, { privateUid = null, seconds = 0, userPinned = false, privateOutput = false } = {}) {
+      held = isHeld;
+      pendingVolume = null;
+      return request('play', { file, volume, while_listening: whileListening, target_uid: uid, private_uid: privateUid, user_pinned: userPinned, private_output: privateOutput, seconds });
+    },
+    setVolume(volume) {
+      if (starting && !child) pendingVolume = volume;
+      send({ op: 'volume', volume });
+    },
+    hold() { held = true; send({ op: 'hold' }); },
+    resume() { held = false; send({ op: 'resume' }); armPlays(); },
+    stop() { epoch++; held = false; send({ op: 'stop' }); armPlays(PLAYBACK.coreaudio.command_timeout_ms); },
     close() {
+      epoch++;
       send({ op: 'quit' });
-      child?.kill();
-      child = null;
+      if (child) retire(child);
+      else starting?.then(state => retire(state), () => {});
     },
-    latencyMs() { return outputLatencyMs; },
-    outputRoute() { return outputRoute; },
+    latencyMs() { return cache.output_latency_ms; },
+    outputRoute() { return cache.output_route; },
   };
 }
 
@@ -302,13 +374,34 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
   let generation = 0;
   let held = false;
   let volume = 1;
+  let whileListening = false;
   let activeTimer = null;
   const holdWaiters = new Set();
+  const stopWaiters = new Set();
   const bridge = backend === 'coreaudio' ? (coreAudio ?? createCoreAudioBridge(cacheDir)) : null;
 
   function wakeHoldWaiters() {
     for (const wake of holdWaiters) wake();
     holdWaiters.clear();
+  }
+
+  function wakeStopWaiters() {
+    for (const wake of stopWaiters) wake();
+    stopWaiters.clear();
+  }
+
+  function waitForStop(mine) {
+    if (mine !== generation) return Promise.resolve({ __stopped: true });
+    let wake = null;
+    const promise = new Promise(resolve => {
+      wake = () => {
+        stopWaiters.delete(wake);
+        resolve({ __stopped: true });
+      };
+      stopWaiters.add(wake);
+    });
+    promise.cancel = () => { if (wake) stopWaiters.delete(wake); };
+    return promise;
   }
 
   function waitWhileHeld(mine) {
@@ -363,14 +456,14 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
     });
   }
 
-  async function playFile(file, seconds, mine) {
+  async function playFile(file, seconds, mine, targetUid, privateUid, userPinned, privateOutput) {
     await waitWhileHeld(mine);
     if (mine !== generation) return { stopped: true };
     if (backend === 'mute' || backend === 'stream') {
       return playSimulated(seconds, mine);
     }
     if (backend === 'coreaudio') {
-      return bridge.play(file, held, volume);
+      return bridge.play(file, held, volume, whileListening, targetUid, { privateUid, seconds, userPinned, privateOutput });
     }
     return { stopped: true };
   }
@@ -381,10 +474,10 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
     return { volume };
   }
 
-  function enqueue(workFn, lineVolume = 1) {
+  function enqueue(workFn, lineVolume = 1, listening = false) {
     const mine = generation;
     const turn = queue.then(() => {
-      if (mine === generation) volume = lineVolume;
+      if (mine === generation) [volume, whileListening] = [lineVolume, listening];
       return workFn(mine);
     });
     queue = turn.catch(() => {});
@@ -415,12 +508,31 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
     activeTimer?.stop();
     bridge?.stop();
     wakeHoldWaiters();
+    wakeStopWaiters();
     return { stopped: true, generation, backend };
   }
 
+  function inventory() {
+    return { backend, fresh: false, revision: 0, default_uid: null, target_uid: null, devices: null,
+      bluetooth_output_present: false, ...bridge?.snapshot?.() };
+  }
+
+  async function listDevices(options) {
+    await bridge?.listDevices(options);
+    return inventory();
+  }
+
+  async function setRoute(uid) {
+    if (uid !== null && !bridge) throw Object.assign(new Error('No local output'), { status: 409, code: 'target_unavailable' });
+    await bridge?.setRoute(uid);
+    return inventory();
+  }
+
   function status() {
+    const { devices, ...route } = inventory();
     return {
-      backend,
+      ...route,
+      devices_count: devices?.length ?? 0,
       held,
       generation,
       volume,
@@ -437,6 +549,8 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
 
   return {
     playFile,
+    listDevices,
+    setRoute,
     enqueue,
     hold,
     resume,
@@ -445,10 +559,169 @@ export function createPlaybackController({ backend = 'mute', cacheDir = os.tmpdi
     status,
     close,
     waitWhileHeld,
+    waitForStop,
     get generation() { return generation; },
     get held() { return held; },
     get backend() { return backend; },
   };
+}
+
+function targetOf(input, fallback) {
+  const hasUid = Object.hasOwn(input ?? {}, 'target_uid');
+  const uid = hasUid ? input.target_uid : fallback;
+  if ((uid !== null && (typeof uid !== 'string' || !uid.trim())) ||
+      (Object.hasOwn(input ?? {}, 'user_pinned') && typeof input.user_pinned !== 'boolean') ||
+      (Object.hasOwn(input ?? {}, 'private_output') && typeof input.private_output !== 'boolean')) {
+    throw Object.assign(new Error('Expected target_uid as a nonempty string or null and user_pinned and private_output as booleans'), { status: 400 });
+  }
+  if (input?.user_pinned === true && (!hasUid || uid === null)) {
+    throw Object.assign(new Error('user_pinned requires an explicit nonempty target_uid'), { status: 400 });
+  }
+  return uid;
+}
+
+export function evaluateLocalAudibility(result, backend, userPinned = false, privateOutput = false) {
+  const no = audible_reason => ({ audible: false, audible_reason });
+  if (backend !== 'coreaudio') return no(backend === 'mute' ? 'backend_mute' : 'stream_only');
+  if (result.error || result.error_code) return no(result.error_code ?? 'playback_error');
+  if (result.stopped || result.interrupted_by) return no(result.interrupted_by ?? 'stopped');
+  const route = result.output_route;
+  if (route?.alive !== true) return no('output_unavailable');
+  if (route.system_muted === true) return no('system_muted');
+  if (route.system_muted !== false) return no('mute_state_unknown');
+  if (typeof result.request_volume === 'number' && !(result.request_volume > 0)) return no('zero_volume');
+  if (result.effective_volume === null || result.effective_volume === undefined) return no('volume_state_unknown');
+  if (!(result.effective_volume > 0)) return no('zero_volume');
+  if (result.partial || !(result.rendered_ratio >= 0.9)) return no('partial_render');
+  if (result.silenced_frames > 0.1 * result.expected_frames) return no('system_muted');
+  if (route.is_virtual && !userPinned && (privateOutput || route.is_default !== true)) return no('virtual_unpinned');
+  return { audible: true, audible_reason: 'rendered' };
+}
+
+class SynthesisBeforePlayback extends Error {
+  constructor(cause) {
+    super(String(cause?.message ?? cause), { cause });
+    this.status = cause?.status ?? 500;
+    this.receipt = { error: this.message, error_code: 'synthesis_failed', rendered_frames: 0, partial: false, audible: false };
+  }
+}
+
+export function sayAloud(playback, makeSound, text, asked, volume, whileListening, input = {}) {
+  const explicitTarget = Object.hasOwn(input ?? {}, 'target_uid');
+  const requestedUid = targetOf(input, playback.status().target_uid);
+  const pinned = input?.user_pinned === true;
+  const privateOutput = input?.private_output === true;
+  return playback.enqueue(async mine => {
+    const started = Date.now();
+    const sticky = playback.status().target_uid;
+    const targetUid = explicitTarget ? requestedUid : sticky;
+    const effectivePinned = pinned || (!privateOutput && !explicitTarget && sticky !== null);
+    const parts = sentences(text);
+    const receipt = {
+      voice: null, seconds: 0, sentences: parts.length, first_sound_after_seconds: null,
+      backend: playback.backend, stopped: false, error: null, error_code: null, interrupted_by: null,
+      expected_frames: 0, rendered_frames: 0, silenced_frames: 0, rendered_seconds: 0, rendered_ratio: 0,
+      route_changed_mid_utterance: false, request_volume: volume, effective_volume: null,
+      output_route: null, output_latency_ms: null, target_uid: targetUid, partial: false,
+    };
+    // Never let an unpinned stale automatic target override an active sticky headset pin.
+    if (sticky !== null && explicitTarget && !pinned && targetUid !== sticky) {
+      receipt.error = 'Sticky output pin active; automatic target refused';
+      receipt.error_code = 'sticky_pin_conflict';
+      return { ...receipt, ...evaluateLocalAudibility(receipt, playback.backend, effectivePinned, privateOutput) };
+    }
+    let next = mine === playback.generation ? makeSound(parts[0], asked) : null;
+    next?.catch(() => {});
+    let failure = null;
+    let unknownVolume = false;
+    let unknownFrames = false;
+    let renderedFrames = 0;
+    let privateUid = null;
+    try {
+      for (let i = 0; next; i++) {
+        const stopRace = playback.waitForStop(mine);
+        let sound;
+        try {
+          sound = await Promise.race([next, stopRace]);
+        } catch (err) {
+          next = null;
+          if (i === 0 && mine === playback.generation) throw new SynthesisBeforePlayback(err);
+          receipt.error = String(err?.message ?? err);
+          receipt.error_code = 'synthesis_failed';
+          receipt.interrupted_by = 'error';
+          receipt.partial = true;
+          break;
+        } finally {
+          stopRace.cancel?.();
+        }
+        if (sound?.__stopped) {
+          const orphan = next;
+          next = null;
+          orphan?.then(s => rmSync(s.out, { force: true }), () => {});
+          break;
+        }
+        next = null;
+        try {
+          if (mine !== playback.generation) break;
+          if (i + 1 < parts.length) {
+            next = makeSound(parts[i + 1], asked);
+            next.catch(() => {});
+          }
+          receipt.first_sound_after_seconds ??= (Date.now() - started) / 1000;
+          receipt.voice ??= sound.voice;
+          receipt.seconds += sound.seconds ?? 0;
+          let result;
+          try {
+            result = await playback.playFile(sound.out, sound.seconds, mine, targetUid, privateUid, effectivePinned, privateOutput);
+          } catch (error) {
+            result = { error: error.message, error_code: 'player_unavailable', interrupted_by: 'error', rendered_frames: 0 };
+          }
+          receipt.expected_frames += result.expected_frames ?? 0;
+          unknownFrames ||= result.rendered_frames === null;
+          renderedFrames += result.rendered_frames ?? 0;
+          receipt.silenced_frames += result.silenced_frames ?? 0;
+          if (result.output_route?.may_be_private) privateUid = result.output_route.device_uid;
+          receipt.rendered_seconds += (result.rendered_duration_ms ?? 0) / 1000;
+          receipt.route_changed_mid_utterance ||= Boolean(result.route_changed_mid_utterance ||
+            (receipt.output_route && result.output_route && receipt.output_route.device_uid !== result.output_route.device_uid));
+          receipt.output_route = result.output_route ?? null;
+          receipt.output_latency_ms = result.output_latency_ms ?? receipt.output_route?.output_latency_ms ?? null;
+          if (result.effective_volume === null || result.effective_volume === undefined) {
+            unknownVolume = true;
+          } else {
+            receipt.effective_volume = Math.min(receipt.effective_volume ?? Infinity, result.effective_volume);
+          }
+          receipt.stopped = Boolean(result.stopped);
+          receipt.error = result.error ?? null;
+          receipt.error_code = result.error_code ?? null;
+          // A refused virtual output interrupted nothing: without a reason here the daemon tries the next output.
+          receipt.interrupted_by = result.interrupted_by ?? (receipt.error && receipt.error_code !== 'virtual_unpinned' ? 'error' : null);
+          const evidence = evaluateLocalAudibility({ ...result, request_volume: volume }, playback.backend, effectivePinned, privateOutput);
+          if (!evidence.audible) failure ??= evidence;
+          if (receipt.stopped || receipt.error || receipt.error_code || receipt.interrupted_by) break;
+        } finally { rmSync(sound.out, { force: true }); }
+      }
+    } finally {
+      // A cancelled line must not block the next generation on synthesis still in flight.
+      next?.then(sound => rmSync(sound.out, { force: true }), () => {}).catch(error => {
+        console.error('Could not remove prefetched audio:', error.message);
+      });
+    }
+    if (mine !== playback.generation) {
+      receipt.stopped = true;
+      receipt.interrupted_by = 'user_stop';
+    }
+    if (unknownVolume && (receipt.effective_volume === null || receipt.effective_volume > 0)) {
+      receipt.effective_volume = null;
+    }
+    receipt.rendered_frames = unknownFrames ? null : renderedFrames;
+    if (unknownFrames) receipt.rendered_ratio = null;
+    else if (receipt.expected_frames) receipt.rendered_ratio = renderedFrames / receipt.expected_frames;
+    receipt.partial = renderedFrames > 0 && (renderedFrames < receipt.expected_frames ||
+      receipt.stopped || Boolean(receipt.error || receipt.error_code || receipt.interrupted_by));
+    const total = evaluateLocalAudibility(receipt, playback.backend, effectivePinned, privateOutput);
+    return { ...receipt, ...(total.audible && failure ? failure : total) };
+  }, volume, whileListening);
 }
 
 let runtimeSettings = null;
@@ -457,6 +730,8 @@ function startServer() {
   // --place: a tool place record ({ place: { at } }) naming the installed tools tree that holds tools/generate-speech;
   // when the record names another tree, this server ends once idle so its keeper starts it on the new one.
   const placeFile = argument('--place');
+  const QUIET_BEFORE_IT_ENDS_MS = Number(argument('--quiet-before-it-ends-ms') || 10 * 60_000);
+  const LOOKS_FOR_A_NEW_PLACE_EVERY_MS = Number(argument('--looks-every-ms') || 60_000);
   const placeAt = () => JSON.parse(readFileSync(placeFile, 'utf8')).place.at;
   const startedAt = placeFile ? placeAt() : null;
   const speechFolder = argument('--speech') || (startedAt && path.join(startedAt, 'tools', 'generate-speech', 'read-data'));
@@ -482,6 +757,7 @@ function startServer() {
     const settings = speakSettings();
     runtimeSettings = settings;
     const OFFERED = new Set(['default', 'offered']);
+    const SPOKEN = new Set([...OFFERED, 'asked']);
 
     function sexOf(row) {
       if (row.sex === 'female' || row.sex === 'male') return row.sex;
@@ -495,7 +771,7 @@ function startServer() {
         if (error) return reject(new Error(`the voice rows could not be read: ${String(stderr).trim().split('\n').pop() || error.message}`));
         try {
           const list = JSON.parse(String(stdout).trim() || '[]')
-            .filter(row => OFFERED.has(row?.agents) && engineFor(row, settings))
+            .filter(row => SPOKEN.has(row?.agents) && engineFor(row, settings))
             .sort((a, b) => (b.agents === 'default') - (a.agents === 'default'));
           rows = { at: Date.now(), list };
           resolve(list);
@@ -519,8 +795,13 @@ function startServer() {
       const defaults = list.filter(row => row.agents === 'default');
       if (defaults.length !== 1) throw Object.assign(new Error(`exactly one voice row must have agents "default"; ${defaults.length} do`), { status: 500 });
       const row = asked ? list.find(item => item.id === asked) : defaults[0];
-      if (!row) throw Object.assign(new Error(`no voice ${asked}; offered: ${list.map(item => item.id).join(', ')}`), { status: 400 });
+      if (!row) throw Object.assign(new Error(`no voice ${asked}; offered: ${list.filter(item => OFFERED.has(item.agents)).map(item => item.id).join(', ')}`), { status: 400 });
       return { row, list };
+    }
+    async function voiceOf(input) {
+      const { row } = await pickVoice(input.voice || null);
+      if (!OFFERED.has(row.agents) && input.asked !== true) throw Object.assign(new Error(`${row.id} is a person's own voice. It speaks only when they asked for it themselves: then send "asked": true`), { status: 400 });
+      return row.id;
     }
 
     let warm = null;
@@ -537,7 +818,10 @@ function startServer() {
       const out = file.replace(/\.wav$/, `-at-${speed}.wav`);
       const filter = tempoStages(speed).map(stage => `atempo=${stage}`).join(',');
       return new Promise((resolve, reject) => execFile('ffmpeg', ['-v', 'error', '-y', '-i', file, '-filter:a', filter, out], { timeout: 120_000 }, (error, _stdout, stderr) => {
-        if (error) return reject(new Error(`the speed change failed: ${String(stderr).trim().split('\n').pop() || error.message}`));
+        if (error) {
+          rmSync(out, { force: true });
+          return reject(new Error(`the speed change failed: ${String(stderr).trim().split('\n').pop() || error.message}`));
+        }
         resolve(out);
       }));
     }
@@ -559,15 +843,24 @@ function startServer() {
       }));
     }
 
-    async function makeSound(text, asked) {
+    async function voiceSpeed(input, voice) {
+      if (input.speed !== undefined) {
+        if (!Number.isFinite(input.speed) || input.speed < 0.25 || input.speed > 3) {
+          throw Object.assign(new Error('Expected speed between 0.25 and 3'), { status: 400 });
+        }
+        return input.speed;
+      }
+      const seat = seatOf(voice)?.name;
+      return speedAt(seat ? seatPath(seat) : 'speech', await voiceSpeedOf(voice));
+    }
+
+    async function makeSound(text, asked, speed) {
       const { row, list } = await pickVoice(asked);
       keepWarm = WARM.has(engineFor(row, settings)?.id);
       const out = path.join(SOUNDS, `line-${process.pid}-${++made}.wav`);
       const reference = row.reference && String(row.reference).startsWith('1f:') ? await referenceFromFiles(row.reference) : null;
       const voices = reference ? list.map(item => (item.id === row.id ? { ...item, reference } : item)) : list;
       const person = { chosen: row.id, voices, speed: null };
-      const seat = seatOf(row.id)?.name ?? null;
-      const speed = speedAt(seat ? seatPath(seat) : 'speech', Number(row.speed) || null);
       const native = nativeFor(speed, settings);
       let answer;
       try {
@@ -593,11 +886,11 @@ function startServer() {
     // The sounds of lines that come next, the newest few, each for one saying.
     const ready = new Map();
     const throwAway = sound => sound.then(made => rmSync(made.out, { force: true }), () => {});
-    function makeReady(text, asked) {
+    function makeReady(text, asked, speed) {
       for (const part of sentences(text)) {
-        const line = JSON.stringify([part, asked]);
+        const line = JSON.stringify([part, asked, speed]);
         if (ready.has(line)) continue;
-        ready.set(line, makeSound(part, asked));
+        ready.set(line, makeSound(part, asked, speed));
         ready.get(line).catch(() => {});
         if (ready.size <= 8) continue;
         const [oldest, sound] = ready.entries().next().value;
@@ -606,55 +899,20 @@ function startServer() {
       }
       return { ok: true };
     }
-    function soundOf(part, asked) {
-      const line = JSON.stringify([part, asked]);
+    function soundOf(part, asked, speed) {
+      const line = JSON.stringify([part, asked, speed]);
       const sound = ready.get(line);
       ready.delete(line);
-      return sound ? sound.catch(() => makeSound(part, asked)) : makeSound(part, asked);
-    }
-
-    function sayAloud(text, asked, volume) {
-      return playback.enqueue(async mine => {
-        if (mine !== playback.generation) return { stopped: true, backend: playback.backend };
-        const started = Date.now();
-        const parts = sentences(text);
-        let first = null;
-        let seconds = 0;
-        let voice = null;
-        let next = soundOf(parts[0], asked);
-        for (let i = 0; i < parts.length && next; i += 1) {
-          const sound = await next;
-          next = i + 1 < parts.length && mine === playback.generation ? soundOf(parts[i + 1], asked) : null;
-          next?.catch(() => {});
-          try {
-            if (mine !== playback.generation) break;
-            first ??= (Date.now() - started) / 1000;
-            voice ??= sound.voice;
-            seconds += sound.seconds ?? 0;
-            await playback.playFile(sound.out, sound.seconds, mine);
-          } finally { rmSync(sound.out, { force: true }); }
-        }
-        if (next) throwAway(next);
-        return {
-          voice,
-          seconds,
-          sentences: parts.length,
-          first_sound_after_seconds: first,
-          stopped: mine !== playback.generation,
-          backend: playback.backend,
-          output_latency_ms: playback.status().output_latency_ms,
-          output_route: playback.status().output_route,
-        };
-      }, volume);
+      return sound ? sound.catch(() => makeSound(part, asked, speed)) : makeSound(part, asked, speed);
     }
 
     // Stream synthesized audio in non-blocking chunks (`pcm` or `wav`) so callers (AVAudioEngine / mic engine)
     // can play directly in-process without any server-side blocking audio subprocess.
-    async function streamSpeech(response, text, asked, format) {
+    async function streamSpeech(response, text, asked, speed, format) {
       if (format !== 'pcm' && format !== 'wav') {
         throw Object.assign(new Error('only response_format pcm or wav is supported'), { status: 400 });
       }
-      const sound = await makeSound(text, asked);
+      const sound = await soundOf(text, asked, speed);
       try {
         const raw = readFileSync(sound.out);
         const extracted = format === 'pcm' ? stripWavHeader(raw) : {
@@ -685,16 +943,18 @@ function startServer() {
     }
 
     let busy = 0;
+    let askedAt = 0;
     if (placeFile) setInterval(() => {
       let now = startedAt;
       try { now = placeAt(); } catch { /* a record being rewritten */ }
-      if (now !== startedAt && busy === 0) {
+      // Loading the voice again takes up to 17 seconds. In the middle of a talk an answer would be missing that long, so it waits for a pause.
+      if (now !== startedAt && busy === 0 && Date.now() - askedAt >= QUIET_BEFORE_IT_ENDS_MS) {
         console.log(`tool place moved to ${now}: ending`);
         playback.close();
         warm?.close();
         process.exit(0);
       }
-    }, 60_000).unref();
+    }, LOOKS_FOR_A_NEW_PLACE_EVERY_MS).unref();
 
     function body(request) {
       return new Promise((resolve, reject) => {
@@ -713,6 +973,7 @@ function startServer() {
       response.end(data);
     };
     const words = input => {
+      askedAt = Date.now();
       const text = String(input?.input ?? '').trim();
       if (!text) throw Object.assign(new Error('`input` holds no words'), { status: 400 });
       return text;
@@ -722,9 +983,21 @@ function startServer() {
       busy += 1;
       response.on('close', () => { busy -= 1; });
       try {
+        // A web page can send requests here too, and the devices' names and addresses are the person's own. A page always
+        // names itself, and one on another name for this Mac shows in Host (xdive-voice/Server.swift has the same rule).
+        if (request.headers.origin !== undefined || !['127.0.0.1', 'localhost'].includes(String(request.headers.host).split(':')[0])) {
+          throw Object.assign(new Error('only programs on this Mac may ask'), { status: 403 });
+        }
         const route = `${request.method} ${request.url}`;
         if (route === 'GET /health') {
           return reply(response, 200, { status: 'ok', backend: playback.backend, held: playback.held, generation: playback.generation });
+        }
+        const url = new URL(request.url, 'http://localhost');
+        if (request.method === 'GET' && url.pathname === '/v1/audio/devices') {
+          return reply(response, 200, await playback.listDevices({ fresh: url.searchParams.get('fresh') === '1' }));
+        }
+        if (route === 'PUT /v1/audio/route') {
+          return reply(response, 200, await playback.setRoute(targetOf(await body(request))));
         }
         if (route === 'GET /v1/audio/playback') {
           return reply(response, 200, playback.status());
@@ -772,7 +1045,7 @@ function startServer() {
         }
         if (route === 'GET /v1/audio/voices') {
           const list = await currentRows();
-          return reply(response, 200, { voices: list.map(row => ({ id: row.id, name: row.label, engine: engineFor(row, settings).id, paid: false, default: row.agents === 'default', sex: sexOf(row) })) });
+          return reply(response, 200, { voices: list.filter(row => OFFERED.has(row.agents)).map(row => ({ id: row.id, name: row.label, engine: engineFor(row, settings).id, paid: false, default: row.agents === 'default', sex: sexOf(row) })) });
         }
         if (route === 'POST /v1/audio/volume') return reply(response, 200, playback.setVolume((await body(request)).volume ?? NaN));
         if (route === 'POST /v1/audio/hold') return reply(response, 200, playback.hold());
@@ -780,27 +1053,33 @@ function startServer() {
         if (route === 'POST /v1/audio/stop') return reply(response, 200, playback.stop());
         if (route === 'POST /v1/audio/say') {
           const input = await body(request);
-          return reply(response, 200, await sayAloud(words(input), input.voice || null, volumeOf(input.volume)));
+          const voice = await voiceOf(input);
+          const speed = await voiceSpeed(input, voice);
+          return reply(response, 200, await sayAloud(playback, (part, asked) => soundOf(part, asked, speed),
+            words(input), voice, volumeOf(input.volume), input.while_listening === true, input));
         }
         if (route === 'POST /v1/audio/ready') {
           const input = await body(request);
           const line = words(input);
-          await pickVoice(input.voice || null);
-          return reply(response, 200, makeReady(line, input.voice || null));
+          const voice = await voiceOf(input);
+          return reply(response, 200, makeReady(line, voice, await voiceSpeed(input, voice)));
         }
         if (route === 'POST /v1/audio/speech/stream') {
           const input = await body(request);
           const format = String(input.response_format || PLAYBACK.stream?.default_format || 'pcm').toLowerCase();
-          return await streamSpeech(response, words(input), input.voice || null, format);
+          const voice = await voiceOf(input);
+          return await streamSpeech(response, words(input), voice, await voiceSpeed(input, voice), format);
         }
         if (route === 'POST /v1/audio/speech') {
           const input = await body(request);
           const format = String(input.response_format || 'wav').toLowerCase();
           if (input.stream === true || format === 'pcm') {
-            return await streamSpeech(response, words(input), input.voice || null, format);
+            const voice = await voiceOf(input);
+            return await streamSpeech(response, words(input), voice, await voiceSpeed(input, voice), format);
           }
           if (format !== 'wav') throw Object.assign(new Error('only response_format wav or pcm is made'), { status: 400 });
-          const sound = await makeSound(words(input), input.voice || null);
+          const voice = await voiceOf(input);
+          const sound = await soundOf(words(input), voice, await voiceSpeed(input, voice));
           try {
             const data = readFileSync(sound.out);
             response.writeHead(200, {
@@ -814,7 +1093,8 @@ function startServer() {
         }
         reply(response, 404, { error: 'not found' });
       } catch (error) {
-        reply(response, error.status ?? 500, { error: String(error?.message ?? error) });
+        if (error instanceof SynthesisBeforePlayback) return reply(response, error.status, error.receipt);
+        reply(response, error.status ?? 500, { error: String(error?.message ?? error), error_code: error.code });
       }
     });
 
@@ -825,7 +1105,8 @@ function startServer() {
       async () => {
         const warmed = Date.now();
         try {
-          const sound = await makeSound('Ready.', null);
+          const voice = await voiceOf({});
+          const sound = await makeSound('Ready.', voice, await voiceSpeed({}, voice));
           rmSync(sound.out, { force: true });
           console.log(`voice-local ready on 127.0.0.1:${port} (playback=${playback.backend}), default voice loaded in ${((Date.now() - warmed) / 1000).toFixed(1)} s`);
         } catch (error) {

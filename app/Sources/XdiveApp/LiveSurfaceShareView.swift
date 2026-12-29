@@ -1645,6 +1645,11 @@ struct LiveSurfaceShareView: View {
                 )
                 .frame(width: 224)
             }
+            if let problem = state.attentionProblem { noteText(problem, isProblem: true) }
+            else if state.remotePlayerSelected { noteText("If this device disconnects, replies return to this Mac after 10 seconds or when you use it. Private replies wait for you.") }
+            else if state.activeAttentionDevice != "mac" {
+                noteText("Your \(state.activeAttentionDevice) isn’t ready for audio. Replies still play on this Mac. Private replies stay private.")
+            }
         }
     }
 

@@ -65,7 +65,13 @@ test('say answers when the line has been heard, and lines keep their order', { s
   const first = post('/v1/audio/say', { input: LINE, volume: 0.5 }).then((r) => { heard.push('first'); return r; });
   await wait(50);
   const second = post('/v1/audio/say', { input: 'Second.' }).then(() => heard.push('second'));
-  assert.deepEqual(JSON.parse((await first).data), { voice: 'record:voice:kokoro-af_heart', stopped: false });
+  const receipt = JSON.parse((await first).data);
+  assert.equal(receipt.voice, 'record:voice:kokoro-af_heart');
+  assert.equal(receipt.stopped, false);
+  assert.equal(receipt.backend, 'mute');
+  assert.equal(receipt.audible, false);
+  assert.equal(receipt.rendered_frames, 0);
+  assert.ok(receipt.expected_frames > 0);
   const took = Date.now() - start;
   assert.ok(took > long && took < long + 4000, `${took} ms for a line of ${long} ms`);
   await second;

@@ -137,7 +137,8 @@ pub fn execute_turn(
     cancel_flag.store(false, Ordering::Release);
 
     let trimmed_user_text = decision.text.trim();
-    let modality = if speaker.is_some() { "voice" } else { "text" };
+    let voice_requested = speaker.is_some();
+    let modality = if voice_requested { "voice" } else { "text" };
     let (mut actors_woken, itself) = who_has_it(state, decision, capture_mode);
     let current = || !cancel_flag.load(Ordering::Acquire) && state.voice_runtime().turns.load(Ordering::Acquire) == my_gen;
     let itself = itself && !trimmed_user_text.is_empty();
@@ -194,17 +195,22 @@ pub fn execute_turn(
         if let Some(opened) = &opened {
             state.prune_inactive_turn_targets(opened, &handed);
         }
-        if itself && handed["delivered"] != true {
-            problem = Some(super::thinks_with::problem("missing"));
+        if handed["delivered"] != true {
+            let elsewhere = voice_requested && state.device_sync().replies_play_on().is_some();
+            problem = handed["error"].as_str().filter(|_| elsewhere)
+                .map(|words| super::thinks_with::Problem { cause: "delivery", words: words.to_owned() })
+                .or_else(|| itself.then(|| super::thinks_with::problem("missing")));
         }
     }
 
     if let Some(why) = problem {
-        let aloud = show_reply(state, "xdive", "xdive", &why.words, Some(why.cause)) && current();
+        let aloud = show_reply(state, "xdive", "xdive", &why.words, Some(why.cause), voice_requested) && current();
         let (fast_spoke, speaking_ms, tts_bytes) = if aloud {
             on_clause(&why.words);
-            let spoken = state.say_aloud(&why.words, None, None, _synthesize_only_tts);
-            (spoken.ok, spoken.ms, spoken.bytes)
+            let spoken = state.say_reply_if(&why.words, None, None, _synthesize_only_tts, voice_requested, turn_epoch, &current);
+            let audible = !_synthesize_only_tts && crate::voice::delivery_receipt::evaluate_audibility(
+                &spoken.audio, &state.device_sync().output_policy().audibility_gate).0;
+            (audible, spoken.ms, spoken.bytes)
         } else {
             (false, 0.0, 0)
         };
@@ -241,18 +247,41 @@ pub fn execute_turn(
 
 /// The desk event feeds both chat and NoticeFeed, including quiet repeats.
 /// Record it before attempting speech, which can itself fail.
-pub(crate) fn show_reply(state: &DaemonState, id: &str, name: &str, words: &str, cause: Option<&'static str>) -> bool {
-    if let Some(why) = cause {
-        eprintln!("[voice] no_answer cause={why}");
-    }
+pub(crate) fn show_reply(state: &DaemonState, id: &str, name: &str, words: &str, cause: Option<&'static str>, voice_requested: bool) -> bool {
+    let audience = state.device_sync().output_plan(&Value::Null).desk_audience;
+    show_reply_to(state, id, name, words, cause, &audience);
+    reply_can_speak(state, Some(id), cause, voice_requested)
+}
+
+pub(crate) fn show_reply_to(state: &DaemonState, id: &str, name: &str, words: &str,
+    cause: Option<&'static str>, audience: &crate::output_router::DeskAudience) {
     let event = json!({
+        "id": crate::output_router::next_line_id(),
         "actor_id": id, "actor_name": name, "speaker_id": id, "speaker_name": name,
         "mine": false, "modality": "voice", "text": words, "partial": false,
         "opens": cause.and_then(super::thinks_with::page),
     });
-    let _ = state.append_or_update_desk_event(event.as_object().unwrap());
+    match audience {
+        crate::output_router::DeskAudience::Everyone => { let _ = state.append_or_update_desk_event(event.as_object().unwrap()); }
+        crate::output_router::DeskAudience::Surface(surface) => {
+            state.send_ws_to_surface(surface, &json!({"type":state.device_sync().output_policy().visual_fallback.event,"event":event}));
+        }
+        crate::output_router::DeskAudience::Suppressed => {}
+    }
+}
+
+fn reply_can_speak(state: &DaemonState, actor: Option<&str>, cause: Option<&'static str>, voice_requested: bool) -> bool {
+    if let Some(why) = cause {
+        eprintln!("[voice] no_answer cause={why}");
+    }
     let voice = state.voice_runtime();
-    voice.speaks_replies() && cause.is_none_or(|why| voice.first_reminder(why, Instant::now()))
+    let silence = state.surfaces_party().speech_silence(voice_requested)
+        .or_else(|| state.is_actor_muted(actor).then_some(("actor_muted", "This voice is muted")))
+        .or_else(|| (!voice.speaks_replies()).then_some(("speak_replies_off", "Speak replies is off in xDive's voice settings")));
+    if voice_requested && silence.is_some() {
+        state.explain_speech_silence(silence);
+    }
+    silence.is_none() && cause.is_none_or(|why| why == "delivery" || voice.first_reminder(why, Instant::now()))
 }
 
 /// Strips hidden `<think>...</think>` blocks and markdown formatting so TTS speaks clean prose.
@@ -617,6 +646,54 @@ mod tests {
         let desk = Desk::new(Some("gone:model"), makers);
         desk.gets_reason("gone");
         assert!(asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn muted_peer_still_has_text_but_never_triggers_a_spoken_clause() {
+        let dir = std::env::temp_dir().join(format!("xdive-fast-mute-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("voice-config.json"), r#"{"speak_replies":true}"#).unwrap();
+        let state = DaemonState::new(crate::state::DaemonConfig {
+            auto_approve_rules_path: dir.join("rules.json"), enable_native_engines: false, ..Default::default()
+        });
+        assert!(show_reply(&state, "a", "A", "first", None, false));
+        state.set_actor_muted("a", true);
+        assert!(!show_reply(&state, "a", "A", "still visible", None, false));
+        assert!(show_reply(&state, "b", "B", "other", None, false));
+        assert!(state.list_desk_events(None, None).to_string().contains("still visible"));
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn quiet_hours_allow_voice_requests_and_lock_explains_silence_once() {
+        let dir = std::env::temp_dir().join(format!("xdive-fast-quiet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("voice-config.json"), r#"{"speak_replies":true}"#).unwrap();
+        let state = DaemonState::new(crate::state::DaemonConfig {
+            auto_approve_rules_path: dir.join("rules.json"), enable_native_engines: false, ..Default::default()
+        });
+        let (_, app) = state.subscribe_ws();
+        let (_, other) = state.subscribe_ws_for_surface(Some("other"));
+        let posture = |posture| std::fs::write(dir.join("chimes-schedules.json"), json!({"schedules":[{
+            "enabled":true, "start_hhmm":"00:00", "end_hhmm":"00:00",
+            "days":["sun","mon","tue","wed","thu","fri","sat"], "posture":posture
+        }]}).to_string()).unwrap();
+
+        posture("dnd");
+        assert!(!reply_can_speak(&state, None, None, false));
+        assert!(reply_can_speak(&state, None, None, true));
+        assert!(app.try_recv().is_err());
+
+        posture("lock");
+        assert!(!reply_can_speak(&state, None, None, false));
+        for _ in 0..2 {
+            assert!(!reply_can_speak(&state, None, None, true));
+        }
+        let notice: Value = serde_json::from_str(&app.try_recv().unwrap()).unwrap();
+        assert_eq!(notice["message"], "Replies are silent while xDive is locked");
+        assert!(app.try_recv().is_err() && other.try_recv().is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

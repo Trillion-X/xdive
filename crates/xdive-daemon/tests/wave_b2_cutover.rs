@@ -40,11 +40,12 @@ fn temp_dir(label: &str) -> PathBuf {
 const OWNER_TOKEN: &str = "wave-b2-owner-token-0123456789abcdef";
 
 fn start_daemon(dir: &Path) -> DaemonHandle {
-    start_daemon_at(dir, dir.join("control.sock"))
+    start_daemon_at(dir, dir.join("control.sock"), DaemonConfig::default().listener_ttl_s)
 }
 
-fn start_daemon_at(dir: &Path, socket_path: PathBuf) -> DaemonHandle {
+fn start_daemon_at(dir: &Path, socket_path: PathBuf, listener_ttl_s: f64) -> DaemonHandle {
     let mut cfg = DaemonConfig::default();
+    cfg.listener_ttl_s = listener_ttl_s;
     cfg.owner_token = Some(OWNER_TOKEN.to_string());
     cfg.socket_path = socket_path;
     cfg.http_host = "127.0.0.1".to_string();
@@ -1205,7 +1206,9 @@ fn an_ai_of_a_chat_that_runs_already_comes_by_a_command_and_stays() {
     let own = dir.join(".xdive");
     fs::create_dir_all(&own).unwrap();
     let voice_is_gone = a_voice(&own);
-    let mut handle = start_daemon_at(&own, own.join("control-8765.sock"));
+    // Expire recent activity before the first 2.5s check. Otherwise the 600s default
+    // both hides a dropped connection and outlasts the 20s deadline after the shell exits.
+    let mut handle = start_daemon_at(&own, own.join("control-8765.sock"), 1.0);
     let sock = handle.socket_path().to_path_buf();
     let xdive = env!("CARGO_BIN_EXE_xdive-daemon");
 
@@ -1232,7 +1235,7 @@ fn an_ai_of_a_chat_that_runs_already_comes_by_a_command_and_stays() {
 
     let hi = runs(&format!("{xdive} say 'Hi there'"));
     let name = hi.split("You are ").nth(1).and_then(|rest| rest.split(" here.").next()).unwrap_or_else(|| panic!("{hi}")).to_string();
-    assert_eq!(hi, format!("They heard you, and your words are on their screen. You are {name} here.\nTo show, click or ask something on their screen: {xdive} tools\nexit 0\n"));
+    assert_eq!(hi, format!("Sent to the voice server (playback could not be verified on this server; do not repeat unless asked). You are {name} here.\nTo show, click or ask something on their screen: {xdive} tools\nexit 0\n"));
 
     // The command is over, and the AI is here.
     thread::sleep(Duration::from_millis(2500));
@@ -1243,7 +1246,9 @@ fn an_ai_of_a_chat_that_runs_already_comes_by_a_command_and_stays() {
     assert_eq!(steer["value"]["target_count"], 1, "{steer}");
     voice_is_gone.store(true, Ordering::Release);
     let answer = runs(&format!("{xdive} say 'How are you?' --wait_s 20"));
-    assert!(answer.starts_with(&format!("Your words are on their screen. Nobody heard them. Test gave no sound. You are {name} here.\nThey say: Hi yourself")), "{answer}");
+    assert!(answer.starts_with(&format!("Test gave no sound. Saved for the next time a device wakes. You are {name} here.\nThey say: Hi yourself")), "{answer}");
+
+    assert!(!answer.contains("so that they hear it here"), "{answer}");
 
     // With the tools of its next start it is no second AI.
     let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2024-11-05", "clientInfo": { "name": "codex-mcp-client" }, "capabilities": {} } });

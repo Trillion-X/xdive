@@ -792,10 +792,16 @@ final class AppState: ObservableObject {
 
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
     /// default), never muted, and never in a quiet session.
-    var liveVoice: Bool { voiceOn && !quietSessions && !voiceMuted && voiceVolume > 0.001 }
+    var liveVoice: Bool {
+        voiceOn && !quietSessions && !voiceMuted && voiceVolume > 0.001 && !remotePlayerSelected
+            && !isBehindTheLock
+    }
 
     /// The running session hears of the new settings.
-    func speechChanged() { session?.speakLive = liveVoice }
+    func speechChanged() {
+        session?.speakLive = voiceOn && !quietSessions
+        if !liveVoice { session?.silenceLiveOutput() }
+    }
 
     static let testReplyText = "Hi, I'm xdive. Hold the talk keys and tell me what to do."
 
@@ -1065,7 +1071,31 @@ final class AppState: ObservableObject {
     var coordinatorDecisionPollTask: Task<Void, Never>?
 
     @Published var activeAttentionDevice = "mac"
+    @Published private(set) var remotePlayerSelected = false
     @Published var activeAttentionSeq = 0
+    @Published var attentionProblem: String?
+
+    /// The daemon reports rendering separately from dispatch. This records no transcript.
+    struct VoiceDelivery: Decodable {
+        struct Audio: Decodable {
+            struct Route: Decodable {
+                let device_uid: String?
+                let device_name: String?
+                let is_virtual: Bool?
+            }
+            let output_route: Route?
+            let partial: Bool
+            let rendered_frames: UInt64
+            let expected_frames: UInt64
+            let error_code: String?
+        }
+        let state: String
+        let audible: Bool
+        let confidence: String
+        let reason: String?
+        let audio: Audio
+    }
+    @Published private(set) var lastVoiceDelivery: (id: String, receipt: VoiceDelivery)?
 
     /// Shown when only the owner can speak and the voice was not theirs.
     @Published var voiceGateNotice: String?
@@ -1355,6 +1385,7 @@ final class AppState: ObservableObject {
             lockEndedLive = false
             return microphoneMayWorkAgain()
         }
+        MainActor.assumeIsolated { NoticeFeed.shared.hidePrivateReplies() }
         stopProfileRecording.send()
         if isHeardInRoom { MainActor.assumeIsolated { surfaceShare.stopTalking() } }
         MainActor.assumeIsolated { ActorHoverGlanceCard.stopHearing() }
@@ -2257,12 +2288,13 @@ final class AppState: ObservableObject {
         overlay.setVisibleToCapture(letModelSeeXdive)
         cfg.drawingsVisible = drawingsVisible
         overlay.screenLayer.setVisibleToModel(drawingsVisible)
-        cfg.speakLive = liveVoice
+        cfg.speakLive = voiceOn
         cfg.endOnSilenceMs = talkMode.end_on_silence_ms
         cfg.addressedOnly = talkMode.addressed_only == true
         cfg.vqeBackend = mic.vqeBackend
         if quietSessions { cfg = Self.withoutCapture(cfg) }
         let s = ClientSession(config: cfg, overlay: overlay)
+        s.liveOutputAllowed = { [weak self] in self?.liveVoice == true }
         wire(s)
         status = .connecting
         session = s
@@ -2977,6 +3009,17 @@ final class AppState: ObservableObject {
             triggerSoundCue(.dropArrived, forActorID: payload["from_actor_id"] as? String)
             Task { @MainActor in await refreshDropsInbox() }
 
+        case "devices.attention_changed":
+            guard let change = payload["payload"] as? [String: Any] else { return }
+            MainActor.assumeIsolated { applyAttention(change) }
+
+        case "private_replies_changed":
+            Task { @MainActor [weak self] in await self?.refreshPrivateReplies() }
+
+        case "sink:notice":
+            guard let words = payload["message"] as? String else { return }
+            MainActor.assumeIsolated { NoticeFeed.shared.voiceProblem(words) }
+
         case "voice:problem":
             guard let words = payload["message"] as? String else { return }
             peerDispatchError = words
@@ -2987,6 +3030,13 @@ final class AppState: ObservableObject {
                 }
                 NoticeFeed.shared.voiceProblem(words)
             }
+
+        case "desk:event_receipt":
+            guard let id = payload["id"] as? String, !id.isEmpty,
+                  let receipt = payload["receipt"] as? [String: Any],
+                  let data = try? JSONSerialization.data(withJSONObject: receipt),
+                  let value = try? JSONDecoder().decode(VoiceDelivery.self, from: data) else { return }
+            lastVoiceDelivery = (id, value)
 
         case "desk:event":
             let ev = (payload["event"] as? [String: Any]) ?? payload
@@ -3149,6 +3199,10 @@ final class AppState: ObservableObject {
         daemonActivityWSTask = wsTask
         wsTask.resume()
         receiveNextDaemonActivityFrame(wsTask)
+        Task { @MainActor [weak self] in
+            await self?.refreshPrivateReplies()
+            _ = await self?.refreshDeviceAttention()
+        }
     }
 
     private func stopDaemonActivityWebSocket() {
@@ -5532,16 +5586,112 @@ final class AppState: ObservableObject {
     @MainActor
     @discardableResult
     func refreshDeviceAttention() async -> String {
-        guard let reply = try? await controlSocketSend(controlSocketPath, ["op": "device_attention_get"], 4.0) else {
+        let revision = attentionRevision
+        guard let reply = try? await controlSocketSend(controlSocketPath, ["op": "device_attention_get"], 4.0),
+              revision == attentionRevision else {
             return activeAttentionDevice
         }
-        if let holder = reply["holder"] as? String, !holder.isEmpty {
-            activeAttentionDevice = holder
-        }
-        if let seq = (reply["seq"] as? NSNumber)?.intValue {
-            activeAttentionSeq = seq
-        }
+        applyAttention(reply)
+        await checkAttentionOutput()
         return activeAttentionDevice
+    }
+
+    @MainActor private var inputAfterLoss: Task<Void, Never>?
+    @MainActor private var attentionRevision = 0
+    @MainActor private var privateReplyRead = 0
+    @MainActor private func refreshPrivateReplies() async {
+        privateReplyRead += 1
+        let read = privateReplyRead
+        guard let result = try? await controlSocketSend(controlSocketPath, ["op": "private_replies", "action": "list"], 4.0),
+              read == privateReplyRead, let replies = result["replies"] as? [[String: String]] else { return }
+        NoticeFeed.shared.privateReplies(replies)
+    }
+
+    @MainActor func privateReply(_ id: String, action: String) async {
+        guard !isBehindTheLock, ["read", "play", "discard"].contains(action) else { return }
+        if action == "read" {
+            if let result = try? await controlSocketSend(controlSocketPath, ["op": "private_replies", "action": action, "id": id], 4.0),
+               !isBehindTheLock, result["ok"] as? Bool == true, let text = result["text"] as? String {
+                NoticeFeed.shared.showPrivateReply(id, text: text)
+            } else if !isBehindTheLock {
+                NoticeFeed.shared.voiceProblem("Couldn’t open this private reply.")
+                await refreshPrivateReplies()
+            }
+            return
+        }
+        if action == "play" {
+            let locked = partyPresence.effectiveMode == "lock"
+                || chimesAndSchedules.schedules.contains { $0.posture.lowercased() == "lock" && $0.isActive(at: Date(), calendar: .current) }
+            if locked {
+                NoticeFeed.shared.voiceProblem("Unlock xDive to hear your reply.")
+                return
+            }
+            if voiceMuted || voiceVolume <= 0.001 || quietSessions {
+                NoticeFeed.shared.voiceProblem("Your reply is waiting. Turn sound on before you play it.")
+                return
+            }
+        }
+        let result = try? await controlSocketSend(controlSocketPath, ["op": "private_replies", "action": action, "id": id], 120.0)
+        if result?["ok"] as? Bool != true {
+            NoticeFeed.shared.voiceProblem(result?["waiting"] as? Bool == true
+                ? "Your reply is waiting. Check the Mac’s sound output and try again."
+                : "Couldn’t confirm what happened to this private reply.")
+        }
+        await refreshPrivateReplies()
+    }
+
+    /// A slower settings refresh cannot undo a newer handoff from this Mac or another device.
+    @MainActor private func applyAttention(_ reply: [String: Any]) {
+        guard reply["ok"] as? Bool == true, let seq = (reply["seq"] as? NSNumber)?.intValue,
+              seq >= activeAttentionSeq else { return }
+        let holder = reply["holder"] as? String ?? "mac"
+        guard !holder.isEmpty else { return }
+        let alreadyPaired = activeAttentionDevice == holder && seq == activeAttentionSeq && remotePlayerSelected
+        attentionRevision += 1
+        activeAttentionSeq = seq
+        activeAttentionDevice = holder
+        // Registration may arrive while the selection is in flight. An earlier
+        // response for the same selection must not undo that handoff.
+        let local = reply["ordinary_fallback_to_mac"] as? Bool == true
+        remotePlayerSelected = holder != "mac" && !local && (alreadyPaired || reply["has_player"] as? Bool == true)
+        attentionProblem = nil
+        speechChanged()
+        inputAfterLoss?.cancel()
+        inputAfterLoss = nil
+        guard remotePlayerSelected, reply["player_connected"] as? Bool == false,
+              let lost = (reply["away_since_ms"] as? NSNumber)?.doubleValue else { return }
+        // Read elapsed time only. No event contents, global monitors or microphone activation.
+        inputAfterLoss = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, !isBehindTheLock, remotePlayerSelected, activeAttentionSeq == seq else { return }
+                let elapsed = Date().timeIntervalSince1970 - lost / 1000
+                let used = [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel].contains {
+                    CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < elapsed
+                }
+                if used {
+                    if let update = try? await controlSocketSend(controlSocketPath, ["op": "mac_input", "seq": seq], 4.0),
+                       !Task.isCancelled { applyAttention(update) }
+                    return
+                }
+                if elapsed > 11 { return }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+    }
+
+    /// An accepted handoff is a preference. The selected device may have no active audio lease.
+    @MainActor private func checkAttentionOutput() async {
+        let device = activeAttentionDevice, seq = activeAttentionSeq
+        guard remotePlayerSelected else { return }
+        let reply = try? await controlSocketSend(controlSocketPath, ["op": "output_plan"], 4.0)
+        guard device == activeAttentionDevice, seq == activeAttentionSeq, remotePlayerSelected else { return }
+        guard let plan = reply?["plan"] as? [String: Any], plan["attention_seq"] as? Int == seq,
+              let candidates = plan["candidates"] as? [[String: Any]],
+              let sink = candidates.first?["sink"] as? [String: Any], sink["surface_id"] as? String == device else {
+            attentionProblem = "Your \(device) is disconnected. Ordinary replies return to this Mac after 10 seconds or when you use it."
+            return
+        }
+        attentionProblem = nil
     }
 
     /// Hands continuity attention to `"mac"`, `"phone"`, or `"watch"` (`device_attention_set`).
@@ -5555,14 +5705,13 @@ final class AppState: ObservableObject {
             "surface_id": trimmed,
         ]
         guard let reply = try? await controlSocketSend(controlSocketPath, req, 4.0),
-              (reply["ok"] as? Bool) != false else {
+              reply["ok"] as? Bool == true, reply["holder"] as? String == trimmed, reply["seq"] is NSNumber else {
+            attentionProblem = "Couldn't switch devices. Check the connection and try again."
             return false
         }
-        activeAttentionDevice = (reply["holder"] as? String) ?? trimmed
-        if let seq = (reply["seq"] as? NSNumber)?.intValue {
-            activeAttentionSeq = seq
-        }
-        return true
+        applyAttention(reply)
+        await checkAttentionOutput()
+        return activeAttentionDevice == trimmed
     }
 
     /// Connects live Vision eye/blink/hand events and AirPods silent-speech matches into `AppState` dispatch.

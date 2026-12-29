@@ -9,11 +9,13 @@ configured in `read-data/playback.json`) or non-blocking chunked PCM streaming (
 in-process mic-engine playback — never hard-requiring blocking `/usr/bin/afplay`.
 
 - `GET /v1/audio/voices` answers `{"voices": [{"id", "name", "engine", "paid", "default", "sex"}]}`: the voices offered to agents whose engine runs here, the default first.
-- `GET /v1/audio/playback` answers `{"backend", "held", "generation", "output_latency_ms", "hold_resume"}`.
+- `GET /v1/audio/playback` answers `{"backend", "held", "generation", "target_uid", "output_route", "output_latency_ms", "hold_resume"}`.
+- `GET /v1/audio/devices` answers the outputs macOS has now, each with `device_uid`, `alive`, `system_muted`, `system_volume` (`null` when macOS doesn't say), `is_virtual` and `may_be_private`.
+- `PUT /v1/audio/route` with `{"target_uid": "..." | null}` picks the output for every line from now on, `null` follows the Mac. The Mac's own setting is never changed.
 - `POST /v1/audio/speech` with `{"input", "voice"?, "response_format"?: "wav"|"pcm", "stream"?: bool}` answers `audio/wav` or streamed `audio/pcm` (OpenAI request shape; `X-Voice` names the voice used).
 - `POST /v1/audio/speech/stream` with `{"input", "voice"?, "response_format"?: "pcm"|"wav"}` streams non-blocking audio chunks directly to the caller.
-- `POST /v1/audio/say` with `{"input", "voice"?}` plays the line on this Mac after every line asked before it, then answers `{"voice", "seconds", "sentences", "first_sound_after_seconds", "stopped", "backend", "output_latency_ms"}`.
-- `POST /v1/audio/ready` with the same line makes its sound and answers at once. The next `say` of that line begins without a wait. It keeps the newest eight, each for one saying.
+- `POST /v1/audio/say` with `{"input", "voice"?, "speed"?, "volume"?, "while_listening"?, "target_uid"?, "user_pinned"?, "private_output"?}` plays the line on this Mac after every line asked before it, then answers `{"voice", "seconds", "sentences", "first_sound_after_seconds", "stopped", "backend", "output_latency_ms"}` and what became of it: `audible` with its `audible_reason`, `expected_frames`, `rendered_frames`, `silenced_frames`, `output_route`, `route_changed_mid_utterance`, `interrupted_by` and `error_code`. Ordinary speech follows the macOS default, including a virtual device. A private line can use a virtual device only with that exact output pinned. A line that has played on a device that may be in somebody's ear ends with `private_output_lost` when that device goes away. It never goes on in the room.
+- `POST /v1/audio/ready` with the same line makes its sound and answers at once. The next `say` uses the prepared sound when the text, voice, and speed match. It keeps the newest eight, each for one saying.
 - `POST /v1/audio/hold` pauses active playback at the current frame/sentence without dropping queued lines (PR #40 V4.1) and answers `{"held": true, "generation", "backend"}`.
 - `POST /v1/audio/resume` resumes held playback from where it paused (PR #40 V4.1) and answers `{"held": false, "generation", "backend"}`.
 - `POST /v1/audio/stop` stops the line playing, clears hold, bumps epoch `generation`, and drops the lines waiting.

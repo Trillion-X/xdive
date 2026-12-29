@@ -4,6 +4,7 @@
   "attention_ordering": "monotonic_seq",
   "forbid_wall_clock_tiebreak": true,
   "require_holder_match_for_play": true,
+  "automatic_reasons": ["mic_speech_onset"],
   "allow_part_replay": false,
   "allow_part_skip": false,
   "offline_outbox": {

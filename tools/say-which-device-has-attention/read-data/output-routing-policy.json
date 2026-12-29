@@ -1,0 +1,24 @@
+{
+  "schema": "xdive.output-routing-policy.v1",
+  "audibility_gate": {
+    "min_rendered_ratio": 0.9,
+    "min_effective_volume": 0.01,
+    "require_alive": true,
+    "require_unmuted": true,
+    "allow_unpinned_default_virtual": true,
+    "forbid_human_perception_claim_without_ack": true
+  },
+  "privacy_scope_rank": {"private_ear":40, "private_body":35, "private_screen":30, "shared_room":20, "external_network":10},
+  "pinned_sink_never_falls_back_to_shared": true,
+  "failover_respects_privacy_scope": true,
+  "lease_ttl_ms": 15000,
+  "profiles": {
+    "speech_reply": {"accepted_modalities":["speech.text","speech.pcm","speech.wav"], "max_fallbacks":3},
+    "urgent_approval": {"accepted_modalities":["speech.text","speech.pcm","speech.wav","haptic.alert","visual.card"], "max_fallbacks":3},
+    "custom_signal": {"accepted_modalities":["*"], "max_fallbacks":0}
+  },
+  "score_terms": {"attention_order":"monotonic_seq", "in_use_or_worn":60, "companion_input_match":45, "route_active":20, "is_os_default":10, "privacy_multiplier":1},
+  "tiebreak":["attention_holder_match_desc","score_desc","latency_ms_asc","sink_id_asc"],
+  "visual_fallback": {"event":"desk:event", "receipt_event":"desk:event_receipt", "elevated_dwell_ms":12000},
+  "offline_outbox": {"when":"inaudible_without_visual_clients","operation":"keep_offline_line","flush":"deliver_on_wake"}
+}

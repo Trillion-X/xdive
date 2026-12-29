@@ -1,0 +1,9 @@
+{
+  "schema": "xdive.output-sinks-catalog.v1",
+  "sinks": [],
+  "local_audio": {
+    "surface_id": "mac",
+    "capabilities": [{"modality":"speech.text"}],
+    "private_classes": ["personal", "private_ear", "physical_personal", "headphones", "headset", "earbuds", "personal_headset", "personal_earbuds"]
+  }
+}

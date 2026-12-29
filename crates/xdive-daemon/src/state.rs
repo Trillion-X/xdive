@@ -1842,6 +1842,12 @@ pub(crate) fn tests_router() -> PathBuf {
 
 // ------------------------------------------------------------------ Daemon Configuration & State
 
+struct WsSubscriber {
+    id: u64,
+    surface: Option<String>,
+    tx: mpsc::Sender<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
     pub socket_path: PathBuf,
@@ -2230,12 +2236,13 @@ pub struct DaemonState {
     surfaces_party: Arc<crate::surfaces_party::SurfacesPartyStore>,
     sound_gestures: Arc<crate::sound_gestures::SoundGestureManager>,
     device_sync: Arc<crate::device_sync::DeviceSyncStore>,
+    pub(crate) private_replies: crate::voice::private_replies::PrivateReplies,
     peer_streams: crate::voice::session_ws::PeerStreamsMap,
     rules_io_lock: Mutex<()>,
     pub(crate) lists: Mutex<Option<crate::lists::Open>>,
     pub(crate) tours: Mutex<Option<crate::tours::Running>>,
     web_ais: crate::mcp_web::WebAis,
-    ws_subscribers: Mutex<Vec<(u64, mpsc::Sender<String>)>>,
+    ws_subscribers: Arc<Mutex<Vec<WsSubscriber>>>,
     screen_items: RwLock<crate::screen_items_ops::ItemsMarksStore>,
     screen_drafts: RwLock<crate::screen_drafts::DraftsPatchesStore>,
     screen_safety: RwLock<crate::screen_safety_a11y::SafetyA11yStore>,
@@ -2247,6 +2254,7 @@ pub struct DaemonState {
     /// Held by the look on a thread of its own, so that there is one at a time and an older one never writes over a newer one.
     pub(crate) discovering: Mutex<()>,
     voice_line_actor: Mutex<Option<String>>,
+    explained_speech_silence: Mutex<Option<&'static str>>,
     is_told_that_nobody_checks: AtomicBool,
     /// Monotonic call turn epoch for barge-in mid-tool-call fencing (incremented on every real user turn / acoustic barge-in).
     call_turn_epoch: AtomicU64,
@@ -2257,12 +2265,13 @@ pub struct DaemonState {
     /// replies cannot inherit Turn 2's epoch even when `turn_epoch` is omitted.
     actor_turn_epochs: Mutex<HashMap<String, VecDeque<u64>>>,
     actor_last_turn_epochs: Mutex<HashMap<String, u64>>,
+    pub(crate) spoken_turns: Mutex<HashMap<String, u64>>,
     /// Per-listener most recently delivered `"heard"` turn epoch so re-entering `listen` retires
     /// the previous turn's epoch & grant without prematurely popping an undelivered newer turn.
     active_heard_turn: Mutex<HashMap<String, u64>>,
     /// Per-scoped-chat queued mailbox originating epoch guarded by the SAME mutex as mailbox
     /// enqueue/finish transitions so coalescing and dequeue have zero TOCTOU race.
-    mailbox_queued_epochs: Arc<Mutex<HashMap<String, u64>>>,
+    mailbox_queued_epochs: Arc<Mutex<HashMap<String, (u64, bool)>>>,
     /// Active `/v1/session` live capture control handles so `call_mic("mute")`, `call_end`, and
     /// `call_voice_control` update live capture & interruption state directly.
     live_sessions: Mutex<HashMap<String, LiveSessionHandle>>,
@@ -2382,6 +2391,21 @@ impl DaemonState {
         let sound_gestures = Arc::new(crate::sound_gestures::SoundGestureManager::in_dir(&resolved_data_dir));
         let device_sync = Arc::new(crate::device_sync::DeviceSyncStore::new(data_dir.as_deref()));
         let tts_echo = Arc::new(crate::voice::own_voice_echo::TtsEchoTracker::from_roots(&roots));
+        let ws_subscribers = Arc::new(Mutex::new(Vec::<WsSubscriber>::new()));
+        let mut voice_runtime = crate::voice::VoiceRuntime::new_with_config_path(
+            roots.clone(), Arc::clone(&tts_echo), resolved_data_dir.join("voice-config.json"),
+        );
+        voice_runtime.stop_surfaces = Some(Box::new({
+            let store = Arc::clone(&device_sync);
+            let subscribers = Arc::clone(&ws_subscribers);
+            move || {
+                let _turn = store.surface_playback.lock().unwrap_or_else(|e| e.into_inner());
+                let stop = json!({"type":"output:stop","reason":"stop_or_barge_in"}).to_string();
+                subscribers.lock().unwrap_or_else(|e| e.into_inner())
+                    .retain(|sub| sub.surface.is_none() || sub.tx.send(stop.clone()).is_ok());
+                store.cancel_pending_parts();
+            }
+        }));
         let memory_store = Arc::new(
             crate::memory_store::MemoryStore::open_in_dir(&resolved_data_dir).unwrap_or_else(|err| {
                 eprintln!("xdive-daemon: memory_store file open failed ({err}); falling back to in-memory");
@@ -2407,8 +2431,7 @@ impl DaemonState {
             }
         }
         let counted_on = |how: &str| identities.load_counted_on(how).into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect();
-        let config_path = resolved_data_dir.join("voice-config.json");
-        let voice_runtime = Arc::new(crate::voice::VoiceRuntime::new_with_config_path(roots, Arc::clone(&tts_echo), config_path));
+        let voice_runtime = Arc::new(voice_runtime);
         let live_halves = Arc::<crate::live_half::LiveHalves>::default();
         let cut_off = Arc::<crate::cut_off::CutOff>::default();
         let (halves, cut) = (Arc::clone(&live_halves), Arc::clone(&cut_off));
@@ -2474,12 +2497,13 @@ impl DaemonState {
             surfaces_party,
             sound_gestures,
             device_sync,
+            private_replies: crate::voice::private_replies::PrivateReplies::open(resolved_data_dir.join("private-replies.json")),
             peer_streams: Arc::new(Mutex::new(BTreeMap::new())),
             rules_io_lock: Mutex::new(()),
             lists: Mutex::default(),
             tours: Mutex::default(),
             web_ais: Default::default(),
-            ws_subscribers: Mutex::new(Vec::new()),
+            ws_subscribers,
             screen_items: RwLock::new(crate::screen_items_ops::ItemsMarksStore::default()),
             screen_drafts: RwLock::new(crate::screen_drafts::DraftsPatchesStore::default()),
             screen_safety: RwLock::new(crate::screen_safety_a11y::SafetyA11yStore::default()),
@@ -2488,12 +2512,14 @@ impl DaemonState {
             discovered_anew: AtomicU64::new(0),
             discovering: Mutex::default(),
             voice_line_actor: Mutex::new(None),
+            explained_speech_silence: Mutex::default(),
             is_told_that_nobody_checks: AtomicBool::new(false),
             call_turn_epoch: AtomicU64::new(0),
             active_user_turn: Mutex::new(None),
             cut_off,
             actor_turn_epochs: Mutex::new(HashMap::new()),
             actor_last_turn_epochs: Mutex::new(HashMap::new()),
+            spoken_turns: Mutex::new(HashMap::new()),
             active_heard_turn: Mutex::new(HashMap::new()),
             mailbox_queued_epochs: Arc::new(Mutex::new(HashMap::new())),
             live_sessions: Mutex::new(HashMap::new()),
@@ -2550,7 +2576,7 @@ impl DaemonState {
 
     /// Canonical lowercase key unifying names, peer IDs, chat keys, and aliases for turn-epoch
     /// tracking so `"Lisa"`, `"peer:..."`, and `"t3:..."` share a single FIFO queue.
-    fn canonical_epoch_key(&self, actor_id: &str) -> String {
+    pub(crate) fn canonical_epoch_key(&self, actor_id: &str) -> String {
         let trimmed = actor_id.trim();
         if trimmed.is_empty() {
             return String::new();
@@ -2781,13 +2807,13 @@ impl DaemonState {
         envs
     }
 
-    fn preparing_local_answer(&self, epoch: u64) {
+    fn preparing_local_answer(&self, epoch: u64, voice_requested: bool) {
         let wanted = || !self.litert_coreai().status().loaded
             && self.voice_runtime().speaks_replies()
             && !self.is_mic_paused()
             && !self.is_turn_epoch_stale(Some(epoch));
         if wanted() {
-            self.say_aloud_if(crate::voice::thinks_with::line("preparing"), None, None, false, &wanted);
+            self.say_reply_if(crate::voice::thinks_with::line("preparing"), None, None, false, voice_requested, epoch, &wanted);
         }
     }
 
@@ -3017,10 +3043,13 @@ impl DaemonState {
         if canon.is_empty() {
             return;
         }
-        let mut active = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
-        self.actor_turn_epochs.lock().unwrap_or_else(|e| e.into_inner()).remove(canon);
-        self.active_heard_turn.lock().unwrap_or_else(|e| e.into_inner()).remove(canon);
-        Self::remove_actor_grant(&mut active, canon);
+        {
+            let mut active = self.active_user_turn.lock().unwrap_or_else(|e| e.into_inner());
+            self.actor_turn_epochs.lock().unwrap_or_else(|e| e.into_inner()).remove(canon);
+            self.active_heard_turn.lock().unwrap_or_else(|e| e.into_inner()).remove(canon);
+            Self::remove_actor_grant(&mut active, canon);
+        }
+        self.clear_spoken_turn_resolved(canon, u64::MAX);
     }
 
     /// Drain ALL queued in-flight turn epochs for `actor_id` and release every corresponding grant
@@ -3045,6 +3074,7 @@ impl DaemonState {
         if let Some(ep) = prev_ep {
             self.complete_actor_turn_epoch(actor_id, ep);
             self.release_actor_user_turn_grant(actor_id, ep);
+            self.clear_spoken_turn_resolved(&canon, ep);
         }
     }
 
@@ -3206,23 +3236,30 @@ impl DaemonState {
     /// in the slot and returns `Some(min(prev, epoch))` as superseded so an older concurrent arrival
     /// can never overwrite a newer coalesced epoch.
     fn upsert_coalesced_epoch(
-        map: &mut HashMap<String, u64>,
+        map: &mut HashMap<String, (u64, bool)>,
         scoped: &str,
         epoch: u64,
+        voice_requested: bool,
     ) -> Option<u64> {
         if epoch == 0 {
             return None;
         }
         match map.get_mut(scoped) {
-            Some(slot) if *slot == epoch => None,
+            Some(slot) if slot.0 == epoch => {
+                slot.1 |= voice_requested;
+                None
+            }
+            Some(slot) if slot.0 > epoch => {
+                slot.1 |= voice_requested;
+                Some(epoch)
+            }
             Some(slot) => {
-                let kept = (*slot).max(epoch);
-                let superseded = (*slot).min(epoch);
-                *slot = kept;
+                let superseded = slot.0;
+                *slot = (epoch, slot.1 || voice_requested);
                 Some(superseded)
             }
             None => {
-                map.insert(scoped.to_string(), epoch);
+                map.insert(scoped.to_string(), (epoch, voice_requested));
                 None
             }
         }
@@ -3245,7 +3282,7 @@ impl DaemonState {
             .mailbox_queued_epochs
             .lock()
             .ok()
-            .and_then(|mut g| Self::upsert_coalesced_epoch(&mut g, scoped, epoch));
+            .and_then(|mut g| Self::upsert_coalesced_epoch(&mut g, scoped, epoch, false));
         if let Some(prev_ep) = superseded {
             self.complete_actor_turn_epoch(actor_id, prev_ep);
             if !key_bg.is_empty() && key_bg != actor_id {
@@ -3260,7 +3297,7 @@ impl DaemonState {
         self.mailbox_queued_epochs
             .lock()
             .ok()
-            .and_then(|mut g| g.remove(scoped))
+            .and_then(|mut g| g.remove(scoped).map(|(epoch, _)| epoch))
     }
 
     /// True when an explicit or recorded `turn_epoch` predates the latest user turn / barge-in.
@@ -3273,7 +3310,39 @@ impl DaemonState {
     /// what it brings them.
     pub(crate) fn has_newer_words(&self, actor_id: &str, epoch: u64) -> bool {
         let who = self.canonical_epoch_key(actor_id);
-        self.actor_last_turn_epochs.lock().is_ok_and(|last| last.get(&who).is_some_and(|newest| *newest > epoch))
+        self.has_newer_words_for_key(&who, epoch)
+    }
+
+    fn has_newer_words_for_key(&self, who: &str, epoch: u64) -> bool {
+        self.actor_last_turn_epochs.lock().is_ok_and(|last| last.get(who).is_some_and(|newest| *newest > epoch))
+    }
+
+    pub(crate) fn speech_part_is_stale(&self, part: &crate::device_sync::KeyedReplyPart) -> bool {
+        part.turn_epoch.is_some_and(|epoch| part.turn_actor.as_deref().map_or_else(
+            || self.is_turn_epoch_stale(Some(epoch)), |who| self.has_newer_words_for_key(who, epoch)))
+    }
+
+    pub(crate) fn was_asked_out_loud(&self, actor: &str) -> bool {
+        let who = self.canonical_epoch_key(actor);
+        self.spoken_turns.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&who)
+    }
+
+    pub(crate) fn clear_spoken_turn(&self, actor: &str, epoch: u64) {
+        let who = self.canonical_epoch_key(actor);
+        self.clear_spoken_turn_resolved(&who, epoch);
+    }
+
+    fn clear_spoken_turn_resolved(&self, who: &str, epoch: u64) {
+        if who.is_empty() { return; }
+        let mut spoken = self.spoken_turns.lock().unwrap_or_else(|e| e.into_inner());
+        if spoken.get(who).is_some_and(|recorded| *recorded <= epoch) {
+            spoken.remove(who);
+        }
+    }
+
+    pub(crate) fn kept_speech_silence(&self, part: &crate::device_sync::KeyedReplyPart) -> Option<&'static str> {
+        self.surfaces_party().speech_silence(part.voice_requested).map(|(_, reason)| reason)
+            .or_else(|| self.is_actor_muted(part.mute_actor.as_deref().or(part.actor.as_deref())).then_some("This voice is muted"))
     }
 
     /// Register a live `/v1/session` control handle so daemon call ops stop capture directly.
@@ -6836,15 +6905,74 @@ impl DaemonState {
 
     /// The same, if it is still wanted when it is its turn.
     pub fn say_aloud_if(&self, words: &str, voice: Option<&str>, actor: Option<&str>, silently: bool, is_wanted: &dyn Fn() -> bool) -> Spoken {
-        let speaker = self.speaker_for(actor);
+        let epoch = actor.and_then(|actor| self.actor_origin_epoch(actor)).unwrap_or(0);
+        self.say_reply_if(words, voice, actor, silently, false, epoch, is_wanted)
+    }
+
+    pub(crate) fn say_reply_if(&self, words: &str, voice: Option<&str>, actor: Option<&str>,
+        silently: bool, voice_requested: bool, epoch: u64, is_wanted: &dyn Fn() -> bool) -> Spoken {
+        let req = json!({"turn_epoch": (epoch > 0).then_some(epoch)});
+        let prepared = crate::output_router::prepare(self, &req, silently, voice_requested);
+        self.say_routed(prepared, words, voice, actor, silently, &req, is_wanted).0
+    }
+
+    /// Show the current restriction once on the owner's display during an exchange.
+    pub(crate) fn explain_speech_silence(&self, silence: Option<(&'static str, &str)>) {
+        let mut previous = self.explained_speech_silence.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((code, message)) = silence else {
+            *previous = None;
+            return;
+        };
+        if *previous == Some(code) { return; }
+        let update = json!({"type":"voice:problem", "message":message}).to_string();
+        let mut seen = false;
+        self.ws_subscribers.lock().unwrap_or_else(|e| e.into_inner()).retain(|sub| {
+            if sub.surface.is_some() { return true; }
+            let sent = sub.tx.send(update.clone()).is_ok();
+            seen |= sent;
+            sent
+        });
+        if seen { *previous = Some(code); }
+    }
+
+    pub(crate) fn surface_speech_part(&self, speaker: &crate::voice::speaks_with::Speaker, text: &str, voice: Option<&str>, actor: Option<&str>, turn_epoch: Option<u64>, voice_requested: bool) -> crate::device_sync::KeyedReplyPart {
         let who = actor.map(|actor| self.line_key(actor, &mut None));
-        let whose = |engine: &str, usual: Option<&str>| self.voice_of_line(&speaker, engine, who.as_deref(), voice, usual);
+        let engine = speaker.engine();
+        let voice = engine.and_then(|engine| self.voice_of_line(speaker, engine, who.as_deref(), voice, speaker.voice()))
+            .or_else(|| voice.map(str::to_owned));
+        let name = match who.as_deref() {
+            None => "xDive".to_owned(),
+            Some(who) => self.identities.get_identity(who).map_or_else(|| "Peer".to_owned(), |who| who.call_name),
+        };
+        crate::device_sync::KeyedReplyPart {
+            key: 0, text: text.to_owned(), voice: voice.unwrap_or_default(),
+            actor: Some(who.unwrap_or_else(|| "xdive".into())), name: Some(name), engine: engine.map(str::to_owned),
+            turn_epoch, turn_actor: actor.filter(|_| turn_epoch.is_some()).map(|actor| self.canonical_epoch_key(actor)),
+            voice_requested, mute_actor: actor.map(str::to_owned),
+        }
+    }
+
+    pub(crate) fn note_surface_voice(&self, actor: &str, engine: &str, voice: &str) {
+        if let Some(change) = self.identities.was_heard(actor, engine, voice) {
+            if (!change.active || self.computer_rpc().has_active_session())
+                && self.identities.was_told(actor, engine, &change)
+            {
+                self.voice_substitution(actor, change.active);
+            }
+        }
+    }
+
+    pub(crate) fn say_on_output(&self, speaker: &crate::voice::speaks_with::Speaker, words: &str,
+        voice: Option<&str>, actor: Option<&str>, volume: f64, silently: bool, target: Option<crate::voice::speaks_with::OutputTarget<'_>>,
+        stops: u64, valid: &dyn Fn(bool) -> bool, is_wanted: &dyn Fn() -> bool) -> Spoken {
+        let who = actor.map(|actor| self.line_key(actor, &mut None));
+        let whose = |engine: &str, usual: Option<&str>| self.voice_of_line(speaker, engine, who.as_deref(), voice, usual);
         let change = RefCell::new(None);
         let heard = |engine: &str, voice: &str| {
             // When another engine stands in, the person hears why.
             change.replace(self.identities.was_heard(who.as_deref().unwrap_or_default(), engine, voice).filter(|_| speaker.engine() == Some(engine)));
         };
-        let spoken = speaker.say_as(words, &whose, &heard, self.voice_volume(actor), silently, is_wanted).shown(self.computer_rpc());
+        let spoken = speaker.say_as_on(words, &whose, &heard, volume, silently, target, stops, valid, is_wanted);
         if let (true, Some(change), Some(who), Some(engine)) = (spoken.ok, change.take(), who, speaker.engine()) {
             // A return counts even while the app is away. A loss waits until somebody can be told.
             if (!change.active || self.computer_rpc().has_active_session()) && self.identities.was_told(&who, engine, &change) {
@@ -6856,8 +6984,12 @@ impl DaemonState {
 
     /// Who speaks for this AI now, at the speed the person wants from it.
     fn speaker_for(&self, actor: Option<&str>) -> crate::voice::speaks_with::Speaker {
+        self.voice_runtime().speaker().with_speed(self.speaking_speed(actor))
+    }
+
+    fn speaking_speed(&self, actor: Option<&str>) -> f64 {
         let cfg = crate::voice::fast_reply::read_coordinator_config_at(self.voice_runtime().coordinator_config_path());
-        self.voice_runtime().speaker().with_speed(crate::voice::speaks_with::speed_for_actor(&cfg, actor))
+        crate::voice::speaks_with::speed_for_actor(&cfg, actor)
     }
 
     /// Makes the sound of what this AI says next, the way it will ask for it, so its voice begins at once.
@@ -6867,6 +6999,126 @@ impl DaemonState {
         if !self.voice_runtime().speaks_replies() || self.is_actor_muted(Some(actor)) || crate::said::is_a_dash(words) { return; }
         let (speaker, who) = (self.speaker_for(Some(actor)), self.line_key(actor, &mut None));
         speaker.makes_ready(words, &|engine, usual| self.voice_of_line(&speaker, engine, Some(&who), None, usual), sure);
+    }
+
+    pub(crate) fn output_op(&self, op: &str, req: &Value) -> (u16, Value) {
+        if matches!(op, "sink_list" | "output_plan") {
+            if let Some(inventory) = self.voice_runtime().speaker().local_audio_devices() {
+                self.device_sync().sync_local_audio_sinks(&inventory);
+            }
+        }
+        let was_local = matches!(op, "sink_register" | "sink_heartbeat") && self.device_sync().replies_play_on().is_none();
+        let result = self.device_sync().output_op(op, req);
+        if result.0 == 200 && was_local && self.device_sync().replies_play_on().is_some() {
+            self.voice_runtime().leave_this_mac();
+            self.broadcast_ws(&json!({"type":"devices.attention_changed","payload":self.device_sync().device_attention_get()}));
+        }
+        let policy = req.get("user_policy").or(req.get("policy")).unwrap_or(req);
+        if result.0 == 200 && (op == "sink_register" || (op == "sink_set_policy" && policy["pinned_by_user"] == true)) {
+            let id = result.1["sink_id"].as_str().unwrap_or_default();
+            if !id.starts_with("ca:") {
+                let action = if op == "sink_register" { "registered" } else { "pinned" };
+                let notice = json!({"type":"sink:notice","sink_id":id,"action":action,
+                    "message":format!("External output {id} was {action}. It can receive your replies.")}).to_string();
+                // App subscribers only. Other people's bound surfaces don't need this notice.
+                self.ws_subscribers.lock().unwrap_or_else(|e| e.into_inner())
+                    .retain(|sub| sub.surface.is_some() || sub.tx.send(notice.clone()).is_ok());
+            }
+        }
+        result
+    }
+
+    pub(crate) fn say_routed(&self, mut prepared: crate::output_router::Prepared, words: &str, voice: Option<&str>, actor: Option<&str>, silently: bool, req: &Value, is_wanted: &dyn Fn() -> bool) -> (Spoken, Vec<Value>) {
+        let policy = self.device_sync().output_policy();
+        let private = policy.private_speech(req) && !silently;
+        prepared.speaker = prepared.speaker.with_speed(self.speaking_speed(actor));
+        let voice_requested = prepared.voice_requested;
+        let (mut spoken, available) = crate::output_router::deliver(prepared, self, req, words, voice, actor, self.voice_volume(actor), silently, is_wanted);
+        if spoken.was_withheld() { return (spoken, available); }
+        if voice_requested && !silently {
+            let silence = self.surfaces_party().speech_silence(true)
+                .or_else(|| match spoken.audio.error_code.as_deref() {
+                    Some("voice_locked") => Some(("voice_locked", "Replies are silent while xDive is locked")),
+                    Some("zero_volume") => Some(("zero_volume", "Your reply is silent because xDive's volume is zero")),
+                    Some("macos_output_unavailable") => Some(("macos_output_unavailable", spoken.audio.error.as_deref().unwrap_or("The macOS output is unavailable"))),
+                    _ => None,
+                });
+            if let Some(silence) = silence {
+                self.explain_speech_silence(Some(silence));
+            } else {
+                let audio = &spoken.audio;
+                let heard = spoken.ok && (audio.dispatched || audio.legacy_server
+                    || crate::voice::private_replies::was_heard(&policy.audibility_gate, audio));
+                let stopped = matches!(audio.interrupted_by.as_deref(), Some("user_stop" | "device_handoff"))
+                    || (audio.stopped_early && audio.interrupted_by.is_none());
+                if heard {
+                    self.explain_speech_silence(None);
+                } else if !private && !words.trim().is_empty() && !stopped
+                    && !audio.dispatched && audio.held_reply_id.is_none()
+                    && !spoken.has_news()
+                    && audio.error_code.as_deref() != Some(crate::output_router::DEVICE_AWAY)
+                {
+                    let code = if audio.error_code.as_deref() == Some("selected_output_unavailable") {
+                        "selected_output_unavailable"
+                    } else {
+                        "speech_not_heard"
+                    };
+                    let reason = crate::voice::private_replies::why_waiting(&policy.audibility_gate, &spoken);
+                    let message = format!("I couldn't say my reply out loud. {reason}");
+                    self.explain_speech_silence(Some((code, &message)));
+                }
+            }
+        }
+        if private && !words.trim().is_empty() && crate::voice::private_replies::should_keep(&policy.audibility_gate, &spoken) {
+            if !is_wanted() { return (Spoken::unwanted(), available); }
+            let reason = crate::voice::private_replies::why_waiting(&policy.audibility_gate, &spoken);
+            let name = actor.and_then(|actor| self.called(actor));
+            if let Some(id) = self.private_replies.keep(words, voice, actor, name.as_deref(), &reason) {
+                spoken.audio.held_reply_id = Some(id);
+                spoken.audio.error_code = Some("private_reply_waiting".into());
+                let why = format!("Your private reply is waiting. {reason} Open notifications on your Mac to read it or hear it there.");
+                spoken.audio.error = Some(why.clone());
+                self.explain_speech_silence(Some(("private_reply_waiting", &why)));
+                spoken.why = Some(why);
+                // The event carries neither text nor a playback token.
+                let update = json!({"type":"private_replies_changed"}).to_string();
+                self.ws_subscribers.lock().unwrap_or_else(|e| e.into_inner())
+                    .retain(|sub| sub.surface.is_some() || sub.tx.send(update.clone()).is_ok());
+            }
+        }
+        if let (Some(crate::output_router::DEVICE_AWAY), Some(why)) = (spoken.audio.error_code.as_deref(), &spoken.audio.error) {
+            self.tell_replies_are_elsewhere(&self.device_sync().told_elsewhere, why);
+        }
+        (spoken.shown(self.computer_rpc()), available)
+    }
+
+    /// Only parts with zero recipients can return to this Mac. A lost acknowledgement
+    /// after dispatch never authorizes a second playback.
+    pub(crate) fn resume_waiting_speech(&self) {
+        let store = self.device_sync();
+        if !store.has_unsent_speech() || self.surfaces_party().speech_silence(true).is_some() { return }
+        let req = Value::Null;
+        let mut prepared = crate::output_router::prepare(self, &req, false, true);
+        if prepared.plan.elsewhere.is_some() || prepared.plan.pinned
+            || (prepared.plan.mac_default_only && prepared.plan.candidates.is_empty())
+            || prepared.plan.candidates.iter().any(|c| c.sink.transport.kind != "coreaudio_uid"
+                || (c.sink.telemetry["is_virtual_capture"] == true && c.sink.telemetry["is_os_default"] != true)) { return }
+        let Some((part, actor)) = store.claim_unsent_speech(prepared.plan.attention_seq,
+            &|part| self.speech_part_is_stale(part),
+            &|part| self.kept_speech_silence(part).is_none()) else { return };
+        prepared.voice_requested = part.voice_requested;
+        let req = json!({"turn_epoch": part.turn_epoch});
+        let voice = (!part.voice.is_empty()).then_some(part.voice.as_str());
+        let actor = actor.as_deref();
+        let _ = self.say_routed(prepared, &part.text, voice, actor, false, &req, &|| !self.speech_part_is_stale(&part));
+    }
+
+    /// Once for each time the person picked that device, and not with every line.
+    pub(crate) fn tell_replies_are_elsewhere(&self, told: &AtomicU64, why: &str) {
+        let seq = self.device_sync().attention_seq();
+        if told.swap(seq, Ordering::AcqRel) != seq {
+            self.broadcast_ws(&json!({ "type": "voice:problem", "message": format!("{why}. You can change that in Settings > Sharing.") }));
+        }
     }
 
     pub fn is_actor_muted(&self, actor_id: Option<&str>) -> bool {
@@ -7935,17 +8187,18 @@ impl DaemonState {
 
     /// What a woken chat answered in writing stands beside its cursor, and with "Speak replies" on its first sentences are spoken
     /// (`answers` in `wake.json`). One that said something out loud itself since it was woken has answered already.
-    fn say_its_answer(self: &Arc<Self>, actor_id: &str, answer: &str, went_wrong: Option<&str>, woken_ms: i64, origin_epoch: u64, rules: &Value) {
+    fn say_its_answer(self: &Arc<Self>, actor_id: &str, answer: &str, went_wrong: Option<&str>, woken_ms: i64, origin_epoch: u64, rules: &Value, voice_requested: bool) {
+        self.clear_spoken_turn(actor_id, origin_epoch);
         if crate::said::is_a_dash(answer) {
             return self.kept_quiet(actor_id);
         }
         if self.is_actor_kicked(actor_id) {
             return;
         }
-        if self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) || self.quick_half_tells(actor_id, answer, went_wrong, rules) {
+        if self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) || self.quick_half_tells(actor_id, answer, went_wrong, rules, voice_requested) {
             return;
         }
-        let Some((actor, aloud)) = self.shows_answer(actor_id, answer, origin_epoch, rules) else { return };
+        let Some((actor, aloud)) = self.shows_answer(actor_id, answer, origin_epoch, rules, voice_requested) else { return };
         let state = Arc::clone(self);
         // Speaking takes a while, and what the person writes meanwhile doesn't wait for it.
         // Re-check staleness right before playing speech so stale-turn suppression applies ONLY to audio.
@@ -7955,12 +8208,12 @@ impl DaemonState {
                 if origin_epoch > 0 && state.has_newer_words(&actor, origin_epoch) {
                     return;
                 }
-                state.says_in_turn(&aloud, &actor);
+                state.says_in_turn(&aloud, &actor, origin_epoch, voice_requested);
             });
     }
 
     /// The whole answer stands beside its cursor, also when it has been told something newer meanwhile. Gives back who says what of it.
-    fn shows_answer(&self, actor_id: &str, answer: &str, origin_epoch: u64, rules: &Value) -> Option<(String, String)> {
+    fn shows_answer(&self, actor_id: &str, answer: &str, origin_epoch: u64, rules: &Value, voice_requested: bool) -> Option<(String, String)> {
         let added = self.chats().key_of(actor_id).filter(|key| key.starts_with("peer:"));
         let effective_actor = added.as_deref().unwrap_or(actor_id);
         if self.is_actor_muted(Some(effective_actor)) {
@@ -7979,57 +8232,41 @@ impl DaemonState {
             });
         let most = rules["answers"]["spoken_letters"].as_u64().unwrap_or(240) as usize;
         let is_late_now = origin_epoch > 0 && self.has_newer_words(effective_actor, origin_epoch);
-        let spoken = if self.voice_runtime().speaks_replies() && !is_late_now {
+        let can_speak = self.voice_runtime().speaks_replies();
+        if voice_requested && !can_speak && !is_late_now {
+            self.explain_speech_silence(Some(("speak_replies_off", "Speak replies is off in xDive's voice settings")));
+        }
+        let spoken = if can_speak && !is_late_now {
             crate::wake::first_sentences(answer, most)
         } else {
             ""
         };
         let aloud = crate::voice::fast_reply::sanitize_spoken_reply(spoken);
 
-        // Always publish the written answer synchronously so a newer same-actor turn arriving
-        // before the async speech thread runs can NEVER discard the written reply!
-        // Run room answer bookkeeping (`has_answered` + room memory) for EVERY published answer
-        // (written OR spoken), independent of `!aloud.is_empty()` so speech-disabled or
-        // speech-suppressed replies never strand `has_answered = false`.
+        // Written answers are published before waiting for the playback turn.
+        let audience = self.device_sync().output_plan(&Value::Null).desk_audience;
         if !effective_actor.is_empty() {
-            let room_words = if aloud.is_empty() {
-                crate::wake::first_sentences(answer, most)
-            } else {
-                &aloud
-            };
+            let room_words = if aloud.is_empty() { crate::wake::first_sentences(answer, most) } else { &aloud };
             self.spoke_in_room(effective_actor, &speaker_name, room_words);
         }
-        let id = format!("say:{}", now_epoch_ms());
-        self.broadcast_ws(&json!({ "type": "desk:event", "event": {
-            "id": id,
-            "mine": false,
-            "actor_id": effective_actor,
-            "speaker_id": effective_actor,
-            "speaker_name": speaker_name,
-            "text": answer,
-            "modality": "voice",
-            "partial": false,
-        } }));
+        crate::voice::fast_reply::show_reply_to(self, effective_actor, &speaker_name, answer, None, &audience);
 
         (!aloud.is_empty()).then(|| (effective_actor.to_string(), aloud))
     }
 
     /// The whole answer stands beside its cursor, and its first sentences are said. It takes as long as saying them. When it isn't `aloud`,
     /// they can still read it, and nobody talks over what they are at now.
-    pub(crate) fn says_answer(&self, actor_id: &str, answer: &str, origin_epoch: u64, rules: &Value, aloud: bool) {
-        if let Some((actor, words)) = self.shows_answer(actor_id, answer, origin_epoch, rules).filter(|_| aloud) {
-            self.says_in_turn(&words, &actor);
+    pub(crate) fn says_answer(&self, actor_id: &str, answer: &str, origin_epoch: u64, rules: &Value, aloud: bool, voice_requested: bool) {
+        if let Some((actor, words)) = self.shows_answer(actor_id, answer, origin_epoch, rules, voice_requested).filter(|_| aloud) {
+            self.says_in_turn(&words, &actor, origin_epoch, voice_requested);
         }
     }
 
     /// Says these words of an answer when it's its turn, unless they have told it something newer by then.
-    fn says_in_turn(&self, words: &str, actor: &str) {
-        let (began, turn, newest) = (Instant::now(), self.current_turn_epoch(), self.newest_words());
-        let is_wanted = || {
-            self.hears_them_out(began, newest);
-            !self.has_newer_words(actor, turn)
-        };
-        let _ = self.say_aloud_if(words, None, Some(actor), false, &is_wanted);
+    fn says_in_turn(&self, words: &str, actor: &str, origin_epoch: u64, voice_requested: bool) {
+        let turn = if origin_epoch == 0 { self.current_turn_epoch() } else { origin_epoch };
+        let is_wanted = || !self.has_newer_words(actor, turn);
+        let _ = self.say_reply_if(words, None, Some(actor), false, voice_requested, turn, &is_wanted);
     }
 
     pub fn dispatch_wake_or_steer(
@@ -8141,14 +8378,17 @@ impl DaemonState {
                             .ok()
                             .and_then(|g| g.get(&peer.id).and_then(|slot| slot.current_transport()));
                         if let Some(transport) = live_transport {
-                            let delivered = transport.send_text(text).is_ok();
-                            receipts.push(json!({
+                            let elsewhere = self.device_sync().replies_play_on().is_some();
+                            let delivered = !elsewhere && transport.send_text(text).is_ok();
+                            let mut receipt = json!({
                                 "actor_id": peer.id,
                                 "mode": "live_ws_stream",
                                 "handled_by": "peer_streams",
                                 "delivered": delivered,
                                 "turn_epoch": origin_epoch,
-                            }));
+                            });
+                            if elsewhere { receipt["reason"] = json!("replies_elsewhere"); }
+                            receipts.push(receipt);
                             continue;
                         }
                         receipts.push(json!({
@@ -8206,6 +8446,7 @@ impl DaemonState {
             let mut anew = peer.as_ref().and_then(|_| crate::wake::resolve_other_command("anew", &where_map, &rules, &catalog, None, None));
 
             let words = text.to_string();
+            let voice_requested = modality == "voice";
             let ok_codes: Vec<i32> = route
                 .as_ref()
                 .and_then(|r| r.get("ok_exit_codes"))
@@ -8262,7 +8503,7 @@ impl DaemonState {
                             "include_monotonic_offsets": true,
                         }));
                         let superseded = if mb["action"].as_str() == Some("coalesced") && origin_epoch > 0 {
-                            DaemonState::upsert_coalesced_epoch(&mut q_epochs, &scoped, origin_epoch)
+                            DaemonState::upsert_coalesced_epoch(&mut q_epochs, &scoped, origin_epoch, voice_requested)
                         } else {
                             None
                         };
@@ -8293,6 +8534,7 @@ impl DaemonState {
                             let mut todo_argv = launch_argv;
                             let mut todo_words = Some(launch_words);
                             let mut active_epoch = origin_epoch;
+                            let mut voice_for_this_turn = voice_requested;
                             let mut is_first = true;
                             let mut sent_ms = now_epoch_ms();
                             let is_over = |began_ms: i64, next: &str| {
@@ -8304,7 +8546,11 @@ impl DaemonState {
                                 if let Some(id) = &peer_id {
                                     let session = {
                                         let guard = inner.read().unwrap_or_else(|e| e.into_inner());
-                                        let Some(peer) = guard.spawned_peers.get(id) else { break };
+                                        let Some(peer) = guard.spawned_peers.get(id) else {
+                                            drop(guard);
+                                            if let Some(state) = service_bg.owner() { state.clear_spoken_turn(&actor_bg, active_epoch); }
+                                            break;
+                                        };
                                         peer.backing_session_id
                                             .as_deref()
                                             .map(str::trim)
@@ -8346,7 +8592,7 @@ impl DaemonState {
                                     let _ = std::thread::Builder::new().name("xdive-preparing-voice".into()).spawn(move || {
                                         if wait.recv_timeout(Duration::from_millis(700)) == Err(mpsc::RecvTimeoutError::Timeout) {
                                             if let Some(state) = owner.owner() {
-                                                state.preparing_local_answer(epoch);
+                                                state.preparing_local_answer(epoch, voice_for_this_turn);
                                             }
                                         }
                                     });
@@ -8386,6 +8632,7 @@ impl DaemonState {
                                             state.complete_actor_turn_epoch(&actor_bg, active_epoch);
                                             state.complete_actor_turn_epoch(&key_bg, active_epoch);
                                             state.release_actor_user_turn_grant(&actor_bg, active_epoch);
+                                            state.clear_spoken_turn(&actor_bg, active_epoch);
                                         }
                                     }
                                     break;
@@ -8393,7 +8640,11 @@ impl DaemonState {
                                 if let Some(id) = &peer_id {
                                     let mut guard = inner.write().unwrap_or_else(|e| e.into_inner());
                                     // Never put it back, or answer for it, after the person took it out.
-                                    let Some(peer) = guard.spawned_peers.get_mut(id) else { break };
+                                    let Some(peer) = guard.spawned_peers.get_mut(id) else {
+                                        drop(guard);
+                                        if let Some(state) = service_bg.owner() { state.clear_spoken_turn(&actor_bg, active_epoch); }
+                                        break;
+                                    };
                                     if let Some(res) = res.as_ref().filter(|_| {
                                         starting
                                             && failed.is_none()
@@ -8446,17 +8697,20 @@ impl DaemonState {
                                 is_over(sent_ms, step["words"].as_str().filter(|_| goes_on).unwrap_or_default());
                                 if let Some(state) = service_bg.owner() {
                                     if let Some(why) = learned.filter(|_| is_xdive_partner) {
-                                        if crate::voice::fast_reply::show_reply(&state, "xdive", "xdive", &why.words, Some(why.cause))
+                                        if crate::voice::fast_reply::show_reply(&state, "xdive", "xdive", &why.words, Some(why.cause), voice_for_this_turn)
                                             && !state.is_turn_epoch_stale(Some(active_epoch))
                                         {
                                             let state = Arc::clone(&state);
                                             let epoch = active_epoch;
                                             let _ = std::thread::Builder::new().name("xdive-say-problem".into()).spawn(move || {
-                                                state.say_aloud_if(&why.words, None, None, false, &|| !state.is_turn_epoch_stale(Some(epoch)));
+                                                state.say_reply_if(&why.words, None, None, false, voice_for_this_turn, epoch, &|| !state.is_turn_epoch_stale(Some(epoch)));
                                             });
                                         }
+                                        state.clear_spoken_turn(&actor_bg, active_epoch);
                                     } else if let Some(answer) = answer {
-                                        state.say_its_answer(&actor_bg, &answer, failed.as_deref(), sent_ms, active_epoch, &rules_bg);
+                                        state.say_its_answer(&actor_bg, &answer, failed.as_deref(), sent_ms, active_epoch, &rules_bg, voice_for_this_turn);
+                                    } else {
+                                        state.clear_spoken_turn(&actor_bg, active_epoch);
                                     }
                                     let removed = state.complete_actor_turn_epoch(&actor_bg, active_epoch)
                                         | state.complete_actor_turn_epoch(&key_bg, active_epoch);
@@ -8472,7 +8726,8 @@ impl DaemonState {
                                     if let Some(next) = step["argv"].as_array().filter(|args| !args.is_empty()) {
                                         todo_argv = next.iter().filter_map(|v| v.as_str().map(String::from)).collect();
                                     }
-                                    if let Some(next_ep) = next_ep {
+                                    voice_for_this_turn = next_ep.is_some_and(|(_, voice)| voice);
+                                    if let Some((next_ep, _)) = next_ep {
                                         active_epoch = next_ep;
                                     }
                                 }
@@ -8498,6 +8753,7 @@ impl DaemonState {
                         state.complete_actor_turn_epoch(&actor, origin_epoch);
                         state.complete_actor_turn_epoch(&key_door, origin_epoch);
                         state.release_actor_user_turn_grant(&actor, origin_epoch);
+                        state.clear_spoken_turn(&actor, origin_epoch);
                         state.live_halves().is_through_with(&key_door, &words);
                     }
                 };
@@ -8509,7 +8765,7 @@ impl DaemonState {
                 let sent = voice.send_as_message(&key_door, &words, || {
                     let sent = crate::doors::go_in(&door, &where_map, &words, |answer| {
                         if let Some(state) = service.owner() {
-                            state.say_its_answer(&actor, &answer.text, None, answer.woken_ms, origin_epoch, &rules);
+                            state.say_its_answer(&actor, &answer.text, None, answer.woken_ms, origin_epoch, &rules, voice_requested);
                         }
                     }).is_ok();
                     (sent, sent)
@@ -8524,6 +8780,7 @@ impl DaemonState {
                 self.complete_actor_turn_epoch(&actor_id, origin_epoch);
                 self.complete_actor_turn_epoch(&key_bg, origin_epoch);
                 self.release_actor_user_turn_grant(&actor_id, origin_epoch);
+                self.clear_spoken_turn(&actor_id, origin_epoch);
             }
             receipts.push(json!({
                 "actor_id": actor_id,
@@ -10102,17 +10359,32 @@ impl DaemonState {
     // ---------------------------------------------------------------- WebSocket Fan-Out Broadcast
 
     pub fn subscribe_ws(&self) -> (u64, mpsc::Receiver<String>) {
+        self.subscribe_ws_for_surface(None)
+    }
+
+    /// Only an explicit /ws binding may receive a surface's private output.
+    /// Desk SSE and ordinary WebSocket subscriptions stay unbound.
+    pub fn subscribe_ws_for_surface(&self, surface: Option<&str>) -> (u64, mpsc::Receiver<String>) {
+        let surface = surface.filter(|s| !s.trim().is_empty()).map(str::to_owned);
         let id = NEXT_WS_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         if let Ok(mut guard) = self.ws_subscribers.lock() {
-            guard.push((id, tx));
+            guard.push(WsSubscriber { id, surface: surface.clone(), tx });
+        }
+        if let Some(payload) = surface.as_deref().and_then(|id| self.device_sync().note_surface_connected(id)) {
+            self.voice_runtime().leave_this_mac();
+            self.broadcast_ws(&json!({"type":"devices.attention_changed","payload":payload}));
         }
         (id, rx)
     }
 
     pub fn unsubscribe_ws(&self, id: u64) {
         if let Ok(mut guard) = self.ws_subscribers.lock() {
-            guard.retain(|(sub_id, _)| *sub_id != id);
+            let surface = guard.iter().find(|sub| sub.id == id).and_then(|sub| sub.surface.clone());
+            guard.retain(|sub| sub.id != id);
+            if let Some(surface) = surface.filter(|name| !guard.iter().any(|s| s.surface.as_ref() == Some(name))) {
+                self.device_sync().note_surface_disconnected(&surface);
+            }
         }
     }
 
@@ -10140,15 +10412,39 @@ impl DaemonState {
         guard.listeners.values().filter(|l| l.present > 0).map(|l| (l.client.clone(), names(l))).collect()
     }
 
-    /// Whether anybody hears it.
-    pub fn broadcast_ws(&self, message: &Value) -> bool {
+    /// Count subscribers that accepted the message. Rendering is a separate acknowledgement.
+    pub fn broadcast_ws(&self, message: &Value) -> usize {
         self.moments.message(message);
-        let Ok(serialized) = serde_json::to_string(message) else {
-            return false;
-        };
-        let Ok(mut guard) = self.ws_subscribers.lock() else { return false };
-        guard.retain(|(_, tx)| tx.send(serialized.clone()).is_ok());
-        !guard.is_empty()
+        self.send_ws(None, message)
+    }
+
+    pub fn send_ws_to_surface(&self, surface_id: &str, message: &Value) -> usize {
+        if surface_id.trim().is_empty() { return 0; }
+        self.send_ws(Some(surface_id), message)
+    }
+
+    pub(crate) fn send_speech_to_surface(&self, surface: &str, message: &Value) -> bool {
+        if surface.is_empty() { return false; }
+        let Ok(mut subscribers) = self.ws_subscribers.lock() else { return false; };
+        let text = message.to_string();
+        while let Some(index) = subscribers.iter().rposition(|sub| sub.surface.as_deref() == Some(surface)) {
+            if subscribers[index].tx.send(text.clone()).is_ok() { return true; }
+            subscribers.remove(index);
+        }
+        false
+    }
+
+    fn send_ws(&self, surface: Option<&str>, message: &Value) -> usize {
+        let Ok(serialized) = serde_json::to_string(message) else { return 0 };
+        let Ok(mut guard) = self.ws_subscribers.lock() else { return 0 };
+        let mut sent = 0;
+        guard.retain(|sub| {
+            if surface.is_some() && sub.surface.as_deref() != surface { return true; }
+            let accepted = sub.tx.send(serialized.clone()).is_ok();
+            sent += usize::from(accepted);
+            accepted
+        });
+        sent
     }
 
     // ---------------------------------------------------------------- Coordinator Desk Ring Buffer
@@ -12023,7 +12319,13 @@ mod unit_tests {
         fs::create_dir_all(&data).unwrap();
         let is_gone = Arc::new(AtomicBool::new(false));
         let gone = Arc::clone(&is_gone);
-        let how = move |_: &crate::endpoint_cfg::stand_in::Question| (if gone.load(Ordering::Acquire) { 500 } else { 200 }, b"{}".to_vec());
+        let how = move |_: &crate::endpoint_cfg::stand_in::Question| {
+            if gone.load(Ordering::Acquire) {
+                (500, br#"{"error":"failed","rendered_frames":0}"#.to_vec())
+            } else {
+                (200, b"{}".to_vec())
+            }
+        };
         let (url, asked) = crate::endpoint_cfg::stand_in::server_at("127.0.0.1", how);
         // It knows only this voice: a real one may run on this computer, and nothing is ever heard of a test.
         let engines = json!({ "default_selection_policy": { "fallback_engine_id": "test" }, "engines": [{ "id": "test", "label": "Test", "default_base_url": url }] });
@@ -12044,14 +12346,144 @@ mod unit_tests {
             json!([said["spoken"], said["words"]])
         };
 
-        assert_eq!(say("Hello."), json!([true, "They heard you, and your words are on their screen."]));
+        assert_eq!(say("Hello."), json!([true, "Sent to the voice server (playback could not be verified on this server; do not repeat unless asked)."]));
         let line = asked.lock().unwrap().iter().find(|it| it.what.ends_with("/audio/say")).unwrap().json();
         assert_eq!(line, json!({ "input": "Hello.", "voice": "ann", "volume": 0.5 }));
         is_gone.store(true, Ordering::Release);
-        assert_eq!(say("Hello?"), json!([false, "Your words are on their screen. Nobody heard them. Test gave no sound."]));
+        assert_eq!(say("Hello?"), json!([false, "Test gave no sound. Saved for the next time a device wakes."]));
         let told: Vec<Value> = shown.try_iter().map(|it: String| serde_json::from_str::<Value>(&it).unwrap()).filter(|it| it["type"] == "error").map(|it| it["data"]["message"].clone()).collect();
         assert_eq!(told, ["Test gave no sound, so I can't say it out loud. You can change that in Settings > Voice."]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_spoken_prompt_allows_the_ais_own_say_during_quiet_hours_until_the_chat_ends() {
+        let (dir, state) = make_isolated_peer_state("spoken-quiet");
+        let state = Arc::new(state);
+        let targets = ["mcp_robin".to_owned()];
+        let actor = targets[0].as_str();
+        state.register_present(actor, json!({"name":"Robin"}).as_object().unwrap()).unwrap();
+        let phone = json!({"sink_id":"phone","surface_id":"phone","capabilities":["speech.text"],"transport":{"kind":"xdive_ws_surface"}});
+        assert_eq!(state.device_sync().output_op("sink_register", &phone).0, 200);
+        let (_, phone) = state.subscribe_ws_for_surface(Some("phone"));
+        state.device_sync().device_attention_set("phone").unwrap();
+        fs::write(dir.join("chimes-schedules.json"), json!({"schedules":[{"enabled":true,"start_hhmm":"00:00","end_hhmm":"00:00",
+            "days":["sun","mon","tue","wed","thu","fri","sat"],"posture":"dnd"}]}).to_string()).unwrap();
+        let ask = |modality| {
+            let epoch = state.open_user_turn(&targets, false, false);
+            state.hand_over_with_epoch(&crate::said::Said { speaker: None, called_by_name: false, room: &[],
+                text: "How is it going?", modality, from: None, event_id: None, for_all: false, wakes: false,
+                answered: false }, &targets, Some(epoch));
+            let heard = state.voice_runtime().hear(&state.room_keys(&targets), Duration::ZERO, || false);
+            assert!(heard.is_some());
+            state.complete_actor_turn_epoch(actor, epoch);
+            epoch
+        };
+        let say = || crate::socket::dispatch_op(&state, "say", json!({"text":"The update"}).as_object().unwrap(), Some(actor), None).unwrap();
+        let spoken = ask("voice");
+        let typed = ask("text");
+        let answer = say();
+        assert_eq!(answer["state"], "dispatched_to_sink", "{answer}");
+        assert_eq!(phone.try_iter().filter(|event| event.contains("output:dispatch")).count(), 1);
+        // The first chat turn can finish without ending a newer spoken request.
+        let newer = ask("voice");
+        state.say_its_answer(actor, "-", None, now_epoch_ms(), spoken, &Value::Null, true);
+        assert!(state.was_asked_out_loud(actor));
+        state.say_its_answer(actor, "-", None, now_epoch_ms(), newer, &Value::Null, true);
+        assert_eq!(say()["receipt"]["audio"]["error_code"], "quiet_hours");
+        assert!(ask("text") > typed);
+        assert_eq!(say()["receipt"]["audio"]["error_code"], "quiet_hours");
+        assert!(phone.try_iter().all(|event| !event.contains("output:dispatch")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_listening_ai_returns_to_quiet_hours_when_it_listens_again() {
+        let (dir, state) = make_isolated_peer_state("listen-quiet");
+        let state = Arc::new(state);
+        let targets = ["mcp_robin".to_owned()];
+        let actor = targets[0].as_str();
+        state.register_present(actor, json!({"name":"Robin"}).as_object().unwrap()).unwrap();
+        let phone = json!({"sink_id":"phone","surface_id":"phone","capabilities":["speech.text"],"transport":{"kind":"xdive_ws_surface"}});
+        assert_eq!(state.device_sync().output_op("sink_register", &phone).0, 200);
+        let (_, phone) = state.subscribe_ws_for_surface(Some("phone"));
+        state.device_sync().device_attention_set("phone").unwrap();
+        fs::write(dir.join("chimes-schedules.json"), json!({"schedules":[{"enabled":true,"start_hhmm":"00:00","end_hhmm":"00:00",
+            "days":["sun","mon","tue","wed","thu","fri","sat"],"posture":"dnd"}]}).to_string()).unwrap();
+
+        let epoch = state.open_user_turn(&targets, false, false);
+        state.hand_over_with_epoch(&crate::said::Said {
+            speaker: None, called_by_name: false, room: &[], text: "How is it going?",
+            modality: "voice", from: None, event_id: None, for_all: false, wakes: false, answered: false,
+        }, &targets, Some(epoch));
+        let listen = || crate::socket::dispatch_op(&state, "listen", json!({"timeout_s":0.0}).as_object().unwrap(), Some(actor), None).unwrap();
+        let say = |text: &str| crate::socket::dispatch_op(&state, "say", json!({"text":text}).as_object().unwrap(), Some(actor), None).unwrap();
+
+        assert_eq!(listen()["heard"], true);
+        let reply = say("Here is the update");
+        assert_eq!(reply["state"], "dispatched_to_sink", "{reply}");
+        assert_eq!(phone.try_iter().filter(|event| event.contains("output:dispatch")).count(), 1);
+
+        // Listening again retires the heard turn, so speaking unprompted respects quiet hours.
+        assert_eq!(listen(), Value::Null);
+        let unprompted = say("Something on my own");
+        assert_eq!(unprompted["receipt"]["audio"]["error_code"], "quiet_hours", "{unprompted}");
+        assert!(phone.try_iter().all(|event| !event.contains("output:dispatch")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The voice has told its outputs, then it can't make the sound and answers nothing more. Whoever stands in is heard all the same.
+    #[test]
+    fn another_voice_stands_in_when_the_picked_one_no_longer_tells_its_outputs() {
+        for picked_by_hand in [false, true] {
+            let (dir, mut state) = make_isolated_peer_state(&format!("dies-{picked_by_hand}"));
+            let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let dies = Arc::clone(&dead);
+            let (one, _) = crate::endpoint_cfg::stand_in::server_at("127.0.0.1", move |question| {
+                if question.what.ends_with("/audio/say") {
+                    dies.store(true, Ordering::Release);
+                    return (500, json!({"error":"failed","rendered_frames":0}).to_string().into_bytes());
+                }
+                if dies.load(Ordering::Acquire) || !question.what.ends_with("/audio/devices") { return (503, Vec::new()); }
+                (200, json!({"default_uid":"speaker","target_uid":picked_by_hand.then_some("speaker"),"devices":[{"device_uid":"speaker",
+                    "sink_class":"physical_shared","alive":true,"system_muted":false,"system_volume":0.7}]}).to_string().into_bytes())
+            });
+            let (two, asked) = crate::endpoint_cfg::stand_in::server_at("127.0.0.1", |question| {
+                if question.what.ends_with("/audio/speech") { (200, b"RIFF and what follows".to_vec()) } else { (404, Vec::new()) }
+            });
+            let data = dir.join("tools/talk-to-my-ais-by-voice/read-data");
+            fs::create_dir_all(&data).unwrap();
+            fs::write(data.join("tts-engines.json"), json!({"default_selection_policy":{"fallback_engine_id":"two"},
+                "engines":[{"id":"one","default_base_url":one},{"id":"two","default_base_url":two}]}).to_string()).unwrap();
+            fs::write(dir.join("voice-config.json"), json!({"tts_engine_id":"one"}).to_string()).unwrap();
+            let echo = Arc::clone(state.tts_echo());
+            state.voice_runtime = Arc::new(crate::voice::VoiceRuntime::new_with_config_path(vec![dir.clone()], echo, dir.join("voice-config.json")));
+            state.voice_runtime.use_mock_speakers(vec![one, two]);
+            let said = crate::socket::dispatch_op(&state, "say", json!({"text":"Are you there?"}).as_object().unwrap(), None, None).unwrap();
+            assert!(dead.load(Ordering::Acquire), "the picked voice wasn't asked first");
+            // It can't name an output, so it never speaks for one they picked by hand. No player runs in a test.
+            let made = asked.lock().unwrap().iter().any(|question| question.what.ends_with("/audio/speech"));
+            assert_eq!(made, !picked_by_hand, "{said}");
+            assert_ne!(said["receipt"]["audio"]["error_code"], "route_changed", "{said}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn say_and_say_reply_if_use_each_ais_speaking_speed() {
+        let (dir, state) = make_isolated_peer_state("actor-speed");
+        let (url, asked) = crate::endpoint_cfg::stand_in::server_at("127.0.0.1", |_| (200, b"{}".to_vec()));
+        fs::write(dir.join("custom-voice-engines.json"), json!({"tts_engines":[{"id":"pretend","default_base_url":url}]}).to_string()).unwrap();
+        fs::write(dir.join("voice-config.json"), json!({"tts_engine_id":"pretend","speech_rate":1.1,"speech_rate_by_actor":{"mcp_robin":1.5}}).to_string()).unwrap();
+        state.voice_runtime().use_mock_speakers(vec![url]);
+        let said = crate::socket::dispatch_op(&state, "say", json!({"text":"One"}).as_object().unwrap(), Some("mcp_robin"), None).unwrap();
+        assert_eq!(said["spoken"], true, "{said}");
+        assert!(state.say_reply_if("Two", None, Some("mcp_robin"), false, true, 0, &|| true).ok);
+        assert!(state.say_reply_if("Three", None, Some("mcp_wren"), false, true, 0, &|| true).ok);
+        let speeds: Vec<_> = asked.lock().unwrap().iter().filter(|call| call.what.ends_with("/audio/say"))
+            .map(|call| call.json()["speed"].clone()).collect();
+        assert_eq!(speeds, [json!(1.5), json!(1.5), json!(1.1)]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -12363,7 +12795,7 @@ mod unit_tests {
         let state = Arc::new(state);
         let (_, events) = state.subscribe_ws();
         let comes = |words: &str| std::iter::from_fn(|| events.recv_timeout(std::time::Duration::from_secs(2)).ok()).any(|event| event.contains(words));
-        let brings = |words: &str, asked| state.say_its_answer("bot", words, None, now_epoch_ms(), asked, &json!({}));
+        let brings = |words: &str, asked| state.say_its_answer("bot", words, None, now_epoch_ms(), asked, &json!({}), false);
         let asked = state.open_user_turn(&["bot".to_string()], false, false);
         brings("This came at once.", asked);
         assert!(comes("This came at once."), "nobody said anything in between");
@@ -12446,6 +12878,38 @@ mod unit_tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn a_reply_to_a_device_is_dropped_when_its_turn_changes_before_dispatch() {
+        let (dir, state) = make_isolated_peer_state("stale-device");
+        let actor = "peer:rosa";
+        let actors = [actor.to_owned()];
+        let epoch = state.open_user_turn(&actors, false, false);
+        let store = state.device_sync();
+        let sink = json!({"sink_id":"phone","surface_id":"phone","capabilities":["speech.text"],
+            "transport":{"kind":"xdive_ws_surface"}});
+        assert_eq!(store.output_op("sink_register", &sink).0, 200);
+        store.device_attention_set("phone").unwrap();
+        let (_, phone) = state.subscribe_ws_for_surface(Some("phone"));
+        let waiting = store.surface_playback.lock().unwrap();
+        let (entered, behind) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let state = &state;
+            let done = scope.spawn(move || state.say_reply_if("This is old.", None, Some(actor),
+                false, true, epoch, &|| {
+                    let fresh = !state.has_newer_words(actor, epoch);
+                    let _ = entered.send(());
+                    fresh
+                }));
+            behind.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            state.open_user_turn(&actors, false, false);
+            drop(waiting);
+            let said = done.join().unwrap();
+            assert!(said.was_withheld() && said.audio.held_reply_id.is_none(), "{said:?}");
+        });
+        assert!(!phone.try_iter().any(|event| event.contains("output:dispatch")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Bug 5: Written late answers from `say_its_answer` are ALWAYS published synchronously as `desk:event`
     /// even when a newer same-actor turn has already arrived (stale-turn suppression applies ONLY to speech).
     #[test]
@@ -12463,6 +12927,7 @@ mod unit_tests {
             now_epoch_ms(),
             ep1,
             &json!({}),
+            false,
         );
         // Written desk:event MUST already be in the broadcast channel synchronously!
         let got = events
@@ -12480,7 +12945,7 @@ mod unit_tests {
         let (dir, state) = make_isolated_peer_state("dash");
         let state = Arc::new(state);
         let (_, events) = state.subscribe_ws();
-        state.say_its_answer("bot", " - ", None, now_epoch_ms(), 0, &Value::Null);
+        state.say_its_answer("bot", " - ", None, now_epoch_ms(), 0, &Value::Null, false);
         let said = crate::socket::dispatch_op(&state, "say", json!({ "text": "\u{2014}" }).as_object().unwrap(), Some("bot"), None).unwrap();
         assert_eq!(said["spoken"], false);
         assert!(events.recv_timeout(std::time::Duration::from_millis(150)).is_err());
@@ -12563,6 +13028,7 @@ mod unit_tests {
             woken_ms,
             ep2,
             &json!({}),
+            false,
         );
         let got = events
             .recv_timeout(std::time::Duration::from_millis(200))
@@ -12580,8 +13046,19 @@ mod unit_tests {
     /// subsequent shared turns!
     #[test]
     fn review7_fault6_written_answer_without_speech_updates_room_has_answered_and_clears_private_audience() {
-        let (dir, state) = make_isolated_peer_state("r7-f6-room");
+        for on_the_phone in [false, true] { a_written_answer_updates_the_room(on_the_phone); }
+    }
+
+    /// Which AIs know an answer doesn't depend on where it plays.
+    fn a_written_answer_updates_the_room(on_the_phone: bool) {
+        let (dir, state) = make_isolated_peer_state(&format!("r7-f6-room-{on_the_phone}"));
         let state = Arc::new(state);
+        if on_the_phone {
+            let phone = json!({ "sink_id": "phone", "surface_id": "phone", "capabilities": ["speech.text"], "transport": { "kind": "xdive_ws_surface" } });
+            assert_eq!(state.device_sync().output_op("sink_register", &phone).0, 200);
+            state.device_sync().device_attention_set("phone").unwrap();
+            assert!(state.device_sync().replies_play_on().is_some());
+        }
         state
             .register_present("bot-emma", json!({ "name": "Emma" }).as_object().unwrap())
             .unwrap();
@@ -12621,7 +13098,7 @@ mod unit_tests {
         assert_eq!(state.may_know_what_it_says("bot-emma"), Some(vec![emma_key.clone()]));
 
         // 2. Emma publishes a WRITTEN-ONLY answer (`speak_replies = false` -> `aloud == ""`).
-        state.say_its_answer("bot-emma", "Private written answer.", None, now_epoch_ms(), ep1, &json!({}));
+        state.say_its_answer("bot-emma", "Private written answer.", None, now_epoch_ms(), ep1, &json!({}), false);
 
         // 3. Subsequent SHARED turn to Emma in `[emma, max]` MUST NOT retain `[emma]`-only audience!
         let ep2 = state.open_user_turn(&emma, false, false);
@@ -12649,7 +13126,7 @@ mod unit_tests {
         );
 
         // 4. Emma publishes a WRITTEN-ONLY shared answer -> Max hears shared answer, never private one!
-        state.say_its_answer("bot-emma", "Shared written answer.", None, now_epoch_ms(), ep2, &json!({}));
+        state.say_its_answer("bot-emma", "Shared written answer.", None, now_epoch_ms(), ep2, &json!({}), false);
         state.hand_over(
             &crate::said::Said {
                 speaker: None,
@@ -12764,7 +13241,7 @@ mod unit_tests {
             client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let server = listener.accept().unwrap().0;
             let state = Arc::clone(&state);
-            let task = std::thread::spawn(move || handle_websocket(server, state, "/v1/xdive-probe", "test"));
+            let task = std::thread::spawn(move || handle_websocket(server, state, "/v1/xdive-probe", "test", None));
             let mut response = BufReader::with_capacity(1, client);
             let mut line = String::new();
             while response.read_line(&mut line).unwrap() > 2 { line.clear(); }

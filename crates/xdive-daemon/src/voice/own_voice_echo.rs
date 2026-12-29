@@ -249,6 +249,7 @@ pub struct SpokenUtterance {
     /// Spoken in a copy of the owner's voice, which their voiceprint also matches.
     #[serde(default)]
     pub in_owners_voice: bool,
+    local: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -275,6 +276,7 @@ struct TtsEchoInner {
     tts_started_ms: i64,
     tts_active_until_ms: i64,
     tts_last_ended_ms: i64,
+    remote_until_ms: i64,
     active_vqe_backend: String,
     recent_spoken: VecDeque<SpokenUtterance>,
     /// Lines asked for and not yet reported done. How long a line lasts is a guess, and it can start late.
@@ -301,6 +303,7 @@ pub struct TtsEchoTracker {
     microphone_heard: Mutex<Option<Instant>>,
     /// Whoever has it speaks.
     mouth: Mutex<()>,
+    waiting: std::sync::atomic::AtomicUsize,
 }
 
 impl TtsEchoTracker {
@@ -314,9 +317,27 @@ impl TtsEchoTracker {
     /// One voice at a time: whoever has something to say waits for the line before it. Two at once, and when the first was over, talking
     /// over the second didn't stop it.
     pub fn takes_its_turn(&self) -> MutexGuard<'_, ()> {
-        let turn = self.mouth.lock().unwrap_or_else(|e| e.into_inner());
+        self.playback_turn().0
+    }
+
+    pub fn queued_lines(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn playback_turn(&self) -> (MutexGuard<'_, ()>, bool) {
+        let (turn, waited) = match self.mouth.try_lock() {
+            Ok(turn) => (turn, false),
+            Err(_) => {
+                use std::sync::atomic::Ordering;
+                self.waiting.fetch_add(1, Ordering::Release);
+                let turn = self.mouth.lock().unwrap_or_else(|e| e.into_inner());
+                self.waiting.fetch_sub(1, Ordering::Release);
+                (turn, true)
+            }
+        };
+        let waited = waited || self.somebody_talks();
         self.wait_until_nobody_talks();
-        turn
+        (turn, waited)
     }
 
     /// Nobody talks over a person: whoever has something to say waits until their thought is over.
@@ -372,10 +393,12 @@ impl TtsEchoTracker {
             last_talked: Mutex::default(),
             microphone_heard: Mutex::default(),
             mouth: Mutex::default(),
+            waiting: Default::default(),
             inner: Mutex::new(TtsEchoInner {
                 tts_started_ms: 0,
                 tts_active_until_ms: 0,
                 tts_last_ended_ms: 0,
+                remote_until_ms: 0,
                 active_vqe_backend: initial_backend,
                 recent_spoken: VecDeque::with_capacity(RECENT_SPOKEN_MAX_ENTRIES),
                 lines_playing: 0,
@@ -439,14 +462,18 @@ impl TtsEchoTracker {
 
     /// The same, for a line whose voice is known.
     pub fn mark_tts_started_in_voice(&self, voice: &str, text: &str, est_duration_ms: u64) {
-        self.mark_started(now_epoch_ms(), text, est_duration_ms, is_owners_voice(voice));
+        self.mark_started(now_epoch_ms(), text, est_duration_ms, is_owners_voice(voice), true);
     }
 
     pub fn mark_tts_started_at(&self, now_ms: i64, text: &str, est_duration_ms: u64) {
-        self.mark_started(now_ms, text, est_duration_ms, false);
+        self.mark_started(now_ms, text, est_duration_ms, false, true);
     }
 
-    fn mark_started(&self, now_ms: i64, text: &str, est_duration_ms: u64, in_owners_voice: bool) {
+    pub(crate) fn mark_remote_tts(&self, voice: &str, text: &str) {
+        self.mark_started(now_epoch_ms(), text, Self::estimate_duration_ms(text, None), is_owners_voice(voice), false);
+    }
+
+    fn mark_started(&self, now_ms: i64, text: &str, est_duration_ms: u64, in_owners_voice: bool, local: bool) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
@@ -455,16 +482,22 @@ impl TtsEchoTracker {
         let content_tokens = content_words_of(trimmed);
         let dur_ms = est_duration_ms.max(400) as i64;
         if let Ok(mut g) = self.inner.lock() {
-            let base = now_ms.max(g.tts_active_until_ms);
-            let ended_ms = base + dur_ms;
-            if g.tts_active_until_ms <= now_ms {
-                g.tts_started_ms = now_ms;
-                g.began += 1;
-            }
-            g.tts_active_until_ms = ended_ms;
-            g.tts_last_ended_ms = ended_ms;
+            let ended_ms = if local {
+                let end = now_ms.max(g.tts_active_until_ms) + dur_ms;
+                if g.tts_active_until_ms <= now_ms {
+                    g.tts_started_ms = now_ms;
+                    g.began += 1;
+                }
+                g.tts_active_until_ms = end;
+                g.tts_last_ended_ms = end;
+                g.lines_playing += 1;
+                end
+            } else {
+                let end = now_ms + dur_ms;
+                g.remote_until_ms = g.remote_until_ms.max(end);
+                end
+            };
             prune_old_spoken(&mut g, now_ms);
-            g.lines_playing += 1;
             if g.recent_spoken.len() >= RECENT_SPOKEN_MAX_ENTRIES {
                 g.recent_spoken.pop_front();
             }
@@ -475,6 +508,7 @@ impl TtsEchoTracker {
                 tokens,
                 content_tokens,
                 in_owners_voice,
+                local,
             });
         }
     }
@@ -491,7 +525,7 @@ impl TtsEchoTracker {
             }
             g.tts_last_ended_ms = now_ms;
             let playing = g.lines_playing;
-            for line in g.recent_spoken.iter_mut().rev().take(playing) {
+            for line in g.recent_spoken.iter_mut().rev().filter(|line| line.local).take(playing) {
                 line.ended_ms = line.ended_ms.max(now_ms);
             }
             g.lines_playing = playing.saturating_sub(1);
@@ -535,7 +569,10 @@ impl TtsEchoTracker {
         let grace = self.policy.thresholds.playback_overlap_grace_ms as i64;
         self.inner
             .lock()
-            .map(|g| g.tts_active_until_ms > 0 && now_ms <= g.tts_active_until_ms + grace)
+            .map(|g| {
+                let until = g.tts_active_until_ms.max(g.remote_until_ms);
+                until > 0 && now_ms <= until + grace
+            })
             .unwrap_or(false)
     }
 
@@ -632,10 +669,11 @@ impl TtsEchoTracker {
         let (recent, within_grace_or_tail): (Vec<SpokenUtterance>, bool) = {
             let mut g = self.inner.lock().ok()?;
             prune_old_spoken(&mut g, now_ms);
-            let active = g.tts_active_until_ms > 0 && now_ms <= g.tts_active_until_ms + grace;
+            let until = g.tts_active_until_ms.max(g.remote_until_ms);
+            let active = until > 0 && now_ms <= until + grace;
             // Allow a small STT pipeline latency margin (1500 ms) after TTS end when matching short fragments.
-            let near_tail =
-                g.tts_last_ended_ms > 0 && now_ms <= g.tts_last_ended_ms + grace + 1500;
+            let last = g.tts_last_ended_ms.max(g.remote_until_ms);
+            let near_tail = last > 0 && now_ms <= last + grace + 1500;
             (
                 g.recent_spoken.iter().cloned().collect(),
                 captured_during_tts || active || near_tail,

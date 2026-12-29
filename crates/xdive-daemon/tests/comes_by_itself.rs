@@ -251,7 +251,10 @@ fn what_a_woken_chat_answers_is_shown_whole_and_spoken_in_part() {
     service.write_to("one", "Say it to me.");
     wait_for(&chat.join("asks"));
     let said = service.ask(json!({ "op": "say", "client": "one", "text": "Forty-two!" }));
+    // The fixture reports success and supplies no hardware receipt.
     assert_eq!(said["value"]["spoken"], true, "{said}");
+    assert_eq!(said["value"]["audible"], false, "{said}");
+    assert_eq!(said["value"]["state"], "dispatched_to_sink", "{said}");
     fs::write(chat.join("said"), "").unwrap();
     wait_for(&chat.join("over"));
     folder("chat-one", "echo 'You are welcome.'");

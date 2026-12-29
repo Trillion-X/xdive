@@ -27,7 +27,16 @@ use url::Url;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SayResult {
+    /// A legacy 200 accepts a line without certifying its hardware output.
     pub spoken: bool,
+    #[serde(default)]
+    pub audible: bool,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub receipt: Value,
     pub status_code: u16,
     pub detail: Option<String>,
     pub headers: BTreeMap<String, String>,
@@ -339,31 +348,46 @@ impl VoiceServerClient {
         if let Some(cb) = on_headers.as_mut() {
             cb(&headers);
         }
-        if status == 200 {
-            let _ = self.read_response_body(&headers, &mut reader);
-            return Ok(SayResult {
-                spoken: true,
-                status_code: status,
-                detail: None,
-                headers,
-            });
-        }
-        let err_bytes = self.read_response_body(&headers, &mut reader).unwrap_or_default();
-        let detail_raw: String = String::from_utf8_lossy(&err_bytes)
-            .chars()
-            .take(200)
-            .collect();
-        let detail = if detail_raw.is_empty() {
-            status.to_string()
-        } else {
-            detail_raw
-        };
-        Ok(SayResult {
-            spoken: false,
-            status_code: status,
-            detail: Some(detail),
-            headers,
-        })
+        let bytes = self.read_response_body(&headers, &mut reader)?;
+        let receipt: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let route = &receipt["output_route"];
+        let system_muted = route["system_muted"].as_bool();
+        let system_volume = route["system_volume"].as_f64();
+        let effective_volume = receipt["effective_volume"].as_f64();
+        let audible = (200..300).contains(&status)
+            && receipt["audible"] == true && receipt["backend"] == "coreaudio"
+            && receipt["stopped"] != true && receipt["ok"] != false
+            && receipt["error"].is_null() && receipt["error_code"].is_null()
+            && receipt["interrupted_by"].is_null() && route["alive"] == true
+            && system_muted == Some(false) && route["is_virtual"] != true && receipt["partial"] != true
+            && route["device_uid"].as_str().is_some_and(|uid| !uid.is_empty())
+            && (receipt["target_uid"].is_null() || receipt["target_uid"] == route["device_uid"])
+            && receipt["request_volume"].as_f64().is_none_or(|v| v > 0.)
+            && system_volume.is_some_and(|v| v > 0.)
+            && effective_volume.is_some_and(|v| v > 0.)
+            && receipt["rendered_ratio"].as_f64().is_some_and(|v| v >= 0.9)
+            && receipt["expected_frames"].as_u64().is_some_and(|n| n > 0
+                && receipt["rendered_frames"].as_u64().is_some_and(|r| r as f64 / n as f64 >= 0.9));
+        let legacy = status == 200 && (receipt.is_object() || bytes == b"ok" || bytes.is_empty())
+            && receipt["ok"] != false && receipt["stopped"] != true && receipt["stopped_early"] != true
+            && receipt["error"].is_null() && receipt["error_code"].is_null() && receipt["interrupted_by"].is_null()
+            && receipt["partial"] != true && receipt["audible"].is_null() && receipt["output_route"].is_null()
+            && receipt["rendered_frames"].is_null() && receipt["expected_frames"].is_null()
+            && !matches!(receipt["backend"].as_str(), Some("coreaudio" | "stream" | "mute"));
+        let spoken = audible;
+        let state = if audible { "rendered_audible" } else if legacy { "dispatched_to_sink" }
+            else if (200..300).contains(&status) { "rendered_unverified_or_mismatch" } else { "failed" };
+        let detail = (!audible).then(|| {
+            if legacy { return "unverified_legacy_server".to_owned(); }
+            if receipt["backend"] == "coreaudio" && receipt["error_code"].is_null() && receipt["error"].is_null() {
+                if system_muted.is_none() { return "mute_state_unknown".to_owned(); }
+                if system_volume.is_none() || effective_volume.is_none() { return "volume_state_unknown".to_owned(); }
+            }
+            ["error_code", "error", "interrupted_by", "audible_reason"].iter()
+                .find_map(|key| receipt[*key].as_str().filter(|s| *s != "rendered"))
+                .map(str::to_owned).unwrap_or_else(|| format!("Playback unverified (HTTP {status})"))
+        });
+        Ok(SayResult { spoken, audible, verified: audible, state: state.into(), receipt, status_code: status, detail, headers })
     }
 
     /// `POST /audio/hold` — pause the line currently playing without dropping queued sentences.

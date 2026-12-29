@@ -43,7 +43,7 @@ final class NoticeFeed {
          load: () -> Data? = { nil }, save: @escaping (Data) -> Void = { _ in }) {
         self.now = now
         self.kinds = kinds
-        center = NoticeCenter(kinds: kinds, limit: Self.limit, now: now, lasts: { !$0.running }, load: load, save: save)
+        center = NoticeCenter(kinds: kinds, limit: Self.limit, now: now, lasts: { !$0.running && !$0.id.hasPrefix("private-reply:") }, load: load, save: save)
     }
 
     // MARK: - What the app hears
@@ -127,6 +127,46 @@ final class NoticeFeed {
         }
         bring(notices, closing: "needs:")
         refresh(previouslyAsked: before)
+    }
+
+    func privateReplies(_ replies: [[String: String]]) {
+        let pending = replies.compactMap { reply -> NoticeRecord? in
+            guard let id = reply["id"], let name = reply["name"], let why = reply["why"] else { return nil }
+            let rowID = "private-reply:" + id
+            let words = held(rowID)?.expandedText
+            var actions = [NoticeAction(id: "play", label: "Hear on this Mac"),
+                           NoticeAction(id: "discard", label: "Discard")]
+            if words == nil { actions.insert(NoticeAction(id: "read", label: "Read it"), at: 0) }
+            var row = NoticeRecord(id: rowID, kind: "needs-you", title: "\(name) has a private reply",
+                                   detail: why, running: true, actions: actions, at: now(), about: id)
+            row.expandedText = words
+            return row
+        }
+        center.forget(ids: Set(records("private-reply:").map(\.id)).subtracting(pending.map(\.id)))
+        bring(pending)
+    }
+
+    func showPrivateReply(_ id: String, text: String) {
+        guard var row = held("private-reply:" + id) else { return }
+        row.expandedText = text
+        row.actions.removeAll { $0.id == "read" }
+        put([row])
+    }
+
+    func hidePrivateReplies() {
+        let opened = records("private-reply:").filter { $0.expandedText != nil }
+        guard !opened.isEmpty else { return }
+        let closed = opened.map { row -> NoticeRecord in
+            var row = row
+            row.expandedText = nil
+            if !row.actions.contains(where: { $0.id == "read" }) {
+                row.actions.insert(NoticeAction(id: "read", label: "Read it"), at: 0)
+            }
+            return row
+        }
+        // NoticeCenter merges updates and keeps omitted nil fields, so drop the open rows first.
+        center.forget(ids: Set(closed.map(\.id)))
+        put(closed)
     }
 
     func voiceProblem(_ words: String) {

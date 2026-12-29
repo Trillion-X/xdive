@@ -507,6 +507,16 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         return;
     }
 
+    let controls_output = matches!(req.path.as_str(), "/v1/sinks" | "/v1/output/plan"
+        | "/api/devices/attention" | "/v1/devices/attention"
+        | "/api/devices/reply-follow" | "/v1/devices/reply-follow")
+        || req.path.starts_with("/v1/sinks/")
+        || (req.path == "/ws" && req.query.contains_key("surface_id"));
+    if controls_output && !is_its_app(&state, &req) {
+        write_json_response(&mut stream, 403, &json!({"ok": false, "error": "Only the xDive app can manage outputs."}));
+        return;
+    }
+
     // RFC 6455 WebSocket Upgrade (/v1/session, /ws, and /v1/xdive-probe Close 1008)
     let is_ws_upgrade = req
         .headers
@@ -515,7 +525,7 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         .unwrap_or(false);
     if req.method == "GET" && is_ws_upgrade {
         if let Some(ws_key) = req.headers.get("sec-websocket-key") {
-            crate::ws::handle_websocket(stream, state, &req.path, ws_key);
+            crate::ws::handle_websocket(stream, state, &req.path, ws_key, req.query.get("surface_id").map(String::as_str));
             return;
         }
         write_json_response(
@@ -1894,6 +1904,27 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             405,
             json!({ "ok": false, "error": format!("method {} not allowed for {}", req.method, req.path) }),
         ),
+        ("GET", "/v1/sinks") => state.output_op("sink_list", &Value::Null),
+        (method @ ("POST" | "DELETE"), path) if path.starts_with("/v1/sinks/") || path == "/v1/output/plan" => {
+            let (op, id) = match (method, path) {
+                ("POST", "/v1/output/plan") => ("output_plan", None),
+                ("POST", "/v1/sinks/register") => ("sink_register", None),
+                ("POST", p) if p.ends_with("/heartbeat") => ("sink_heartbeat", p.strip_prefix("/v1/sinks/").and_then(|s| s.strip_suffix("/heartbeat"))),
+                ("POST", p) if p.ends_with("/policy") => ("sink_set_policy", p.strip_prefix("/v1/sinks/").and_then(|s| s.strip_suffix("/policy"))),
+                ("DELETE", p) => ("sink_unregister", p.strip_prefix("/v1/sinks/")),
+                _ => ("", None),
+            };
+            let mut body: Value = if req.body.is_empty() { json!({}) } else { serde_json::from_slice(&req.body).unwrap_or_default() };
+            if !body.is_object() || op.is_empty() || (op == "sink_unregister" && id.is_none()) {
+                (400, json!({"ok":false,"error":"Invalid sink request"}))
+            } else {
+                if let Some(id) = id {
+                    body.as_object_mut().unwrap().remove("sink");
+                    body["sink_id"] = json!(percent_decode(id));
+                }
+                state.output_op(op, &body)
+            }
+        }
         ("GET", "/api/devices/sync") | ("GET", "/v1/devices/sync") => {
             let raw_q = req.raw_target.split_once('?').map(|(_, q)| q).unwrap_or("");
             crate::device_sync::handle_get_devices_sync(state.device_sync(), state, raw_q)
@@ -1920,7 +1951,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             crate::device_sync::handle_get_devices_reply_follow(state.device_sync())
         }
         ("POST", "/api/devices/reply-follow") | ("POST", "/v1/devices/reply-follow") => {
-            crate::device_sync::handle_post_devices_reply_follow(state.device_sync(), &req.body)
+            crate::device_sync::handle_post_devices_reply_follow(state.device_sync(), state, &req.body)
         }
         ("POST", "/api/devices/watch-pair") | ("POST", "/v1/devices/watch-pair") => {
             let auth = req.headers.get("authorization").map(String::as_str);

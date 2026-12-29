@@ -492,7 +492,11 @@ fn say(ctx: &McpSessionContext, mut ask: Map<String, Value>) -> Result<Value, St
     let mut said = ctx.call_control("say", &ask)?;
     let Some(wait) = wait.filter(|_| said["kicked"] != true && said["answered"] != true) else { return Ok(said) };
     let heard = ctx.call_control("listen", &Map::from_iter([("timeout_s".to_string(), wait)]))?;
-    let answer = heard["text"].as_str().map_or_else(|| "Nobody has answered yet. What they say later reaches you as a message.".to_string(), |text| format!("They say: {text}\nAnswer them the same way, so that they hear it here."));
+    let answer = match heard["text"].as_str() {
+        Some(text) if said["spoken"] == true => format!("They say: {text}\nAnswer them the same way, so that they hear it here."),
+        Some(text) => format!("They say: {text}\nReply to their new message. Leave the previous line as sent."),
+        None => "Nobody has answered yet. What they say later reaches you as a message.".to_string(),
+    };
     said["words"] = json!([said["words"].as_str().unwrap_or(""), answer.as_str()].join("\n").trim());
     Ok(said)
 }

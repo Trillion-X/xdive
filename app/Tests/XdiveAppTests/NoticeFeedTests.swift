@@ -359,3 +359,35 @@ import XdiveCore
         #expect((try? Data(contentsOf: file)) == before)
     }
 }
+
+extension NoticeFeedTests {
+    @Test func aPrivateReplyShowsItsWholeTextOnlyAfterReadIt() throws {
+        var saved: Data?
+        let feed = NoticeFeed(save: { saved = $0 })
+        let replies = [["id": "pending", "name": "Robin", "why": "The output disconnected."]]
+        let row = { feed.center.rows.flatMap(\.members).first { $0.id == "private-reply:pending" } }
+        feed.privateReplies(replies)
+        let waiting = try #require(row())
+        #expect(waiting.actions.map(\.id) == ["read", "play", "discard"])
+        #expect(waiting.about == "pending")
+        #expect(waiting.title == "Robin has a private reply")
+        #expect(waiting.detail == "The output disconnected.")
+        #expect(waiting.expandedText == nil)
+        let words = String(repeating: "A long private reply.\n", count: 180)
+        feed.showPrivateReply("pending", text: words)
+        feed.privateReplies(replies)
+        #expect(row()?.expandedText == words)
+        #expect(row()?.detail == waiting.detail)
+        #expect(row()?.actions.map(\.id) == ["play", "discard"])
+        feed.hidePrivateReplies()
+        #expect(row()?.expandedText == nil)
+        #expect(row()?.detail == waiting.detail)
+        #expect(row()?.actions.map(\.id) == ["read", "play", "discard"])
+        feed.privateReplies(replies)
+        #expect(row()?.expandedText == nil)
+        #expect(row()?.actions.map(\.id) == ["read", "play", "discard"])
+        #expect(saved == nil)
+        feed.privateReplies([])
+        #expect(row() == nil)
+    }
+}

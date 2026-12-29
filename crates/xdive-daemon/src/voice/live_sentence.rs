@@ -3,7 +3,7 @@
 
 use super::audio_capture::AudioCapturePipeline;
 use super::ring_buffer::RING_CAPACITY_SAMPLES;
-use super::session_ws::{VerifiedInput, VerifiedTarget, VerifiedTargets};
+use super::session_ws::{is_live_silent_here, the_owner_talks_here, VerifiedInput, VerifiedTarget, VerifiedTargets};
 use super::speaker_gate::{SpeakerGateDecision, THEIRS_AT};
 use crate::state::DaemonState;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -222,6 +222,7 @@ fn pass_on(state: &Arc<DaemonState>, hears: &mpsc::Receiver<Said>, known: &Atomi
     let (mut said, mut apart, mut targets, mut look_at, mut over) = (Vec::new(), Vec::new(), Vec::new(), FIRST_LOOK, false);
     let mut newest = Newest { look_at: NEXT_LOOK, ..Default::default() };
     let theirs = || known.load(Ordering::Acquire);
+    let mut has_come_back = false;
     while !(over && theirs()) {
         match hears.recv() {
             #[cfg(test)]
@@ -271,6 +272,10 @@ fn pass_on(state: &Arc<DaemonState>, hears: &mpsc::Receiver<Said>, known: &Atomi
             if let Some(earlier) = before.take() {
                 let _ = earlier.join();
             }
+            if targets.is_empty() { continue; }
+            // Before the live voice hears them, so that its answer finds the way back to this Mac.
+            if !std::mem::replace(&mut has_come_back, true) { the_owner_talks_here(state); }
+            if is_live_silent_here(state) { continue; }
             for (target, passed) in &mut targets {
                 VerifiedInput::offer(target, state, &said, passed, over, seq);
             }

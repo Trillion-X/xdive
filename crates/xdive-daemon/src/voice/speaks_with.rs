@@ -6,6 +6,7 @@
 //!
 //! When the picked one can't say a line, the one that `fallback_engine_id` names says it, and first why, once. When nobody can speak, the person sees why.
 
+use super::delivery_receipt::AudioDeliveryDetail;
 use crate::computer_rpc::ComputerRpcHub;
 use crate::endpoint_cfg::{ask_all, is_there, nobody_there, own_server_address, request, your_server_elsewhere, NoAnswer};
 use crate::voice::own_voice_echo::TtsEchoTracker;
@@ -46,8 +47,11 @@ enum Trouble {
     NotThere,
     WantsKey,
     NoSound,
-    /// It took too long, and some of it may have been heard, so nobody says it again.
+    /// The answer broke off after submission. Some audio may already have played.
     MaybeHeard,
+    TimedOut,
+    RouteChanged,
+    Unwanted,
     Stopped,
 }
 
@@ -58,15 +62,33 @@ impl Trouble {
             Self::NotThere if engine.company.is_some() => format!("I can't reach {name}"),
             Self::NotThere => format!("{name} isn't running on this Mac"),
             Self::WantsKey => format!("{name} wants a key"),
-            Self::MaybeHeard => format!("{name} took too long"),
+            Self::TimedOut => format!("{name} took too long"),
+            Self::MaybeHeard => format!("I couldn't confirm playback from {name}"),
+            Self::Unwanted => SUPERSEDED.into(),
+            Self::RouteChanged => "The selected output changed before playback".into(),
             Self::NoSound | Self::Stopped => format!("{name} gave no sound"),
         }
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct OutputTarget<'a> {
+    pub uid: &'a str,
+    pub user_pinned: bool,
+    pub private_output: bool,
+    pub allow_default_fallback: bool,
+}
+
 /// One line, the way everybody gets it.
 struct Line<'a> {
     text: &'a str,
+    route_valid: &'a dyn Fn() -> bool,
+    is_wanted: &'a dyn Fn() -> bool,
+    target_uid: Option<&'a str>,
+    user_pinned: bool,
+    private_output: bool,
+    system_player_only: bool,
+    local_stops: u64,
     /// Whose voice, when it isn't the picked one: every AI can have its own. After a server didn't take it, the one it took.
     voice: RefCell<Option<String>>,
     volume: f64,
@@ -298,7 +320,7 @@ impl Engine {
     }
 
     /// Asks its server for the line. When it doesn't know the voice, once more with one that it has.
-    fn ask(&self, server: &str, path: &str, line: &Line, most: Duration) -> Result<Vec<u8>, NoLine> {
+    fn ask(&self, server: &str, path: &str, line: &Line, most: Duration) -> Result<(u16, Vec<u8>), NoLine> {
         let mut voice = line.voice.borrow().clone().or(self.voice.clone());
         for is_first in [true, false] {
             let mut what = json!({ "input": line.text });
@@ -315,12 +337,30 @@ impl Engine {
                 if line.while_listening && !self.is_own {
                     what["while_listening"] = json!(true);
                 }
+                if let Some(uid) = line.target_uid {
+                    what["target_uid"] = json!(uid);
+                    what["user_pinned"] = json!(line.user_pinned);
+                    if line.private_output { what["private_output"] = json!(true); }
+                }
             } else if path == "/audio/speech" {
                 what["response_format"] = json!("wav");
             }
+            // A voice lookup or a reconnect may also have waited behind a new pin.
+            if path == "/audio/say" && !(line.is_wanted)() {
+                return Err(NoLine { status: 0, trouble: Trouble::Unwanted, why: SUPERSEDED.into() });
+            }
+            if path == "/audio/say" && !(line.route_valid)() {
+                return Err(NoLine { status: 0, trouble: Trouble::RouteChanged, why: "Output changed".into() });
+            }
             let answer = request(&format!("{server}{path}"), "POST", Some(("application/json", what.to_string().as_bytes())), &[], most);
             let why = match answer {
-                Ok((200..=299, body)) => return Ok(body),
+                Ok(answer @ (200..=299, _)) => return Ok(answer),
+                // A playback failure can include real frame counts. Never replay it as a voice failure.
+                Ok((status, body)) if path == "/audio/say" && serde_json::from_slice::<Value>(&body).is_ok_and(|v|
+                    matches!(v["error_code"].as_str(), Some("target_unavailable" | "sticky_pin_conflict"))
+                        || v["partial"] == true || v["rendered_frames"].is_number()
+                        || v["stopped"] == true || v["stopped_early"] == true || !v["interrupted_by"].is_null()) =>
+                    return Ok((status, body)),
                 Ok((status, said)) => {
                     let is_about_voice = matches!(status, 400 | 422) || (status == 404 && path == "/audio/speech");
                     if let (true, true, Some(refused)) = (is_first, is_about_voice, &voice) {
@@ -331,11 +371,21 @@ impl Engine {
                         continue;
                     }
                     let said = String::from_utf8_lossy(&said).split_whitespace().collect::<Vec<_>>().join(" ");
-                    NoLine { status, trouble: if matches!(status, 401 | 403) { Trouble::WantsKey } else { Trouble::NoSound }, why: said.chars().take(200).collect() }
+                    let trouble = match status {
+                        401 | 403 => Trouble::WantsKey,
+                        // A generic server error leaves playback progress unknown.
+                        500..=599 if path == "/audio/say" && status != 501 => Trouble::MaybeHeard,
+                        _ => Trouble::NoSound,
+                    };
+                    NoLine { status, trouble, why: said.chars().take(200).collect() }
                 }
                 Err(NoAnswer::NotThere(why)) => NoLine { status: 0, trouble: Trouble::NotThere, why },
-                Err(NoAnswer::TooSlow) => NoLine { status: 0, trouble: Trouble::MaybeHeard, why: format!("nothing within {} s", most.as_secs()) },
-                Err(NoAnswer::Broke(why)) => NoLine { status: 0, trouble: Trouble::NoSound, why },
+                Err(NoAnswer::TooSlow) => NoLine { status: 0, trouble: Trouble::TimedOut, why: format!("nothing within {} s", most.as_secs()) },
+                Err(NoAnswer::Broke(why)) => NoLine {
+                    status: 0,
+                    trouble: if path == "/audio/say" { Trouble::MaybeHeard } else { Trouble::NoSound },
+                    why,
+                },
             };
             return Err(why);
         }
@@ -364,6 +414,7 @@ pub struct Now {
     over: Mutex<Option<Instant>>,
     /// Counts up with every stop. What was asked for before one isn't said any more.
     stops: AtomicU64,
+    local_stops: AtomicU64,
     /// What the person heard or read last about a voice that can't speak.
     told: Mutex<Option<String>>,
     /// The servers on this Mac that have answered since they were last found away.
@@ -374,6 +425,7 @@ pub struct Now {
     unknown: Mutex<HashSet<(String, &'static str)>>,
     /// The sounds of lines that come next, where this Mac plays them. Whoever makes one holds it until it is there.
     made: Mutex<VecDeque<(String, Sound)>>,
+    legacy_devices: Mutex<std::collections::HashMap<String, Instant>>,
 }
 
 type Sound = Arc<Mutex<Option<Vec<u8>>>>;
@@ -385,6 +437,7 @@ fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
 /// How it went.
 #[derive(Debug, Default)]
 pub struct Spoken {
+    pub audio: AudioDeliveryDetail,
     pub ok: bool,
     pub ms: f64,
     pub bytes: usize,
@@ -392,13 +445,45 @@ pub struct Spoken {
     pub voice: Option<String>,
     /// Why nobody said it, in plain words.
     pub why: Option<String>,
-    /// It took too long, so they may have heard it.
+    /// Playback may have begun before the answer broke off or timed out.
     pub is_unsure: bool,
+    /// A surface dispatch and its visual transcript have the same audience.
+    pub(crate) desk_audience: crate::output_router::DeskAudience,
     /// What the person has to be shown now, because nobody can say it to them.
     news: Option<(String, Arc<Now>)>,
 }
 
+pub(crate) const SUPERSEDED: &str = "Superseded by a newer turn from the person.";
+
 impl Spoken {
+    pub(crate) fn unwanted() -> Self {
+        Self {
+            why: Some("They said something new before it was its turn".into()),
+            ..Self::from_audio(AudioDeliveryDetail {
+                error_code: Some("stale_turn".into()),
+                error: Some(SUPERSEDED.into()),
+                audible: Some(false),
+                ..Default::default()
+            })
+        }
+    }
+
+    pub(crate) fn was_withheld(&self) -> bool {
+        self.audio.error_code.as_deref() == Some("stale_turn")
+    }
+
+    pub(crate) fn has_news(&self) -> bool {
+        self.news.is_some()
+    }
+
+    pub(crate) fn from_audio(audio: AudioDeliveryDetail) -> Self {
+        Self {
+            ok: audio.ok, bytes: audio.bytes, ms: audio.latency_ms,
+            why: audio.error.clone().or_else(|| audio.error_code.clone()),
+            is_unsure: audio.status_code == Some(504), audio, ..Self::default()
+        }
+    }
+
     /// Shows the person on their screen that nobody can speak, once. Without an app nobody saw it, so it doesn't count.
     pub fn shown(self, app: &ComputerRpcHub) -> Self {
         if let Some((news, now)) = &self.news {
@@ -478,8 +563,34 @@ impl Speaker {
 
     pub(super) fn says_into_memory(&self, text: &str, voice: Option<&str>) -> Option<Vec<u8>> {
         let engine = self.on_this_mac()?;
-        let line = Line { text, voice: RefCell::new(voice.map(String::from)), volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0 };
-        engine.ask(&engine.server, "/audio/speech", &line, Duration::from_secs(20)).ok()
+        let line = Line { text, voice: RefCell::new(voice.map(String::from)), volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0, route_valid: &|| true, is_wanted: &|| true, target_uid: None, user_pinned: false, private_output: false, system_player_only: false, local_stops: 0 };
+        engine.ask(&engine.server, "/audio/speech", &line, Duration::from_secs(20)).ok().map(|(_, bytes)| bytes)
+    }
+
+    pub fn local_audio_devices(&self) -> Option<Value> {
+        self.devices_of(self.engines.first()?)
+    }
+
+    /// Whether this voice can list the outputs of this Mac at all. One that can may still not answer for a moment.
+    pub(crate) fn can_list_outputs(&self) -> bool {
+        self.engines.first().is_some_and(|engine| engine.company.is_none()
+            && !locked(&self.now.legacy_devices).contains_key(&format!("{}/audio/devices", engine.server)))
+    }
+
+    /// Each local engine must independently confirm that it knows an output UID.
+    fn devices_of(&self, engine: &Engine) -> Option<Value> {
+        if engine.company.is_some() { return None; }
+        let url = format!("{}/audio/devices", engine.server);
+        {
+            let mut legacy = locked(&self.now.legacy_devices);
+            legacy.retain(|_, at| at.elapsed() < Duration::from_secs(60));
+            if legacy.contains_key(&url) { return None; }
+        }
+        let (status, body) = request(&url, "GET", None, &[], Duration::from_millis(500)).ok()?;
+        if status == 404 { locked(&self.now.legacy_devices).insert(url, Instant::now()); }
+        if !(200..300).contains(&status) { return None; }
+        let inventory: Value = serde_json::from_slice(&body).ok()?;
+        (inventory.get("devices").is_some() || inventory.is_array()).then_some(inventory)
     }
 
     /// Makes the sound of a line that comes next, so nobody waits for it when it is its turn. As long as it isn't `sure` that it will be said,
@@ -488,7 +599,9 @@ impl Speaker {
         let words = words.trim();
         let Some(engine) = self.engines.first().filter(|engine| !words.is_empty() && !self.is_muted && (sure || engine.company.is_none())) else { return };
         let voice = RefCell::new(whose(&engine.id, engine.voice.as_deref()));
-        let line = Line { text: words, voice, volume: 1.0, speed: self.speed, while_listening: false, silently: true, stops: 0 };
+        let line = Line { text: words, voice, volume: 1.0, speed: self.speed, while_listening: false, silently: true, stops: 0,
+            route_valid: &|| true, is_wanted: &|| true, target_uid: None, user_pinned: false, private_output: false,
+            system_player_only: false, local_stops: 0 };
         if engine.company.is_none() && self.knows(engine, "/audio/say") {
             // Who says its lines itself makes them ready itself, if it knows how.
             if self.knows(engine, "/audio/ready") { let _ = self.ask_for(engine, "/audio/ready", &line, Duration::from_secs(2)); }
@@ -502,7 +615,8 @@ impl Speaker {
             made.push_back((this, Arc::clone(&sound)));
             if made.len() > MADE_AT_MOST { made.pop_front(); }
         }
-        *its = engine.ask(&engine.server, "/audio/speech", &line, Duration::from_secs(20)).ok();
+        *its = engine.ask(&engine.server, "/audio/speech", &line, Duration::from_secs(20))
+            .ok().map(|(_, bytes)| bytes);
     }
 
     /// The sound of this line, if somebody made it ready. Whoever comes while it is being made waits for it.
@@ -522,9 +636,9 @@ impl Speaker {
     }
 
     /// Asks for something not every server knows, and keeps it when this one doesn't.
-    fn ask_for(&self, engine: &Engine, path: &'static str, line: &Line, most: Duration) -> Option<Result<Vec<u8>, NoLine>> {
+    fn ask_for(&self, engine: &Engine, path: &'static str, line: &Line, most: Duration) -> Option<Result<(u16, Vec<u8>), NoLine>> {
         match engine.ask(&engine.server, path, line, most) {
-            Err(NoLine { status: 404 | 405 | 501, .. }) => {
+            Err(NoLine { status: 404 | 405 | 501, .. }) if line.target_uid.is_none() => {
                 locked(&self.now.unknown).insert((engine.server.clone(), path));
                 None
             }
@@ -541,46 +655,105 @@ impl Speaker {
     /// voices of its own. `heard` is told which engine said it out loud with which voice, before the next one speaks. No words: with one
     /// that nobody knows the name of. `silently`: only makes the sound. `is_wanted` is asked when it is its turn.
     pub fn say_as(&self, words: &str, whose: &dyn Fn(&str, Option<&str>) -> Option<String>, heard: &dyn Fn(&str, &str), volume: f64, silently: bool, is_wanted: &dyn Fn() -> bool) -> Spoken {
+        self.say_as_on(words, whose, heard, volume, silently, None, self.stop_count(), &|_| true, is_wanted)
+    }
+
+    pub(crate) fn stop_count(&self) -> u64 {
+        self.now.stops.load(Ordering::Acquire)
+    }
+
+    /// One stop counter covers discovery, waiting for a turn and safe recovery.
+    pub(crate) fn say_as_on(&self, words: &str, whose: &dyn Fn(&str, Option<&str>) -> Option<String>,
+        heard: &dyn Fn(&str, &str), volume: f64, silently: bool, target: Option<OutputTarget<'_>>,
+        stops: u64, route_valid: &dyn Fn(bool) -> bool, is_wanted: &dyn Fn() -> bool) -> Spoken {
         let (began, words) = (Instant::now(), words.trim());
-        let stops = self.now.stops.load(Ordering::Acquire);
+        if target.is_some_and(|target| target.uid.trim().is_empty()) {
+            return Spoken::from_audio(AudioDeliveryDetail::failed("The selected output has no device UID"));
+        }
+        let user_pinned = target.is_some_and(|t| t.user_pinned);
         let silently = silently || self.is_muted;
-        let went = |ok: bool, bytes: usize| Spoken { ok, bytes, ms: began.elapsed().as_secs_f64() * 1000.0, ..Spoken::default() };
+        let went = |mut audio: AudioDeliveryDetail| {
+            audio.latency_ms = began.elapsed().as_secs_f64() * 1000.0;
+            if audio.backend != "afplay" {
+                audio.target_uid = audio.target_uid.or_else(|| target.map(|t| t.uid.to_owned()));
+            }
+            audio.user_pinned = user_pinned;
+            Spoken::from_audio(audio)
+        };
+        let stopped = || went(AudioDeliveryDetail {
+            ok: true, stopped_early: true, interrupted_by: Some("user_stop".into()), audible: Some(false),
+            confirmed_zero_frames: true, ..Default::default()
+        });
         if words.is_empty() {
-            return went(false, 0);
+            return went(AudioDeliveryDetail::failed("No words to speak"));
         }
         // One voice at a time, and nobody talks over a person. Whoever is stopped while they wait says nothing.
-        let _turn = (!silently).then(|| self.echo.takes_its_turn());
-        if self.now.stops.load(Ordering::Acquire) != stops {
-            return went(true, 0);
-        }
-        if !silently && !is_wanted() {
-            return Spoken { why: Some("They said something new before it was its turn".to_string()), ..went(false, 0) };
+        let turn = (!silently).then(|| self.echo.playback_turn());
+        let waited = turn.as_ref().is_some_and(|(_, waited)| *waited);
+        let route_changed = || went(AudioDeliveryDetail {
+            error_code: Some("route_changed".into()),
+            ..AudioDeliveryDetail::failed("The selected output changed before playback")
+        });
+        if self.stop_count() != stops { return stopped(); }
+        let local_stops = self.now.local_stops.load(Ordering::Acquire);
+        if !is_wanted() { return Spoken::unwanted(); }
+        if !silently && !route_valid(waited) {
+            return if self.stop_count() != stops { stopped() } else { route_changed() };
         }
         // The one that stands in may be gone too. Then nobody heard why, and what they knew before counts.
         let before = locked(&self.now.told).clone();
         let (mut why, mut is_unsure, mut meant) = (self.gone.clone(), false, None);
-        for engine in &self.engines {
+        for (index, engine) in self.engines.iter().enumerate() {
+            let mut target_uid = target.map(|t| t.uid);
+            let mut system_player_only = false;
+            if let Some(target) = target.filter(|_| index > 0) {
+                let devices = self.devices_of(engine);
+                if let Some(inventory) = devices.as_ref() {
+                    if inventory["target_uid"].as_str().is_some_and(|uid| uid != target.uid) { continue; }
+                }
+                let knows_target = devices.as_ref().is_some_and(|inventory| {
+                    inventory["devices"].as_array().or_else(|| inventory.as_array())
+                        .is_some_and(|rows| rows.iter().any(|row| {
+                            row["device_uid"].as_str().or_else(|| row["uid"].as_str()) == Some(target.uid)
+                        }))
+                });
+                if !knows_target {
+                    if !target.allow_default_fallback { continue; }
+                    target_uid = None;
+                    system_player_only = true;
+                }
+            }
+            let validate = || route_valid(system_player_only);
             let voice = whose(&engine.id, engine.voice.as_deref());
             let first = why.as_ref().map(|why| format!("{why}, so you hear another voice.")).filter(|news| !silently && self.is_news(news));
             let text = first.map_or_else(|| words.to_string(), |news| format!("{news} {words}"));
-            let line = Line { text: &text, voice: RefCell::new(voice), volume, speed: self.speed, while_listening: self.echo.macos_turns_us_down(), silently, stops };
+            let line = Line { text: &text, voice: RefCell::new(voice), volume, speed: self.speed, while_listening: self.echo.macos_turns_us_down(), silently, stops, route_valid: &validate, is_wanted, target_uid, user_pinned, private_output: target.is_some_and(|t| t.private_output), system_player_only, local_stops };
             let said = self.ask_until_back(engine, &line);
             let voice = line.voice.take();
-            if let (false, Ok(_) | Err(Trouble::Stopped | Trouble::MaybeHeard)) = (silently, &said) {
-                heard(&engine.id, voice.as_deref().unwrap_or_default());
-            }
             match said {
-                Ok(bytes) => {
+                Ok(audio) => {
+                    if audio.safe_synthesis_failure() {
+                        let trouble = if matches!(audio.status_code, Some(401 | 403)) { Trouble::WantsKey } else { Trouble::NoSound };
+                        why.get_or_insert_with(|| trouble.words(engine));
+                        meant = meant.or(voice);
+                        continue;
+                    }
+                    if !silently && (audio.legacy_server || audio.backend == "afplay"
+                        || (audio.rendered_frames > 0 && audio.audible == Some(true))) {
+                        heard(&engine.id, voice.as_deref().unwrap_or_default());
+                    }
                     if why.is_none() && !silently {
                         *locked(&self.now.told) = None;
                     }
-                    return Spoken { voice, ..went(true, bytes) };
+                    return Spoken { voice, ..went(audio) };
                 }
-                Err(Trouble::Stopped) => return went(true, 0),
+                Err(Trouble::Stopped) => return stopped(),
+                Err(Trouble::Unwanted) => return Spoken::unwanted(),
+                Err(Trouble::RouteChanged) => return route_changed(),
                 Err(trouble) => {
                     why = why.or_else(|| Some(trouble.words(engine)));
                     meant = meant.or(voice);
-                    is_unsure = trouble == Trouble::MaybeHeard;
+                    is_unsure = matches!(trouble, Trouble::MaybeHeard | Trouble::TimedOut);
                     if is_unsure {
                         break;
                     }
@@ -591,7 +764,7 @@ impl Speaker {
         let so = if is_unsure { "you may not have heard everything" } else { "I can't say it out loud" };
         let news = format!("{why}, so {so}. You can change that in Settings > Voice.");
         let is_news = !silently && self.is_news(&news) && before.as_deref() != Some(news.as_str());
-        Spoken { news: is_news.then(|| (news, Arc::clone(&self.now))), voice: meant, why: Some(why), is_unsure, ..went(false, 0) }
+        Spoken { news: is_news.then(|| (news, Arc::clone(&self.now))), voice: meant, is_unsure, ..went(AudioDeliveryDetail::failed(&why)) }
     }
 
     /// Whether the person doesn't know it yet. From now on they do.
@@ -600,18 +773,24 @@ impl Speaker {
     }
 
     fn is_stopped(&self, line: &Line) -> bool {
-        self.now.stops.load(Ordering::Acquire) != line.stops
+        self.stop_count() != line.stops
+    }
+
+    fn local_interruption(&self, line: &Line) -> Option<&'static str> {
+        if self.is_stopped(line) { Some("user_stop") }
+        else if self.now.local_stops.load(Ordering::Acquire) != line.local_stops { Some("device_handoff") }
+        else { None }
     }
 
     /// A server on this Mac that has answered before starts again now and then, for a new version of itself, and takes a while to load.
     /// What is said then is heard a little later, and not never.
-    fn ask_until_back(&self, engine: &Engine, line: &Line) -> Result<usize, Trouble> {
+    fn ask_until_back(&self, engine: &Engine, line: &Line) -> Result<AudioDeliveryDetail, Trouble> {
         let until = Instant::now() + BACK_WITHIN;
         loop {
             let said = self.ask(engine, line);
             if engine.company.is_some() || line.silently { return said; }
             let server = &engine.server;
-            if said != Err(Trouble::NotThere) {
+            if !matches!(said, Err(Trouble::NotThere)) {
                 locked(&self.now.were_there).insert(server.clone());
                 return said;
             }
@@ -624,6 +803,12 @@ impl Speaker {
                 if self.is_stopped(line) {
                     return Err(Trouble::Stopped);
                 }
+                if !(line.is_wanted)() {
+                    return Err(Trouble::Unwanted);
+                }
+                if self.local_interruption(line).is_some() {
+                    return Err(Trouble::RouteChanged);
+                }
                 if Instant::now() >= until {
                     locked(&self.now.were_there).remove(server);
                     return said;
@@ -633,9 +818,10 @@ impl Speaker {
         }
     }
 
-    fn ask(&self, engine: &Engine, line: &Line) -> Result<usize, Trouble> {
-        if self.is_stopped(line) {
-            return Err(Trouble::Stopped);
+    fn ask(&self, engine: &Engine, line: &Line) -> Result<AudioDeliveryDetail, Trouble> {
+        if self.is_stopped(line) { return Err(Trouble::Stopped); }
+        if !line.silently && self.local_interruption(line).is_some() {
+            return Err(Trouble::RouteChanged);
         }
         let server = &engine.server;
         let went_wrong = |it: NoLine| {
@@ -643,24 +829,50 @@ impl Speaker {
             if self.is_stopped(line) { Trouble::Stopped } else { it.trouble }
         };
         // A server on this Mac may say it itself, as ours do, and answers when it is over. The others only make the sound.
-        if engine.company.is_none() && !line.silently && self.knows(engine, "/audio/say") {
+        if engine.company.is_none() && !line.silently && !line.system_player_only && self.knows(engine, "/audio/say") {
             let _speaking = self.speaking(engine, line);
             let most = self.patience + 2 * line.takes();
             if let Some(answer) = self.ask_for(engine, "/audio/say", line, most) {
-                let said = answer.map_err(went_wrong)?;
-                // One that answers before it is over says how long it takes.
-                let left = serde_json::from_slice::<Value>(&said).ok().and_then(|said| said["duration_ms"].as_f64());
-                self.hear_out(Duration::from_millis(left.unwrap_or(0.0) as u64).min(most), line)?;
-                return Ok(said.len());
+                let (status, bytes) = answer.map_err(went_wrong)?;
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                if let Some(voice) = text(&body, "voice") { line.voice.replace(Some(voice)); }
+                let mut audio = AudioDeliveryDetail::from_response(&body, line.target_uid, line.user_pinned);
+                audio.bytes = bytes.len();
+                audio.status_code = Some(status);
+                if !(200..300).contains(&status) {
+                    audio.ok = false;
+                    audio.error.get_or_insert_with(|| format!("HTTP {status}"));
+                }
+                let left = body["duration_ms"].as_f64().filter(|_| audio.ok && !audio.stopped_early);
+                let interrupted = self.hear_out(Duration::from_millis(left.unwrap_or(0.0) as u64).min(most), line)
+                    .or_else(|| audio.stopped_early.then(|| self.local_interruption(line)).flatten());
+                if let Some(reason) = interrupted {
+                    audio.stopped_early = true;
+                    audio.interrupted_by = Some(reason.into());
+                    audio.audible = Some(false);
+                }
+                audio.legacy_server = status == 200 && audio.ok && !audio.stopped_early && audio.interrupted_by.is_none()
+                    && !audio.partial && (body.is_object() || bytes == b"ok" || bytes.is_empty())
+                    && body["rendered_frames"].is_null() && body["expected_frames"].is_null()
+                    && body["audible"].is_null() && body["output_route"].is_null()
+                    && !matches!(audio.backend.as_str(), "mute" | "stream" | "coreaudio");
+                return Ok(audio);
             }
         }
-        let sound = self.made(engine, line).map_or_else(|| engine.ask(server, "/audio/speech", line, Duration::from_secs(20)), Ok).map_err(|it| match went_wrong(it) {
-            Trouble::MaybeHeard => Trouble::NoSound,
+        // afplay cannot bind a UID. Never let a targeted line escape to the default speaker.
+        if line.target_uid.is_some() && !line.silently {
+            return Err(Trouble::NoSound);
+        }
+        let sound = self.made(engine, line).map_or_else(
+            || engine.ask(server, "/audio/speech", line, Duration::from_secs(20)).map(|(_, bytes)| bytes),
+            Ok,
+        ).map_err(|it| match went_wrong(it) {
+            Trouble::MaybeHeard | Trouble::TimedOut => Trouble::NoSound,
             trouble => trouble,
         })?;
         let kind = kind_of(&sound).ok_or(Trouble::NoSound)?;
         if line.silently {
-            return Ok(sound.len());
+            return Ok(AudioDeliveryDetail { ok: true, bytes: sound.len(), backend: if self.is_muted { "mute" } else { "synthesis" }.into(), ..Default::default() });
         }
         static LINES: AtomicU64 = AtomicU64::new(0);
         let file = std::env::temp_dir().join(format!("xdive-line-{}-{}.{kind}", std::process::id(), LINES.fetch_add(1, Ordering::Relaxed)));
@@ -668,45 +880,59 @@ impl Speaker {
         play.arg("-v").arg(format!("{:.2}", line.volume)).arg(&file);
         let heard = std::fs::write(&file, &sound).map_err(|_| Trouble::NoSound).and_then(|()| self.run(play, engine, line));
         let _ = std::fs::remove_file(&file);
-        if heard? { Ok(sound.len()) } else { Err(Trouble::NoSound) }
+        heard.map(|reason| AudioDeliveryDetail {
+            // A requested stop succeeded, but is never evidence that the line was heard.
+            ok: reason.is_none() || reason == Some("user_stop"), bytes: sound.len(), backend: "afplay".into(),
+            audible: reason.map(|_| false), stopped_early: reason.is_some(), interrupted_by: reason.map(str::to_owned),
+            ..Default::default()
+        })
     }
 
-    /// Runs what makes the sound until it is over, one line after the other. False: it refused.
-    fn run(&self, mut program: Command, engine: &Engine, line: &Line) -> Result<bool, Trouble> {
+    /// A child that started and then failed may already have produced sound.
+    fn run(&self, mut program: Command, engine: &Engine, line: &Line) -> Result<Option<&'static str>, Trouble> {
         let _one = locked(&self.now.playing);
         if self.is_stopped(line) {
             return Err(Trouble::Stopped);
         }
+        if !(line.is_wanted)() { return Err(Trouble::Unwanted); }
+        if !(line.route_valid)() || self.local_interruption(line) == Some("device_handoff") {
+            return Err(Trouble::RouteChanged);
+        }
+        if self.is_stopped(line) { return Err(Trouble::Stopped); }
         let _speaking = self.speaking(engine, line);
         let mut child = program.env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| Trouble::NoSound)?;
         loop {
             match child.try_wait() {
-                Ok(Some(ended)) => return Ok(ended.success()),
-                Ok(None) if self.is_stopped(line) => {
+                Ok(Some(ended)) => return if ended.success() { Ok(None) } else { Err(Trouble::MaybeHeard) },
+                Ok(None) => {
+                    if let Some(reason) = self.local_interruption(line) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok(Some(reason));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(Trouble::Stopped);
+                    return Err(Trouble::MaybeHeard);
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                Err(_) => return Err(Trouble::NoSound),
             }
         }
     }
 
     /// Waits until a line is over that goes on after the server's answer. Its server says them one after the other.
-    fn hear_out(&self, left: Duration, line: &Line) -> Result<(), Trouble> {
+    fn hear_out(&self, left: Duration, line: &Line) -> Option<&'static str> {
         let until = {
             let mut over = locked(&self.now.over);
             let begins = over.unwrap_or_else(Instant::now).max(Instant::now());
             *over.insert(begins + left)
         };
         while Instant::now() < until && !left.is_zero() {
-            if self.is_stopped(line) {
-                return Err(Trouble::Stopped);
-            }
+            if let Some(reason) = self.local_interruption(line) { return Some(reason); }
             std::thread::sleep(Duration::from_millis(10));
         }
-        if self.is_stopped(line) { Err(Trouble::Stopped) } else { Ok(()) }
+        self.local_interruption(line)
     }
 
     /// Until the end of this xdive knows that the voice it hears is its own.
@@ -718,9 +944,24 @@ impl Speaker {
 
     /// Nothing is said any more, and what waits isn't said either.
     pub fn stop(&self) {
+        self.cancel_pending();
+        self.stop_servers();
+    }
+
+    pub(super) fn cancel_pending(&self) {
         self.now.stops.fetch_add(1, Ordering::AcqRel);
         *locked(&self.now.over) = None;
         self.echo.mark_tts_stopped();
+    }
+
+    pub(super) fn interrupt_local_playback(&self) {
+        self.now.local_stops.fetch_add(1, Ordering::AcqRel);
+        *locked(&self.now.over) = None;
+        #[cfg(not(test))]
+        self.stop_servers();
+    }
+
+    pub(super) fn stop_servers(&self) {
         self.tell_servers("/audio/stop", json!({ "fade_out_ms": 55 }));
     }
 
@@ -931,9 +1172,9 @@ pub fn own_server(row: &Map<String, Value>, all: &Value) -> Result<Map<String, V
         kept.insert("default_voice".to_string(), Value::String(voice.clone()));
         engine.voice = Some(voice);
     }
-    let line = Line { text: "Hello.", voice: RefCell::default(), volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0 };
+    let line = Line { text: "Hello.", voice: RefCell::default(), volume: 1.0, speed: None, while_listening: false, silently: true, stops: 0, route_valid: &|| true, is_wanted: &|| true, target_uid: None, user_pinned: false, private_output: false, system_player_only: false, local_stops: 0 };
     let answer = engine.ask(&address, "/audio/speech", &line, Duration::from_secs(20)).map_err(|it| it.trouble);
-    match answer.and_then(|sound| kind_of(&sound).ok_or(Trouble::NoSound)) {
+    match answer.and_then(|(_, sound)| kind_of(&sound).ok_or(Trouble::NoSound)) {
         Ok(_) => Ok(kept),
         Err(Trouble::NotThere) if engine.company.is_some() => Err("I can't reach that address. Is the server on?".to_string()),
         Err(Trouble::NotThere) => Err("Nothing answers at that address. Start the server first.".to_string()),
@@ -1082,7 +1323,9 @@ mod tests {
 
         // One that answers, but not with a voice, is as good as away.
         for (status, why) in [(500, "ONE gave no sound"), (401, "ONE wants a key")] {
-            let (broken, _) = server_at(HERE, move |_| (status, b"no".to_vec()));
+            let (broken, _) = server_at(HERE, move |_| {
+                (status, br#"{"error":"no sound","audible":false,"rendered_frames":0}"#.to_vec())
+            });
             say(&all(&[("one", &broken), ("two", &two)]), json!({}), "G.");
             assert_eq!(lines(&to_two).pop(), Some(format!("{why}, so you hear another voice. G.")));
         }
@@ -1255,6 +1498,219 @@ mod tests {
     }
 
     #[test]
+    fn a_line_superseded_while_waiting_never_starts_playback() {
+        let (url, asked) = voice();
+        let now = Arc::default();
+        let mouth = speaker(&all(&[("one", &url)]), json!({}), &now);
+        let turn = mouth.echo.takes_its_turn();
+        let wanted = std::sync::atomic::AtomicBool::new(true);
+        std::thread::scope(|scope| {
+            let queued = scope.spawn(|| mouth.say_as("Old answer.", &|_, _| None,
+                &|_, _| panic!("no voice was heard"), 1.0, false, &|| wanted.load(Ordering::Acquire)));
+            until(|| mouth.echo.queued_lines() == 1);
+            wanted.store(false, Ordering::Release);
+            drop(turn);
+            let spoken = queued.join().unwrap();
+            assert!(spoken.was_withheld() && !spoken.ok && spoken.news.is_none());
+        });
+        assert!(lines(&asked).is_empty());
+    }
+
+    #[test]
+    fn restarting_server_wait_ends_at_once_when_unwanted_or_handed_off() {
+        let url = nobody();
+        let engines = all(&[("one", &url)]);
+        for handoff in [false, true] {
+            let now = Arc::<Now>::default();
+            locked(&now.were_there).insert(url.clone());
+            let mouth = speaker(&engines, json!({}), &now);
+            let wanted = AtomicBool::new(true);
+            let began = Instant::now();
+            let spoken = std::thread::scope(|scope| {
+                let job = scope.spawn(|| mouth.say_as("Waiting for server.", &|_, _| None,
+                    &|_, _| (), 1.0, false, &|| wanted.load(Ordering::Acquire)));
+                std::thread::sleep(Duration::from_millis(120));
+                if handoff { mouth.interrupt_local_playback(); } else { wanted.store(false, Ordering::Release); }
+                job.join().unwrap()
+            });
+            assert!(began.elapsed() < Duration::from_secs(3), "waited too long: {:?}", began.elapsed());
+            if handoff {
+                assert_eq!(spoken.audio.error_code.as_deref(), Some("route_changed"));
+            } else {
+                assert!(spoken.was_withheld());
+            }
+        }
+    }
+
+    #[test]
+    fn a_targeted_line_uses_the_prepared_voice_at_the_requested_speed() {
+        let prepared = Arc::new(Mutex::new(Value::Null));
+        let ready = Arc::clone(&prepared);
+        let (url, asks) = server_at(HERE, move |ask| {
+            let line = ask.json();
+            if ask.what.ends_with("/audio/ready") {
+                *locked(&ready) = line;
+                return (200, b"{}".to_vec());
+            }
+            let prior = locked(&ready);
+            assert_eq!([&prior["input"], &prior["voice"], &prior["speed"]],
+                [&line["input"], &line["voice"], &line["speed"]]);
+            assert_eq!(line["target_uid"], "speaker");
+            (200, br#"{"audible":true,"rendered_frames":100,"expected_frames":100,"backend":"coreaudio"}"#.to_vec())
+        });
+        let now = Arc::default();
+        let mouth = speaker(&all(&[("one", &url)]), json!({}), &now).with_speed(1.5);
+        let whose = |_: &str, _: Option<&str>| Some("one-ben".to_owned());
+        mouth.makes_ready("Ready.", &whose, true);
+        let target = OutputTarget { uid: "speaker", user_pinned: false, private_output: false,
+            allow_default_fallback: false };
+        let spoken = mouth.say_as_on("Ready.", &whose, &|_, _| (), 1.0, false, Some(target),
+            mouth.stop_count(), &|_| true, &|| true);
+        assert!(spoken.ok && spoken.audio.rendered_frames == 100);
+        assert_eq!(at("/audio/ready", &asks).len(), 1);
+        assert_eq!(at("/audio/say", &asks).len(), 1);
+    }
+
+    #[test]
+    fn the_system_player_uses_the_stand_ins_prepared_sound() {
+        let (bad, _) = server_at(HERE, |_| (500, br#"{"error":"failed","rendered_frames":0,"audible":false}"#.to_vec()));
+        let (good, asks) = server_at(HERE, |ask| if ask.what.ends_with("/audio/speech") {
+            (200, SOUND.to_vec())
+        } else { (404, Vec::new()) });
+        let now = Arc::default();
+        let fallback = speaker(&all(&[("two", &good)]), json!({}), &now).with_speed(1.5);
+        locked(&now.unknown).insert((good.clone(), "/audio/say"));
+        fallback.makes_ready("ONE gave no sound, so you hear another voice. Hello.", &|_, _| None, true);
+        let before = at("/audio/speech", &asks).len();
+        let (play, played) = program("ready-stand-in", "head -c 4 \"$3\" >&3");
+        let mouth = Speaker { play, ..speaker(&all(&[("one", &bad), ("two", &good)]), json!({}), &now).with_speed(1.5) };
+        assert!(mouth.say("Hello.", None, 1.0, false).ok);
+        assert!(played().contains("RIFF"));
+        assert_eq!(at("/audio/speech", &asks).len(), before, "the same stand-in and speed reused its prepared audio");
+    }
+
+    #[test]
+    fn zero_frame_json_failure_uses_fallback_and_reports_when_no_voice_is_left() {
+        let (bad, _) = server_at(HERE, |_| (500, br#"{"error":"synthesis failed","rendered_frames":0,"audible":false}"#.to_vec()));
+        let (good, asked) = voice();
+        let now = Arc::default();
+        let said = speaker(&all(&[("one", &bad), ("two", &good)]), json!({}), &now).say("Hello.", None, 1., false);
+        assert!(said.ok);
+        assert_eq!(lines(&asked), ["ONE gave no sound, so you hear another voice. Hello."]);
+        let failed = speaker(&all(&[("one", &bad)]), json!({}), &now).say("Hello.", None, 1., false);
+        assert!(!failed.ok && failed.news.is_some());
+    }
+
+    #[test]
+    fn targeted_voice_fallback_uses_the_same_uid_only_after_a_confirmed_failure() {
+        for (frames, pinned) in [(Some(0), false), (Some(0), true), (None, true), (Some(4), true)] {
+            let (selected, _) = server_at(HERE, move |_| {
+                (500, json!({"error":"failed","rendered_frames":frames}).to_string().into_bytes())
+            });
+            let (fallback, calls) = server_at(HERE, |ask| match ask.what.as_str() {
+                "GET /v1/audio/devices" => (200, br#"{"devices":[{"device_uid":"speaker"}]}"#.to_vec()),
+                "POST /v1/audio/say" => (200, b"{}".to_vec()),
+                _ => (404, Vec::new()),
+            });
+            let mouth = speaker(&all(&[("one", &selected), ("two", &fallback)]), json!({}), &Arc::default());
+            let want_fallback = frames == Some(0);
+            let target = OutputTarget { uid: "speaker", user_pinned: pinned, private_output: pinned, allow_default_fallback: false };
+            let said = mouth.say_as_on("Hello.", &|_, _| None, &|_, _| (), 1.0, false, Some(target), mouth.stop_count(), &|_| true, &|| true);
+            assert_eq!(said.ok, want_fallback);
+            let played = at("/audio/say", &calls);
+            assert_eq!(played.len(), usize::from(want_fallback));
+            if let Some(request) = played.first() {
+                assert_eq!(request["target_uid"], "speaker");
+                assert_eq!(request["user_pinned"], pinned);
+                assert_eq!(request["private_output"] == true, pinned);
+                assert!(request["input"].as_str().unwrap().contains("so you hear another voice"));
+            }
+        }
+    }
+
+    #[test]
+    fn untargeted_fallback_uses_the_system_player_and_counts_a_clean_exit() {
+        let (selected, _) = server_at(HERE, |_| (401, Vec::new()));
+        let (fallback, calls) = server_at(HERE, |ask| match ask.what.as_str() {
+            "POST /v1/audio/speech" => (200, SOUND.to_vec()),
+            _ => (404, Vec::new()),
+        });
+        let engines = all(&[("one", &selected), ("two", &fallback)]);
+        let (play, _) = program("default-fallback", "exit 0");
+        let mouth = Speaker { play, ..speaker(&engines, json!({}), &Arc::default()) };
+        let target = OutputTarget { uid: "speaker", user_pinned: false, private_output: false, allow_default_fallback: true };
+        let refreshed = std::cell::Cell::new(false);
+        let valid = |refresh| { if refresh { refreshed.set(true); } true };
+        let said = mouth.say_as_on("Hello.", &|_, _| None, &|_, _| (), 1.0, false, Some(target), mouth.stop_count(), &valid, &|| true);
+        assert!(said.ok && refreshed.get());
+        let policy = crate::output_router::OutputRoutingPolicy::default();
+        let (audible, confidence, _) = super::super::delivery_receipt::evaluate_audibility(&said.audio, &policy.audibility_gate);
+        assert!(audible);
+        assert_eq!(confidence, super::super::delivery_receipt::AudibilityConfidence::Low);
+        assert!(at("/audio/say", &calls).is_empty());
+        assert_eq!(at("/audio/speech", &calls).len(), 1);
+    }
+
+    #[test]
+    fn a_system_player_that_exits_with_error_never_replays_the_line() {
+        let (selected, _) = server_at(HERE, |ask| if ask.what.ends_with("/audio/speech") {
+            (200, SOUND.to_vec())
+        } else {
+            (404, Vec::new())
+        });
+        let (fallback, calls) = voice();
+        let (play, _) = program("failed-player", "exit 1");
+        let mouth = Speaker { play, ..speaker(&all(&[("one", &selected), ("two", &fallback)]), json!({}), &Arc::default()) };
+        let said = mouth.say("Hello.", None, 1.0, false);
+        assert!(!said.ok && said.is_unsure);
+        assert!(lines(&calls).is_empty());
+    }
+
+    #[test]
+    fn inventory_404_is_cached_per_server_not_per_sentence() {
+        let (first, requests) = server_at(HERE, |_| (404, vec![]));
+        let (second, others) = server_at(HERE, |_| (200, br#"{"devices":[]}"#.to_vec()));
+        let now = Arc::default();
+        for _ in 0..2 {
+            assert!(speaker(&all(&[("one", &first)]), json!({}), &now).local_audio_devices().is_none());
+        }
+        assert!(speaker(&all(&[("two", &second)]), json!({}), &now).local_audio_devices().is_some());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(others.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn delivery_receipt_keeps_wave_one_errors_and_never_replays_an_uncertain_line() {
+        for status in [409, 503, 504] {
+            let (one, asked) = server_at(HERE, move |_| (status, json!({
+                "backend":"coreaudio", "audible":false, "audible_reason":"partial_render",
+                "rendered_frames":37, "expected_frames":100, "rendered_ratio":0.37,
+                "error":"device lost", "error_code":"target_unavailable", "interrupted_by":"error",
+                "route_changed_mid_utterance":true, "stopped":true,
+                "output_route":{"device_id":42,"device_uid":"ear","is_virtual":false,"transport":"blue",
+                    "route_kind":"bluetooth","sample_rate_hz":48000,"output_latency_ms":12.5}
+            }).to_string().into_bytes()));
+            let (two, fallback) = voice();
+            let mouth = speaker(&all(&[("one", &one), ("two", &two)]), json!({}), &Arc::default());
+            let said = mouth.say_as_on("Hello.", &|_, _| None, &|_, _| (), 1.0, false, Some(OutputTarget { uid: "ear", user_pinned: true, private_output: false, allow_default_fallback: false }), mouth.stop_count(), &|_| true, &|| true);
+            let a = said.audio;
+            assert!(!said.ok && a.stopped_early && a.route_changed_mid_utterance);
+            assert_eq!(a.status_code, Some(status));
+            assert_eq!(a.error_code.as_deref(), Some("target_unavailable"));
+            assert_eq!(a.error.as_deref(), Some("device lost"));
+            assert_eq!(a.interrupted_by.as_deref(), Some("error"));
+            assert_eq!((a.rendered_frames, a.expected_frames), (37, 100));
+            let route = a.output_route.unwrap();
+            assert_eq!((route.device_id, route.sample_rate_hz, route.output_latency_ms), (Some(42), Some(48000.), Some(12.5)));
+            let requests = at("/audio/say", &asked);
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0]["user_pinned"], true);
+            assert_eq!(requests[0]["target_uid"], "ear");
+            assert!(lines(&fallback).is_empty());
+        }
+    }
+
+    #[test]
     fn speak_kokoro_resolves_short_voice_id_on_http_400() {
         let (url, asked) = server_at(HERE, |request| {
             let body = request.json();
@@ -1320,6 +1776,7 @@ mod tests {
             speaker(&engines, json!({}), &now).stop();
             line.join().unwrap()
         });
+        assert!(said.audio.stopped_early && said.audio.audible == Some(false));
         assert_eq!((said.ok, said.why, said.news.is_none(), lines(&to_two).len()), (true, None, true, 0), "nobody else says it either");
         assert_eq!(at("/audio/stop", &to_one), [json!({ "fade_out_ms": 55 })]);
         speaker(&engines, json!({}), &now).set_volume(0.25);

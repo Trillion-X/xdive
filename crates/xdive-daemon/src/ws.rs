@@ -6,7 +6,8 @@
 //!                            control frames (`ping`, `clock.sync`, `status`, `policy.check`,
 //!                            `turn.route`, `actors.list`, `placed.list`).
 //! - `WS /ws`               — Screen-layer-host state & decision stream (`state` snapshot,
-//!                            `item:put`, `item:remove`, `ping`).
+//!                            `item:put`, `item:remove`, `ping`). Add `?surface_id=<id>`
+//!                            to receive speech routed to that surface.
 //! - `/v1/xdive-probe` checks that state is readable before returning the usual 1008 close.
 //!   When the service stalls it returns 1013 instead.
 
@@ -327,6 +328,7 @@ pub fn handle_websocket(
     state: Arc<DaemonState>,
     path: &str,
     sec_ws_key: &str,
+    surface_id: Option<&str>,
 ) {
     let accept = ws_accept_key(sec_ws_key);
     let resp = format!(
@@ -344,7 +346,7 @@ pub fn handle_websocket(
 
     match path {
         "/v1/session" => crate::voice::session_ws::run_native_session_ws(stream, state),
-        "/ws" => run_screen_layer_ws(stream, state),
+        "/ws" => run_screen_layer_ws(stream, state, surface_id),
         "/v1/xdive-probe" if state.listener_count_within(Duration::from_millis(750)).is_none() => {
             let _ = send_ws_close(&mut stream, 1013, "state unavailable");
         }
@@ -366,18 +368,18 @@ impl Drop for WsSubscriptionGuard {
     }
 }
 
-fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
+fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>, surface_id: Option<&str>) {
+    let (sub_id, rx) = state.subscribe_ws_for_surface(surface_id);
+    let _sub_guard = WsSubscriptionGuard {
+        state: Arc::clone(&state),
+        id: sub_id,
+    };
     // Emit initial snapshot immediately upon connect
     let snap = state.http_state_snapshot();
     if send_ws_json(&mut stream, &json!({ "type": "state", "state": snap })).is_err() {
         return;
     }
 
-    let (sub_id, rx) = state.subscribe_ws();
-    let _sub_guard = WsSubscriptionGuard {
-        state: Arc::clone(&state),
-        id: sub_id,
-    };
     let _ = stream.set_read_timeout(Some(WS_BROADCAST_POLL));
     let mut last_ping = Instant::now();
 

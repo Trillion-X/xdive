@@ -471,6 +471,7 @@ fn execute_queued_turn(
         return;
     }
     if !bound_ops.is_empty() {
+        touch_microphone_attention(state, speaker, true);
         if let Some(words) = heard {
             tell_the_app(words);
         }
@@ -1714,11 +1715,12 @@ fn all_live_peer_transports(streams: &PeerStreamsMap) -> Vec<Arc<dyn RealtimeTra
 }
 
 /// A live voice they talk with hears this, and answers over its own connection, or has just said why it can't. While one is still being made nobody knows
-/// yet, and it gets what they said meanwhile, so this waits for it as long as it `goes_on`.
+/// yet, and it gets what they said meanwhile, so this waits for it as long as it `goes_on`. While replies play on another device it has nothing.
 pub(super) fn a_live_voice_has_it(state: &DaemonState, mode: &str, goes_on: impl Fn() -> bool) -> bool {
     if state.capture_mode(mode)["route_only_to_live_stream_capable"] != true { return false; }
     let until = Instant::now() + LIVE_COMES;
     loop {
+        if state.device_sync().replies_play_on().is_some() { return false; }
         let mut has_said_why = false;
         each_wait(state.peer_streams(), |waits| has_said_why |= waits.told.is_some() && waits.got > waits.said);
         if has_said_why { return true; }
@@ -1731,6 +1733,23 @@ pub(super) fn a_live_voice_has_it(state: &DaemonState, mode: &str, goes_on: impl
         if has_it || !comes || !goes_on() || Instant::now() >= until { return has_it; }
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Replies play on another device, so nobody would hear a live voice on this Mac. It gets no words to answer, and they read why, once for each time
+/// that device changes.
+pub(super) fn is_live_silent_here(state: &DaemonState) -> bool {
+    let store = state.device_sync();
+    let Some(device) = store.replies_play_on() else { return false };
+    state.tell_replies_are_elsewhere(&store.told_live_is_silent,
+        &format!("Replies are set to play on {}, so Live is silent on this Mac", crate::output_router::device_words(&device)));
+    true
+}
+
+/// Drop all remaining chunks of this answer, with a single cancellation.
+fn discard_live_answer<T>(cancelled: &mut bool, cancel: impl FnOnce() -> T) -> bool {
+    if std::mem::replace(cancelled, true) { return false; }
+    cancel();
+    true
 }
 
 /// A live voice has what they've just said, so they wait for it from here on.
@@ -2678,6 +2697,34 @@ fn thought_is_over(
     );
 }
 
+fn touch_microphone_attention(state: &DaemonState, speaker: Option<&Speaker>, addressed: bool) {
+    if addressed && speaker.is_some_and(Speaker::is_verified_owner) { the_owner_talks_here(state); }
+}
+
+/// The owner says something to somebody at this Mac, so replies play here again, unless they picked another device by hand.
+pub(super) fn the_owner_talks_here(state: &DaemonState) {
+    let store = state.device_sync();
+    let touch = json!({ "surface_id": store.this_mac(), "reason": "mic_speech_onset" });
+    if let Err(why) = crate::device_sync::move_attention(store, state, touch.as_object().unwrap()) {
+        eprintln!("[voice] attention: {why}");
+    }
+}
+
+fn note_genuine_mac_use(
+    state: &DaemonState,
+    turn_queue: &SessionTurnQueue<QueuedTurn>,
+    reason: &str,
+) {
+    if turn_queue.is_the_persons.load(Ordering::Acquire) {
+        if let Some(payload) = state.device_sync().note_mac_use(reason) {
+            state.broadcast_ws(&json!({
+                "type": "devices.attention_changed",
+                "payload": payload,
+            }));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_binary_frame(
     bytes: &[u8],
@@ -2740,12 +2787,14 @@ fn handle_binary_frame(
     follow_the_person(state, sess, audio_cap, turn_queue, tx, started);
     // What is said to an AI that takes turns is turned into words here, and no live connection hears it.
     if audio_cap.is_heard_live() {
+        let hears_it_all = !state.voice_runtime().checks_voice(state)
+            && any_peer_stream_live_or_pending(&sess.peer_streams) && !is_live_silent_here(state);
         let mut streams = sess.peer_streams.lock().unwrap_or_else(|e| e.into_inner());
         // Mute may have drained the queues while we were checking the voice gate.
         if state.is_mic_paused() || live_input_epoch != state.live_input_epoch() {
             return;
         }
-        if !state.voice_runtime().checks_voice(state) {
+        if hears_it_all {
             sess.audio_seq = sess.audio_seq.wrapping_add(1);
             for slot in streams.values_mut() {
                 slot.offer_mic(&pcm_payload, sess.input_sample_rate, sess.audio_seq);
@@ -3542,6 +3591,7 @@ fn handle_text_frame(
             if !sess.session_open || sess.session_cancel.is_cancelled() {
                 return;
             }
+            note_genuine_mac_use(state, turn_queue, "mac_live_start");
             let registry = default_transport_registry(catalog);
             if let Some(speak) = data.get("speak").and_then(|v| v.as_bool()) {
                 let mut patch = Map::new();
@@ -3646,20 +3696,24 @@ fn handle_text_frame(
                     return;
                 };
                 let mut out_seq = 0u64;
+                let mut cancelled_elsewhere = false;
+                let mut was_silent = false;
                 let who = state_ev.voice_runtime().goes_to()["voice"].as_str().unwrap_or("this voice").to_string();
                 let waits = || waits_ev.lock().unwrap_or_else(|e| e.into_inner());
                 let explain = |cause| {
                     waits().gets(Some(cause));
                     let words = super::thinks_with::line(cause).replace("{who}", &who);
-                    let speak = super::fast_reply::show_reply(&state_ev, "xdive", "xdive", &words, Some(cause));
-                    send_envelope(&tx_ev, "live.transcript", Some(&sid_ev), started,
-                        json!({"role":"agent", "text":words, "partial":false, "final":true}));
+                    let speak = super::fast_reply::show_reply(&state_ev, "xdive", "xdive", &words, Some(cause), true);
+                    if state_ev.device_sync().replies_play_on().is_none() {
+                        send_envelope(&tx_ev, "live.transcript", Some(&sid_ev), started,
+                            json!({"role":"agent", "text":words, "partial":false, "final":true}));
+                    }
                     if speak && !cancel_ev.is_cancelled() {
                         let state = Arc::clone(&state_ev);
                         let cancel = cancel_ev.clone();
                         let _ = thread::Builder::new().name("xdive-live-reminder".into()).spawn(move || {
                             if !cancel.is_cancelled() {
-                                state.say_aloud(&words, None, None, synthesize_only);
+                                state.say_reply_if(&words, None, None, synthesize_only, true, 0, &|| !cancel.is_cancelled());
                             }
                         });
                     }
@@ -3709,6 +3763,10 @@ fn handle_text_frame(
                             );
                         }
                         RealtimeEvent::TranscriptOut { text, is_final } => {
+                            if cancelled_elsewhere || state_ev.device_sync().replies_play_on().is_some() {
+                                if is_waiting() && !text.trim().is_empty() { explain("empty"); }
+                                continue;
+                            }
                             if !text.trim().is_empty() { waits().gets(None); }
                             send_envelope(
                                 &tx_ev,
@@ -3719,13 +3777,36 @@ fn handle_text_frame(
                             );
                         }
                         RealtimeEvent::AudioOut { pcm16_le, sample_rate_hz } => {
-                            if !pcm16_le.is_empty() { waits().gets(None); }
+                            if pcm16_le.is_empty() { continue; }
+                            if is_live_silent_here(&state_ev) {
+                                if is_waiting() { explain("empty"); }
+                                if discard_live_answer(&mut cancelled_elsewhere, || t_ev.cancel_response("device_handoff")) {
+                                    tx_ev.bump_playback_gen();
+                                    state_ev.tts_echo().the_live_voices_stopped();
+                                    send_envelope(&tx_ev, "live.activity", Some(&sid_ev), started,
+                                        json!({"who":"agent","active":false,"interrupted":true,"source":"device_handoff"}));
+                                }
+                                continue;
+                            }
+                            if cancelled_elsewhere { continue; }
+                            waits().gets(None);
+                            let silence = state_ev.surfaces_party().speech_silence(true);
+                            if silence.is_some() {
+                                if !was_silent {
+                                    tx_ev.bump_playback_gen();
+                                    state_ev.tts_echo().the_live_voices_stopped();
+                                }
+                                was_silent = true;
+                                state_ev.explain_speech_silence(silence);
+                                continue;
+                            }
+                            if std::mem::take(&mut was_silent) { state_ev.explain_speech_silence(None); }
                             out_seq = out_seq.wrapping_add(1);
                             state_ev.tts_echo().a_live_voice_sounds(pcm16_le.len() as u64 * 500 / u64::from(sample_rate_hz.max(1)));
                             tx_ev.push_audio_out(pcm16_le, sample_rate_hz, out_seq);
                         }
                         RealtimeEvent::UserActivity { active } => {
-                            if active { waits().speaks(); } else { waits().since = Some(Instant::now()); }
+                            if active { cancelled_elsewhere = false; waits().speaks(); } else { waits().since = Some(Instant::now()); }
                             send_envelope(
                                 &tx_ev,
                                 "live.activity",
@@ -3735,9 +3816,10 @@ fn handle_text_frame(
                             );
                         }
                         RealtimeEvent::Interrupted { source } => {
-                            let mut waits = waits();
-                            (waits.since, waits.got) = (None, None);
-                            drop(waits);
+                            if source != realtime::HUSHED || !cancelled_elsewhere {
+                                let mut waits = waits();
+                                (waits.since, waits.got) = (None, None);
+                            }
                             complete_actor_turn_if_stream_generation(
                                 &peer_streams_ev,
                                 &state_ev,
@@ -3745,7 +3827,11 @@ fn handle_text_frame(
                                 attempt_gen,
                                 &cancel_ev,
                             );
-                            if source != realtime::HUSHED {
+                            if source == realtime::HUSHED {
+                                // The transport now filters the rest of that response. A later
+                                // response needs its own cancellation, even without new mic input.
+                                cancelled_elsewhere = false;
+                            } else {
                                 tx_ev.bump_playback_gen();
                                 state_ev.tts_echo().the_live_voices_stopped();
                                 pool_ev.cancel_all(&source);
@@ -3789,6 +3875,7 @@ fn handle_text_frame(
                             );
                         }
                         RealtimeEvent::TurnComplete => {
+                            cancelled_elsewhere = false;
                             if is_waiting() { explain("empty"); }
                             complete_actor_turn_if_stream_generation(
                                 &peer_streams_ev,
@@ -3929,6 +4016,7 @@ fn handle_text_frame(
                 .and_then(|v| v.as_str())
                 .unwrap_or("live_duplex");
             let pressed_to_talk = data.get("pressed_to_talk").and_then(|v| v.as_bool()).unwrap_or(false);
+            if pressed_to_talk { note_genuine_mac_use(state, turn_queue, "mac_push_to_talk"); }
             if let Err(err) = apply_capture_mode_transition(
                 mode,
                 pressed_to_talk,
@@ -4010,6 +4098,7 @@ fn handle_text_frame(
             if text.is_empty() {
                 return;
             }
+            note_genuine_mac_use(state, turn_queue, "mac_text_input");
             let turn_id = NEXT_TURN_SEQ.fetch_add(1, Ordering::Relaxed);
             let utt_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
             // If this text turn matches a user-configured instant trigger in `~/.xdive/triggers.json`,
@@ -4155,6 +4244,7 @@ fn handle_text_frame(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if !cid.is_empty() {
+                note_genuine_mac_use(state, turn_queue, "mac_confirm_reply");
                 // First unblock any gated `op_act` confirmation wait on this session.
                 let answer = (data["unanswered"] != true).then_some(approved);
                 let resolved_act = state.computer_rpc().resolve_confirm_reply(cid, answer);
@@ -5295,6 +5385,7 @@ fn deliver_promoted_speculative_turn(
             }));
         }
         SpeculativeWaitOutcome::Ready(Ok(final_text)) if !final_text.trim().is_empty() => {
+            touch_microphone_attention(state, speaker, true);
             tell_the_app(true);
             let trimmed = final_text.trim().to_string();
             let wanted = state.voice_runtime().voice_settings_get();
@@ -5305,13 +5396,15 @@ fn deliver_promoted_speculative_turn(
                 && !promoted.cancel_token.is_cancelled()
                 && !barge_in_cancel.load(Ordering::Acquire)
             {
-                send_envelope(
-                    tx,
-                    "say",
-                    Some(session_id),
-                    started,
-                    json!({ "text": trimmed, "turn_seq": turn_id }),
-                );
+                if state.device_sync().replies_play_on().is_none() {
+                    send_envelope(
+                        tx,
+                        "say",
+                        Some(session_id),
+                        started,
+                        json!({ "text": trimmed, "turn_seq": turn_id }),
+                    );
+                }
                 let _tts_guard = if !synthesize_only_tts {
                     Some(TtsSpeakerGuard::acquire_and_mark_playing(
                         tts_playing,
@@ -5322,25 +5415,30 @@ fn deliver_promoted_speculative_turn(
                 };
                 if !promoted.cancel_token.is_cancelled() && !barge_in_cancel.load(Ordering::Acquire)
                 {
-                    let spoken = state.say_aloud(&trimmed, None, None, synthesize_only_tts);
+                    let epoch = state.current_turn_epoch();
+                    let spoken = state.say_reply_if(&trimmed, None, None, synthesize_only_tts, speaker.is_some(), epoch,
+                        &|| !promoted.cancel_token.is_cancelled() && !barge_in_cancel.load(Ordering::Acquire)
+                            && !state.is_turn_epoch_stale(Some(epoch)));
                     speaking_ms = spoken.ms;
                     eprintln!("[voice] turn={turn_id} promoted_tts {spoken:?} synthesize_only={synthesize_only_tts}");
                 }
             }
 
-            send_envelope(
-                tx,
-                "live.transcript",
-                Some(session_id),
-                started,
-                json!({
-                    "role": "agent",
-                    "text": trimmed,
-                    "partial": false,
-                    "final": true,
-                    "turn_seq": turn_id,
-                }),
-            );
+            if state.device_sync().replies_play_on().is_none() {
+                send_envelope(
+                    tx,
+                    "live.transcript",
+                    Some(session_id),
+                    started,
+                    json!({
+                        "role": "agent",
+                        "text": trimmed,
+                        "partial": false,
+                        "final": true,
+                        "turn_seq": turn_id,
+                    }),
+                );
+            }
             let total_wall_ms = t_pipeline.elapsed().as_secs_f64() * 1000.0;
             send_envelope(
                 tx,
@@ -5439,6 +5537,7 @@ fn run_routed_reply(
     // User-configured exact voice-phrase triggers from `~/.xdive/triggers.json` (empty by default: L244).
     let matched_user_ops = state.sound_gestures().bound_operations("voice_phrase", text);
     if !matched_user_ops.is_empty() {
+        touch_microphone_attention(state, speaker, true);
         let mut paused_now = false;
         let mut ended_now = false;
         let mut failed_ops: Vec<String> = Vec::new();
@@ -5542,10 +5641,11 @@ fn run_routed_reply(
     }
 
     let decision = route_what_was_said_to(state, &profile, text, &state.chosen_at(t_pipeline));
+    let is_for_nobody = decision.action == "stay_quiet"
+        || matches!(crate::voice::fast_reply::who_has_it(state, &decision, capture_mode), (who, false) if who.is_empty())
+            && !crate::voice::fast_reply::is_answered_live(state, &decision, speaker, capture_mode, || !barge_in_cancel.load(Ordering::Acquire));
+    touch_microphone_attention(state, speaker, !is_for_nobody);
     if let Some((words, utterance_epoch)) = heard {
-        let is_for_nobody = decision.action == "stay_quiet"
-            || matches!(crate::voice::fast_reply::who_has_it(state, &decision, capture_mode), (who, false) if who.is_empty())
-                && !crate::voice::fast_reply::is_answered_live(state, &decision, speaker, capture_mode, || !barge_in_cancel.load(Ordering::Acquire));
         emit_user_final_transcript(tx, session_id, started, if is_for_nobody { "" } else { words }, utterance_epoch, turn_id, turn_event_id, speaker);
     }
     if decision.wake_actors || decision.called_by_name {
@@ -5604,7 +5704,8 @@ fn run_routed_reply(
         Some(turn_event_id),
         speaker,
         capture_mode,
-        move |clause| {
+        |clause| {
+            if state.device_sync().replies_play_on().is_some() { return; }
             send_envelope(
                 &tx_say,
                 "say",
@@ -5615,7 +5716,7 @@ fn run_routed_reply(
         },
     );
 
-    if !outcome.reply_text.is_empty() {
+    if !outcome.reply_text.is_empty() && state.device_sync().replies_play_on().is_none() {
         send_envelope(
             tx,
             "live.transcript",
@@ -5935,6 +6036,28 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn mac_attention_requires_verified_owner_and_addressed_words() {
+        let state = test_daemon_state();
+        let store = state.device_sync();
+        let phone = || store.device_attention_set_with_context("phone", Some("mic_speech_onset"), None).unwrap();
+        assert_eq!(phone()["chosen"], false);
+        let open = Speaker::from_gate(Some(&SpeakerGateDecision::allow_open("test", 0.0, "fixture")), None);
+        let verified = Speaker::from_gate(Some(&SpeakerGateDecision {
+            decision: "me".into(), score: Some(0.9),
+            ..SpeakerGateDecision::allow_open("test", 0.0, "fixture")
+        }), None);
+        for (speaker, addressed) in [(None, true), (Some(&open), true), (Some(&verified), false)] {
+            touch_microphone_attention(&state, speaker, addressed);
+            assert_eq!(store.device_attention_get()["holder"], "phone");
+        }
+        touch_microphone_attention(&state, Some(&verified), true);
+        assert_eq!(store.device_attention_get()["holder"], store.this_mac());
+        store.device_attention_set("phone").unwrap();
+        touch_microphone_attention(&state, Some(&verified), true);
+        assert_eq!(store.device_attention_get()["holder"], "phone");
     }
 
     #[test]
@@ -6303,6 +6426,57 @@ mod tests {
         talk.hears(3_000, 0.0);
         talk.is_over();
         assert!(takes(&live, 1).is_empty(), "nobody is picked");
+    }
+
+    /// Replies play on their phone from here on, because they picked it by hand or because they spoke into it last.
+    fn replies_play_on_the_phone(talk: &Talk, by_hand: bool) {
+        let phone = json!({ "sink_id": "phone", "surface_id": "phone", "capabilities": ["speech.text"], "transport": { "kind": "xdive_ws_surface" } });
+        let store = talk.state.device_sync();
+        assert_eq!(store.output_op("sink_register", &phone).0, 200);
+        store.device_attention_set_with_context("phone", (!by_hand).then_some("mic_speech_onset"), None).unwrap();
+        assert_eq!(store.replies_play_on().as_deref(), Some("phone"));
+    }
+
+    /// They spoke into the phone last, and now they talk to a live voice at this Mac. Its answer has to find them here, so the way back is open
+    /// before it hears a word. Whoever else talks here doesn't open it.
+    #[test]
+    fn the_owner_talks_to_a_live_voice_here_and_is_answered_here() {
+        let (mut talk, live) = talks_live(Some(0.3), false);
+        replies_play_on_the_phone(&talk, false);
+        talk.hears(1_500, LOUD);
+        talk.hears(3_000, 0.0);
+        talk.is_over();
+        assert!(takes(&live, 1).is_empty(), "that wasn't the owner");
+        assert!(talk.state.device_sync().replies_play_on().is_some());
+        it_is(&talk, Some(0.82), true);
+        talk.hears(1_500, LOUD);
+        assert!(!takes(&live, 1).is_empty(), "it hears them");
+        assert_eq!(talk.state.device_sync().replies_play_on(), None);
+        assert!(takes(&live, 6).len() >= 6, "and all of it");
+    }
+
+    /// They picked the phone by hand. A live voice could only answer on this Mac, so it isn't given their words, whether their voice is saved or not,
+    /// and they read why, once.
+    #[test]
+    fn a_live_voice_hears_nothing_while_replies_play_on_a_device_picked_by_hand() {
+        for is_saved in [true, false] {
+            let (mut talk, live) = talks_live(Some(0.82), true);
+            talk.state.set_voice_gate(json!({ "enabled": is_saved }).as_object().unwrap()).unwrap();
+            let (_, app) = talk.state.subscribe_ws();
+            replies_play_on_the_phone(&talk, true);
+            for _ in 0..2 {
+                talk.hears(1_500, LOUD);
+                talk.hears(3_000, 0.0);
+                talk.is_over();
+            }
+            assert!(takes(&live, 1).is_empty(), "saved: {is_saved}");
+            let told: Vec<Value> = app.try_iter().filter_map(|said| serde_json::from_str(&said).ok()).filter(|said: &Value| said["type"] == "voice:problem").collect();
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0]["message"].as_str().unwrap().contains("your phone, so Live is silent"), "{told:?}");
+            talk.state.device_sync().device_attention_set(&talk.state.device_sync().this_mac()).unwrap();
+            talk.hears(1_500, LOUD);
+            assert!(takes(&live, 7).len() >= 7, "back on this Mac it hears them, saved: {is_saved}");
+        }
     }
 
     /// Somebody else goes on right after them, in the same breath. The owner's last words don't wait until everybody is quiet.
@@ -6729,6 +6903,7 @@ mod tests {
     fn a_live_voice_stops_when_the_owner_talks_over_it_and_only_the_next_answer_is_played() {
         let sound = |what: i16, ms: usize| realtime::base64_encode(&what.to_le_bytes().repeat(ms * 24));
         let (tells, told) = mpsc::channel();
+        let (person_finished, may_answer) = mpsc::channel();
         let (url, server) = realtime::tests::start_mock_ws(move |mut socket, _| {
             let next = |socket: &mut TcpStream| {
                 let frame = realtime::tests::server_read_client_frame(socket).ok()?.1;
@@ -6748,11 +6923,17 @@ mod tests {
                 json!({"type":"response.created", "response":{"id":"b"}}),
                 json!({"type":"response.audio.delta", "response_id":"b", "delta":sound(2, 100)}),
                 json!({"type":"response.done", "response":{"id":"b", "status":"completed"}}),
+            ]);
+            tells.send(hears["type"].clone()).unwrap();
+            // The next answer belongs to their finished interruption. Delivering it while
+            // the owner is still speaking would let that same speech interrupt it again.
+            if may_answer.recv().is_err() { return; }
+            says(&mut socket, &[
+                json!({"type":"input_audio_buffer.speech_stopped"}),
                 json!({"type":"response.created", "response":{"id":"c"}}),
                 json!({"type":"response.audio.delta", "response_id":"c", "delta":sound(3, 100)}),
                 json!({"type":"response.done", "response":{"id":"c", "status":"completed"}}),
             ]);
-            tells.send(hears["type"].clone()).unwrap();
             while next(&mut socket).is_some() {}
         });
         let mut talk = Talk::new("Wait a moment.");
@@ -6781,6 +6962,7 @@ mod tests {
         talk.hears(1_200, LOUD);
         assert!(talk.sent("live.activity").iter().any(|said| said["who"] == "agent" && said["interrupted"] == true), "it went on");
         assert_eq!(told.recv_timeout(Duration::from_secs(5)).unwrap(), "input_audio_buffer.append", "and it hears why");
+        person_finished.send(()).unwrap();
         assert_eq!(plays(&talk), 3, "nothing more of the old answer, and then the next one");
         talk.gets("live.stop", json!({}));
         server.join().unwrap();
@@ -8416,7 +8598,7 @@ mod tests {
         thread::spawn(move || {
             for mut line in door.incoming().flatten() {
                 let (mut asked, mut piece) = (Vec::new(), [0u8; 4096]);
-                while !asked.ends_with(b"}") && !asked.starts_with(b"GET ") {
+                while !asked.ends_with(b"}") && !(asked.starts_with(b"GET ") && asked.ends_with(b"\r\n\r\n")) {
                     match line.read(&mut piece) {
                         Ok(read) if read > 0 => asked.extend_from_slice(&piece[..read]),
                         _ => break,
@@ -8791,6 +8973,163 @@ mod tests {
     }
 
     #[test]
+    fn live_stays_on_mac_until_the_selected_device_registers_a_player() {
+        let (go_on, may_go_on) = mpsc::channel::<bool>();
+        let (url, server) = realtime::tests::start_mock_ws(move |mut socket, _| {
+            let _ = realtime::tests::server_read_client_frame(&mut socket).unwrap();
+            let sound = json!({"type":"response.output_audio.delta", "delta": realtime::base64_encode(&[1, 0].repeat(480))});
+            let mut answer = 0;
+            while let Ok(new_answer) = may_go_on.recv() {
+                if new_answer {
+                    answer += 1;
+                    for kind in ["input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped"] {
+                        let event = json!({"type":kind});
+                        crate::ws::write_ws_frame(&mut socket, 1, event.to_string().as_bytes()).unwrap();
+                    }
+                }
+                let mut sound = sound.clone();
+                sound["response_id"] = json!(format!("answer-{answer}"));
+                crate::ws::write_ws_frame(&mut socket, 1, sound.to_string().as_bytes()).unwrap();
+            }
+        });
+        let mut talk = Talk::new("Hello");
+        talk.sess.peer_streams = Arc::clone(talk.state.peer_streams());
+        fs::write(talk.dir.join("voice-config.json"), json!({
+            "tts_engine_id":"pretend", "speak_replies":true, "thinks_with":"absent:model"
+        }).to_string()).unwrap();
+        let settings = json!({ "kind": "voice_engine", "id": "chosen", "base_url": url, "installed": true,
+            "wire_dialect": "openai_realtime_ws", "select": true });
+        talk.state.voice_runtime().register_custom_voice_engine(settings.as_object().unwrap(), None).unwrap();
+        let (_, app) = talk.state.subscribe_ws();
+        talk.gets("session.create", json!({}));
+        talk.gets("live.start", json!({}));
+        talk.sent("live.state");
+        let soon = |mut done: Box<dyn FnMut() -> bool + '_>| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < until, "nothing came");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let plays = |talk: &Talk| talk.rx.audio_out.pop_fresh(talk.rx.playback_gen.load(Ordering::Acquire)).is_some();
+        go_on.send(false).unwrap();
+        soon(Box::new(|| plays(&talk)));
+
+        talk.state.device_sync().device_attention_set("phone").unwrap();
+        go_on.send(false).unwrap();
+        soon(Box::new(|| plays(&talk)));
+        for device in ["phone", "watch"] {
+            let sink = json!({"sink_id":device,"surface_id":device,"capabilities":["speech.text"],
+                "transport":{"kind":"xdive_ws_surface"}});
+            assert_eq!(talk.state.device_sync().output_op("sink_register", &sink).0, 200);
+        }
+        for _ in 0..3 { go_on.send(false).unwrap(); }
+        soon(Box::new(|| talk.sent("live.activity").iter().any(|said| said["source"] == "device_handoff")));
+        let live = all_live_peer_transports(&talk.sess.peer_streams).pop().unwrap();
+        assert_eq!(live.metrics()["cancelled_responses"], 1);
+        assert!(!a_live_voice_has_it(&talk.state, "live_duplex", || true), "Live cannot answer on the phone");
+        let (_, phone) = talk.state.subscribe_ws_for_surface(Some("phone"));
+        let decision = so_far_for(&talk.state, "Can we talk?", Instant::now());
+        let speaker = Speaker::default();
+        let outcome = super::super::fast_reply::execute_turn(&talk.state, &decision, &talk.flags[0],
+            &talk.flags[1], None, false, None, Some(&speaker), "live_duplex", |_| {});
+        assert!(!outcome.reply_text.is_empty(), "xDive gives the reason itself");
+        let reply = phone.try_iter().find_map(|event| {
+            let event: Value = serde_json::from_str(&event).ok()?;
+            (event["type"] == "output:dispatch").then_some(event)
+        }).expect("xDive sent its answer to the phone");
+        assert_eq!(reply["part"]["text"], outcome.reply_text);
+        // Whatever is still on its way arrives before the first sound after the way back.
+        talk.state.device_sync().device_attention_set("watch").unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert!(!plays(&talk), "Live went on on this Mac");
+        let told: Vec<Value> = app.try_iter().filter_map(|raw| serde_json::from_str(&raw).ok()).filter(|said: &Value| said["type"] == "voice:problem").collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0]["message"].as_str().unwrap().contains("your phone"), "{told:?}");
+
+        talk.state.device_sync().device_attention_set("mac").unwrap();
+        go_on.send(true).unwrap();
+        soon(Box::new(|| plays(&talk)));
+        talk.gets("live.stop", json!({}));
+        drop(go_on);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn live_resumes_on_mac_when_registered_remote_player_goes_away() {
+        let (go_on, may_go_on) = mpsc::channel::<bool>();
+        let (url, server) = realtime::tests::start_mock_ws(move |mut socket, _| {
+            let _ = realtime::tests::server_read_client_frame(&mut socket).unwrap();
+            let sound = json!({"type":"response.output_audio.delta", "delta": realtime::base64_encode(&[1, 0].repeat(480))});
+            let mut answer = 0;
+            while let Ok(new_answer) = may_go_on.recv() {
+                if new_answer {
+                    answer += 1;
+                    for kind in ["input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped"] {
+                        let event = json!({"type":kind});
+                        crate::ws::write_ws_frame(&mut socket, 1, event.to_string().as_bytes()).unwrap();
+                    }
+                }
+                let mut sound = sound.clone();
+                sound["response_id"] = json!(format!("answer-{answer}"));
+                crate::ws::write_ws_frame(&mut socket, 1, sound.to_string().as_bytes()).unwrap();
+            }
+        });
+        let mut talk = Talk::new("Hello");
+        let settings = json!({ "kind": "voice_engine", "id": "chosen", "base_url": url, "installed": true,
+            "wire_dialect": "openai_realtime_ws", "select": true });
+        talk.state.voice_runtime().register_custom_voice_engine(settings.as_object().unwrap(), None).unwrap();
+        let (_, app) = talk.state.subscribe_ws();
+        talk.gets("session.create", json!({}));
+        talk.gets("live.start", json!({}));
+        talk.sent("live.state");
+        let soon = |mut done: Box<dyn FnMut() -> bool + '_>| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < until, "nothing came");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let plays = |talk: &Talk| talk.rx.audio_out.pop_fresh(talk.rx.playback_gen.load(Ordering::Acquire)).is_some();
+
+        let sink = json!({"sink_id":"phone","surface_id":"phone","capabilities":["speech.text"],
+            "transport":{"kind":"xdive_ws_surface"}});
+        assert_eq!(talk.state.device_sync().output_op("sink_register", &sink).0, 200);
+        talk.state.device_sync().device_attention_set("phone").unwrap();
+        for _ in 0..2 { go_on.send(false).unwrap(); }
+        soon(Box::new(|| talk.sent("live.activity").iter().any(|said| said["source"] == "device_handoff")));
+
+        // Player goes away: stays silent during grace, then resumes on Mac after grace.
+        talk.state.device_sync().set_remote_loss_grace(Duration::from_millis(40));
+        assert_eq!(talk.state.device_sync().output_op("sink_unregister", &json!({"sink_id":"phone"})).0, 200);
+        thread::sleep(Duration::from_millis(60));
+        go_on.send(true).unwrap();
+        soon(Box::new(|| plays(&talk)));
+
+        // Reconnecting the remote player takes Live off the Mac again.
+        assert_eq!(talk.state.device_sync().output_op("sink_register", &sink).0, 200);
+        for _ in 0..2 { go_on.send(false).unwrap(); }
+        soon(Box::new(|| talk.sent("live.activity").iter().any(|said| said["source"] == "device_handoff")));
+
+        // Genuine Mac use (push-to-talk) while away restores Mac audio immediately without waiting.
+        talk.state.device_sync().set_remote_loss_grace(Duration::from_secs(10));
+        assert_eq!(talk.state.device_sync().output_op("sink_unregister", &json!({"sink_id":"phone"})).0, 200);
+        talk.gets("audio.mode.set", json!({"mode":"live", "pressed_to_talk":true}));
+        assert!(app.try_iter().any(|raw| {
+            serde_json::from_str::<Value>(&raw).ok().is_some_and(|ev| {
+                ev["type"] == "devices.attention_changed"
+                    && ev["payload"]["ordinary_fallback_to_mac"] == true
+            })
+        }));
+        go_on.send(true).unwrap();
+        soon(Box::new(|| plays(&talk)));
+
+        talk.gets("live.stop", json!({}));
+        drop(go_on);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn live_and_disclosure_follow_the_same_pick() {
         let mut talk = Talk::new("Hello");
         let pick = |id: Value| json!({ "voice_engine_id": id }).as_object().unwrap().clone();
@@ -9004,7 +9343,9 @@ mod tests {
         let thought = talk.is_over().pop().unwrap();
         talk.hands_on(thought);
         let said = waits.join().unwrap();
-        assert!(said["spoken"] == false && said["words"].as_str().unwrap().contains("something new"), "{said}");
+        assert_eq!(said["spoken"], false, "{said}");
+        assert_eq!(said["stale_turn"], true, "{said}");
+        assert_eq!(said["words"], "Superseded by a newer turn from the person. You are Emma here.");
         assert!(talk.out_loud.try_recv().is_err(), "nobody hears an answer to what they asked before");
     }
 
@@ -9130,6 +9471,19 @@ mod tests {
     }
 
     #[test]
+    fn microphone_attention_does_not_move_on_unverified_audio() {
+        let mut talk = Talk::new("Hello");
+        talk.wants("live");
+        talk.hears(300, 0.);
+        assert_eq!(talk.state.device_sync().device_attention_get()["seq"], 0);
+        talk.hears(800, LOUD);
+        talk.hears(500, LOUD);
+        let attention = talk.state.device_sync().device_attention_get();
+        assert_eq!(attention["seq"], 0);
+        assert!(attention["holder"].is_null());
+    }
+
+    #[test]
     fn a_name_said_out_loud_reaches_that_ai_without_a_click() {
         let mut talk = Talk::new("The logo is too small. Kero, how far are you?");
         let (emma, kero) = (talk.comes("Emma", "turn"), talk.comes("Kero", "turn"));
@@ -9201,8 +9555,12 @@ mod tests {
         assert_eq!(says_it(&mut talk), (vec![json!("Nobody got that. Say a name, or click somebody.")], json!("")), "now nobody has it, and they're told");
     }
 
-    /// A live voice whose maker says exactly what the test wants, and nothing by itself.
     fn talks_with_a_maker() -> (Talk, mpsc::Sender<Value>) {
+        opens_with_a_maker(json!({}))
+    }
+
+    /// A live voice whose maker says exactly what the test wants, and nothing by itself.
+    fn opens_with_a_maker(session: Value) -> (Talk, mpsc::Sender<Value>) {
         let (says, to_say) = mpsc::channel::<Value>();
         let (url, _) = realtime::tests::start_mock_ws(move |mut socket, _| {
             let mut hears = socket.try_clone().unwrap();
@@ -9217,7 +9575,7 @@ mod tests {
         let mut talk = Talk::new("How late is it?");
         let chosen = json!({ "kind": "voice_engine", "id": "chosen", "base_url": url, "installed": true, "wire_dialect": "openai_realtime_ws", "select": true });
         talk.state.voice_runtime().register_custom_voice_engine(chosen.as_object().unwrap(), None).unwrap();
-        talk.gets("session.create", json!({}));
+        talk.gets("session.create", session);
         talk.wants("live_duplex");
         talk.sess.peer_streams = Arc::clone(talk.state.peer_streams());
         talk.gets("live.start", json!({}));
@@ -9272,6 +9630,89 @@ mod tests {
         let told = talk.hands_on(talk.is_over().pop().unwrap());
         assert!(told.is_empty(), "and nobody tells them something else about the same question: {told:?}");
         assert_eq!(reads(&talk, 2_000), NOTHING);
+    }
+
+    /// What the phone was given to say within this time.
+    fn on_the_phone(phone: &mpsc::Receiver<String>, within_ms: u64) -> Vec<String> {
+        thread::sleep(Duration::from_millis(within_ms));
+        phone.try_iter().filter_map(|said| serde_json::from_str::<Value>(&said).ok()).filter(|said| said["type"] == "output:dispatch")
+            .map(|said| said["part"]["text"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// With replies on their phone xdive answers there itself, so nobody waits for the live voice. Whoever goes over to the phone while they still
+    /// wait for it hears there that nothing comes.
+    #[test]
+    fn whoever_has_replies_on_the_phone_waits_for_no_live_voice() {
+        let (mut talk, _maker) = opens_with_a_maker(json!({ "synthesize_only_tts": false }));
+        fs::write(talk.dir.join("voice-config.json"), json!({ "tts_engine_id": "pretend", "speak_replies": true, "thinks_with": "absent:model" }).to_string()).unwrap();
+        let slow = crate::voice::thinks_with::line("slow");
+        let (_, phone) = talk.state.subscribe_ws_for_surface(Some("phone"));
+        asks_it(&mut talk);
+        replies_play_on_the_phone(&talk, true);
+        assert_eq!(on_the_phone(&phone, 2_500), [slow]);
+        assert_eq!(reads(&talk, 0), NOTHING, "it is said where they are");
+        talk.hears(1_000, LOUD);
+        talk.hears(3_000, 0.0);
+        talk.hands_on(talk.is_over().pop().unwrap());
+        let said = on_the_phone(&phone, 2_500);
+        assert!(said.len() == 1 && said[0] != slow, "{said:?}");
+        assert_eq!(reads(&talk, 0), NOTHING);
+    }
+
+    #[test]
+    fn the_phone_hears_once_when_an_outstanding_live_answer_is_discarded() {
+        for transcript_first in [false, true] {
+            let (mut talk, maker) = opens_with_a_maker(json!({"synthesize_only_tts":false}));
+            fs::write(talk.dir.join("voice-config.json"), json!({"tts_engine_id":"pretend","speak_replies":true}).to_string()).unwrap();
+            let (_, phone) = talk.state.subscribe_ws_for_surface(Some("phone"));
+            asks_it(&mut talk);
+            replies_play_on_the_phone(&talk, true);
+            if transcript_first {
+                maker.send(json!({"type":"response.output_audio_transcript.delta","delta":"The answer"})).unwrap();
+            }
+            maker.send(sound()).unwrap();
+            maker.send(sound()).unwrap();
+            maker.send(json!({"type":"response.done"})).unwrap();
+            assert_eq!(on_the_phone(&phone, 2_500), [crate::voice::thinks_with::line("empty")]);
+            assert_eq!(reads(&talk, 0), NOTHING);
+        }
+    }
+
+    #[test]
+    fn calling_a_mac_only_live_voice_by_name_tells_the_phone_why_once() {
+        let mut talk = Talk::new("Receiver, are you there?");
+        let engine = json!({"kind":"voice_engine","id":"test-live","base_url":"ws://127.0.0.1:1",
+            "installed":true,"wire_dialect":"openai_realtime_ws"});
+        talk.state.voice_runtime().register_custom_voice_engine(engine.as_object().unwrap(), None).unwrap();
+        talk.sess.peer_streams = Arc::clone(talk.state.peer_streams());
+        let mut add_live = |name: &str| {
+            let request = json!({"name":name,"harness_kind":"stream","voice_transport_id":"test-live"});
+            let peer = talk.state.spawn_peer(request.as_object().unwrap()).unwrap()["peer"]["id"].as_str().unwrap().to_owned();
+            let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
+            desc.wire_dialect = Some("openai_realtime_ws".into());
+            let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
+            let events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
+            assert!(matches!(events.try_recv().unwrap(), RealtimeEvent::SessionReady { .. }));
+            start_peer_stream(&talk.sess.peer_streams, &peer, live, TurnCancelToken::new(), Some(&talk.sess.session_id));
+            (peer, events)
+        };
+        let (first, first_events) = add_live("Receiver");
+        let (second, second_events) = add_live("Second");
+        fs::write(talk.dir.join("voice-config.json"), json!({"tts_engine_id":"pretend","speak_replies":true}).to_string()).unwrap();
+        replies_play_on_the_phone(&talk, true);
+        let (_, phone) = talk.state.subscribe_ws_for_surface(Some("phone"));
+        let speaker = Speaker::default();
+        for (name, peer, events) in [("Receiver", first, first_events), ("Second", second, second_events)] {
+            let mut decision = so_far_for(&talk.state, &format!("{name}, are you there?"), Instant::now());
+            decision.called_by_name = true;
+            decision.target_actors = vec![peer];
+            let spoken = super::super::fast_reply::execute_turn(&talk.state, &decision, &talk.flags[0], &talk.flags[1],
+                None, false, None, Some(&speaker), "live_duplex", |_| {});
+            let why = format!("{name} can only talk on your Mac, so go back there or ask somebody else.");
+            assert_eq!(spoken.reply_text, why);
+            assert_eq!(on_the_phone(&phone, 0), [why]);
+            assert!(events.try_recv().is_err(), "the Mac-only voice got the question");
+        }
     }
 
     /// It takes its time, and it does answer.

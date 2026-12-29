@@ -194,7 +194,7 @@ struct P0DropsAndContinuityTests {
                 return ["ok": true, "holder": "mac", "seq": 3]
             }
             if op == "device_attention_set" {
-                return ["ok": true, "holder": payload["surface_id"] ?? "phone", "seq": 4]
+                return ["ok": true, "holder": payload["surface_id"] ?? "phone", "seq": 4, "has_player": false]
             }
             return ["ok": true]
         }
@@ -207,6 +207,33 @@ struct P0DropsAndContinuityTests {
         #expect(handed == true)
         #expect(state.activeAttentionDevice == "phone")
         #expect(state.activeAttentionSeq == 4)
+        #expect(state.attentionProblem == nil && !state.remotePlayerSelected)
+        state.handleCoordinatorActivityEvent(type: "desk:event_receipt", payload: [
+            "id": "line1", "receipt": ["state": "rendered_unverified_or_mismatch", "confidence": "low",
+                "audible": false, "audio": ["partial": true, "rendered_frames": 100, "expected_frames": 200,
+                                           "output_route": ["device_uid": "ear"]]]])
+        #expect(state.lastVoiceDelivery?.receipt.audio.output_route?.device_uid == "ear")
+        #expect(state.lastVoiceDelivery?.receipt.audio.partial == true)
+        #expect(state.lastVoiceDelivery?.receipt.audible == false)
+        state.voiceOn = true
+        #expect(state.liveVoice)
+        state.handleCoordinatorActivityEvent(type: "devices.attention_changed", payload: ["payload": ["ok": true, "holder": "phone", "seq": 4, "has_player": true]])
+        #expect(state.remotePlayerSelected && !state.liveVoice)
+        state.handleCoordinatorActivityEvent(type: "devices.attention_changed", payload: ["payload": [
+            "ok": true, "holder": "phone", "seq": 4, "has_player": true,
+            "ordinary_fallback_to_mac": true, "player_connected": false]])
+        #expect(!state.remotePlayerSelected && state.liveVoice && state.voiceOn)
+        state.handleCoordinatorActivityEvent(type: "devices.attention_changed", payload: ["payload": [
+            "ok": true, "holder": "phone", "seq": 4, "has_player": true,
+            "ordinary_fallback_to_mac": false, "player_connected": true]])
+        #expect(state.remotePlayerSelected && !state.liveVoice && state.voiceOn)
+        _ = await state.refreshDeviceAttention()
+        #expect(state.activeAttentionDevice == "phone")
+        state.handleCoordinatorActivityEvent(type: "devices.attention_changed", payload: ["payload": ["ok": true, "holder": "watch", "seq": 5, "has_player": true]])
+        #expect(state.activeAttentionDevice == "watch" && !state.liveVoice)
+        state.controlSocketSend = { _, _, _ in ["ok": true] }
+        #expect(await !state.handoffAttention(to: "mac"))
+        #expect(state.activeAttentionDevice == "watch" && state.attentionProblem != nil)
     }
 
     /// Sent as a message, a nod told every AI in the room "decision.confirm".

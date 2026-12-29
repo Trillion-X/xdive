@@ -19,9 +19,12 @@ func serve(port: UInt16, speaker: Speaker) async throws {
                 do {
                     let (type, data) = try await answer(head, body, speaker)
                     reply(connection, 200, type, data)
+                } catch let failure as SynthesisBeforePlayback {
+                    reply(connection, 500, "application/json", failure.receipt)
                 } catch {
                     let refusal = error as? Refusal ?? Refusal(status: 500, why: "\(error)")
-                    let data = (try? JSONSerialization.data(withJSONObject: ["error": refusal.why])) ?? Data()
+                    let data = (try? JSONSerialization.data(withJSONObject: refusal.status == 409
+                        ? ["error": refusal.why, "error_code": refusal.why] : ["error": refusal.why])) ?? Data()
                     reply(connection, refusal.status, "application/json", data)
                 }
             }
@@ -64,7 +67,7 @@ private func reply(_ connection: NWConnection, _ status: Int, _ type: String, _ 
     connection.send(content: Data(head.utf8) + data, isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
 }
 
-private func answer(_ head: String, _ body: Data, _ speaker: Speaker) async throws -> (String, Data) {
+func answer(_ head: String, _ body: Data, _ speaker: Speaker) async throws -> (String, Data) {
     // A web page can send requests here too. It always names itself, and a page on another name for this Mac shows in Host.
     let host = header("host", head)?.components(separatedBy: ":").first ?? ""
     guard header("origin", head) == nil, ["127.0.0.1", "localhost"].contains(host) else {
@@ -90,10 +93,20 @@ private func answer(_ head: String, _ body: Data, _ speaker: Speaker) async thro
         return try json(["status": "ok"])
     case "GET /v1/audio/voices":
         return try json(Voices.json)
+    case "GET /v1/audio/devices", "GET /v1/audio/devices?fresh=1":
+        return try json(speaker.status(devices: true))
+    case "GET /v1/audio/playback":
+        return try json(speaker.status())
+    case "PUT /v1/audio/route":
+        let selection = try Selection(ask)
+        guard selection.explicit else { throw Refusal(status: 400, why: "target_uid is required") }
+        try speaker.pin(selection.uid)
+        return try json(speaker.status())
     case "POST /v1/audio/say":
         let (text, voice, speed) = try line()
-        let whole = try await speaker.say(text, voice: voice, speed: speed, volume: Float(number("volume", 1, 0...1)), whileListening: ask["while_listening"] as? Bool == true)
-        return try json(["voice": Voices.prefix + voice, "stopped": !whole])
+        let selection = try Selection(ask)
+        return ("application/json", try await speaker.say(text, voice: voice, speed: speed, volume: Float(number("volume", 1, 0...1)),
+                                                          whileListening: ask["while_listening"] as? Bool == true, selection: selection))
     case "POST /v1/audio/ready":
         let (text, voice, speed) = try line()
         await speaker.makeReady(text, voice: voice, speed: speed)

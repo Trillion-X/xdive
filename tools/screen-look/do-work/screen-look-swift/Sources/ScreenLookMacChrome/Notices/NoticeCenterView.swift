@@ -338,6 +338,16 @@ struct NoticeRowView: View {
                 }
             }
 
+            if let words = record.expandedText {
+                Text(verbatim: words)
+                    .font(style.detail.font)
+                    .foregroundStyle(colour(style.colours.ink))
+                    .multilineTextAlignment(.leading)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, wordsLeft)
+                    .padding([.trailing, .bottom], style.row.padding)
+            }
             if waits, !shownButtons.isEmpty {
                 actions
                     .padding(.leading, wordsLeft)

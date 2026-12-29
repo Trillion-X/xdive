@@ -76,6 +76,7 @@ public struct NoticeRecord: Codable, Equatable, Identifiable, Sendable {
     public var kind: String
     public var title: String
     public var detail: String?
+    public var expandedText: String?
     public var face: NoticeFace?
     public var chips: [NoticeChip]
     public var progress: NoticeProgress?
@@ -134,7 +135,7 @@ extension NoticeRecord {
             return NoticeAction(id: text(action["id"]) ?? label, label: label, icon: text(action["icon"]), danger: action["danger"] as? Bool,
                                 input: ask, dismisses: action["dismisses"] as? Bool, press: action["press"] as? Bool)
         }
-        return NoticeRecord(
+        var record = NoticeRecord(
             id: id,
             key: nonEmpty(text(object["key"])),
             group: nonEmpty(text(object["group"])),
@@ -154,6 +155,8 @@ extension NoticeRecord {
             count: number(object["count"]).map { max(1, Int($0.rounded(.down))) },
             since: number(object["since"])
         )
+        record.expandedText = object["expandedText"] as? String
+        return record
     }
 
     /// The held record with the fields `object` gives. A field it leaves out keeps its value.

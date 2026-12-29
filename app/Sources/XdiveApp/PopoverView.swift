@@ -1068,7 +1068,10 @@ struct PopoverView: View {
     /// A row's press or button. A file opens the tray. Reply aims the message box at its speaker, as the message card's
     /// Reply does. A choice answers the question. Any other press opens that AI, as pressing it in the app's list does.
     private func noticeAction(_ record: NoticeRecord, _ action: NoticeAction, _ words: String?) {
-        if record.kind == "transfer" {
+        if record.id.hasPrefix("private-reply:") {
+            guard let id = record.about else { return }
+            Task { @MainActor in await state.privateReply(id, action: action.id) }
+        } else if record.kind == "transfer" {
             controlsSubpanel = .drops
             hoverPopoverGroup.toggleClickPin(id: "controls")
         } else if record.kind == "moment", let id = record.about {

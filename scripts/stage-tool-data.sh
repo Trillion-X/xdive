@@ -49,7 +49,7 @@ for item in \
   keep-a-space-board/read-data/item-kinds.json \
   keep-lists-of-rows/read-data/ready-made-groups-for-ais.json \
   screens/read-data/screen-layer-kinds.json \
-  say-which-device-has-attention/read-data/{remote-computer-reach-policy,reply-follow-policy}.json \
+  say-which-device-has-attention/read-data/{remote-computer-reach-policy,reply-follow-policy,output-routing-policy,output-sinks-catalog}.json \
   share-cursors-between-people-and-computers/read-data/space-layer-policy.json \
   share-live-screens-and-surfaces/do-work/*.mjs \
   share-live-screens-and-surfaces/read-data \

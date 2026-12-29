@@ -141,6 +141,7 @@ public final class ClientSession {
     public var confirmCountdown: Double
     /// Live voice playback, copied from `config` so turning spoken replies off
     /// in Settings silences the session that is already open.
+    public var liveOutputAllowed: () -> Bool = { true }
     public var speakLive: Bool { didSet { if oldValue, !speakLive { voice.flush() } } }
     public var events = SessionEvents()
     public let clock = SessionClock()
@@ -375,6 +376,8 @@ public final class ClientSession {
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
             guard let self, self.mayTalk, m.kind == .voice, self.speakLive, !self.stopped else { return }
+            // A quiet window can start after live mode has connected.
+            guard self.liveOutputAllowed() else { self.voice.stop(); return }
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
@@ -985,6 +988,9 @@ public final class ClientSession {
         tap?.resetKillSwitch()
         send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
     }
+
+    /// A temporary output restriction must never change the preference sent with live.start.
+    public func silenceLiveOutput() { voice.stop() }
 
     public func stopLive() {
         send(EventType.liveStop, [String: String]())

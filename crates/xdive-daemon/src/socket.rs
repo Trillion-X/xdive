@@ -176,6 +176,30 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         .trim()
         .to_string();
 
+    // Deliberately outside dispatch_op. HTTP, room guests and AI clients cannot
+    // grant permission to hear a private reply through the computer's speakers.
+    if op == "private_replies" {
+        if !crate::programs::is_the_persons(caller) || crate::surfaces_party::is_an_ai(who.as_deref()) {
+            write_json_line(&mut stream, &json!({"error":"Only the Mac app can open a private reply."}));
+            return;
+        }
+        let result = match (req.get("action").and_then(Value::as_str), req.get("id").and_then(Value::as_str)) {
+            (Some("list"), None) => state.private_replies.list(),
+            (Some("read"), Some(id)) => state.private_replies.read(id),
+            (Some(action @ ("play" | "discard")), Some(id)) => state.private_replies.action(&state, id, action == "discard"),
+            _ => json!({"ok":false}),
+        };
+        write_json_line(&mut stream, &json!({"value":result}));
+        return;
+    }
+    if op == "mac_input" && req.get("seq").and_then(Value::as_u64) == Some(state.device_sync().attention_seq())
+        && crate::programs::is_the_persons(caller) && !crate::surfaces_party::is_an_ai(who.as_deref()) {
+        if let Some(payload) = state.device_sync().note_mac_use("mac_input") {
+            state.broadcast_ws(&json!({"type":"devices.attention_changed","payload":payload}));
+        }
+        write_json_line(&mut stream, &json!({"value":state.device_sync().device_attention_get()}));
+        return;
+    }
     if op == "live_picture" {
         crate::live_pictures::take(stream, &state, &shutdown, who.as_deref(), &req);
         return;
@@ -353,6 +377,26 @@ pub fn dispatch_op(
     client: Option<&str>,
     kind: Option<&str>,
 ) -> Result<Value, DaemonError> {
+    dispatch_op_inner(state, op, req, client, kind, false)
+}
+
+pub(crate) fn dispatch_speech_reply(
+    state: &DaemonState,
+    req: &Map<String, Value>,
+    actor: &str,
+    voice_requested: bool,
+) -> Result<Value, DaemonError> {
+    dispatch_op_inner(state, "say", req, Some(actor), None, voice_requested)
+}
+
+fn dispatch_op_inner(
+    state: &DaemonState,
+    op: &str,
+    req: &Map<String, Value>,
+    client: Option<&str>,
+    kind: Option<&str>,
+    voice_requested: bool,
+) -> Result<Value, DaemonError> {
     match op {
         // Only the person answers a question. An AI's connection (named mcp_…) can ask one, not answer it.
         "decision_respond" | "look_later" | "confirm_reply" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
@@ -371,6 +415,13 @@ pub fn dispatch_op(
         // An AI sorts the list by names, with its own tool, and takes back only what that tool lets it.
         "lists_undo" | "lists_redo" | "lists_remove" if crate::surfaces_party::is_an_ai(client) => {
             Err(DaemonError::Forbidden("Only the person takes something out of the list or takes a change back here. Use xdive_organize.".to_string()))
+        }
+        "sink_register" | "sink_heartbeat" | "sink_unregister" | "sink_set_policy" | "device_attention_set"
+        | "reply_follow_op" | "reply_follow_state" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
+            "Only the person can manage outputs and device attention.".to_string(),
+        )),
+        "sink_register" | "sink_heartbeat" | "sink_unregister" | "sink_list" | "sink_set_policy" | "output_plan" => {
+            Ok(state.output_op(op, &Value::Object(req.clone())).1)
         }
         "status" | "hello" => Ok(state.status_payload()),
         "ping" => Ok(json!({ "ok": true, "pong": true, "daemon": crate::state::DAEMON_NAME })),
@@ -933,7 +984,7 @@ pub fn dispatch_op(
             let Some(name) = state.chats().running_name(ai).filter(|_| !state.is_kicked_request(client, req)) else {
                 return Ok(json!({ "behavior": "deny", "message": "Only a program xDive started can ask this way." }));
             };
-            Ok(state.computer_rpc().may_i(ai, &name, req, Duration::from_secs(120), &|say| state.broadcast_ws(&say)))
+            Ok(state.computer_rpc().may_i(ai, &name, req, Duration::from_secs(120), &|say| state.broadcast_ws(&say) > 0))
         }
         // What they said to an AI that asked before the app had a session. No `approved`: nobody answered.
         "confirm_reply" => {
@@ -1202,15 +1253,18 @@ pub fn dispatch_op(
             // Whatever cut it off may have been a cough, and then this still counts.
             let (began, turn) = (std::time::Instant::now(), state.newest_words());
             if effective_epoch.is_some() && state.is_cut_off() { state.hears_them_out(began, turn); }
-            if is_late() {
-                return Ok(json!({
-                    "ok": false,
-                    "spoken": false,
-                    "stale_turn": true,
+            let superseded = |name: Option<&str>| {
+                let words = crate::voice::speaks_with::SUPERSEDED;
+                json!({
+                    "ok": false, "spoken": false, "stale_turn": true,
                     "current_epoch": state.current_turn_epoch(),
-                    "words": "Superseded by a newer turn from the person.",
-                }));
-            }
+                    "words": name.map_or_else(|| words.to_owned(), |name| format!("{words} You are {name} here.")),
+                })
+            };
+            if is_late() { return Ok(superseded(None)); }
+            let is_wanted = || !is_late();
+            let from_ai = crate::surfaces_party::is_an_ai(client);
+            let voice_requested = voice_requested || (from_ai && client.is_some_and(|actor| state.was_asked_out_loud(actor)));
             // Use the same cursor and volume when the program speaks over its own connection.
             let raw_client = client;
             let added = client.and_then(|id| state.chats().key_of(id)).filter(|key| key.starts_with("peer:"));
@@ -1244,16 +1298,31 @@ pub fn dispatch_op(
                     state.chats().spoke(raw_c);
                 }
             }
-            // The words are there when the voice begins, and also when there is no voice. What is said again stands there already.
-            if !synthesize_only && req.get("again") != Some(&json!(true)) {
+            use crate::voice::delivery_receipt::{build_delivery_receipt, format_truthful_words, DeliveryState};
+            let policy = state.device_sync().output_policy();
+            let id = crate::output_router::next_line_id();
+            let mut envelope = req.clone();
+            envelope.entry("reply_id").or_insert_with(|| json!(id));
+            if from_ai {
+                for key in ["target_uid", "sink_id", "target_sink_id", "user_pinned", "allow_virtual_capture",
+                            "min_privacy_scope", "profile", "modality", "surface_id"] {
+                    envelope.remove(key);
+                }
+                envelope.insert("reply_id".into(), json!(id));
+            }
+            envelope.insert("turn_epoch".into(), json!(effective_epoch));
+            let envelope = Value::Object(envelope);
+            let prepared = crate::output_router::prepare(state, &envelope, synthesize_only, voice_requested);
+            use crate::output_router::DeskAudience;
+            let show_words = !synthesize_only && req.get("again").and_then(Value::as_bool) != Some(true);
+            let desk_event = if show_words {
                 let speaker_id = client.or_else(|| said(&["actor_id", "speaker_id"])).unwrap_or("");
                 let speaker_name = name.as_deref().unwrap_or(if matches!(speaker_id, "" | "client") { "Peer" } else { speaker_id });
-                if !speaker_id.is_empty() {
-                    let room_words = if aloud.trim().is_empty() { text } else { aloud };
-                    state.spoke_in_room(speaker_id, speaker_name, room_words);
+                // Which AIs may know it was decided when it was asked for, and not by where it plays. A private line is for the person alone.
+                if !speaker_id.is_empty() && !policy.private_speech(&envelope) {
+                    state.spoke_in_room(speaker_id, speaker_name, if aloud.trim().is_empty() { text } else { aloud });
                 }
-                let id = format!("say:{}", crate::state::now_epoch_ms());
-                state.broadcast_ws(&json!({ "type": "desk:event", "event": {
+                json!({ "type": policy.visual_fallback.event, "event": {
                     "id": id,
                     "mine": false,
                     "actor_id": speaker_id,
@@ -1262,28 +1331,58 @@ pub fn dispatch_op(
                     "text": text,
                     "modality": "voice",
                     "partial": false,
-                } }));
+                } })
+            } else { Value::Null };
+            let mut ws_subscriber_count = if show_words && matches!(prepared.plan.desk_audience, DeskAudience::Everyone) {
+                state.broadcast_ws(&desk_event)
+            } else { 0 };
+            let (spoken, available) = state.say_routed(prepared, aloud, asked_voice, client, synthesize_only, &envelope, &is_wanted);
+            if spoken.was_withheld() { return Ok(superseded(name.as_deref())); }
+            let send = |event: &Value| match &spoken.desk_audience {
+                DeskAudience::Surface(surface) => state.send_ws_to_surface(surface, event),
+                DeskAudience::Everyone => state.broadcast_ws(event),
+                DeskAudience::Suppressed => 0,
+            };
+            if show_words && matches!(spoken.desk_audience, DeskAudience::Surface(_)) {
+                ws_subscriber_count = send(&desk_event);
             }
-            // While it waits for its turn, they may say something that makes it old.
-            let is_wanted = || {
-                if effective_epoch.is_some() { state.hears_them_out(began, turn); }
-                !is_late()
-            };
-            let spoken = state.say_aloud_if(aloud, asked_voice, client, synthesize_only, &is_wanted);
-            let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
-            let words = match (synthesize_only, &spoken.why) {
-                (true, _) => json!({ "ok": spoken.ok, "bytes": spoken.bytes }).to_string(),
-                (_, None) => format!("They heard you, and your words are on their screen.{you}"),
-                (_, Some(why)) if spoken.is_unsure => format!("Your words are on their screen, and they may have heard them. {why}.{you}"),
-                (_, Some(why)) => format!("Your words are on their screen. Nobody heard them. {why}.{you}"),
-            };
+            let mut receipt = build_delivery_receipt(spoken.audio, &policy.audibility_gate, ws_subscriber_count, synthesize_only, None);
+            let mut queue_error = None;
+            if !synthesize_only {
+                // A surface already has a keyed part. Never duplicate it in the shared wake queue.
+                if !spoken.ok && !matches!(receipt.audio.error_code.as_deref(), Some("quiet_hours" | "voice_locked" | "empty_text" | "zero_volume" | "route_changed" | "macos_output_unavailable"))
+                    && !receipt.audio.stopped_early && !receipt.audible && ws_subscriber_count == 0 && matches!(spoken.desk_audience, DeskAudience::Everyone)
+                    && !receipt.audio.dispatched && !spoken.is_unsure && !receipt.audio.partial && receipt.audio.rendered_frames == 0 {
+                    if is_late() { return Ok(superseded(name.as_deref())); }
+                    let saved = state.device_sync().keep_offline_line(text, envelope["surface_id"].as_str());
+                    if let Some(seq) = saved["seq"].as_u64().filter(|_| saved["ok"] == true) {
+                        receipt.outbox.queued = true;
+                        receipt.outbox.seq = Some(seq);
+                        receipt.state = DeliveryState::QueuedOffline;
+                    } else {
+                        queue_error = Some(saved["error"].as_str().unwrap_or("Could not save the offline line").to_owned());
+                        receipt.reason = queue_error.clone();
+                        receipt.state = DeliveryState::Failed;
+                    }
+                }
+                send(&json!({
+                    "type": policy.visual_fallback.receipt_event, "id": id, "receipt": receipt,
+                    "available_physical_sinks": available, "elevated_dwell_ms": policy.visual_fallback.elevated_dwell_ms,
+                }));
+            }
             Ok(json!({
-                "ok": spoken.ok,
-                "spoken": spoken.ok,
-                "voice": spoken.voice,
-                "latency_ms": spoken.ms,
-                "bytes": spoken.bytes,
-                "words": words,
+                "ok": queue_error.is_none() && (spoken.ok || ws_subscriber_count > 0 || receipt.outbox.queued),
+                "error": queue_error,
+                "spoken": !synthesize_only && spoken.ok && !receipt.audio.dispatched
+                    && !receipt.audio.stopped_early && !matches!(receipt.audio.backend.as_str(), "mute" | "stream")
+                    && receipt.audio.audible != Some(false),
+                "audible": receipt.audible,
+                "verified": receipt.audible && receipt.confidence != crate::voice::delivery_receipt::AudibilityConfidence::Low,
+                "state": receipt.state, "confidence": receipt.confidence, "receipt": receipt,
+                "cut_before_playback": receipt.audio.stopped_early && receipt.audio.confirmed_zero_frames,
+                "voice": spoken.voice.as_deref().or(asked_voice), "latency_ms": spoken.ms, "bytes": spoken.bytes,
+                "engine": receipt.audio.backend,
+                "words": format_truthful_words(&receipt, name.as_deref()),
             }))
         }
         "voice_volume_set" => state.set_voice_volume(req).map_err(DaemonError::BadRequest),

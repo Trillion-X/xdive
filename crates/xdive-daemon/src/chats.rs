@@ -2228,6 +2228,47 @@ mod tests {
     }
 
     #[test]
+    fn a_surface_gets_the_chosen_actor_voice_and_only_its_playback_ack_reports_substitution() {
+        let engines = TwoEngines::new("remote-ack");
+        let state = state_in(&engines.dir);
+        let client = "mcp_fixture_voice_ack";
+        connect(&state, client, json!({"name":"Fixture Agent", "kind":"claude-code","where":{"CLAUDE_CODE_SESSION_ID":"fixture"}}));
+        state.rename_peer_identity(client, json!({"voice":"x-bm_gus"}).as_object().unwrap()).unwrap();
+        let who = state.who(client).unwrap();
+        let (app, notices) = std::sync::mpsc::channel();
+        state.computer_rpc().attach_session("app", app);
+        let (_, phone) = state.subscribe_ws_for_surface(Some("phone"));
+        let store = state.device_sync();
+        assert_eq!(store.output_op("sink_register", &json!({"sink_id":"phone","surface_id":"phone",
+            "capabilities":["speech.text"], "transport":{"kind":"xdive_ws_surface"}})).0, 200);
+        store.device_attention_set("phone").unwrap();
+        let words = "The report is ready to review";
+        let command = |op, request: Value| crate::socket::dispatch_op(&state, op, request.as_object().unwrap(),
+            (op == "say").then_some(client), None).unwrap();
+        command("say", json!({"text":words,"voice":"x-af_ada"}));
+        let event: Value = phone.try_iter().map(|raw| serde_json::from_str::<Value>(&raw).unwrap())
+            .find(|event| event["type"] == "output:dispatch").unwrap();
+        let part = &event["part"];
+        assert_eq!(part["actor"], who.canonical_key);
+        assert_eq!(part["name"], "Fixture Agent");
+        assert_eq!(part["engine"], "one");
+        assert_eq!(part["voice"], "x-bm_gus");
+        assert!(state.tts_echo().evaluate_transcript(words, false, None, None).is_echo);
+
+        let substitutions = || notices.try_iter().map(|raw| serde_json::from_str::<Value>(&raw).unwrap())
+            .filter(|notice| notice["type"] == "voice.substitution").collect::<Vec<_>>();
+        let ack = |surface| command("reply_follow_op", json!({"action":"ack_part","reply_id":event["reply_id"],
+            "surface_id":surface,"key":0,"attention_seq":event["attention_seq"],"played_voice":"x-af_ada"}));
+        assert!(substitutions().is_empty());
+        assert_eq!(ack("other")["ok"], false);
+        assert!(substitutions().is_empty());
+        assert_eq!(ack("phone")["ok"], true);
+        assert_eq!(substitutions()[0]["data"]["active"], true);
+        assert_eq!(ack("phone")["ok"], false);
+        assert!(substitutions().is_empty());
+    }
+
+    #[test]
     fn the_person_reads_once_that_a_voice_they_chose_is_not_there() {
         let mut engines = TwoEngines::new("not-there");
         let list = json!({ "voices": engines.lists[0] }).to_string();

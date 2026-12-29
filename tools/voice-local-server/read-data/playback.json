@@ -10,6 +10,13 @@
   ],
   "backend_env": "XDIVE_VOICE_PLAYBACK",
   "coreaudio": {
+    "protocol": 2,
+    "device_uid_selection": true,
+    "write_system_default": false,
+    "max_rebuilds_per_sentence": 3,
+    "resume_overlap_ms": 80,
+    "play_timeout_ms": 120000,
+    "command_timeout_ms": 10000,
     "source": "do-work/coreaudio_player.swift",
     "cache_binary": "coreaudio-player",
     "idle_shutdown_ms": 120000
