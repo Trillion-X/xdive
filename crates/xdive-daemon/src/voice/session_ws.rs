@@ -2334,7 +2334,7 @@ fn handle_text_frame(
             // A stale client or a setting changed mid-session must not send speech to
             // someone other than the recipient named when this session opened.
             let changed = super::thinks_with::line("changed");
-            if selected != sess.disclosed_voice || requested.is_some_and(|id| Some(id) != chosen) {
+            if !super::is_same_live_voice(selected.as_ref(), sess.disclosed_voice.as_ref()) || requested.is_some_and(|id| Some(id) != chosen) {
                 return refuse("E_VOICE_CHANGED", changed);
             }
             let unavailable = super::thinks_with::line("live");
@@ -6836,6 +6836,49 @@ mod tests {
         assert!(quiet_for(&mut talk, 100).is_empty(), "Live closed on somebody who had just called an AI");
         assert_eq!(talk.state.targeted_actor_ids_snapshot(), [emma], "and she is still the one they talk with");
         assert_eq!(quiet_for(&mut talk, 210), [json!({ "on": false, "reason": "quiet" })], "but not for good");
+    }
+
+    /// The app connects anew only when Live goes somewhere else. A new name for it must not shut Live until then.
+    #[test]
+    fn only_another_live_voice_is_refused() {
+        let mut talk = Talk::new("Hello");
+        talk.gets("session.create", json!({}));
+        let refused = |talk: &mut Talk| {
+            talk.gets("live.start", json!({}));
+            talk.sent("live.state").iter().any(|said| said["error"] == "E_VOICE_CHANGED")
+        };
+        talk.sess.disclosed_voice.as_mut().unwrap()["label"] = json!("What it was called before");
+        assert!(!refused(&mut talk), "it is the same one");
+        for (key, other) in [("id", "another"), ("model", "another"), ("wire_dialect", "another"), ("base_url", "wss://10.0.0.5/live")] {
+            let was = talk.sess.disclosed_voice.clone();
+            talk.sess.disclosed_voice.as_mut().unwrap()[key] = json!(other);
+            assert!(refused(&mut talk), "{key}");
+            talk.sess.disclosed_voice = was;
+        }
+    }
+
+    #[test]
+    fn an_ai_that_changes_what_hears_or_speaks_leaves_live_open() {
+        let mut talk = Talk::new("Is it done?");
+        let emma = talk.comes("Emma", "turn");
+        let known = talk.dir.join("custom-voice-engines.json");
+        let mut servers: Value = serde_json::from_str(&fs::read_to_string(&known).unwrap()).unwrap();
+        let mut another = servers["tts_engines"][0].clone();
+        another["id"] = json!("another");
+        servers["tts_engines"].as_array_mut().unwrap().push(another);
+        fs::write(&known, servers.to_string()).unwrap();
+        talk.gets("session.create", json!({}));
+        talk.chooses(&[&emma]);
+        talk.wants("live");
+        for change in [json!({ "stt_engine_id": "parakeet-tdt-0.6b-v3" }), json!({ "tts_engine_id": "another" })] {
+            talk.state.voice_runtime().configure_voice_stack(change.as_object().unwrap(), Some("Emma")).unwrap();
+            talk.hears(20, 0.0);
+            assert!(talk.sent("live.state").is_empty(), "{change}");
+            assert!(talk.sess.hands_free.is_some() && talk.cap.capture_mode() == "turn_talk", "{change}");
+            talk.gets("live.start", json!({}));
+            assert!(talk.sent("live.state").iter().all(|said| said["error"] != "E_VOICE_CHANGED"), "{change}");
+        }
+        assert_eq!(talk.state.targeted_actor_ids_snapshot(), [emma]);
     }
 
     #[test]

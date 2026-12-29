@@ -420,6 +420,13 @@ fn who_gets_the_voice(engine: &Value) -> Option<String> {
     LIVE_ADDRESSES.iter().filter_map(|key| engine[*key].as_str()).find_map(your_server_elsewhere)
 }
 
+/// Whether two rows are the same live voice: the same one, at the same place, talked to in the same way. A new name for it changes nothing.
+pub(super) fn is_same_live_voice(one: Option<&Value>, other: Option<&Value>) -> bool {
+    let (Some(one), Some(other)) = (one, other) else { return one.is_none() && other.is_none() };
+    ["id", "wire_dialect", "model", "transport_adapter_id"].iter().chain(LIVE_ADDRESSES.iter()).all(|key| one[*key] == other[*key])
+        && who_gets_the_voice(one) == who_gets_the_voice(other)
+}
+
 /// An added live server row, keeping only the fields it needs and refusing addresses under other names.
 fn own_live_server(row: &Map<String, Value>) -> Result<Map<String, Value>, String> {
     for other in ["default_endpoint", "endpoint", "url", "default_base_url", "endpoint_env"] {
