@@ -38,6 +38,8 @@ pub(crate) struct Room {
     for_whom: HashMap<String, (Vec<String>, bool)>,
     lines: VecDeque<Line>,
     missed_voice: HashSet<String>,
+    /// When the person last called one of us by name, whether that one could answer or not.
+    called: Option<Instant>,
 }
 
 impl Room {
@@ -77,7 +79,7 @@ impl Room {
 
     #[cfg(test)]
     pub(crate) fn was_all_earlier(&mut self, by: Duration) {
-        for at in self.talked.values_mut().chain(self.spoke.values_mut()) { *at -= by; }
+        for at in self.talked.values_mut().chain(self.spoke.values_mut()).chain(self.called.as_mut()) { *at -= by; }
     }
 
     pub(crate) fn before(&self, key: &String) -> String {
@@ -102,7 +104,10 @@ impl DaemonState {
     }
 
     /// When the person and one of us last said something to each other.
-    pub(crate) fn last_talked(&self) -> Option<Instant> { self.room().talked.values().max().copied() }
+    pub(crate) fn last_talked(&self) -> Option<Instant> {
+        let room = self.room();
+        room.talked.values().copied().chain(room.called).max()
+    }
 
     /// Whose name is in it, among everybody who is here, also when the ears write it a little wrong.
     pub(super) fn spoken_route(&self, rows: &[Value], words: &str, policy: Option<&str>) -> Option<Value> {
@@ -252,7 +257,9 @@ impl DaemonState {
     }
 
     pub(crate) fn said_in_room(&self, text: &str, keys: Vec<String>, when: Instant, was_called: bool) {
-        self.room().remember(Line { who: String::new(), words: text.to_string(), when, keys, was_called });
+        let mut room = self.room();
+        if was_called { room.called = Some(when); }
+        room.remember(Line { who: String::new(), words: text.to_string(), when, keys, was_called });
     }
 
     pub(crate) fn told_in_room(&self, key: String, when: Instant) {

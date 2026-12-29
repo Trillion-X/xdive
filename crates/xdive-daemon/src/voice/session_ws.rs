@@ -6813,6 +6813,31 @@ mod tests {
         assert!(waits(&talk));
     }
 
+    /// She may be new, busy or not connected, or answer with a dash. Whoever calls her waits for her, and doesn't open Live again for that.
+    #[test]
+    fn calling_an_ai_by_name_keeps_live_open() {
+        let mut talk = Talk::new("Emma, are you there?");
+        let (max, emma) = (talk.comes("Max", "turn"), talk.comes("Emma", "turn"));
+        talk.chooses(&[&max]);
+        talk.wants("live");
+        talk.hears(1_000, LOUD);
+        talk.hears(5_000, 0.0);
+        let told = talk.hands_on(talk.is_over().pop().unwrap());
+        assert_eq!(told[0]["targets"], json!([emma]));
+        talk.state.kept_quiet(&emma);
+        talk.hears(20, 0.0);
+        let quiet_for = |talk: &mut Talk, seconds: u64| {
+            let (hands, ago) = (talk.sess.hands_free.as_mut().unwrap(), Duration::from_secs(seconds));
+            (hands.quiet, hands.opened, hands.heard) = (hands.quiet - ago, hands.opened - ago, hands.heard - ago);
+            talk.state.room().was_all_earlier(ago);
+            talk.hears(20, 0.0);
+            talk.sent("live.state")
+        };
+        assert!(quiet_for(&mut talk, 100).is_empty(), "Live closed on somebody who had just called an AI");
+        assert_eq!(talk.state.targeted_actor_ids_snapshot(), [emma], "and she is still the one they talk with");
+        assert_eq!(quiet_for(&mut talk, 210), [json!({ "on": false, "reason": "quiet" })], "but not for good");
+    }
+
     #[test]
     fn whoever_clearly_talks_over_an_ai_silences_it() {
         let mut talk = Talk::new("Wait a moment.");
