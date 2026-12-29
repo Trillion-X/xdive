@@ -18,7 +18,12 @@ final class RoomKeyedQueues<Item: Sendable> {
     func submit(_ item: Item, key: String) {
         pending[key, default: []].append(item)
         guard consumers[key] == nil else { return }
+        start(key)
+    }
+
+    private func start(_ key: String, after previous: Task<Void, Never>? = nil) {
         consumers[key] = Task { @MainActor in
+            await previous?.value
             while !Task.isCancelled {
                 guard var items = self.pending[key], !items.isEmpty else {
                     self.pending.removeValue(forKey: key)
@@ -33,9 +38,13 @@ final class RoomKeyedQueues<Item: Sendable> {
     }
 
     /// Ends one key's queue. Work already started finishes; nothing queued after this runs.
-    func cancel(_ key: String) {
+    func cancel(_ key: String, keepingOrder: Bool = false) {
         pending.removeValue(forKey: key)
-        consumers.removeValue(forKey: key)?.cancel()
+        guard let previous = consumers.removeValue(forKey: key) else { return }
+        previous.cancel()
+        // On a retained connection, an in-flight WebRTC description has to
+        // finish before a returning peer can apply the next one.
+        if keepingOrder { start(key, after: previous) }
     }
 
     func cancelAll() {

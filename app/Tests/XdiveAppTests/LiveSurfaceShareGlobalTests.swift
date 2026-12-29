@@ -7,21 +7,24 @@ import WebRTC
 @testable import XdiveApp
 @testable import XdiveClient
 import XdiveCore
+import struct XdiveRoomKit.RoomFragmentLink
 
 // MARK: - Hermetic Test Doubles for Live Media Producer
 
 /// A friend's room that lets this Mac in and lets it draw. It keeps what it was asked.
 private final class FriendsRoom: RoomVideoRoomTransport, @unchecked Sendable {
     private let lock = NSLock()
+    private let member = ["actor_id": "ben", "acl_mode": "draw", "session_id": "visit-1"]
     private var calls: [String] = []
     var asked: [String] { lock.withLock { calls } }
     func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
         lock.withLock { calls.append("\(method) \(path)") }
-        return path.hasSuffix("/join") ? ["peer": ["actor_id": "ben", "acl_mode": "draw"]] : [:]
+        return path.hasSuffix("/join") ? ["peer": member] : [:]
     }
     func readEvents(origin: URL, roomID: String, token: String, onOpen: @escaping @Sendable () -> Void,
                     onEvent: @escaping @Sendable (String, [String: Any]) -> Void) async throws {
         onOpen()
+        onEvent("room.snapshot", ["peers": [member]])
         try await Task.sleep(for: .seconds(3600))
     }
 }
@@ -791,4 +794,113 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(ended == "window closed")
         #expect(screen.startedDisplayCalls == 0 && !sender.isRunning, "the screen was sent after the window closed")
     }
+}
+
+@MainActor @Test func sharingComputerSoundFitsTheSharingPane() throws {
+    _ = NSApplication.shared
+    let suite = "xdive.tests.computer-sound.\(UUID().uuidString)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    let states: [(String, RoomVideoSender.ComputerSound)] = [("off", .off), ("on", .sharing), ("refused", .permissionDenied)]
+    var rendered: [String: Set<Data>] = [:]
+    for (name, sound) in states {
+        let share = LiveSurfaceShareController.previewSample(sound: sound)
+        share.isStreamingMedia = true
+        let view = LiveSurfaceShareView(state: state, controller: share, staticSnapshot: true)
+            .frame(width: 680, height: 1400)
+        for scheme in [ColorScheme.light, .dark] {
+            let image = try #require(draw(view.background(Color(nsColor: .windowBackgroundColor)), scheme,
+                                          CGSize(width: 680, height: 1400)))
+            #expect(image.pixelsWide >= 680)
+            let png = try #require(image.representation(using: .png, properties: [:]))
+            let unique = rendered[String(describing: scheme), default: []].insert(png).inserted
+            #expect(unique, "Changing the computer sound state must change the rendered pane")
+            if let folder = ProcessInfo.processInfo.environment["XDIVE_SOUND_SNAPSHOT"] {
+                let file = "computer-sound-\(scheme == .light ? "light" : "dark")-\(name).png"
+                try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent(file))
+            }
+        }
+    }
+}
+
+@MainActor private final class QuietComputerSource: ComputerAudioCapturing {
+    let hasConsent = true
+    var starts = 0, stops = 0
+    var hold = false
+    var pause: CheckedContinuation<Void, Never>?
+    func start(samples: @escaping @Sendable (Data) -> Void, ended: @escaping @Sendable () -> Void) async throws {
+        starts += 1
+        if hold { await withCheckedContinuation { pause = $0 } }
+        try Task.checkCancellation()
+    }
+    func stop(reportDelay: @escaping @MainActor (Bool) -> Void) { stops += 1; reportDelay(false) }
+}
+
+@MainActor @Test func aSecondSharePressDoesNotCancelAnInFlightStart() async throws {
+    let state = onboardingState(), source = QuietComputerSource()
+    source.hold = true
+    let room = RoomVideoSender(captureBackend: MockCaptureBackend(), room: FriendsRoom())
+    room.makeComputerAudio = { _ in source }
+    let share = LiveSurfaceShareController(appState: state, guestRoom: room, transport: { _ in [:] }, openURL: { _ in false })
+    state.surfaceShare = share
+    defer { room.stop() }
+    share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
+    try #require(share.joinSharedScreen())
+    for _ in 0..<80 where !room.ready { try await Task.sleep(for: .milliseconds(25)) }
+    share.computerSoundPressed(.off, guest: true)
+    for _ in 0..<80 where source.pause == nil { try await Task.sleep(for: .milliseconds(25)) }
+    try #require(source.pause != nil)
+    share.computerSoundPressed(.off, guest: true)
+    source.pause?.resume()
+    for _ in 0..<80 where room.computerSound == .starting { try await Task.sleep(for: .milliseconds(25)) }
+    #expect(room.computerSound == .waiting && source.starts == 1 && source.stops == 0)
+}
+
+@MainActor @Test func twoStopPressesNeverBecomeAStart() async throws {
+    let state = onboardingState(), source = QuietComputerSource()
+    let room = RoomVideoSender(captureBackend: MockCaptureBackend(), room: FriendsRoom())
+    room.makeComputerAudio = { _ in source }
+    let share = LiveSurfaceShareController(appState: state, guestRoom: room, transport: { _ in [:] }, openURL: { _ in false })
+    state.surfaceShare = share
+    defer { room.stop() }
+    share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
+    try #require(share.joinSharedScreen())
+    for _ in 0..<80 where !room.ready { try await Task.sleep(for: .milliseconds(25)) }
+    await room.startComputerAudio()
+    try #require(source.starts == 1)
+    share.computerSoundPressed(.sharing, guest: true)
+    #expect(source.stops == 1)
+    share.computerSoundPressed(.sharing, guest: true)
+    await Task.yield()
+    #expect(source.starts == 1 && room.computerSound == .off)
+}
+
+@MainActor @Test func quittingStopsBothRoomsBeforeAnyCloseHandlerRuns() async throws {
+    let state = onboardingState(), screen = MockCaptureBackend()
+    let rooms = (0..<2).map { _ in RoomVideoSender(captureBackend: screen, room: FriendsRoom()) }
+    let sources = [QuietComputerSource(), QuietComputerSource()]
+    state.surfaceShare = LiveSurfaceShareController(appState: state, videoSender: rooms[0], guestRoom: rooms[1])
+    defer { rooms.forEach { $0.stop() } }
+    for (room, source) in zip(rooms, sources) {
+        room.makeComputerAudio = { _ in source }
+        room.join(try RoomFragmentLink.parse("https://join.example/r/room-1#t=pass&k=\(roomKey)"), onStopped: { _ in })
+        for _ in 0..<80 where !room.ready { try await Task.sleep(for: .milliseconds(25)) }
+        await room.startComputerAudio()
+        try #require(source.starts == 1)
+    }
+    var closed = false
+    AppDelegate.prepareForTermination(state) {
+        #expect(sources.allSatisfy { $0.stops == 1 })
+        closed = true
+    }
+    #expect(closed)
+}
+
+@MainActor @Test func computerSoundDescribesTransmissionWithoutPromisingPlayback() {
+    #expect(RoomVideoSender.ComputerSound.off.detail == "Computer sound is off. Sharing includes app sounds and notifications.")
+    #expect(RoomVideoSender.ComputerSound.sharing.detail == "Sending app sounds and notifications to the room.")
+    #expect(RoomVideoSender.ComputerSound.permissionDenied.actionTitle == "Try again")
+    #expect(RoomVideoSender.ComputerSound.sharing.actionTitle == "Stop sound")
+    #expect(RoomVideoSender.ComputerSound.off.actionTitle == "Share sound")
 }

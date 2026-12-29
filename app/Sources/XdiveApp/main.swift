@@ -1369,9 +1369,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             : (held ? SystemShortcuts.note(talk) : nil)
     }
 
+    @MainActor static func prepareForTermination(_ state: AppState, close: () -> Void) {
+        state.surfaceShare.stopComputerSound()
+        close()
+    }
+
     func applicationWillTerminate(_ n: Notification) {
         MainActor.assumeIsolated {
-            state.moments.appCloses()
+            Self.prepareForTermination(state) { state.moments.appCloses() }
             state.stopCoordinatorDecisionPolling()
             surfaceViewerController?.close()
             state.actorSurfaceHub.shutdown()

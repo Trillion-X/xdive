@@ -23,7 +23,9 @@ import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mintEphemeralTurnCredentials } from '../do-work/turn_credentials.mjs';
 import { createSignalServer } from '../do-work/signal_server.mjs';
 
 const RELAY_HOST = 'relay.xdive.test';
@@ -2732,12 +2734,15 @@ test('the waiting page retires a previous visit without a replacement offer', { 
   });
   await t.test('a late announcement cannot replace the newer connection or roster entry', async () => {
     const live = await page.evaluateHandle(() => window.__pcs.at(-1));
+    const label = page.locator('[data-peer-id="' + hostId + '"]');
+    const before = await label.getAttribute('title');
+    assert.equal(before.startsWith('Replacement'), false, 'the fresh snapshot restored the real host');
     announce(original);
     // A second event on the same stream is the barrier for the delayed announcement.
     announce({ ...room.room.peers.get(guestId), display_name: 'Barrier' });
     await page.waitForSelector('[data-peer-id][title^="Barrier"]');
     assert.equal(await live.evaluate(pc => pc.connectionState), 'connected');
-    assert.match(await page.locator('[data-peer-id="' + hostId + '"]').getAttribute('title'), /^Replacement/);
+    assert.equal(await label.getAttribute('title'), before);
   });
 });
 
@@ -3727,5 +3732,388 @@ test('one link: reloading while the old page holds its Web Lock for 350ms keeps 
   } finally {
     for (const p of people) await p.context.close().catch(() => {});
     await env.close();
+  }
+});
+
+// Explicit opt-in. The two processes bind to loopback, so losing C's media needs no
+// firewall changes. Linux memfd keeps the temporary TURN secret off disk and argv.
+async function privateRelay(t) {
+  const port = await freePort();
+  const secret = randomBytes(32).toString('hex');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'room-turn-'));
+  const server = spawn('python3', ['-I', '-c', `
+import os, sys
+fd = os.memfd_create("room-relay", 0)
+os.write(fd, sys.stdin.buffer.read())
+os.execv(sys.argv[1], [sys.argv[1], "-c", f"/proc/self/fd/{fd}"])
+`, path.resolve(process.env.XDIVE_TURNSERVER)], { cwd: dir, stdio: ['pipe', 'ignore', 'ignore'] });
+  const exited = new Promise((resolve) => {
+    server.once('exit', resolve);
+    server.once('error', resolve);
+  });
+  const stop = async () => {
+    if (server.exitCode == null && !server.signalCode) server.kill('SIGTERM');
+    await exited;
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+  t.after(stop);
+  server.stdin.on('error', () => {});
+  server.stdin.end([
+    'listening-ip=127.0.0.1', 'relay-ip=127.0.0.1', 'listening-port=' + port,
+    'no-cli', 'no-tls', 'no-dtls', 'no-tcp-relay', 'no-multicast-peers', 'no-software-attribute',
+    'allow-loopback-peers', 'allowed-peer-ip=127.0.0.1', 'denied-peer-ip=0.0.0.0-255.255.255.255',
+    'realm=room.test', 'use-auth-secret', 'static-auth-secret=' + secret,
+    'pidfile=' + path.join(dir, 'turn.pid'), 'log-file=stdout', 'relay-threads=1', '',
+  ].join('\n'));
+  const ready = await until(() => new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1', () => { socket.destroy(); resolve(true); });
+    socket.on('error', () => resolve(false));
+  }));
+  assert.ok(ready && server.exitCode == null, 'local coturn started');
+  return { stop, secret, url: 'turn:127.0.0.1:' + port + '?transport=udp' };
+}
+
+// No real-device fallback. All outbound tracks must come from the canvas or oscillator.
+function roomMedia({ label, hz }) {
+  const made = new WeakSet();
+  const audio = new AudioContext();
+  const fake = {
+    getSupportedConstraints: () => ({}),
+    async getUserMedia({ audio: voice, video }) {
+      if (!voice || video) throw new Error('only the generated tone is available');
+      await audio.resume();
+      const osc = audio.createOscillator(), out = audio.createMediaStreamDestination();
+      osc.frequency.value = hz;
+      osc.connect(out);
+      osc.start();
+      made.add(out.stream.getAudioTracks()[0]);
+      return out.stream;
+    },
+    async getDisplayMedia() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = 360;
+      const ctx = canvas.getContext('2d');
+      let frame = 0;
+      setInterval(() => {
+        ctx.fillStyle = 'navy';
+        ctx.fillRect(0, 0, 640, 360);
+        ctx.fillStyle = 'white';
+        ctx.font = '60px sans-serif';
+        ctx.fillText(label + ' ' + (++frame), 100, 180);
+      }, 100);
+      const stream = canvas.captureStream(10);
+      made.add(stream.getVideoTracks()[0]);
+      return stream;
+    },
+  };
+  Object.defineProperty(navigator, 'mediaDevices', { value: fake });
+  window.__synthetic = () => navigator.mediaDevices === fake;
+  window.__made = (track) => made.has(track);
+  window.__failed = new Set();
+  const PC = window.RTCPeerConnection;
+  window.RTCPeerConnection = class extends PC {
+    constructor(config) {
+      super(config);
+      this.addEventListener('connectionstatechange', () => {
+        if (this.connectionState === 'failed') window.__failed.add(this);
+      });
+    }
+  };
+}
+
+async function relaySample(page) {
+  return page.evaluate(async () => Promise.all(window.__pcs.filter(pc => pc.connectionState !== 'closed').map(async pc => {
+    const stats = await pc.getStats();
+    const rows = [...stats.values()];
+    const pair = stats.get(rows.find(s => s.type === 'transport')?.selectedCandidatePairId);
+    const incoming = rows.filter(s => s.type === 'inbound-rtp');
+    return {
+      connected: pc.connectionState === 'connected',
+      relay: stats.get(pair?.localCandidateId)?.candidateType === 'relay',
+      made: pc.getSenders().every(s => !s.track || window.__made(s.track)),
+      energy: incoming.find(s => s.kind === 'audio')?.totalAudioEnergy || 0,
+      frames: incoming.find(s => s.kind === 'video')?.framesDecoded || 0,
+    };
+  })));
+}
+
+const longRoom = process.env.XDIVE_ROOM_LONG === '1';
+const noRelay = process.platform !== 'linux' || !process.env.XDIVE_TURNSERVER || !fs.existsSync(process.env.XDIVE_TURNSERVER);
+test('Three peers through relay renewal', {
+  skip: noRelay ? 'set XDIVE_TURNSERVER to a Linux coturn executable for the isolated relay call' : SKIP,
+  timeout: longRoom ? 1200000 : 420000,
+}, async (t) => {
+  const main = await privateRelay(t), separate = await privateRelay(t);
+  const relay = await startRelay();
+  t.after(() => relay.close());
+  const args = LAUNCH_ARGS.filter(a => !a.includes('auto-select-desktop') && !a.includes('fake-ui'));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.XDIVE_HEADLESS, args: [...args, '--mute-audio'] });
+  t.after(() => browser.close());
+  const room = await openRoom(relay, { hostName: 'A' });
+  const clients = relay.signal.sseClients.get(room.roomId);
+  const check = async (what, fn, timeout = 45000) => {
+    assert.ok(await until(fn, { timeout }), what);
+    t.diagnostic(what);
+  };
+  const people = [];
+  async function person(label, hz, turn, link) {
+    const p = await newPerson(browser, relay, label, DESKTOP);
+    people.push(p);
+    p.id = actorOfLink(link);
+    await p.context.addInitScript(roomMedia, { label, hz });
+    await p.context.route('**/ice-credentials*', async route => {
+      if (route.request().url().includes('last_way')) return route.fulfill({ json: { ice_servers: [] } });
+      const pass = mintEphemeralTurnCredentials({
+        roomId: room.roomId, actorId: p.id, turnSecret: turn.secret, turnUrls: [turn.url], ttlSeconds: 600,
+      });
+      p.issued = Date.now();
+      p.expiry = pass.expires_at;
+      if (p.hold) await p.hold;
+      await route.fulfill({ json: { ice_servers: [pass], ice_transport_policy: 'relay', ttl_seconds: 600 } });
+    });
+    await p.page.goto(link);
+    await voice(p);
+    return p;
+  }
+  async function voice(p) {
+    assert.ok(await p.page.evaluate(() => window.__synthetic()), 'generated media only');
+    await p.page.click('#btnVoiceDesktop');
+    await waitVoice(p.page, true, 'synthetic voice on', 'btnVoiceDesktop');
+  }
+  async function flowing(group) {
+    const sample = () => Promise.all(group.map(p => relaySample(p.page)));
+    let before = await sample();
+    await check('Each participant receives the other tones via TURN and guests decode moving video', async () => {
+      const after = await sample();
+      const ok = after.every((peers, i) => peers.length === group.length - 1 &&
+        peers.every((s, j) => s.connected && s.relay && s.made && s.energy > (before[i][j]?.energy ?? Infinity)) &&
+        (i === 0 || peers.some((s, j) => s.frames > (before[i][j]?.frames ?? Infinity))));
+      before = after;
+      return ok;
+    });
+  }
+  const a = await person('A', 440, main, room.hostUrl);
+  await shareScreen(a.page);
+  const c = await person('C', 880, separate, await inviteByHost(a, 'C-guest'));
+  await flowing([a, c]);
+  const b = await person('B', 660, main, await inviteByHost(a, 'B-guest'));
+  assert.ok(a.id < b.id && b.id < c.id, 'A opens to B and C waits for B');
+  await flowing(people);
+  const peer = id => ({ ...room.room.peers.get(id) });
+  const client = id => [...clients].find(s => s.actor_id === id);
+
+  await t.test('double reload closes the previous connection before the offer', async () => {
+    const first = peer(b.id);
+    const old = await c.page.evaluateHandle(() => window.__pcs.filter(pc => pc.connectionState === 'connected').at(-1));
+    let held = 0;
+    const gate = Promise.withResolvers();
+    await b.context.route('**/offer', async route => {
+      if (route.request().postDataJSON().to_actor === c.id) {
+        held++;
+        await gate.promise;
+      }
+      await route.continue().catch(() => {});
+    });
+    try {
+      await b.page.reload({ waitUntil: 'commit' });
+      await check('B joined a second time', () => peer(b.id).session_id !== first.session_id);
+      const middle = peer(b.id);
+      held = 0;
+      await b.page.reload();
+      await voice(b);
+      await check('B joined a third time with the new offer held', () => held && client(b.id) &&
+        ![first.session_id, middle.session_id].includes(peer(b.id).session_id));
+      await check('C closed the old connection without a new offer', () => old.evaluate(pc =>
+        pc.connectionState === 'closed' && pc.getTransceivers().every(tr => tr.stopped || tr.currentDirection == null)), 8000);
+    } finally {
+      gate.resolve();
+    }
+    await flowing(people);
+    const current = await c.page.evaluateHandle(() => window.__pcs.filter(pc => pc.connectionState === 'connected').at(-1));
+    for (const visit of [peer(b.id), first]) {
+      client(c.id).res.write('event: peer.joined\ndata: ' + JSON.stringify({ peer: visit }) + '\n\n');
+    }
+    await flowing(people);
+    assert.equal(await current.evaluate(pc => pc.connectionState), 'connected', 'repeat and old announcements keep B3');
+  });
+
+  await flowing(people);
+  await t.test('join overlaps a reload and a missed offer is sent again', async () => {
+    const gate = Promise.withResolvers();
+    const before = peer(c.id).session_id;
+    let missed = false, resent = false;
+    const offered = async response => {
+      if (!response.url().endsWith('/offer') || response.request().postDataJSON().to_actor !== c.id) return;
+      const sent = await response.json().catch(() => null);
+      if (sent?.delivered === 0) missed = true;
+      if (missed && sent?.delivered > 0) resent = true;
+    };
+    a.page.on('response', offered);
+    await c.context.route('**/events', async route => { await gate.promise; await route.continue(); }, { times: 1 });
+    try {
+      await c.page.reload();
+      await check('C joined before its event stream opened', () => !client(c.id) && peer(c.id).session_id !== before);
+      await check('A tried an offer before C opened its event stream', () => missed);
+      await b.page.reload();
+      await check('B rejoined during the gap', () => client(b.id) && !client(c.id));
+    } finally {
+      gate.resolve();
+    }
+    await voice(c);
+    await check('A delivered another offer after C opened its event stream', () => resent);
+    a.page.off('response', offered);
+    await check('B connected to both pages before turning on its microphone', async () => {
+      const peers = await relaySample(b.page);
+      return peers.length === 2 && peers.every(s => s.connected && s.energy > 0);
+    });
+  });
+
+  let block = true;
+  await c.context.route('**/events', route => block ? route.abort('failed') : route.continue());
+  const previous = client(c.id);
+  const visit = peer(c.id);
+  const bStream = client(b.id).res;
+  const write = bStream.write.bind(bStream);
+  let sawLeft = false;
+  bStream.write = (chunk, ...args) => {
+    if (String(chunk).includes('peer.left') && String(chunk).includes(visit.session_id)) sawLeft = true;
+    return write(chunk, ...args);
+  };
+  previous.res.end();
+  await check('C lost only its event stream and the server announced the departure', () => !client(c.id) && sawLeft);
+  await voice(b);
+  await check('A hears B while C is away', async () => (await relaySample(a.page)).filter(s => s.energy > 0).length === 2);
+  const change = mode => setAccess(relay, room.roomId, room.hostToken, { actor_id: c.id, acl_mode: mode });
+  assert.equal(await change('view'), 200);
+  block = false;
+  await check('C adopted view-only from the new snapshot', async () => client(c.id) &&
+    await c.page.locator('#btnDrawDesktop').isDisabled() && (await c.page.textContent('#aclBadge')).includes('view'));
+  assert.equal(await change('draw'), 200);
+  await check('C may point again', () => c.page.locator('#btnDrawDesktop').isEnabled());
+  assert.equal(peer(c.id).session_id, visit.session_id, 'same visit resumed');
+  await check('C receives the microphone B opened during the break', async () =>
+    (await relaySample(c.page)).filter(s => s.energy > 0).length === 2, 15000);
+  await flowing(people);
+
+  if (longRoom) {
+    const issued = a.issued;
+    t.diagnostic('Keeping A in the call until its 600-second credentials expire');
+    await sleep(Math.max(0, issued + 605000 - Date.now()));
+    assert.equal(a.issued, issued, 'same generation reached expiry');
+    const gate = Promise.withResolvers();
+    a.hold = gate.promise;
+    try {
+      await b.page.reload();
+      await check('new credentials requested for late connection', () => a.issued > issued);
+      const previousStrip = await a.page.locator('[data-peer-id="' + c.id + '"]').elementHandle();
+      assert.equal(await change('view'), 200);
+      // The ACL handler renders A's roster again. Check the blocked page as well as C.
+      await check('A processed the change while its credentials were held', async () =>
+        await previousStrip.evaluate(el => !el.isConnected) && await c.page.locator('#btnDrawDesktop').isDisabled(), 3500);
+      assert.equal((await relaySample(a.page)).length, 1, 'no connection built using expired credentials');
+    } finally {
+      gate.resolve();
+    }
+    await voice(b);
+    assert.equal(await change('draw'), 200);
+    await flowing(people);
+    assert.ok(await a.page.evaluate(expiry => window.__pcs.at(-1).getConfiguration().iceServers
+      .some(s => s.username?.startsWith(String(expiry / 1000) + ':')), a.expiry), 'new connection uses fresh credentials');
+  } else t.diagnostic('Set XDIVE_ROOM_LONG=1 to include the real 605-second wait.');
+
+  await t.test('departure after a failed transport clears the cursor and presence', async () => {
+    const hasCursor = () => a.page.evaluate(() => [...document.querySelectorAll('[data-actor-cursor]')]
+      .some(el => el.textContent.includes('C-guest')));
+    let x = 300;
+    await check('A sees C pointing', async () => {
+      await c.page.mouse.move(x += 5, 330);
+      return hasCursor();
+    });
+    for (const p of [a, b]) await p.page.evaluate(() => window.__failed.clear());
+    await separate.stop();
+    await check('A and B observed failed media before C left', async () =>
+      (await Promise.all([a, b].map(p => p.page.evaluate(() =>
+        window.__failed.size === 1 && window.__pcs.filter(pc => pc.connectionState === 'connected').length === 1)))).every(Boolean), 120000);
+    assert.ok(client(c.id), 'C still in the room when transport failed');
+    const gone = peer(c.id).session_id;
+    const left = new Set();
+    for (const p of [a, b]) {
+      const { res } = client(p.id);
+      const write = res.write.bind(res);
+      res.write = (chunk, ...args) => {
+        if (String(chunk).includes('peer.left') && String(chunk).includes(gone)) left.add(p);
+        return write(chunk, ...args);
+      };
+    }
+    await c.context.close();
+    await check('Both observers received the departure for C’s failed visit', () => left.size === 2);
+    await check('C disappeared from both pages and its cursor is gone', async () =>
+      !await hasCursor() && (await Promise.all([a, b].map(p => p.page.locator('[data-peer-id="' + c.id + '"]').count()))).every(n => n === 0));
+    await flowing([a, b]);
+    await sleep(15000);
+    await flowing([a, b]);
+    assert.ok(!client(c.id) && !await hasCursor(), 'C did not reappear during retries');
+  });
+});
+
+// A synthetic sender uses the Mac's channel format. No microphone, screen or speaker is opened.
+test('computer sound reaches the room player and stops on channel close and loss of room events', { timeout: 60000, skip: SKIP }, async t => {
+  const relay = await startRelay();
+  t.after(() => relay.close());
+  const args = LAUNCH_ARGS.filter(arg => !arg.includes('auto-select-desktop') && !arg.includes('fake-ui'));
+  const browser = await chromium.launch({ headless: true, args: [...args, '--mute-audio'] });
+  try {
+    const room = await openRoom(relay, { hostName: 'Sender' });
+    const host = await newPerson(browser, relay, 'sender', DESKTOP);
+    const guest = await newPerson(browser, relay, 'listener', DESKTOP);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible' });
+    const link = await inviteByHost(host, 'Listener');
+    await guest.page.goto(link);
+    await guest.page.waitForFunction(() => document.querySelector('#statusBadge').textContent.trim() === 'Live');
+    await host.page.waitForFunction(() => window.__pcs.some(pc => pc.connectionState === 'connected'));
+    for (const stop of ['close', 'stream']) {
+      await host.page.evaluate(() => {
+        const pc = window.__pcs.find(pc => pc.connectionState === 'connected');
+        const dc = pc.createDataChannel('xdive-computer-pcm24-v1', { ordered: true, maxRetransmits: 0 });
+        window.__pcm = dc;
+        const samples = new DataView(new ArrayBuffer(960));
+        for (let i = 0; i < 480; i++) samples.setInt16(2 * i, 12000 * Math.sin(2 * Math.PI * i / 24), true);
+        const timer = setInterval(() => { if (dc.readyState === 'open') dc.send(samples.buffer); }, 20);
+        dc.onclose = () => clearInterval(timer);
+      });
+      // Measure the actual stream feeding the page's audio element, including sample rate and byte order.
+      await guest.page.waitForFunction(() => {
+        const player = [...document.querySelectorAll('audio')].find(el => el.srcObject && !el.paused && el.currentTime > 0);
+        if (!player) return false;
+        if (window.__measured?.player !== player) {
+          const analyser = window.__keepAudio.createAnalyser();
+          window.__keepAudio.createMediaStreamSource(player.srcObject).connect(analyser);
+          window.__measured = { player, track: player.srcObject.getAudioTracks()[0], analyser };
+        }
+        const { analyser } = window.__measured;
+        const bins = new Float32Array(analyser.frequencyBinCount);
+        analyser.getFloatFrequencyData(bins);
+        const peak = Math.max(...bins);
+        const hz = bins.indexOf(peak) * analyser.context.sampleRate / analyser.fftSize;
+        return peak > -30 && Math.abs(hz - 1000) < 30;
+      }, null, { timeout: 12000 });
+      if (stop === 'close') await host.page.evaluate(() => window.__pcm.close());
+      else {
+        await guest.context.route('**/events', route => route.abort('failed'));
+        const client = [...relay.signal.sseClients.get(room.roomId)].find(c => c.actor_id === actorOfLink(link));
+        client.res.end();
+      }
+      await guest.page.waitForFunction(() => {
+        const { player, track } = window.__measured;
+        return track.readyState === 'ended' && !player.isConnected && !player.srcObject;
+      }, null, { timeout: 3000 });
+      await host.page.waitForFunction(() => window.__pcm.readyState === 'closed', null, { timeout: 3000 });
+      t.diagnostic('1 kHz received, track ended and channel closed after ' + stop);
+    }
+    assertNoPageErrors([host, guest]);
+  } finally {
+    await browser.close();
   }
 });

@@ -1,6 +1,5 @@
 // swift-tools-version: 6.0
-// capture-the-screen, Swift half: the cheap change detection for screen frames (a luma grid per frame).
-// Pure Foundation and CoreGraphics; builds with Command Line Tools only.
+// Screen frame change detection and the shared ScreenCaptureKit session for room audio.
 import PackageDescription
 
 let package = Package(

@@ -89,6 +89,8 @@ final class LiveSurfaceShareController: ObservableObject {
     /// What that server said when it was asked.
     @Published private(set) var serverNote: (words: String, isProblem: Bool)?
     @Published var isStreamingMedia: Bool = false
+    @Published private(set) var hostSound: RoomVideoSender.ComputerSound = .off
+    @Published private(set) var guestSound: RoomVideoSender.ComputerSound = .off
     /// Apps kept out of a whole-screen share, by bundle id, with their names. Remembered on this Mac.
     @Published var keptOutApps: [String: String] = ScreenKeepOutStore.load() {
         didSet { ScreenKeepOutStore.save(keptOutApps) }
@@ -213,6 +215,8 @@ final class LiveSurfaceShareController: ObservableObject {
         self.masterCapabilities = policyRegistry.defaultCapabilityIDs
         self.selectedScopeID = policyRegistry.scopes.first?.id ?? "entire_screen"
         self.selectedEndRuleID = policyRegistry.endRules.first?.id ?? "never"
+        self.videoSender.onComputerSound = { [weak self] in self?.soundChanged($0, guest: false) }
+        self.guestRoom.onComputerSound = { [weak self] in self?.soundChanged($0, guest: true) }
         // Room messages and surface updates go to the daemon through the same call as every other operation.
         self.videoSender.daemon = { [weak self] payload in
             _ = try? await self?.send(payload)
@@ -465,6 +469,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
     /// The running whole-screen share gets the new choice now. Nothing is kept out of a window share.
     private func applyKeepOut() {
+        stopComputerSound()  // A new exclusion must apply before another frame can leave.
         guestRoom.setKeepOut(keepOutInputs)
         guard isSharing, keepsOutOfWholeScreen else { return }
         videoSender.setKeepOut(keepOutInputs)
@@ -1038,6 +1043,36 @@ final class LiveSurfaceShareController: ObservableObject {
         joinNote = "Joining. The screen opens as soon as somebody shares one."
     }
 
+    private func soundChanged(_ sound: RoomVideoSender.ComputerSound, guest: Bool) {
+        if guest { guestSound = sound } else { hostSound = sound }
+        appState?.sharingComputerSound = guestSound.active || hostSound.active
+    }
+
+    private var startingSound: Task<Void, Never>?
+
+    func computerSoundPressed(_ displayed: RoomVideoSender.ComputerSound, guest: Bool) {
+        let room = guest ? guestRoom : videoSender
+        if displayed.active {
+            startingSound?.cancel()
+            room.stopComputerAudio()
+            return
+        }
+        guard !displayed.closing, room.computerSound == displayed else { return }
+        startingSound = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let self, room.computerSound == displayed,
+                  guest ? isInFriendsRoom : isLive, appState?.isBehindTheLock != true, mayBeSeen() else { return }
+            let other = guest ? videoSender : guestRoom
+            guard !other.computerSound.active, !other.computerSound.closing else { return }
+            await room.startComputerAudio(excluding: keepOutInputs)
+        }
+    }
+
+    func stopComputerSound() {
+        startingSound?.cancel()
+        startingSound = nil
+        for room in engines { room.stopComputerAudio() }
+    }
+
     /// Talk, or stop talking. macOS asks for the microphone the first time.
     func toggleTalking() async {
         let wanted = !isTalking
@@ -1246,7 +1281,7 @@ final class LiveSurfaceShareController: ObservableObject {
         ]
     }
 
-    static func previewSample(active: Bool = true) -> LiveSurfaceShareController {
+    static func previewSample(active: Bool = true, sound: RoomVideoSender.ComputerSound = .off) -> LiveSurfaceShareController {
         let apps = ScreenKeepOutSnapshot(
             apps: [(1, "com.1password.1password", "1Password"), (2, "com.apple.Notes", "Notes"), (3, "com.apple.Safari", "Safari")].map(ScreenKeepOutApp.init),
             windows: [(21, 2, "Plan for the week"), (31, 3, "Flights to Lisbon"), (32, 3, "Your bank")].map(ScreenKeepOutWindow.init)
@@ -1254,6 +1289,7 @@ final class LiveSurfaceShareController: ObservableObject {
         let ctrl = LiveSurfaceShareController(openWindows: { [] }, openApps: { apps })
         (ctrl.openKeepOut, ctrl.keptOutWindowIDs) = (apps, [32])
         ctrl.isSharing = active
+        ctrl.hostSound = sound
         ctrl.reachScope = "global"
         ctrl.allowDefaultCopyLink = true
         ctrl.plainReachStatus = Self.globalLiveCopy
@@ -1426,6 +1462,9 @@ struct LiveSurfaceShareView: View {
     private var shareSection: some View {
         SettingsSection(title: "Share") {
             if controller.isLive { liveRows } else { startRows }
+            if controller.hostSound.closing && !(controller.isLive && controller.isStreamingMedia) {
+                computerSoundRow(guest: false)
+            }
             // Only for a whole screen. It can change while the share runs.
             if controller.keepsOutOfWholeScreen { keepOutRow }
         }
@@ -1485,6 +1524,7 @@ struct LiveSurfaceShareView: View {
                 }
             }
         }
+        if controller.isStreamingMedia { computerSoundRow(guest: false) }
         if let note = controller.statusNote { noteText(note) }
         ForEach(controller.alsoShared) { shared in
             SettingsRow(title: shared.what.name) {
@@ -1653,6 +1693,24 @@ struct LiveSurfaceShareView: View {
         }
     }
 
+    private func computerSoundRow(guest: Bool) -> some View {
+        let sound = guest ? controller.guestSound : controller.hostSound
+        let other = guest ? controller.hostSound : controller.guestSound
+        let busy = other.active || other.closing
+        return SettingsRow(title: "Computer sound", subtitle: busy && !sound.active ? "Stop sharing sound in the other room first." : sound.detail) {
+            if sound == .permissionDenied {
+                ScreenLookTactileButton(title: "Open Settings", variant: .secondary) {
+                    PermissionsModel.open("Privacy_ScreenCapture")
+                }
+            }
+            ScreenLookTactileButton(title: sound.actionTitle,
+                                    variant: sound.active ? .destructive : .secondary,
+                                    accessibilityLabelText: sound.closing ? "Stopping computer sound" : sound.active ? "Stop sharing computer sound" : "Share computer sound with this room") {
+                controller.computerSoundPressed(sound, guest: guest)
+            }.disabled(sound.closing || (busy && !sound.active))
+        }
+    }
+
     private var joinSharedScreenSection: some View {
         SettingsSection(title: "Join a shared screen") {
             if controller.isInFriendsRoom {
@@ -1670,6 +1728,7 @@ struct LiveSurfaceShareView: View {
                         ScreenLookTactileButton(title: "Leave", variant: .destructive, accessibilityLabelText: "Leave the room") { controller.leaveRoom() }
                     }
                 }
+                computerSoundRow(guest: true)
             } else {
                 HStack(spacing: Theme.Space.s8) {
                     ScreenLookTextField(placeholder: "Paste a share link", text: $controller.joinLinkDraft, isStill: staticSnapshot) { controller.joinSharedScreen() }
@@ -1680,6 +1739,7 @@ struct LiveSurfaceShareView: View {
                 .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
                 .padding(.vertical, SettingsMetrics.rowVerticalPadding)
             }
+            if !controller.isInFriendsRoom && controller.guestSound.closing { computerSoundRow(guest: true) }
             if let note = controller.joinNote { noteText(note) }
             if let problem = controller.joinError { noteText(problem, isProblem: true) }
         }
@@ -1758,5 +1818,26 @@ struct ShareQRCodePopoverContent: View {
         }
         .padding(Theme.Space.s16)
         .background(P.surface)
+    }
+}
+
+extension RoomVideoSender.ComputerSound {
+    var actionTitle: String {
+        if closing { return "Stopping…" }
+        return active ? "Stop sound" : self == .permissionDenied ? "Try again" : "Share sound"
+    }
+
+    var detail: String {
+        switch self {
+        case .off: "Computer sound is off. Sharing includes app sounds and notifications."
+        case .starting: "Waiting for macOS…"
+        case .stopping: "Sound is no longer being sent. Stopping recording…"
+        case .stopDelayed: "Sound is no longer being sent. macOS is still recording. You can stop it in the menu bar."
+        case .waiting: "Waiting for a room connection that can receive sound."
+        case .sharing: "Sending app sounds and notifications to the room."
+        case .denied: "Check your room connection and permission to share, then try again."
+        case .permissionDenied: "Allow xdive in Screen & System Audio Recording, then try again."
+        case .failed: "Computer sound stopped. Try sharing again."
+        }
     }
 }

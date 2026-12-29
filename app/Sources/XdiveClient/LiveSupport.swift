@@ -29,7 +29,11 @@ public final class VoicePlayer {
         return OutputDevice.permits(route, target: targetUID, allowVirtual: followsDefault || !skipVirtualCapture)
     }
 
-    public func play(_ pcm: Data) {
+    public func play(_ pcm: Data) { play(pcm, completion: nil) }
+
+    func play(_ pcm: Data, completion: AVAudioNodeCompletionHandler?) {
+        var scheduled = false
+        defer { if !scheduled { completion?() } }
         let n = pcm.count / 2
         guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { return }
         buf.frameLength = AVAudioFrameCount(n)
@@ -51,7 +55,8 @@ public final class VoicePlayer {
             node.play()
             started = true
         }
-        node.scheduleBuffer(buf)
+        scheduled = true
+        node.scheduleBuffer(buf, completionHandler: completion)
     }
 
     /// Barge-in: drop whatever is still queued.

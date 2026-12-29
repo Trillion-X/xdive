@@ -1038,6 +1038,7 @@ final class AppState: ObservableObject {
     var peerTransport: ((URLRequest) async throws -> (Data, URLResponse))?
     /// Live popover visibility synced into `SoundCuePlayer` for context-aware sound gating.
     @Published var popoverIsOpen: Bool = false
+    var sharingComputerSound = false
     /// Their microphone goes to everybody in a friend's room.
     @Published var isHeardInRoom = false
     @Published var coordinatorChatExpanded: Bool = false
@@ -1387,6 +1388,7 @@ final class AppState: ObservableObject {
         }
         MainActor.assumeIsolated { NoticeFeed.shared.hidePrivateReplies() }
         stopProfileRecording.send()
+        if sharingComputerSound { MainActor.assumeIsolated { surfaceShare.stopComputerSound() } }
         if isHeardInRoom { MainActor.assumeIsolated { surfaceShare.stopTalking() } }
         MainActor.assumeIsolated { ActorHoverGlanceCard.stopHearing() }
         if live {

@@ -4,6 +4,7 @@
 // Cursors and drawings ride the same connections (room-messages.md); the daemon seals and opens them.
 
 import AppKit
+import enum CaptureTheScreen.MacCaptureError
 import CoreGraphics
 import CoreVideo
 import CryptoKit
@@ -318,7 +319,7 @@ enum RoomPeerRules {
         if let current, current.session == peerSession, current.state != .closed {
             // One opened while the house had no internet found no way out, and never looks for one again by itself.
             if current.state == .failed || current.state == .disconnected || (current.state != .connected && current.isOld) { return .restartIce }
-            return opensPair && current.haveLocalOffer ? .offerAgain : .nothing
+            return current.haveLocalOffer ? .offerAgain : .nothing
         }
         return opensPair ? .connect : .nothing
     }
@@ -491,12 +492,13 @@ public struct URLSessionRoomVideoTransport: RoomVideoRoomTransport {
 public typealias RoomDaemonSink = @Sendable ([String: Any]) async -> Void
 
 /// A person's webrtc event, with the share it arrived in.
-struct RoomPersonWork: @unchecked Sendable {
-    let run: UUID
-    let event: RoomEvent
+enum RoomPersonWork: Sendable {
+    case signal(UUID, RoomEvent)
+    case connect(UUID, String, String?, Duration)
 }
 
 struct RoomEvent: @unchecked Sendable {
+    let stream: UUID
     let name: String
     let data: [String: Any]
 }
@@ -614,25 +616,55 @@ public final class RoomVideoSender {
     /// The host, and the key they must prove to hold: only when this Mac joined from a link that names it.
     private var hostID: String?
     private var hostFingerprint: String?
-    private var joinStarted = false
+    private struct RosterMember: Equatable {
+        var session: String?
+        var joinedAt: Double?
+    }
+
+    // A new visit can arrive with an earlier timestamp. Its messages wait for
+    // the server's roster, independently of work cancelled on the old visit.
+    private final class VisitCheck {
+        let session: String
+        var held: [RoomEvent] = []
+        var task: Task<Void, Never>?
+        init(_ session: String) { self.session = session }
+    }
+
     /// The room answered: this Mac is in it.
-    public private(set) var ready = false
+    public var ready: Bool { !selfID.isEmpty && roster[selfID] != nil }
     /// How long a share waits for that. Much later a screen that shows up would be a surprise.
     var readyWait = 10.0
     /// A share that still waits is in no list. From these it reads that everything was stopped, or that something else is kept out now.
     private var stops = 0, choices = 0, newestKeepOut = ScreenKeepOutInputs()
-    private var pendingEvents: [RoomEvent] = []
     /// One ordered queue per person for their offers, answers and candidates (see receive).
     private lazy var personQueues = RoomKeyedQueues<RoomPersonWork> { [weak self] work in
-        await self?.handleWebRTC(work.event, run: work.run)
+        switch work {
+        case let .signal(run, event):
+            await self?.handleWebRTC(event, run: run)
+        case let .connect(run, id, session, delay):
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self, self.run == run, self.isCurrentPeer(id, session: session) else { return }
+            await self.freshWays()
+            guard !Task.isCancelled, self.run == run, self.isCurrentPeer(id, session: session) else { return }
+            self.reconnect(id, session: session)
+        }
     }
     private var eventContinuation: AsyncStream<RoomEvent>.Continuation?
     private var eventsTask: Task<Void, Never>?
+    private var joinTask: Task<Void, Never>?
     private var roomTask: Task<Void, Never>?
     /// The wait before the event stream is opened again. Reset to 0.25 s each time a stream opens.
     private var reconnectWait: Double = 0.25
     private var keepaliveTask: Task<Void, Never>?
-    private var links = RoomLinkTable<RoomViewerLink>()
+    private(set) var links = RoomLinkTable<RoomViewerLink>()
+    private var eventStream: UUID?
+    // Audio needs a live snapshot of the visit that joined. Ordinary room
+    // signaling still consumes queued events across stream boundaries.
+    private var audioVisit: String?
+    private var membershipConfirmed = false
+    /// Everyone currently confirmed in this room (including self once confirmed), by actor id. Absent != nil-session.
+    private var roster: [String: RosterMember] = [:]
+    private var visitChecks: [String: VisitCheck] = [:]
     /// Display names from the room's list, by actor id. Dropped when the person leaves or is removed.
     private var names: [String: String] = [:]
     /// People removed from this share. Cleared only by allowAgain, never by a room message.
@@ -643,6 +675,8 @@ public final class RoomVideoSender {
     private var iceTransportPolicy: RTCIceTransportPolicy = .all
     private var waysGoodUntil = Date.distantPast
     private var askingForWays: Task<Void, Never>?
+    private var relayWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    var relayWaiterCount: Int { relayWaiters.count }
     private var dataChannels: [RoomDataChannel] = RoomVideoSender.parseDataChannels(nil)
     /// The screens this Mac shares in this room, by surface id. A host starts with one; a guest with none.
     private var shares: [String: RoomSharedScreen] = [:]
@@ -718,6 +752,7 @@ public final class RoomVideoSender {
 
     /// Stops every one of this Mac's screens, also one that is still starting or waits for the room. The room goes on.
     public func stopSharing() {
+        stopComputerAudio()
         stops += 1
         shares.keys.forEach(stopSharing)
     }
@@ -726,9 +761,13 @@ public final class RoomVideoSender {
     public func stopSharing(_ surfaceID: String) {
         guard let share = shares.removeValue(forKey: surfaceID) else { return }
         share.stop()
+        if shares.isEmpty { stopComputerAudio() }
         if isGuest { others.mine = Set(shares.keys) }
         for link in links.values {
-            if let sender = link.videoSenders.removeValue(forKey: surfaceID) { _ = link.pc.removeTrack(sender) }
+            if let sender = link.videoSenders.removeValue(forKey: surfaceID) {
+                _ = link.pc.removeTrack(sender)
+                link.needsNegotiation = true
+            }
         }
         guard let target else { return }
         let room = self.room, token = activeToken
@@ -774,7 +813,8 @@ public final class RoomVideoSender {
 
     /// Ends capture, the room connection and every connection. Nothing is sent after this.
     public func stop() {
-        if isGuest { others.clear() }
+        stopComputerAudio()
+        others.clear()
         (isTalking, voice, drawn) = (false, nil, [])
         names.removeAll()
         earlyAddresses = RoomEarlyAddresses()
@@ -785,6 +825,14 @@ public final class RoomVideoSender {
         onStopped = nil
         shares.values.forEach { $0.stop() }
         shares = [:]
+        eventStream = nil
+        membershipConfirmed = false
+        audioVisit = nil
+        roster.removeAll()
+        for check in visitChecks.values { check.task?.cancel() }
+        visitChecks.removeAll()
+        joinTask?.cancel()
+        joinTask = nil
         eventContinuation?.finish()
         eventContinuation = nil
         eventsTask?.cancel()
@@ -801,13 +849,11 @@ public final class RoomVideoSender {
         selfID = ""
         hostID = nil
         hostFingerprint = nil
-        joinStarted = false
         mayPoint = false
-        ready = false
-        pendingEvents = []
         iceServers = []
         waysGoodUntil = .distantPast
-        askingForWays = nil
+        askingForWays?.cancel()
+        finishRelayRequest()
         tickCount = 0
     }
 
@@ -838,7 +884,7 @@ public final class RoomVideoSender {
     /// Every 100 ms: a still picture is sent again, queued cursors and control messages go out, and every
     /// half second the surface bounds are checked against the window or display. A line that is down is asked about at
     /// once, any other once a second.
-    private func tick() {
+    func tick() {
         for share in shares.values { share.resendIfDue() }
         for link in links.values where link.checked {
             flushLanes(link)
@@ -921,47 +967,59 @@ public final class RoomVideoSender {
                 await self.receive(event, run: run)
             }
         }
+        // A listener opened before join can replay an older visit over the join snapshot.
+        // The server announces us again on stream open, so offers sent in the gap are retried.
+        joinTask = Task { @MainActor [weak self] in await self?.joinRoom(target, run: run) }
+    }
+
+    private func listenForRoomChanges(_ target: Target, run: UUID) {
+        roomTask?.cancel()
+        invalidateEventStream()
         let room = self.room
+        guard let continuation = eventContinuation else { return }
         roomTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                guard let token = self?.activeToken else { return }
+                guard let token = self?.activeToken, self?.run == run else { return }
+                let stream = UUID()
+                self?.eventStream = stream
                 do {
                     try await room.readEvents(
-                        origin: target.signalOrigin,
-                        roomID: target.roomID,
-                        token: token,
+                        origin: target.signalOrigin, roomID: target.roomID, token: token,
                         onOpen: { Task { @MainActor in
-                            self?.streamOpened(target, run: run)
+                            guard self?.eventStream == stream else { return }
                             self?.reconnectWait = 0.25
                         } },
                         onEvent: { name, data in
-                            // A removal is applied at once, ahead of the queue, so the person stops seeing the screen now.
                             if Self.isRemoval(name, data) {
                                 Task { @MainActor in self?.removeNow(name, data, run: run) }
                             } else {
-                                continuation.yield(RoomEvent(name: name, data: data))
+                                continuation.yield(RoomEvent(stream: stream, name: name, data: data))
                             }
                         }
                     )
                 } catch is RoomVideoRoomFull {
-                    self?.end(run, because: Self.roomFull)
+                    if !Task.isCancelled { self?.end(run, because: Self.roomFull) }
                     return
                 } catch is RoomVideoRoomGone {
-                    self?.end(run, because: Self.roomClosed)
+                    if !Task.isCancelled { self?.end(run, because: Self.roomClosed) }
                     return
                 } catch {}
-                guard let self, !Task.isCancelled else { return }
-                try? await Task.sleep(for: .milliseconds(Int(self.reconnectWait * 1000)))
-                self.reconnectWait = min(self.reconnectWait * 2, 4)
+                guard let self, !Task.isCancelled, eventStream == stream else { return }
+                invalidateEventStream()
+                try? await Task.sleep(for: .milliseconds(Int(reconnectWait * 1000)))
+                reconnectWait = min(reconnectWait * 2, 4)
             }
         }
     }
 
-    /// Joins once the event stream is open, so nothing announced during the join is missed (as viewer.js does).
-    private func streamOpened(_ target: Target, run: UUID) {
-        guard run == self.run, !joinStarted else { return }
-        joinStarted = true
-        Task { @MainActor in await self.joinRoom(target, run: run) }
+    private func invalidateEventStream() {
+        eventStream = nil
+        membershipConfirmed = false
+        for link in links.values {
+            link.stopHearingComputer()
+            link.advertisedSound = false
+        }
+        updateComputerSound()
     }
 
     private func joinRoom(_ target: Target, run: UUID) async {
@@ -978,51 +1036,23 @@ public final class RoomVideoSender {
                 // A shared pass ("link") hands back a personal pass for this visit; use it for all requests after join.
                 if let visitorToken = joined["token"] as? String, !visitorToken.isEmpty, visitorToken != activeToken {
                     activeToken = visitorToken
-                    roomTask?.cancel()
-                    let room = self.room, continuation = eventContinuation
-                    roomTask = Task { @MainActor [weak self] in
-                        while !Task.isCancelled {
-                            guard let token = self?.activeToken else { return }
-                            do {
-                                try await room.readEvents(
-                                    origin: target.signalOrigin, roomID: target.roomID, token: token,
-                                    onOpen: { Task { @MainActor in self?.reconnectWait = 0.25 } },
-                                    onEvent: { name, data in
-                                        if Self.isRemoval(name, data) {
-                                            Task { @MainActor in self?.removeNow(name, data, run: run) }
-                                        } else {
-                                            continuation?.yield(RoomEvent(name: name, data: data))
-                                        }
-                                    }
-                                )
-                            } catch is RoomVideoRoomFull {
-                                self?.end(run, because: Self.roomFull)
-                                return
-                            } catch is RoomVideoRoomGone {
-                                self?.end(run, because: Self.roomClosed)
-                                return
-                            } catch {}
-                            guard let self, !Task.isCancelled else { return }
-                            try? await Task.sleep(for: .milliseconds(Int(self.reconnectWait * 1000)))
-                            self.reconnectWait = min(self.reconnectWait * 2, 4)
-                        }
-                    }
                 }
                 let snapshot = joined["snapshot"] as? [String: Any] ?? [:]
                 let transport = snapshot["transport"] as? [String: Any] ?? [:]
-                selfID = (joined["peer"] as? [String: Any])?["actor_id"] as? String ?? target.actorID
-                mayPoint = Self.mayPoint(joined["peer"] as? [String: Any])
+                let selfPeer = joined["peer"] as? [String: Any]
+                selfID = selfPeer?["actor_id"] as? String ?? target.actorID
+                audioVisit = selfPeer?["session_id"] as? String
+                mayPoint = Self.mayPoint(selfPeer)
                 hostID = snapshot["host_actor"] as? String
                 // What the room says is the fallback for what ice-credentials gives.
                 useWays(transport)
-                await freshWays()
-                guard run == self.run else { return }
                 dataChannels = Self.parseDataChannels(transport["data_channels"] as? [String: Any])
-                ready = true
-                for peer in snapshot["peers"] as? [[String: Any]] ?? [] { announce(peer) }
-                let queued = pendingEvents
-                pendingEvents = []
-                for event in queued { await receive(event, run: run) }
+                // Legacy servers omit session_id and may not list self in snapshots; sessioned joins wait for the first authoritative snapshot.
+                if audioVisit == nil, !selfID.isEmpty {
+                    roster[selfID] = RosterMember(session: nil, joinedAt: Self.number(selfPeer?["joined_at"]))
+                }
+                listenForRoomChanges(target, run: run)
+                await freshWays()
                 return
             } catch is RoomVideoRoomFull {
                 end(run, because: Self.roomFull)
@@ -1046,9 +1076,13 @@ public final class RoomVideoSender {
     /// mended (as viewer.js does), so a person who comes in late still gets through. If that fails, the old one stays.
     private func freshWays() async {
         guard let target, let run else { return }
-        if Date() >= waysGoodUntil {
+        guard !Task.isCancelled else { return }
+        if askingForWays == nil {
+            guard Date() >= waysGoodUntil else { return }
             waysGoodUntil = Date().addingTimeInterval(10)
             askingForWays = Task { @MainActor [weak self, room] in
+                defer { if self?.run == run { self?.finishRelayRequest() } }
+                guard !Task.isCancelled, self?.run == run else { return }
                 do {
                     let given = try await room.call(
                         origin: target.signalOrigin, method: "GET", path: Self.path(target, "ice-credentials"),
@@ -1056,58 +1090,93 @@ public final class RoomVideoSender {
                     )
                     guard let self, run == self.run else { return }
                     self.useWays(given)
-                    self.waysGoodUntil = Date().addingTimeInterval((given["ttl_seconds"] as? Double ?? 600) / 2)
+                    self.waysGoodUntil = Date().addingTimeInterval((Self.number(given["ttl_seconds"]) ?? 600) / 2)
                 } catch is RoomVideoRoomGone {
                     self?.end(run, because: Self.roomClosed)
                 } catch {}
             }
         }
-        await askingForWays?.value
+        // Each caller can stop waiting independently while other people still need the same request.
+        let id = UUID()
+        let (wait, signal) = AsyncStream<Void>.makeStream()
+        relayWaiters[id] = signal
+        defer { relayWaiters[id] = nil }
+        for await _ in wait {}
+    }
+
+    private func finishRelayRequest() {
+        askingForWays = nil
+        for signal in relayWaiters.values { signal.finish() }
+        relayWaiters.removeAll()
     }
 
     private func restart(_ link: RoomViewerLink) async {
         await freshWays()
-        guard stillLinked(link), link.pc.connectionState != .connected else { return }
+        guard !Task.isCancelled, stillCurrent(link), link.pc.connectionState != .connected else { return }
         let config = link.pc.configuration
         config.iceServers = iceServers
         config.iceTransportPolicy = iceTransportPolicy
         _ = link.pc.setConfiguration(config)
         link.pc.restartIce()
+        // A stable connection requests negotiation through its delegate. Only
+        // an already outstanding offer needs a watch while ICE restarts.
+        if link.pc.signalingState == .haveLocalOffer { offerAgain(link) }
     }
 
     private func receive(_ event: RoomEvent, run: UUID) async {
         guard run == self.run else { return }
-        guard ready else {
-            pendingEvents.append(event)
-            return
-        }
-        await freshWays()
-        guard run == self.run else { return }
         if event.name.hasPrefix("webrtc.") {
             // Each person's offers, answers and candidates run in their own ordered queue: a slow person delays nobody else.
             if let from = event.data["from_actor"] as? String, from != selfID, !refused.contains(from) {
-                personQueues.submit(RoomPersonWork(run: run, event: event), key: from)
+                if let check = visitChecks[from],
+                   let session = event.data["from_session"] as? String,
+                   session == check.session {
+                    if check.held.count < 64 { check.held.append(event) }
+                } else if roster[from] != nil {
+                    personQueues.submit(.signal(run, event), key: from)
+                }
             }
             return
         }
+        // readEvents yields into a single ordered stream for this run. EOF
+        // never retracts an event that has already entered that stream.
         let data = event.data
         switch event.name {
         case "room.snapshot":
+            // Publish one sound state for the whole membership change, including departures.
+            applyingSnapshot = true
+            defer { applyingSnapshot = false; updateComputerSound() }
             let peers = data["peers"] as? [[String: Any]] ?? []
             // Whoever left while our own line was down is not on the list, and nobody told us.
             let here = Set(peers.compactMap { $0["actor_id"] as? String })
-            for link in links.values where !here.contains(link.remoteID) { personLeft(link.remoteID, session: link.session) }
-            if let me = peers.first(where: { ($0["actor_id"] as? String) == selfID }) {
+            for id in Set(roster.keys).union(links.values.map(\.remoteID)) where id != selfID && !here.contains(id) {
+                personLeft(id, session: roster[id]?.session ?? links[id]?.session)
+            }
+            let me = peers.first(where: { ($0["actor_id"] as? String) == selfID })
+            let snapshotVisit = me?["session_id"] as? String
+            membershipConfirmed = event.stream == eventStream && audioVisit != nil && snapshotVisit == audioVisit
+            // A temporary outage can recover. A different local visit needs a new sharing decision.
+            if event.stream == eventStream, let snapshotVisit, snapshotVisit != audioVisit, source != nil {
+                finishComputerAudio(as: .denied)
+            }
+            if let me {
+                roster[selfID] = RosterMember(session: me["session_id"] as? String, joinedAt: Self.number(me["joined_at"]))
                 applySelfAcl(me)
             }
             for peer in peers { announce(peer) }
         case "peer.joined":
             if let peer = data["peer"] as? [String: Any] { announce(peer) }
+            updateComputerSound()
         case "peer.left":
             if let id = data["actor_id"] as? String { personLeft(id, session: data["session_id"] as? String) }
         case "acl.updated":
             guard let id = data["actor_id"] as? String else { break }
-            if id == selfID { applySelfAcl(data) } else { others.people[id]?.mayPoint = Self.mayPoint(data) }
+            if id == selfID {
+                applySelfAcl(data)
+            } else {
+                others.people[id]?.mayPoint = Self.mayPoint(data)
+                if let link = links[id] { applySoundPermission(link) }
+            }
         default:
             break
         }
@@ -1116,12 +1185,21 @@ public final class RoomVideoSender {
     /// Applies what this Mac may do now, whether learned live from `acl.updated` or from `room.snapshot` after a break.
     private func applySelfAcl(_ data: [String: Any]) {
         mayPoint = Self.mayPoint(data)
-        if !mayPoint, isGuest { setTalking(false) }
+        if !mayPoint, isGuest { setTalking(false); stopComputerAudio() }
     }
 
     /// One person's offer, answer or candidate, applied in the order it arrived for that person.
     private func handleWebRTC(_ event: RoomEvent, run: UUID) async {
-        guard run == self.run else { return }
+        guard run == self.run, !Task.isCancelled,
+              let id = event.data["from_actor"] as? String else { return }
+        let session = event.data["from_session"] as? String
+        guard isCurrentPeer(id, session: session) else { return }
+        if event.name == "webrtc.offer" {
+            await freshWays()
+            // A stream break cannot invalidate a candidate already in the peer queue.
+            // Leaving or replacing the peer cancels that queue and updates the roster.
+            guard run == self.run, !Task.isCancelled, isCurrentPeer(id, session: session) else { return }
+        }
         switch event.name {
         case "webrtc.offer": await handleOffer(event.data)
         case "webrtc.answer": await handleAnswer(event.data)
@@ -1151,9 +1229,20 @@ public final class RoomVideoSender {
         dropLink(id, removed: true)
     }
 
+    /// Whether this actor is currently in the room with this exact session (absent != nil-session).
+    private func isCurrentPeer(_ id: String, session: String?) -> Bool {
+        guard id != selfID, !refused.contains(id), let member = roster[id] else { return false }
+        return member.session == session
+    }
+
     /// After an await: the share still runs, and this person was not removed and still has this connection.
     private func stillLinked(_ link: RoomViewerLink) -> Bool {
-        run != nil && !refused.contains(link.remoteID) && links[link.remoteID] === link
+        run != nil && !refused.contains(link.remoteID) && links[link.remoteID] === link && link.pc.connectionState != .closed
+    }
+
+    /// After an await for signaling: still linked and this peer's session is still active in the roster.
+    private func stillCurrent(_ link: RoomViewerLink) -> Bool {
+        !Task.isCancelled && stillLinked(link) && isCurrentPeer(link.remoteID, session: link.session)
     }
 
     /// A person's display name in this room, from the room's list. Never taken from a message.
@@ -1161,21 +1250,75 @@ public final class RoomVideoSender {
     /// Somebody is here, on a connection that was checked.
     public var hasCompany: Bool { links.values.contains(where: \.checked) }
 
-    private func announce(_ peer: [String: Any]) {
-        guard isRunning, let id = peer["actor_id"] as? String, id != selfID, !refused.contains(id) else { return }
+    private func cancelVisitCheck(_ id: String) {
+        visitChecks.removeValue(forKey: id)?.task?.cancel()
+    }
+
+    private func confirmVisit(_ id: String, session: String, run: UUID) {
+        guard let target, visitChecks[id]?.session != session else { return }
+        cancelVisitCheck(id)
+        let check = VisitCheck(session)
+        visitChecks[id] = check
+        let room = self.room, token = activeToken
+        check.task = Task { @MainActor [weak self] in
+            let reply = try? await room.call(origin: target.signalOrigin, method: "GET",
+                                             path: Self.path(target, "snapshot"), token: token, body: nil)
+            guard let self, self.run == run, self.visitChecks[id] === check else { return }
+            defer { self.visitChecks[id] = nil }
+            guard let snapshot = reply?["snapshot"] as? [String: Any],
+                  let peers = snapshot["peers"] as? [[String: Any]] else { return }
+            guard let peer = peers.first(where: { $0["actor_id"] as? String == id }) else {
+                self.personLeft(id, session: self.roster[id]?.session)
+                return
+            }
+            // The roster may already name a third visit.
+            self.announce(peer, confirmed: true)
+        }
+    }
+
+    private func announce(_ peer: [String: Any], confirmed: Bool = false) {
+        guard let run, let id = peer["actor_id"] as? String, id != selfID, !refused.contains(id) else { return }
+        let session = peer["session_id"] as? String
+        let joinedAt = Self.number(peer["joined_at"])
+        let previous = roster[id]
+        let oldSession = previous?.session ?? links[id]?.session
+        let oldJoinedAt = previous?.joinedAt ?? links[id]?.joinedAt
+        if let oldSession, oldSession != session {
+            guard let session else { return }
+            if !confirmed, let time = oldJoinedAt, (joinedAt ?? time) <= time {
+                confirmVisit(id, session: session, run: run)
+                return
+            }
+        }
+        // A fresh announcement may settle this check before the snapshot does.
+        let held = visitChecks[id].flatMap { $0.session == session ? $0.held : nil } ?? []
+        if confirmed || oldSession != session { cancelVisitCheck(id) }
+        if let member = previous, member.session != session {
+            replaceVisit(id)
+        } else if let link = links[id], link.session != session {
+            replaceVisit(id)
+        }
+        // Repeating a visit cannot move its start backwards.
+        let time = oldSession == session ? oldJoinedAt ?? joinedAt : joinedAt
+        roster[id] = RosterMember(session: session, joinedAt: time)
+        if let link = links[id], link.session == session { link.joinedAt = time }
         if let name = peer["display_name"] as? String, !name.isEmpty { names[id] = name }
         others.people[id] = .init(name: names[id], mayPoint: peer["is_host"] as? Bool == true || Self.mayPoint(peer), key: others.people[id]?.key)
-        let session = peer["session_id"] as? String
-        if let link = links[id], link.session == session { link.leftRoom = false }
+        for event in held { personQueues.submit(.signal(run, event), key: id) }
+        if let link = links[id], link.session == session {
+            applySoundPermission(link)
+        }
         let opens = RoomPeerRules.opensPair(selfID: selfID, remoteID: id)
         switch RoomPeerRules.announce(opensPair: opens, current: links[id]?.snapshot, peerSession: session) {
         case .connect:
-            linkFor(id, session: session, connectionID: nil, opens: opens)
+            connectWhenReady(id, session: session)
         case .restartIce:
             guard let link = links[id] else { break }
-            Task {
-                await restart(link)
-                if link.pc.signalingState == .haveLocalOffer { offerAgain(link) }
+            link.offerTries = 0
+            link.restartWatch?.cancel()
+            link.restartWatch = Task { @MainActor [weak self, weak link] in
+                guard let self, let link else { return }
+                await self.restart(link)
             }
         case .offerAgain:
             if let link = links[id] { offerAgain(link) }
@@ -1194,13 +1337,15 @@ public final class RoomVideoSender {
     /// the other side takes it from the offer.
     @discardableResult
     private func linkFor(_ id: String, session: String?, connectionID: String?, opens: Bool) -> RoomViewerLink? {
+        guard isRunning, isCurrentPeer(id, session: session) else { return nil }
         if let current = links[id], current.session == session, current.pc.connectionState != .closed,
            connectionID == nil || current.connectionID == connectionID {
             return current
         }
         if let old = links[id] { offers.close(old.connectionID) }
         let link = RoomViewerLink(
-            remoteID: id, session: session, connectionID: connectionID ?? RoomViewerLink.randomID(),
+            remoteID: id, session: session, joinedAt: roster[id]?.joinedAt,
+            connectionID: connectionID ?? RoomViewerLink.randomID(),
             initiator: opens, lines: dataChannels.prefix(2).map(\.label), owner: self
         )
         let config = RTCConfiguration()
@@ -1254,6 +1399,7 @@ public final class RoomVideoSender {
             sizePicture(link, surfaceID)
             added = true
         }
+        if added { link.needsNegotiation = true }
         if added, isFirst {
             // WebRTC tests a line only up to the most it is told here, and up to 5 Mbps when it is told nothing.
             link.pc.setBitrates(start: startBitrateBps.map(Double.init), most: maxBitrateBps.map(Double.init))
@@ -1284,22 +1430,28 @@ public final class RoomVideoSender {
     }
 
     private func negotiate(_ link: RoomViewerLink) async {
-        guard isRunning, let target, !link.makingOffer, !link.answering, link.pc.connectionState != .closed else { return }
+        guard stillCurrent(link), let target, !link.makingOffer, !link.answering, link.pc.connectionState != .closed else { return }
         // The run this offer belongs to, taken before the first await: a reply for an old share must not end a new one.
         let owned = run
-        link.makingOffer = true
-        defer { link.makingOffer = false }
+        let attempt = UUID()
+        var posted: String?
+        link.creatingOffer = attempt
+        link.needsNegotiation = false
+        defer { if link.creatingOffer == attempt { link.creatingOffer = nil } }
         do {
             try await link.pc.setLocal()
-            guard let offer = link.pc.localDescription else { return }
+            guard stillCurrent(link), link.creatingOffer == attempt,
+                  let offer = link.pc.localDescription, offer.type == .offer else { return }
             let sig = try RoomSdpSigner.sdpSignature(
                 RoomSdpMessage(roomID: target.roomID, fromActor: selfID, toActor: link.remoteID, direction: "offer",
                                kind: "p2p", connID: link.connectionID, offerSig: nil, sdp: offer.sdp),
                 rootKey: target.e2eeKey
             )
             let proof = await proof(roomID: target.roomID, sdpSig: sig)
-            guard stillLinked(link) else { return }
+            guard stillCurrent(link), link.creatingOffer == attempt, link.pc.signalingState == .haveLocalOffer else { return }
+            link.creatingOffer = nil
             link.offerSig = sig
+            posted = sig
             _ = try await post(target, "offer", proof.merging([
                 "to_actor": link.remoteID,
                 "surface_id": target.surfaceID,
@@ -1309,10 +1461,12 @@ public final class RoomVideoSender {
                 "conn_kind": "p2p",
                 "offer_sig": NSNull(),
             ] as [String: Any]) { _, own in own })
-            armOfferWatch(link, ms: 6000)
+            if stillCurrent(link), link.offerSig == sig { armOfferWatch(link, ms: 6000) }
         } catch is RoomVideoRoomGone {
             if let owned { end(owned, because: Self.roomClosed) }
         } catch {
+            guard stillCurrent(link), link.creatingOffer == attempt || (posted != nil && link.offerSig == posted) else { return }
+            if link.pc.signalingState != .haveLocalOffer { link.needsNegotiation = true }
             armOfferWatch(link, ms: 1500)
         }
     }
@@ -1331,35 +1485,36 @@ public final class RoomVideoSender {
         let isHost = from == hostID && hostFingerprint != nil
         let isTrue = RoomPersonProof.isTrue(in: message, roomID: target?.roomID ?? "", mustBe: isHost ? hostFingerprint : nil)
         if isHost, !isTrue { onWrongHost?() }
-        if isTrue { others.people[from, default: .init(mayPoint: false)].key = message["person_key"] as? String }
+        if isTrue { others.people[from]?.key = message["person_key"] as? String }
         return isTrue
     }
 
     /// No answer in time: offer again. A person who never answers is offered to a few times, then left alone.
     private func armOfferWatch(_ link: RoomViewerLink, ms: Int) {
+        guard stillLinked(link), isCurrentPeer(link.remoteID, session: link.session), link.hasPendingOffer else { return }
         link.offerWatch?.cancel()
         link.offerWatch = Task { @MainActor [weak self, weak link] in
             try? await Task.sleep(for: .milliseconds(ms))
-            guard !Task.isCancelled, let self, let link, self.links[link.remoteID] === link else { return }
+            guard !Task.isCancelled, let self, let link, self.stillCurrent(link) else { return }
             if RoomPeerRules.startsAfresh(opensPair: link.initiator, worked: link.verified, state: link.pc.connectionState, unanswered: link.pc.signalingState == .haveLocalOffer) {
-                let (id, session, name) = (link.remoteID, link.session, self.names[link.remoteID])
-                self.dropLink(id, removed: false)
-                self.names[id] = name
-                await self.freshWays()
-                self.reconnect(id, session: session)
+                let (id, session) = (link.remoteID, link.session)
+                self.retireTransport(id)
+                self.connectWhenReady(id, session: session)
                 return
             }
             link.offerTries += 1
             guard link.offerTries <= 10 else { return }
-            if link.pc.signalingState == .haveLocalOffer || link.pc.signalingState == .stable {
+            if link.hasPendingOffer {
                 await self.negotiate(link)
             }
         }
     }
 
     private func handleOffer(_ data: [String: Any]) async {
-        guard let target, let from = data["from_actor"] as? String, from != selfID, !refused.contains(from),
+        guard let target, let from = data["from_actor"] as? String,
               let sdp = Self.sdpText(data["sdp"]) else { return }
+        let fromSession = data["from_session"] as? String
+        guard isCurrentPeer(from, session: fromSession) else { return }
         let connID = data["conn_id"] as? String ?? ""
         let kind = data["conn_kind"] as? String ?? ""
         let sig = data["sdp_sig"] as? String ?? ""
@@ -1375,7 +1530,6 @@ public final class RoomVideoSender {
         }
         guard isProved(data, from: from) else { return }
         // Which connection this offer belongs to is settled before the ledger sees it. A working connection of the same session is kept.
-        let fromSession = data["from_session"] as? String
         let choice = RoomPeerRules.connectionChoice(
             current: links[from].map { ($0.connectionID, $0.session, $0.pc.connectionState == .connected) },
             connectionID: connID, session: fromSession
@@ -1389,7 +1543,9 @@ public final class RoomVideoSender {
             return
         }
         if verdict == .resend {
-            if let body = offers.answer(connID, sig) { _ = try? await post(target, "answer", body) }
+            if isCurrentPeer(from, session: fromSession), let body = offers.answer(connID, sig) {
+                _ = try? await post(target, "answer", body)
+            }
             return
         }
         guard verdict == .process else { return }
@@ -1398,29 +1554,29 @@ public final class RoomVideoSender {
 
         guard let link = linkFor(from, session: fromSession, connectionID: connID,
                                  opens: RoomPeerRules.opensPair(selfID: selfID, remoteID: from)) else { return }
-        link.checked = true
         guard RoomPeerRules.offerAction(polite: !link.initiator, makingOffer: link.makingOffer,
                                         stable: link.pc.signalingState == .stable) == .apply else { return }
+        link.checked = true
+        // A crossing offer invalidates a proof that is still being made.
+        if link.makingOffer || link.pc.signalingState == .haveLocalOffer { link.needsNegotiation = true }
+        link.creatingOffer = nil
+        link.offerSig = nil
         link.answering = true
         link.offerWatch?.cancel()
         do {
+            defer { link.answering = false }
             try await link.pc.setRemote(RTCSessionDescription(type: .offer, sdp: sdp))
+            guard stillLinked(link) else { return }
             await flushIce(link)
+            guard stillLinked(link) else { return }
             try await link.pc.setLocal()
-            guard stillLinked(link) else {
-                link.answering = false
-                return
-            }
-            guard let answer = link.pc.localDescription else {
-                link.answering = false
-                return
-            }
+            guard stillLinked(link), let answer = link.pc.localDescription else { return }
             let sigOut = try RoomSdpSigner.sdpSignature(
                 RoomSdpMessage(roomID: target.roomID, fromActor: selfID, toActor: from, direction: "answer",
                                kind: kind, connID: connID, offerSig: sig, sdp: answer.sdp),
                 rootKey: target.e2eeKey
             )
-            let body = await proof(roomID: target.roomID, sdpSig: sigOut).merging([
+            let answerBody = await proof(roomID: target.roomID, sdpSig: sigOut).merging([
                 "to_actor": from,
                 "sdp": ["type": "answer", "sdp": answer.sdp],
                 "sdp_sig": sigOut,
@@ -1428,21 +1584,27 @@ public final class RoomVideoSender {
                 "conn_kind": kind,
                 "offer_sig": sig,
             ] as [String: Any]) { _, own in own }
-            offers.finish(connID, sig, answer: body)
+            guard stillLinked(link) else { return }
+            offers.finish(connID, sig, answer: answerBody)
             answered = true
-            if stillLinked(link) { _ = try? await post(target, "answer", body) }
+            if stillCurrent(link) { _ = try? await post(target, "answer", answerBody) }
         } catch {
-            link.answering = false
             return
         }
-        link.answering = false
-        // Removed while the answer was posted: nothing more is set up for them.
         guard stillLinked(link) else { return }
         // Our own video goes out in an offer of its own after this answer, as viewer.js does.
         // An offer of ours that gave way to theirs is gone with everything in it, so what it was for is offered again.
-        if ensureVideoSenders(link) || hasUnsent(link) { await negotiate(link) }
+        ensureVideoSenders(link)
         gate(link)
+        flushLanes(link)
         sendVoice(link)
+        if hasUnsent(link) { link.needsNegotiation = true }
+        await resumeNegotiation(link)
+    }
+
+    private func resumeNegotiation(_ link: RoomViewerLink) async {
+        guard link.needsNegotiation, stillLinked(link), isCurrentPeer(link.remoteID, session: link.session) else { return }
+        if Task.isCancelled { offerAgain(link) } else { await negotiate(link) }
     }
 
     /// Something of ours is not agreed on yet: a screen or our voice has no lane that sends, or no answer to us was checked.
@@ -1456,8 +1618,9 @@ public final class RoomVideoSender {
     }
 
     private func handleAnswer(_ data: [String: Any]) async {
-        guard let target, let from = data["from_actor"] as? String, from != selfID, !refused.contains(from),
+        guard let target, let from = data["from_actor"] as? String,
               let sdp = Self.sdpText(data["sdp"]), let link = links[from],
+              isCurrentPeer(from, session: data["from_session"] as? String),
               link.session == (data["from_session"] as? String),
               data["conn_id"] as? String == link.connectionID,
               link.pc.signalingState == .haveLocalOffer else { return }
@@ -1473,24 +1636,30 @@ public final class RoomVideoSender {
             return
         }
         guard stillLinked(link) else { return }
+        link.offerSig = nil
+        link.offerTries = 0
         link.checked = true
         link.offerWatch?.cancel()
         await flushIce(link)
+        guard stillLinked(link) else { return }
         link.verified = true
         ensureVideoSenders(link)
         gate(link)
+        flushLanes(link)
         sendVoice(link)
+        await resumeNegotiation(link)
     }
 
     private func handleIce(_ data: [String: Any]) async {
-        guard let from = data["from_actor"] as? String, from != selfID, !refused.contains(from),
+        guard let from = data["from_actor"] as? String,
               let entry = data["candidate"] as? [String: Any], let sdp = entry["candidate"] as? String else { return }
+        let session = data["from_session"] as? String
+        guard isCurrentPeer(from, session: session) else { return }
         let candidate = RTCIceCandidate(
             sdp: sdp,
             sdpMLineIndex: Int32((entry["sdpMLineIndex"] as? NSNumber)?.intValue ?? 0),
             sdpMid: entry["sdpMid"] as? String
         )
-        let session = data["from_session"] as? String
         guard let link = links[from], link.session == session else {
             earlyAddresses.hold(candidate, from: from, session: session)
             return
@@ -1509,18 +1678,33 @@ public final class RoomVideoSender {
         }
     }
 
+    /// Transport failure does not revoke membership. A new connection proves its key again.
+    private func replaceVisit(_ id: String) {
+        earlyAddresses.forget(id)
+        personQueues.cancel(id)
+        retireTransport(id)
+    }
+
+    private func retireTransport(_ id: String) {
+        guard let link = links[id] else { return }
+        offers.close(link.connectionID)
+        links.remove(id)
+        others.people[id]?.key = nil
+        updateComputerSound()
+        tellScreens()
+    }
+
     /// A person's connection ends: it closes, and the daemon is told who left (and whether they were removed).
     private func dropLink(_ id: String, removed: Bool) {
+        if removed { cancelVisitCheck(id) }
+        roster.removeValue(forKey: id)
         names[id] = nil
         others.people[id] = nil
         earlyAddresses.forget(id)
         personQueues.cancel(id)
         for other in links.values { other.cursor.remove(actor: id) }
-        guard let link = links[id] else { return }
-        offers.close(link.connectionID)
-        links.remove(id)
-        tellScreens()
-        if isGuest { others.gone(id, removed: removed) }
+        retireTransport(id)
+        others.gone(id, removed: removed)
         if let target {
             frameSink(.personLeft(roomID: target.roomID, actorID: id, removed: removed))
         }
@@ -1529,6 +1713,13 @@ public final class RoomVideoSender {
     // MARK: Room messages (room-messages.md)
 
     private func attach(_ channel: RTCDataChannel, to link: RoomViewerLink) {
+        if channel.label == ComputerAudioCapture.channel {
+            link.stopHearingComputer()
+            link.incomingSound = channel
+            channel.delegate = link
+            return
+        }
+        guard dataChannels.contains(where: { $0.label == channel.label }) else { return }
         channel.delegate = link
         link.dataChannels.append(channel)
         let lane = dataChannels.count > 1 && channel.label == dataChannels[1].label ? "control" : "cursor"
@@ -1634,7 +1825,8 @@ public final class RoomVideoSender {
     public var onMoment: (@MainActor (_ room: String, _ from: String, _ message: [String: Any]) -> Void)?
     public var openRoomID: String? { isRunning ? target?.roomID : nil }
     /// Whoever only watches may send none.
-    public var maySendMoments: Bool { !isGuest || mayPoint }
+    private var mayContribute: Bool { !isGuest || mayPoint }
+    public var maySendMoments: Bool { mayContribute }
     public var friends: [Friend] {
         guard isRunning else { return [] }
         return others.people.compactMap { id, person in
@@ -1652,7 +1844,13 @@ public final class RoomVideoSender {
     }
 
     private func flushLanes(_ link: RoomViewerLink) {
+        guard link.checked else { return }
         if let channel = link.lanes["control"], channel.readyState == .open {
+            // Older apps treat unknown channels as cursors. Only open one after the peer opts in.
+            if !link.advertisedSound, canExchangeSound(link), others.people[link.remoteID]?.mayPoint == true,
+               let hello = seal(["type": ComputerAudioCapture.channel], on: "*") {
+                link.advertisedSound = channel.sendData(RTCDataBuffer(data: Data(hello.utf8), isBinary: false))
+            }
             while !link.queuedControl.isEmpty {
                 for part in RoomParts.split(link.queuedControl.removeFirst(), id: UUID().uuidString) {
                     _ = channel.sendData(RTCDataBuffer(data: Data(part.utf8), isBinary: false))
@@ -1669,10 +1867,15 @@ public final class RoomVideoSender {
     /// A friend's message, passed on as it arrived. The sender is the person this verified connection belongs to.
     private func received(_ link: RoomViewerLink, _ text: String) {
         // A long message comes in parts.
-        guard isRunning, link.checked, let target, case .whole(let text) = link.joiner.accept(text, at: Self.now() * 1000) else { return }
+        guard stillLinked(link), link.checked, let target, case .whole(let text) = link.joiner.accept(text, at: Self.now() * 1000) else { return }
         let key = RoomFragmentLink.base64URLDecode(target.e2eeKey)
         let said = key.flatMap { RoomOthers.open(text, roomID: target.roomID, key: $0) }
-        if let said, said["type"] as? String == "moment" {
+        if said?["type"] as? String == ComputerAudioCapture.channel, stillLinked(link) {
+            link.acceptsSound = true
+            // The control message can overtake the close on the old data channel.
+            link.closeOutgoingSound()
+            openComputerAudio(link)
+        } else if let said, said["type"] as? String == "moment" {
             if others.people[link.remoteID]?.mayPoint == true { onMoment?(target.roomID, link.remoteID, said) }
         } else if let said, said["type"] as? String == "not_watching" {
             let before = link.shows
@@ -1692,6 +1895,141 @@ public final class RoomVideoSender {
     private var isGuest: Bool { target?.actorID.isEmpty == true }
     /// What the others point at and draw while this Mac is a guest. On the host's Mac the daemon does that.
     public private(set) lazy var others = RoomOthers()
+
+    // MARK: Computer sound
+
+    public enum ComputerSound: Equatable {
+        case off, starting, waiting, sharing, denied, permissionDenied, failed, stopping, stopDelayed
+        public var closing: Bool { self == .stopping || self == .stopDelayed }
+        public var active: Bool { self == .starting || self == .waiting || self == .sharing }
+    }
+    public private(set) var computerSound: ComputerSound = .off {
+        didSet { if oldValue != computerSound { onComputerSound?(computerSound) } }
+    }
+    public var onComputerSound: (@MainActor (ComputerSound) -> Void)?
+    var makeComputerAudio: (ScreenKeepOutInputs) -> any ComputerAudioCapturing = { ComputerAudioCapture(excluding: $0) }
+    var receiveComputerAudio: ((String, Data) -> Void)?
+    private var source: (any ComputerAudioCapturing)?
+    private var sendingSound: Task<Void, Never>?
+
+    private var closingSource: (any ComputerAudioCapturing)?
+    private var stopWarning: Task<Void, Never>?
+    private var soundGeneration = 0
+
+    public func startComputerAudio(excluding apps: ScreenKeepOutInputs = .init()) async {
+        guard source == nil, closingSource == nil else { return }
+        soundGeneration &+= 1
+        guard ready, isRunning, membershipConfirmed, mayContribute else { computerSound = .denied; return }
+        let capture = makeComputerAudio(apps)
+        source = capture
+        computerSound = .starting
+        let (frames, input) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(4))
+        do {
+            try await capture.start(samples: { input.yield($0) }, ended: { input.finish() })
+        } catch {
+            if source === capture {
+                switch error as? MacCaptureError {
+                case .permissionDenied: finishComputerAudio(as: .permissionDenied)
+                case .consentRequired: finishComputerAudio(as: .denied)
+                default: finishComputerAudio(as: .failed)
+                }
+            }
+            return
+        }
+        guard source === capture else { return }
+        guard !Task.isCancelled else { stopComputerAudio(); return }
+        computerSound = .waiting
+        for link in links.values { openComputerAudio(link) }
+        sendingSound = Task { [weak self, weak capture] in
+            for await frame in frames {
+                guard let self, let capture, source === capture, !Task.isCancelled else { return }
+                guard capture.hasConsent else { finishComputerAudio(as: .denied); return }
+                guard membershipConfirmed, mayContribute else { continue }
+                for link in links.values where canExchangeSound(link) {
+                    guard let channel = link.outgoingSound, channel.readyState == .open,
+                          channel.bufferedAmount < UInt64(frame.count * 4) else { continue }
+                    _ = channel.sendData(RTCDataBuffer(data: frame, isBinary: true))
+                }
+            }
+            if let self, let capture, source === capture {
+                finishComputerAudio(as: capture.hasConsent ? .failed : .denied)
+            }
+        }
+    }
+
+    private func canExchangeSound(_ link: RoomViewerLink) -> Bool {
+        membershipConfirmed && link.checked && stillLinked(link)
+            && link.session != nil && isCurrentPeer(link.remoteID, session: link.session)
+    }
+
+    private func applySoundPermission(_ link: RoomViewerLink) {
+        if !canExchangeSound(link) || others.people[link.remoteID]?.mayPoint != true {
+            link.stopHearingComputer()
+            link.advertisedSound = false
+        } else if !link.advertisedSound {
+            flushLanes(link)
+        }
+    }
+
+    private func openComputerAudio(_ link: RoomViewerLink) {
+        guard computerSound == .sharing || computerSound == .waiting, link.checked, link.acceptsSound, link.outgoingSound == nil,
+              stillLinked(link) else { return }
+        let audio = RTCDataChannelConfiguration()
+        audio.isOrdered = true
+        audio.maxRetransmits = 0
+        link.outgoingSound = link.pc.dataChannel(forLabel: ComputerAudioCapture.channel, configuration: audio)
+        link.outgoingSound?.delegate = link
+        updateComputerSound()
+    }
+
+    private var applyingSnapshot = false
+    private func updateComputerSound() {
+        guard !applyingSnapshot else { return }
+        guard computerSound == .sharing || computerSound == .waiting else { return }
+        computerSound = mayContribute && links.values.contains { canExchangeSound($0) && $0.outgoingSound?.readyState == .open } ? .sharing : .waiting
+    }
+
+    public func stopComputerAudio() {
+        finishComputerAudio(as: .off)
+    }
+
+    private var pendingStopResult: ComputerSound = .off
+    private func finishComputerAudio(as result: ComputerSound) {
+        pendingStopResult = result
+        guard closingSource == nil else { return }
+        sendingSound?.cancel()
+        sendingSound = nil
+        for link in links.values {
+            link.closeOutgoingSound()
+        }
+        guard let old = source else { computerSound = result; return }
+        source = nil
+        closingSource = old
+        let generation = soundGeneration
+        computerSound = .stopping
+        // A first call to macOS can hang without ever returning an error.
+        stopWarning = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self, generation == soundGeneration, closingSource != nil else { return }
+            computerSound = .stopDelayed
+        }
+        old.stop { [weak self] delayed in
+            guard let self, generation == soundGeneration, closingSource != nil else { return }
+            if delayed { computerSound = .stopDelayed; return }
+            stopWarning?.cancel()
+            stopWarning = nil
+            closingSource = nil
+            computerSound = pendingStopResult
+        }
+    }
+
+    func hearComputer(_ link: RoomViewerLink, _ channel: RTCDataChannel, _ frame: Data) {
+        guard canExchangeSound(link), link.incomingSound === channel,
+              others.people[link.remoteID]?.mayPoint == true else { return }
+        if let receiveComputerAudio { return receiveComputerAudio(link.remoteID, frame) }
+        if link.playback == nil { link.playback = ComputerAudioPlayback() }
+        link.playback?.play(frame)
+    }
 
     // MARK: Voice
 
@@ -1718,6 +2056,7 @@ public final class RoomVideoSender {
             sender.track = isTalking ? voice : nil
         } else if isTalking, link.checked, let voice {
             link.voiceSender = link.pc.add(voice, streamIds: ["voice"])
+            link.needsNegotiation = true
         }
     }
 
@@ -1761,12 +2100,16 @@ public final class RoomVideoSender {
     }
 
     func linkNeedsOffer(_ link: RoomViewerLink) {
-        guard isRunning, !link.answering else { return }
-        Task { @MainActor in await self.negotiate(link) }
+        guard isRunning, links[link.remoteID] === link else { return }
+        if !link.makingOffer { link.needsNegotiation = true }
+        guard !link.answering, !link.makingOffer, stillCurrent(link), link.pc.signalingState == .stable else { return }
+        Task { @MainActor in
+            if link.needsNegotiation, link.pc.signalingState == .stable { await self.negotiate(link) }
+        }
     }
 
     func linkFoundCandidate(_ link: RoomViewerLink, _ candidate: RTCIceCandidate) {
-        guard let target, isRunning else { return }
+        guard let target, stillCurrent(link) else { return }
         let body: [String: Any] = [
             "to_actor": link.remoteID,
             "candidate": [
@@ -1775,7 +2118,10 @@ public final class RoomVideoSender {
                 "sdpMLineIndex": Int(candidate.sdpMLineIndex),
             ],
         ]
-        Task { @MainActor in _ = try? await self.post(target, "ice", body) }
+        Task { @MainActor in
+            guard self.stillCurrent(link) else { return }
+            _ = try? await self.post(target, "ice", body)
+        }
     }
 
     func linkOpenedChannel(_ link: RoomViewerLink, _ channel: RTCDataChannel) {
@@ -1784,6 +2130,7 @@ public final class RoomVideoSender {
     }
 
     func channelStateChanged(_ link: RoomViewerLink) {
+        updateComputerSound()
         flushLanes(link)
     }
 
@@ -1793,7 +2140,7 @@ public final class RoomVideoSender {
 
     func linkStateChanged(_ link: RoomViewerLink, _ state: RTCPeerConnectionState) {
         guard isRunning, links[link.remoteID] === link else { return }
-        if link.leftRoom, state == .disconnected || state == .failed {
+        if !isCurrentPeer(link.remoteID, session: link.session), state == .disconnected || state == .failed {
             dropLink(link.remoteID, removed: false)
             return
         }
@@ -1807,52 +2154,64 @@ public final class RoomVideoSender {
             link.disconnectWatch?.cancel()
             link.disconnectWatch = Task { @MainActor [weak self, weak link] in
                 try? await Task.sleep(for: .seconds(3))
-                guard !Task.isCancelled, let self, let link, link.pc.connectionState == .disconnected else { return }
+                guard !Task.isCancelled, let self, let link, self.stillCurrent(link), link.pc.connectionState == .disconnected else { return }
                 await self.restart(link)
             }
         case .failed:
-            // The restart runs first. Only if the connection is still failed after the grace period does the person
-            // count as left, and then the side that opens the pair starts a new connection while they are still here.
+            // A failed transport can be replaced. Only a room event can end the visit.
             link.failWatch?.cancel()
             link.failWatch = Task { @MainActor [weak self, weak link] in
                 if let self, let link { await self.restart(link) }
                 try? await Task.sleep(for: .seconds(RoomPeerRules.failureGrace))
-                guard !Task.isCancelled, let self, let link, self.links[link.remoteID] === link,
-                      link.pc.connectionState == .failed else { return }
-                let id = link.remoteID
-                let session = link.session
-                let reconnects = RoomPeerRules.reconnectsAfterFailure(opensPair: link.initiator)
-                self.dropLink(id, removed: false)
-                if reconnects {
-                    try? await Task.sleep(for: .seconds(1))
-                    await self.freshWays()
-                    self.reconnect(id, session: session)
-                }
+                guard !Task.isCancelled, let self, let link, self.stillCurrent(link), link.pc.connectionState == .failed else { return }
+                self.failedTransport(link)
             }
         default:
             break
         }
     }
 
+    func failedTransport(_ link: RoomViewerLink) {
+        guard stillLinked(link) else { return }
+        let id = link.remoteID
+        let session = link.session
+        retireTransport(id)
+        if isCurrentPeer(id, session: session), RoomPeerRules.reconnectsAfterFailure(opensPair: link.initiator) {
+            connectWhenReady(id, session: session, after: .seconds(1))
+        }
+    }
+
     /// Someone closed the room. If the two of us are still connected, only their line to the server is gone: the
     /// picture goes on until our own connection ends too. Without this, the Mac goes on calling people who left.
-    private func personLeft(_ id: String, session: String?) {
-        guard id != selfID else { return }
+    func personLeft(_ id: String, session: String?) {
+        if let check = visitChecks[id], check.session == session { cancelVisitCheck(id) }
+        guard isCurrentPeer(id, session: session) else { return }
+        roster.removeValue(forKey: id)
+        earlyAddresses.forget(id)
+        personQueues.cancel(id, keepingOrder: links[id]?.pc.connectionState == .connected)
         guard let link = links[id] else {
-            names[id] = nil
-            others.people[id] = nil
-            earlyAddresses.forget(id)
-            personQueues.cancel(id)
-            for other in links.values { other.cursor.remove(actor: id) }
+            if others.people[id] != nil { dropLink(id, removed: false) }
             return
         }
         guard link.session == session else { return }
-        if link.pc.connectionState == .connected { link.leftRoom = true } else { dropLink(id, removed: false) }
+        if link.pc.connectionState == .connected {
+            link.cancelWatches()
+            link.pendingIce.removeAll()
+            applySoundPermission(link)
+            updateComputerSound()
+        } else {
+            dropLink(id, removed: false)
+        }
+    }
+
+    private func connectWhenReady(_ id: String, session: String?, after delay: Duration = .zero) {
+        guard let run else { return }
+        personQueues.submit(.connect(run, id, session, delay), key: id)
     }
 
     /// The opening side starts a new connection to someone who is still in the room (as announce does).
     private func reconnect(_ id: String, session: String?) {
-        guard isRunning, !refused.contains(id), links[id] == nil else { return }
+        guard isRunning, links[id] == nil, isCurrentPeer(id, session: session) else { return }
         linkFor(id, session: session, connectionID: nil, opens: true)
     }
 
@@ -1880,6 +2239,11 @@ public final class RoomVideoSender {
     static func path(_ target: Target, _ route: String) -> String {
         let id = target.roomID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? target.roomID
         return "rooms/\(id)/\(route)"
+    }
+
+    static func number(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number.doubleValue
     }
 
     static func sdpText(_ value: Any?) -> String? {
@@ -1980,6 +2344,7 @@ extension RoomLinkState {
 final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate, RoomLinkClosing, @unchecked Sendable {
     let remoteID: String
     let session: String?
+    var joinedAt: Double?
     let initiator: Bool
     let connectionID: String
     /// The lines this version knows. One it doesn't know is left alone: a newer friend may bring it.
@@ -1987,7 +2352,8 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     private let openedAt = Date()
     weak var owner: RoomVideoSender?
     var pc: RTCPeerConnection!
-    var makingOffer = false
+    var creatingOffer: UUID?
+    var makingOffer: Bool { creatingOffer != nil }
     var answering = false
     /// The answer to our offer was checked: the picture may be sent.
     var verified = false
@@ -1996,14 +2362,32 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     var offerSig: String?
     var offerTries = 0
     var pendingIce: [RTCIceCandidate] = []
-    /// Their line to the server ended while this connection still works.
-    var leftRoom = false
+    /// Local track or channel changes not yet reflected in a local offer.
+    var needsNegotiation = false
+    var hasPendingOffer: Bool { pc.signalingState == .haveLocalOffer || needsNegotiation }
     /// What goes to them, by surface id, and what they last said they show of it.
     var videoSenders: [String: RTCRtpSender] = [:]
     var shows: [String: Any] = [:]
     func size(of surfaceID: String) -> RoomPictureSize { RoomPictureSize.asked(in: shows, for: surfaceID) ?? .full }
     /// What their line carried lately, and whether it is asked about right now.
     var line: RoomLine?, isAsked = false
+    var advertisedSound = false, acceptsSound = false
+    var outgoingSound: RTCDataChannel?, incomingSound: RTCDataChannel?
+    // Bound work *before* the hop to the main queue as well as in the audio engine.
+    private let soundSlots = DispatchSemaphore(value: 6)
+    var playback: ComputerAudioPlayback?
+    func closeOutgoingSound() {
+        outgoingSound?.delegate = nil
+        outgoingSound?.close()
+        outgoingSound = nil
+    }
+    func stopHearingComputer() {
+        incomingSound?.delegate = nil
+        incomingSound?.close()
+        incomingSound = nil
+        playback?.stop()
+        playback = nil
+    }
     var voiceSender: RTCRtpSender?
     let joiner = RoomPartsJoiner()
     /// What this person shares with us, by surface id.
@@ -2015,13 +2399,15 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     var cursor = RoomCursorLane()
     var queuedControl: [String] = []
     var offerWatch: Task<Void, Never>?
+    var restartWatch: Task<Void, Never>?
     var disconnectWatch: Task<Void, Never>?
     /// The restart and wait after a failed connection (see linkStateChanged).
     var failWatch: Task<Void, Never>?
 
-    init(remoteID: String, session: String?, connectionID: String, initiator: Bool, lines: [String], owner: RoomVideoSender?) {
+    init(remoteID: String, session: String?, joinedAt: Double? = nil, connectionID: String, initiator: Bool, lines: [String], owner: RoomVideoSender?) {
         self.remoteID = remoteID
         self.session = session
+        self.joinedAt = joinedAt
         self.connectionID = connectionID
         self.initiator = initiator
         self.lines = lines
@@ -2033,14 +2419,26 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
         RoomLinkSnapshot(
             session: session,
             state: RoomLinkState(pc.connectionState),
-            haveLocalOffer: pc.signalingState == .haveLocalOffer,
+            haveLocalOffer: hasPendingOffer,
             isOld: Date().timeIntervalSince(openedAt) > 5
         )
     }
 
-    func closeLink() {
+    func cancelWatches() {
         offerWatch?.cancel()
+        offerWatch = nil
+        restartWatch?.cancel()
+        restartWatch = nil
         disconnectWatch?.cancel()
+        disconnectWatch = nil
+        failWatch?.cancel()
+        failWatch = nil
+    }
+
+    func closeLink() {
+        cancelWatches()
+        stopHearingComputer()
+        closeOutgoingSound()
         for channel in dataChannels {
             channel.delegate = nil
             channel.close()
@@ -2088,10 +2486,29 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     }
 
     func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
-        Task { @MainActor in owner?.channelStateChanged(self) }
+        Task { @MainActor in
+            if dataChannel.readyState == .closed {
+                if incomingSound === dataChannel { stopHearingComputer(); return }
+                if outgoingSound === dataChannel {
+                    dataChannel.delegate = nil
+                    outgoingSound = nil
+                } else if dataChannel.label == ComputerAudioCapture.channel { return }
+            }
+            owner?.channelStateChanged(self)
+        }
     }
 
     func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        if dataChannel.label == ComputerAudioCapture.channel {
+            guard buffer.isBinary, buffer.data.count == ComputerAudioCapture.format.bytesPerChunk else { return }
+            guard soundSlots.wait(timeout: .now()) == .success else { return }
+            let frame = buffer.data
+            DispatchQueue.main.async {
+                defer { self.soundSlots.signal() }
+                MainActor.assumeIsolated { self.owner?.hearComputer(self, dataChannel, frame) }
+            }
+            return
+        }
         guard !buffer.isBinary, let text = String(data: buffer.data, encoding: .utf8) else { return }
         // The main queue runs in order, so one friend's messages (cursors included) keep the order they arrived in.
         DispatchQueue.main.async { MainActor.assumeIsolated { self.owner?.channelReceived(self, text) } }
