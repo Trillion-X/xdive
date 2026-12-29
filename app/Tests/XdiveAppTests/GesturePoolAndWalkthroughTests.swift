@@ -185,4 +185,26 @@ import Testing
             #expect(cg.width >= 1200 && cg.height >= 800)
         }
     }
+
+    @MainActor
+    @Test func brandCopyAndRegisteredSignHygieneHolds() throws {
+        let dir = try tempDir("gesture-brand-hygiene")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let catalog = GesturePoolCatalog(xdiveDir: dir)
+        // Registered ethös sign ("A light in a window") is never used for gesture reps.
+        #expect(catalog.templates.allSatisfy { $0.stageScene != "window_lamp" })
+        // Plain-English action copy reads cleanly without clunky wording.
+        #expect(GestureActionCopy.label(for: "coordinator.focus") == "Open quick message")
+        #expect(GestureActionCopy.verbPhrase(for: "coordinator.focus") == "open quick message")
+
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // XdiveAppTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // app
+            .appendingPathComponent("Sources/XdiveApp/GesturePoolAndWalkthrough.swift")
+        let src = try String(contentsOf: sourceURL, encoding: .utf8)
+        #expect(!src.contains("\"Gesture pool\""))
+        #expect(!src.contains("Open the box to type in"))
+    }
 }

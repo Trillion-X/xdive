@@ -1,10 +1,10 @@
-// Open-DATA Gesture Template Pool, Tactile Signal Stage, Interactive Do-It-Twice
+// Open-DATA Gesture Template Pool, Tactile Live Gesture-Physics Stage, Interactive Do-It-Twice
 // Walkthrough (lesson:L247), and Guilt-Free Habit Store for xDive.
 //
 // - 100% open JSON DATA (`trillion.gesture-pool.v1` + `~/.xdive/gesture-packs/*.json`
 //   + `~/.xdive/gesture-pool.json` + `~/.xdive/sound-gestures.json`) — ZERO closed enums!
 // - Any unseen modality (`watch`, `stem`, `bci`, custom pack) renders, binds, and runs
-//   through the exact same Do-It-Twice Signal Stage with zero Swift changes.
+//   through the exact same Do-It-Twice Stage with zero Swift changes.
 // - Never fires real destructive side effects or risky approvals while practicing.
 
 import AppKit
@@ -15,6 +15,56 @@ import SwiftUI
 import UniformTypeIdentifiers
 import XdiveClient
 import XdiveCore
+
+// MARK: - Plain-English Action Labels for Gesture Copy (Law 168 / brand-rules.md)
+
+enum GestureActionCopy {
+    /// Clean, plain-English action names shown in the gesture binding dropdown.
+    static func label(for operation: String) -> String {
+        let key = operation.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "coordinator.focus": return "Open quick message"
+        case "toggle_live", "talk.toggle": return "Start or stop Live"
+        case "pause_mic": return "Mute your mic"
+        case "audio.mute_all": return "Quiet speaking AIs"
+        case "control.emergency_stop": return "Stop everything"
+        case "approve_pending", "decision.approve", "decision.confirm": return "Approve a question"
+        case "dismiss_pending", "decision.dismiss": return "Dismiss a question"
+        case "undock": return "Keep xdive on screen"
+        case "dock": return "Tuck into the menu bar"
+        case "show_everyone": return "Show every AI screen"
+        case "party_set_mode:lock": return "Lock the room"
+        case "party_set_mode:knock": return "Ask before joining"
+        case "party_set_mode:open": return "Open the room"
+        case "pointer.click_at_gaze": return "Click where you look"
+        case "pointer.double_click_at_gaze": return "Double-click where you look"
+        case "pointer.secondary_click_at_gaze": return "Right-click where you look"
+        case "gaze_cursor.toggle_visibility": return "Show or hide where you look"
+        default: return TriggerAction.name(of: operation)
+        }
+    }
+
+    /// Natural lowercase verb phrase for spoken-style confirmation sentences
+    /// (e.g. "Saved. Whistle up anytime to open quick message.").
+    static func verbPhrase(for operation: String) -> String {
+        let plain = label(for: operation)
+        guard let first = plain.first else { return plain }
+        if plain.hasPrefix("Live") { return plain }
+        return first.lowercased() + plain.dropFirst()
+    }
+
+    static func options(now: String, canAllow: Bool) -> [ScreenLookDropdownOption<String>] {
+        TriggerAction.options(now: now, canAllow: canAllow).map { opt in
+            ScreenLookDropdownOption(
+                value: opt.value,
+                label: label(for: opt.value),
+                subtitle: opt.subtitle,
+                symbol: opt.symbol,
+                isDividerBefore: opt.isDividerBefore
+            )
+        }
+    }
+}
 
 // MARK: - Open-DATA Pool Models (Zero Closed Enums)
 
@@ -275,7 +325,7 @@ final class GestureHabitStore: ObservableObject {
     }
 }
 
-// MARK: - Open-DATA Gesture Pool Catalog Loader
+// MARK: - Open-DATA Gesture Catalog Loader
 
 @MainActor
 final class GesturePoolCatalog: ObservableObject {
@@ -433,14 +483,14 @@ final class GesturePoolCatalog: ObservableObject {
             GesturePoolPack(id: "eyes-and-head", title: "Eyes & head", summary: "Blinks, winks, nods, and head shakes.", origin: "built_in"),
         ],
         templates: [
-            GesturePoolTemplate(id: "whistle_up", title: "Whistle up", cue: "Short whistle gliding up", useFor: "Bring the message box straight to you without touching the keyboard.", modality: "sound", detectorRef: "sound:whistle_up", defaultAction: "coordinator.focus", canApprove: true, recommendedReps: 2, stageScene: "window_lamp", symbol: "wind", packId: "whistles-and-calls"),
-            GesturePoolTemplate(id: "whistle_down", title: "Whistle down", cue: "Short whistle gliding down", useFor: "Tuck xdive neatly back into the menu bar when you want a clear screen.", modality: "sound", detectorRef: "sound:whistle_down", defaultAction: "dock", canApprove: true, recommendedReps: 2, stageScene: "window_lamp", symbol: "arrow.down.right", packId: "whistles-and-calls"),
-            GesturePoolTemplate(id: "two_note_whistle", title: "Two-note call", cue: "Two short whistled notes", useFor: "Pull up every screen your AIs are showing in one glance.", modality: "sound", detectorRef: "sound:two_note_whistle", defaultAction: "show_everyone", canApprove: true, recommendedReps: 2, stageScene: "window_lamp", symbol: "music.note", packId: "whistles-and-calls"),
+            GesturePoolTemplate(id: "whistle_up", title: "Whistle up", cue: "Short whistle gliding up", useFor: "Open quick message without touching the keyboard.", modality: "sound", detectorRef: "sound:whistle_up", defaultAction: "coordinator.focus", canApprove: true, recommendedReps: 2, stageScene: "pitch_ribbon_up", symbol: "wind", packId: "whistles-and-calls"),
+            GesturePoolTemplate(id: "whistle_down", title: "Whistle down", cue: "Short whistle gliding down", useFor: "Tuck xdive neatly back into the menu bar when you want a clear screen.", modality: "sound", detectorRef: "sound:whistle_down", defaultAction: "dock", canApprove: true, recommendedReps: 2, stageScene: "pitch_ribbon_down", symbol: "arrow.down.right", packId: "whistles-and-calls"),
+            GesturePoolTemplate(id: "two_note_whistle", title: "Two-note call", cue: "Two short whistled notes", useFor: "Pull up every screen your AIs are showing in one glance.", modality: "sound", detectorRef: "sound:two_note_whistle", defaultAction: "show_everyone", canApprove: true, recommendedReps: 2, stageScene: "pitch_ribbon_two", symbol: "music.note", packId: "whistles-and-calls"),
             GesturePoolTemplate(id: "desk_knock", title: "Desk knock", cue: "Two crisp knocks on wood", useFor: "Wake live listening or mute it again with a knock on your desk.", modality: "sound", detectorRef: "sound:desk_knock", defaultAction: "talk.toggle", canApprove: true, recommendedReps: 2, stageScene: "desk_bell", symbol: "hand.tap", packId: "snaps-and-taps"),
             GesturePoolTemplate(id: "shhh", title: "Shhh", cue: "Soft sustained shhh", useFor: "Quiet every speaking AI in the room immediately when someone walks in.", modality: "sound", detectorRef: "sound:shhh", defaultAction: "audio.mute_all", canApprove: true, recommendedReps: 2, stageScene: "curtain_hush", symbol: "speaker.slash", packId: "snaps-and-taps"),
             GesturePoolTemplate(id: "triple_clap", title: "Triple clap", cue: "Three sharp claps", useFor: "Emergency stop that halts hands, motion, and active speech right away.", modality: "sound", detectorRef: "sound:triple_clap", defaultAction: "control.emergency_stop", canApprove: true, recommendedReps: 2, stageScene: "desk_bell", symbol: "hands.clap", packId: "snaps-and-taps"),
-            GesturePoolTemplate(id: "double_snap", title: "Double snap", cue: "Two crisp finger snaps", useFor: "Flip live listening or open the typing box with two quick snaps.", modality: "sound", detectorRef: "sound:double_snap", defaultAction: "toggle_live", canApprove: false, recommendedReps: 2, stageScene: "ripple_pond", symbol: "sparkles", packId: "snaps-and-taps"),
-            GesturePoolTemplate(id: "pinch", title: "Pinch", cue: "Touch thumb and index finger together", useFor: "Say yes to a pending question or grab an active cursor from across the desk.", modality: "hand_gesture", detectorRef: "hand:pinch", defaultAction: "approve_pending", canApprove: true, recommendedReps: 2, stageScene: "hand_spark", symbol: "hand.pinch", packId: "hands-in-air"),
+            GesturePoolTemplate(id: "double_snap", title: "Double snap", cue: "Two crisp finger snaps", useFor: "Flip live listening or open quick message with two quick snaps.", modality: "sound", detectorRef: "sound:double_snap", defaultAction: "toggle_live", canApprove: false, recommendedReps: 2, stageScene: "ripple_pond", symbol: "sparkles", packId: "snaps-and-taps"),
+            GesturePoolTemplate(id: "pinch", title: "Pinch", cue: "Touch thumb and index finger together", useFor: "Approve a pending question or grab an active cursor from across the desk.", modality: "hand_gesture", detectorRef: "hand:pinch", defaultAction: "approve_pending", canApprove: true, recommendedReps: 2, stageScene: "hand_spark", symbol: "hand.pinch", packId: "hands-in-air"),
             GesturePoolTemplate(id: "open_palm", title: "Open palm", cue: "Hold your open hand up toward the camera", useFor: "Pause your microphone cleanly whenever someone starts talking to you.", modality: "hand_gesture", detectorRef: "hand:open_palm", defaultAction: "pause_mic", canApprove: true, recommendedReps: 2, stageScene: "hand_spark", symbol: "hand.raised", packId: "hands-in-air"),
             GesturePoolTemplate(id: "wrist_flick", title: "Wrist flick", cue: "Quick horizontal flick of your wrist", useFor: "Wave away a question or dismiss a suggestion without reaching for the mouse.", modality: "hand_gesture", detectorRef: "hand:wrist_flick", defaultAction: "dismiss_pending", canApprove: true, recommendedReps: 2, stageScene: "hand_spark", symbol: "hand.wave", packId: "hands-in-air"),
             GesturePoolTemplate(id: "double_blink", title: "Double blink", cue: "Two deliberate quick blinks", useFor: "Double-click right where your eyes rest on screen.", modality: "eye", detectorRef: "eye:double_blink", defaultAction: "pointer.double_click_at_gaze", canApprove: true, recommendedReps: 2, stageScene: "iris_halo", symbol: "eyes", packId: "eyes-and-head"),
@@ -501,10 +551,10 @@ final class GestureWalkthroughSession: ObservableObject {
     private var isHeadlessStatic: Bool
 
     init(
-        catalog: GesturePoolCatalog = .shared,
-        habits: GestureHabitStore = .shared,
+        catalog: GesturePoolCatalog? = nil,
+        habits: GestureHabitStore? = nil,
         triggers: ProfileTriggersStore,
-        gazeStore: MultimodalGazeGesturesStore = .shared,
+        gazeStore: MultimodalGazeGesturesStore? = nil,
         soundLesson: SoundLesson,
         askDaemon: @escaping AskDaemon,
         listenMic: @escaping SoundLesson.Listen,
@@ -513,17 +563,20 @@ final class GestureWalkthroughSession: ObservableObject {
         initialPhase: GestureWalkthroughPhase = .browsing,
         isHeadlessStatic: Bool = false
     ) {
-        self.catalog = catalog
-        self.habits = habits
+        let resolvedCatalog = catalog ?? .shared
+        let resolvedHabits = habits ?? .shared
+        let resolvedGaze = gazeStore ?? .shared
+        self.catalog = resolvedCatalog
+        self.habits = resolvedHabits
         self.triggers = triggers
-        self.gazeStore = gazeStore
+        self.gazeStore = resolvedGaze
         self.soundLesson = soundLesson
         self.askDaemon = askDaemon
         self.listenMic = listenMic
         self.requestMicAccess = requestMicAccess
         self.isHeadlessStatic = isHeadlessStatic
 
-        let initial = initialTemplateID.flatMap { id in catalog.templates.first { $0.id == id } } ?? catalog.templates.first
+        let initial = initialTemplateID.flatMap { id in resolvedCatalog.templates.first { $0.id == id } } ?? resolvedCatalog.templates.first
         if let initial {
             self.selectedTemplateID = initial.id
             self.selectedAction = currentBoundAction(for: initial) ?? initial.defaultAction
@@ -673,11 +726,12 @@ final class GestureWalkthroughSession: ObservableObject {
             stopPractice()
             bindSelectedGesture(markMasteredReps: nextRep, isReal: isReal)
             phase = .completed(realReps: nextRep)
+            let verb = GestureActionCopy.verbPhrase(for: effectiveAction(for: tpl))
             statusMessage = isReal
-                ? "\(tpl.title) is ready and bound to \(TriggerAction.name(of: effectiveAction(for: tpl)))."
-                : "\(tpl.title) is turned on. Try it live once when your mic or camera is free."
+                ? "Saved. \(tpl.title) anytime to \(verb)."
+                : "\(tpl.title) is on. Try it live once when your mic or camera is free."
         } else {
-            // Exact lesson:L247 step 3: after Rep 1 succeeds, prompt Rep 2 with less scaffolding!
+            // Exact lesson:L247 step 3: after Rep 1 succeeds, prompt Rep 2 with less scaffolding.
             phase = .practicing(rep: nextRep, target: target, feedback: "Got it. One more time, your own way.")
         }
         return true
@@ -697,7 +751,7 @@ final class GestureWalkthroughSession: ObservableObject {
         guard let tpl = selectedTemplate else { return }
         stopPractice()
         bindSelectedGesture(markMasteredReps: 0, isReal: false)
-        statusMessage = "\(tpl.title) is on: \(TriggerAction.name(of: effectiveAction(for: tpl)))."
+        statusMessage = "\(tpl.title) is on: \(GestureActionCopy.verbPhrase(for: effectiveAction(for: tpl)))."
         phase = .browsing
     }
 
@@ -714,7 +768,6 @@ final class GestureWalkthroughSession: ObservableObject {
             for row in matching {
                 _ = triggers.remove(id: row.id)
             }
-            // If it's a built-in sound with a default action, save an explicit disabled override so it stays quiet.
             if tpl.isSound, !tpl.defaultAction.isEmpty {
                 let disabled = ProfileTriggerBinding(
                     id: "sound-\(tpl.id)",
@@ -742,10 +795,9 @@ final class GestureWalkthroughSession: ObservableObject {
         triggers.readSounds()
         if let created = catalog.templates.first(where: { $0.id == newSoundID }) {
             selectTemplate(created)
-            // Immediately offer Do-It-Twice habit confirmation or mark ready since 3 takes already proved it!
             habits.recordPracticeCompletion(templateId: created.id, reps: 3, targetReps: 2, isReal: true)
             phase = .completed(realReps: 3)
-            statusMessage = "\(created.title) learned in 3 takes and added to your pool."
+            statusMessage = "\(created.title) learned in 3 takes and ready to use."
         } else {
             phase = .browsing
         }
@@ -861,7 +913,7 @@ final class GestureWalkthroughSession: ObservableObject {
     }
 }
 
-// MARK: - Living Gesture Studio & Interactive Walkthrough View (Zero Card Wall!)
+// MARK: - Living Gesture Studio & Interactive Walkthrough View (Harmonized Light & Dark, Zero Card Wall)
 
 struct GesturePoolStudioView: View {
     @ObservedObject var session: GestureWalkthroughSession
@@ -872,6 +924,7 @@ struct GesturePoolStudioView: View {
 
     @ViewState private var customSoundName = ""
     @ViewState private var showingImporter = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.profileShotStatic) private var isStatic
 
@@ -881,6 +934,21 @@ struct GesturePoolStudioView: View {
         self.habits = session.habits
         self.soundLesson = session.soundLesson
         self.onClose = onClose
+    }
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    /// Warm gold accent calibrated for strong contrast on both Warm Paper (light) and Warm Obsidian (dark).
+    private var stageAccent: Color {
+        isDark ? Color(red: 0.94, green: 0.77, blue: 0.36) : Color(red: 0.73, green: 0.48, blue: 0.09)
+    }
+
+    private var stagePrimaryInk: Color {
+        isDark ? Color(red: 0.97, green: 0.95, blue: 0.91) : Color(red: 0.13, green: 0.11, blue: 0.09)
+    }
+
+    private var stageSecondaryInk: Color {
+        isDark ? Color(red: 0.78, green: 0.75, blue: 0.70) : Color(red: 0.36, green: 0.33, blue: 0.28)
     }
 
     var body: some View {
@@ -907,7 +975,7 @@ struct GesturePoolStudioView: View {
                    let first = installed.templates.first {
                     session.selectModality("all")
                     session.selectTemplate(first)
-                    session.statusMessage = "Added \(installed.templates.count) gestures to your pool."
+                    session.statusMessage = "Added \(installed.templates.count) gestures."
                 }
             }
         }
@@ -930,7 +998,7 @@ struct GesturePoolStudioView: View {
                 title: "Import pack",
                 symbol: "square.and.arrow.down",
                 variant: .secondary,
-                accessibilityLabelText: "Add a gesture pack JSON file to your pool"
+                accessibilityLabelText: "Add a gesture pack JSON file"
             ) {
                 showingImporter = true
             }
@@ -984,7 +1052,7 @@ struct GesturePoolStudioView: View {
         }
     }
 
-    // MARK: Hero Living Signal Stage (Dark Warm Acoustic Studio Surface)
+    // MARK: Hero Live Gesture-Physics Stage (Harmonized Warm Paper Light / Warm Obsidian Dark)
 
     private func livingSignalStage(for template: GesturePoolTemplate) -> some View {
         let isPracticing: Bool = {
@@ -1000,20 +1068,25 @@ struct GesturePoolStudioView: View {
             return false
         }()
 
+        let stageGradientColors: [Color] = isDark
+            ? [
+                Color(red: 0.115, green: 0.105, blue: 0.098),
+                Color(red: 0.072, green: 0.066, blue: 0.062),
+            ]
+            : [
+                Color(red: 0.965, green: 0.945, blue: 0.908),
+                Color(red: 0.922, green: 0.892, blue: 0.840),
+            ]
+
         return VStack(alignment: .leading, spacing: 0) {
-            // Top Living Stage Visual Canvas
             ZStack(alignment: .topLeading) {
-                // Warm Obsidian Studio backdrop — gives light and sound a real physical room
                 LinearGradient(
-                    colors: [
-                        Color(red: 0.11, green: 0.10, blue: 0.095),
-                        Color(red: 0.065, green: 0.06, blue: 0.058),
-                    ],
+                    colors: stageGradientColors,
                     startPoint: .top,
                     endPoint: .bottom
                 )
 
-                // Gesture-specific living ambient scene
+                // Live gesture-physics visualizer matching the active modality
                 SignalStageSceneCanvas(
                     scene: isRecording ? "ripple_pond" : template.stageScene,
                     symbol: isRecording ? "waveform.badge.mic" : template.symbol,
@@ -1022,14 +1095,15 @@ struct GesturePoolStudioView: View {
                     isListening: isPracticing || soundLesson.heard != nil,
                     signalLevel: session.liveSignalLevel,
                     pulseToken: session.ripplePulseToken,
+                    isDark: isDark,
                     reduceMotion: reduceMotion || isStatic
                 )
 
-                // Top status badge + Brass Practice Lamps
+                // Top status pill + tactile Rep Lock Marks
                 HStack(alignment: .center) {
                     stageTopBadge(template: template, isPracticing: isPracticing, isCompleted: isCompleted, isRecording: isRecording)
                     Spacer()
-                    practiceLampCluster(
+                    practiceRepLockCluster(
                         lit: isRecording ? (soundLesson.heard ?? 0) : session.activeRepCount,
                         total: isRecording ? SoundLesson.times : session.targetRepCount,
                         listening: isPracticing || soundLesson.heard != nil
@@ -1038,33 +1112,38 @@ struct GesturePoolStudioView: View {
                 .padding(.horizontal, 18)
                 .padding(.top, 16)
 
-                // Bottom-left living prompt overlaid softly on the dark vignette floor
+                // Bottom-left living title & plain guidance
                 VStack(alignment: .leading, spacing: 4) {
                     Spacer()
                     if isRecording {
                         Text(soundLesson.heard == nil ? "Teach xdive a new sound" : "Listening for take \((soundLesson.heard ?? 0) + 1) of \(SoundLesson.times)")
                             .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(Color(red: 0.97, green: 0.95, blue: 0.91))
+                            .foregroundStyle(stagePrimaryInk)
                         Text(soundLesson.heard == nil ? "Name it, press Record, and make the sound 3 times." : "Make the same sound clearly once more.")
                             .font(.system(size: 13))
-                            .foregroundStyle(Color(red: 0.80, green: 0.77, blue: 0.71))
+                            .foregroundStyle(stageSecondaryInk)
                     } else {
                         Text(template.title)
                             .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(Color(red: 0.97, green: 0.95, blue: 0.91))
+                            .foregroundStyle(stagePrimaryInk)
                         Text(stageGuidanceLine(for: template))
-                            .font(.system(size: 13, weight: isPracticing ? .medium : .regular))
-                            .foregroundStyle(isCompleted ? Color(red: 0.95, green: 0.81, blue: 0.45) : Color(red: 0.82, green: 0.79, blue: 0.74))
+                            .font(.system(size: 13, weight: isPracticing || isCompleted ? .medium : .regular))
+                            .foregroundStyle(isCompleted ? stageAccent : stageSecondaryInk)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.horizontal, 18)
                 .padding(.bottom, 16)
             }
-            .frame(height: 224)
+            .frame(height: 220)
             .clipped()
 
-            // Bottom Control Shelf of the Stage (Plain-English Binding + One Main Action)
+            // Subtle divider separating the live canvas from the action shelf
+            Rectangle()
+                .fill(isDark ? Color.white.opacity(0.08) : Color(red: 0.78, green: 0.73, blue: 0.65).opacity(0.45))
+                .frame(height: 0.75)
+
+            // Bottom Control Shelf (Plain-English Binding + One Main Action)
             VStack(alignment: .leading, spacing: Theme.Space.s12) {
                 if isRecording {
                     customSoundRecorderControls
@@ -1093,7 +1172,7 @@ struct GesturePoolStudioView: View {
                                 get: { session.selectedAction },
                                 set: { session.selectedAction = $0 }
                             ),
-                            options: TriggerAction.options(now: session.selectedAction, canAllow: template.canApprove),
+                            options: GestureActionCopy.options(now: session.selectedAction, canAllow: template.canApprove),
                             placeholder: "Choose what happens",
                             minWidth: 200,
                             maxWidth: 248,
@@ -1159,19 +1238,19 @@ struct GesturePoolStudioView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
-            .background(P.glassWell.opacity(0.65))
+            .background(isDark ? P.glassWell.opacity(0.65) : Color(red: 0.985, green: 0.975, blue: 0.955))
         }
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                .strokeBorder(P.glassBorder, lineWidth: 0.75)
+                .strokeBorder(isDark ? P.glassBorder : Color(red: 0.80, green: 0.75, blue: 0.67).opacity(0.75), lineWidth: 0.75)
         )
     }
 
     private func stageTopBadge(template: GesturePoolTemplate, isPracticing: Bool, isCompleted: Bool, isRecording: Bool) -> some View {
         let label: String = {
             if isRecording { return "New sound · 3 takes" }
-            if isCompleted { return "Ready · yours to use" }
+            if isCompleted { return "Saved · ready to use" }
             if isPracticing {
                 let rep = session.activeRepCount
                 return rep == 0 ? "Listening · step 1 of \(session.targetRepCount)" : "Listening · step \(rep + 1) of \(session.targetRepCount)"
@@ -1181,53 +1260,65 @@ struct GesturePoolStudioView: View {
             return GesturePoolTemplate.modalityLabel(template.modality)
         }()
 
-        let dotColor: Color = isCompleted || habits.isMastered(template.id)
-            ? Color(red: 0.94, green: 0.76, blue: 0.35)
-            : (isPracticing || isRecording ? Color(red: 0.98, green: 0.45, blue: 0.32) : Color.white.opacity(0.45))
+        let badgeFill = isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.72)
+        let badgeStroke = isDark ? Color.white.opacity(0.12) : Color(red: 0.76, green: 0.71, blue: 0.63).opacity(0.55)
+        let badgeInk = isDark ? Color(red: 0.92, green: 0.89, blue: 0.84) : Color(red: 0.24, green: 0.21, blue: 0.17)
 
         return HStack(spacing: 6) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 7, height: 7)
+            if isCompleted || habits.isMastered(template.id) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(stageAccent)
+            } else if isPracticing || isRecording {
+                Circle()
+                    .fill(stageAccent)
+                    .frame(width: 7, height: 7)
+            }
             Text(label)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Color(red: 0.90, green: 0.87, blue: 0.82))
+                .foregroundStyle(badgeInk)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(Capsule().fill(Color.white.opacity(0.08)))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
+        .background(Capsule().fill(badgeFill))
+        .overlay(Capsule().strokeBorder(badgeStroke, lineWidth: 0.6))
     }
 
-    private func practiceLampCluster(lit: Int, total: Int, listening: Bool) -> some View {
-        HStack(spacing: 8) {
+    private func practiceRepLockCluster(lit: Int, total: Int, listening: Bool) -> some View {
+        let clusterFill = isDark ? Color.black.opacity(0.32) : Color.white.opacity(0.68)
+        let clusterStroke = isDark ? Color.white.opacity(0.10) : Color(red: 0.76, green: 0.71, blue: 0.63).opacity(0.55)
+
+        return HStack(spacing: 8) {
             ForEach(0..<max(2, total), id: \.self) { idx in
                 let isLit = idx < lit
                 let isCurrent = listening && idx == lit
                 ZStack {
-                    Circle()
-                        .fill(isLit ? Color(red: 0.95, green: 0.77, blue: 0.36).opacity(0.28) : Color.clear)
-                        .frame(width: 22, height: 22)
-                    Circle()
-                        .fill(
-                            isLit
-                                ? Color(red: 0.96, green: 0.80, blue: 0.40)
-                                : (isCurrent ? Color.white.opacity(0.32) : Color.white.opacity(0.12))
-                        )
-                        .frame(width: 11, height: 11)
-                        .overlay(
-                            Circle().strokeBorder(
-                                isLit ? Color(red: 1.0, green: 0.92, blue: 0.68) : Color.white.opacity(0.24),
-                                lineWidth: 0.75
+                    if isLit {
+                        Circle()
+                            .fill(stageAccent)
+                            .frame(width: 18, height: 18)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(isDark ? Color(red: 0.11, green: 0.09, blue: 0.07) : Color.white)
+                    } else {
+                        Circle()
+                            .fill(isCurrent ? stageAccent.opacity(0.18) : Color.clear)
+                            .frame(width: 18, height: 18)
+                            .overlay(
+                                Circle().strokeBorder(
+                                    isCurrent ? stageAccent.opacity(0.75) : (isDark ? Color.white.opacity(0.24) : Color(red: 0.45, green: 0.40, blue: 0.33).opacity(0.38)),
+                                    lineWidth: isCurrent ? 1.3 : 1.0
+                                )
                             )
-                        )
+                    }
                 }
                 .accessibilityLabel(isLit ? "Practice step \(idx + 1) done" : "Practice step \(idx + 1) waiting")
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(Capsule().fill(Color.black.opacity(0.35)))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(clusterFill))
+        .overlay(Capsule().strokeBorder(clusterStroke, lineWidth: 0.6))
     }
 
     private func stageGuidanceLine(for template: GesturePoolTemplate) -> String {
@@ -1240,7 +1331,8 @@ struct GesturePoolStudioView: View {
                 ? "Do it once now: \(template.cue.lowercased())."
                 : "One more time, your own way."
         case .completed:
-            return "You did it twice. Now it’s wired to \(TriggerAction.name(of: session.effectiveAction(for: template)))."
+            let verb = GestureActionCopy.verbPhrase(for: session.effectiveAction(for: template))
+            return "Saved. \(template.title) anytime to \(verb)."
         case .recordingCustom:
             return "Make the same sound 3 times so xdive learns it."
         }
@@ -1295,36 +1387,71 @@ struct GesturePoolStudioView: View {
         session.phase = .browsing
     }
 
-    // MARK: Bottom Single-Row Horizontal Gesture Dial (Zero Vertical Card Wall!)
+    // MARK: Bottom Single-Row Horizontal Gesture Strip (Clean Scroll Peek & Unified Indicators)
+
+    private var stripHeading: String {
+        if session.selectedModality.caseInsensitiveCompare("all") == .orderedSame {
+            return "All gestures"
+        }
+        return "\(GesturePoolTemplate.modalityLabel(session.selectedModality)) gestures"
+    }
 
     private var horizontalGestureDial: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s8) {
+        let visibleTemplates = session.filteredTemplates
+        let hasMoreToScroll = visibleTemplates.count > 5
+
+        return VStack(alignment: .leading, spacing: Theme.Space.s8) {
             HStack {
-                Text("Gesture pool")
+                Text(stripHeading)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(P.ink3)
                 Spacer()
-                Text("\(session.filteredTemplates.count) ready · \(habits.masteredCount) practiced")
-                    .font(T.caption)
-                    .foregroundStyle(P.ink3)
+                HStack(spacing: 5) {
+                    Text("\(visibleTemplates.count) ready · \(habits.masteredCount) practiced")
+                        .font(T.caption)
+                        .foregroundStyle(P.ink3)
+                    if hasMoreToScroll {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(P.ink3.opacity(0.75))
+                            .accessibilityHidden(true)
+                    }
+                }
             }
 
             let dialRow = HStack(spacing: Theme.Space.s8) {
-                ForEach(isStatic ? Array(session.filteredTemplates.prefix(5)) : session.filteredTemplates) { tpl in
+                ForEach(isStatic ? Array(visibleTemplates.prefix(6)) : visibleTemplates) { tpl in
                     gestureMedallion(tpl)
                 }
             }
             .padding(.vertical, 2)
+            .padding(.trailing, hasMoreToScroll ? 28 : 0)
 
-            if isStatic {
-                dialRow
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .clipped()
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    dialRow
+            Color.clear
+                .frame(height: 76)
+                .overlay(alignment: .leading) {
+                    if isStatic {
+                        dialRow
+                            .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            dialRow
+                        }
+                    }
                 }
-            }
+                .clipped()
+                .overlay(alignment: .trailing) {
+                    // Soft right-edge scroll fade so the 6th medallion peeks cleanly without expanding the window
+                    if hasMoreToScroll {
+                        LinearGradient(
+                            colors: [P.surface.opacity(0), P.surface.opacity(0.90), P.surface],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 48)
+                        .allowsHitTesting(false)
+                    }
+                }
         }
     }
 
@@ -1338,24 +1465,25 @@ struct GesturePoolStudioView: View {
                 session.selectTemplate(tpl)
             }
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .center, spacing: 4) {
                     Image(systemName: tpl.symbol)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(selected ? Color(red: 0.94, green: 0.75, blue: 0.34) : P.ink2)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(selected ? stageAccent : P.ink2)
                     Spacer(minLength: 4)
                     if mastered {
-                        Circle()
-                            .fill(Color(red: 0.94, green: 0.75, blue: 0.34))
-                            .frame(width: 6, height: 6)
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(stageAccent)
+                            .accessibilityLabel("Practiced")
                     } else if bound {
-                        Circle()
-                            .fill(P.canopy)
-                            .frame(width: 6, height: 6)
+                        Text("On")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(P.ink3)
                     }
                 }
                 Text(tpl.title)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .foregroundStyle(P.ink)
                     .lineLimit(1)
                 Text(GesturePoolTemplate.modalityLabel(tpl.modality))
@@ -1363,18 +1491,18 @@ struct GesturePoolStudioView: View {
                     .foregroundStyle(P.ink3)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(width: 124, alignment: .leading)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .frame(width: 112, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
-                    .fill(selected ? P.glassWell : P.glassWell.opacity(0.38))
+                    .fill(selected ? P.glassWell : P.glassWell.opacity(isDark ? 0.36 : 0.45))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
                     .strokeBorder(
-                        selected ? Color(red: 0.94, green: 0.75, blue: 0.34).opacity(0.75) : P.glassBorder.opacity(0.6),
-                        lineWidth: selected ? 1.25 : 0.75
+                        selected ? stageAccent.opacity(0.82) : P.glassBorder.opacity(0.65),
+                        lineWidth: selected ? 1.3 : 0.75
                     )
             )
         }
@@ -1383,7 +1511,7 @@ struct GesturePoolStudioView: View {
     }
 }
 
-// MARK: - Living Sensory Scene Canvas (Responds Physically to Each Gesture & Rep)
+// MARK: - Live Gesture-Physics Visualizer Canvas (Zero Houses/Windows — Pure Acoustic & Motion Physics)
 
 private struct SignalStageSceneCanvas: View {
     let scene: String
@@ -1393,6 +1521,7 @@ private struct SignalStageSceneCanvas: View {
     let isListening: Bool
     let signalLevel: Double
     let pulseToken: Int
+    let isDark: Bool
     let reduceMotion: Bool
 
     var body: some View {
@@ -1400,143 +1529,255 @@ private struct SignalStageSceneCanvas: View {
             let w = geo.size.width
             let h = geo.size.height
             let cx = w * 0.5
-            let cy = h * 0.46
-            let warmth = min(1.0, Double(litCount) / Double(max(1, targetCount)))
-            let energy = isListening ? max(0.18, signalLevel) : (warmth * 0.55)
+            let cy = h * 0.44
+            let progress = min(1.0, Double(litCount) / Double(max(1, targetCount)))
+            let energy = isListening ? max(0.24, signalLevel) : (0.12 + progress * 0.42)
+            let accent = isDark
+                ? Color(red: 0.95, green: 0.77, blue: 0.35)
+                : Color(red: 0.76, green: 0.50, blue: 0.10)
+            let secondary = isDark
+                ? Color(red: 0.95, green: 0.91, blue: 0.84)
+                : Color(red: 0.34, green: 0.29, blue: 0.22)
 
             ZStack {
-                // Soft ambient studio light bloom driven by rep completion + live signal
+                // Soft ambient studio light wash driven by live signal & rep progress
                 RadialGradient(
                     colors: [
-                        Color(red: 0.96, green: 0.76, blue: 0.34).opacity(0.08 + warmth * 0.24 + energy * 0.14),
-                        Color(red: 0.92, green: 0.48, blue: 0.22).opacity(0.04 + warmth * 0.08),
+                        accent.opacity((isDark ? 0.10 : 0.08) + progress * (isDark ? 0.20 : 0.14) + energy * 0.10),
+                        accent.opacity((isDark ? 0.03 : 0.02) + progress * 0.05),
                         Color.clear,
                     ],
-                    center: UnitPoint(x: 0.5, y: 0.44),
-                    startRadius: 8,
+                    center: UnitPoint(x: 0.5, y: 0.42),
+                    startRadius: 10,
                     endRadius: max(w, h) * 0.58
                 )
 
-                // Scene-specific living sensory geometry
                 Canvas { ctx, size in
-                    let center = CGPoint(x: size.width * 0.5, y: size.height * 0.46)
-                    let gold = Color(red: 0.96, green: 0.79, blue: 0.38)
-                    let warmWhite = Color(red: 0.96, green: 0.93, blue: 0.87)
+                    let center = CGPoint(x: size.width * 0.5, y: size.height * 0.44)
 
                     switch scene {
-                    case "window_lamp":
-                        // Twilight valley horizon + two architectural house windows that ignite on Rep 1 and Rep 2
-                        var ridge = Path()
-                        ridge.move(to: CGPoint(x: 0, y: size.height * 0.72))
-                        ridge.addQuadCurve(
-                            to: CGPoint(x: size.width, y: size.height * 0.68),
-                            control: CGPoint(x: size.width * 0.46, y: size.height * 0.52)
+                    case "pitch_ribbon_up", "pitch_ribbon_down", "pitch_ribbon_two", "pitch_ribbon_steady", "window_lamp":
+                        drawPitchRibbon(
+                            ctx: &ctx,
+                            size: size,
+                            scene: scene,
+                            accent: accent,
+                            secondary: secondary,
+                            progress: progress,
+                            energy: energy
                         )
-                        ridge.addLine(to: CGPoint(x: size.width, y: size.height))
-                        ridge.addLine(to: CGPoint(x: 0, y: size.height))
-                        ridge.closeSubpath()
-                        ctx.fill(ridge, with: .color(Color.black.opacity(0.38)))
-
-                        let winPositions = [CGPoint(x: size.width * 0.37, y: size.height * 0.43), CGPoint(x: size.width * 0.63, y: size.height * 0.39)]
-                        for (idx, pos) in winPositions.enumerated() {
-                            let lit = idx < litCount
-                            let houseRect = CGRect(x: pos.x - 28, y: pos.y - 26, width: 56, height: 74)
-                            var house = Path()
-                            house.move(to: CGPoint(x: houseRect.minX - 4, y: houseRect.minY + 8))
-                            house.addLine(to: CGPoint(x: houseRect.midX, y: houseRect.minY - 12))
-                            house.addLine(to: CGPoint(x: houseRect.maxX + 4, y: houseRect.minY + 8))
-                            house.addLine(to: CGPoint(x: houseRect.maxX, y: houseRect.maxY))
-                            house.addLine(to: CGPoint(x: houseRect.minX, y: houseRect.maxY))
-                            house.closeSubpath()
-                            ctx.fill(house, with: .color(Color.black.opacity(0.42)))
-                            ctx.stroke(house, with: .color(Color.white.opacity(lit ? 0.14 : 0.07)), lineWidth: 0.75)
-
-                            let rect = CGRect(x: pos.x - 14, y: pos.y - 14, width: 28, height: 34)
-                            let pane = Path(roundedRect: rect, cornerRadius: 4)
-                            if lit {
-                                let glowRadius: CGFloat = 68
-                                let glowRect = CGRect(x: pos.x - glowRadius, y: pos.y - glowRadius, width: glowRadius * 2, height: glowRadius * 2)
-                                let grad = Gradient(stops: [
-                                    .init(color: gold.opacity(0.42), location: 0.0),
-                                    .init(color: gold.opacity(0.14), location: 0.45),
-                                    .init(color: .clear, location: 1.0),
-                                ])
-                                ctx.fill(
-                                    Path(ellipseIn: glowRect),
-                                    with: .radialGradient(grad, center: pos, startRadius: 4, endRadius: glowRadius)
-                                )
-                            }
-                            ctx.fill(pane, with: .color(lit ? gold.opacity(0.94) : Color.white.opacity(0.08)))
-                            ctx.stroke(pane, with: .color(lit ? warmWhite.opacity(0.90) : Color.white.opacity(0.18)), lineWidth: 1)
-                            // Mullion cross
-                            var cross = Path()
-                            cross.move(to: CGPoint(x: rect.midX, y: rect.minY))
-                            cross.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
-                            cross.move(to: CGPoint(x: rect.minX, y: rect.midY))
-                            cross.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-                            ctx.stroke(cross, with: .color(Color.black.opacity(lit ? 0.30 : 0.45)), lineWidth: 1)
-                        }
-                        // Whistle glide wave between the two windows
-                        var arc = Path()
-                        arc.move(to: CGPoint(x: size.width * 0.22, y: size.height * 0.56))
-                        arc.addCurve(
-                            to: CGPoint(x: size.width * 0.78, y: size.height * (0.34 - energy * 0.08)),
-                            control1: CGPoint(x: size.width * 0.40, y: size.height * 0.52),
-                            control2: CGPoint(x: size.width * 0.58, y: size.height * 0.28)
-                        )
-                        ctx.stroke(arc, with: .color(gold.opacity(0.22 + energy * 0.55)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
 
                     case "desk_bell", "ripple_pond":
-                        // Concentric acoustic ripples expanding cleanly to the stage edge
+                        // Tactile concentric acoustic shockwave rings + radial harmonic ticks
+                        let tickCount = 24
+                        for i in 0..<tickCount {
+                            let angle = (Double(i) / Double(tickCount)) * .pi * 2.0
+                            let innerR = 30.0 + energy * 8.0
+                            let amp = (i % 3 == 0 ? 10.0 : 5.0) + energy * 10.0
+                            var tick = Path()
+                            tick.move(to: CGPoint(x: center.x + cos(angle) * innerR, y: center.y + sin(angle) * innerR))
+                            tick.addLine(to: CGPoint(x: center.x + cos(angle) * (innerR + amp), y: center.y + sin(angle) * (innerR + amp)))
+                            ctx.stroke(tick, with: .color(accent.opacity(0.18 + progress * 0.28)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                        }
                         for ring in 1...4 {
-                            let baseR = CGFloat(ring) * 28.0 + CGFloat(energy) * 18.0
+                            let baseR = CGFloat(ring) * 26.0 + CGFloat(energy) * 16.0
                             let rect = CGRect(x: center.x - baseR, y: center.y - baseR, width: baseR * 2, height: baseR * 2)
-                            let opacity = max(0.06, (0.36 - Double(ring) * 0.07) + warmth * 0.16)
-                            ctx.stroke(Path(ellipseIn: rect), with: .color(gold.opacity(opacity)), lineWidth: ring == 1 ? 1.5 : 1.0)
+                            let opacity = max(0.08, (0.38 - Double(ring) * 0.07) + progress * 0.16)
+                            ctx.stroke(Path(ellipseIn: rect), with: .color(accent.opacity(opacity)), lineWidth: ring == 1 ? 1.8 : 1.0)
                         }
 
                     case "curtain_hush":
-                        // Soft studio lantern that dims into warm ember calm when hushed
-                        let r: CGFloat = 34 + CGFloat(1.0 - warmth) * 14
-                        let glow = CGRect(x: center.x - r * 1.6, y: center.y - r * 1.6, width: r * 3.2, height: r * 3.2)
-                        ctx.fill(Path(ellipseIn: glow), with: .color(gold.opacity(0.18 * (1.0 - warmth * 0.5))))
-                        let core = CGRect(x: center.x - r * 0.55, y: center.y - r * 0.55, width: r * 1.1, height: r * 1.1)
-                        ctx.stroke(Path(ellipseIn: core), with: .color(warmWhite.opacity(0.35 + warmth * 0.35)), lineWidth: 1.2)
+                        // Acoustic noise-floor wave that physically flattens into serene calm
+                        let amp = (1.0 - progress * 0.78) * (16.0 + energy * 16.0)
+                        var wave = Path()
+                        let steps = 48
+                        for i in 0...steps {
+                            let frac = Double(i) / Double(steps)
+                            let x = size.width * (0.10 + frac * 0.80)
+                            let env = sin(frac * .pi)
+                            let y = center.y + sin(frac * .pi * 6.0) * amp * env
+                            if i == 0 { wave.move(to: CGPoint(x: x, y: y)) }
+                            else { wave.addLine(to: CGPoint(x: x, y: y)) }
+                        }
+                        ctx.stroke(wave, with: .color(accent.opacity(0.55 + progress * 0.30)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
 
                     case "iris_halo":
-                        // Twin warm eye aperture rings
+                        // Twin precision eye gaze apertures
                         for dx in [-44.0, 44.0] {
                             let p = CGPoint(x: center.x + dx, y: center.y)
-                            let outer = CGRect(x: p.x - 24, y: p.y - 16, width: 48, height: 32)
-                            let inner = CGRect(x: p.x - 8, y: p.y - 8, width: 16, height: 16)
-                            ctx.stroke(Path(ellipseIn: outer), with: .color(warmWhite.opacity(0.32 + warmth * 0.45)), lineWidth: 1.25)
-                            ctx.fill(Path(ellipseIn: inner), with: .color(gold.opacity(0.28 + warmth * 0.58)))
+                            let outer = CGRect(x: p.x - 24, y: p.y - 15, width: 48, height: 30)
+                            let inner = CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)
+                            ctx.stroke(Path(ellipseIn: outer), with: .color(secondary.opacity(0.32 + progress * 0.35)), lineWidth: 1.4)
+                            ctx.fill(Path(ellipseIn: inner), with: .color(accent.opacity(0.35 + progress * 0.50)))
                         }
 
                     default:
-                        // Hand spark & compass beam: balanced kinetic arc
+                        // Hand spark & compass beam: tactile kinetic arc + horizon
                         for ring in 1...3 {
-                            let r = CGFloat(ring) * 32.0 + CGFloat(energy) * 12.0
+                            let r = CGFloat(ring) * 30.0 + CGFloat(energy) * 12.0
                             let rect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
-                            ctx.stroke(Path(ellipseIn: rect), with: .color(warmWhite.opacity(0.14 + warmth * 0.14)), lineWidth: 1)
+                            ctx.stroke(Path(ellipseIn: rect), with: .color(secondary.opacity(0.14 + progress * 0.14)), lineWidth: 1.1)
                         }
                         var horizon = Path()
-                        horizon.move(to: CGPoint(x: center.x - 86, y: center.y))
-                        horizon.addLine(to: CGPoint(x: center.x + 86, y: center.y))
-                        ctx.stroke(horizon, with: .color(gold.opacity(0.25 + warmth * 0.35)), lineWidth: 1)
+                        horizon.move(to: CGPoint(x: center.x - 90, y: center.y))
+                        horizon.addLine(to: CGPoint(x: center.x + 90, y: center.y))
+                        ctx.stroke(horizon, with: .color(accent.opacity(0.30 + progress * 0.38)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
                     }
                 }
 
-                // Crisp central symbol medallion
-                if scene != "window_lamp" && scene != "iris_halo" {
+                // Crisp central symbol medallion for non-ribbon scenes
+                if !scene.hasPrefix("pitch_ribbon") && scene != "window_lamp" && scene != "iris_halo" {
                     Image(systemName: symbol)
-                        .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(litCount >= targetCount ? Color(red: 0.96, green: 0.80, blue: 0.40) : Color(red: 0.95, green: 0.92, blue: 0.87).opacity(0.88))
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundStyle(litCount >= targetCount ? accent : secondary.opacity(0.85))
                         .position(x: cx, y: cy)
                 }
             }
             .animation(reduceMotion ? .none : .easeOut(duration: 0.22), value: litCount)
             .animation(reduceMotion ? .none : .easeOut(duration: 0.15), value: signalLevel)
+        }
+    }
+
+    /// Draws the tactile live acoustic pitch ribbon + frequency horizon + two physical rep lock marks.
+    private func drawPitchRibbon(
+        ctx: inout GraphicsContext,
+        size: CGSize,
+        scene: String,
+        accent: Color,
+        secondary: Color,
+        progress: Double,
+        energy: Double
+    ) {
+        let leftX = size.width * 0.08
+        let rightX = size.width * 0.92
+        let midY = size.height * 0.44
+
+        // 1. Subtle calibrated studio frequency grid ticks (gives scale & instrument feel)
+        let barCount = 31
+        for i in 0..<barCount {
+            let frac = Double(i) / Double(barCount - 1)
+            let x = leftX + (rightX - leftX) * frac
+            let centerWeight = sin(frac * .pi)
+            let curveY = pitchCurveY(scene: scene, t: frac, midY: midY, energy: energy)
+            let barHalfH = (6.0 + centerWeight * 18.0 * (0.45 + energy * 0.9)) * (i % 2 == 0 ? 1.0 : 0.62)
+            var bar = Path()
+            bar.move(to: CGPoint(x: x, y: curveY - barHalfH))
+            bar.addLine(to: CGPoint(x: x, y: curveY + barHalfH))
+            let barOpacity = (isDark ? 0.10 : 0.12) + centerWeight * (0.10 + energy * 0.18)
+            ctx.stroke(bar, with: .color(accent.opacity(barOpacity)), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+        }
+
+        // 2. Soft horizontal baseline reference hairline
+        var baseline = Path()
+        baseline.move(to: CGPoint(x: leftX, y: midY + 26))
+        baseline.addLine(to: CGPoint(x: rightX, y: midY + 26))
+        ctx.stroke(baseline, with: .color(secondary.opacity(isDark ? 0.12 : 0.14)), lineWidth: 0.75)
+
+        // 3. Soft translucent ribbon envelope band around the primary pitch glide
+        let samples = 64
+        var ribbonFill = Path()
+        var upperLine = Path()
+        var primaryLine = Path()
+        for i in 0...samples {
+            let t = Double(i) / Double(samples)
+            let x = leftX + (rightX - leftX) * t
+            let y = pitchCurveY(scene: scene, t: t, midY: midY, energy: energy)
+            let spread = sin(t * .pi) * (8.0 + energy * 11.0)
+            if i == 0 {
+                ribbonFill.move(to: CGPoint(x: x, y: y - spread))
+                upperLine.move(to: CGPoint(x: x, y: y - spread * 0.55))
+                primaryLine.move(to: CGPoint(x: x, y: y))
+            } else {
+                ribbonFill.addLine(to: CGPoint(x: x, y: y - spread))
+                upperLine.addLine(to: CGPoint(x: x, y: y - spread * 0.55))
+                primaryLine.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+        for i in stride(from: samples, through: 0, by: -1) {
+            let t = Double(i) / Double(samples)
+            let x = leftX + (rightX - leftX) * t
+            let y = pitchCurveY(scene: scene, t: t, midY: midY, energy: energy)
+            let spread = sin(t * .pi) * (8.0 + energy * 11.0)
+            ribbonFill.addLine(to: CGPoint(x: x, y: y + spread))
+        }
+        ribbonFill.closeSubpath()
+
+        ctx.fill(
+            ribbonFill,
+            with: .linearGradient(
+                Gradient(colors: [
+                    accent.opacity(0.04),
+                    accent.opacity((isDark ? 0.22 : 0.18) + progress * 0.14),
+                    accent.opacity(0.04),
+                ]),
+                startPoint: CGPoint(x: leftX, y: midY),
+                endPoint: CGPoint(x: rightX, y: midY)
+            )
+        )
+        ctx.stroke(upperLine, with: .color(accent.opacity(0.32 + energy * 0.24)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+        ctx.stroke(primaryLine, with: .color(accent.opacity(0.68 + progress * 0.28)), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+
+        // 4. Two physical tactile Rep Lock Nodes positioned cleanly on the pitch curve
+        let nodeFracs: [Double] = [0.36, 0.68]
+        for (idx, frac) in nodeFracs.enumerated() {
+            let nx = leftX + (rightX - leftX) * frac
+            let ny = pitchCurveY(scene: scene, t: frac, midY: midY, energy: energy)
+            let pos = CGPoint(x: nx, y: ny)
+            let locked = idx < litCount
+            let activeTarget = isListening && idx == litCount
+
+            if locked || activeTarget {
+                let glowR: CGFloat = locked ? 34 : 24
+                let glowRect = CGRect(x: nx - glowR, y: ny - glowR, width: glowR * 2, height: glowR * 2)
+                let grad = Gradient(stops: [
+                    .init(color: accent.opacity(locked ? (isDark ? 0.36 : 0.28) : 0.18), location: 0.0),
+                    .init(color: .clear, location: 1.0),
+                ])
+                ctx.fill(Path(ellipseIn: glowRect), with: .radialGradient(grad, center: pos, startRadius: 2, endRadius: glowR))
+            }
+
+            let nodeR: CGFloat = locked ? 11.5 : 8.5
+            let nodeRect = CGRect(x: nx - nodeR, y: ny - nodeR, width: nodeR * 2, height: nodeR * 2)
+            if locked {
+                ctx.fill(Path(ellipseIn: nodeRect), with: .color(accent))
+                // Crisp centered checkmark inside the locked studio rep node
+                var check = Path()
+                check.move(to: CGPoint(x: nx - 4.2, y: ny + 0.3))
+                check.addLine(to: CGPoint(x: nx - 1.1, y: ny + 3.4))
+                check.addLine(to: CGPoint(x: nx + 4.5, y: ny - 3.2))
+                ctx.stroke(
+                    check,
+                    with: .color(isDark ? Color(red: 0.10, green: 0.09, blue: 0.07) : Color.white),
+                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
+                )
+            } else {
+                let wellFill = isDark ? Color(red: 0.11, green: 0.10, blue: 0.09) : Color(red: 0.96, green: 0.94, blue: 0.90)
+                ctx.fill(Path(ellipseIn: nodeRect), with: .color(wellFill))
+                ctx.stroke(
+                    Path(ellipseIn: nodeRect),
+                    with: .color(activeTarget ? accent.opacity(0.90) : secondary.opacity(0.32)),
+                    lineWidth: activeTarget ? 1.8 : 1.25
+                )
+            }
+        }
+    }
+
+    private func pitchCurveY(scene: String, t: Double, midY: CGFloat, energy: Double) -> CGFloat {
+        let lift = CGFloat(24.0 + energy * 10.0)
+        switch scene {
+        case "pitch_ribbon_down":
+            let glide = -1.0 + 2.0 * (1.0 / (1.0 + exp(-6.0 * (t - 0.5))))
+            return midY + CGFloat(glide) * lift
+        case "pitch_ribbon_two":
+            let step = t < 0.48 ? 0.55 : -0.65
+            let pulse = sin(t * .pi * 4.0) * 0.15
+            return midY + CGFloat(step + pulse) * lift
+        case "pitch_ribbon_steady":
+            return midY + CGFloat(sin(t * .pi * 5.0) * 0.18) * lift
+        default:
+            // Upward-gliding whistle (pitch rises cleanly left -> right)
+            let glide = 1.0 - 2.0 * (1.0 / (1.0 + exp(-5.6 * (t - 0.5))))
+            return midY + CGFloat(glide) * lift
         }
     }
 }
