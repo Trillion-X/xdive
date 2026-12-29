@@ -575,6 +575,7 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
         true, // synthesize_only_tts=true so test stays silent
         None,
         None,
+        false,
         "live_duplex",
         |c| clauses.push(c.to_string()),
     );

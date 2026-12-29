@@ -108,6 +108,7 @@ pub fn execute_turn(
     synthesize_only_tts: bool,
     turn_event_id: Option<&str>,
     speaker: Option<&super::speaker_gate::Speaker>,
+    is_answered_live: bool,
     capture_mode: &str,
     mut on_clause: impl FnMut(&str),
 ) -> FastReplyOutcome {
@@ -118,12 +119,14 @@ pub fn execute_turn(
     let trimmed_user_text = decision.text.trim();
     let modality = if speaker.is_some() { "voice" } else { "text" };
     let (actors_woken, itself) = who_has_it(state, decision, capture_mode);
+    // One question gets one answer.
+    let itself = itself.filter(|_| !is_answered_live);
     let mut dispatched = Value::Null;
     if !trimmed_user_text.is_empty() {
-        if !actors_woken.is_empty() || itself.is_some() {
+        if !actors_woken.is_empty() || itself.is_some() || is_answered_live {
             let _ = state.update_speech_focus(&Map::from_iter([("utterance".to_string(), json!(decision.text)), ("actor".to_string(), json!("user"))]));
         }
-        let said = crate::said::Said { called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality, speaker, from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() };
+        let said = crate::said::Said { called_by_name: decision.called_by_name, room: &decision.room, text: &decision.text, modality, speaker, from: None, event_id: turn_event_id, for_all: false, wakes: true, answered: itself.is_some() || is_answered_live };
         let mut told = state.hand_over(&said, &actors_woken);
         dispatched = told["dispatched"].take();
     }

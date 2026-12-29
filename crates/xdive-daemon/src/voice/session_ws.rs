@@ -551,6 +551,7 @@ fn execute_queued_turn(
         eprintln!("[voice] turn={} action=trigger operation={operation}", job.turn_id);
         return;
     }
+    let is_answered_live = speaker.is_some() && a_live_voice_has_it(state, &job.capture_mode, peer_streams);
     if let Some(promoted) = job.promoted_speculative {
         deliver_promoted_speculative_turn(
             state,
@@ -559,6 +560,7 @@ fn execute_queued_turn(
             promoted,
             heard,
             speaker,
+            is_answered_live,
             job.turn_id,
             job.vad_end_ms,
             job.stt_ms,
@@ -582,6 +584,7 @@ fn execute_queued_turn(
             &job.text,
             heard,
             speaker,
+            is_answered_live,
             job.turn_id,
             job.vad_end_ms,
             job.stt_ms,
@@ -993,6 +996,12 @@ fn stop_all_peer_streams(
     g.values_mut()
         .filter_map(|s| s.stop_and_take(reason))
         .collect()
+}
+
+/// A live voice they talk with hears this and answers over its own connection. So nobody else has to, and nobody has missed it.
+fn a_live_voice_has_it(state: &DaemonState, mode: &str, streams: &PeerStreamsMap) -> bool {
+    state.capture_mode(mode)["route_only_to_live_stream_capable"] == true
+        && all_live_peer_transports(streams).iter().any(|live| live.is_connected() && live.descriptor().effective_dialect() != "local_cascade_inproc")
 }
 
 fn any_peer_stream_live(streams: &PeerStreamsMap) -> bool {
@@ -3949,6 +3958,7 @@ fn deliver_promoted_speculative_turn(
     // As in `run_routed_reply`.
     heard: Option<(&str, u64)>,
     speaker: Option<&Speaker>,
+    is_answered_live: bool,
     turn_id: u64,
     vad_end_ms: u64,
     stt_ms: f64,
@@ -4081,6 +4091,7 @@ fn deliver_promoted_speculative_turn(
                 &promoted.fallback_text,
                 heard,
                 speaker,
+                is_answered_live,
                 turn_id,
                 vad_end_ms,
                 stt_ms,
@@ -4109,6 +4120,7 @@ fn run_routed_reply(
     // What the app has not been told yet of it, and the utterance it belongs to.
     heard: Option<(&str, u64)>,
     speaker: Option<&Speaker>,
+    is_answered_live: bool,
     turn_id: u64,
     vad_end_ms: u64,
     stt_ms: f64,
@@ -4130,7 +4142,7 @@ fn run_routed_reply(
         let is_for_nobody = match decision.action.as_str() {
             "mute_mic" => false,
             "stay_quiet" => true,
-            _ => matches!(crate::voice::fast_reply::who_has_it(state, &decision, capture_mode), (who, None) if who.is_empty()),
+            _ => !is_answered_live && matches!(crate::voice::fast_reply::who_has_it(state, &decision, capture_mode), (who, None) if who.is_empty()),
         };
         emit_user_final_transcript(tx, session_id, started, if is_for_nobody { "" } else { words }, utterance_epoch, turn_id, turn_event_id, speaker);
     }
@@ -4275,6 +4287,7 @@ fn run_routed_reply(
         synthesize_only_tts,
         Some(turn_event_id),
         speaker,
+        is_answered_live,
         capture_mode,
         move |clause| {
             send_envelope(
@@ -4864,6 +4877,7 @@ mod tests {
                 phrase,
                 None,
                 None,
+                false,
                 1,
                 0,
                 0.0,
@@ -4915,6 +4929,7 @@ mod tests {
             phrase,
             None,
             None,
+            false,
             42,
             0,
             0.0,
@@ -5265,6 +5280,7 @@ mod tests {
             delivery,
             Some(("Check the localhost tab.", 7)),
             None,
+            false,
             77,
             100,
             12.0,
@@ -5320,6 +5336,7 @@ mod tests {
             err_delivery,
             None,
             None,
+            false,
             78,
             0,
             0.0,
@@ -5351,6 +5368,7 @@ mod tests {
             cancelled,
             Some(("Check the localhost tab.", 8)),
             None,
+            false,
             79,
             0,
             0.0,
@@ -6700,6 +6718,28 @@ mod tests {
         assert_eq!(told.last().unwrap()["error"], "Nobody got that. Say a name, or click somebody.");
         assert!(told.iter().all(|said| said["delivered"] == false), "{told:?}");
         assert!(talk.got(0).is_empty());
+    }
+
+    /// A live voice hears the person itself and answers over its own connection. So nobody else has to, and the person isn't told that nobody got it.
+    #[test]
+    fn what_a_live_voice_answers_was_not_missed() {
+        let mut talk = Talk::new("How late is it?");
+        talk.state.voice_runtime().configure_voice_stack(json!({ "voice_engine_id": "openai_realtime_gpt_live" }).as_object().unwrap(), None).unwrap();
+        talk.wants("live_duplex");
+        let mut desc = TransportCatalog::fallback_default().adapters.remove("cascaded_duplex").unwrap();
+        desc.wire_dialect = Some("openai_realtime_ws".into());
+        let live = Arc::new(realtime::LocalCascadeTransport::new(desc));
+        let _events = live.connect("", &[], Arc::new(EnvCredentialProvider), TurnCancelToken::new()).unwrap();
+        start_peer_stream(&talk.sess.peer_streams, DEFAULT_PEER_STREAM_KEY, live, TurnCancelToken::new());
+        let says_it = |talk: &mut Talk| {
+            talk.hears(1_000, LOUD);
+            talk.hears(3_000, 0.0);
+            let told = talk.hands_on(talk.is_over().pop().unwrap());
+            (told.iter().map(|said| said["error"].clone()).collect::<Vec<_>>(), talk.sent("live.transcript").pop().unwrap()["text"].clone())
+        };
+        assert_eq!(says_it(&mut talk), (vec![], json!("How late is it?")), "the live voice has it, and their words stay on the screen");
+        stop_all_peer_streams(&talk.sess.peer_streams, "test");
+        assert_eq!(says_it(&mut talk), (vec![json!("Nobody got that. No AI is here yet.")], json!("")), "now nobody has it, and they're told");
     }
 
     /// They talk to each other in the room, and the microphone is open.
