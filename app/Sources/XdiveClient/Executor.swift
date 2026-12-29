@@ -1033,7 +1033,7 @@ public final class Executor {
 
         if case .type = cmd, desktop == nil, !hasWindow(pid) { return fail(Self.noWindow) }
 
-        if desktop == nil, let p = cursor, planned.contains(where: { $0.kind == .mouseDown }), pageRests(pid, p) { return fail(Self.pageRests) }
+        if desktop == nil, let p = cursor, planned.contains(where: { $0.kind == .mouseDown }), pageRests(pid, p, aimed?.wid) { return fail(Self.pageRests) }
 
         // Fallback: events to the process; the real pointer stays put.
         let t = clock.now()
@@ -1056,8 +1056,11 @@ public final class Executor {
 
     /// A page of a browser like Chromium rests while its window isn't in view: it takes keys and what is pressed by name, and drops
     /// each click without a word (seen on macOS 15.7). Replaceable in tests.
-    var pageRests: (pid_t, CGPoint) -> Bool = { pid, point in
-        guard SecureFieldMask.saysPagesOnlyWhenAsked(NSRunningApplication(processIdentifier: pid)?.bundleURL), ScreenCapturer.windowsInView(pid: pid).isEmpty else { return false }
+    /// The number is the window the click is meant for, when that is known: another one of the app can be in view.
+    var pageRests: (pid_t, CGPoint, CGWindowID?) -> Bool = { pid, point, window in
+        guard SecureFieldMask.saysPagesOnlyWhenAsked(NSRunningApplication(processIdentifier: pid)?.bundleURL),
+              let window = window ?? liveBackgroundWindow(for: pid, at: point)?.wid, !ScreenCapturer.windowsInView(pid: pid).contains(where: { $0.id == window })
+        else { return false }
         var node = AXNode.application(pid: pid).elementOrDeepest(at: point)
         // Its own buttons around the page are native and do take it. What says nothing about itself is the page.
         for _ in 0..<40 {
@@ -1080,39 +1083,46 @@ public final class Executor {
     /// macOS says itself what is there, so no app has to be chosen for it, and none is named here. Replaceable in tests.
     var outsideWindows: (CGPoint) -> OutsideWindows? = { point in
         guard let hit = AXNode(AXUIElementCreateSystemWide()).element(at: point) else { return nil }
-        var node: AXNode? = hit
-        for _ in 0..<12 {
-            guard let n = node, n.role != "AXApplication" else { break }
-            if ["AXWindow", "AXSheet", "AXDrawer"].contains(n.role) { return nil }
-            node = n.parent
-        }
-        // Whatever doesn't lead up to its app hasn't said where it belongs.
-        guard node?.role == "AXApplication" else { return nil }
+        var way = [hit.role], node = hit.parent
+        while let n = node, way.last != "AXApplication", way.count < 14 { (way, node) = (way + [n.role], n.parent) }
+        guard isOutsideWindows(way) else { return nil }
         return OutsideWindows(pid: hit.pid, role: hit.role, summary: hit.summary) { hit.actions.contains($0) && hit.perform($0) }
+    }
+
+    /// `way`: the kinds of thing from what was hit up to its app. Only the Dock and menus count, all the way up. A dialog can stand
+    /// there without a window too, and what doesn't say what it is could be one: those are the person's.
+    static func isOutsideWindows(_ way: [String]) -> Bool {
+        guard way.last == "AXApplication", let first = way.first, ["AXDockItem", "AXMenuBarItem", "AXMenuItem"].contains(first) else { return false }
+        return way.dropLast().allSatisfy { ["AXDockItem", "AXList", "AXMenuBar", "AXMenuBarItem", "AXMenu", "AXMenuItem"].contains($0) }
     }
 
     /// Nil: something in a window is there, or nothing that can be pressed.
     private func pressOutsideWindows(_ point: CGPoint, _ button: MouseButton, planned: [OSEvent]) -> ExecOutcome? {
         guard desktop == nil, aimed == nil, let it = outsideWindows(point) else { return nil }
         // An AI that may only use one app gets nothing of the others.
-        if targetApp != nil, restrictClicksToTarget, targetPID(at: point) != it.pid { return nil }
+        if targetApp != nil, restrictClicksToTarget, keyTarget()?.pid != it.pid { return nil }
         // xDive's own menu can be opened. What is in it is the person's to press.
         if it.pid == ownPID, it.role != "AXMenuBarItem" { return nil }
         if isClosed(it.pid) { return ExecOutcome(ok: false, error: Self.keepsPasswords, via: "none", planned: planned, cursor: point) }
         let front = frontmostPID(), t = clock.now()
         guard it.perform(button == .right ? kAXShowMenuAction : kAXPressAction) else { return nil }
-        keepInFront(front)
+        if it.role == "AXDockItem" { keepInFront(front, personPause) }
         return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: it.summary, planned: planned, cursor: point)
     }
 
-    /// An app that such a press opens comes to the front by itself. The one the person has in front goes back there.
-    var keepInFront: (pid_t?) -> Void = { was in
+    /// An app that such a press opens comes to the front by itself, some only after seconds. The one the person has in front goes back
+    /// there, unless they did anything meanwhile: then it can be their own change. `pause`: seconds since they last did.
+    var keepInFront: (pid_t?, @escaping () -> Double) -> Void = { was, pause in
         guard let was, let app = NSRunningApplication(processIdentifier: was) else { return }
-        for _ in 0..<12 {
-            usleep(50_000)
-            guard let now = Apps.frontmost?.processIdentifier, now != was else { continue }
-            app.activate()
-            return
+        let start = Date()
+        DispatchQueue.global(qos: .userInitiated).async {
+            while -start.timeIntervalSinceNow < 5 {
+                usleep(50_000)
+                guard pause() > -start.timeIntervalSinceNow else { return }
+                guard let now = Apps.frontmost?.processIdentifier, now != was else { continue }
+                app.activate()
+                return
+            }
         }
     }
 

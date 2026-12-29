@@ -19,6 +19,27 @@ import XdiveCore
         #expect(PostError.nothingThere.description.hasPrefix("nothing was clicked"))
     }
 
+    /// Never a button of a dialog, also when that names no window, and nothing that doesn't say what it is.
+    @Test func onlyTheDockAndMenusAreOutsideWindows() {
+        for way in [["AXDockItem", "AXList", "AXApplication"], ["AXMenuBarItem", "AXMenuBar", "AXApplication"],
+                    ["AXMenuItem", "AXMenu", "AXMenuBarItem", "AXMenuBar", "AXApplication"]] { #expect(Executor.isOutsideWindows(way)) }
+        for way in [["AXButton", "AXDialog", "AXApplication"], ["AXButton", "AXPopover", "AXApplication"], ["AXButton", "AXApplication"],
+                    ["AXMenuItem", "AXMenu", "AXWindow", "AXApplication"], ["AXMenuItem", "", "AXApplication"], ["AXDockItem", "AXList"], []] {
+            #expect(!Executor.isOutsideWindows(way))
+        }
+    }
+
+    /// The first click closes the window it lands in: the second never goes to the one behind it.
+    @Test func aDoubleClickStaysInTheWindowOfItsFirst() throws {
+        let p = CGEventPoster()
+        var asked = 0
+        p.windowAt = { pid, _ in asked += 1; return .init(pid: pid, wid: CGWindowID(asked), bounds: CGRect(x: 0, y: 0, width: 90, height: 90)) }
+        for (kind, count) in [(OSEvent.Kind.mouseDown, 1), (.mouseUp, 1), (.mouseDown, 2), (.mouseUp, 2)] {
+            try p.post(OSEvent(kind, x: 50, y: 50, clickState: count), to: .process(getpid()))
+        }
+        #expect(asked == 1)
+    }
+
     @Test func aBarePlaceInAPageThatRestsIsNeverOk() {
         let poster = RecordingPoster(), e = Executor(mode: .background, targetApp: "com.apple.finder", poster: poster)
         (e.outsideWindows, e.preferAX) = ({ _ in nil }, false)
@@ -26,9 +47,9 @@ import XdiveCore
             e.background(.click(x: 5, y: 5, button: .left, count: 1), planned: [OSEvent(.mouseDown, x: 5, y: 5), OSEvent(.mouseUp, x: 5, y: 5)],
                          planHeld: HeldState(), cursor: CGPoint(x: 5, y: 5), selection: nil)
         }
-        e.pageRests = { _, _ in true }
+        e.pageRests = { _, _, _ in true }
         #expect(click().error == Executor.pageRests && poster.log.isEmpty)
-        e.pageRests = { _, _ in false }
+        e.pageRests = { _, _, _ in false }
         #expect(click().ok && poster.log.count == 2)
     }
 
@@ -39,7 +60,7 @@ import XdiveCore
             let e = Executor(mode: .background, poster: RecordingPoster(), clock: SessionClock())
             e.targetApp = target
             e.outsideWindows = { _ in .init(pid: pid, role: role) { done.append($0); return true } }
-            e.keepInFront = { _ in }
+            e.keepInFront = { _, _ in }
             let out = e.background(.click(x: 5, y: 5, button: button, count: 1), planned: [], planHeld: HeldState(), cursor: CGPoint(x: 5, y: 5), selection: nil)
             return (out, done)
         }

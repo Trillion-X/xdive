@@ -253,7 +253,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         if stopped { throw Self.stoppedError }
         queue.sync { coming = s }
-        try await s.startCapture()
+        do { try await s.startCapture() } catch {
+            queue.sync { if coming === s { coming = nil } }
+            throw error
+        }
         queue.async { [self] in
             switching = false
             // stop() raced the asynchronous start, or it ended before it began.
@@ -578,6 +581,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
                 try await s.updateContentFilter(filter)
                 try await s.updateConfiguration(self.configuration(for: move.area, full: move.full, isAlone: false))
             } catch {
+                // Half of it can have worked, so nobody knows any more what this stream shows. A new one begins.
+                self.queue.async {
+                    guard self.stream === s else { return }
+                    Self.end(s)
+                    self.letGo()
+                    self.beginAgain()
+                }
                 return done(nil)
             }
             done(move)
@@ -683,10 +693,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         // only frames captured after the switch (and of the new size) are
         // used, so no frame is masked or mapped with the other geometry.
         regionPending = true
+        let number = filterGeneration
         s.updateConfiguration(configuration(for: next, full: fullDisplay, isAlone: false)) { [weak self] error in
             guard let self else { return }
             let applied = mach_absolute_time()
             self.queue.async {
+                guard self.filterGeneration == number else { return }  // another stream runs by now
                 if error == nil {
                     self.display = next
                     self.regionSince = applied
@@ -845,10 +857,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         queue.async { [self] in
             guard stream === self.stream || stream === coming else { return }  // one that was replaced
             onError?("capture stopped: \(error.localizedDescription)")
-            guard live != nil else { return }
             // The person's own Stop in the menu bar holds until they connect again. After anything else, like a display that slept,
             // it begins again for whoever looks.
             if (error as NSError).domain == SCStreamErrorDomain, (error as NSError).code == SCStreamError.userStopped.rawValue { return stop() }
+            guard live != nil else { return }
             letGo()
             beginAgain()
         }
@@ -1098,11 +1110,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     static func mask(of window: CaptureSource.Window, element: @escaping (CaptureSource.Window) -> AXUIElement? = { its in
         ScreenCapturer.named(pid: its.pid).first { $0.id == its.id }?.node.element
     }) -> (mask: SecureFieldMask, isWhole: () -> Bool) {
-        let mask = SecureFieldMask(), isWhole = OSAllocatedUnfairLock(initialState: false)
+        let mask = SecureFieldMask(), isWhole = OSAllocatedUnfairLock(initialState: 0)  // looks in a row that left nothing out
         var nothingSince: [Int: Double] = [:]
         func scan(_ pid: pid_t, isAll: Bool) -> SecureFieldMask.Scan {
             guard let its = element(window) else {
-                isWhole.withLock { $0 = false }
+                isWhole.withLock { $0 = -1 }
                 return .init(fields: [], isPart: true, isCut: true)
             }
             let isMain = Thread.isMainThread, patience = isMain || isAll ? SecureFieldMask.messagingTimeout : 1
@@ -1112,11 +1124,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             ax.parts = { el, name in
                 if name == kAXWindowsAttribute { return (.success, [its]) }
                 let answer = parts(el, name)
+                // A window that doesn't say what is in it, and anything that failed to say it, hasn't been looked through.
+                if answer.0 != .success, CFEqual(el, its) || answer.0 == .failure { return (.cannotComplete, []) }
                 guard answer.0 == .noValue else {
                     nothingSince[SecureFieldMask.identity(el)] = nil
                     return answer
                 }
-                if CFEqual(el, its) { return (.cannotComplete, []) }  // a window with nothing at all in it hasn't said it yet
                 // A page that wakes up says at first that it has nothing. What still says so later is empty.
                 let id = SecureFieldMask.identity(el), t = now(), since = nothingSince[id] ?? t
                 nothingSince[id] = since
@@ -1131,13 +1144,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             // Nor of a browser that hasn't said yet what is on its page.
             let hidesPage = !showsPage && SecureFieldMask.saysPagesOnlyWhenAsked(NSRunningApplication(processIdentifier: pid)?.bundleURL)
             found.isCut = found.isCut || found.isPart || found.capped || hidesPage
-            isWhole.withLock { [isCut = found.isCut] in $0 = !isCut }
+            isWhole.withLock { [isCut = found.isCut] in $0 = isCut ? -1 : $0 + 1 }
             return found
         }
         mask.scan = { scan($0, isAll: false) }
         mask.scanAll = { scan($0, isAll: true) }
         mask.windows = { SecureFieldMask.window(window.id).map { [$0] } ?? [] }
-        return (mask, { isWhole.withLock { $0 } })
+        return (mask, { isWhole.withLock { $0 > 0 } })  // after one that failed two are needed: what the first found is only known by the second
     }
 
     /// The pure part of emit() for target-app capture: black out everything

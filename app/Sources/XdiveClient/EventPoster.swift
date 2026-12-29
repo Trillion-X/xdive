@@ -50,6 +50,8 @@ public final class CGEventPoster: EventPoster {
     var lastPoint: [PostTarget: CGPoint] = [:]
     /// Keys go to the window that was last pointed at.
     private var keyWindow: Executor.BackgroundWindow?
+    /// The one the button went down in gets the rest of it too: the drag, the release, the second click.
+    private var pressed: Executor.BackgroundWindow?
     private var downStrokes: [String: KeyStroke] = [:]
     private var eventNumber = 1
 
@@ -106,8 +108,11 @@ public final class CGEventPoster: EventPoster {
         case .sleep:
             if e.ms > 0 { usleep(useconds_t(e.ms) * 1000) }
         case .mouseMove, .mouseDown, .mouseUp, .mouseDrag:
-            let window = self.window(target, at: point)
-            if e.kind == .mouseDown, case .process = target, window?.bounds.contains(point) != true { throw PostError.nothingThere }
+            let goesOn = e.kind == .mouseUp || e.kind == .mouseDrag || e.kind == .mouseDown && e.clickState > 1
+            let same: Executor.BackgroundWindow? = if goesOn, case .process(let pid) = target, pressed?.pid == pid { pressed } else { nil }
+            let window = same ?? self.window(target, at: point)
+            if e.kind == .mouseDown { pressed = window }
+            if e.kind == .mouseDown, e.clickState <= 1, case .process = target, window?.bounds.contains(point) != true { throw PostError.nothingThere }
             guard let ev = window.flatMap({ mouse(e, at: point, in: $0) }) ?? mouse(e, at: point) else { throw PostError.createFailed(e.kind.rawValue) }
             deliver(ev, target, to: window, flags: e.flags)
             lastPoint[target] = point
