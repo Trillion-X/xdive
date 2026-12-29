@@ -195,6 +195,7 @@ import Testing
         let font = try #require(NSFont(name: "CalSans-Regular", size: cue.size * stage.unit)), words = (cue.say as NSString).size(withAttributes: [.font: font])
         #expect(ShowType.isHere && cue.far * stage.unit < inside - 20 * stage.unit)
         #expect(hypot(words.width / 2, cue.up * stage.unit + words.height / 2) < inside - 10 * stage.unit)
+        #expect(cue.far * stage.unit < cue.up * stage.unit - words.height / 2, "no circle runs through the words")
     }
 
     @Test @MainActor func `where to click is drawn, and only after a while`() throws {
