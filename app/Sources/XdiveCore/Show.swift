@@ -918,11 +918,12 @@ public extension Show {
                     let swingSide = (Double(idx) - 1.0) * 165.0 * Double(unit)
                     let ctrl1 = CGPoint(x: skyHole.x + swingSide, y: skyHole.y + 140 * unit)
                     let ctrl2 = CGPoint(x: ringTip.x + swingSide * 0.45, y: ringTip.y - 70 * unit)
+                    // Four weights of a cubic curve, one by one: as one expression it takes Swift's compiler too long.
                     let u = 1 - ease
-                    tip = CGPoint(
-                        x: skyHole.x * u * u * u + ctrl1.x * 3 * u * u * ease + ctrl2.x * 3 * u * ease * ease + ringTip.x * ease * ease * ease,
-                        y: skyHole.y * u * u * u + ctrl1.y * 3 * u * u * ease + ctrl2.y * 3 * u * ease * ease + ringTip.y * ease * ease * ease
-                    )
+                    let first = u * u * u, second = 3 * u * u * ease, third = 3 * u * ease * ease, last = ease * ease * ease
+                    let x: Double = skyHole.x * first + ctrl1.x * second + ctrl2.x * third + ringTip.x * last
+                    let y: Double = skyHole.y * first + ctrl1.y * second + ctrl2.y * third + ringTip.y * last
+                    tip = CGPoint(x: x, y: y)
                 } else {
                     tip = ringTip
                 }
