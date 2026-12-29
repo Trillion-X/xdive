@@ -761,6 +761,8 @@ pub struct VoiceRuntime {
     speaking: Arc<speaks_with::Now>,
     /// Who couldn't hear at the last try.
     hearing: Arc<hears_with::Now>,
+    /// Counts up with every turn that is answered and every stop. An answer to an older one is out of date.
+    turns: AtomicU64,
     ai_interruption_mode: RwLock<AiInterruptionModePolicy>,
     voice_stack_gen: AtomicU64,
     silero: OnceLock<Arc<SileroVadModel>>,
@@ -828,6 +830,7 @@ impl VoiceRuntime {
             tts_echo,
             speaking: Arc::default(),
             hearing: Arc::default(),
+            turns: AtomicU64::new(0),
             ai_interruption_mode: RwLock::new(initial_mode),
             voice_stack_gen: AtomicU64::new(crate::state::now_epoch_ms().max(1) as u64),
             silero: OnceLock::new(),
@@ -936,8 +939,13 @@ impl VoiceRuntime {
 
     /// Nobody goes on: neither an answer that is still on its way nor the line that is said now.
     pub fn be_quiet(&self) {
-        fast_reply::cancel_active_voice_turns();
+        self.cancel_active_voice_turns();
         self.stop_speaking();
+    }
+
+    /// Whatever is answered now is out of date: no later step of it is taken.
+    pub(crate) fn cancel_active_voice_turns(&self) -> u64 {
+        self.turns.fetch_add(1, Ordering::AcqRel) + 1
     }
 
     pub fn turn_profile(&self) -> TurnReleaseProfile {

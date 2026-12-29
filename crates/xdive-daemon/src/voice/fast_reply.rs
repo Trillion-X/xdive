@@ -10,14 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-static ACTIVE_VOICE_GEN: AtomicU64 = AtomicU64::new(1);
 pub(super) static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// Whatever is answered now is out of date: no later step of it is taken.
-pub fn cancel_active_voice_turns() -> u64 {
-    ACTIVE_VOICE_GEN.fetch_add(1, Ordering::AcqRel) + 1
-}
 
 /// Default path for pure voice I/O configuration (`~/.xdive/voice-config.json`).
 pub fn default_coordinator_config_path() -> std::path::PathBuf {
@@ -117,7 +111,7 @@ pub fn execute_turn(
     mut on_clause: impl FnMut(&str),
 ) -> FastReplyOutcome {
     // Supersede any older in-flight voice turn so turns NEVER stack up or talk over each other!
-    let my_gen = cancel_active_voice_turns();
+    let my_gen = state.voice_runtime().cancel_active_voice_turns();
     cancel_flag.store(false, Ordering::Release);
 
     let trimmed_user_text = decision.text.trim();
@@ -138,7 +132,7 @@ pub fn execute_turn(
         speaks_with_it.and_then(|told| told["actor_id"].as_str()).map_or((None, None, None), |who| resolve_local_cascade_peer(state, who));
 
     let engine_entry = if speaks_with_it.is_some() { own_voice(state, &state.capture_mode(capture_mode), preferred_adapter_id.as_deref()) } else { itself };
-    let current = || !cancel_flag.load(Ordering::Acquire) && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen;
+    let current = || !cancel_flag.load(Ordering::Acquire) && state.voice_runtime().turns.load(Ordering::Acquire) == my_gen;
     if let Some(entry) = engine_entry.filter(|_| current()) {
         let voice = state.voice_runtime();
         let speak = |words: &str| {

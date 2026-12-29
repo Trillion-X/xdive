@@ -1921,7 +1921,7 @@ fn handle_binary_frame(
                     eprintln!("[voice] barge_in_check louder_ms={louder_ms} silenced_by=somebody");
                     cancel_active_interjection(&sess.active_interjection_cancel, "voice_barge_in");
                     turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
-                    crate::voice::fast_reply::cancel_active_voice_turns();
+                    state.voice_runtime().cancel_active_voice_turns();
                     tts_playing.store(false, Ordering::Release);
                     audio_cap.accept_barge_in();
                     state.voice_runtime().be_quiet();
