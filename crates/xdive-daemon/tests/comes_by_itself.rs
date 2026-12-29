@@ -424,12 +424,14 @@ fn every_ai_speaks_in_its_own_voice_or_in_the_one_the_person_chose() {
     assert!(one["voice"].is_string() && two["voice"].is_string() && one["voice"] != two["voice"], "{one} {two}");
     assert_eq!([json!(say("one", None)), json!(say("two", None))], [one["voice"].clone(), two["voice"].clone()]);
     // An AI may ask for another one, but never for another than the person chose.
-    assert_eq!(say("one", Some("custom")), "custom");
-    let chosen = service.ask(json!({ "op": "actor_rename", "actor_id": "one", "voice": "bm_george" }));
+    assert_eq!([say("one", Some("af_heart")), say("one", Some("am_adam"))], ["af_heart", "am_adam"]);
+    assert_eq!(json!(say("one", Some("custom"))), one["voice"], "nobody has that voice");
+    let voice = if two["voice"] == "bm_george" { "am_adam" } else { "bm_george" };
+    let chosen = service.ask(json!({ "op": "actor_rename", "actor_id": "one", "voice": voice }));
     let identity = &chosen["value"]["identity"];
-    assert_eq!((&chosen["value"]["ok"], &identity["voice_id"], &identity["call_name"]), (&json!(true), &json!("bm_george"), &one["name"]), "{chosen}");
-    assert_eq!([say("one", None), say("one", Some("custom"))], ["bm_george", "bm_george"]);
-    assert_eq!(service.row("one")["voice"], "bm_george");
+    assert_eq!((&chosen["value"]["ok"], &identity["voice_id"], &identity["call_name"]), (&json!(true), &json!(voice), &one["name"]), "{chosen}");
+    assert_eq!([say("one", None), say("one", Some("af_heart"))], [voice, voice]);
+    assert_eq!(service.row("one")["voice"], voice);
     assert_eq!(json!(say("two", None)), two["voice"]);
     assert_eq!(service.ask(json!({ "op": "actor_rename", "voice": "bm_george" })), json!({ "error": "peer id is required" }));
 }

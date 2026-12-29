@@ -2,7 +2,7 @@
 //!
 //! Single source of truth for peer call-names, cross-harness alias graphs
 //! (`t3:<tid>` <-> `agy:<cid>` <-> `claude:<sid>` <-> `codex:<tid>` <-> `session:<uuid>`),
-//! voice-sex parity, immutable user renames (`name_locked = 1`), and persisted spawned peers.
+//! the voice each has with each engine that speaks, immutable user renames (`name_locked = 1`), and persisted spawned peers.
 //! Uses zero extra Cargo dependencies by linking directly against system `libsqlite3`.
 
 use serde::{Deserialize, Serialize};
@@ -323,8 +323,6 @@ pub struct PeerIdentity {
     pub name_source: String,
     pub name_locked: bool,
     pub sex: Option<String>,
-    pub voice_id: String,
-    pub voice_locked: bool,
     pub avatar_seed: String,
     pub provider: Option<String>,
     pub last_session_title: Option<String>,
@@ -335,11 +333,11 @@ pub struct PeerIdentity {
     pub last_seen_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct VoiceChoice {
+/// The voice an AI has with one engine, and whether the person chose it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItsVoice {
     pub id: String,
-    #[serde(default)]
-    pub sex: Option<String>,
+    pub by_person: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -357,7 +355,6 @@ pub struct ResolveIdentityReq {
     pub explicit_name: Option<String>,
     pub session_title: Option<String>,
     pub favorites: Vec<FavoriteName>,
-    pub voices: Vec<VoiceChoice>,
     pub live_keys: Vec<String>,
     /// What the people here are called. No AI gets the first name of one of them.
     pub people: Vec<String>,
@@ -508,38 +505,22 @@ fn made_up_name(key: &str, free_since: impl Fn(&str) -> Option<i64>) -> String {
     }
 }
 
-pub fn pick_voice_sex_first(
-    voices: &[VoiceChoice],
-    live_counts: &HashMap<String, usize>,
-    total_counts: &HashMap<String, usize>,
-    preferred_sex: Option<&str>,
-    key: &str,
-) -> String {
-    if voices.is_empty() {
-        return String::new();
-    }
-    let n = voices.len();
-    let start_offset = (fnv1a_64(key.as_bytes()) as usize) % n;
-    let pref = preferred_sex.map(|s| s.trim().to_ascii_lowercase());
-
-    let mut best_idx = 0usize;
-    let mut best_rank: Option<(usize, usize, usize, usize)> = None;
-    for (idx, voice) in voices.iter().enumerate() {
-        let sex_mismatch = match (pref.as_deref(), voice.sex.as_deref()) {
-            (Some(ps), Some(vs)) if !ps.is_empty() && ps.eq_ignore_ascii_case(vs) => 0usize,
-            (Some(ps), _) if !ps.is_empty() => 1usize,
-            _ => 0usize,
+/// The voice of these that is closest to who an AI is: first its sex, then one that nobody `here` has, then its language, then the
+/// one the fewest have. What is still equal is decided by its key, so it's the same every time.
+fn closest_voice<'a>(offered: &'a [Value], sex: Option<&str>, language: Option<&str>, here: &HashMap<&str, usize>, used: &HashMap<String, usize>, key: &str) -> Option<&'a str> {
+    let start = fnv1a_64(key.as_bytes()) as usize % offered.len().max(1);
+    let far = |(at, voice): &(usize, &'a Value)| {
+        let id = voice["id"].as_str().unwrap_or_default();
+        let other_sex = match (sex, voice["sex"].as_str()) {
+            (Some(its), Some(is)) => if its.eq_ignore_ascii_case(is) { 0 } else { 2 },
+            (Some(_), None) => 1,
+            (None, _) => 0,
         };
-        let lc = *live_counts.get(&voice.id).unwrap_or(&0);
-        let tc = *total_counts.get(&voice.id).unwrap_or(&0);
-        let tie = (idx + n - start_offset) % n;
-        let rank = (sex_mismatch, lc, tc, tie);
-        if best_rank.map(|br| rank < br).unwrap_or(true) {
-            best_rank = Some(rank);
-            best_idx = idx;
-        }
-    }
-    voices[best_idx].id.clone()
+        let in_common = language.zip(voice["language"].as_str()).map_or(0, |(its, is)| crate::voice::traits::in_common(its, is));
+        let of = |counts: Option<&usize>| counts.copied().unwrap_or(0);
+        (other_sex, of(here.get(id)), std::cmp::Reverse(in_common), of(used.get(id)), (at + offered.len() - start) % offered.len())
+    };
+    offered.iter().enumerate().min_by_key(far)?.1["id"].as_str()
 }
 
 // ---------------------------------------------------------------------------
@@ -589,6 +570,23 @@ CREATE TABLE IF NOT EXISTS peer_identity_characters (
     chosen_at_ms       INTEGER NOT NULL
 );
 
+-- The voice each AI has with each engine that speaks: its own, and beside it the one the person chose. An older xdive had one voice
+-- for all of them, in `peer_identities`. Those stand here with the engine '', and belong to whoever offers them.
+CREATE TABLE IF NOT EXISTS peer_voices (
+    canonical_key      TEXT NOT NULL REFERENCES peer_identities(canonical_key) ON DELETE CASCADE ON UPDATE CASCADE,
+    engine             TEXT NOT NULL,
+    by_person          INTEGER NOT NULL,
+    voice_id           TEXT NOT NULL,
+    since_ms           INTEGER NOT NULL,
+    PRIMARY KEY (canonical_key, engine, by_person)
+);
+
+-- What each engine said last about its voices.
+CREATE TABLE IF NOT EXISTS engine_voices (
+    engine             TEXT PRIMARY KEY,
+    voices_json        TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS spawned_peers_store (
     peer_id            TEXT PRIMARY KEY,
     payload_json       TEXT NOT NULL,
@@ -612,6 +610,9 @@ CREATE INDEX IF NOT EXISTS idx_peer_aliases_canonical
 const ITS_CHARACTERS: &str = "FROM peer_identity_characters WHERE (canonical_key = ?1 OR canonical_key IN \
     (SELECT alias_key FROM peer_identity_aliases WHERE canonical_key = ?1))";
 
+const VOICES_FROM_BEFORE: &str = "INSERT OR IGNORE INTO peer_voices (canonical_key, engine, by_person, voice_id, since_ms) \
+    SELECT canonical_key, '', voice_locked, voice_id, 0 FROM peer_identities WHERE voice_id <> ''";
+
 impl IdentityStore {
     pub fn open(data_dir: &Path) -> Result<Self, String> {
         let _ = fs::create_dir_all(data_dir);
@@ -628,6 +629,7 @@ impl IdentityStore {
         if legacy_seats.is_file() {
             let _ = store.migrate_legacy_seats_if_empty(&legacy_seats);
         }
+        store.conn.lock().map_err(|_| "identity db mutex poisoned")?.exec_batch(VOICES_FROM_BEFORE)?;
         Ok(store)
     }
 
@@ -751,8 +753,8 @@ impl IdentityStore {
 
     fn read_identity_locked(conn: &SqliteConn, canonical_key: &str) -> Result<Option<PeerIdentity>, String> {
         let stmt = conn.prepare(
-            "SELECT canonical_key, call_name, name_source, name_locked, sex, voice_id, \
-                    voice_locked, avatar_seed, provider, last_session_title, ephemeral_role, \
+            "SELECT canonical_key, call_name, name_source, name_locked, sex, avatar_seed, \
+                    provider, last_session_title, ephemeral_role, \
                     room_id, pinned, created_at_ms, last_seen_at_ms \
              FROM peer_identities WHERE canonical_key = ?1",
         )?;
@@ -766,16 +768,14 @@ impl IdentityStore {
             name_source: stmt.col_text(2),
             name_locked: stmt.col_i64(3) != 0,
             sex: stmt.col_opt_text(4),
-            voice_id: stmt.col_text(5),
-            voice_locked: stmt.col_i64(6) != 0,
-            avatar_seed: stmt.col_text(7),
-            provider: stmt.col_opt_text(8),
-            last_session_title: stmt.col_opt_text(9),
-            ephemeral_role: stmt.col_opt_text(10),
-            room_id: stmt.col_text(11),
-            pinned: stmt.col_i64(12) != 0,
-            created_at_ms: stmt.col_i64(13),
-            last_seen_at_ms: stmt.col_i64(14),
+            avatar_seed: stmt.col_text(5),
+            provider: stmt.col_opt_text(6),
+            last_session_title: stmt.col_opt_text(7),
+            ephemeral_role: stmt.col_opt_text(8),
+            room_id: stmt.col_text(9),
+            pinned: stmt.col_i64(10) != 0,
+            created_at_ms: stmt.col_i64(11),
+            last_seen_at_ms: stmt.col_i64(12),
         }))
     }
 
@@ -881,26 +881,29 @@ impl IdentityStore {
         if who.name_source == "user_renamed" { 2 } else { i32::from(who.name_locked) }
     }
 
-    /// When two turn out to be one, what the person chose for `from` goes along to `to`: the name, the voice and the pin.
+    /// When two turn out to be one, what the person chose for `from` goes along to `to`: the name, its voices and the pin.
     /// `newer` says that it was chosen later.
     fn carry_over(conn: &SqliteConn, from: &PeerIdentity, to: &PeerIdentity, newer: bool) -> Result<(), String> {
         let (theirs, own) = (Self::weight_of_name(from), Self::weight_of_name(to));
         let name = if theirs > own || (newer && theirs == own && theirs > 0) { from } else { to };
-        let voice = if from.voice_locked && (newer || !to.voice_locked) { from } else { to };
+        for (by_person, or) in [(1, if newer { "REPLACE" } else { "IGNORE" }), (0, "IGNORE")] {
+            let stmt = conn.prepare(&format!("UPDATE OR {or} peer_voices SET canonical_key = ?1 WHERE canonical_key = ?2 AND by_person = {by_person}"))?;
+            stmt.bind_text(1, &to.canonical_key)?;
+            stmt.bind_text(2, &from.canonical_key)?;
+            stmt.step()?;
+        }
         let stmt = conn.prepare(
-            "UPDATE peer_identities SET call_name = ?1, name_source = ?2, name_locked = ?3, sex = ?4, voice_id = ?5, voice_locked = ?6, \
-             pinned = ?7, last_session_title = ?8, last_seen_at_ms = ?9 WHERE canonical_key = ?10",
+            "UPDATE peer_identities SET call_name = ?1, name_source = ?2, name_locked = ?3, sex = ?4, \
+             pinned = ?5, last_session_title = ?6, last_seen_at_ms = ?7 WHERE canonical_key = ?8",
         )?;
         stmt.bind_text(1, &name.call_name)?;
         stmt.bind_text(2, &name.name_source)?;
         stmt.bind_i64(3, i64::from(name.name_locked))?;
         stmt.bind_opt_text(4, name.sex.as_deref())?;
-        stmt.bind_text(5, &voice.voice_id)?;
-        stmt.bind_i64(6, i64::from(voice.voice_locked))?;
-        stmt.bind_i64(7, i64::from(from.pinned || to.pinned))?;
-        stmt.bind_opt_text(8, to.last_session_title.as_deref().or(from.last_session_title.as_deref()))?;
-        stmt.bind_i64(9, from.last_seen_at_ms.max(to.last_seen_at_ms))?;
-        stmt.bind_text(10, &to.canonical_key)?;
+        stmt.bind_i64(5, i64::from(from.pinned || to.pinned))?;
+        stmt.bind_opt_text(6, to.last_session_title.as_deref().or(from.last_session_title.as_deref()))?;
+        stmt.bind_i64(7, from.last_seen_at_ms.max(to.last_seen_at_ms))?;
+        stmt.bind_text(8, &to.canonical_key)?;
         stmt.step().map(drop)
     }
 
@@ -1062,7 +1065,12 @@ impl IdentityStore {
             };
             // It was here before, so it is who it was then. What was chosen for it in its seat was meant for it. A seat that
             // nobody touched keeps its name for the next one.
-            if !(was.name_locked || was.voice_locked || was.pinned) {
+            let has_a_choice = {
+                let stmt = conn.prepare("SELECT 1 FROM peer_voices WHERE canonical_key = ?1 AND by_person = 1")?;
+                stmt.bind_text(1, seat)?;
+                stmt.step()?
+            };
+            if !(was.name_locked || has_a_choice || was.pinned) {
                 return Ok(());
             }
             Self::carry_over(&conn, &was, &is, true)?;
@@ -1110,31 +1118,154 @@ impl IdentityStore {
         Ok((made_up_name(key, free_since), None, "phonetic"))
     }
 
-    fn voice_usage_counts_locked(
-        conn: &SqliteConn,
-        live_keys: &[String],
-    ) -> Result<(HashMap<String, usize>, HashMap<String, usize>), String> {
-        let mut live_canonical: HashSet<String> = HashSet::new();
-        for lk in live_keys {
-            if let Some(ck) = Self::resolve_key_locked(conn, lk)? {
-                live_canonical.insert(ck);
-            }
-        }
-        let mut live_counts: HashMap<String, usize> = HashMap::new();
-        let mut total_counts: HashMap<String, usize> = HashMap::new();
-        let stmt = conn.prepare("SELECT canonical_key, voice_id FROM peer_identities")?;
+    /// What an engine said last about its voices. With `''` what all of them said.
+    fn voices_said_locked(conn: &SqliteConn, engine: &str) -> Result<Vec<Value>, String> {
+        let stmt = conn.prepare("SELECT voices_json FROM engine_voices WHERE engine = ?1 OR ?1 = '' ORDER BY engine")?;
+        stmt.bind_text(1, engine)?;
+        let mut voices = Vec::new();
         while stmt.step()? {
-            let ck = stmt.col_text(0);
-            let vid = stmt.col_text(1);
-            if vid.is_empty() {
-                continue;
-            }
-            *total_counts.entry(vid.clone()).or_insert(0) += 1;
-            if live_canonical.contains(&ck) {
-                *live_counts.entry(vid).or_insert(0) += 1;
+            voices.extend(serde_json::from_str::<Vec<Value>>(&stmt.col_text(0)).unwrap_or_default());
+        }
+        Ok(voices)
+    }
+
+    pub fn voices_said(&self, engine: &str) -> Vec<Value> {
+        self.conn.lock().ok().and_then(|conn| Self::voices_said_locked(&conn, engine).ok()).unwrap_or_default()
+    }
+
+    pub fn keep_voices_said(&self, engine: &str, voices: &[Value]) {
+        let Ok(conn) = self.conn.lock() else { return };
+        if Self::voices_said_locked(&conn, engine).is_ok_and(|before| before == voices) {
+            return;
+        }
+        let kept = conn.prepare("INSERT OR REPLACE INTO engine_voices (engine, voices_json) VALUES (?1, ?2)").and_then(|stmt| {
+            stmt.bind_text(1, engine)?;
+            stmt.bind_text(2, &json!(voices).to_string())?;
+            stmt.step().map(drop)
+        });
+        if let Err(problem) = kept {
+            eprintln!("xdive-daemon: the voices of {engine} are not kept: {problem}");
+        }
+    }
+
+    fn keep_voice_locked(conn: &SqliteConn, key: &str, engine: &str, voice: &str, by_person: bool) -> Result<(), String> {
+        let stmt = conn.prepare("INSERT OR REPLACE INTO peer_voices (canonical_key, engine, by_person, voice_id, since_ms) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        stmt.bind_text(1, key)?;
+        stmt.bind_text(2, engine)?;
+        stmt.bind_i64(3, i64::from(by_person))?;
+        stmt.bind_text(4, voice)?;
+        stmt.bind_i64(5, now_epoch_ms())?;
+        stmt.step().map(drop)
+    }
+
+    /// The person chose a voice for an AI. It holds with this engine.
+    pub fn choose_voice(&self, id_or_alias: &str, engine: &str, voice: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let key = Self::resolve_key_locked(&conn, id_or_alias)?.ok_or("nobody has that id")?;
+        Self::keep_voice_locked(&conn, &key, engine, voice, true)
+    }
+
+    /// The voice it has with an engine, if that offers it: the person's choice before its own. Without a list any one counts.
+    fn voice_it_has(conn: &SqliteConn, key: &str, engine: &str, offered: &[Value]) -> Result<Option<ItsVoice>, String> {
+        let stmt = conn.prepare("SELECT voice_id, by_person FROM peer_voices WHERE canonical_key = ?1 AND engine IN (?2, '') ORDER BY by_person DESC, engine DESC")?;
+        stmt.bind_text(1, key)?;
+        stmt.bind_text(2, engine)?;
+        while stmt.step()? {
+            let voice = stmt.col_text(0);
+            if let Some(id) = if offered.is_empty() { Some(voice) } else { crate::voice::speaks_with::named(&voice, offered) } {
+                return Ok(Some(ItsVoice { id, by_person: stmt.col_i64(1) != 0 }));
             }
         }
-        Ok((live_counts, total_counts))
+        Ok(None)
+    }
+
+    /// The sex and the language that a new voice for it should have: of the voice the person chose, then of its name, then of any voice it has.
+    fn sounds_like(conn: &SqliteConn, key: &str) -> Result<(Option<String>, Option<String>), String> {
+        let mut has = Vec::new();
+        let stmt = conn.prepare("SELECT voice_id, by_person, engine FROM peer_voices WHERE canonical_key = ?1 ORDER BY by_person DESC, since_ms DESC, engine")?;
+        stmt.bind_text(1, key)?;
+        while stmt.step()? {
+            let id = json!(stmt.col_text(0));
+            let voice = Self::voices_said_locked(conn, &stmt.col_text(2))?.into_iter().find(|voice| voice["id"] == id).unwrap_or(id);
+            let sex = voice["sex"].as_str().or(crate::voice::traits::sex(&voice)).map(String::from);
+            has.push((stmt.col_i64(1) != 0, sex, voice["language"].as_str().map(String::from)));
+        }
+        let chosen = has.iter().filter(|(by_person, ..)| *by_person).find_map(|(_, sex, _)| sex.clone());
+        let by_name = || Self::read_identity_locked(conn, key).ok().flatten()?.sex;
+        let sex = chosen.or_else(by_name).or_else(|| has.iter().find_map(|(_, sex, _)| sex.clone()));
+        Ok((sex, has.into_iter().find_map(|(.., language)| language)))
+    }
+
+    /// The one place where it's decided in which voice an AI speaks: each of `who` with this engine, which offers these voices.
+    /// Its voice is chosen once and stays. `here` are those who are connected now, whoever came first first: no two of them have the
+    /// same voice while another one that fits is free. Then the one that came later gets that one and keeps it, but never one
+    /// for whom the person chose.
+    pub fn voices_with(&self, engine: &str, offered: &[Value], here: &[String], who: &[String]) -> Result<HashMap<String, ItsVoice>, String> {
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let mut all: Vec<(String, Option<ItsVoice>)> = Vec::new();
+        let mut keys: HashMap<&str, usize> = HashMap::new();
+        let mut are_here = 0;
+        for (n, name) in here.iter().chain(who).enumerate() {
+            if let Some(key) = Self::resolve_key_locked(&conn, name)? {
+                let known = all.iter().position(|(known, _)| *known == key);
+                if known.is_none() {
+                    let voice = Self::voice_it_has(&conn, &key, engine, offered)?;
+                    all.push((key, voice));
+                }
+                keys.insert(name, known.unwrap_or(all.len() - 1));
+            }
+            if n < here.len() {
+                are_here = all.len();
+            }
+        }
+        // Nobody can choose from a list that nobody knows.
+        let mut order: Vec<usize> = if offered.is_empty() { Vec::new() } else { (0..all.len()).collect() };
+        order.sort_by_key(|&one| (one >= are_here, !all[one].1.as_ref().is_some_and(|voice| voice.by_person)));
+        let mut taken: HashSet<String> = HashSet::new();
+        let mut used: Option<HashMap<String, usize>> = None;
+        for one in order {
+            let is_here = one < are_here;
+            let is_shared = is_here && all[one].1.as_ref().is_some_and(|voice| !voice.by_person && taken.contains(&voice.id));
+            if is_shared || all[one].1.is_none() {
+                let key = &all[one].0;
+                let used = match &mut used {
+                    Some(used) => used,
+                    None => used.insert(Self::how_many_have(&conn, engine)?),
+                };
+                let mut others: HashMap<&str, usize> = HashMap::new();
+                for voice in (0..are_here).filter(|other| *other != one).filter_map(|other| all[other].1.as_ref()) {
+                    *others.entry(&voice.id).or_default() += 1;
+                }
+                let (sex, language) = Self::sounds_like(&conn, key)?;
+                let closest = closest_voice(offered, sex.as_deref(), language.as_deref(), &others, used, key);
+                if let Some(id) = closest.filter(|id| !is_shared || !others.contains_key(id)).map(String::from) {
+                    Self::keep_voice_locked(&conn, key, engine, &id, false)?;
+                    if let Some(before) = all[one].1.take() {
+                        used.entry(before.id).and_modify(|n| *n = n.saturating_sub(1));
+                    }
+                    *used.entry(id.clone()).or_default() += 1;
+                    all[one].1 = Some(ItsVoice { id, by_person: false });
+                }
+            }
+            if let (true, Some(voice)) = (is_here, &all[one].1) {
+                taken.insert(voice.id.clone());
+            }
+        }
+        Ok(who.iter().filter_map(|name| Some((name.clone(), all[*keys.get(name.as_str())?].1.clone()?))).collect())
+    }
+
+    /// How many AIs have each voice of an engine.
+    fn how_many_have(conn: &SqliteConn, engine: &str) -> Result<HashMap<String, usize>, String> {
+        let stmt = conn.prepare(
+            "SELECT voice_id, COUNT(*) FROM peer_voices AS one WHERE engine = ?1 OR (engine = '' AND NOT EXISTS \
+             (SELECT 1 FROM peer_voices WHERE canonical_key = one.canonical_key AND engine = ?1)) GROUP BY voice_id",
+        )?;
+        stmt.bind_text(1, engine)?;
+        let mut have = HashMap::new();
+        while stmt.step()? {
+            have.insert(stmt.col_text(0), stmt.col_i64(1) as usize);
+        }
+        Ok(have)
     }
 
     pub fn resolve_or_assign(&self, req: ResolveIdentityReq) -> Result<PeerIdentity, String> {
@@ -1221,49 +1352,21 @@ impl IdentityStore {
                     }
                 }
             }
-            // Repair voice if missing, no longer offered or mismatched with locked sex while voice isn't user-locked
-            if !ident.voice_locked && !req.voices.is_empty() {
-                let needs_voice = ident.voice_id.trim().is_empty()
-                    || !req.voices.iter().any(|v| crate::voice::speaks_with::is_voice(&v.id, &ident.voice_id))
-                    || ident.sex.as_deref().map(|sex| {
-                        req.voices
-                            .iter()
-                            .find(|v| v.id == ident.voice_id)
-                            .and_then(|v| v.sex.as_deref())
-                            .map(|vs| !vs.eq_ignore_ascii_case(sex))
-                            .unwrap_or(false)
-                    }).unwrap_or(false);
-                if needs_voice {
-                    let (lc, tc) = Self::voice_usage_counts_locked(&conn, &req.live_keys)?;
-                    let picked = pick_voice_sex_first(
-                        &req.voices,
-                        &lc,
-                        &tc,
-                        ident.sex.as_deref(),
-                        &ident.canonical_key,
-                    );
-                    if !picked.is_empty() && picked != ident.voice_id {
-                        ident.voice_id = picked;
-                        changed = true;
-                    }
-                }
-            }
             if changed {
                 let stmt = conn.prepare(
                     "UPDATE peer_identities \
                      SET call_name = ?1, name_source = ?2, name_locked = ?3, sex = ?4, \
-                         voice_id = ?5, provider = ?6, last_session_title = ?7, last_seen_at_ms = ?8 \
-                     WHERE canonical_key = ?9",
+                         provider = ?5, last_session_title = ?6, last_seen_at_ms = ?7 \
+                     WHERE canonical_key = ?8",
                 )?;
                 stmt.bind_text(1, &ident.call_name)?;
                 stmt.bind_text(2, &ident.name_source)?;
                 stmt.bind_i64(3, if ident.name_locked { 1 } else { 0 })?;
                 stmt.bind_opt_text(4, ident.sex.as_deref())?;
-                stmt.bind_text(5, &ident.voice_id)?;
-                stmt.bind_opt_text(6, ident.provider.as_deref())?;
-                stmt.bind_opt_text(7, ident.last_session_title.as_deref())?;
-                stmt.bind_i64(8, ident.last_seen_at_ms)?;
-                stmt.bind_text(9, &ident.canonical_key)?;
+                stmt.bind_opt_text(5, ident.provider.as_deref())?;
+                stmt.bind_opt_text(6, ident.last_session_title.as_deref())?;
+                stmt.bind_i64(7, ident.last_seen_at_ms)?;
+                stmt.bind_text(8, &ident.canonical_key)?;
                 let _ = stmt.step()?;
             }
             return Ok(ident);
@@ -1274,14 +1377,6 @@ impl IdentityStore {
         let name_locked = name_source == "agent_claimed";
         let name_source = name_source.to_string();
 
-        let (lc, tc) = Self::voice_usage_counts_locked(&conn, &req.live_keys)?;
-        let voice_id = pick_voice_sex_first(
-            &req.voices,
-            &lc,
-            &tc,
-            sex.as_deref(),
-            &canonical_target,
-        );
         let avatar_seed = avatar_seed_for(&canonical_target);
 
         let stmt = conn.prepare(
@@ -1289,19 +1384,18 @@ impl IdentityStore {
              (canonical_key, call_name, name_source, name_locked, sex, voice_id, voice_locked, \
               avatar_seed, provider, last_session_title, ephemeral_role, room_id, pinned, \
               created_at_ms, last_seen_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, NULL, 'main', 0, ?10, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, '', 0, ?6, ?7, ?8, NULL, 'main', 0, ?9, ?10)",
         )?;
         stmt.bind_text(1, &canonical_target)?;
         stmt.bind_text(2, &call_name)?;
         stmt.bind_text(3, &name_source)?;
         stmt.bind_i64(4, if name_locked { 1 } else { 0 })?;
         stmt.bind_opt_text(5, sex.as_deref())?;
-        stmt.bind_text(6, &voice_id)?;
-        stmt.bind_text(7, &avatar_seed)?;
-        stmt.bind_opt_text(8, req.provider.as_deref())?;
-        stmt.bind_opt_text(9, req.session_title.as_deref())?;
+        stmt.bind_text(6, &avatar_seed)?;
+        stmt.bind_opt_text(7, req.provider.as_deref())?;
+        stmt.bind_opt_text(8, req.session_title.as_deref())?;
+        stmt.bind_i64(9, now)?;
         stmt.bind_i64(10, now)?;
-        stmt.bind_i64(11, now)?;
         let _ = stmt.step()?;
 
         for alias in search_keys.iter().skip(1) {
@@ -1324,8 +1418,6 @@ impl IdentityStore {
             name_source,
             name_locked,
             sex,
-            voice_id,
-            voice_locked: false,
             avatar_seed,
             provider: req.provider.filter(|s| !s.trim().is_empty()),
             last_session_title: req.session_title.filter(|s| !s.trim().is_empty()),
@@ -1341,7 +1433,6 @@ impl IdentityStore {
         &self,
         id_or_alias: &str,
         new_name: Option<&str>,
-        new_voice: Option<&str>,
         pinned: Option<bool>,
         provider: Option<&str>,
         lock_as_user: bool,
@@ -1368,10 +1459,6 @@ impl IdentityStore {
                     ident.sex = infer_sex_from_name(nm, &[]);
                 }
             }
-            if let Some(v) = new_voice.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                ident.voice_id = v.to_string();
-                ident.voice_locked = true;
-            }
             if let Some(p) = pinned {
                 ident.pinned = p;
             }
@@ -1382,20 +1469,17 @@ impl IdentityStore {
             let stmt = conn.prepare(
                 "UPDATE peer_identities \
                  SET call_name = ?1, name_source = ?2, name_locked = ?3, sex = ?4, \
-                     voice_id = ?5, voice_locked = ?6, pinned = ?7, provider = ?8, \
-                     last_seen_at_ms = ?9 \
-                 WHERE canonical_key = ?10",
+                     pinned = ?5, provider = ?6, last_seen_at_ms = ?7 \
+                 WHERE canonical_key = ?8",
             )?;
             stmt.bind_text(1, &ident.call_name)?;
             stmt.bind_text(2, &ident.name_source)?;
             stmt.bind_i64(3, if ident.name_locked { 1 } else { 0 })?;
             stmt.bind_opt_text(4, ident.sex.as_deref())?;
-            stmt.bind_text(5, &ident.voice_id)?;
-            stmt.bind_i64(6, if ident.voice_locked { 1 } else { 0 })?;
-            stmt.bind_i64(7, if ident.pinned { 1 } else { 0 })?;
-            stmt.bind_opt_text(8, ident.provider.as_deref())?;
-            stmt.bind_i64(9, ident.last_seen_at_ms)?;
-            stmt.bind_text(10, &ident.canonical_key)?;
+            stmt.bind_i64(5, if ident.pinned { 1 } else { 0 })?;
+            stmt.bind_opt_text(6, ident.provider.as_deref())?;
+            stmt.bind_i64(7, ident.last_seen_at_ms)?;
+            stmt.bind_text(8, &ident.canonical_key)?;
             let _ = stmt.step()?;
             return Ok(ident);
         }
@@ -1406,8 +1490,6 @@ impl IdentityStore {
             .filter(|s| !s.is_empty())
             .unwrap_or("Peer")
             .to_string();
-        let voice_id = new_voice.map(|s| s.trim()).unwrap_or("").to_string();
-        let voice_locked = !voice_id.is_empty();
         let name_source = if lock_as_user {
             "user_renamed"
         } else {
@@ -1421,19 +1503,17 @@ impl IdentityStore {
              (canonical_key, call_name, name_source, name_locked, sex, voice_id, voice_locked, \
               avatar_seed, provider, last_session_title, ephemeral_role, room_id, pinned, \
               created_at_ms, last_seen_at_ms) \
-             VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, NULL, NULL, 'main', ?9, ?10, ?11)",
+             VALUES (?1, ?2, ?3, 1, ?4, '', 0, ?5, ?6, NULL, NULL, 'main', ?7, ?8, ?9)",
         )?;
         stmt.bind_text(1, clean_key)?;
         stmt.bind_text(2, &call_name)?;
         stmt.bind_text(3, name_source)?;
         stmt.bind_opt_text(4, sex.as_deref())?;
-        stmt.bind_text(5, &voice_id)?;
-        stmt.bind_i64(6, if voice_locked { 1 } else { 0 })?;
-        stmt.bind_text(7, &avatar_seed)?;
-        stmt.bind_opt_text(8, provider)?;
-        stmt.bind_i64(9, if is_pinned { 1 } else { 0 })?;
-        stmt.bind_i64(10, now)?;
-        stmt.bind_i64(11, now)?;
+        stmt.bind_text(5, &avatar_seed)?;
+        stmt.bind_opt_text(6, provider)?;
+        stmt.bind_i64(7, if is_pinned { 1 } else { 0 })?;
+        stmt.bind_i64(8, now)?;
+        stmt.bind_i64(9, now)?;
         let _ = stmt.step()?;
 
         Ok(PeerIdentity {
@@ -1442,8 +1522,6 @@ impl IdentityStore {
             name_source: name_source.to_string(),
             name_locked: true,
             sex,
-            voice_id,
-            voice_locked,
             avatar_seed,
             provider: provider.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             last_session_title: None,
@@ -1522,64 +1600,6 @@ impl IdentityStore {
                 row["character"] = json!(character);
             }
         }
-    }
-
-    pub fn list_all(&self) -> Vec<PeerIdentity> {
-        let Ok(conn) = self.conn.lock() else {
-            return Vec::new();
-        };
-        let Ok(stmt) = conn.prepare(
-            "SELECT canonical_key, call_name, name_source, name_locked, sex, voice_id, \
-                    voice_locked, avatar_seed, provider, last_session_title, ephemeral_role, \
-                    room_id, pinned, created_at_ms, last_seen_at_ms \
-             FROM peer_identities ORDER BY last_seen_at_ms DESC",
-        ) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        while let Ok(true) = stmt.step() {
-            out.push(PeerIdentity {
-                canonical_key: stmt.col_text(0),
-                call_name: stmt.col_text(1),
-                name_source: stmt.col_text(2),
-                name_locked: stmt.col_i64(3) != 0,
-                sex: stmt.col_opt_text(4),
-                voice_id: stmt.col_text(5),
-                voice_locked: stmt.col_i64(6) != 0,
-                avatar_seed: stmt.col_text(7),
-                provider: stmt.col_opt_text(8),
-                last_session_title: stmt.col_opt_text(9),
-                ephemeral_role: stmt.col_opt_text(10),
-                room_id: stmt.col_text(11),
-                pinned: stmt.col_i64(12) != 0,
-                created_at_ms: stmt.col_i64(13),
-                last_seen_at_ms: stmt.col_i64(14),
-            });
-        }
-        out
-    }
-
-    pub fn seats_map_json(&self) -> Value {
-        let mut map = serde_json::Map::new();
-        for ident in self.list_all() {
-            map.insert(
-                ident.canonical_key.clone(),
-                json!({
-                    "name": ident.call_name,
-                    "voice": ident.voice_id,
-                    "avatar_seed": ident.avatar_seed,
-                    "provider": ident.provider,
-                    "name_source": ident.name_source,
-                    "name_locked": ident.name_locked,
-                    "voice_locked": ident.voice_locked,
-                    "sex": ident.sex,
-                    "pinned": ident.pinned,
-                    "last_session_title": ident.last_session_title,
-                    "last_seen_at_ms": ident.last_seen_at_ms,
-                }),
-            );
-        }
-        Value::Object(map)
     }
 
     pub fn save_spawned_peer(&self, peer_id: &str, payload: &Value) -> Result<(), String> {
@@ -1679,12 +1699,27 @@ impl IdentityStore {
 mod tests {
     use super::*;
 
-    fn sample_voices() -> Vec<VoiceChoice> {
-        vec![
-            VoiceChoice { id: "record:voice:kokoro-af_alloy".into(), sex: Some("female".into()) },
-            VoiceChoice { id: "record:voice:kokoro-af_bella".into(), sex: Some("female".into()) },
-            VoiceChoice { id: "record:voice:kokoro-am_liam".into(), sex: Some("male".into()) },
-        ]
+    /// What two made-up engines offer. The first has many voices, the second few, and its ids are of another kind.
+    const MANY: [&str; 7] = ["x-af_ada", "x-af_bea", "x-af_cleo", "x-bf_dora", "x-am_ed", "x-am_finn", "x-bm_gus"];
+    const FEW: [&str; 3] = ["en-us-f", "en-us-f2", "en-us-m"];
+
+    fn offers(ids: &[&str]) -> Vec<Value> {
+        ids.iter().map(|id| json!({ "id": id, "sex": crate::voice::traits::sex(&json!(id)) })).collect()
+    }
+
+    fn comes(store: &IdentityStore, key: &str, name: &str) {
+        store.resolve_or_assign(ResolveIdentityReq { canonical_key: key.into(), explicit_name: Some(name.into()), ..Default::default() }).unwrap();
+    }
+
+    /// The voice each of `here` has while they are all connected, in this order.
+    fn voices(store: &IdentityStore, engine: &str, offered: &[Value], here: &[&str]) -> Vec<String> {
+        let here: Vec<String> = here.iter().map(|key| key.to_string()).collect();
+        let voices = store.voices_with(engine, offered, &here, &here).unwrap();
+        here.iter().map(|key| voices.get(key).map(|voice| voice.id.clone()).unwrap_or_default()).collect()
+    }
+
+    fn voice(store: &IdentityStore, engine: &str, offered: &[Value], key: &str) -> String {
+        voices(store, engine, offered, &[key]).remove(0)
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -1700,15 +1735,143 @@ mod tests {
     #[test]
     fn an_ai_whose_voice_is_gone_gets_another_one_and_keeps_that() {
         let store = IdentityStore::open_in_memory().unwrap();
-        let comes = |voices: &[&str]| {
-            let voices = voices.iter().map(|id| VoiceChoice { id: id.to_string(), sex: Some("female".into()) }).collect();
-            store.resolve_or_assign(ResolveIdentityReq { canonical_key: "session:one".into(), voices, ..Default::default() }).unwrap().voice_id
+        comes(&store, "session:one", "Emma");
+        let has = |ids: &[&str]| voice(&store, "one", &offers(ids), "session:one");
+        assert_eq!(has(&["x-af_bella"]), "x-af_bella");
+        assert_eq!(has(&["x-af_nova", "X-af_bella"]), "X-af_bella", "it is still offered");
+        assert_eq!(has(&[]), "x-af_bella", "nobody says what is offered");
+        assert_eq!(has(&["x-af_nova"]), "x-af_nova");
+        assert_eq!(has(&["x-af_bella", "x-af_nova"]), "x-af_nova", "it keeps the new one");
+    }
+
+    #[test]
+    fn an_ai_has_one_voice_for_each_engine_and_keeps_it() {
+        let dir = temp_dir("each-engine");
+        let (many, few) = (offers(&MANY), offers(&FEW));
+        let store = IdentityStore::open(&dir).unwrap();
+        comes(&store, "session:one", "Emma");
+        let [first, second] = [voice(&store, "one", &many, "session:one"), voice(&store, "two", &few, "session:one")];
+        assert!(MANY[..4].contains(&first.as_str()) && FEW[..2].contains(&second.as_str()), "a woman's name: {first} {second}");
+        store.rename_identity("session:one", Some("Max"), None, None, true).unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let store = IdentityStore::open(&dir).unwrap();
+            assert_eq!([voice(&store, "one", &many, "session:one"), voice(&store, "two", &few, "session:one")], [first.clone(), second.clone()]);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_voice_the_person_chose_holds_with_its_engine_and_is_there_again() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        let (many, few) = (offers(&MANY), offers(&FEW));
+        store.keep_voices_said("one", &many);
+        comes(&store, "session:one", "Emma");
+        store.choose_voice("session:one", "one", "x-bm_gus").unwrap();
+        let is = |engine: &str, offered: &[Value]| store.voices_with(engine, offered, &[], &["session:one".into()]).unwrap().remove("session:one").unwrap();
+        assert_eq!(is("one", &many), ItsVoice { id: "x-bm_gus".into(), by_person: true });
+        assert_eq!(is("two", &few), ItsVoice { id: "en-us-m".into(), by_person: false }, "the closest to a man's voice, whatever its name is");
+        // It isn't offered for a while.
+        assert_eq!(is("one", &many[..6]).id[..5], *"x-am_");
+        assert_eq!(is("one", &many), ItsVoice { id: "x-bm_gus".into(), by_person: true });
+    }
+
+    #[test]
+    fn a_new_voice_is_close_first_in_sex_then_in_language_then_the_least_used() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        let first = [json!({ "id": "a", "sex": "female", "language": "en-GB" })];
+        let second = [
+            json!({ "id": "man", "sex": "male", "language": "en-GB" }),
+            json!({ "id": "german", "sex": "female", "language": "de" }),
+            json!({ "id": "american", "sex": "female", "language": "en-US" }),
+            json!({ "id": "british", "sex": "female", "language": "en-GB" }),
+            json!({ "id": "unknown", "language": "en-GB" }),
+        ];
+        store.keep_voices_said("one", &first);
+        for n in 0..4 {
+            comes(&store, &format!("session:{n}"), "Emma");
+            assert_eq!(voice(&store, "one", &first, &format!("session:{n}")), "a");
+        }
+        let two = |offered: &[Value], n: usize| voice(&store, "two", offered, &format!("session:{n}"));
+        assert_eq!([two(&second, 0), two(&second, 1)], ["british", "british"], "the language counts more than how many have it");
+        assert_eq!(two(&second[..3], 2), "american");
+        assert_eq!(two(&[second[4].clone(), second[0].clone()], 3), "unknown", "it may be a woman, the other one is none");
+        // Nobody has said anything about the language: whoever is used least.
+        let both = ["f1", "f2"].map(|id| json!({ "id": id, "sex": "female" }));
+        for n in 0..6 {
+            comes(&store, &format!("has:{n}"), "Emma");
+            store.choose_voice(&format!("has:{n}"), "three", "f1").unwrap();
+        }
+        for n in 0..6 {
+            comes(&store, &format!("new:{n}"), "Emma");
+            assert_eq!(voice(&store, "three", &both, &format!("new:{n}")), "f2");
+        }
+        comes(&store, "session:max", "Max");
+        assert!(!voice(&store, "three", &both, "session:max").is_empty(), "one of the other sex is better than none");
+    }
+
+    #[test]
+    fn few_voices_are_spread_evenly_and_the_same_way_every_time() {
+        let few = offers(&FEW);
+        let spread = || {
+            let store = IdentityStore::open_in_memory().unwrap();
+            let keys: Vec<String> = (0..8).map(|n| format!("session:{n}")).collect();
+            for key in &keys { comes(&store, key, "Emma"); }
+            let here: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let once = voices(&store, "two", &few, &here);
+            assert_eq!(voices(&store, "two", &few, &here), once, "nobody moves when nothing is free");
+            once
         };
-        assert_eq!(comes(&["kokoro-af_bella"]), "kokoro-af_bella");
-        assert_eq!(comes(&["kokoro-af_nova", "KOKORO-af_bella"]), "kokoro-af_bella", "it is still offered");
-        assert_eq!(comes(&[]), "kokoro-af_bella", "nobody says what is offered");
-        assert_eq!(comes(&["kokoro-af_nova"]), "kokoro-af_nova");
-        assert_eq!(comes(&["kokoro-af_bella", "kokoro-af_nova"]), "kokoro-af_nova", "it keeps the new one");
+        let is = spread();
+        assert_eq!(FEW.map(|id| is.iter().filter(|voice| *voice == id).count()), [4, 4, 0], "{is:?}");
+        assert_eq!(spread(), is);
+    }
+
+    #[test]
+    fn no_two_that_are_here_have_one_voice_while_another_is_free() {
+        let store = IdentityStore::open_in_memory().unwrap();
+        let (one_voice, many) = (offers(&MANY[..1]), offers(&MANY));
+        for key in ["a", "b", "c", "man"] { comes(&store, key, if key == "man" { "Max" } else { "Emma" }); }
+        // They met nobody, and there was only one voice.
+        for key in ["a", "b", "c"] { assert_eq!(voice(&store, "one", &one_voice, key), MANY[0]); }
+        let met = voices(&store, "one", &many, &["b", "a", "c"]);
+        assert_eq!(met[0], MANY[0], "whoever came first keeps it");
+        assert!(met.iter().collect::<HashSet<_>>().len() == 3 && met.iter().all(|id| MANY[..4].contains(&id.as_str())), "{met:?}");
+        assert_eq!(voices(&store, "one", &many, &["c", "a", "b"]), [met[2].clone(), met[1].clone(), met[0].clone()], "and then they stay");
+        // Whoever only comes to mind isn't in the conversation.
+        store.choose_voice("man", "one", MANY[0]).unwrap();
+        let only_seen = store.voices_with("one", &many, &["b".into()], &["man".into(), "b".into()]).unwrap();
+        assert_eq!([&only_seen["man"].id, &only_seen["b"].id], [MANY[0], MANY[0]]);
+        // What the person chose never moves, not even when it came last.
+        let now = voices(&store, "one", &many, &["b", "a", "c", "man"]);
+        assert_eq!((now[3].as_str(), now.iter().collect::<HashSet<_>>().len()), (MANY[0], 4), "{now:?}");
+        assert!(MANY[..4].contains(&now[0].as_str()));
+        store.choose_voice("c", "one", MANY[0]).unwrap();
+        let both = voices(&store, "one", &many, &["c", "man"]);
+        assert_eq!(both, [MANY[0], MANY[0]], "the person wants it for both");
+        // The one the fewest have is no good for somebody new when somebody here has it.
+        for key in ["gone-1", "gone-2", "gone-3", "new"] { comes(&store, key, "Emma"); }
+        for (key, voice) in [("gone-1", FEW[1]), ("gone-2", FEW[1]), ("gone-3", FEW[1]), ("a", FEW[0])] { store.choose_voice(key, "two", voice).unwrap(); }
+        assert_eq!(voices(&store, "two", &offers(&FEW), &["a", "new"]), FEW[..2]);
+    }
+
+    #[test]
+    fn a_voice_from_before_belongs_to_the_engine_that_offers_it() {
+        let dir = temp_dir("before");
+        let store = IdentityStore::open(&dir).unwrap();
+        for key in ["own", "chosen"] { comes(&store, key, "Emma"); }
+        // The way an older xdive wrote it down.
+        store.conn.lock().unwrap().exec_batch(
+            "UPDATE peer_identities SET voice_id = 'x-am_ed' WHERE canonical_key = 'own'; UPDATE peer_identities SET voice_id = 'x-am_finn', voice_locked = 1 WHERE canonical_key = 'chosen'",
+        ).unwrap();
+        drop(store);
+        let store = IdentityStore::open(&dir).unwrap();
+        let (many, few) = (offers(&MANY), offers(&FEW));
+        assert_eq!([voice(&store, "two", &few, "chosen"), voice(&store, "two", &[], "own")], ["en-us-m", "x-am_ed"], "without a list it's as before");
+        assert!(FEW[..2].contains(&voice(&store, "two", &few, "own").as_str()), "it has a woman's name");
+        assert_eq!([voice(&store, "one", &many, "own"), voice(&store, "one", &many, "chosen")], ["x-am_ed", "x-am_finn"]);
+        assert!(store.voices_with("one", &many, &[], &["chosen".into()]).unwrap()["chosen"].by_person);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1722,7 +1885,6 @@ mod tests {
                 canonical_key: agy_key.into(),
                 provider: Some("antigravity".into()),
                 favorites: vec![FavoriteName { name: "Robbie".into(), sex: Some("male".into()) }],
-                voices: sample_voices(),
                 ..Default::default()
             })
             .unwrap();
@@ -1737,19 +1899,17 @@ mod tests {
                 canonical_key: t3_key.into(),
                 provider: Some("t3-code".into()),
                 session_title: Some("neon lead for lots of stuff".into()),
-                voices: sample_voices(),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(id2.canonical_key, id1.canonical_key);
         assert_eq!(id2.call_name, "Robbie");
         assert_eq!(id2.avatar_seed, id1.avatar_seed);
-        assert_eq!(id2.voice_id, id1.voice_id);
         assert_eq!(id2.last_session_title.as_deref(), Some("neon lead for lots of stuff"));
     }
 
     #[test]
-    fn rename_locks_identity_and_survives_three_restarts_preserving_seed_and_voice() {
+    fn rename_locks_identity_and_survives_three_restarts_preserving_seed() {
         let dir = temp_dir("restart");
         let key = "agy:cbdb54c2-1111-2222-3333-444444444444";
         let initial = {
@@ -1759,18 +1919,16 @@ mod tests {
                     canonical_key: key.into(),
                     provider: Some("antigravity".into()),
                     favorites: vec![FavoriteName { name: "Emma".into(), sex: Some("female".into()) }],
-                    voices: sample_voices(),
                     ..Default::default()
                 })
                 .unwrap();
             let renamed = store
-                .rename_identity(key, Some("Elena"), None, Some(true), None, true)
+                .rename_identity(key, Some("Elena"), Some(true), None, true)
                 .unwrap();
             assert_eq!(renamed.call_name, "Elena");
             assert!(renamed.name_locked);
             assert_eq!(renamed.name_source, "user_renamed");
             assert_eq!(renamed.avatar_seed, assigned.avatar_seed);
-            assert_eq!(renamed.voice_id, assigned.voice_id);
             renamed
         };
 
@@ -1780,14 +1938,12 @@ mod tests {
                 .resolve_or_assign(ResolveIdentityReq {
                     canonical_key: key.into(),
                     explicit_name: Some("AttemptedOverwrite".into()),
-                    voices: sample_voices(),
                     ..Default::default()
                 })
                 .unwrap();
             assert_eq!(got.call_name, "Elena");
             assert!(got.name_locked);
             assert_eq!(got.avatar_seed, initial.avatar_seed);
-            assert_eq!(got.voice_id, initial.voice_id);
             assert!(got.pinned);
         }
         let _ = fs::remove_dir_all(&dir);
@@ -1823,19 +1979,16 @@ mod tests {
             .resolve_or_assign(ResolveIdentityReq {
                 canonical_key: "agy:99999999-1111-2222-3333-444444444444".into(),
                 favorites: vec![FavoriteName { name: "Emma".into(), sex: Some("female".into()) }],
-                voices: sample_voices(),
-                live_keys: live,
+                live_keys: live.clone(),
                 ..Default::default()
             })
             .unwrap();
         // Unblocked favorite "Emma" reclaimed from stale legacy seat
         assert_eq!(assigned.call_name, "Emma");
         // Sex-first voice parity: MUST get a female voice, never kokoro-am_liam!
-        assert!(
-            assigned.voice_id.contains("af_"),
-            "female name Emma must get female voice, got {}",
-            assigned.voice_id
-        );
+        let offered = offers(&["record:voice:kokoro-af_alloy", "record:voice:kokoro-af_bella", "record:voice:kokoro-am_liam"]);
+        let its = store.voices_with("one", &offered, &live, &[assigned.canonical_key.clone()]).unwrap()[&assigned.canonical_key].id.clone();
+        assert!(its.contains("af_"), "female name Emma must get female voice, got {its}");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -6126,7 +6126,7 @@ mod tests {
         thread::spawn(move || {
             for mut line in door.incoming().flatten() {
                 let (mut asked, mut piece) = (Vec::new(), [0u8; 4096]);
-                while !asked.ends_with(b"}") {
+                while !asked.ends_with(b"}") && !asked.starts_with(b"GET ") {
                     match line.read(&mut piece) {
                         Ok(read) if read > 0 => asked.extend_from_slice(&piece[..read]),
                         _ => break,

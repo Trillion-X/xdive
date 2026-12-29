@@ -1,6 +1,7 @@
 //! Who a voice sounds like, as far as the list of its engine tells. Which fields and words tell it stands in `voice-traits.json`.
 
 use serde_json::Value;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 fn table() -> &'static Value {
@@ -41,6 +42,12 @@ pub(crate) fn language(voice: &Value) -> Option<String> {
     Some(said(voice, "language_fields").join(" ")).filter(|said| !said.is_empty())
 }
 
+/// How much two of them have in common: `en-GB` and `en-US` one thing, `en-GB` and `en_gb` two.
+pub(crate) fn in_common(one: &str, other: &str) -> usize {
+    let parts = |said: &str| said.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|part| !part.is_empty()).map(String::from).collect::<HashSet<_>>();
+    parts(one).intersection(&parts(other)).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +83,6 @@ mod tests {
     fn a_language_is_known_only_where_the_list_says_it() {
         assert_eq!(language(&json!({ "id": "en-us-f" })), None);
         assert_eq!(language(&json!({ "language": "en", "labels": { "accent": "british" } })).as_deref(), Some("en british"));
+        assert_eq!((in_common("en-GB", "en_gb"), in_common("en-GB", "en-US"), in_common("en", "de")), (2, 1, 0));
     }
 }

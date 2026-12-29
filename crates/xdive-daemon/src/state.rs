@@ -2648,21 +2648,22 @@ impl DaemonState {
         name.unwrap_or_else(|| crate::voice::UNKNOWN_CALLER.to_string())
     }
 
+    /// With another engine every AI has another voice, so the list goes along.
+    fn tell_voice_stack(&self, now: &Value) {
+        self.asks_for_voices_again();
+        self.broadcast_ws(&json!({ "type": "voice_stack:updated", "voice_stack": now }));
+        self.broadcast_ws(&json!({ "type": "actors:updated", "actors": self.list_actors(None)["actors"] }));
+    }
+
     pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by: Option<&str>) -> Result<Value, String> {
         let updated = self.voice_runtime.configure_voice_stack(patch, by)?;
-        self.broadcast_ws(&json!({
-            "type": "voice_stack:updated",
-            "voice_stack": updated,
-        }));
+        self.tell_voice_stack(&updated);
         Ok(updated)
     }
 
     pub fn register_voice_engine(&self, payload: &Map<String, Value>, by: Option<&str>) -> Result<Value, String> {
         let updated = self.voice_runtime.register_custom_voice_engine(payload, by)?;
-        self.broadcast_ws(&json!({
-            "type": "voice_stack:updated",
-            "voice_stack": updated,
-        }));
+        self.tell_voice_stack(&updated);
         Ok(updated)
     }
 
@@ -2672,10 +2673,7 @@ impl DaemonState {
         mark: Option<&str>,
     ) -> Result<Value, crate::voice::AnswerChangeError> {
         let updated = self.voice_runtime.answer_external_change(take_back, mark)?;
-        self.broadcast_ws(&json!({
-            "type": "voice_stack:updated",
-            "voice_stack": updated,
-        }));
+        self.tell_voice_stack(&updated);
         Ok(updated)
     }
 
@@ -3476,6 +3474,7 @@ impl DaemonState {
                 && room_filter.as_ref().is_none_or(|wanted| row["room_id"] == wanted.as_str())
         });
         self.identities.give_characters(&mut actors);
+        self.give_voices(&mut actors);
         json!({
             "ok": true,
             "count": actors.len(),
@@ -3923,6 +3922,16 @@ impl DaemonState {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
+        // A voice holds for the engine it is chosen with, so it has to be one of that one's.
+        let chosen = new_voice.map(|voice| {
+            let speaker = self.voice_runtime().speaker();
+            let engine = speaker.engine().ok_or_else(|| DaemonError::BadRequest("Nobody can speak on this computer.".to_string()))?;
+            let offered = self.offered_by(&speaker, engine, false);
+            let id = if offered.is_empty() { Some(voice.to_string()) } else { crate::voice::speaks_with::named(voice, &offered) };
+            let id = id.ok_or_else(|| DaemonError::BadRequest(format!("{} has no voice called {voice}.", speaker.name().unwrap_or(engine))))?;
+            Ok::<_, DaemonError>((engine.to_string(), id))
+        }).transpose()?;
+
         let chat = self.chats.key_of(trimmed);
         let key = chat.as_deref().unwrap_or(trimmed);
         let character = body.get("character").and_then(Value::as_str);
@@ -3935,8 +3944,11 @@ impl DaemonState {
         } else {
             let ident = self
                 .identities
-                .rename_identity(key, new_name, new_voice, pinned, provider, lock_as_user)
+                .rename_identity(key, new_name, pinned, provider, lock_as_user)
                 .map_err(DaemonError::BadRequest)?;
+            if let Some((engine, voice)) = &chosen {
+                self.identities.choose_voice(&ident.canonical_key, engine, voice).map_err(DaemonError::Internal)?;
+            }
             self.chats.changed(&ident);
             self.call_them_by_name();
             let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
@@ -3955,9 +3967,14 @@ impl DaemonState {
             "actors": actors_now,
         }));
         let canonical_key = ident.as_ref().map_or(key, |ident| &ident.canonical_key);
+        let mut identity = json!(ident);
+        if let Some(voice) = ident.as_ref().and_then(|_| self.voices_now(&[canonical_key.to_string()]).remove(canonical_key)) {
+            identity["voice_id"] = json!(voice.id);
+            identity["voice_locked"] = json!(voice.by_person);
+        }
         Ok(json!({
             "ok": true,
-            "identity": ident,
+            "identity": identity,
             "canonical_key": canonical_key,
             "character": self.identities.character_of(canonical_key),
         }))
@@ -4817,14 +4834,12 @@ impl DaemonState {
             crate::voice::session_ws::allocate_peer_stream(&self.peer_streams, &peer_id);
         }
 
-        // It has a name and a voice before its program first connects.
+        // It has a name before its program first connects.
         if !has_realtime_cap {
             self.identities.resolve_or_assign(crate::identities::ResolveIdentityReq {
                 canonical_key: peer.id.clone(),
                 explicit_name: Some(peer.name.clone()),
                 provider: Some(peer.provider.clone()),
-                voices: self.names_and_voices().1.clone(),
-                live_keys: self.all_who_stay(),
                 ..Default::default()
             }).map_err(DaemonError::Internal)?;
         }
@@ -5123,11 +5138,13 @@ impl DaemonState {
         level(doc.get("volume")) * level(own)
     }
 
-    /// Says it in the picked voice, or in `voice`, as loud as the person wants `actor` (`None`: xdive itself), and shows them when
+    /// Says it as `actor` (`None`: xdive itself), in its voice or the one it asks for, as loud as the person wants it, and shows them when
     /// nobody can.
     pub fn say_aloud(&self, words: &str, voice: Option<&str>, actor: Option<&str>, silently: bool) -> Spoken {
-        let volume = self.voice_volume(actor);
-        self.voice_runtime().speaker().say(words, voice, volume, silently).shown(self.computer_rpc())
+        let speaker = self.voice_runtime().speaker();
+        let who = actor.map(|actor| self.line_key(actor, &mut None));
+        let whose = |engine: &str, usual: Option<&str>| self.voice_of_line(&speaker, engine, who.as_deref(), voice, usual);
+        speaker.say_as(words, &whose, self.voice_volume(actor), silently).shown(self.computer_rpc())
     }
 
     pub fn is_actor_muted(&self, actor_id: Option<&str>) -> bool {
@@ -5473,9 +5490,9 @@ impl DaemonState {
         !cfg!(test) && std::env::var("XDIVE_DISABLE_HOST_DISCOVERY").as_deref() != Ok("1")
     }
 
-    /// The names the person likes best for AIs (`~/.xdive/seat-names.json`), the voices there are, and what the people here are called.
-    pub(crate) fn names_and_voices(&self) -> Arc<crate::chats::NamesAndVoices> {
-        self.chats.names_and_voices(|| self.look_up_names_and_voices())
+    /// The names the person likes best for AIs (`~/.xdive/seat-names.json`), and what the people here are called.
+    pub(crate) fn names_here(&self) -> Arc<crate::chats::NamesHere> {
+        self.chats.names_here(|| self.look_up_names_here())
     }
 
     /// Whoever has a profile on this computer, and the one who is signed in on it: somebody new has no profile with their name yet.
@@ -5486,7 +5503,7 @@ impl DaemonState {
         own.map(String::from).chain(signed_in).collect()
     }
 
-    fn look_up_names_and_voices(&self) -> crate::chats::NamesAndVoices {
+    fn look_up_names_here(&self) -> crate::chats::NamesHere {
         let favorite_names: Vec<crate::identities::FavoriteName> = fs::read_to_string(self.data_dir_resolved().join("seat-names.json"))
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -5512,21 +5529,7 @@ impl DaemonState {
                     .collect()
             })
             .unwrap_or_default();
-        let voice_choices: Vec<crate::identities::VoiceChoice> = self
-            .voice_runtime()
-            .speaker()
-            .voices()
-            .into_iter()
-            .filter_map(|v| {
-                let id = v.get("id").and_then(|x| x.as_str())?;
-                let sex = v["sex"].as_str().map(String::from);
-                Some(crate::identities::VoiceChoice {
-                    id: id.to_string(),
-                    sex,
-                })
-            })
-            .collect();
-        (favorite_names, voice_choices, self.people_here())
+        (favorite_names, self.people_here())
     }
 
     /// Who is on this computer, as far as it's known. When it's time xDive looks again on a thread of its own: on a busy computer that
@@ -5650,7 +5653,7 @@ impl DaemonState {
             }));
         }
 
-        let likes = self.names_and_voices();
+        let likes = self.names_here();
         let live_keys: Vec<String> = raw_rows
             .iter()
             .filter_map(|r| {
@@ -5712,25 +5715,22 @@ impl DaemonState {
                     explicit_name: None,
                     session_title: resolved_title.clone(),
                     favorites: likes.0.clone(),
-                    voices: likes.1.clone(),
-                    people: likes.2.clone(),
+                    people: likes.1.clone(),
                     live_keys: live_keys.clone(),
                     ..Default::default()
                 },
             );
 
-            let (canonical_key, seat_name, seat_voice, avatar_seed, is_pinned) = match ident {
+            let (canonical_key, seat_name, avatar_seed, is_pinned) = match ident {
                 Ok(i) => (
                     i.canonical_key,
                     i.call_name,
-                    if i.voice_id.is_empty() { None } else { Some(i.voice_id) },
                     Some(i.avatar_seed),
                     i.pinned,
                 ),
                 Err(_) => (
                     names[0].clone(),
                     obj.get("name").and_then(|v| v.as_str()).unwrap_or(&provider).to_string(),
-                    None,
                     None,
                     false,
                 ),
@@ -5793,7 +5793,6 @@ impl DaemonState {
                 "chosen": seat_name,
                 "given": seat_name,
                 "session_title": resolved_title,
-                "voice": seat_voice,
                 "avatar_seed": avatar_seed,
                 "kind": provider,
                 "provider": provider,
@@ -6162,7 +6161,7 @@ impl DaemonState {
         key.or_else(known).unwrap_or_else(|| crate::chats::only_a_name(who))
     }
 
-    /// Who an AI is, with the name and the voice of its chat: one that is connected, was only seen at work, or has left.
+    /// Who an AI is, with the name of its chat: one that is connected, was only seen at work, or has left.
     pub(crate) fn who(&self, client: &str) -> Option<crate::identities::PeerIdentity> {
         self.identities.get_identity(&self.line_key(client, &mut None))
     }

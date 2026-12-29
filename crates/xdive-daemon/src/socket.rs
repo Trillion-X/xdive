@@ -1143,17 +1143,8 @@ pub fn dispatch_op(
                 }));
             }
             // Who speaks is who is connected: nobody puts words beside somebody else's cursor.
-            let mut who = client.and_then(|client| state.who(client));
-            if let Some(client) = client.filter(|_| who.as_ref().is_some_and(|who| who.voice_id.is_empty())) {
-                // It came while nobody could say which voices there are.
-                state.seat_chat(client, None, None, None);
-                who = state.who(client);
-            }
-            // The voice the person chose for it, else the one it asks for, else its own.
-            let explicit_voice = req.get("voice").and_then(|v| v.as_str()).map(String::from);
-            let its_voice = who.as_ref().map(|who| who.voice_id.clone()).filter(|voice| !voice.is_empty());
-            let person_chose = who.as_ref().is_some_and(|who| who.voice_locked);
-            let resolved_voice = explicit_voice.filter(|_| !person_chose).or(its_voice);
+            let who = client.and_then(|client| state.who(client));
+            let asked_voice = req.get("voice").and_then(|v| v.as_str());
             let synthesize_only = req
                 .get("synthesize_only")
                 .and_then(|v| v.as_bool())
@@ -1181,7 +1172,7 @@ pub fn dispatch_op(
                     "partial": false,
                 } }));
             }
-            let spoken = state.say_aloud(aloud, resolved_voice.as_deref(), client, synthesize_only);
+            let spoken = state.say_aloud(aloud, asked_voice, client, synthesize_only);
             let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
             let words = match (synthesize_only, &spoken.why) {
                 (true, _) => json!({ "ok": spoken.ok, "bytes": spoken.bytes }).to_string(),
@@ -1192,7 +1183,7 @@ pub fn dispatch_op(
             Ok(json!({
                 "ok": spoken.ok,
                 "spoken": spoken.ok,
-                "voice": resolved_voice,
+                "voice": spoken.voice,
                 "latency_ms": spoken.ms,
                 "bytes": spoken.bytes,
                 "words": words,

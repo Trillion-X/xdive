@@ -156,20 +156,20 @@ fn own_row(row: &Map<String, Value>, all: &Value) -> Option<Value> {
 }
 
 /// Whether an offered voice is the one that was asked for, by its whole id or by the end of it: `af_heart` is `record:voice:kokoro-af_heart`.
-pub(crate) fn is_voice(offered: &str, asked: &str) -> bool {
+fn is_voice(offered: &str, asked: &str) -> bool {
     let (offered, asked) = (offered.to_ascii_lowercase(), asked.trim().to_ascii_lowercase());
     !asked.is_empty() && offered.strip_suffix(&asked).is_some_and(|before| before.is_empty() || before.ends_with(['-', ':']))
 }
 
 /// The voice of these that is meant by `name`.
-fn named(name: &str, offered: &[Value]) -> Option<String> {
+pub(crate) fn named(name: &str, offered: &[Value]) -> Option<String> {
     let ids = || offered.iter().filter_map(|row| row["id"].as_str());
     let found = ids().find(|id| !id.is_empty() && id.eq_ignore_ascii_case(name.trim())).or_else(|| ids().find(|id| is_voice(id, name)));
     found.map(String::from)
 }
 
 /// The first of the wanted voices that is among these, else the usual one of these.
-fn best(wanted: &[Option<&str>], offered: &[Value]) -> Option<String> {
+pub(crate) fn best(wanted: &[Option<&str>], offered: &[Value]) -> Option<String> {
     let usual = || text(offered.iter().find(|row| row["default"] == true).or(offered.first())?, "id");
     wanted.iter().flatten().find_map(|name| named(name, offered)).or_else(usual)
 }
@@ -355,6 +355,8 @@ pub struct Spoken {
     pub ok: bool,
     pub ms: f64,
     pub bytes: usize,
+    /// The voice that said it, or that was meant to.
+    pub voice: Option<String>,
     /// Why nobody said it, in plain words.
     pub why: Option<String>,
     /// It took too long, so they may have heard it.
@@ -419,11 +421,17 @@ impl Speaker {
         engine.ask(&engine.server, "/audio/speech", &line, Duration::from_secs(20)).ok()
     }
 
-    /// Says it, and comes back when it is over. `voice`: whose, when it isn't the picked one. `silently`: only makes the sound.
+    #[cfg(test)]
     pub fn say(&self, words: &str, voice: Option<&str>, volume: f64, silently: bool) -> Spoken {
+        self.say_as(words, &|_, usual| voice.map(str::trim).filter(|voice| !voice.is_empty()).or(usual).map(String::from), volume, silently)
+    }
+
+    /// Says it, and comes back when it is over. `whose`: the voice for an engine, by its id and its usual voice, because each has
+    /// voices of its own. `silently`: only makes the sound.
+    pub fn say_as(&self, words: &str, whose: &dyn Fn(&str, Option<&str>) -> Option<String>, volume: f64, silently: bool) -> Spoken {
         let (began, words) = (Instant::now(), words.trim());
         let stops = self.now.stops.load(Ordering::Acquire);
-        let (silently, voice) = (silently || self.is_muted, voice.map(str::trim).filter(|voice| !voice.is_empty()));
+        let silently = silently || self.is_muted;
         let went = |ok: bool, bytes: usize| Spoken { ok, bytes, ms: began.elapsed().as_secs_f64() * 1000.0, ..Spoken::default() };
         if words.is_empty() {
             return went(false, 0);
@@ -435,21 +443,23 @@ impl Speaker {
         }
         // The one that stands in may be gone too. Then nobody heard why, and what they knew before counts.
         let before = locked(&self.now.told).clone();
-        let (mut why, mut is_unsure) = (self.gone.clone(), false);
+        let (mut why, mut is_unsure, mut meant) = (self.gone.clone(), false, None);
         for engine in &self.engines {
+            let voice = whose(&engine.id, engine.voice.as_deref());
             let first = why.as_ref().map(|why| format!("{why}, so you hear another voice.")).filter(|news| !silently && self.is_news(news));
             let text = first.map_or_else(|| words.to_string(), |news| format!("{news} {words}"));
-            let line = Line { text: &text, voice, volume, speed: self.speed, while_listening: self.echo.macos_turns_us_down(), silently, stops };
+            let line = Line { text: &text, voice: voice.as_deref(), volume, speed: self.speed, while_listening: self.echo.macos_turns_us_down(), silently, stops };
             match self.ask_until_back(engine, &line) {
                 Ok(bytes) => {
                     if why.is_none() && !silently {
                         *locked(&self.now.told) = None;
                     }
-                    return went(true, bytes);
+                    return Spoken { voice, ..went(true, bytes) };
                 }
                 Err(Trouble::Stopped) => return went(true, 0),
                 Err(trouble) => {
                     why = why.or_else(|| Some(trouble.words(engine)));
+                    meant = meant.or(voice);
                     is_unsure = trouble == Trouble::MaybeHeard;
                     if is_unsure {
                         break;
@@ -461,7 +471,7 @@ impl Speaker {
         let so = if is_unsure { "you may not have heard everything" } else { "I can't say it out loud" };
         let news = format!("{why}, so {so}. You can change that in Settings > Voice.");
         let is_news = !silently && self.is_news(&news) && before.as_deref() != Some(news.as_str());
-        Spoken { news: is_news.then(|| (news, Arc::clone(&self.now))), why: Some(why), is_unsure, ..went(false, 0) }
+        Spoken { news: is_news.then(|| (news, Arc::clone(&self.now))), voice: meant, why: Some(why), is_unsure, ..went(false, 0) }
     }
 
     /// Whether the person doesn't know it yet. From now on they do.
@@ -606,9 +616,18 @@ impl Speaker {
         }
     }
 
-    /// The voices that can be picked for an AI, each `{id, label, default}`.
+    /// The one that speaks first.
+    pub(crate) fn engine(&self) -> Option<&str> {
+        Some(self.engines.first()?.id.as_str())
+    }
+
+    /// The voices that can be picked for an AI, as `Engine::voices` says them.
     pub fn voices(&self) -> Vec<Value> {
         self.engines.first().map(Engine::voices).unwrap_or_default()
+    }
+
+    pub(crate) fn voices_of(&self, engine: &str) -> Vec<Value> {
+        self.engines.iter().find(|one| one.id == engine).map(Engine::voices).unwrap_or_default()
     }
 
     /// The voice of every line that names none.
