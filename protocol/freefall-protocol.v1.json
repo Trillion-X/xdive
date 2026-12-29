@@ -2246,6 +2246,10 @@
           "type": "string",
           "description": "The program the element is in, on a whole-screen read."
         },
+        "windowGroup": {
+          "type": "string",
+          "description": "Groups fields from one window or sheet within a single accessibility read."
+        },
         "inside": {
           "type": "string",
           "description": "The nearest thing around it with a name, else its window's title."
@@ -2472,6 +2476,10 @@
           "type": "boolean",
           "description": "The brain accepts routines.set from this client."
         },
+        "live_adapter": {
+          "type": ["string", "null"],
+          "description": "Live adapter selected in Settings for the recipient in goes_to."
+        },
         "voice_local": {
           "type": "boolean",
           "description": "speech-to-text runs on this Mac (native on-device Parakeet / route-row hearing, or optional local STT server); Live is refused"
@@ -2544,6 +2552,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "by": {
+          "type": "string",
+          "description": "The chat or connection that owns this event, absent for xdive itself."
+        },
         "label": {
           "type": "string",
           "description": "\"Listening\" is the resting label: the brain sends it between tasks whether or not the client's microphone is open, and a client drops its pending commands and releases held input on it (as on \"Paused\"). A client shows it as listening only while its microphone is capturing, and as idle otherwise.",
@@ -3360,6 +3372,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "by": {
+          "type": "string",
+          "description": "The chat or connection that owns this event, absent for xdive itself."
+        },
         "element": {
           "$ref": "#/$defs/ElementRef"
         },
@@ -3667,6 +3683,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "by": {
+          "type": "string",
+          "description": "The chat or connection that owns this event, absent for xdive itself."
+        },
         "task_id": {
           "type": [
             "integer",
@@ -3902,6 +3922,9 @@
           "type": "integer"
         },
         "error": {
+          "type": "string"
+        },
+        "message": {
           "type": "string"
         },
         "reason": {
