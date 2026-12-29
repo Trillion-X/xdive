@@ -648,7 +648,9 @@ public final class PhoneControlSession: ObservableObject {
         }
 
         let actionModel = makeActionModel()
-        let newLoop = AgentLoop(phone: phone, model: actionModel)
+        var config = AgentLoopConfig()
+        config.waitsForFinalTranscript = brainMode == .onDeviceLocal
+        let newLoop = AgentLoop(phone: phone, model: actionModel, config: config)
         attach(loop: newLoop)
         isSessionActive = true
         phase = .listening
@@ -695,8 +697,7 @@ public final class PhoneControlSession: ObservableObject {
         guard !trimmed.isEmpty else { return }
         heardText = trimmed
         guard let activeLoop = loop else { return }
-        // Only run speculative mid-sentence turns on fast remote endpoints (not heavy local Metal prefills).
-        guard brainMode == .remoteEndpoint && isModelReady else { return }
+        guard isModelReady else { return }
         await activeLoop.handle(partial: trimmed)
     }
 

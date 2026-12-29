@@ -1,3 +1,8 @@
+#if os(iOS) || os(macOS)
+import Foundation
+import ImageIO
+import Vision
+#endif
 
 extension ScreenElement {
     /// A keyboard or keypad key. Tapping one enters a character and leaves the layout alone.
@@ -82,3 +87,60 @@ extension Observation {
         }
     }
 }
+
+#if os(iOS) || os(macOS)
+enum ScreenTextReading {
+    static func elements(in jpeg: Data, width: Double, height: Double) -> [ScreenElement] {
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return [] }
+        return elements(in: image, width: width, height: height)
+    }
+
+    static func elements(in cgImage: CGImage, width logicalWidth: Double, height logicalHeight: Double) -> [ScreenElement] {
+        guard logicalWidth > 0, logicalHeight > 0 else {
+            return []
+        }
+
+        var rawItems: [(label: String, x: Double, y: Double, width: Double, height: Double)] = []
+        let request = VNRecognizeTextRequest { req, _ in
+            guard let observations = req.results as? [VNRecognizedTextObservation] else { return }
+            for item in observations {
+                guard let candidate = item.topCandidates(1).first else { continue }
+                let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                let box = item.boundingBox
+                let x = max(0, box.origin.x * logicalWidth)
+                let y = max(0, (1.0 - box.origin.y - box.size.height) * logicalHeight)
+                let width = max(1, box.size.width * logicalWidth)
+                let height = max(1, box.size.height * logicalHeight)
+                rawItems.append((text, x, y, width, height))
+            }
+        }
+        request.recognitionLevel = .fast
+        request.usesLanguageCorrection = false
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        try? handler.perform([request])
+
+        rawItems.sort { lhs, rhs in
+            if abs(lhs.y - rhs.y) > 12 {
+                return lhs.y < rhs.y
+            }
+            return lhs.x < rhs.x
+        }
+
+        return rawItems.enumerated().map { offset, item in
+            ScreenElement(
+                index: offset + 1,
+                kind: "Text",
+                label: item.label,
+                identifier: "",
+                x: item.x,
+                y: item.y,
+                width: item.width,
+                height: item.height
+            )
+        }
+    }
+}
+#endif

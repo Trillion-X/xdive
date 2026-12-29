@@ -62,7 +62,6 @@ public enum DeviceHubError: Error, LocalizedError, Equatable, Sendable {
 import Darwin
 import DeviceHubFFI
 import UIKit
-import Vision
 
 /// Zero-overlay iOS phone-control driver backed directly by `DeviceHubFFI` over `CellUseTunnelController`
 /// (`10.7.1.1 <-> 10.7.0.1`), requiring no XCUITest, no runner process, and no automation overlay.
@@ -349,11 +348,9 @@ public final class DeviceHubPhoneDriver: PhoneControl, @unchecked Sendable {
                 throw DeviceHubError.screenshotUnavailable
             }
             let jpeg = includeImage ? uiImage.jpegData(compressionQuality: 0.72) : nil
-            let elements = Self.recognizeElements(
-                from: uiImage,
-                logicalWidth: logicalWidth,
-                logicalHeight: logicalHeight
-            )
+            let elements = uiImage.cgImage.map {
+                ScreenTextReading.elements(in: $0, width: logicalWidth, height: logicalHeight)
+            } ?? []
             return Observation(
                 jpeg: jpeg,
                 width: logicalWidth,
@@ -757,57 +754,6 @@ public final class DeviceHubPhoneDriver: PhoneControl, @unchecked Sendable {
             UInt16((cx * Double(UInt16.max)).rounded(.towardZero)),
             UInt16((cy * Double(UInt16.max)).rounded(.towardZero))
         )
-    }
-
-    private static func recognizeElements(
-        from image: UIImage,
-        logicalWidth: Double,
-        logicalHeight: Double
-    ) -> [ScreenElement] {
-        guard let cgImage = image.cgImage, logicalWidth > 0, logicalHeight > 0 else {
-            return []
-        }
-
-        var rawItems: [(label: String, x: Double, y: Double, width: Double, height: Double)] = []
-        let request = VNRecognizeTextRequest { req, _ in
-            guard let observations = req.results as? [VNRecognizedTextObservation] else { return }
-            for item in observations {
-                guard let candidate = item.topCandidates(1).first else { continue }
-                let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
-                let box = item.boundingBox
-                let x = max(0, box.origin.x * logicalWidth)
-                let y = max(0, (1.0 - box.origin.y - box.size.height) * logicalHeight)
-                let width = max(1, box.size.width * logicalWidth)
-                let height = max(1, box.size.height * logicalHeight)
-                rawItems.append((text, x, y, width, height))
-            }
-        }
-        request.recognitionLevel = .fast
-        request.usesLanguageCorrection = false
-
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        try? handler.perform([request])
-
-        rawItems.sort { lhs, rhs in
-            if abs(lhs.y - rhs.y) > 12 {
-                return lhs.y < rhs.y
-            }
-            return lhs.x < rhs.x
-        }
-
-        return rawItems.enumerated().map { offset, item in
-            ScreenElement(
-                index: offset + 1,
-                kind: "Text",
-                label: item.label,
-                identifier: "",
-                x: item.x,
-                y: item.y,
-                width: item.width,
-                height: item.height
-            )
-        }
     }
 
     private func requireConnectedOwner() throws -> NativeSessionOwner {

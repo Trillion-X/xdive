@@ -136,7 +136,19 @@ public struct OnDeviceVisionActionModel: ActionModel {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 let start = ContinuousClock.now
+                func finish(with actions: [Action]) throws {
+                    try Task.checkCancellation()
+                    let duration = start.duration(to: .now).components
+                    let milliseconds = Double(duration.seconds) * 1_000 + Double(duration.attoseconds) / 1e15
+                    for action in actions { continuation.yield(.action(action)) }
+                    continuation.yield(.finished(.init(firstTokenMs: milliseconds, firstActionMs: milliseconds, totalMs: milliseconds)))
+                    continuation.finish()
+                }
                 do {
+                    if let decisions = OnDeviceSpeechDecision.actions(for: request) {
+                        try finish(with: decisions)
+                        return
+                    }
                     #if os(iOS) && canImport(LlamaVisionBridge)
                     let fm = FileManager.default
                     guard fm.fileExists(atPath: modelURL.path), fm.fileExists(atPath: mmprojURL.path) else {
@@ -167,19 +179,8 @@ public struct OnDeviceVisionActionModel: ActionModel {
                         throw OnDeviceVisionError.unparseableReply(snippet.isEmpty ? "(empty)" : snippet)
                     }
 
-                    let elapsedMs = Double((ContinuousClock.now - start).components.seconds) * 1000.0
-                        + Double((ContinuousClock.now - start).components.attoseconds) / 1e15
-                    for action in actions {
-                        continuation.yield(.action(action))
-                    }
-                    continuation.yield(.finished(ModelTiming(
-                        firstTokenMs: elapsedMs,
-                        firstActionMs: elapsedMs,
-                        totalMs: elapsedMs
-                    )))
-                    continuation.finish()
+                    try finish(with: actions)
                     #else
-                    _ = start
                     throw OnDeviceVisionError.runtimeUnavailable
                     #endif
                 } catch {

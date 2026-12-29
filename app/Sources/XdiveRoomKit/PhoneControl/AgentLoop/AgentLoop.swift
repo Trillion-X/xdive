@@ -203,6 +203,8 @@ public actor AgentLoop {
             emit(.listening)
             return
         }
+        // The local path waits on each partial. It only needs the screen once speech is final.
+        guard !config.waitsForFinalTranscript else { return }
         let now = clock.now()
         if config.startsWhileSpeaking, var current = assignment, !current.isSpoken, activeTurn?.assignmentID == current.id {
             guard current.spoken != heard else { return }

@@ -24,6 +24,8 @@ public struct AgentLoopConfig: Sendable {
     /// Whether a turn starts from the partial transcript while the user is still speaking,
     /// instead of when the utterance ends. See `AgentLoop`.
     public var startsWhileSpeaking: Bool
+    /// Allows partial speech to cancel a confirmation, then waits for a final transcript before reading the screen.
+    var waitsForFinalTranscript = false
     /// Model calls one sentence may cost before it has ended. Later calls wait for its end.
     public var maxEarlyModelCalls: Int
     /// How long a look serves for asking the model again while the user is still speaking and
