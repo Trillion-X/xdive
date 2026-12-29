@@ -404,12 +404,40 @@ extension DrawingPageTests {
         let web = try #require(layer.hostedWebViews.first)
         let panel = try #require(layer.hostedPanels.first)
         let button = ["x": 42, "y": 212, "width": 80, "height": 32]
-        layer.handleScriptMessage(body: ["type":"ink:places", "payload":["buttons":[button], "hasInk":true]], from:web)
+        layer.handleScriptMessage(body: ["type":"ink:places", "payload":["buttons":[button], "boxes":[]]], from:web)
         layer.step(pointer: CGPoint(x: 60, y: 225), pressed: false)
         #expect(!panel.ignoresMouseEvents)
         layer.webViewWebContentProcessDidTerminate(web)
         #expect(panel.ignoresMouseEvents)
         layer.step(pointer: CGPoint(x: 60, y: 225), pressed: false)
         #expect(panel.ignoresMouseEvents)
+    }
+
+    @Test func aSavedLineWaitsForTheNewPageToFinishLoading() async throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        let web = try #require(layer.hostedWebViews.first)
+        for _ in 0..<500 where web.isLoading { try await Task.sleep(for: .milliseconds(10)) }
+        _ = try await web.evaluateJavaScript("window.received = 0; window.xdiveLayerBridge.inkFrame = rows => { received += rows.length }; 0")
+        layer.webView(web, didCommit: nil)
+        layer.inkFrame([["by":"pen", "id":"line", "save":true, "lines":[[[25,100],[325,100]]]]])
+        #expect(try await web.evaluateJavaScript("received") as? Int == 0)
+        layer.webView(web, didFinish: nil)
+        #expect(try await web.evaluateJavaScript("received") as? Int == 1)
+    }
+
+    @Test func aCoverGrowsWithTheWindowAndStaysSolidUnderTheSpotlight() async throws {
+        let page = try await DrawingPage()
+        try await page.run("""
+            const b = window.xdiveLayerBridge;
+            b.setSpotlight('other',0.2);
+            for (const width of [80,180]) b.inkFrame([{id:'mask',by:'pen',name:'Blue',lines:[],
+              areas:[[100,200,width,60]],color:'#333333',cover:true,part:1,alpha:1,save:false}])
+            """)
+        #expect(try await page.lines() == [100.0...280.0])
+        let opacity: String = try await page.ask("getComputedStyle(document.querySelector('[data-mark-ref]')).opacity")
+        #expect(opacity == "1")
     }
 }

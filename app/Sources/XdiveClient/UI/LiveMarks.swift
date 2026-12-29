@@ -130,6 +130,7 @@ public final class LiveMark: Identifiable {
     var color = ""
     var width = 0.0
     var layer: String?
+    fileprivate var batch = ""
     var sent: (part: Double, alpha: Double)?
     var changed = true
     fileprivate var hidden = false
@@ -173,7 +174,7 @@ public final class LiveMark: Identifiable {
     fileprivate var ink: CGRect { shape.bounds == .zero ? thing : shape.bounds }
 
     func frame(save: Bool, gone: Bool) -> [String: Any] {
-        var row: [String: Any] = ["id": id, "by": by, "name": name, "part": drawn, "alpha": opacity, "save": save, "gone": gone]
+        var row: [String: Any] = ["id": id, "by": by, "batch": batch, "name": name, "part": drawn, "alpha": opacity, "save": save, "gone": gone]
         if changed || save {
             row["lines"] = shape.strokes.map { $0.map { [$0.x, $0.y] } }
             row["areas"] = shape.areas.map { [$0.minX, $0.minY, $0.width, $0.height] }
@@ -238,8 +239,11 @@ public final class LiveMarks {
     /// `around`: what else is there, as far as anybody knows. Their words hide as little of it as they can.
     public func show(_ marks: [NewMark], around: [CGRect] = [], now: Double) {
         lastNow = now
+        let batch = UUID().uuidString
         for mark in marks {
-            shown.append(makeMark(mark, around: around))
+            let line = makeMark(mark, around: around)
+            line.batch = batch
+            shown.append(line)
         }
         layOutWords()
     }
@@ -255,6 +259,21 @@ public final class LiveMarks {
         for mark in gone { leave(mark, now: lastNow) }
         layOutWords()
         return gone.count
+    }
+
+    /// Stop following what went, and put down a pen that still had more to draw in this request.
+    func tookOff(ids: Set<String>, batches: Set<String>) {
+        let gone = shown.filter { ids.contains($0.id) || (batches.contains($0.batch) && $0.finishedAt == nil) }
+        let stopped = Set(gone.map(\.id))
+        shown.removeAll { stopped.contains($0.id) }
+        for by in Set(gone.map(\.by)) where penOn.contains(by) && !shown.contains(where: { $0.by == by && $0.isDrawing }) {
+            penOn.remove(by)
+            pen?(by, nil)
+        }
+        if !gone.isEmpty {
+            layer?(gone.map { ["id": $0.id, "by": $0.by, "gone": true] })
+            layOutWords()
+        }
     }
 
     public func clearAll() {

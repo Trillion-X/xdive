@@ -167,6 +167,8 @@ export interface MarkMaterialOptions {
   styles?: unknown;
   target?: MarkTarget;
   readerKey?: string;
+  /** A clear can still reach the lines offered for undo. */
+  includeHidden?: boolean;
   /** Optional layer_path filter; when set, only operations matching this layerPath are materialized. */
   layerPath?: string;
 }
@@ -1030,7 +1032,7 @@ export function materializeMarkRecords(options: MarkMaterialOptions): MarkMateri
 
   const paths = [...pathsByRef.values()]
     // The name of a whole mark hides every path in it.
-    .filter((path) => !hiddenRefs.has(path.ref) && !hiddenRefs.has(path.operation.id))
+    .filter((path) => options.includeHidden || (!hiddenRefs.has(path.ref) && !hiddenRefs.has(path.operation.id)))
     .sort((left, right) => left.order - right.order || left.ref.localeCompare(right.ref));
 
   return {

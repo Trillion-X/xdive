@@ -984,6 +984,7 @@ public final class OverlayController {
             cursors.$away.map { _ in () }.eraseToAnyPublisher()
         )
             .receive(on: DispatchQueue.main).sink { [weak self] in MainActor.assumeIsolated { self?.syncHearsPlace() } }
+        screenLayer.onInkTaken = { [weak marks] ids, batches in marks?.tookOff(ids: ids, batches: batches) }
         marks.layer = { [weak screenLayer] in screenLayer?.inkFrame($0) }
         marks.lead = { [cursors] in cursors.lead($0, to: $1) }
         marks.pen = { [cursors] in cursors.pen($0, at: $1) }

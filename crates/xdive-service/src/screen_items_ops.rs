@@ -210,16 +210,23 @@ pub fn handle_post_marks(state: &ServiceState, body: &[u8]) -> (u16, Value) {
         }
     }
 
-    let count = {
+    let (count, added) = {
         let mut store = state
             .screen_items_store()
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        if store.marks.put(op_payload.clone()) {
+        let added = store.marks.put(op_payload.clone());
+        if added {
             store.record_actor_mutation(&made_by, "mark_add", &mark_id, None, Some(op_payload.clone()));
         }
-        store.marks.len()
+        (store.marks.len(), added)
     };
+    // A retry of the same press must not tell the pen twice.
+    if added && made_by == "actor:human" && op_payload["tool_ref"] == "tool:erase" {
+        if let Some(makers) = op_payload["body"]["effects"]["taken_off"].as_array() {
+            state.computer_rpc().took_off(makers);
+        }
+    }
 
     state.broadcast_ws(&json!({
         "type": "mark:operation",

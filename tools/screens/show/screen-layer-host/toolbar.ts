@@ -274,7 +274,7 @@ export class DrawingBar {
         }, { on: this.corners !== null, data: { testid: 'own-shape' } }),
       ),
       this.corners !== null && this.shapeRow(this.corners),
-      tool?.mode === 'text' ? this.textRow(state) : tool?.mode !== 'select-move' && el(
+      tool?.mode === 'text' ? this.textRow(state) : state.widths.length > 0 && el(
         'div', 'sl-panel-row', { role: 'group', 'aria-label': 'How thick' },
         ...state.widths.map((width, index) => {
           // As big as it draws, as long as it fits.

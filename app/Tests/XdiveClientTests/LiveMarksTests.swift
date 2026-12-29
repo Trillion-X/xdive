@@ -479,3 +479,43 @@ extension LiveMarksTests {
         #expect(sight.tracked(rect.offsetBy(dx: 1800, dy: 0), covered: false, fields: []) == .hidden)
     }
 }
+
+extension LiveMarksTests {
+    @MainActor @Test func takingOffAnUnfinishedLineStopsOnlyThatRequest() throws {
+        let day = MarkDay()
+        var rows = [[String: Any]]()
+        day.marks.layer = { rows += $0 }
+        let spot = MarkDay.spot(100, 100)
+        day.marks.show([MarkDay.circle("first", at: spot), MarkDay.circle("next", at: spot)], now: day.now)
+        day.marks.show([MarkDay.circle("other", at: spot)], now: day.now)
+        day.pass(0.55)
+        let batch = try #require(rows.first?["batch"] as? String)
+        #expect(day.marks.shown[0].drawn < 1)
+        day.marks.tookOff(ids: ["first"], batches: [batch])
+        #expect(day.marks.shown.map(\.id) == ["other"])
+        #expect(day.pens.last?.at == nil)
+        rows.removeAll()
+        day.pass(4)
+        #expect(!rows.isEmpty && rows.allSatisfy { $0["id"] as? String == "other" })
+    }
+
+    @MainActor @Test func aLateLookCannotBringBackALineThatFollowedAWindow() throws {
+        let day = MarkDay()
+        day.marks.lead = nil
+        let rect = CGRect(x: 100, y: 100, width: 120, height: 40)
+        var rows = [[String: Any]]()
+        day.marks.layer = { rows += $0 }
+        var answer: (@MainActor ([MarkLookAnswer]) -> Void)?
+        day.marks.runLook = { _, back in answer = back }
+        day.marks.show([MarkDay.circle("following", at: MarkSpot(rect: rect, look: { .at(rect) }))], now: day.now)
+        day.pass(2)
+        let late = try #require(answer)
+        let batch = try #require(rows.first?["batch"] as? String)
+        day.marks.tookOff(ids: ["following"], batches: [batch])
+        #expect(rows.last?["gone"] as? Bool == true)
+        let count = rows.count
+        late([MarkLookAnswer(id: "following", places: [.at(rect.offsetBy(dx: 100, dy: 100))])])
+        day.pass(2)
+        #expect(day.marks.shown.isEmpty && rows.count == count)
+    }
+}

@@ -25,6 +25,15 @@ export class Steps {
     step.again();
   }
 
+  /** Put this drawing back even if another step came after it. */
+  restore(step: Step): void {
+    const index = this.done.indexOf(step);
+    if (index < 0) return;
+    this.done.splice(index,1);
+    this.undone.push(step);
+    step.back();
+  }
+
   /** `before`: what is taken back when nothing is left from this time. */
   back(before?: Step): boolean {
     if (before && !this.canGoBack) this.done.push(before);

@@ -193,6 +193,52 @@ export class Ink {
     this.work();
   }
 
+  /** Exchange the paint underneath and the lifted picture in one frame. Each keeps the rubs above its lines. */
+  separate(strokes: Stroke[], picked: Set<Stroke>, layer: HTMLElement) {
+    const view = this.view;
+    this.show(picked.size ? strokes.filter(s => !picked.has(s)) : strokes);
+    while (this.jobs.length) this.jobs.shift()!();
+    if (!view || !picked.size) return;
+    const {scale} = view, within = inDots(view);
+    const bounds = inside([...picked].map(s => placeOf(s,scale)).reduce(around),within);
+    if (!bounds.width || !bounds.height) return;
+    const canvas = el('canvas','',{width:bounds.width,height:bounds.height});
+    const ctx = pen(canvas);
+    Object.assign(canvas.style,{position:'absolute',left:bounds.left/scale+'px',top:bounds.top/scale+'px',
+      width:bounds.width/scale+'px',height:bounds.height/scale+'px'});
+    for (const stroke of strokes) if (picked.has(stroke) || stroke.rubs && meets(bounds,placeOf(stroke,scale))) {
+      paint(ctx,stroke,scale,bounds);
+    }
+    layer.prepend(canvas);
+    const picture = el('canvas','',{width:bounds.width,height:bounds.height});
+    picture.getContext('2d')!.drawImage(canvas,0,0);
+    const ways = [...picked].flatMap(s => s.ways.map(way => {
+      const path = new Path2D();
+      let length = 0;
+      for (const [i,p] of way.entries()) {
+        const last = way[i-1] ?? p;
+        length += Math.hypot(p.x-last.x,p.y-last.y);
+        path.lineTo(p.x,p.y);
+      }
+      return {path,length,width:s.width+4};
+    }));
+    return (part: number) => {
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      ctx.save();
+      ctx.setTransform(scale,0,0,scale,-bounds.left,-bounds.top);
+      ctx.lineCap = ctx.lineJoin = 'round';
+      for (const {path,length,width} of ways) {
+        ctx.lineWidth = width;
+        ctx.setLineDash([part*length,length+1]);
+        ctx.stroke(path);
+      }
+      ctx.restore();
+      ctx.globalCompositeOperation = 'source-in';
+      ctx.drawImage(picture,0,0);
+      ctx.globalCompositeOperation = 'source-over';
+    };
+  }
+
   /** Paints one place anew, with every line that comes through it. */
   private again(place: Place, view: View): void {
     const [within, { scale }] = [inDots(view), view];

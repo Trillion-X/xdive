@@ -445,6 +445,7 @@ export interface XdiveLayerBridge {
   getState(): ScreenLayerState;
   editInk(by: string, request: Record<string, unknown>): unknown;
   clearInk(by: string, ids: string[], area?: [number, number, number, number]): number;
+  dismissInk(): void;
   restAt(x?: number, y?: number): void;
   inkFrame(rows: import('./pen.ts').PenFrame[]): void;
   pushOperation(operation: Record<string, unknown>): void;

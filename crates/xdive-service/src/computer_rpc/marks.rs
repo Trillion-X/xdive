@@ -289,12 +289,37 @@ impl ComputerRpcHub {
     /// `mark`: `{at, kind?, to?, text?, near?, box?, draw?, keep?, marks?, clear?}`. The answer says in words what was marked, or
     /// why nothing was.
     pub fn op_mark(&self, state: &ServiceState, req: &Map<String, Value>) -> Result<Value, ServiceError> {
+        // A room uses the connected pen even when a worker is named.
+        let actor = who(req);
+        let maker = shown_as(state, if req.contains_key("surface_id") { client(req) } else { &actor });
+        let mut reply = self.mark_reply(state, req, &maker)?;
+        if self.lock().took_off.remove(&maker) {
+            let note = "They took off what you drew before.";
+            match &mut reply {
+                Value::String(text) => { text.push('\n'); text.push_str(note); }
+                Value::Object(fields) => {
+                    let words = fields.get("words").and_then(Value::as_str).map(str::to_owned)
+                        .unwrap_or_else(|| serde_json::to_string(fields).unwrap_or_default());
+                    fields.insert("words".into(), json!(format!("{words}\n{note}")));
+                }
+                _ => reply = json!(format!("{reply}\n{note}")),
+            }
+        }
+        Ok(reply)
+    }
+
+    pub(crate) fn took_off(&self, makers: &[Value]) {
+        let mut inner = self.lock();
+        inner.took_off.extend(makers.iter().filter_map(Value::as_str).map(str::to_owned));
+    }
+
+    fn mark_reply(&self, state: &ServiceState, req: &Map<String, Value>, maker: &str) -> Result<Value, ServiceError> {
         let no = ServiceError::BadRequest;
         if req.contains_key("surface_id") {
             self.check_layer_access(state, req, &self.apps_in_use(), "Draw on the shared screen")?;
             let connection = client(req);
             if connection.is_empty() { return Err(no("A shared mark needs a connected pen.".into())); }
-            return state.surfaces_party().mark_on_surface(self, req, &shown_as(state, connection), connection);
+            return state.surfaces_party().mark_on_surface(self, req, maker, connection);
         }
         self.is_open()?;
         let clear = cleared(req.get("clear"));
@@ -354,7 +379,7 @@ impl ComputerRpcHub {
         if let Some(ids) = clear { self.clear_marks(state, req, &ids, None)?; }
         let marks: Vec<&Value> = ready.iter().flatten().map(|mark| &mark.wire).collect();
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
-        let answer = if marks.is_empty() { Value::Null } else { self.ask_app(client(req), "mark.show", &id, json!({ "cmd_id": id, "by": shown_as(state, &who), "marks": marks }), MAY_TAKE) };
+        let answer = if marks.is_empty() { Value::Null } else { self.ask_app(client(req), "mark.show", &id, json!({ "cmd_id": id, "by": maker, "marks": marks }), MAY_TAKE) };
         let mut lines: Vec<(String, usize)> = Vec::new(); // and how often that was drawn
         let mut drawn: Vec<&Mark> = Vec::new();
         let mut item_receipts: Vec<String> = Vec::new();

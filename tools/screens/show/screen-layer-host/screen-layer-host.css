@@ -4049,13 +4049,77 @@ div.sl-panel-row > .sl-panel-name {
 
 .sl-ink-actions {
   position: fixed;
+  inset: 0;
   z-index: 50;
-  pointer-events: auto;
-  width: max-content;
+  pointer-events: none;
 }
 .sl-layer-face {
   width: var(--space-6);
   height: var(--space-6);
   vertical-align: middle;
   margin-right: var(--space-2);
+}
+
+.sl-lift {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 21;
+  pointer-events: none;
+  transform: translateY(var(--rise));
+  filter: drop-shadow(0 4px 4px rgb(0 0 0 / 23%));
+  animation: sl-rise 120ms ease-out;
+}
+/* Its shadow is worked out for as much as it covers, not for the whole screen. */
+.sl-lift .sl-marks-svg {
+  width: 1px;
+  height: 1px;
+}
+@keyframes sl-rise {
+  from { transform: translateY(0); filter: drop-shadow(0 0 0 transparent); }
+}
+.sl-ink-actions button {
+  height: 28px;
+  pointer-events: auto;
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 15%);
+}
+.sl-ink-actions button:disabled {
+  opacity: 0;
+  cursor: default;
+}
+.sl-ink-actions .sl-ink-close {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.sl-ink-actions .sl-ink-close:hover {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-text);
+}
+.sl-ink-offer {
+  position: absolute;
+  display: flex;
+  gap: 4px;
+}
+.sl-ink-offer.is-left {
+  flex-direction: row-reverse;
+}
+.sl-ink-offer button {
+  padding: 0 12px;
+  font-size: 13px;
+  animation: sl-offer 120ms 200ms backwards;
+}
+@keyframes sl-offer {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sl-lift { animation: none; transform: none; }
+  .sl-ink-offer button { animation: none; }
 }

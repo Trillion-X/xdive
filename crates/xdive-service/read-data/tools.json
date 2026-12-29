@@ -163,7 +163,7 @@
       "service_action": "mark",
       "mcp_exposed": true,
       "unasked": true,
-      "description": "Draws on the person's screen to show them what you mean. Put the words you see on the thing in at, like \"Send\", and your cursor circles it. kind gives another shape, to draws an arrow to a second thing, text adds words. To draw on something they drew, give its name in at, like drawing:ab12cd34, and draw in the pixels of the picture you got. Every line lies where it lies there. The mark stays on its thing when that moves, and goes away after 6 seconds unless you set keep. It never presses anything. The answer says what was marked, or why nothing was, with the closest names.",
+      "description": "Draws on the person's screen to show them what you mean. Put the words you see on the thing in at, like \"Send\", and your cursor circles it. kind gives another shape, to draws an arrow to a second thing, text adds words. To draw on something they drew, give its name in at, like drawing:ab12cd34, and draw in the pixels of the picture you got. Every line lies where it lies there. The mark stays on its thing when that moves, and goes away after 6 seconds unless you set keep. The person can take it off any time: they point at it and press the X. It never presses anything. The answer says what was marked, or why nothing was, with the closest names.",
       "inputSchema": {
         "type": "object",
         "properties": {

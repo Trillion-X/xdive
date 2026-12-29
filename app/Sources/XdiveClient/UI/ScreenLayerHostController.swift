@@ -67,11 +67,17 @@ public final class ScreenLayerPanel: NSPanel {
     /// The last press here was xDive's own, for an AI. No AI answers a question, also not with the pen out.
     private(set) var isPressedByAI = false
 
+    var inkButtonFocused = false
+
+    func acceptsInjected(_ type: NSEvent.EventType) -> Bool {
+        allowKeyFocus && !inkButtonFocused && [.keyDown, .keyUp, .flagsChanged].contains(type)
+    }
+
     public override func sendEvent(_ event: NSEvent) {
-        let isOurs = OverlayPanel.dropsInjected(event.type, event.cgEvent), isKey = [.keyDown, .keyUp, .flagsChanged].contains(event.type)
+        let isOurs = OverlayPanel.dropsInjected(event.type, event.cgEvent)
         if [.keyDown, .leftMouseDown].contains(event.type) { isPressedByAI = isOurs }
         // With the pen out only its keys come through: what you say is written that way, too.
-        if isOurs && !(allowKeyFocus && isKey) { return }
+        if isOurs && !acceptsInjected(event.type) { return }
         super.sendEvent(event)
     }
 
@@ -185,7 +191,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     struct HostedPanel {
         var questions: [String: Question] = [:]
-        var hasInk = false
+        var inkBoxes: [CGRect] = []
         var inkButtons: [CGRect] = []
         var lastPoint: CGPoint?
         var onDesktop = false
@@ -341,6 +347,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public var onBridgeEvent: ((_ type: String, _ payload: [String: Any]) -> Void)?
     /// Called whenever interactive mode flips (`true` = drawing/editing, `false` = click-through).
     public var onInteractiveChanged: ((Bool) -> Void)?
+    var onInkTaken: (@MainActor (Set<String>, Set<String>) -> Void)?
     /// A face at the drawing bar was pressed: only this one's things, or everybody's again.
     public var onOnly: ((_ id: String) -> Void)?
 
@@ -362,10 +369,11 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     private func resetOffer(_ idx: Int) {
+        hosts[idx].panel.inkButtonFocused = false
         hosts[idx].inkButtons = []
         hosts[idx].lastPoint = nil
         if !isInteractive { hosts[idx].panel.ignoresMouseEvents = true }
-        hosts[idx].webView.evaluateJavaScript("window.xdiveLayerBridge?.restAt?.()", completionHandler: nil)
+        hosts[idx].webView.evaluateJavaScript("window.xdiveLayerBridge?.dismissInk?.()", completionHandler: nil)
     }
 
     // MARK: - Asset & Service URL Resolution
@@ -447,7 +455,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         removeEscapeMonitor()
         hidden = true
         for idx in hosts.indices {
-            hosts[idx].hasInk = false
+            hosts[idx].inkBoxes = []
             hosts[idx].questions = [:]
             hosts[idx].inkButtons = []
             hosts[idx].panel.ignoresMouseEvents = true
@@ -560,13 +568,15 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if let idx = hosts.firstIndex(where: { $0.webView === webView }) {
+            hosts[idx].ready = false
             hosts[idx].isStillThere = false
             clearPlaces(idx)
         }
     }
 
     private func clearPlaces(_ idx: Int) {
-        hosts[idx].hasInk = false
+        hosts[idx].panel.inkButtonFocused = false
+        hosts[idx].inkBoxes = []
         hosts[idx].inkButtons = []
         hosts[idx].lastPoint = nil
         hosts[idx].questions = [:]
@@ -677,7 +687,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     /// A drive click must be refused even before the pointer reaches the question.
     private func publishPlaces() {
-        watchesPointer = hosts.contains { $0.hasInk || !$0.inkButtons.isEmpty || !$0.questions.isEmpty }
+        watchesPointer = hosts.contains { !$0.inkBoxes.isEmpty || !$0.inkButtons.isEmpty || !$0.questions.isEmpty }
         let places = isInteractive ? displays.map(OverlayGeometry.frame(of:))
             : hosts.filter(\.onDesktop).flatMap { $0.questions.values.map(\.place) + $0.inkButtons }
         OwnWindows.setTakingClicks(hidden ? [] : places, source: "screen-layer")
@@ -687,7 +697,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     func step(pointer: CGPoint, pressed: Bool) {
         guard watchesPointer, !hidden, !isInteractive else { return }
         let now = clock()
-        for idx in hosts.indices where hosts[idx].hasInk || !hosts[idx].inkButtons.isEmpty || !hosts[idx].questions.isEmpty {
+        for idx in hosts.indices where !hosts[idx].inkBoxes.isEmpty || !hosts[idx].inkButtons.isEmpty || !hosts[idx].questions.isEmpty {
             let panel = hosts[idx].panel
             let here = isOnDesktop(panel)
             if hosts[idx].onDesktop != here {
@@ -699,23 +709,30 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
                 publishPlaces()
             }
             let frame = OverlayGeometry.frame(of: panel.display)
-            let point = here && frame.contains(pointer) ? pointer : nil
-            if !pressed, hosts[idx].lastPoint != point, hosts[idx].hasInk || !hosts[idx].inkButtons.isEmpty {
+            let button = hosts[idx].inkButtons.contains { $0.contains(pointer) }
+            let overInk = button || hosts[idx].inkBoxes.contains { $0.contains(pointer) }
+            let point = here && overInk ? pointer : nil
+            if !pressed, hosts[idx].lastPoint != point {
                 hosts[idx].lastPoint = point
                 let at = point.map { "\($0.x - frame.minX),\($0.y - frame.minY)" } ?? ""
                 hosts[idx].webView.evaluateJavaScript("window.xdiveLayerBridge?.restAt?.(\(at))", completionHandler: nil)
             }
-            var take = false
-            if here && (!pressed || !panel.ignoresMouseEvents) {
-                take = hosts[idx].inkButtons.contains { $0.contains(pointer) }
-                for question in hosts[idx].questions.values where question.place.contains(pointer) {
-                    // A new question can lie over an older one.
-                    take = now - question.since >= 0.5
-                    if !take { break }
-                }
-            }
-            if panel.ignoresMouseEvents == take { panel.ignoresMouseEvents = !take }
+            routePress(on: hosts[idx], at: pointer, button: button, pressed: pressed, now: now)
         }
+    }
+
+    private func routePress(on host: HostedPanel, at pointer: CGPoint, button: Bool, pressed: Bool, now: Double) {
+        let panel = host.panel
+        var take = false
+        if host.onDesktop && (!pressed || !panel.ignoresMouseEvents) {
+            take = button
+            for question in host.questions.values where question.place.contains(pointer) {
+                // A new question can lie over an older one.
+                take = now - question.since >= 0.5
+                if !take { break }
+            }
+        }
+        if panel.ignoresMouseEvents == take { panel.ignoresMouseEvents = !take }
     }
 
     // MARK: - Interactive Mode (Click-Through ↔ Drawing/Editing)
@@ -1117,19 +1134,36 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         switch type {
         case "decision:respond" where hosts.contains { $0.webView === webView && $0.panel.isPressedByAI }:
             return
+        case "ink:taken":
+            guard !hidden, hosts.contains(where: { $0.webView === webView && !$0.panel.isPressedByAI }),
+                  let ids = payload["ids"] as? [String], !ids.isEmpty else { return }
+            let batches = Set(payload["batches"] as? [String] ?? [])
+            onInkTaken?(Set(ids), batches)
+            for id in ids { waitingInk[id] = nil }
+            waitingOrder.removeAll { waitingInk[$0] == nil }
+            return
         case "ink:places":
             guard !hidden, let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
             let panel = hosts[idx].panel, frame = OverlayGeometry.frame(of: panel.display)
             let buttons = payload["buttons"] as? [[String: Any]] ?? []
-            let hasInk = payload["hasInk"] as? Bool == true
-            if hosts[idx].hasInk != hasInk { hosts[idx].lastPoint = nil }
-            hosts[idx].hasInk = hasInk
-            hosts[idx].onDesktop = isOnDesktop(panel)
-            hosts[idx].inkButtons = isInteractive || !hosts[idx].onDesktop ? [] : buttons.prefix(3).compactMap(Self.place)
+            panel.inkButtonFocused = payload["focused"] as? Bool == true
+            let boxes = payload["boxes"] as? [[String: Any]] ?? []
+            hosts[idx].inkBoxes = boxes.prefix(40).compactMap(Self.place)
                 .map { $0.offsetBy(dx: frame.minX, dy: frame.minY).intersection(frame) }
-                .filter { !$0.isEmpty && $0.width <= 240 && $0.height <= 80 }
-            if !isInteractive && !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }
+                .filter { !$0.isEmpty }
+            hosts[idx].onDesktop = isOnDesktop(panel)
+            hosts[idx].inkButtons = isInteractive || !hosts[idx].onDesktop ? [] : buttons.compactMap(Self.place)
+                .map { $0.offsetBy(dx: frame.minX, dy: frame.minY).intersection(frame) }
+                .filter { !$0.isEmpty && $0.width <= 360 && $0.height <= 80 }
+            let last = hosts[idx].lastPoint
+            if hosts[idx].inkBoxes.isEmpty && hosts[idx].inkButtons.isEmpty { hosts[idx].lastPoint = nil }
+            if !isInteractive && hosts[idx].inkButtons.isEmpty && hosts[idx].questions.isEmpty { panel.ignoresMouseEvents = true }
             publishPlaces()
+            // A button can arrive or move before the next pointer tick.
+            if !isInteractive, let last {
+                let button = hosts[idx].inkButtons.contains { $0.contains(last) }
+                routePress(on: hosts[idx], at: last, button: button, pressed: isPressed(), now: clock())
+            }
             return
         case "decision:places":
             guard !hidden, let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }

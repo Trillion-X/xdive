@@ -2218,13 +2218,20 @@ fn a_room_mark_reaches_the_same_pen_and_is_shared_only_if_accepted() {
     assert!(app.seen().is_empty());
     assert_eq!(frames(), 0);
     let draw = |kind: &str| app.state.computer_rpc().op_mark(&app.state, json!({
-        "client":"pen", "surface_id":"sheet", "kind":kind, "u":0.5, "v":0.25, "radius":25, "item_id":"ring"
+        "client":"pen", "actor_id":"worker", "surface_id":"sheet", "kind":kind, "u":0.5, "v":0.25, "radius":25, "item_id":"ring"
     }).as_object().unwrap());
     app.is.lock().unwrap().draws_not.push_back(json!({"ok":false,"why":"covered"}));
     assert!(draw("circle").is_err());
     assert_eq!(frames(), 0);
     app.seen();
+    let hub = app.state.computer_rpc();
+    hub.took_off(&[json!("worker")]);
+    assert!(draw("circle").unwrap().get("words").is_none());
+    app.seen();
+    assert_eq!(frames(), 1);
+    hub.took_off(&[json!("pen")]);
     let result = draw("circle").unwrap();
+    assert!(result["words"].as_str().unwrap().ends_with("They took off what you drew before."));
     assert_eq!(result["pixel_coords"]["x"], 720.0);
     assert_eq!(result["pixel_coords"]["y"], 225.0);
     assert_eq!(app.seen(), ["circle 695.0 200.0 50.0 50.0 keep"]);
@@ -2273,4 +2280,23 @@ fn ask_precedes_every_kept_stroke_even_inside_a_batch_or_after_clear() {
         let (_, seen) = app.mark(request.clone());
         assert!(seen.len() == 1 && seen[0].ends_with('?'), "{request}: {seen:?}");
     }
+}
+
+#[test]
+fn only_the_pen_they_took_off_hears_about_it_once() {
+    let app = App::open(bank());
+    let note = "They took off what you drew before.";
+    let draw = |by: &str| app.mark(json!({"client":by, "at":"Next"})).0;
+    let erase = json!({
+        "id":"press", "made_by":"actor:human", "tool_ref":"tool:erase",
+        "body":{"effects":{"hide_refs":["line:set:0"],"taken_off":["pen"]}}
+    });
+    let press = || crate::screen_items_ops::handle_post_marks(&app.state, erase.to_string().as_bytes());
+    assert_eq!(press().0, 200);
+    assert!(!draw("other").contains(note));
+    assert!(draw("pen").ends_with(note));
+    assert_eq!(press().0, 200);
+    assert!(!draw("pen").contains(note));
+    app.mark(json!({"client":"pen","clear":true}));
+    assert!(!draw("pen").contains(note));
 }

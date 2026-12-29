@@ -121,6 +121,7 @@ struct ComputerRpcInner {
     forgotten_at: Option<Instant>,
     /// The steps of every AI that are not done yet. Whoever stops one leaves the words its AI is told.
     running: Vec<(String, Weak<OnceLock<&'static str>>)>,
+    took_off: std::collections::HashSet<String>,
     pending_cmd_waiters: Waits<Value>,
     pending_confirm_waiters: Waits<Option<bool>>,
     pending_ax_waiters: HashMap<String, mpsc::Sender<Option<AxSnapshotTable>>>,
@@ -142,6 +143,7 @@ impl Default for ComputerRpcInner {
             element_store: ElementTableStore::new(8),
             resolved_refs: BTreeMap::new(),
             shown: Vec::new(),
+            took_off: Default::default(),
             next_ref_seq: 1,
             mode: "background".to_string(),
             picked_mode: "background".to_string(),

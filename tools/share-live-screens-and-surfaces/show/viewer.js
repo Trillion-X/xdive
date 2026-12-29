@@ -1285,7 +1285,7 @@ function initViewer() {
       bridgeUnsub = null;
     }
     if (bridge) {
-      try { bridge.setInteractive(false); } catch {}
+      try { bridge.setState({ inkAccess: 'none' }); bridge.setInteractive(false); } catch {}
       showPenBar(false);
     }
     if (sseAbort) {
@@ -1829,12 +1829,17 @@ function initViewer() {
     }
   }
 
+  function inkAccess() {
+    if (ended || !selfPeer || selfPeer.acl_mode === 'view') return 'none';
+    return selfPeer.is_host ? 'all' : 'own';
+  }
+
   function attachScreenLayerBridge() {
     if (bridge) return true;
     if (!window.xdiveLayerBridge) return false;
     bridge = window.xdiveLayerBridge;
     // The bridge may attach after the join: then its items carry this person's id from here on.
-    bridge.setState({ target: markTargetOf(activeSurfaceId), ...(selfPeer && { actor: selfPeer.actor_id }) });
+    bridge.setState({ target: markTargetOf(activeSurfaceId), inkAccess: inkAccess(), ...(selfPeer && { actor: selfPeer.actor_id }) });
 
     // Restore clean URL once screen-layer-host has consumed ?offline=1
     if (injectedOfflineFlag) {
@@ -3896,6 +3901,7 @@ function initViewer() {
 
   function showWhatIMayDo() {
     const mayDraw = selfPeer.acl_mode !== 'view';
+    bridge?.setState({ actor: selfPeer.actor_id, inkAccess: inkAccess() });
     updateDrawingInteractivity();
     for (const button of [btnDockPullCursor, btnPullCursorDesktop]) if (button) button.disabled = !mayDraw;
     btnShareSurface.style.display = mayDraw && canShareScreen ? '' : 'none';
@@ -4051,7 +4057,6 @@ function initViewer() {
     dataChannelCfg = joined.snapshot.transport?.data_channels || dataChannelCfg;
     iceServers = joined.snapshot.transport?.ice_servers || [];
 
-    bridge?.setState({ actor: selfPeer.actor_id });
     showWhatIMayDo();
     const isHost = Boolean(selfPeer.is_host || mode === 'host');
     if (btnVoiceDesktop) btnVoiceDesktop.style.display = '';

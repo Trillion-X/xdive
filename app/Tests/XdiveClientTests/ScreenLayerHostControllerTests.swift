@@ -762,3 +762,113 @@ final class SlowService: @unchecked Sendable {
 
     func stop() { listener.cancel() }
 }
+
+extension ScreenLayerHostControllerTests {
+    @MainActor @Test func onlyTheInkButtonsTakeAPressAndOnlyInkReceivesMotion() async throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.isOnDesktop = { _ in true }
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        let panel = try #require(layer.hostedPanels.first)
+        let web = try #require(layer.hostedWebViews.first)
+        for _ in 0..<300 where try await web.evaluateJavaScript("!!window.xdiveLayerBridge") as? Bool != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        _ = try await web.evaluateJavaScript("window.moves = []; window.xdiveLayerBridge.restAt = (...p) => moves.push(p); 0")
+        let box = ["x": 100, "y": 180, "width": 900, "height": 40]
+        let undo = ["x": 120, "y": 130, "width": 90, "height": 28]
+        let all = ["x": 218, "y": 130, "width": 180, "height": 28]
+        layer.handleScriptMessage(body: ["type": "ink:places", "payload": ["boxes": [box], "buttons": [undo, all]]], from: web)
+        for x in 100..<700 { layer.step(pointer: CGPoint(x: x, y: 250), pressed: false) }
+        #expect(try await web.evaluateJavaScript("moves.length") as? Int == 0)
+        layer.step(pointer: CGPoint(x: 150, y: 200), pressed: false)
+        layer.step(pointer: CGPoint(x: 151, y: 200), pressed: false)
+        layer.step(pointer: CGPoint(x: 151, y: 250), pressed: false)
+        layer.step(pointer: CGPoint(x: 152, y: 250), pressed: false)
+        #expect(try await web.evaluateJavaScript("JSON.stringify(moves)") as? String == "[[150,200],[151,200],[]]")
+        #expect(panel.ignoresMouseEvents)
+        for x in [150.0, 300.0] {
+            let button = CGPoint(x: x, y: 140)
+            #expect(OwnWindows.snapshot().takingClicks.contains { $0.contains(button) })
+            layer.step(pointer: button, pressed: true)
+            #expect(panel.ignoresMouseEvents)
+            layer.step(pointer: button, pressed: false)
+            #expect(!panel.ignoresMouseEvents && !panel.canBecomeKey)
+            layer.step(pointer: CGPoint(x: 214, y: 140), pressed: false)
+            #expect(panel.ignoresMouseEvents)
+        }
+    }
+
+    @MainActor @Test func aPressStopsThePenInThePageAndTheApp() throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        let web = try #require(layer.hostedWebViews.first)
+        let day = MarkDay()
+        day.marks.layer = { layer.inkFrame($0) }
+        layer.onInkTaken = { day.marks.tookOff(ids: $0, batches: $1) }
+        day.marks.show([MarkDay.circle("now", at: MarkDay.spot(100, 100))], now: day.now)
+        day.pass(0.55)
+        layer.handleScriptMessage(body: ["type": "ink:taken", "payload": ["ids": ["now"]]], from: web)
+        #expect(day.marks.shown.isEmpty)
+    }
+}
+
+extension ScreenLayerHostControllerTests {
+    @MainActor @Test func theNewestButtonTakesThePressWhileEarlierButtonsStillCatchDoubleClicks() throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.isOnDesktop = { _ in true }
+        layer.isPressed = { false }
+        let other = DisplayGeometry(id: 8, x: -1200, y: -800, widthPt: 1200, heightPt: 800, scale: 1)
+        layer.rebuild(on: [DrawingPage.left, other], service: nil)
+        defer { layer.hide() }
+        let web = try #require(layer.hostedWebViews.last)
+        let panel = try #require(layer.hostedPanels.last)
+        let buttons = (0..<5).map { ["x": 50 + $0 * 100, "y": 200, "width": 28, "height": 28] }
+        let point = CGPoint(x: -740, y: -590)
+        func report(_ places: [[String: Int]]) {
+            layer.handleScriptMessage(body: ["type": "ink:places", "payload": ["boxes": buttons, "buttons": places]], from: web)
+        }
+        report([])
+        layer.step(pointer: point, pressed: false)
+        #expect(panel.ignoresMouseEvents)
+        report(buttons)
+        #expect(!panel.ignoresMouseEvents)
+        #expect(OwnWindows.snapshot().takingClicks.contains { $0.contains(point) })
+        report([buttons[0]])
+        #expect(panel.ignoresMouseEvents)
+        layer.step(pointer: point, pressed: true)
+        layer.isPressed = { true }
+        report(buttons)
+        #expect(panel.ignoresMouseEvents)
+        layer.step(pointer: point, pressed: false)
+        #expect(!panel.ignoresMouseEvents)
+        layer.hide()
+        report(buttons)
+        #expect(panel.ignoresMouseEvents)
+        #expect(!OwnWindows.snapshot().takingClicks.contains { $0.contains(point) })
+    }
+
+    @MainActor @Test func aKeyForTheEditorCannotPressAnInkButton() throws {
+        let layer = ScreenLayerHostController()
+        layer.opensWindows = false
+        layer.rebuild(on: [DrawingPage.left], service: nil)
+        defer { layer.hide() }
+        layer.setInteractive(true)
+        let panel = try #require(layer.hostedPanels.first)
+        let web = try #require(layer.hostedWebViews.first)
+        let button = ["x": 80, "y": 200, "width": 28, "height": 28]
+        for focused in [true, false] {
+            let payload: [String: Any] = ["buttons": [button], "focused": focused]
+            layer.handleScriptMessage(body: ["type": "ink:places", "payload": payload], from: web)
+            #expect(panel.acceptsInjected(.keyDown) == !focused)
+            #expect(panel.acceptsInjected(.keyUp) == !focused)
+            #expect(!panel.acceptsInjected(.leftMouseDown))
+        }
+        layer.setInteractive(false)
+        #expect(!panel.acceptsInjected(.keyDown))
+    }
+}
