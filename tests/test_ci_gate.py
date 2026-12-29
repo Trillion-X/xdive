@@ -91,9 +91,15 @@ def test_leak_patterns(gate):
     assert gate.MACHINE_PATH.search(home)
     assert gate.MACHINE_PATH.search("/" + "home/" + "someone")
     assert not gate.MACHINE_PATH.search("/" + "Users/" + "Shared/x")
-    mail = "someone" + "@" + "mail.test"
+    mail = "someone" + "@" + "mail.net"
     assert gate.EMAIL.search(mail) and not gate.EMAIL_OK.search(mail)
-    for ok in ("a" + "@" + "example.com", "1+a" + "@" + "users.noreply.github.com", "1" + "@" + "friend.invalid"):
+    for ok in (
+        "a" + "@" + "example.com",
+        "1+a" + "@" + "users.noreply.github.com",
+        "1" + "@" + "friend.invalid",
+        "someone" + "@" + "mail.test",
+        "someone" + "@" + "mail.example",
+    ):
         assert gate.EMAIL_OK.search(gate.EMAIL.search(ok).group(0))
     assert not gate.EMAIL.search("cargo-deny" + "@" + "0.22.1")  # a version, not an address
     # One glued to another is found too, and a very long line without one takes no time.
