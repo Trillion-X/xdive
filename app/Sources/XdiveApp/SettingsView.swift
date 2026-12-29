@@ -1147,6 +1147,7 @@ struct SettingsVoicePane: View {
     @ObservedWhileSeen var capabilities: CapabilitiesSettingsStore
     @ObservedWhileSeen var store: VoiceStackStore
     @ObservedWhileSeen var models: SpeechModels
+    @ObservedWhileSeen private var notices: BuddyModel
     let navigation: SettingsNavigationState
     /// The form for a server that hears is open from the start.
     var isAdding = false
@@ -1155,8 +1156,33 @@ struct SettingsVoicePane: View {
     @ViewState private var microphoneList: [AudioInputDevice] = []
     @ViewState private var isPlaying = false
 
+    init(
+        state: AppState,
+        capabilities: CapabilitiesSettingsStore,
+        store: VoiceStackStore,
+        models: SpeechModels,
+        navigation: SettingsNavigationState,
+        isAdding: Bool = false,
+        onCompactTitleChange: ((Bool) -> Void)? = nil
+    ) {
+        self.state = state
+        self.capabilities = capabilities
+        self.store = store
+        self.models = models
+        self.notices = state.overlay.model
+        self.navigation = navigation
+        self.isAdding = isAdding
+        self.onCompactTitleChange = onCompactTitleChange
+    }
+
     var body: some View {
         SettingsPaneScroll(pane: .voice, onCompactTitleChange: onCompactTitleChange) {
+            if let notice = notices.quietNotices.first(where: { $0.id == AppState.voiceChangeNoticeID }) {
+                QuietNoticeRow(notice: notice) { pressed in
+                    notices.answerNotice(pressed, to: notice.id, mark: notice.mark)
+                }
+                .id(notice.identity)
+            }
             SettingsSection(title: "Listening to you") {
                 SettingsRow(title: "Microphone", help: SettingsHelpCatalog.microphone) {
                     ScreenLookDropdown(

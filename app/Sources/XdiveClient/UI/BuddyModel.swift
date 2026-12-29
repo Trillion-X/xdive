@@ -244,10 +244,14 @@ public final class BuddyModel: ObservableObject {
     private var questions: [Confirm] = []
     @Published var notices: [PersonNotice] = []
     public var notice: PersonNotice? { notices.first }
+    public var quietNotices: [PersonNotice] { notices.filter(\.isQuiet) }
     /// When whoever caused the front notice has a visible cursor on screen, its card carries the notice.
     @Published public internal(set) var noticeCursorID: String?
-    /// A question comes before a notice; a notice on a cursor is not drawn in the middle.
-    var showsMiddleCard: Bool { confirm != nil && !isAskedOnStage || confirm == nil && notice != nil && noticeCursorID == nil }
+    /// A question comes before a notice; a notice on a cursor or waiting quietly is not drawn in the middle.
+    var showsMiddleCard: Bool {
+        confirm != nil && !isAskedOnStage
+            || confirm == nil && notice.map { !$0.isQuiet } == true && noticeCursorID == nil
+    }
     /// A question or a notice stands on the screen the person was on when it came, with the orb on or off. The view sets
     /// where (global): it takes clicks there.
     @Published var cardDisplay = CGMainDisplayID()

@@ -405,12 +405,14 @@ import Testing
         state.overlay.model.answerNotice(false)
         #expect(state.overlay.model.notice?.text == "Emma picked who hears you: on this Mac.")
 
-        // A queued mode notice goes when mode changes in Settings without disturbing the front voice notice.
+        // A non-quiet mode notice goes in front of a waiting quiet voice notice, and clearing it leaves the voice notice.
         state.mode = .background
         state.mode = .guide
         state.modeHeld()
-        #expect(state.overlay.model.notice?.text == "Emma picked who hears you: on this Mac.")
+        #expect(state.overlay.model.notice?.text == "Your AIs can't click or type right now.")
+        #expect(state.overlay.model.quietNotices.map(\.text) == ["Emma picked who hears you: on this Mac."])
         state.mode = .background
+        #expect(state.overlay.model.notice?.text == "Emma picked who hears you: on this Mac.")
         state.overlay.model.clearNotice(id: "voice-stack-change")
         #expect(state.overlay.model.notice == nil)
     }

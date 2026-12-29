@@ -11,12 +11,14 @@ public struct PersonNotice: Equatable {
     public let button: String
     public let close: String
     public let mark: String?
+    /// Waits in the bell list and Voice settings instead of opening a floating bar when no cursor carries it.
+    public var isQuiet: Bool = false
     public var problem: String?
     public var busy: Bool
     let shown: Double
     let handle: (Bool) -> Void
     let asyncHandle: (@MainActor (Bool) async -> String?)?
-    var identity: String { "\(id)\0\(mark ?? "")" }
+    public var identity: String { "\(id)\0\(mark ?? "")" }
 
     /// On that AI's own card its name is already there, so a leading "<Name> " drops unless it joins several names.
     public func textOnCard(for actorName: String) -> String {
@@ -31,21 +33,21 @@ public struct PersonNotice: Equatable {
 
     public static func == (a: Self, b: Self) -> Bool {
         a.id == b.id && a.text == b.text && a.details == b.details && a.by == b.by && a.button == b.button && a.close == b.close
-            && a.mark == b.mark && a.problem == b.problem && a.busy == b.busy && a.shown == b.shown
+            && a.mark == b.mark && a.isQuiet == b.isQuiet && a.problem == b.problem && a.busy == b.busy && a.shown == b.shown
     }
 }
 
 extension BuddyModel {
     public func tell(_ text: String, id: String = UUID().uuidString, by: String? = nil, button: String, close: String = "Not now",
-                     dismiss: @escaping () -> Void = {}, press: @escaping () -> Void) {
-        enqueueNotice(PersonNotice(id: id, text: text, by: by, button: button, close: close, mark: nil, problem: nil, busy: false, shown: clock(),
+                     isQuiet: Bool = false, dismiss: @escaping () -> Void = {}, press: @escaping () -> Void) {
+        enqueueNotice(PersonNotice(id: id, text: text, by: by, button: button, close: close, mark: nil, isQuiet: isQuiet, problem: nil, busy: false, shown: clock(),
                                    handle: { $0 ? press() : dismiss() }, asyncHandle: nil))
     }
 
     /// A notice whose answer goes to the service: it stays until the service takes it, and shows any failure in plain words.
     public func tell(_ text: String, details: [String] = [], id: String = UUID().uuidString, mark: String? = nil, by: String? = nil, button: String, close: String = "Not now",
-                     answer: @escaping @MainActor (Bool) async -> String?) {
-        enqueueNotice(PersonNotice(id: id, text: text, details: details, by: by, button: button, close: close, mark: mark, problem: nil, busy: false, shown: clock(),
+                     isQuiet: Bool = false, answer: @escaping @MainActor (Bool) async -> String?) {
+        enqueueNotice(PersonNotice(id: id, text: text, details: details, by: by, button: button, close: close, mark: mark, isQuiet: isQuiet, problem: nil, busy: false, shown: clock(),
                                    handle: { _ in }, asyncHandle: answer))
     }
 
@@ -54,18 +56,29 @@ extension BuddyModel {
             let existing = notices[idx]
             let same = existing.text == next.text && existing.mark == next.mark
             notices[idx] = PersonNotice(id: next.id, text: next.text, details: next.details, by: next.by, button: next.button, close: next.close,
-                                        mark: next.mark,
+                                        mark: next.mark, isQuiet: next.isQuiet,
                                         problem: same ? existing.problem : nil,
                                         busy: same ? existing.busy : false,
                                         shown: same ? existing.shown : next.shown,
                                         handle: next.handle, asyncHandle: next.asyncHandle)
+            promoteNonQuietIfNeeded()
             return
         }
-        notices.append(next)
-        if notices.count == 1 {
+        // A quiet notice never holds back a non-quiet one, unless it is busy with an answer.
+        let insertAt = next.isQuiet ? notices.count : (notices.firstIndex(where: { $0.isQuiet && !$0.busy }) ?? notices.count)
+        notices.insert(next, at: insertAt)
+        if insertAt == 0, !next.isQuiet {
             cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
             Announcer.shared.announce(next.text, high: true)
         }
+    }
+
+    private func promoteNonQuietIfNeeded() {
+        guard let first = notices.first, first.isQuiet, !first.busy,
+              let nextLoud = notices.firstIndex(where: { !$0.isQuiet }) else { return }
+        let loud = notices.remove(at: nextLoud)
+        notices.insert(loud, at: 0)
+        showNextNotice()
     }
 
     /// Clears a notice that was already answered elsewhere, without running its callbacks.
@@ -84,15 +97,26 @@ extension BuddyModel {
     private func showNextNotice() {
         guard let first = notices.first else { return }
         notices[0] = PersonNotice(id: first.id, text: first.text, details: first.details, by: first.by, button: first.button, close: first.close,
-                                  mark: first.mark, problem: first.problem, busy: first.busy, shown: clock(),
+                                  mark: first.mark, isQuiet: first.isQuiet, problem: first.problem, busy: first.busy, shown: clock(),
                                   handle: first.handle, asyncHandle: first.asyncHandle)
-        cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
-        Announcer.shared.announce(first.text, high: true)
+        if !first.isQuiet {
+            cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
+            Announcer.shared.announce(first.text, high: true)
+        }
     }
 
     /// Like an approval: only the person's own press counts, and never one that was already on its way.
     public func answerNotice(_ pressed: Bool, to id: String? = nil, mark: String? = nil) {
-        guard let told = notices.first, !told.busy else { return }
+        let idx: Int
+        if let id {
+            guard let found = notices.firstIndex(where: { $0.id == id }) else { return }
+            idx = found
+        } else {
+            guard !notices.isEmpty else { return }
+            idx = 0
+        }
+        let told = notices[idx]
+        guard !told.busy else { return }
         if let id, told.id != id || told.mark != mark { return }
         if id == nil, let mark, told.mark != mark { return }
         if let why = Self.approvalRefusal(sinceShown: clock() - told.shown, injected: injectedReason()) {
@@ -100,28 +124,29 @@ extension BuddyModel {
             return
         }
         if let asyncHandle = told.asyncHandle {
-            notices[0].busy = true
-            notices[0].problem = nil
+            notices[idx].busy = true
+            notices[idx].problem = nil
             let noticeID = told.id
             let answeredMark = told.mark
             let answeredText = told.text
             Task { @MainActor [weak self] in
                 let problem = await asyncHandle(pressed)
                 guard let self else { return }
-                guard let idx = self.notices.firstIndex(where: { $0.id == noticeID }) else { return }
+                guard let current = self.notices.firstIndex(where: { $0.id == noticeID }) else { return }
                 // If a newer change already replaced the notice, leave it waiting for a fresh press.
-                guard self.notices[idx].mark == answeredMark && self.notices[idx].text == answeredText else { return }
+                guard self.notices[current].mark == answeredMark && self.notices[current].text == answeredText else { return }
                 if let problem {
-                    self.notices[idx].busy = false
-                    self.notices[idx].problem = problem
+                    self.notices[current].busy = false
+                    self.notices[current].problem = problem
+                    self.promoteNonQuietIfNeeded()
                 } else {
                     self.clearNotice(id: noticeID)
                 }
             }
             return
         }
-        notices.removeFirst()
-        showNextNotice()
+        notices.remove(at: idx)
+        if idx == 0 { showNextNotice() }
         told.handle(pressed)
     }
 }

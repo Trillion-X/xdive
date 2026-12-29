@@ -694,7 +694,7 @@ struct OverlayRootView: View {
             model.setPillRect(nil, for: displayID)
             releasePillInteraction()
         }
-        .accessibilityHidden(model.confirm == nil && model.notice == nil && !model.showsHearsPill && cursors.shown.isEmpty)
+        .accessibilityHidden(!model.showsMiddleCard && !model.showsHearsPill && cursors.shown.isEmpty)
     }
 
     /// A question comes before a notice.
@@ -704,7 +704,7 @@ struct OverlayRootView: View {
             ConfirmPill(c, remaining: c.remaining(at: time),
                         onApprove: { model.answerConfirm(true, source: $0, to: c.id) }, onCancel: { model.answerConfirm(false, to: c.id) })
                 .id(c.id)  // a press that began on another question says nothing to this one
-        } else if model.confirm == nil, let notice = model.notice, model.noticeCursorID == nil {
+        } else if model.confirm == nil, let notice = model.notice, !notice.isQuiet, model.noticeCursorID == nil {
             NoticePill(notice: notice, maxWidth: max(160, min(520, visibleFrame.width - 240))) {
                 model.answerNotice($0, to: notice.id, mark: notice.mark)
             }

@@ -1062,7 +1062,7 @@ struct PopoverView: View {
     }
 
     private var noticesPopoverView: some View {
-        NoticeList(center: NoticeFeed.shared.center) { noticeAction($0, $1, $2) }
+        NoticeList(center: NoticeFeed.shared.center, notices: state.overlay.model) { noticeAction($0, $1, $2) }
             .frame(width: 340)
             .frame(maxHeight: 420)
     }
@@ -1091,14 +1091,34 @@ struct PopoverView: View {
 
     struct NoticeList: View {
         @ObservedObject var center: NoticeCenter
+        @ObservedObject var notices: BuddyModel
         let onAction: (NoticeRecord, NoticeAction, String?) -> Void
         @ObservedObject private var icons = AppIcons.shared
 
         var body: some View {
-            if center.rows.isEmpty {
+            let quiet = notices.quietNotices
+            if center.rows.isEmpty && quiet.isEmpty {
                 EmptyPlace("Questions and updates from your room appear here.", symbol: "bell", isSmall: true)
             } else {
-                NoticeCenterView(center: center, faces: .xdive, onAction: onAction)
+                VStack(alignment: .leading, spacing: 0) {
+                    if !quiet.isEmpty {
+                        VStack(alignment: .leading, spacing: Theme.Space.s8) {
+                            ForEach(quiet, id: \.id) { notice in
+                                QuietNoticeRow(notice: notice) { pressed in
+                                    notices.answerNotice(pressed, to: notice.id, mark: notice.mark)
+                                }
+                                .id(notice.identity)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.top, 10)
+                        .padding(.bottom, center.rows.isEmpty ? 10 : 4)
+                    }
+                    if !center.rows.isEmpty {
+                        NoticeCenterView(center: center, faces: .xdive, onAction: onAction)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
     }
@@ -1122,17 +1142,21 @@ struct PopoverView: View {
     }
 
     /// The bell: the list's unread count on the same header button the tray uses.
-    private struct NoticeBellButton: View {
+    struct NoticeBellButton: View {
         @ObservedObject var center: NoticeCenter
+        @ObservedObject var notices: BuddyModel
         let isOpen: Bool
         let action: () -> Void
 
+        var unreadCount: Int { center.unreadCount + notices.quietNotices.count }
+
         var body: some View {
-            ScreenLookTactileButton(symbol: "bell", variant: .subtle, isOpen: isOpen, tint: center.unreadCount > 0 ? P.canopy : nil) {
+            let count = unreadCount
+            ScreenLookTactileButton(symbol: "bell", variant: .subtle, isOpen: isOpen, tint: count > 0 ? P.canopy : nil) {
                 action()
             }
-            .overlay(alignment: .topTrailing) { HeaderCountBadge(count: center.unreadCount) }
-            .accessibilityLabel(center.unreadCount > 0 ? "Notifications, \(center.unreadCount) unread" : "Notifications")
+            .overlay(alignment: .topTrailing) { HeaderCountBadge(count: count) }
+            .accessibilityLabel(count > 0 ? "Notifications, \(count) unread" : "Notifications")
         }
     }
 
@@ -1355,7 +1379,7 @@ struct PopoverView: View {
                 .accessibilityLabel("Screen access: \(partyDesc.plainLabel)")
 
                 // Notifications list (unified hover + direct-click popover), left of the tray
-                NoticeBellButton(center: NoticeFeed.shared.center, isOpen: noticesActive) {
+                NoticeBellButton(center: NoticeFeed.shared.center, notices: state.overlay.model, isOpen: noticesActive) {
                     hoverPopoverGroup.toggleClickPin(id: "notices")
                 }
                 .screenLookHoverPopover(id: "notices", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {

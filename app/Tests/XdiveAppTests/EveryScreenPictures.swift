@@ -276,8 +276,24 @@ struct EveryScreenPictures {
         try await draw("setting-help", .bubble) { SettingHelpPopoverCard(content: SettingsHelpCatalog.inputMode) }
         let chimes = ChimesAndSchedulesSettingsSection(store: ChimesAndSchedulesStore())
         try await draw("chime-sound-popover") { chimes.soundLibraryPopover(for: ChimeRuleItem(event_kind: "task_finished")) }
-        try await draw("notifications-popover--empty", .bubble) { PopoverView.NoticeList(center: NoticeFeed().center, onAction: { _, _, _ in }).frame(width: 340, height: 200) }
-        try await draw("notifications-popover", .bubble) { PopoverView.NoticeList(center: Self.notices().center, onAction: { _, _, _ in }).frame(width: 340, height: 420).environment(\.livingFaceStill, true) }
+        try await draw("notifications-popover--empty", .bubble) { PopoverView.NoticeList(center: NoticeFeed().center, notices: BuddyModel(), onAction: { _, _, _ in }).frame(width: 340, height: 200) }
+        try await draw("notifications-popover", .bubble) { PopoverView.NoticeList(center: Self.notices().center, notices: BuddyModel(), onAction: { _, _, _ in }).frame(width: 340, height: 420).environment(\.livingFaceStill, true) }
+        let voiceChanged = BuddyModel()
+        voiceChanged.tell(
+            "Drew picked AmphionLive 1.0 to talk with you live.",
+            details: ["Drew picked AmphionLive 1.0 to talk with you live.", "Drew picked Pokka Mini to speak."],
+            id: AppState.voiceChangeNoticeID,
+            mark: "m1",
+            by: "drew",
+            button: "Undo",
+            close: "Keep",
+            isQuiet: true
+        ) { _ in nil }
+        try await draw("notifications-popover--voice-change", .bubble) {
+            PopoverView.NoticeList(center: Self.notices().center, notices: voiceChanged, onAction: { _, _, _ in })
+                .frame(width: 340, height: 480)
+                .environment(\.livingFaceStill, true)
+        }
     }
 
     static func notices() -> NoticeFeed {
@@ -711,6 +727,17 @@ struct EveryScreenPictures {
             try await draw("pane-voice--\(name)", .none, size: CGSize(width: 620, height: 1100), turns: 20, still: false) {
                 SettingsVoicePane(state: app, capabilities: CapabilitiesSettingsStore(), store: store, models: models, navigation: SettingsNavigationState(selectedPane: .voice), isAdding: isAdding)
             }
+        }
+        let voiceChange = #"{"mark":"m1","by":"Drew","parts":["live","speaks"],"places":{"live":"on this Mac","speaks":"on this Mac"},"text":"Drew picked AmphionLive 1.0 to talk with you live.","details":["Drew picked AmphionLive 1.0 to talk with you live.","Drew picked Pokka Mini to speak."]}"#
+        let voiceChangeAnswer = VoiceStackTests.answer(changedByOther: voiceChange)
+        let voiceChangeService = try MadeUpService { _ in (200, voiceChangeAnswer) }
+        let voiceChangeApp = try self.state()
+        let voiceChangeStore = VoiceStackStore(daemonBaseURL: voiceChangeService.url)
+        let voiceChangeModels = SpeechModels()
+        voiceChangeModels.tool = { _ in ("/usr/bin/true", []) }
+        voiceChangeApp.voiceStack.apply(try VoiceStackTests.snapshot(voiceChangeAnswer))
+        try await draw("pane-voice--voice-change", .none, size: CGSize(width: 620, height: 1100), turns: 20, still: false) {
+            SettingsVoicePane(state: voiceChangeApp, capabilities: CapabilitiesSettingsStore(), store: voiceChangeStore, models: voiceChangeModels, navigation: SettingsNavigationState(selectedPane: .voice))
         }
 
         for (name, kind) in [("voice-signature-sheet", ProfileSetupKind.voiceSignature), ("silent-speech-sheet", .silentSpeech), ("custom-gestures-sheet", .customGestures)] {

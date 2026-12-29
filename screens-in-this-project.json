@@ -377,6 +377,10 @@
       "part_of": "screen:xdive/notifications-popover"
     },
     {
+      "symbol": "QuietNoticeRow",
+      "part_of": "screen:xdive/notifications-popover"
+    },
+    {
       "symbol": "NuraphoneVoiceSignatureView",
       "part_of": "screen:xdive/voice-signature-sheet"
     },

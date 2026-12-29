@@ -575,6 +575,36 @@ struct CursorNotice: View {
     }
 }
 
+/// The same notice when it waits quietly in the bell list or Voice settings.
+public struct QuietNoticeRow: View {
+    let notice: PersonNotice
+    @ViewState private var isOpen: Bool
+    let answer: (Bool) -> Void
+
+    public init(notice: PersonNotice, isOpen: Bool = false, answer: @escaping (Bool) -> Void) {
+        self.notice = notice
+        _isOpen = ViewState(initialValue: isOpen)
+        self.answer = answer
+    }
+
+    public var body: some View {
+        HStack(alignment: .top, spacing: Theme.Space.s8) {
+            XdiveSign(size: 20)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: Theme.Space.s8) {
+                NoticeText(text: notice.text, details: notice.details, problem: notice.problem, isOpen: $isOpen)
+                NoticeButtons(notice: notice, answer: answer)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(Theme.Palette.glassWell))
+        .accessibilityElement(children: .contain)
+    }
+}
+
 private struct NoticeText: View {
     let text: String
     let details: [String]
@@ -594,6 +624,7 @@ private struct NoticeText: View {
                         Image(systemName: isOpen ? "chevron.up" : "chevron.down")
                             .font(Theme.Typography.callout)
                             .foregroundStyle(Theme.Palette.ink2)
+                            .accessibilityHidden(true)
                     }
                     .contentShape(Rectangle())
                 }

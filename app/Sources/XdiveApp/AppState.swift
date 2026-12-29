@@ -821,7 +821,7 @@ final class AppState: ObservableObject {
         }
         return store
     }()
-    private static let voiceChangeNoticeID = "voice-stack-change"
+    static let voiceChangeNoticeID = "voice-stack-change"
 
     @MainActor func voiceStackChangedByOther(_ change: VoiceStackSnapshot.ExternalChange?) {
         guard let change else {
@@ -840,7 +840,8 @@ final class AppState: ObservableObject {
             mark: mark,
             by: by,
             button: "Undo",
-            close: "Keep"
+            close: "Keep",
+            isQuiet: true
         ) { [weak self] takeBack in
             guard let self else { return nil }
             guard !self.pressedByAnAI() else { return "Only you can answer this." }
