@@ -16,6 +16,7 @@ mod cut_off;
 pub mod decision_exec;
 pub mod device_sync;
 pub mod output_router;
+pub mod visual_sources;
 pub mod doctor;
 mod doors;
 pub mod element_store;

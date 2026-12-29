@@ -31,6 +31,8 @@ pub(crate) const NOT_IN_THIS_VERSION: &str = "AIs can't have a desktop of their 
 
 pub(super) struct Desk {
     id: String,
+    name: Option<String>,
+    display_uuid: Option<String>,
     /// The connection of its AI and the chat that is, in every spelling. Never its name: two chats can have the same one.
     of: Vec<String>,
     /// The person made it, or gave it a window with their own hand.
@@ -38,6 +40,17 @@ pub(super) struct Desk {
     /// There while the app looks at it.
     hub: Option<Arc<ComputerRpcHub>>,
     asked_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeskSnapshot {
+    pub id: String,
+    pub name: Option<String>,
+    pub owner: Option<String>,
+    pub is_theirs: bool,
+    pub display_uuid: Option<String>,
+    pub has_hub: bool,
+    pub frame_size: Option<(u32, u32)>,
 }
 
 /// Every spelling of what somebody goes by.
@@ -57,12 +70,45 @@ impl ComputerRpcHub {
         for row in data["desktops"].as_array().into_iter().flatten() {
             let Some(id) = row["id"].as_str() else { continue };
             let of = spellings(row["of"].as_array().into_iter().flatten().filter_map(Value::as_str));
+            let name = row["name"].as_str().filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string());
+            let display_uuid = row["display_uuid"].as_str().filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string());
             let known = before.iter().position(|desk| desk.id == id).map(|at| before.swap_remove(at));
             let (hub, asked_at) = known.map_or((None, Instant::now()), |desk| (desk.hub, desk.asked_at));
-            desks.push(Desk { id: id.to_string(), of, is_theirs: row["theirs"] == true, hub, asked_at });
+            desks.push(Desk { id: id.to_string(), name, display_uuid, of, is_theirs: row["theirs"] == true, hub, asked_at });
         }
         drop(desks);
         self.desk_cv.notify_all();
+    }
+
+    pub fn list_desks_snapshot(&self) -> Vec<DeskSnapshot> {
+        let desks = self.desks();
+        desks
+            .iter()
+            .map(|d| {
+                let frame_size = d.hub.as_ref().and_then(|h| {
+                    h.inner.lock().ok().and_then(|g| g.latest_frame.as_ref().map(|f| (f.width, f.height)))
+                });
+                DeskSnapshot {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    owner: d.of.first().cloned(),
+                    is_theirs: d.is_theirs,
+                    display_uuid: d.display_uuid.clone(),
+                    has_hub: d.hub.is_some(),
+                    frame_size,
+                }
+            })
+            .collect()
+    }
+
+    pub fn desk_latest_jpeg(&self, id: &str) -> Option<(u32, Arc<[u8]>)> {
+        let hub = {
+            let desks = self.desks();
+            desks.iter().find(|d| d.id == id).and_then(|d| d.hub.clone())
+        }?;
+        let g = hub.inner.lock().ok()?;
+        let f = g.latest_frame.as_ref()?;
+        Some((f.seq, Arc::clone(&f.jpeg_bytes)))
     }
 
     /// The app looks at this desktop now, over a connection of its own.

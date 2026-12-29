@@ -508,13 +508,30 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
     }
 
     let controls_output = matches!(req.path.as_str(), "/v1/sinks" | "/v1/output/plan"
+        | "/v1/sources" | "/v1/sources/lease"
         | "/api/devices/attention" | "/v1/devices/attention"
         | "/api/devices/reply-follow" | "/v1/devices/reply-follow")
         || req.path.starts_with("/v1/sinks/")
+        || req.path.starts_with("/v1/sources/lease/")
         || (req.path == "/ws" && req.query.contains_key("surface_id"));
     if controls_output && !is_its_app(&state, &req) {
-        write_json_response(&mut stream, 403, &json!({"ok": false, "error": "Only the xDive app can manage outputs."}));
+        write_json_response(&mut stream, 403, &json!({"ok": false, "error": "Only authorized local apps can manage sources and outputs."}));
         return;
+    }
+
+    if req.method == "GET" && req.path.starts_with("/v1/sources/") && req.path.ends_with("/stream.mjpeg") {
+        if let Some(encoded_id) = req.path.strip_prefix("/v1/sources/").and_then(|s| s.strip_suffix("/stream.mjpeg")) {
+            let source_id = percent_decode(encoded_id);
+            let token = req
+                .headers
+                .get("authorization")
+                .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+                .map(str::to_string)
+                .or_else(|| req.query.get("lease").cloned())
+                .unwrap_or_default();
+            crate::visual_sources::handle_stream_mjpeg(stream, state, shutdown, source_id, token);
+            return;
+        }
     }
 
     // RFC 6455 WebSocket Upgrade (/v1/session, /ws, and /v1/xdive-probe Close 1008)
@@ -1904,6 +1921,37 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             405,
             json!({ "ok": false, "error": format!("method {} not allowed for {}", req.method, req.path) }),
         ),
+        ("GET", "/v1/sources") => {
+            let dir = state.data_dir_resolved();
+            (200, state.visual_sources().list_payload(state, &dir))
+        }
+        ("POST", "/v1/sources/lease") => {
+            let body: Value = if req.body.is_empty() { json!({}) } else { serde_json::from_slice(&req.body).unwrap_or_default() };
+            let source_id = body.get("source_id").and_then(Value::as_str).unwrap_or("");
+            let use_kind = body.get("use").and_then(Value::as_str).unwrap_or("preview");
+            let ttl_ms = body.get("ttl_ms").and_then(Value::as_u64);
+            let dir = state.data_dir_resolved();
+            match state.visual_sources().issue_lease(state, &dir, source_id, use_kind, ttl_ms) {
+                Ok(v) => (200, v),
+                Err((code, v)) => (code, v),
+            }
+        }
+        ("POST", path) if path.starts_with("/v1/sources/lease/") && path.ends_with("/renew") => {
+            let encoded = path.trim_start_matches("/v1/sources/lease/").trim_end_matches("/renew");
+            let token = percent_decode(encoded);
+            let body: Value = if req.body.is_empty() { json!({}) } else { serde_json::from_slice(&req.body).unwrap_or_default() };
+            let ttl_ms = body.get("ttl_ms").and_then(Value::as_u64);
+            let dir = state.data_dir_resolved();
+            match state.visual_sources().renew_lease(state, &dir, &token, ttl_ms) {
+                Ok(v) => (200, v),
+                Err((code, v)) => (code, v),
+            }
+        }
+        ("DELETE", path) if path.starts_with("/v1/sources/lease/") => {
+            let token = percent_decode(path.trim_start_matches("/v1/sources/lease/"));
+            let revoked = state.visual_sources().revoke_lease(&token);
+            (200, json!({ "ok": true, "revoked": revoked }))
+        }
         ("GET", "/v1/sinks") => state.output_op("sink_list", &Value::Null),
         (method @ ("POST" | "DELETE"), path) if path.starts_with("/v1/sinks/") || path == "/v1/output/plan" => {
             let (op, id) = match (method, path) {
@@ -3083,6 +3131,103 @@ mod context_http_tests {
             .unwrap()
             .iter()
             .any(|g| g["kind"] == "robot"));
+
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn visual_sources_http_requires_owner_token_and_valid_stream_lease() {
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xdive-http-vs-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("computers.json"),
+            serde_json::to_string(&json!([
+                { "name": "Mac 2", "ssh": ["/usr/bin/ssh", "mac2.local"], "screen": true }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let owner = "s".repeat(64);
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.socket_path = dir.join("c.sock");
+        cfg.auto_approve_rules_path = dir.join("rules.json");
+        cfg.owner_token = Some(owner.clone());
+        let mut handle = crate::DaemonHandle::start(cfg).expect("start daemon");
+        let addr = handle.http_addr();
+        let auth = format!("Bearer {owner}");
+
+        // 1. Unauthenticated /v1/sources and /v1/sources/lease are rejected with 403
+        let (c_noauth, _, _) = raw_http_call(addr, "GET", "/v1/sources", &[], "");
+        assert_eq!(c_noauth, 403);
+        let (c_lease_noauth, _, _) = raw_http_call(
+            addr,
+            "POST",
+            "/v1/sources/lease",
+            &[],
+            &json!({ "source_id": "own-computer:mac-2:screen", "use": "record" }).to_string(),
+        );
+        assert_eq!(c_lease_noauth, 403);
+
+        // 2. Authenticated GET /v1/sources returns OutputSink-aligned envelope
+        let (c_ok, _, b_ok) = raw_http_call(addr, "GET", "/v1/sources", &[("Authorization", auth.as_str())], "");
+        assert_eq!(c_ok, 200, "body={b_ok}");
+        let j_ok: Value = serde_json::from_str(&b_ok).unwrap();
+        assert_eq!(j_ok["ok"], true);
+        assert_eq!(j_ok["sources"][0]["source_id"], "own-computer:mac-2:screen");
+
+        // 3. Stream endpoint without lease is rejected (401); wrong lease is rejected (403)
+        let (c_nolease, _, _) = raw_http_call(addr, "GET", "/v1/sources/own-computer%3Amac-2%3Ascreen/stream.mjpeg", &[], "");
+        assert_eq!(c_nolease, 401);
+        let (c_badlease, _, _) = raw_http_call(addr, "GET", "/v1/sources/own-computer%3Amac-2%3Ascreen/stream.mjpeg?lease=bogus", &[], "");
+        assert_eq!(c_badlease, 403);
+
+        // 4. Issue lease, renew it, and revoke it via DELETE /v1/sources/lease/{token}
+        let (c_l, _, b_l) = raw_http_call(
+            addr,
+            "POST",
+            "/v1/sources/lease",
+            &[("Authorization", auth.as_str())],
+            &json!({ "source_id": "own-computer:mac-2:screen", "use": "record" }).to_string(),
+        );
+        assert_eq!(c_l, 200, "body={b_l}");
+        let j_l: Value = serde_json::from_str(&b_l).unwrap();
+        let tok = j_l["lease_token"].as_str().unwrap();
+
+        let (c_ren, _, b_ren) = raw_http_call(
+            addr,
+            "POST",
+            &format!("/v1/sources/lease/{tok}/renew"),
+            &[("Authorization", auth.as_str())],
+            &json!({ "ttl_ms": 180_000 }).to_string(),
+        );
+        assert_eq!(c_ren, 200, "body={b_ren}");
+
+        let (c_del, _, b_del) = raw_http_call(
+            addr,
+            "DELETE",
+            &format!("/v1/sources/lease/{tok}"),
+            &[("Authorization", auth.as_str())],
+            "",
+        );
+        assert_eq!(c_del, 200, "body={b_del}");
+        let j_del: Value = serde_json::from_str(&b_del).unwrap();
+        assert_eq!(j_del["revoked"], true);
+
+        // 5. Revoked lease is immediately rejected on stream endpoint and renew
+        let (c_rev, _, _) = raw_http_call(
+            addr,
+            "GET",
+            &format!("/v1/sources/own-computer%3Amac-2%3Ascreen/stream.mjpeg?lease={tok}"),
+            &[],
+            "",
+        );
+        assert_eq!(c_rev, 403);
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);

@@ -2234,6 +2234,7 @@ pub struct DaemonState {
     chats: crate::chats::Chats,
     title_resolver: Arc<crate::title_resolver::TitleResolver>,
     computer_rpc: Arc<crate::computer_rpc::ComputerRpcHub>,
+    visual_sources: Arc<crate::visual_sources::VisualSourceRegistry>,
     surfaces_party: Arc<crate::surfaces_party::SurfacesPartyStore>,
     sound_gestures: Arc<crate::sound_gestures::SoundGestureManager>,
     device_sync: Arc<crate::device_sync::DeviceSyncStore>,
@@ -2495,6 +2496,7 @@ impl DaemonState {
             chats: crate::chats::Chats::new(),
             title_resolver,
             computer_rpc: Arc::new(crate::computer_rpc::ComputerRpcHub::new()),
+            visual_sources: Arc::new(crate::visual_sources::VisualSourceRegistry::new()),
             live_halves,
             surfaces_party,
             sound_gestures,
@@ -3557,6 +3559,10 @@ impl DaemonState {
 
     pub fn computer_rpc(&self) -> &Arc<crate::computer_rpc::ComputerRpcHub> {
         &self.computer_rpc
+    }
+
+    pub fn visual_sources(&self) -> &Arc<crate::visual_sources::VisualSourceRegistry> {
+        &self.visual_sources
     }
 
     pub(crate) fn live_halves(&self) -> &crate::live_half::LiveHalves {
