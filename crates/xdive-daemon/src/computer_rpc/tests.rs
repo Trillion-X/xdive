@@ -1556,7 +1556,7 @@ fn with_one_app_and_none_chosen_an_ai_neither_looks_nor_works() {
         ("virtual_display", hub.op_virtual_display(state, &Map::new())),
     ] {
         let Err(DaemonError::Forbidden(why)) = answer else { panic!("{what}: {answer:?}") };
-        assert!(why.contains("has not chosen it yet") && why.contains("Settings, Privacy, What they see"), "{what}: {why}");
+        assert!(why.contains("has not chosen it yet") && why.contains("Settings, \"What AIs see and know\", What they see"), "{what}: {why}");
     }
     assert_eq!((app.seen(), app.is().lists), (vec![], 0), "the app was asked");
     assert_eq!(app.act("say \"Hello\""), "(ok)", "talking shows nothing of the screen");
@@ -1582,7 +1582,7 @@ fn an_ai_cannot_see_more_than_the_one_app_the_person_picked() {
     let desk = hub.screen_of(&state, &ask(json!({ "actor": "nova" }))).map(|_| Value::Null);
     for refused in more.iter().map(|more| hub.op_set_target(&ask(more.clone()))).chain(screens.iter().map(|screen| hub.op_virtual_display(&state, &ask(screen.clone())))).chain([desk]) {
         let Err(DaemonError::Forbidden(why)) = refused else { panic!("{refused:?}") };
-        assert!(why.contains("only Notes") && why.contains("Settings, Privacy, What they see"), "{why}");
+        assert!(why.contains("only Notes") && why.contains("Settings, \"What AIs see and know\", What they see"), "{why}");
     }
     assert!(told.try_iter().next().is_none(), "the app was told to change");
     let same = hub.op_set_target(&ask(json!({ "app": "notes" }))).unwrap();
@@ -1645,7 +1645,7 @@ fn an_ai_cannot_end_the_persons_preview_or_guide() {
         for wanted in ["background", "drive"] {
             let ask = json!({ "mode": wanted, "drive_consent": true }).as_object().unwrap().clone();
             let Err(DaemonError::Forbidden(why)) = hub.op_mode(&ask) else { panic!("{picked} became {wanted}") };
-            assert!(why.contains(name) && why.contains("General, How they click and type") && why.contains("\"In the background\""), "{why}");
+            assert!(why.contains(name) && why.contains("Settings, \"General and colors\", How they click and type") && why.contains("\"In the background\""), "{why}");
         }
         assert_eq!(hub.op_mode(&Map::new()).unwrap()["mode"], picked);
         assert_eq!(hub.op_mode(&json!({ "mode": picked }).as_object().unwrap().clone()).unwrap()["mode"], picked);
@@ -1670,7 +1670,7 @@ fn in_preview_an_ai_hears_that_nothing_was_done() {
     hub.sync_session_config(Some("dry-run"), None, None);
     for line in ["click Next", "press cmd+n", "type \"hello\" into Notes", "open \"Notes\""] {
         let said = app.act(line);
-        assert!(said.starts_with("(only planned: ") && said.contains("General, How they click and type"), "{said}");
+        assert!(said.starts_with("(only planned: ") && said.contains("Settings, \"General and colors\", How they click and type"), "{said}");
     }
     let all = app.call(json!({ "lines": ["click Next"], "detailed": true }));
     assert_eq!((&all["ok"], &all["landed"]), (&json!(false), &json!(false)), "{all}");

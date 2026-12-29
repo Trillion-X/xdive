@@ -310,7 +310,7 @@ pub fn selected_key_report(
                 )),
                 Some(false) => lines.push(format!(
                     "FAIL: xdive.app uses {ap}, but no {acc} is saved in the app yet, so every \
-                     request in the app fails. Paste it in xdive > Settings > Who answers."
+                     request in the app fails. Paste it in xdive > Settings > \"Who answers you, and AI keys\"."
                 )),
                 None => lines.push(format!(
                     "xdive.app uses {ap}; could not check the Keychain for {acc}."
@@ -409,7 +409,7 @@ pub fn doctor_fixes(
             if app_key_saved == Some(false) {
                 fixes.push(format!(
                     "xdive.app uses {an}, which needs {app_account}, but none is saved in the app, so \
-                     every request in the app fails. Paste the key in xdive > Settings > Who answers, or pick \
+                     every request in the app fails. Paste the key in xdive > Settings > \"Who answers you, and AI keys\", or pick \
                      an AI on this Mac there. It needs no key."
                 ));
             }
@@ -632,7 +632,7 @@ pub fn serve_notes(
         if from_app.is_some() {
             notes.push(format!(
                 "model {provider} needs {env}, which is not saved in xdive.app: tasks will fail \
-                 until you paste it in Settings > Who answers or pick another model"
+                 until you paste it in Settings > \"Who answers you, and AI keys\" or pick another model"
             ));
         } else {
             notes.push(missing_key_note.to_string());

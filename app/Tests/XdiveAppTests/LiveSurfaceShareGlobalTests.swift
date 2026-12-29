@@ -392,7 +392,7 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(share.statusNote == "Sharing stopped because the room closed. Start again for a new link.")
     }
 
-    /// The person takes back their yes to being seen (Settings > Privacy). A share ends with it, and the next one asks before anything goes out.
+    /// The person takes back their yes to being seen (Settings > "What AIs see and know"). A share ends with it, and the next one asks before anything goes out.
     @MainActor
     @Test func takingTheYesBackEndsAShareAndTheNextOneAsks() async throws {
         let screen = MockCaptureBackend(), state = onboardingState()

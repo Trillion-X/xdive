@@ -199,16 +199,17 @@ enum SettingsMetrics {
     static let sectionSpacing: CGFloat = 20
     /// Lists that stand under each other on a page start and end at the same edge.
     static let listWidth: CGFloat = 280
-    static let sidebarMinWidth: CGFloat = 212
-    static let sidebarIdealWidth: CGFloat = 224
-    static let sidebarMaxWidth: CGFloat = 244
+    static let sidebarMinWidth: CGFloat = 286
+    static let sidebarIdealWidth: CGFloat = 288
+    static let sidebarMaxWidth: CGFloat = 304
     static let sidebarIconSize: CGFloat = 22
     static let sidebarRowCornerInset: CGFloat = 4
     static let sidebarRowTrailingPadding: CGFloat = 8
     static let sidebarRowCornerRadius = Theme.Radius.concentricInner(outer: Theme.Radius.tahoeSidebar, inset: Theme.Radius.tahoeSidebarInset)
     /// Equal leading & vertical inset around the sidebar profile orb slot (`px == py == 5`).
     static let sidebarProfileRowCornerInset: CGFloat = 5
-    static let windowWidth: CGFloat = 820
+    static let windowWidth: CGFloat = 884
+    static let windowMinWidth: CGFloat = 814
     static let windowHeight: CGFloat = 600
     static let heroCollapseScrollOffset: CGFloat = 76
     static let topFadeStartScrollOffset: CGFloat = 16
@@ -281,22 +282,37 @@ final class SettingsNavigationState: ObservableObject {
 /// `SettingsGroupCard` / `SettingsRow` panes with pixel-exact right-edge alignment.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General"
-        case screen = "On your screen"
-        case sharing = "Sharing"
+        case general = "General and colors"
+        case screen = "Drawings and stickers"
+        case sharing = "Share with friends"
         case history = "History"
-        case profiles = "Profiles"
+        case profiles = "Your name, voice and face"
         case voice = "Voice"
         case harnesses = "Your AI apps"
-        case models = "Who answers"
+        case models = "Who answers you, and AI keys"
         case safety = "Safety"
         case shortcuts = "Shortcuts"
-        case privacy = "Privacy"
+        case privacy = "What AIs see and know"
         case about = "About"
 
         var id: String { rawValue }
 
-        var address: String { self == .harnesses ? "screen:xdive/pane-harnesses" : self == .models ? "screen:xdive/pane-models" : "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
+        private static let addressSlugs: [Pane: String] = [
+            .general: "pane-general",
+            .screen: "pane-on-your-screen",
+            .sharing: "pane-sharing",
+            .history: "pane-history",
+            .profiles: "pane-profiles",
+            .voice: "pane-voice",
+            .harnesses: "pane-harnesses",
+            .models: "pane-models",
+            .safety: "pane-safety",
+            .shortcuts: "pane-shortcuts",
+            .privacy: "pane-privacy",
+            .about: "pane-about",
+        ]
+
+        var address: String { "screen:xdive/\(Self.addressSlugs[self]!)" }
 
         var iconSymbol: String {
             switch self {
@@ -321,7 +337,7 @@ struct SettingsView: View {
             case .general:
                 return ["general", "appearance", "colors", "how your ais work", "how they click and type", "how fast they work", "action speed", "listening bar", "floating voice orb", "listening pill position", "idle", "stay near my mouse", "how fast their cursors move", "pointer speed", "getting to know xdive", "new version", "turn on my mac", "behavior", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "faces", "agent avatars", "vibrant critters", "cool flat animals", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "keep mouse", "in the background", "guide", "take over", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
             case .screen:
-                return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
+                return ["on your screen", "screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
                 return ["sharing", "ethos", "ethös", "member", "sign in", "rooms", "display", "main screen", "pick a screen", "one window", "app", "share screen", "screen share", "viewer link", "join", "collaborate", "spoken replies", "preferred device", "phone", "watch", "cross-device continuity"]
             case .history:
@@ -333,7 +349,7 @@ struct SettingsView: View {
             case .harnesses:
                 return ["another ai app", "another ai", "terminal", "several ais from one file", "custom a2a peer", "custom mcp", "custom acp", "harnessrouter (uhp)", "harnesses", "harness", "adapters", "adapter", "custom", "mcp", "acp", "uhp", "a2a", "streaming", "turn", "catalog", "pack", "import", "context", "pointers", "claude", "codex", "cursor", "antigravity", "t3", "vscode"]
             case .models:
-                return ["models", "model", "who answers you", "keys from ai companies", "can't connect", "background part", "connection & local engine", "advanced", "thinks with", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "own server", "api key", "keychain", "brain"]
+                return ["who answers", "models", "model", "who answers you", "keys from ai companies", "can't connect", "background part", "connection & local engine", "advanced", "thinks with", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "own server", "api key", "keychain", "brain"]
             case .safety:
                 return ["safety", "before something risky", "confirmations", "time to answer", "direct control", "stop everything", "emergency stop", "small move", "big move", "your own rule", "custom rule", "confirm", "risky", "countdown", "allow drive mode", "let them take over the mouse", "esc", "stop", "pointer tolerance", "take back the mouse", "auto-approve & tool rules", "what your ais can do", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
             case .shortcuts:
@@ -360,7 +376,7 @@ struct SettingsView: View {
     let state: AppState
     @StateObject private var navigation: SettingsNavigationState
     @StateObject private var capabilities = CapabilitiesSettingsStore()
-    /// One controller for the sidebar and the Profiles pane, so both name the same person.
+    /// One controller for the sidebar and the "Your name, voice and face" pane, so both name the same person.
     @ViewState private var profiles: ProfileSetupController
     /// The panes scrolled past their large title. The toolbar shows a small one for them.
     @ViewState private var scrolledPanes: Set<Pane> = []
@@ -487,7 +503,7 @@ struct SettingsView: View {
         }
         .tint(P.canopy)
         .frame(
-            minWidth: 740,
+            minWidth: SettingsMetrics.windowMinWidth,
             idealWidth: SettingsMetrics.windowWidth,
             minHeight: 520,
             idealHeight: SettingsMetrics.windowHeight
@@ -1784,7 +1800,7 @@ struct SettingsSidebarProfileRow: View {
                     .foregroundStyle(P.ink3)
             }
         }
-        .accessibilityLabel("\(profile.shownName). \(voiceStatus). Opens Settings, Profiles.")
+        .accessibilityLabel("\(profile.shownName). \(voiceStatus). Opens Settings, \"Your name, voice and face\".")
     }
 }
 
@@ -2167,7 +2183,7 @@ struct AvatarStylePickerRow: View {
     }
 }
 
-/// Companion action card in `Settings > General > Faces` that copies an L082 banana-explicit
+/// Companion action card in `Settings > "General and colors" > Faces` that copies an L082 banana-explicit
 /// self-contained prompt instructing any AI to propose 3 personalized styles, generate 24+ portraits
 /// (with connected tools OR clean Gemini/ChatGPT manual fallback), and drop them into
 /// `~/.xdive/avatar-styles/<style-slug>/` for zero-recompile auto-discovery.

@@ -2,7 +2,7 @@ import Foundation
 import XdiveClient
 import XdiveCore
 
-/// Settings > Privacy's notes for one app, kept by xdive-daemon (`/api/app-notes`).
+/// Settings > "What AIs see and know"'s notes for one app, kept by xdive-daemon (`/api/app-notes`).
 @MainActor
 final class AppNotesModel: ObservableObject {
     static let unreachable = AppState.noService

@@ -1161,7 +1161,7 @@ struct PersonalSignatureGeometry: Equatable, Sendable {
 /// - Thin outer white hairline circle REMOVED
 /// - Thick static Nuraphone contour ring REMOVED
 /// - Calm slowed motion (`motionSpeed: 0.32`) and slightly wider spread (`radiusScale: 1.24`)
-/// - `.transaction { $0.animation = nil }` so switching tabs to Profiles never causes a catch-up spin.
+/// - `.transaction { $0.animation = nil }` so switching tabs to "Your name, voice and face" never causes a catch-up spin.
 struct PersonalSignatureOrb: View {
     let profile: PersonProfileSummary?
     var fallbackBands: [Double] = []
@@ -1270,7 +1270,7 @@ enum ProfileNicknameStore {
     }
 }
 
-// MARK: - Settings > Profiles View
+// MARK: - Settings > "Your name, voice and face" View
 
 struct ProfileSetupView: View {
     @ObservedWhileSeen var state: AppState

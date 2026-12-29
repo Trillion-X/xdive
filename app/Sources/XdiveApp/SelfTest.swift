@@ -9,7 +9,7 @@ import XdiveCore
 /// It starts before anybody agreed to what is sent: the app starts its own
 /// service (the bundled one in a DMG build) on a free loopback port, without a
 /// key, and no session opens, so nothing sees the screen. Then it says yes, the
-/// way the switch in Settings > Privacy does, and the session opens. Settings
+/// way the switch in Settings > "What AIs see and know" does, and the session opens. Settings
 /// live in a throwaway defaults suite, history is off, no Keychain item is
 /// read, and the session runs without screen capture or the input tap (it
 /// sends plain gray frames), so no permission is asked, nothing on screen is

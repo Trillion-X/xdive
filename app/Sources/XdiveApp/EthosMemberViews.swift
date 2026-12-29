@@ -2,7 +2,7 @@ import ScreenLookMacChrome
 import SwiftUI
 import XdiveClient
 
-/// Shared action dispatch for every `EthosMemberState` across Invite, Settings > Sharing, and Membership card.
+/// Shared action dispatch for every `EthosMemberState` across Invite, Settings > "Share with friends", and Membership card.
 @MainActor
 func runEthosStateAction(_ auth: EthosAuthController, hostActor: String? = nil) {
     switch auth.state {
@@ -113,7 +113,7 @@ struct EthosInviteLine: View {
     }
 }
 
-/// Settings > Sharing > ethös row, sharing the same `EthosAuthController` and action dispatch.
+/// Settings > "Share with friends" > ethös row, sharing the same `EthosAuthController` and action dispatch.
 struct EthosMembershipRow: View {
     @ObservedObject var auth: EthosAuthController
     let hostActor: String

@@ -670,7 +670,7 @@ final class AppState: ObservableObject {
     /// Careful lets a window or page open before the next step; Fast doesn't wait.
     var settleMs: Int { speed < 0.25 ? 800 : speed > 0.75 ? 0 : 150 }
     @Published var letModelSeeXdive: Bool { didSet { defaults.set(letModelSeeXdive, forKey: "seeXdive") } }
-    /// Screen Layer (Settings > General): the model may draw marks on screen, sees
+    /// Screen Layer (Settings > "General and colors"): the model may draw marks on screen, sees
     /// the Screen Layer in full-screen frames (on by default), and the companion glides at this speed.
     @Published var drawingOn: Bool {
         didSet {
@@ -747,7 +747,7 @@ final class AppState: ObservableObject {
     var openUpdate: () -> Void = {}
     /// "Only my voice" speaker-ID lock in Always-On Live mode (synced with brain `voice_gate_set`).
     @Published var voiceGateEnabled: Bool { didSet { defaults.set(voiceGateEnabled, forKey: "voiceGateEnabled") } }
-    /// Display name of the active personal profile (Settings > Profiles).
+    /// Display name of the active personal profile (Settings > "Your name, voice and face").
     @Published var activeProfileName: String { didSet { defaults.set(activeProfileName, forKey: "activeProfileName") } }
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
     @Published var pointerTolerance: PointerTolerance {
@@ -870,7 +870,7 @@ final class AppState: ObservableObject {
     static let notSaved = "That wasn't saved. Make sure xdive is running."
     private let (speakSaves, rateSaves) = (SavesInOrder(), SavesInOrder())
 
-    /// The first minute once more, and one of their tours (Settings > General). Set by the app delegate.
+    /// The first minute once more, and one of their tours (Settings > "General and colors"). Set by the app delegate.
     var showMeRound: () -> Void = {}
     var startTour: (Tour) -> Void = { _ in }
 
@@ -1802,7 +1802,7 @@ final class AppState: ObservableObject {
 
     var recipients: [String] { Set(brainGoesTo.values).sorted() }
 
-    /// What an AI can see and what xdive itself sends: in the question, in the first minute and in Settings > Privacy.
+    /// What an AI can see and what xdive itself sends: in the question, in the first minute and in Settings > "What AIs see and know".
     var disclosureText: String { disclosureText(capture: captureMode, app: sharedApp) }
 
     /// What they agree to if this is shared: the question also says it for a choice nobody has said yes to yet.
@@ -1828,7 +1828,7 @@ final class AppState: ObservableObject {
         showDisclosure()
     }
 
-    /// Settings > Privacy: whether AIs can see this screen at all. Only the person ever turns it on. Off: whoever looks stops at
+    /// Settings > "What AIs see and know": whether AIs can see this screen at all. Only the person ever turns it on. Off: whoever looks stops at
     /// once, and whatever needs the screen next asks again.
     func letAIsSee(_ yes: Bool) {
         guard !pressedByAnAI(), yes != (consent.accepted != nil) else { return }

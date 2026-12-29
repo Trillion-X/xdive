@@ -196,7 +196,7 @@ xdive fetches what it needs to hear and to speak by itself, in its first minute 
 
 ### 5B. Your Voice
 
-Record your voice in Profiles > Add voice, so xdive can tell you from other people.
+Record your voice in "Your name, voice and face" > Add voice, so xdive can tell you from other people.
 
 ### 5C. Optional: Local Spoken Replies & Multi-AI Voice Routing
 

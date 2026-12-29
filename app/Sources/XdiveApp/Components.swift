@@ -110,7 +110,7 @@ struct UnifiedRowSecondaryAction: View {
     }
 }
 
-/// Canonical divider-free action row of Settings > Profiles:
+/// Canonical divider-free action row of Settings > "Your name, voice and face":
 /// a common column for the icons,
 /// crisp left title + optional plain status (`Ready` / `Not set up`), subtle rounded hover well
 /// (`Theme.Radius.button`), and uniform right-aligned control slot.

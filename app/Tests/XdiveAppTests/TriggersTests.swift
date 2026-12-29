@@ -5,7 +5,7 @@ import Testing
 @testable import XdiveClient
 @testable import XdiveCore
 
-/// Settings > Profiles > Triggers: a word, a gesture, a few keys or a sound, and what then happens. No microphone and no camera opens here.
+/// Settings > "Your name, voice and face" > Triggers: a word, a gesture, a few keys or a sound, and what then happens. No microphone and no camera opens here.
 @MainActor @Suite final class TriggersTests {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("triggers-\(UUID().uuidString)")
     private let store: ProfileTriggersStore

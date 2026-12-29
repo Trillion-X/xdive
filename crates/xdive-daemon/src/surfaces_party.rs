@@ -1122,7 +1122,7 @@ impl SurfacesPartyStore {
         match op {
             "surface_share" if ai.is_some() => Ok(json!({
                 "ok": false, "shared": false,
-                "message": "Ask the person to open Sharing in xDive. Use xdive_surface_publish for your own work in their room."
+                "message": "Ask the person to open \"Share with friends\" in xDive. Use xdive_surface_publish for your own work in their room."
             })),
             "share_grant" | "share_revoke" if ai.is_some() && room_grant() => Err(DaemonError::Forbidden(
                 "Only the person changes who may join their room.".into(),

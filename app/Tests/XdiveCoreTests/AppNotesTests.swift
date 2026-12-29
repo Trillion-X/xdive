@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import XdiveCore
 
-/// Settings > Privacy's per-app notes (#143): the names offered come from the
+/// Settings > "What AIs see and know"'s per-app notes (#143): the names offered come from the
 /// running apps as macOS reports them, and the brain's answer is read back.
 @Suite struct AppNotesTests {
     @Test func offersTheRunningAppsByTheirLocalizedNames() {

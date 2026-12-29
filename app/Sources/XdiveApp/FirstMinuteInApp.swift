@@ -100,7 +100,7 @@ import XdiveCore
         return [saved, account].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !nobody.contains($0.lowercased()) } ?? ""
     }
 
-    /// Their name in Settings > Profiles. Who chose none here goes by the one of their Mac.
+    /// Their name in Settings > "Your name, voice and face". Who chose none here goes by the one of their Mac.
     private func keepName(_ chosen: String? = nil) {
         let name = chosen ?? name
         guard !name.isEmpty else { return }

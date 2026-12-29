@@ -42,7 +42,7 @@
     "open_invalid_url": "that is not an address that can be opened",
     "copy_failed": "the picture could not be copied",
     "mode_unavailable": "xDive can't do that in the mode it is in. xdive_mode shows the mode",
-    "password_manager": "that app keeps the person's passwords, and only they can open it to an AI, in xDive's Settings, Privacy, Share. Ask them to do this step",
+    "password_manager": "that app keeps the person's passwords, and only they can open it to an AI, in xDive's Settings, \"What AIs see and know\", What they see, by choosing One app and then that app. Ask them to do this step",
     "no_answer": "xDive did not say in time whether it happened. Look at the screen before you try again",
     "closed": "xDive closed in that moment. Ask the person to open it"
   }

@@ -212,7 +212,8 @@ enum Shots {
             }
             w = AppWindows.settings(state: state, navigation: SettingsNavigationState(selectedPane: targetPane))
             w.appearance = appearance
-            if let height = option("--height").flatMap(Double.init) { w.setContentSize(NSSize(width: SettingsMetrics.windowWidth, height: height)) }
+            let width = option("--width").flatMap(Double.init), height = option("--height").flatMap(Double.init)
+            if width != nil || height != nil { w.setContentSize(NSSize(width: width ?? SettingsMetrics.windowWidth, height: height ?? SettingsMetrics.windowHeight)) }
         default:
             fputs("--shot: there's no picture called \(name)\n", stderr)
             exit(2)

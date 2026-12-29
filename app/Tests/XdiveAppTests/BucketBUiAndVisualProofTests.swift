@@ -215,7 +215,7 @@ import XdiveCore
             #expect(FileManager.default.fileExists(atPath: url.path))
         }
 
-        // 2. Settings > Sharing (Plain-language Everyone with a link + Custom access + Custom… presets, Light & Dark)
+        // 2. Settings > "Share with friends" (Plain-language Everyone with a link + Custom access + Custom… presets, Light & Dark)
         let wave2Dir = URL(fileURLWithPath: "/tmp/wave2-laneE-shots", isDirectory: true)
         try FileManager.default.createDirectory(at: wave2Dir, withIntermediateDirectories: true)
 
@@ -241,7 +241,7 @@ import XdiveCore
             #expect(FileManager.default.fileExists(atPath: dst.path))
         }
 
-        // 3. Settings > Sharing (Idle state Light)
+        // 3. Settings > "Share with friends" (Idle state Light)
         do {
             let idleCtrl = LiveSurfaceShareController.previewSample(active: false)
             let canvas = BucketBSettingsWindowProof(

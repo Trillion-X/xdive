@@ -90,7 +90,7 @@ import XdiveCore
         #expect(panel.frame.maxY == expectedTopY, "setFrame must re-pin top edge while docked")
     }
 
-    // MARK: - Item 4: Privacy > Notes for one app are kept by the daemon
+    // MARK: - Item 4: "What AIs see and know" > Notes for one app are kept by the daemon
 
     @MainActor
     @Test func appNotesGoToTheDaemonAndARefusalKeepsWhatWasThere() async {
@@ -124,7 +124,7 @@ import XdiveCore
         #expect(PeerReplyRequest.peer(for: message("old", "Cy"), in: peers) == nil)
     }
 
-    // MARK: - Item 5: Sharing > Join invalid link error clears on edit/clear/disappear
+    // MARK: - Item 5: "Share with friends" > Join invalid link error clears on edit/clear/disappear
 
     @MainActor
     @Test func joinInvalidLinkErrorClearsOnEditClearAndDisappear() {

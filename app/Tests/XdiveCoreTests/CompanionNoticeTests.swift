@@ -29,7 +29,7 @@ import Testing
         #expect(CompanionNotice.error(code: "task", message: quota).short == "The model is busy or out of quota")
         let key = "Task failed: ProviderError: HTTP 401 from api.example.com: invalid api key provided [redacted]"
         let n = CompanionNotice.error(code: "task", message: key)
-        #expect(n.short == "The model refused the key" && n.full == key + ". Paste the key again in Settings > Who answers.")
+        #expect(n.short == "The model refused the key" && n.full == key + ". Paste the key again in Settings, \"Who answers you, and AI keys\".")
         let slow = "Task failed: ProviderError: the Codex turn took longer than 120 s, so it was stopped by xdive"
         #expect(CompanionNotice.error(code: "task", message: slow).short == "The model took too long")
     }
@@ -44,7 +44,7 @@ import Testing
         let brain = "Model call failed (gemini): Wait a minute or pick another model. (the model call failed after one retry: HTTP 429)"
         #expect(CompanionNotice.error(code: "task", message: brain).full == brain)
         // A short message gets the step too.
-        #expect(CompanionNotice.error(code: "task", message: "HTTP 401").full == "HTTP 401. Paste the key again in Settings > Who answers.")
+        #expect(CompanionNotice.error(code: "task", message: "HTTP 401").full == "HTTP 401. Paste the key again in Settings, \"Who answers you, and AI keys\".")
         // Errors that are not about the model keep their words.
         let stopped = "Task exceeded its time limit"
         #expect(CompanionNotice.error(code: "timeout", message: stopped).full == stopped)

@@ -1100,9 +1100,9 @@ mod tests {
         pick(&config, "one:a");
         assert_eq!(ask(&config), Err("I can’t reach ONE on this Mac, so please open it and ask me again.".to_string()));
         pick(&config, "three:a");
-        assert_eq!(ask(&config), Err("I can’t find the server you chose, so please pick another in Settings under Who answers.".to_string()));
+        assert_eq!(ask(&config), Err("I can’t find the server you chose, so please pick another in Settings under \"Who answers you, and AI keys\".".to_string()));
         std::fs::write(&config, "{}").unwrap();
-        assert_eq!(ask(&config), Err("I heard you, but nobody is there to answer you yet, so please choose somebody in Settings under Who answers.".to_string()));
+        assert_eq!(ask(&config), Err("I heard you, but nobody is there to answer you yet, so please choose somebody in Settings under \"Who answers you, and AI keys\".".to_string()));
         assert!(asked.lock().unwrap().is_empty());
     }
 
@@ -1372,7 +1372,7 @@ mod tests {
         assert_eq!((said, makers.as_array().unwrap().len()), (Ok(("I am mine.".to_string(), "a".to_string())), 3));
 
         // Nobody else is picked: who was not in use, who gave no model, and who isn't on this Mac, because nothing was ever sent there.
-        let nobody = "I heard you, but nobody is there to answer you yet, so please choose somebody in Settings under Who answers.";
+        let nobody = "I heard you, but nobody is there to answer you yet, so please choose somebody in Settings under \"Who answers you, and AI keys\".";
         for (called, engine, voice) in [
             ("not-in-use", engine(&mine, "a"), json!({})),
             ("without-a-model", engine(&mine, ""), in_use.clone()),

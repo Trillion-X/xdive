@@ -535,7 +535,7 @@ public enum ImagePackAvatarRenderer {
 
 // MARK: - L082 Banana-Explicit Custom Avatar Pack Creation Prompt
 
-/// Self-contained, L082 banana-explicit prompt copied from `Settings > General > Faces > Create your own characters`.
+/// Self-contained, L082 banana-explicit prompt copied from `Settings > "General and colors" > Faces > Create your own characters`.
 /// Guides any AI assistant end-to-end from proposing 3 personalized style directions to installing
 /// a ready-to-use pack into `~/.xdive/avatar-styles/<style-slug>/` that xdive auto-discovers immediately.
 public enum CustomAvatarPromptCatalog {
@@ -545,7 +545,7 @@ public enum CustomAvatarPromptCatalog {
     public static let copiedButtonTitle = "Copied!"
 
     public static let prompt: String = """
-    Help me create a brand-new custom agent avatar pack for my xdive app and install it directly so it shows up automatically in xdive → Settings → General → Faces.
+    Help me create a brand-new custom agent avatar pack for my xdive app and install it directly so it shows up automatically in xdive → Settings → "General and colors" → Faces.
 
     Follow these exact steps in order:
 
@@ -595,6 +595,6 @@ public enum CustomAvatarPromptCatalog {
        }
        ```
        (Omit `"blink_overlay"` if you did not generate `eye-blink-overlay.json`; if you did, save it at `~/.xdive/avatar-styles/<style-slug>/eye-blink-overlay.json`.)
-    5. Confirm the final count of saved PNGs and tell me to open **xdive → Settings → General → Faces** — my new custom character pack will appear immediately as a selectable card with zero recompile or restart!
+    5. Confirm the final count of saved PNGs and tell me to open **xdive → Settings → "General and colors" → Faces** — my new custom character pack will appear immediately as a selectable card with zero recompile or restart!
     """
 }

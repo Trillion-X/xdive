@@ -517,7 +517,7 @@ private struct CompanyPromptBar: View {
     }
 }
 
-/// Settings, General: what may happen when nobody tapped anything.
+/// Settings, "General and colors": what may happen when nobody tapped anything.
 struct SurprisesRow: View {
     @ObservedObject var moments: Moments
 

@@ -3,7 +3,7 @@ import Testing
 @testable import XdiveApp
 @testable import XdiveCore
 
-/// Settings > Who answers: who answers when the person talks to xdive itself.
+/// Settings > "Who answers you, and AI keys": who answers when the person talks to xdive itself.
 @MainActor @Suite struct ThinksWithTests {
     static let everybody = """
     {"ok": true, "active": {"pick": "anthropic:claude-haiku-5-5", "name": "Claude Haiku 5.5", "company": "Anthropic"},

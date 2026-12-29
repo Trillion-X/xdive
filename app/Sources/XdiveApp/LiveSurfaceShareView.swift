@@ -1350,7 +1350,7 @@ enum LiveShareHelp {
     )
 }
 
-// MARK: - Settings Pane View (Settings > Sharing)
+// MARK: - Settings Pane View (Settings > "Share with friends")
 
 struct LiveSurfaceShareView: View {
     @ObservedWhileSeen var state: AppState

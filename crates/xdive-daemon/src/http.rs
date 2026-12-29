@@ -1863,7 +1863,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             )
         }
         ("POST", "/v1/surfaces/share") => {
-            (403, json!({"ok":false, "error":"Open a room in Sharing in xDive."}))
+            (403, json!({"ok":false, "error":"Open a room in \"Share with friends\" in xDive."}))
         }
         ("POST", "/v1/surfaces/revoke") => {
             // A Watch can disconnect. Only the app closes a shared room.

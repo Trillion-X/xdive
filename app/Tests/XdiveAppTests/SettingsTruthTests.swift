@@ -102,14 +102,34 @@ import XdiveCore
 
     @Test func renamedSettingsKeepTheirAddressAndOldSearchTerms() {
         typealias Pane = SettingsView.Pane
-        #expect(Pane.harnesses.address == "screen:xdive/pane-harnesses")
+        let expectedAddresses: [Pane: String] = [
+            .general: "screen:xdive/pane-general",
+            .screen: "screen:xdive/pane-on-your-screen",
+            .sharing: "screen:xdive/pane-sharing",
+            .history: "screen:xdive/pane-history",
+            .profiles: "screen:xdive/pane-profiles",
+            .voice: "screen:xdive/pane-voice",
+            .harnesses: "screen:xdive/pane-harnesses",
+            .models: "screen:xdive/pane-models",
+            .safety: "screen:xdive/pane-safety",
+            .shortcuts: "screen:xdive/pane-shortcuts",
+            .privacy: "screen:xdive/pane-privacy",
+            .about: "screen:xdive/pane-about",
+        ]
+        #expect(Set(expectedAddresses.keys) == Set(Pane.allCases))
+        for (pane, address) in expectedAddresses {
+            #expect(pane.address == address, "\(pane.rawValue)")
+        }
         let aliases: [Pane: [String]] = [
-            .general: ["Keep mouse", "In the background", "Cool Flat Animals", "Vibrant Critters"], .safety: ["Allow Drive mode", "Pointer tolerance", "Auto-approve & tool rules"],
-            .sharing: ["Screen", "Display"],
-            .profiles: ["Lock party & mute chimes", "Dismiss pending", "Reticle", "Dock popover to menu bar", "Not enrolled"],
+            .general: ["General", "Keep mouse", "In the background", "Cool Flat Animals", "Vibrant Critters"],
+            .screen: ["On your screen"],
+            .safety: ["Allow Drive mode", "Pointer tolerance", "Auto-approve & tool rules"],
+            .sharing: ["Sharing", "Screen", "Display"],
+            .profiles: ["Profiles", "Lock party & mute chimes", "Dismiss pending", "Reticle", "Dock popover to menu bar", "Not enrolled"],
             .harnesses: ["Harnesses", "Custom A2A Peer", "HarnessRouter (UHP)", "Your AI apps"],
+            .models: ["Who answers", "Models"],
             .voice: ["Agent names", "Favorite call-names", "Voice & Ears Stack", "Audio format: Live mic stream", "How xdive hears you"],
-            .privacy: ["System & App Protection Override"], .about: ["model-agnostic"]
+            .privacy: ["Privacy", "System & App Protection Override"], .about: ["model-agnostic"]
         ]
         for (pane, terms) in aliases {
             for term in terms { #expect(Pane.matching(term).contains(pane)) }
@@ -208,5 +228,28 @@ import XdiveCore
         }
         let allOptions = MultimodalGazeGesturesSection.allCursorSkinOptions(from: fiveSkins)
         #expect(allOptions.count == 5)
+    }
+
+    @Test func settingsWindowStaysWholeOnSmallScreens() {
+        let laptop1280 = NSRect(x: 0, y: 0, width: 1280, height: 775)
+        let savedOldAtRight1280 = NSRect(x: 600, y: 80, width: 820, height: 600)
+        let fit1280 = AppWindows.fittedSettingsFrame(savedOldAtRight1280, visible: laptop1280)
+        #expect(fit1280.width == 820)
+        #expect(fit1280.height == 600)
+        #expect(fit1280.minX == 460)
+        #expect(fit1280.maxX == laptop1280.maxX)
+
+        let laptop1440 = NSRect(x: 0, y: 0, width: 1440, height: 875)
+        let savedNarrowAtRight1440 = NSRect(x: 780, y: 120, width: 740, height: 520)
+        let fit1440 = AppWindows.fittedSettingsFrame(savedNarrowAtRight1440, visible: laptop1440)
+        #expect(fit1440.width == SettingsMetrics.windowMinWidth)
+        #expect(fit1440.minX == 1440 - SettingsMetrics.windowMinWidth)
+        #expect(fit1440.maxX == laptop1440.maxX)
+        #expect(fit1440.maxY <= laptop1440.maxY)
+
+        let defaultWindow = NSRect(x: 100, y: 100, width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)
+        #expect(AppWindows.fittedSettingsFrame(defaultWindow, visible: laptop1440) == defaultWindow)
+        #expect(SettingsMetrics.windowWidth == 884)
+        #expect(SettingsMetrics.windowMinWidth == 814)
     }
 }

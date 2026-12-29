@@ -163,7 +163,7 @@ import Testing
         #expect(started() == ["runs", "serves"] && state.servesOnly && state.brainAccounts.isEmpty)
     }
 
-    /// Settings > Privacy. Off ends what looks at the screen at once. Nothing but the person turns it on again.
+    /// Settings > "What AIs see and know". Off ends what looks at the screen at once. Nothing but the person turns it on again.
     @Test func theYesCanBeTakenBack() {
         let (state, started) = newPerson()
         var told: [Bool] = [], asked = 0

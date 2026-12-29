@@ -90,7 +90,7 @@ enum AgentSeatNamesStore {
     }
 }
 
-/// Settings > Who answers section for viewing/renaming saved agent seats and managing optional favorite call-names.
+/// Settings > "Who answers you, and AI keys" section for viewing/renaming saved agent seats and managing optional favorite call-names.
 /// Joining agents receive unlimited dynamic call-names automatically — user favorites are optional and uncapped.
 struct AgentSeatNamesSection: View {
     @ViewState private var defaultNames: [AgentSeatNamesStore.DefaultSeatName] = []

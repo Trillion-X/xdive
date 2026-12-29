@@ -65,7 +65,7 @@ pub fn no_model_fix(spec: PlatformSpec) -> &'static str {
     if spec.name == "win32" {
         "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. For an offline demo run xdive run --provider fake:demo --text hi"
     } else {
-        "No model is reachable: no API key in the environment and no local server running. Pick one: export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. Using the app instead? Paste the key in xdive.app > Settings > Who answers; the app hands it only to the brain it starts, not to this terminal. To try it with no model at all: xdive run --provider fake:demo --text hi"
+        "No model is reachable: no API key in the environment and no local server running. Pick one: export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. Using the app instead? Paste the key in xdive.app > Settings > \"Who answers you, and AI keys\"; the app hands it only to the brain it starts, not to this terminal. To try it with no model at all: xdive run --provider fake:demo --text hi"
     }
 }
 

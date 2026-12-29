@@ -41,9 +41,9 @@ fn held_by_the_person(picked: &str) -> Option<&'static str> {
     match picked { "dry-run" => Some("Preview"), "guide" => Some("Guide"), _ => None }
 }
 const HOW_THE_PERSON_ENDS_IT: &str =
-    "Only the person can change this, in xDive's Settings, General, How they click and type, by choosing \"In the background\". Ask them.";
+    "Only the person can change this, in xDive's Settings, \"General and colors\", How they click and type, by choosing \"In the background\". Ask them.";
 const HOW_THE_PERSON_SHOWS_MORE: &str =
-    "Only the person can change this, in xDive's Settings, Privacy, What they see. Ask them.";
+    "Only the person can change this, in xDive's Settings, \"What AIs see and know\", What they see. Ask them.";
 /// The app opens no session while it is closed, and none before the person agreed that their AIs see this screen.
 const MAY_NOT_LOOK: &str = "xDive may not look at this screen or do anything on it yet: it isn't open here, or the person hasn't allowed it. If it's open, it asks them for you right now, so don't explain how to switch it on. End your turn, or call xdive_listen: you hear there how they answered, and then you go on. xdive_say still reaches them.";
 thread_local! {

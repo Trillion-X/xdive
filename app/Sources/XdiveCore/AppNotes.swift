@@ -1,7 +1,7 @@
 import Foundation
 
 /// Per-app notes (public issue #143): instructions the model follows in one
-/// app only. xdive-daemon keeps them; Settings > Privacy lists, adds and removes
+/// app only. xdive-daemon keeps them; Settings > "What AIs see and know" lists, adds and removes
 /// them through `/api/app-notes`.
 public enum AppNotes {
     /// What `/api/app-notes` answers: the outcome, the app name the notes are

@@ -1383,7 +1383,7 @@
     },
     {
       "address": "screen:xdive/pane-general",
-      "title": "General",
+      "title": "General and colors",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
@@ -1392,11 +1392,11 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Sidebar row General (the default pane)"
+      "opened_by": "Sidebar row \"General and colors\" (the default pane)"
     },
     {
       "address": "screen:xdive/pane-on-your-screen",
-      "title": "On your screen",
+      "title": "Drawings and stickers",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/OnYourScreen.swift",
@@ -1405,11 +1405,11 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Sidebar row On your screen"
+      "opened_by": "Sidebar row \"Drawings and stickers\""
     },
     {
       "address": "screen:xdive/pane-sharing",
-      "title": "Sharing",
+      "title": "Share with friends",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/LiveSurfaceShareView.swift",
@@ -1418,7 +1418,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Sidebar row Sharing"
+      "opened_by": "Sidebar row \"Share with friends\""
     },
     {
       "address": "screen:xdive/pane-history",
@@ -1435,7 +1435,7 @@
     },
     {
       "address": "screen:xdive/pane-profiles",
-      "title": "Profiles",
+      "title": "Your name, voice and face",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/ProfileSetupView.swift",
@@ -1444,7 +1444,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Sidebar row Profiles, or the profile row"
+      "opened_by": "Sidebar row \"Your name, voice and face\", or the profile row"
     },
     {
       "address": "screen:xdive/pane-voice",
@@ -1487,7 +1487,7 @@
     },
     {
       "address": "screen:xdive/pane-models",
-      "title": "Who answers",
+      "title": "Who answers you, and AI keys",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
@@ -1496,7 +1496,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Sidebar row Who answers"
+      "opened_by": "Sidebar row \"Who answers you, and AI keys\""
     },
     {
       "address": "screen:xdive/pane-safety",
@@ -1526,7 +1526,7 @@
     },
     {
       "address": "screen:xdive/pane-privacy",
-      "title": "Privacy",
+      "title": "What AIs see and know",
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
@@ -1535,7 +1535,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Sidebar row Privacy"
+      "opened_by": "Sidebar row \"What AIs see and know\""
     },
     {
       "address": "screen:xdive/pane-about",
@@ -1574,7 +1574,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Keep out of the picture in the Share section of Sharing"
+      "opened_by": "Keep out of the picture in the Share section of \"Share with friends\""
     },
     {
       "address": "screen:xdive/voice-signature-sheet",
@@ -1587,7 +1587,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Voice setup row in Profiles"
+      "opened_by": "Voice setup row in \"Your name, voice and face\""
     },
     {
       "address": "screen:xdive/face-recognition-sheet",
@@ -1600,7 +1600,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Face setup row in Profiles"
+      "opened_by": "Face setup row in \"Your name, voice and face\""
     },
     {
       "address": "screen:xdive/silent-speech-sheet",
@@ -1613,7 +1613,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Silent speech setup row in Profiles"
+      "opened_by": "Silent speech setup row in \"Your name, voice and face\""
     },
     {
       "address": "screen:xdive/custom-gestures-sheet",
@@ -1626,7 +1626,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Custom gestures setup row in Profiles"
+      "opened_by": "Custom gestures setup row in \"Your name, voice and face\""
     }
   ]
 }

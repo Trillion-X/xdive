@@ -1530,6 +1530,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let screen = shownOn.flatMap(Displays.screen), !screen.frame.contains(NSPoint(x: w.frame.midX, y: w.frame.midY)) {
             w.setFrameOrigin(NSPoint(x: (screen.visibleFrame.midX - w.frame.width / 2).rounded(), y: (screen.visibleFrame.midY - w.frame.height / 2).rounded()))
         }
+        if let screen = w.screen ?? NSScreen.main {
+            let fitted = AppWindows.fittedSettingsFrame(w.frame, visible: screen.visibleFrame)
+            if fitted != w.frame { w.setFrame(fitted, display: false) }
+        }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -1658,11 +1662,21 @@ enum AppWindows {
         w.titlebarSeparatorStyle = .none
         w.toolbarStyle = .unified
         w.isMovableByWindowBackground = true
-        w.minSize = NSSize(width: 740, height: 520)
+        w.minSize = NSSize(width: SettingsMetrics.windowMinWidth, height: 520)
         w.appearance = state.appearanceMode.nsAppearance
         w.contentViewController = AppWindows.host("screen:xdive/settings") { SettingsView(state: state, navigation: navigation) }
         w.setContentSize(size)
         return w
+    }
+
+    /// Keeps Settings at least `SettingsMetrics.windowMinWidth` wide and fully inside `visible`
+    /// when a saved window or a narrow laptop screen would push it past an edge.
+    static func fittedSettingsFrame(_ frame: NSRect, visible: NSRect) -> NSRect {
+        let width = min(visible.width, max(frame.width, SettingsMetrics.windowMinWidth))
+        let height = min(visible.height, max(frame.height, 520))
+        let x = min(max(frame.minX, visible.minX), max(visible.minX, visible.maxX - width))
+        let y = min(max(frame.minY, visible.minY), max(visible.minY, visible.maxY - height))
+        return NSRect(x: x.rounded(), y: y.rounded(), width: width.rounded(), height: height.rounded())
     }
 }
 

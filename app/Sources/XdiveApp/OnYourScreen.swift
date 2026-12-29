@@ -4,7 +4,7 @@ import TrillionScreens
 import XdiveClient
 import XdiveCore
 
-/// Settings > On your screen: who put what there, and what you put there yourself.
+/// Settings > "Drawings and stickers": who put what there, and what you put there yourself.
 struct OnYourScreenPane: View {
     @ObservedWhileSeen var state: AppState
     @ObservedWhileSeen private var things: WhoseThings
@@ -18,10 +18,10 @@ struct OnYourScreenPane: View {
 
     var body: some View {
         SettingsPaneScroll(pane: .screen, onCompactTitleChange: onCompactTitleChange) {
-            SettingsSection(title: "Here now") {
+            SettingsSection(title: "On your screen now") {
                 ForEach(things.people) { SomebodysThings(one: $0, things: things, isAlone: things.people.count == 1) }
                 if !things.showsEverybodys {
-                    SettingsRow(title: "Everybody else's things are hidden") {
+                    SettingsRow(title: "Everybody else's drawings and stickers are hidden") {
                         ScreenLookTactileButton(title: "Show them") { things.showEverybodys() }
                     }
                 } else if things.people.isEmpty {
@@ -81,13 +81,13 @@ private struct SomebodysThings: View {
         ) {
             HStack(spacing: ScreenLookControlMetrics.gap) {
                 if !isAlone || !things.showsEverybodys {
-                    ScreenLookTactileButton(title: one.isYou ? "Only yours" : "Only \(one.name)'s", variant: .subtle, isActive: !things.showsEverybodys && one.isShown) {
+                    ScreenLookTactileButton(title: one.isYou ? "Show only mine" : "Show only \(one.name)'s", variant: .subtle, isActive: !things.showsEverybodys && one.isShown) {
                         things.toggleOnly(one)
                     }
                 }
                 ScreenLookTactileButton(symbol: one.isShown ? "eye" : "eye.slash", variant: .subtle, isActive: !one.isShown,
-                                        tooltip: one.isShown ? "Hide \(whose) things" : "Show \(whose) things") { things.toggle(one) }
-                ScreenLookTactileButton(symbol: "eraser", variant: .subtle, tooltip: "Take \(whose) things off the screen") { things.takeOff(one) }
+                                        tooltip: one.isShown ? "Hide \(whose) drawings and stickers" : "Show \(whose) drawings and stickers") { things.toggle(one) }
+                ScreenLookTactileButton(symbol: "eraser", variant: .subtle, tooltip: "Take \(whose) drawings and stickers off the screen") { things.takeOff(one) }
                     .disabled(one.what.isEmpty)
             }
         }
