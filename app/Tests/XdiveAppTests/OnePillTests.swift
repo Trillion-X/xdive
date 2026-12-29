@@ -353,9 +353,10 @@ import Testing
         stage.pointer = CGPoint(x: keep.midX, y: keep.midY)
         stage.step(1.0 / 60)
         cursors.press()
-        await SpeechModelsTests.wait { model.notice == nil }
+        await SpeechModelsTests.wait { model.notice == nil && model.noticeCursorID == nil }
+        stage.step(1.0 / 60)
         #expect(answered.count == 1 && answered[0].0 == false && answered[0].1 == "m1")
-        #expect(model.noticeCursorID == nil && !drew.hasNotice)
+        #expect(model.notice == nil && model.noticeCursorID == nil && !drew.hasNotice)
     }
 
     // MARK: - E: Quiet voice notices wait in the bell and Voice settings, never a floating bar
