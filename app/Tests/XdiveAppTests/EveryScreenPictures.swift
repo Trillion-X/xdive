@@ -749,7 +749,7 @@ struct EveryScreenPictures {
             studioViewer.order = .computers
             let studioSpot = try #require(studioViewer.wall().screens.first)
 
-            // (a) Computer View default collapsed rail + Knock / Draw / Talk action row (Standard + House).
+            // (a) Computer View default collapsed rail + Control / Draw / Talk / ... action dock (Standard + House).
             studioViewer.open(studioSpot)
             try await draw("surface-viewer--computer", size: CGSize(width: 980, height: 620), turns: 14) {
                 SurfaceViewerView(state: studioState, controller: studioViewer)
@@ -758,6 +758,39 @@ struct EveryScreenPictures {
                 SurfaceViewerView(state: studioState, controller: studioViewer)
                     .environment(\.popoverLookOverride, PopoverLookStore.houseID)
             }
+
+            // (a2) Active Control state: Hand back primary CTA + calm Cobalt 1.5pt rim + bottom cue pill (Standard + House).
+            try await draw("surface-viewer--control-active", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, initialControlling: true)
+            }
+            try await draw("surface-viewer--control-active--house", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, initialControlling: true)
+                    .environment(\.popoverLookOverride, PopoverLookStore.houseID)
+            }
+
+            // (a3) Friend's shared screen dock: Draw + Knock inline (never a dead 0-button footer) (Standard + House).
+            studioViewer.surfaceHub.shared = [
+                SharedScreen(id: "sam/screen", name: "Sam", computer: "Sam's Mac") {
+                    let view = NSImageView(image: NSImage(cgImage: PretendMac.picture("Notes"), size: .zero))
+                    view.imageScaling = .scaleProportionallyUpOrDown
+                    return view
+                }
+            ]
+            studioViewer.order = .everyone
+            for _ in 0..<100 where studioViewer.shared.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            if let friendSpot = studioViewer.wall().screens.first(where: { $0.tile.shared != nil }) {
+                studioViewer.open(friendSpot)
+                try await draw("surface-viewer--friend-shared", size: CGSize(width: 980, height: 620), turns: 14) {
+                    SurfaceViewerView(state: studioState, controller: studioViewer)
+                }
+                try await draw("surface-viewer--friend-shared--house", size: CGSize(width: 980, height: 620), turns: 14) {
+                    SurfaceViewerView(state: studioState, controller: studioViewer)
+                        .environment(\.popoverLookOverride, PopoverLookStore.houseID)
+                }
+            }
+            studioViewer.surfaceHub.shared = []
+            studioViewer.order = .computers
+            studioViewer.open(studioSpot)
 
             // (b) Active Draw capsule dock with strokes + whisper-quiet clamped author pill ("Sam").
             let pinnedHiStrokes: [SurfaceDrawingStroke] = [

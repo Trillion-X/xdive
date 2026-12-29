@@ -1307,4 +1307,114 @@ extension PlacedWindow {
         #expect(state.overlay.actorHoverGlance.state.hasOwnScreen)
         viewer.dismissHoverGlance()
     }
+
+    // MARK: - Wave 1: DATA-Driven Surface Capability Contract (`surface.capabilities.v1`) & Own-Computer Remote Control
+
+    private final class RecordingRemoteTransport: RemoteSurfaceInputTransport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [(computerID: String, event: SurfaceInputEvent)] = []
+        var failureMessage: String? = nil
+
+        var events: [(computerID: String, event: SurfaceInputEvent)] { lock.withLock { recorded } }
+
+        func send(_ event: SurfaceInputEvent, to computerID: String) async throws {
+            if let failureMessage {
+                throw SurfaceInputAccessError.remoteControlFailed(failureMessage)
+            }
+            lock.withLock { recorded.append((computerID, event)) }
+        }
+    }
+
+    @Test func surfaceCapabilityContractDrivesOwnComputersFriendScreensAndLocalActorsWithoutHardcoding() {
+        let remoteEntry = OwnComputer(name: "Mac 2", ssh: ["ssh", "mac2"], screen: true)
+        let remoteNow = ComputerNow(entry: remoteEntry, state: .answers, last: ComputerAnswer(picture: PretendMac.picture("Build")))
+        let computerTile = SurfaceTile.fromComputer(remoteNow)
+        #expect(computerTile.supportsInputRouting, "Own remote computer with screen supports owner control")
+
+        let computerContract = SurfaceCapabilityContract.resolve(for: computerTile, targetName: "Mac 2", hasPeople: true, hasPinnedDrawings: false)
+        #expect(computerContract.schemaVersion == "surface.capabilities.v1")
+        #expect(computerContract.ownership == "owner")
+        #expect(computerContract.controlState == "granted")
+        #expect(computerContract.transportKind == "own_computer_ssh")
+        #expect(computerContract.primaryActions.map(\.id) == ["control", "draw", "talk"])
+        #expect(computerContract.overflowActions.map(\.id) == ["knock"])
+
+        // Actor working on Mac 2 (`Crokon on Mac 2`) gets the exact same Control · Draw · Talk + Knock in `...`.
+        let crokon = ai("Crokon", "Building")
+        let actorAtMac2 = SurfaceTile.fromLocal(actor: crokon, feedState: nil, frame: nil, attachment: nil, on: remoteNow)
+        #expect(actorAtMac2.supportsInputRouting)
+        let actorContract = SurfaceCapabilityContract.resolve(for: actorAtMac2, targetName: "Mac 2", hasPeople: true, hasPinnedDrawings: true)
+        #expect(actorContract.primaryActions.map(\.id) == ["control", "draw", "talk"])
+        #expect(actorContract.overflowActions.map(\.id) == ["knock", "clear_drawings"])
+
+        // This Mac never advertises self-control loop.
+        let thisMac = ComputerNow(entry: OwnComputer(name: "This Mac"), state: .answers, last: ComputerAnswer())
+        let thisMacTile = SurfaceTile.fromComputer(thisMac)
+        #expect(!thisMacTile.supportsInputRouting)
+        let thisMacContract = SurfaceCapabilityContract.resolve(for: thisMacTile, targetName: "This Mac", hasPeople: false)
+        #expect(thisMacContract.controlState == "unavailable")
+        #expect(thisMacContract.primaryActions.map(\.id) == ["draw"])
+
+        // Friend's shared screen exposes Draw + Knock inline instead of a dead 0-button footer.
+        let friendTile = SurfaceTile.fromShared(friend("Sam's Mac", "Sam"))
+        let friendContract = SurfaceCapabilityContract.resolve(for: friendTile, targetName: "Sam", hasPeople: false)
+        #expect(friendContract.ownership == "guest")
+        #expect(friendContract.primaryActions.map(\.id) == ["draw", "knock"])
+    }
+
+    @Test func surfaceInputRouterForwardsOwnRemoteComputerEventsThroughRemoteTransport() async throws {
+        let remoteEntry = OwnComputer(name: "Mac 2", ssh: ["ssh", "mac2"], screen: true)
+        let remoteNow = ComputerNow(entry: remoteEntry, state: .answers, last: ComputerAnswer(picture: PretendMac.picture("Build")))
+        let actorTile = SurfaceTile.fromLocal(actor: ai("Crokon", "Building"), feedState: nil, frame: nil, attachment: nil, on: remoteNow)
+
+        let transport = RecordingRemoteTransport()
+        let router = SurfaceInputRouter(poster: CGEventPoster(), remoteTransport: transport)
+        let routedClick = try await router.send(SurfaceInputEvent(kind: .click, u: 0.5, v: 0.25), to: actorTile)
+        #expect(routedClick.mappedPoint != nil)
+        _ = try await router.send(SurfaceInputEvent(kind: .text, text: "hello"), to: actorTile)
+        #expect(transport.events.count == 2)
+        #expect(transport.events[0].computerID == "Mac 2" && transport.events[0].event.kind == .click)
+        #expect(transport.events[1].computerID == "Mac 2" && transport.events[1].event.text == "hello")
+
+        // Fail-closed remote error propagates cleanly.
+        transport.failureMessage = "Allow Accessibility on Mac 2 to control it"
+        do {
+            _ = try await router.send(SurfaceInputEvent(kind: .click, u: 0.2, v: 0.2), to: actorTile)
+            Issue.record("Expected remoteControlFailed error")
+        } catch let err as SurfaceInputAccessError {
+            #expect(err == .remoteControlFailed("Allow Accessibility on Mac 2 to control it"))
+        }
+    }
+
+    @Test func ownComputersSendsRemoteInputOverOpenLineAndHandlesAccessibilityError() async throws {
+        let inputScript = """
+            while read -r q; do
+                case "$q" in
+                    *'"input"'*'"kind":"text"'*)
+                        echo '{"busy":10,"jobs":[],"programs":[],"ready":[],"picture":0,"input_ok":false,"input_error":"Allow Accessibility on Mac 2 to control it"}'
+                        ;;
+                    *'"input"'*)
+                        echo '{"busy":10,"jobs":[],"programs":[],"ready":[],"picture":0,"input_ok":true}'
+                        ;;
+                    *)
+                        echo '{"busy":10,"jobs":[],"programs":[],"ready":[],"picture":0}'
+                        ;;
+                esac
+            done
+            """
+        let entry = OwnComputer(name: "Mac 2", ssh: ["/bin/sh", "-c", inputScript], screen: true)
+        let own = OwnComputers([entry], pace: .init(wall: 0.2, open: 0.2), script: "")
+        defer { own.look(.nobody) }
+        own.look(.open("Mac 2"))
+        try await until { own.all.first?.state == .answers }
+
+        try await own.sendInput(SurfaceInputEvent(kind: .click, u: 0.4, v: 0.6), to: "Mac 2")
+
+        do {
+            try await own.sendInput(SurfaceInputEvent(kind: .text, text: "hi"), to: "Mac 2")
+            Issue.record("Expected Accessibility error")
+        } catch let err as SurfaceInputAccessError {
+            #expect(err == .remoteControlFailed("Allow Accessibility on Mac 2 to control it"))
+        }
+    }
 }

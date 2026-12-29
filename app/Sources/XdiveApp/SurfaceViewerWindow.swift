@@ -410,7 +410,7 @@ final class SurfaceViewerController: ObservableObject {
         self.appState = appState
         self.surfaceHub = hub
         self.computers = hub.computers.all
-        self.inputRouter = inputRouter ?? SurfaceInputRouter(poster: CGEventPoster())
+        self.inputRouter = inputRouter ?? SurfaceInputRouter(poster: CGEventPoster(), remoteTransport: hub.computers)
         self.ownScreens = ownScreens ?? OwnScreens()
         self.mine = mine
         self.boards = Dictionary(uniqueKeysWithValues: WallOrder.allCases.map { ($0, SpatialCanvasState(store: store, key: "wallPlaces.\($0.rawValue)")) })
@@ -921,6 +921,7 @@ final class SurfaceViewerController: ObservableObject {
                 switch error as? SurfaceInputAccessError {
                 case .nothingThere: lastInputStatus = "Not sent: there's no app at that spot"
                 case .somebodyActsThere: lastInputStatus = "Not sent: an AI is using that app. Try again"
+                case .remoteControlFailed(let reason): lastInputStatus = reason
                 default: lastInputStatus = "Not sent: this screen can't take that"
                 }
             }
@@ -1457,6 +1458,7 @@ struct SurfaceViewerView: View {
     let state: AppState
     @ObservedObject var controller: SurfaceViewerController
     var initialDrawing: Bool = false
+    var initialControlling: Bool = false
     var initialDraftStrokes: [SurfaceDrawingStroke] = []
 
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -1508,6 +1510,7 @@ struct SurfaceViewerView: View {
                 controller: controller,
                 avatarKeys: avatarKeys,
                 initialDrawing: initialDrawing,
+                initialControlling: initialControlling,
                 initialDraftStrokes: initialDraftStrokes
             )
         } else {
@@ -1526,7 +1529,7 @@ struct SurfaceViewerView: View {
             availableWindows: controller.availableWindows,
             canGiveDesktop: controller.canOpenDesktops && tile.desktop == nil && tile.shared == nil,
             screenRecordingGranted: controller.screenRecordingGranted,
-            steppedIn: controller.steppedIn,
+            steppedIn: controller.steppedIn || initialControlling,
             cursors: controller.cursors,
             pinnedDrawings: controller.drawings(for: tile),
             authorName: controller.localAuthorName,
@@ -1541,12 +1544,22 @@ struct SurfaceViewerView: View {
             onSendDrawing: { strokes in
                 let serialized = strokes.map { $0.serialized(authorID: controller.localAuthorID, authorName: controller.localAuthorName) }
                 controller.pinDrawing(for: tile, strokes: strokes)
+                if let computer = tile.computer, !computer.entry.isThisMac {
+                    return await state.sendComputerDrawing(on: computer, people: [actor], strokes: serialized)
+                }
                 return await state.sendQuickDrop(to: actor, text: "", strokes: serialized, imageData: nil)
+            },
+            onKnock: {
+                if let computer = tile.computer, !computer.entry.isThisMac {
+                    return await state.knockOnComputer(computer, people: [actor])
+                }
+                return await state.knockActor(actor)
             },
             onClearDrawing: { id in controller.clearDrawing(id: id, for: tile) },
             onClearAllDrawings: { controller.clearAllDrawings(for: tile) },
             onInput: { controller.input($0, at: $1, $2, on: tile) },
             onStepIn: { controller.steppedIn ? controller.handBack() : controller.stepIn() },
+            onHandBack: { controller.handBack() },
             onGiveDesktop: {
                 let id = controller.newDesktop(name: ActiveActors.shortName(for: actor.name), owner: actor)
                 controller.focusDesktop(id)
@@ -2070,7 +2083,189 @@ struct SurfaceTalkComposerRow: View {
     }
 }
 
-// MARK: - One picture, open: talk to the AI, draw on its screen, or step in
+// MARK: - Shared Surface Control Cue, Rim Style & DATA-Driven Action Dock (`surface.capabilities.v1`)
+
+/// Canonical physical rim language: warm ethös Gold for `Draw`, calm Cobalt/Marine for `Control`.
+enum SurfaceCanvasRim {
+    static func drawRim(dark: Bool) -> Color {
+        Color(.sRGB, red: 1.0, green: 0.776, blue: 0.161, opacity: dark ? 0.62 : 0.78)
+    }
+
+    static func controlRim(dark: Bool, isHouse: Bool) -> Color {
+        if dark && !isHouse {
+            return Color(.sRGB, red: 0.176, green: 0.420, blue: 0.894, opacity: 0.88) // #2D6BE4
+        }
+        return Color(.sRGB, red: 0.125, green: 0.349, blue: 0.518, opacity: 0.88) // #205984
+    }
+
+    static func controlDot(dark: Bool, isHouse: Bool) -> Color {
+        if dark && !isHouse {
+            return Color(.sRGB, red: 0.176, green: 0.420, blue: 0.894) // #2D6BE4
+        }
+        return Color(.sRGB, red: 0.125, green: 0.349, blue: 0.518) // #205984
+    }
+}
+
+/// Whisper-quiet floating studio cue anchored centered above the bottom edge of a controlled screen.
+struct SurfaceControlCuePill: View {
+    let targetName: String
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.popoverLookOverride) private var lookOverride
+    @ObservedObject private var lookStore = PopoverLookStore.shared
+
+    var body: some View {
+        let dark = scheme == .dark
+        let isHouse = (lookOverride ?? lookStore.selectedID) == PopoverLookStore.houseID
+        let backing = dark
+            ? Color(.sRGB, red: 0.11, green: 0.11, blue: 0.122, opacity: 0.88) // #1C1C1F @ 88%
+            : Color(.sRGB, red: 1.0, green: 0.992, blue: 0.957, opacity: 0.92) // #FFFDF4 @ 92%
+        let rim = dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        let ink = dark
+            ? Color(.sRGB, red: 0.97, green: 0.96, blue: 0.94, opacity: 0.96)
+            : Color(.sRGB, red: 0.098, green: 0.098, blue: 0.098, opacity: 0.92)
+
+        HStack(spacing: 6) {
+            Circle()
+                .fill(SurfaceCanvasRim.controlDot(dark: dark, isHouse: isHouse))
+                .frame(width: 5, height: 5)
+            Text("Controlling \(targetName) · Press Esc twice to stop")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(backing))
+        .overlay(Capsule().strokeBorder(rim, lineWidth: 1))
+        .shadow(color: .black.opacity(dark ? 0.36 : 0.10), radius: 10, y: 3)
+        .allowsHitTesting(false)
+        .accessibilityLabel("Controlling \(targetName). Press Escape twice to stop.")
+    }
+}
+
+/// ONE DATA-driven surface footer dock shared by `ComputerCard` (`Mac 2`), `ActorSurfaceTileView`
+/// (`Crokon on Mac 2`, local desktops, and friend shared screens). Renders 3–4 calm plain-word primary
+/// controls from `SurfaceCapabilityContract` + ONE contextual `...` menu for overflow items.
+struct SurfaceActionDock<ExtraMenuContent: View>: View {
+    let contract: SurfaceCapabilityContract
+    let isControlling: Bool
+    let isDrawing: Bool
+    let isTalking: Bool
+    let knockedRecently: Bool
+    let hasExtraMenuItems: Bool
+    let onAction: (String) -> Void
+    @ViewBuilder let extraMenuContent: () -> ExtraMenuContent
+
+    var body: some View {
+        let showOverflowMenu = !contract.overflowActions.isEmpty || hasExtraMenuItems
+        HStack(spacing: Theme.Space.s6) {
+            ForEach(contract.primaryActions) { action in
+                primaryButton(for: action)
+            }
+
+            if showOverflowMenu {
+                Menu {
+                    ForEach(contract.overflowActions) { action in
+                        if action.id == "clear_drawings" {
+                            Button(action.label, role: .destructive) { onAction(action.id) }
+                        } else {
+                            Button(action.id == "knock" && knockedRecently ? (action.activeLabel ?? "Knocked") : action.label) {
+                                onAction(action.id)
+                            }
+                        }
+                    }
+                    if !contract.overflowActions.isEmpty && hasExtraMenuItems {
+                        Divider()
+                    }
+                    extraMenuContent()
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(P.ink2)
+                        .frame(width: ScreenLookControlMetrics.height, height: ScreenLookControlMetrics.height)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("More for \(contract.targetDisplayName)")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func primaryButton(for action: SurfaceCapabilityAction) -> some View {
+        switch action.id {
+        case "control":
+            ScreenLookTactileButton(
+                title: isControlling ? (action.activeLabel ?? "Hand back") : action.label,
+                symbol: isControlling ? (action.activeSymbol ?? "arrow.uturn.backward") : action.symbol,
+                variant: isControlling ? .primary : .subtle,
+                tooltip: isControlling ? "Stop controlling \(contract.targetDisplayName) (Esc twice)" : action.tooltip,
+                accessibilityLabelText: isControlling ? "Hand back \(contract.targetDisplayName)" : "Control \(contract.targetDisplayName)"
+            ) {
+                onAction(action.id)
+            }
+        case "draw":
+            ScreenLookTactileButton(
+                title: action.label,
+                symbol: action.symbol,
+                variant: .subtle,
+                isActive: isDrawing,
+                tooltip: action.tooltip,
+                accessibilityLabelText: action.tooltip ?? action.label
+            ) {
+                onAction(action.id)
+            }
+        case "talk":
+            ScreenLookTactileButton(
+                title: action.label,
+                symbol: action.symbol,
+                variant: .subtle,
+                isActive: isTalking,
+                tooltip: action.tooltip,
+                accessibilityLabelText: action.tooltip ?? action.label
+            ) {
+                onAction(action.id)
+            }
+        case "knock":
+            ScreenLookTactileButton(
+                title: knockedRecently ? (action.activeLabel ?? "Knocked") : action.label,
+                symbol: knockedRecently ? (action.activeSymbol ?? "checkmark") : action.symbol,
+                variant: .subtle,
+                isActive: knockedRecently,
+                tint: knockedRecently ? P.landed : nil,
+                tooltip: action.tooltip,
+                accessibilityLabelText: knockedRecently ? "Knocked on \(contract.targetDisplayName)" : (action.tooltip ?? action.label)
+            ) {
+                onAction(action.id)
+            }
+        case "give_desktop":
+            ScreenLookTactileButton(
+                title: action.label,
+                symbol: action.symbol,
+                variant: .primary,
+                tooltip: action.tooltip,
+                accessibilityLabelText: action.label
+            ) {
+                onAction(action.id)
+            }
+        default:
+            ScreenLookTactileButton(
+                title: action.label,
+                symbol: action.symbol,
+                variant: .subtle,
+                tooltip: action.tooltip,
+                accessibilityLabelText: action.label
+            ) {
+                onAction(action.id)
+            }
+        }
+    }
+}
+
+// MARK: - One picture, open: control, draw, talk, or knock through ONE canonical SurfaceActionDock
 
 struct ActorSurfaceTileView: View {
     let actor: ActorSeen
@@ -2091,10 +2286,12 @@ struct ActorSurfaceTileView: View {
     var initialDraftStrokes: [SurfaceDrawingStroke] = []
     let onTalk: (String, Data?) async -> Bool
     let onSendDrawing: ([SurfaceDrawingStroke]) async -> Bool
+    var onKnock: (() async -> Bool)? = nil
     var onClearDrawing: ((UUID) -> Void)? = nil
     var onClearAllDrawings: (() -> Void)? = nil
     let onInput: (SurfaceInputEventKind, CGPoint?, StepInNSView.More) -> Void
     let onStepIn: () -> Void
+    var onHandBack: (() -> Void)? = nil
     let onGiveDesktop: () -> Void
     let onCloseDesktop: () -> Void
     let windowsHere: () -> [PlacedWindow]
@@ -2103,7 +2300,11 @@ struct ActorSurfaceTileView: View {
     let onDetachSurface: () -> Void
     let onRefreshWindows: () -> Void
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.popoverLookOverride) private var lookOverride
+    @ObservedObject private var lookStore = PopoverLookStore.shared
     @ViewState private var talking: Bool = false
+    @ViewState private var knockedRecently: Bool = false
     @ViewState private var draftText: String = ""
     @ViewState private var attachedImageData: Data? = nil
     @ViewState private var attachedImagePreview: NSImage? = nil
@@ -2116,12 +2317,30 @@ struct ActorSurfaceTileView: View {
     @ViewState private var escMonitor: Any? = nil
     @Environment(\.popoverShotStatic) private var shotStatic
 
+    private var isDark: Bool { scheme == .dark }
+    private var isHouse: Bool { (lookOverride ?? lookStore.selectedID) == PopoverLookStore.houseID }
+
     private var projection: ActorHoverGlanceProjection {
         ActorHoverGlanceProjection.make(
             for: actor,
             windowTitle: tile.title,
             hasLiveThumbnail: tile.frameImage != nil || tile.shared != nil,
             hasVirtualDisplay: tile.desktop != nil
+        )
+    }
+
+    private var controlTargetName: String {
+        if let computer = tile.computer, !computer.entry.isThisMac { return computer.entry.name }
+        return tile.desktop?.name ?? projection.spokenName
+    }
+
+    private var capabilityContract: SurfaceCapabilityContract {
+        SurfaceCapabilityContract.resolve(
+            for: tile,
+            targetName: tile.shared != nil ? projection.spokenName : controlTargetName,
+            hasPeople: tile.shared == nil,
+            canGiveDesktop: canGiveDesktop,
+            hasPinnedDrawings: !pinnedDrawings.isEmpty
         )
     }
 
@@ -2136,7 +2355,7 @@ struct ActorSurfaceTileView: View {
                         showsAuthorTags: true,
                         onClearDrawing: onClearDrawing
                     )
-                    .allowsHitTesting(!isDrawingOnSurface)
+                    .allowsHitTesting(!isDrawingOnSurface && !steppedIn)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     withoutAScreen
@@ -2158,10 +2377,11 @@ struct ActorSurfaceTileView: View {
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if steppedIn && !shotStatic {
-                    StepInOverlay(send: onInput).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    StepInOverlay(send: onInput, onEscapeTwice: onHandBack ?? onStepIn)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                // Open and only looking: one more click and the person is in.
+                // Open and only looking: one more click on an own controllable surface enters Control mode.
                 if !steppedIn, !isDrawingOnSurface, tile.supportsInputRouting, !shotStatic {
                     Color.clear.contentShape(Rectangle()).onTapGesture(perform: onStepIn)
                 }
@@ -2176,16 +2396,25 @@ struct ActorSurfaceTileView: View {
                     .padding(10)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
+                } else if steppedIn {
+                    SurfaceControlCuePill(targetName: controlTargetName)
+                        .padding(.bottom, 10)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
             .overlay {
                 if isDrawingOnSurface {
                     DesktopPicture.shape
-                        .strokeBorder(Color(.sRGB, red: 1.0, green: 0.776, blue: 0.161, opacity: 0.65), lineWidth: 1.5)
+                        .strokeBorder(SurfaceCanvasRim.drawRim(dark: isDark), lineWidth: 1.5)
                         .allowsHitTesting(false)
                 } else if steppedIn {
                     DesktopPicture.shape
-                        .strokeBorder(P.canopy, lineWidth: 2)
+                        .strokeBorder(SurfaceCanvasRim.controlRim(dark: isDark, isHouse: isHouse), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                } else if tile.hasScreen {
+                    DesktopPicture.shape
+                        .strokeBorder(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07), lineWidth: 0.5)
                         .allowsHitTesting(false)
                 }
             }
@@ -2206,9 +2435,21 @@ struct ActorSurfaceTileView: View {
 
                     Spacer(minLength: Theme.Space.s4)
 
-                    tileActionControlsRow
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
+                    SurfaceActionDock(
+                        contract: capabilityContract,
+                        isControlling: steppedIn,
+                        isDrawing: isDrawingOnSurface,
+                        isTalking: talking,
+                        knockedRecently: knockedRecently,
+                        hasExtraMenuItems: tile.shared == nil,
+                        onAction: handleAction
+                    ) {
+                        if tile.shared == nil {
+                            desktopAndWindowMenuItems
+                        }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
                 }
 
                 if talking {
@@ -2300,104 +2541,75 @@ struct ActorSurfaceTileView: View {
         }
     }
 
-    private var tileActionControlsRow: some View {
-        HStack(spacing: Theme.Space.s6) {
-            // A friend is spoken to in the room, not here.
-            if tile.shared == nil {
-                pictureMenu
-
-                ScreenLookTactileButton(
-                    title: "Talk",
-                    symbol: "bubble.left",
-                    variant: .subtle,
-                    isActive: talking,
-                    tooltip: "Write to \(projection.spokenName)",
-                    accessibilityLabelText: "Talk to \(projection.spokenName)"
-                ) {
-                    withAnimation(Theme.Motion.snappy) {
-                        if talking {
-                            talking = false
-                        } else {
-                            if isDrawingOnSurface { cancelDrawingMode() }
-                            talking = true
-                        }
-                    }
-                }
-
-                if tile.hasScreen {
-                    ScreenLookTactileButton(
-                        title: "Draw",
-                        symbol: "pencil.tip",
-                        variant: .subtle,
-                        isActive: isDrawingOnSurface,
-                        tooltip: isDrawingOnSurface
-                            ? "Drawing on \(projection.spokenName)'s screen"
-                            : "Draw on \(projection.spokenName)'s screen",
-                        accessibilityLabelText: "Draw on \(projection.spokenName)'s screen"
-                    ) {
-                        if isDrawingOnSurface {
-                            cancelDrawingMode()
-                        } else {
-                            enterDrawingMode()
-                        }
-                    }
+    private func handleAction(_ actionID: String) {
+        switch actionID {
+        case "control":
+            if isDrawingOnSurface { cancelDrawingMode() }
+            if talking { talking = false }
+            onStepIn()
+        case "draw":
+            if isDrawingOnSurface {
+                cancelDrawingMode()
+            } else {
+                if steppedIn { (onHandBack ?? onStepIn)() }
+                enterDrawingMode()
+            }
+        case "talk":
+            withAnimation(Theme.Motion.snappy) {
+                if talking {
+                    talking = false
+                } else {
+                    if isDrawingOnSurface { cancelDrawingMode() }
+                    if steppedIn { (onHandBack ?? onStepIn)() }
+                    talking = true
                 }
             }
-
-            if tile.supportsInputRouting {
-                ScreenLookTactileButton(
-                    title: steppedIn ? "Hand back" : "Step in",
-                    symbol: steppedIn ? "arrow.uturn.backward" : "cursorarrow",
-                    variant: steppedIn ? .primary : .secondary,
-                    action: onStepIn
-                )
-            } else if canGiveDesktop {
-                ScreenLookTactileButton(title: "Give \(projection.spokenName) a desktop", symbol: "plus", variant: .primary, action: onGiveDesktop)
-            }
+        case "knock":
+            performKnock()
+        case "give_desktop":
+            onGiveDesktop()
+        case "clear_drawings":
+            onClearAllDrawings?()
+        default:
+            break
         }
     }
 
-    /// What this picture shows, and the way out of it.
-    private var pictureMenu: some View {
-        Menu {
-            if !pinnedDrawings.isEmpty, let onClearAllDrawings {
-                Button("Clear drawings", role: .destructive, action: onClearAllDrawings)
-                Divider()
-            }
-            if tile.desktop != nil {
-                ForEach(windowsHere(), id: \.windowID) { window in
-                    Button("Take back \(window.appName)\(window.title.isEmpty || window.title == window.appName ? "" : ": \(window.title)")") { onTakeBack(window) }
-                }
-                Divider()
-                Button("Close this desktop", role: .destructive, action: onCloseDesktop)
-            } else {
-                if canGiveDesktop { Button("Give \(projection.spokenName) a desktop", action: onGiveDesktop) }
-                Menu("Show a window") {
-                    if availableWindows.isEmpty {
-                        Text(screenRecordingGranted ? "No window is open" : "Allow Screen Recording in System Settings")
-                    }
-                    ForEach(availableWindows, id: \.windowID) { window in
-                        let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Toggle(title.isEmpty ? window.appName : "\(window.appName): \(title)", isOn: Binding(
-                            get: { attachment?.windowID == window.windowID },
-                            set: { $0 ? onAttachWindow(window) : onDetachSurface() }
-                        ))
-                    }
-                    Divider()
-                    Button("Look again", action: onRefreshWindows)
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(P.ink2)
-                .frame(width: ScreenLookControlMetrics.height, height: ScreenLookControlMetrics.height)
-                .contentShape(Rectangle())
+    private func performKnock() {
+        Task { @MainActor in
+            _ = await onKnock?()
+            withAnimation(Theme.Motion.snappy) { knockedRecently = true }
+            try? await Task.sleep(for: .milliseconds(2000))
+            withAnimation(Theme.Motion.snappy) { knockedRecently = false }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("More for \(tile.title)")
+    }
+
+    /// Additional desktop/window controls inside the unified `...` menu.
+    @ViewBuilder
+    private var desktopAndWindowMenuItems: some View {
+        if tile.desktop != nil {
+            ForEach(windowsHere(), id: \.windowID) { window in
+                Button("Take back \(window.appName)\(window.title.isEmpty || window.title == window.appName ? "" : ": \(window.title)")") { onTakeBack(window) }
+            }
+            Divider()
+            Button("Close this desktop", role: .destructive, action: onCloseDesktop)
+        } else {
+            if canGiveDesktop { Button("Give \(projection.spokenName) a desktop", action: onGiveDesktop) }
+            Menu("Show a window") {
+                if availableWindows.isEmpty {
+                    Text(screenRecordingGranted ? "No window is open" : "Allow Screen Recording in System Settings")
+                }
+                ForEach(availableWindows, id: \.windowID) { window in
+                    let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Toggle(title.isEmpty ? window.appName : "\(window.appName): \(title)", isOn: Binding(
+                        get: { attachment?.windowID == window.windowID },
+                        set: { $0 ? onAttachWindow(window) : onDetachSurface() }
+                    ))
+                }
+                Divider()
+                Button("Look again", action: onRefreshWindows)
+            }
+        }
     }
 
     private func submitDrawing() {

@@ -967,6 +967,7 @@ struct ComputerCard: View {
     @ObservedObject var controller: SurfaceViewerController
     let avatarKeys: [String: String]
     var initialDrawing: Bool = false
+    var initialControlling: Bool = false
     var initialDraftStrokes: [SurfaceDrawingStroke] = []
 
     @Environment(\.colorScheme) private var scheme
@@ -992,6 +993,16 @@ struct ComputerCard: View {
     private var isDark: Bool { scheme == .dark }
     private var isHouse: Bool { (lookOverride ?? lookStore.selectedID) == PopoverLookStore.houseID }
     private var pinnedDrawings: [PinnedSurfaceDrawing] { controller.drawings(for: spot.tile) }
+    private var isControlling: Bool { controller.steppedIn || initialControlling }
+    private var capabilityContract: SurfaceCapabilityContract {
+        SurfaceCapabilityContract.resolve(
+            for: spot.tile,
+            targetName: computer.entry.name,
+            hasPeople: !spot.people.isEmpty,
+            canGiveDesktop: false,
+            hasPinnedDrawings: !pinnedDrawings.isEmpty
+        )
+    }
     private var targetActor: ActorSeen? {
         if let selectedActorID, let match = spot.people.first(where: { $0.id == selectedActorID }) { return match }
         return spot.people.first
@@ -1014,7 +1025,7 @@ struct ComputerCard: View {
                             showsAuthorTags: true,
                             onClearDrawing: { id in controller.clearDrawing(id: id, for: spot.tile) }
                         )
-                        .allowsHitTesting(!isDrawingOnSurface)
+                        .allowsHitTesting(!isDrawingOnSurface && !isControlling)
 
                         if drawingState.hasStrokes {
                             SurfaceStrokesCanvas(strokes: drawingState.allStrokes)
@@ -1028,6 +1039,11 @@ struct ComputerCard: View {
                                 onEnd: { drawingState.finishStroke() },
                                 onEscape: { cancelDrawingMode() }
                             )
+                        } else if isControlling && !shotStatic {
+                            StepInOverlay(
+                                send: { kind, pt, more in controller.input(kind, at: pt, more, on: spot.tile) },
+                                onEscapeTwice: { controller.handBack() }
+                            )
                         }
 
                         if isDrawingOnSurface {
@@ -1040,15 +1056,23 @@ struct ComputerCard: View {
                             .padding(10)
                             .frame(maxHeight: .infinity, alignment: .bottom)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        } else if isControlling {
+                            SurfaceControlCuePill(targetName: computer.entry.name)
+                                .padding(.bottom, 10)
+                                .frame(maxHeight: .infinity, alignment: .bottom)
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
                         }
                     }
                     .aspectRatio(shape, contentMode: .fit)
                     .overlay {
+                        let rimColor: Color = isDrawingOnSurface
+                            ? SurfaceCanvasRim.drawRim(dark: isDark)
+                            : isControlling
+                                ? SurfaceCanvasRim.controlRim(dark: isDark, isHouse: isHouse)
+                                : (isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07))
                         DesktopPicture.shape.strokeBorder(
-                            isDrawingOnSurface
-                                ? Color(.sRGB, red: 1.0, green: 0.776, blue: 0.161, opacity: isDark ? 0.58 : 0.76)
-                                : (isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)),
-                            lineWidth: isDrawingOnSurface ? 1.5 : 0.5
+                            rimColor,
+                            lineWidth: (isDrawingOnSurface || isControlling) ? 1.5 : 0.5
                         )
                         .allowsHitTesting(false)
                     }
@@ -1127,77 +1151,52 @@ struct ComputerCard: View {
     }
 
     private var actionControls: some View {
-        HStack(spacing: Theme.Space.s6) {
-            if !pinnedDrawings.isEmpty {
-                Menu {
-                    Button("Clear drawings", role: .destructive) {
-                        controller.clearAllDrawings(for: spot.tile)
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(P.ink2)
-                        .frame(width: ScreenLookControlMetrics.height, height: ScreenLookControlMetrics.height)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("More for \(computer.entry.name)")
-            }
+        SurfaceActionDock(
+            contract: capabilityContract,
+            isControlling: isControlling,
+            isDrawing: isDrawingOnSurface,
+            isTalking: talking,
+            knockedRecently: knockedRecently,
+            hasExtraMenuItems: false,
+            onAction: handleAction
+        ) {
+            EmptyView()
+        }
+    }
 
-            if !computer.entry.isThisMac {
-                ScreenLookTactileButton(
-                    title: knockedRecently ? "Knocked" : "Knock",
-                    symbol: knockedRecently ? "checkmark" : "hand.raised",
-                    variant: .subtle,
-                    isActive: knockedRecently,
-                    tint: knockedRecently ? P.landed : nil,
-                    tooltip: "Knock on \(computer.entry.name)",
-                    accessibilityLabelText: knockedRecently ? "Knocked on \(computer.entry.name)" : "Knock on \(computer.entry.name)"
-                ) {
-                    performKnock()
+    private func handleAction(_ actionID: String) {
+        switch actionID {
+        case "control":
+            if isDrawingOnSurface { cancelDrawingMode() }
+            if talking { talking = false }
+            if controller.steppedIn {
+                controller.handBack()
+            } else {
+                controller.stepIn()
+            }
+        case "draw":
+            if isDrawingOnSurface {
+                cancelDrawingMode()
+            } else {
+                if controller.steppedIn { controller.handBack() }
+                enterDrawingMode()
+            }
+        case "talk":
+            withAnimation(Theme.Motion.snappy) {
+                if talking {
+                    talking = false
+                } else {
+                    if isDrawingOnSurface { cancelDrawingMode() }
+                    if controller.steppedIn { controller.handBack() }
+                    talking = true
                 }
             }
-
-            if computer.entry.hasScreen {
-                ScreenLookTactileButton(
-                    title: "Draw",
-                    symbol: "pencil.tip",
-                    variant: .subtle,
-                    isActive: isDrawingOnSurface,
-                    tooltip: isDrawingOnSurface
-                        ? "Drawing on \(computer.entry.name)"
-                        : "Draw on \(computer.entry.name)",
-                    accessibilityLabelText: "Draw on \(computer.entry.name)"
-                ) {
-                    if isDrawingOnSurface {
-                        cancelDrawingMode()
-                    } else {
-                        enterDrawingMode()
-                    }
-                }
-            }
-
-            if !spot.people.isEmpty {
-                ScreenLookTactileButton(
-                    title: "Talk",
-                    symbol: "bubble.left",
-                    variant: .subtle,
-                    isActive: talking,
-                    tooltip: "Write to who is on \(computer.entry.name)",
-                    accessibilityLabelText: "Talk on \(computer.entry.name)"
-                ) {
-                    withAnimation(Theme.Motion.snappy) {
-                        if talking {
-                            talking = false
-                        } else {
-                            if isDrawingOnSurface { cancelDrawingMode() }
-                            talking = true
-                        }
-                    }
-                }
-            }
+        case "knock":
+            performKnock()
+        case "clear_drawings":
+            controller.clearAllDrawings(for: spot.tile)
+        default:
+            break
         }
     }
 

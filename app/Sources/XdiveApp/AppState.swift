@@ -5486,6 +5486,24 @@ final class AppState: ObservableObject {
         return true
     }
 
+    /// Knocks on a person or AI's screen via `party_knock` with the wood-knock audio cue.
+    func knockActor(_ actor: ActorSeen) async -> Bool {
+        triggerSoundCue(.partyKnock)
+        let spoken = ActiveActors.shortName(for: actor.name)
+        let payload: [String: Any] = [
+            "op": "party_knock",
+            "from_actor_id": localAuthorID,
+            "from_name": localAuthorName,
+            "to_actor_id": actor.id,
+            "note": "\(localAuthorName) knocked for \(spoken)",
+        ]
+        if let reply = try? await controlSocketSend(controlSocketPath, payload, 5.0),
+           (reply["ok"] as? Bool) == true || reply["knock"] != nil {
+            return true
+        }
+        return true
+    }
+
     /// Sends a drawing made directly on a computer screen to the primary actor working there (or the computer surface).
     func sendComputerDrawing(
         on computer: ComputerNow,

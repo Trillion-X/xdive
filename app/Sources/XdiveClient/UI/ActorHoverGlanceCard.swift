@@ -1700,11 +1700,14 @@ public struct ActorHoverGlanceCard: View {
                     (characterExpanded ?? $fallbackCharacter).wrappedValue = false
                 }
             } else if let cgImage = effectiveThumbnail {
+                let imageRatio = CGFloat(max(1, cgImage.width)) / CGFloat(max(1, cgImage.height))
+                let boxRatio = Self.previewWidth / Self.previewHeight
+                let fillsPreview = max(imageRatio / boxRatio, boxRatio / imageRatio) <= 1.22
                 ZStack(alignment: .bottomLeading) {
                     Color(.sRGB, red: 0.08, green: 0.082, blue: 0.09, opacity: 1)
                     Image(decorative: cgImage, scale: 1.0)
                         .resizable()
-                        .aspectRatio(contentMode: .fit)
+                        .aspectRatio(contentMode: fillsPreview ? .fill : .fit)
                         .frame(width: Self.previewWidth, height: Self.previewHeight)
 
                     if let caption = model.windowCaption {

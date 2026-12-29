@@ -215,7 +215,9 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             feedState: resolvedState,
             frameImage: frame?.image,
             bounds: resolvedBounds,
-            supportsInputRouting: resolvedProvider == "virtual_display" || resolvedProvider == "desktop_independent_window",
+            supportsInputRouting: resolvedProvider == "virtual_display"
+                || resolvedProvider == "desktop_independent_window"
+                || (computer?.entry.supportsRemoteControl == true),
             frameSeq: resolvedState.frameCount,
             computer: computer
         )
@@ -254,7 +256,7 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             computerID: computer.entry.ssh == nil ? AIDesktop.thisComputer : name,
             feedState: ActorSurfaceFeedState(actorID: "computer:\(name)", providerID: "own_computer", tierID: "live", status: .waitingForFirstFrame, isIsolatedDesktop: true),
             bounds: SurfaceCoordBounds(widthPt: CGFloat(picture?.width ?? 1280), heightPt: CGFloat(picture?.height ?? 800)),
-            supportsInputRouting: false,
+            supportsInputRouting: computer.entry.supportsRemoteControl,
             computer: computer
         )
     }
@@ -275,6 +277,186 @@ public struct SurfaceTile: Identifiable, Equatable, @unchecked Sendable {
             shared: screen
         )
     }
+}
+
+// MARK: - DATA-Driven Surface Capability Contract (`surface.capabilities.v1`)
+
+/// Open DATA row describing one human-visible action on any surface (`surface.capabilities.v1`).
+/// Uses open string IDs (never a closed UI enum) and plain human words (`EXPERIENCE.md`).
+public struct SurfaceCapabilityAction: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let label: String
+    public let activeLabel: String?
+    public let symbol: String
+    public let activeSymbol: String?
+    /// `"primary"` (3–4 calm footer controls) or `"overflow"` (contextual `...` menu).
+    public let tier: String
+    public let requiresApproval: Bool
+    public let tooltip: String?
+
+    public init(
+        id: String,
+        label: String,
+        activeLabel: String? = nil,
+        symbol: String,
+        activeSymbol: String? = nil,
+        tier: String = "primary",
+        requiresApproval: Bool = false,
+        tooltip: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.activeLabel = activeLabel
+        self.symbol = symbol
+        self.activeSymbol = activeSymbol
+        self.tier = tier
+        self.requiresApproval = requiresApproval
+        self.tooltip = tooltip
+    }
+}
+
+/// ONE canonical capability & permission contract resolved for any surface (`surface.capabilities.v1`).
+/// Drives `SurfaceActionDock` uniformly across own computers (`Mac 2`, `Crokon on Mac 2`),
+/// local AI desktops, friend shared screens, and future targets without hardcoded `if tile.shared == nil` branches.
+public struct SurfaceCapabilityContract: Equatable, Sendable {
+    public static let currentSchemaVersion = "surface.capabilities.v1"
+
+    public let schemaVersion: String
+    /// `"owner"` or `"guest"`.
+    public let ownership: String
+    /// `"granted"`, `"requestable"`, or `"unavailable"`.
+    public let controlState: String
+    /// `"own_computer_ssh"`, `"local_virtual_display"`, `"local_window"`, `"room_peer"`, or `"none"`.
+    public let transportKind: String
+    public let targetDisplayName: String
+    public let actions: [SurfaceCapabilityAction]
+
+    public var primaryActions: [SurfaceCapabilityAction] { actions.filter { $0.tier == "primary" } }
+    public var overflowActions: [SurfaceCapabilityAction] { actions.filter { $0.tier == "overflow" } }
+    public var supportsDirectControl: Bool { controlState == "granted" }
+    public func has(_ id: String) -> Bool { actions.contains { $0.id == id } }
+
+    public static func resolve(
+        for tile: SurfaceTile,
+        targetName: String,
+        hasPeople: Bool,
+        canGiveDesktop: Bool = false,
+        hasPinnedDrawings: Bool = false
+    ) -> SurfaceCapabilityContract {
+        let isRemoteOwnComputer = tile.computer.map { !$0.entry.isThisMac } == true
+        let isFriendShared = tile.shared != nil
+
+        let ownership = isFriendShared ? "guest" : "owner"
+        let transportKind: String = {
+            if tile.computer?.entry.supportsRemoteControl == true { return "own_computer_ssh" }
+            if tile.desktop != nil && tile.supportsInputRouting { return "local_virtual_display" }
+            if tile.windowID != nil && tile.supportsInputRouting { return "local_window" }
+            if isFriendShared { return "room_peer" }
+            return "none"
+        }()
+        let controlState: String = {
+            if tile.supportsInputRouting { return "granted" }
+            if isFriendShared { return "requestable" }
+            return "unavailable"
+        }()
+
+        var actions: [SurfaceCapabilityAction] = []
+
+        if isFriendShared {
+            // Friend's shared screen: Draw + Knock inline (never a dead 0-button footer).
+            actions.append(SurfaceCapabilityAction(
+                id: "draw",
+                label: "Draw",
+                symbol: "pencil.tip",
+                tier: "primary",
+                tooltip: "Draw on \(targetName)'s screen"
+            ))
+            actions.append(SurfaceCapabilityAction(
+                id: "knock",
+                label: "Knock",
+                activeLabel: "Knocked",
+                symbol: "hand.raised",
+                activeSymbol: "checkmark",
+                tier: "primary",
+                tooltip: "Knock to get \(targetName)'s attention"
+            ))
+        } else {
+            // Own computer (`Mac 2`, `Crokon on Mac 2`), local desktop, or actor tile:
+            // Keep 3 calm primary footer controls: Control (when granted) · Draw (when screen) · Talk (when person/AI).
+            if controlState == "granted" {
+                actions.append(SurfaceCapabilityAction(
+                    id: "control",
+                    label: "Control",
+                    activeLabel: "Hand back",
+                    symbol: "cursorarrow",
+                    activeSymbol: "arrow.uturn.backward",
+                    tier: "primary",
+                    tooltip: "Click and type on \(targetName)"
+                ))
+            }
+            if tile.hasScreen {
+                actions.append(SurfaceCapabilityAction(
+                    id: "draw",
+                    label: "Draw",
+                    symbol: "pencil.tip",
+                    tier: "primary",
+                    tooltip: "Draw on \(targetName)"
+                ))
+            }
+            if hasPeople || !tile.isComputer {
+                actions.append(SurfaceCapabilityAction(
+                    id: "talk",
+                    label: "Talk",
+                    symbol: "bubble.left",
+                    tier: "primary",
+                    tooltip: "Write to \(targetName)"
+                ))
+            }
+            if !tile.hasScreen && canGiveDesktop && !tile.isComputer {
+                actions.append(SurfaceCapabilityAction(
+                    id: "give_desktop",
+                    label: "Give \(targetName) a desktop",
+                    symbol: "plus",
+                    tier: "primary"
+                ))
+            }
+            if isRemoteOwnComputer {
+                // Keep own-computer footer calm (<= 3 primary buttons); Knock lives cleanly inside `...`.
+                actions.append(SurfaceCapabilityAction(
+                    id: "knock",
+                    label: "Knock on \(tile.computer?.entry.name ?? targetName)",
+                    activeLabel: "Knocked",
+                    symbol: "hand.raised",
+                    activeSymbol: "checkmark",
+                    tier: "overflow",
+                    tooltip: "Knock on \(tile.computer?.entry.name ?? targetName)"
+                ))
+            }
+        }
+
+        if hasPinnedDrawings {
+            actions.append(SurfaceCapabilityAction(
+                id: "clear_drawings",
+                label: "Clear drawings",
+                symbol: "trash",
+                tier: "overflow"
+            ))
+        }
+
+        return SurfaceCapabilityContract(
+            schemaVersion: currentSchemaVersion,
+            ownership: ownership,
+            controlState: controlState,
+            transportKind: transportKind,
+            targetDisplayName: targetName,
+            actions: actions
+        )
+    }
+}
+
+/// Transport adapter for forwarding validated normalized `SurfaceInputEvent`s to an own remote computer.
+public protocol RemoteSurfaceInputTransport: Sendable {
+    func send(_ event: SurfaceInputEvent, to computerID: String) async throws
 }
 
 // MARK: - Interactive Input Routing (Normalized `(u, v)` -> Target Coords, Zero Focus Stealing)
@@ -474,6 +656,8 @@ public enum SurfaceInputAccessError: Error, Equatable, CustomStringConvertible, 
     case nothingThere
     /// An AI is doing something in that app, and didn't finish in time.
     case somebodyActsThere
+    /// Remote computer rejected or could not perform the input (e.g., Accessibility not granted or offline).
+    case remoteControlFailed(String)
 
     public var description: String {
         switch self {
@@ -489,6 +673,8 @@ public enum SurfaceInputAccessError: Error, Equatable, CustomStringConvertible, 
             return "no app's window is at that spot"
         case .somebodyActsThere:
             return "an AI is doing something in that app"
+        case .remoteControlFailed(let reason):
+            return reason
         }
     }
 }
@@ -506,6 +692,7 @@ public struct SurfaceRoutedInput: Equatable, Sendable {
 public final class SurfaceInputRouter: @unchecked Sendable {
     private let poster: any EventPoster
     private let places: any SurfacePlaces
+    private let remoteTransport: (any RemoteSurfaceInputTransport)?
     private let lock = NSLock()
     /// The window last pressed in each picture. A drag and its end go there even when they leave it, and so do the keys.
     private var pressed: [String: CGWindowID] = [:]
@@ -515,9 +702,11 @@ public final class SurfaceInputRouter: @unchecked Sendable {
     private let appKeys: AppKeys
 
     public init(poster: any EventPoster, places: any SurfacePlaces = ScreenPlaces(), appKeys: AppKeys = .shared,
+                remoteTransport: (any RemoteSurfaceInputTransport)? = nil,
                 borrowKeys: @escaping @Sendable (PlacedWindow) -> AXWindowMover.Keys = { AXWindowMover.borrowKeys(for: $0) }) {
         self.poster = poster
         self.places = places
+        self.remoteTransport = remoteTransport
         self.borrowKeys = borrowKeys
         self.appKeys = appKeys
     }
@@ -639,9 +828,46 @@ public final class SurfaceInputRouter: @unchecked Sendable {
 
     @discardableResult
     public func send(_ event: SurfaceInputEvent, to tile: SurfaceTile) async throws -> SurfaceRoutedInput {
+        if let computer = tile.computer, !computer.entry.isThisMac {
+            guard tile.supportsInputRouting else {
+                throw SurfaceInputAccessError.unsupportedInputTarget(providerID: tile.providerID)
+            }
+            guard let remoteTransport else {
+                throw SurfaceInputAccessError.remoteControlFailed("Remote control isn't connected for \(computer.entry.name)")
+            }
+            let mapped = try validateRemote(event, bounds: tile.bounds)
+            try await remoteTransport.send(event, to: computer.id)
+            return SurfaceRoutedInput(window: 0, pid: 0, mappedPoint: mapped, osEvents: [])
+        }
         let routed = try translate(event, tile: tile)
         try await takeKeys(for: routed)
         for one in routed.osEvents { try poster.post(one, to: .process(routed.pid)) }
         return routed
+    }
+
+    private func validateRemote(_ event: SurfaceInputEvent, bounds: SurfaceCoordBounds) throws -> SurfaceMappedPoint? {
+        switch event.kind {
+        case .click, .doubleClick, .rightClick, .mouseDown, .mouseUp, .mouseMove, .mouseDrag, .scroll:
+            guard let u = event.u, let v = event.v else {
+                throw SurfaceInputAccessError.missingCoordinates(kind: event.kind.rawValue)
+            }
+            return SurfaceInputCoordMath.normalizedToHost(u: u, v: v, bounds: bounds)
+        case .drag:
+            guard let u1 = event.u, let v1 = event.v, let u2 = event.u2, let v2 = event.v2 else {
+                throw SurfaceInputAccessError.missingCoordinates(kind: event.kind.rawValue)
+            }
+            _ = SurfaceInputCoordMath.normalizedToHost(u: u1, v: v1, bounds: bounds)
+            return SurfaceInputCoordMath.normalizedToHost(u: u2, v: v2, bounds: bounds)
+        case .keyDown, .keyUp, .keyTap:
+            guard let key = event.key, !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw SurfaceInputAccessError.missingKeyOrText(kind: event.kind.rawValue)
+            }
+            return nil
+        case .text:
+            guard let text = event.text, !text.isEmpty else {
+                throw SurfaceInputAccessError.missingKeyOrText(kind: event.kind.rawValue)
+            }
+            return nil
+        }
     }
 }

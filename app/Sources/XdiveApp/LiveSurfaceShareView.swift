@@ -1623,14 +1623,20 @@ struct LiveSurfaceShareView: View {
     }
 
     /// Each one includes the ones above it, so one choice says it all.
+    /// Until host-side friend control execution ships (Wave 2), omit unimplemented `"can_control_host_input"`
+    /// from new choices unless already active on this row so the UI never promises a dead control mode.
     private func whatTheyMayDo(_ principal: String, name: String) -> some View {
         let registry = controller.policyRegistry
+        let current = controller.capabilities(of: principal) ?? []
+        let offered = registry.capabilities.filter { cap in
+            cap.id != "can_control_host_input" || current.contains(cap.id)
+        }
         return ScreenLookDropdown(
             selection: Binding(
-                get: { registry.most(of: controller.capabilities(of: principal) ?? []) },
+                get: { registry.most(of: current) },
                 set: { most in Task { await controller.allow(most, for: principal) } }
             ),
-            options: registry.capabilities.map {
+            options: offered.map {
                 ScreenLookDropdownOption(value: $0.id, label: "Can \($0.shortLabel.lowercased())", subtitle: $0.requiresApproval ? "Asks you first" : nil)
             },
             minWidth: 112, maxWidth: 136, accessibilityLabel: "What \(name) may do"

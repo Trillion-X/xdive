@@ -8,6 +8,8 @@ import XdiveCore
 final class StepInNSView: NSView {
     /// What was done, and where on the picture (0 to 1, from its top-left corner). Keys have no spot.
     var send: ((_ kind: SurfaceInputEventKind, _ at: CGPoint?, _ more: More) -> Void)?
+    /// Fired when the person presses Escape twice quickly (`<= 450ms`) to exit remote/desktop control immediately.
+    var onEscapeTwice: (() -> Void)?
 
     struct More: Equatable {
         var button = MouseButton.left
@@ -20,6 +22,7 @@ final class StepInNSView: NSView {
     }
 
     private var lastMove: TimeInterval = 0
+    private var lastEscapeAt: TimeInterval = 0
     /// Part of a line that is not scrolled yet: a trackpad sends many small steps.
     private var rest = CGPoint.zero
 
@@ -88,6 +91,15 @@ final class StepInNSView: NSView {
     }
 
     private func type(_ event: NSEvent) {
+        if event.keyCode == 53 { // Escape
+            let now = event.timestamp
+            if now - lastEscapeAt <= 0.45, let onEscapeTwice {
+                lastEscapeAt = 0
+                onEscapeTwice()
+                return
+            }
+            lastEscapeAt = now
+        }
         guard let (kind, more) = Self.typed(
             code: event.keyCode, characters: event.characters ?? "", plain: event.charactersIgnoringModifiers ?? "", modifiers: Self.modifiers(event)
         ) else { return }
@@ -116,12 +128,17 @@ final class StepInNSView: NSView {
 
 struct StepInOverlay: NSViewRepresentable {
     let send: (SurfaceInputEventKind, CGPoint?, StepInNSView.More) -> Void
+    var onEscapeTwice: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> StepInNSView {
         let view = StepInNSView(frame: .zero)
         view.send = send
+        view.onEscapeTwice = onEscapeTwice
         return view
     }
 
-    func updateNSView(_ view: StepInNSView, context: Context) { view.send = send }
+    func updateNSView(_ view: StepInNSView, context: Context) {
+        view.send = send
+        view.onEscapeTwice = onEscapeTwice
+    }
 }

@@ -44,9 +44,11 @@ public struct OwnComputer: Decodable, Equatable, Sendable {
 
     public var isThisMac: Bool { ssh == nil }
     /// One that only shows up because an AI has a line to it is never spoken to.
-    var isAsked: Bool { ssh?.isEmpty != true }
+    public var isAsked: Bool { ssh?.isEmpty != true }
     /// There is a screen to look at. One without is only ever shown as who works there.
     public var hasScreen: Bool { isThisMac || screen == true }
+    /// Own remote computer with a screen and authenticated SSH command supports owner remote control.
+    public var supportsRemoteControl: Bool { hasScreen && !isThisMac && isAsked }
 
     /// What runs there. It is sent as text, so nothing has to be installed.
     static let script = Bundle.xdiveClient.file("look-from-here.py", in: "Resources").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
@@ -97,6 +99,9 @@ public struct ComputerAnswer: @unchecked Sendable {
     public var reached: [String: Set<Int32>] = [:]
     /// Only in memory.
     public var picture: CGImage?
+    /// Result of an explicit owner-initiated remote input event sent over this computer's SSH channel.
+    public var inputOK: Bool? = nil
+    public var inputError: String? = nil
 }
 
 /// One of the person's computers as it is now.
@@ -158,6 +163,7 @@ public final class OwnComputers: ObservableObject {
     private let script: String?
     private var wishes: [String: Wish] = [:]
     private var asking: [String: Task<Void, Never>] = [:]
+    private var activeLines: [String: ComputerLine] = [:]
     private var naps: [String: Task<Void, Never>] = [:]
 
     init(_ entries: [OwnComputer], pace: Pace = Pace(), script: String? = OwnComputer.script, file: URL? = nil) {
@@ -266,6 +272,7 @@ public final class OwnComputers: ObservableObject {
         var tries = 0
         while !Task.isCancelled {
             if let line = script.flatMap({ ComputerLine(entry.command($0), grace: pace.grace) }) {
+                activeLines[name] = line
                 await withTaskCancellationHandler {
                     while let wish = wishes[name] {
                         let asked = ContinuousClock.now
@@ -278,6 +285,7 @@ public final class OwnComputers: ObservableObject {
                         await rest(name, until: asked + .seconds(wishes[name]?.every ?? 0))
                     }
                 } onCancel: { line.hangUp() }
+                if activeLines[name] === line { activeLines[name] = nil }
                 line.hangUp()
             }
             guard !Task.isCancelled else { return }
@@ -303,6 +311,47 @@ public final class OwnComputers: ObservableObject {
         computer.version += 1
         all[n] = computer
     }
+
+    /// Sends one explicit owner-initiated input event to an own remote computer over its open SSH line.
+    public func sendInput(_ event: SurfaceInputEvent, to computerName: String) async throws {
+        guard let computer = all.first(where: { $0.id == computerName }),
+              computer.entry.supportsRemoteControl else {
+            throw SurfaceInputAccessError.unsupportedInputTarget(providerID: "own_computer")
+        }
+        guard let line = activeLines[computerName] else {
+            throw SurfaceInputAccessError.remoteControlFailed("\(computerName) isn't connected right now")
+        }
+        var payload: [String: Any] = [
+            "kind": event.kind.rawValue,
+            "button": event.button == .right ? "right" : "left",
+            "clicks": event.clicks,
+            "dx": event.dx,
+            "dy": event.dy,
+            "modifiers": event.modifiers,
+        ]
+        if let u = event.u { payload["u"] = Double(u) }
+        if let v = event.v { payload["v"] = Double(v) }
+        if let u2 = event.u2 { payload["u2"] = Double(u2) }
+        if let v2 = event.v2 { payload["v2"] = Double(v2) }
+        if let key = event.key { payload["key"] = key }
+        if let text = event.text { payload["text"] = text }
+
+        guard let answer = await line.sendInput(payload, within: pace.patience) else {
+            throw SurfaceInputAccessError.remoteControlFailed("\(computerName) didn't answer")
+        }
+        if answer.inputOK == false {
+            let reason = answer.inputError ?? "Couldn't control \(computerName)"
+            throw SurfaceInputAccessError.remoteControlFailed(reason)
+        }
+        // Wake the open screen loop right away so the person sees the click/type take effect immediately.
+        naps[computerName]?.cancel()
+    }
+}
+
+extension OwnComputers: RemoteSurfaceInputTransport {
+    public nonisolated func send(_ event: SurfaceInputEvent, to computerID: String) async throws {
+        try await MainActor.run { self }.sendInput(event, to: computerID)
+    }
 }
 
 /// One program that answers for a computer: a question in, an answer out. It is read on its own thread, and always ended and cleared away.
@@ -317,6 +366,7 @@ final class ComputerLine: @unchecked Sendable {
     private let into: Int32
     private var pid: pid_t
     private var waiting: CheckedContinuation<ComputerAnswer?, Never>?
+    private var pendingWrites: [(bytes: [UInt8], continuation: CheckedContinuation<ComputerAnswer?, Never>)] = []
     private var isClosed = false
 
     /// Nil when it can't be started, or not without xDive's permissions.
@@ -359,35 +409,57 @@ final class ComputerLine: @unchecked Sendable {
 
     /// Nil when it doesn't answer in time or has ended. Then the line is closed.
     func ask(_ edge: Int, ais: [Int32] = [], within patience: Double) async -> ComputerAnswer? {
+        let question = Array("{\"edge\": \(edge)\(ais.isEmpty ? "" : ", \"ais\": \(ais)")}\n".utf8)
+        return await roundTrip(question, within: patience)
+    }
+
+    /// Sends one fast owner-initiated remote input request over the same serialized SSH stdin/stdout pipe.
+    func sendInput(_ inputPayload: [String: Any], within patience: Double) async -> ComputerAnswer? {
+        let envelope: [String: Any] = ["edge": 0, "fast": true, "input": inputPayload]
+        guard let data = try? JSONSerialization.data(withJSONObject: envelope, options: []),
+              var line = String(data: data, encoding: .utf8) else { return nil }
+        line.append("\n")
+        return await roundTrip(Array(line.utf8), within: patience)
+    }
+
+    private func roundTrip(_ question: [UInt8], within patience: Double) async -> ComputerAnswer? {
         let late = Task {
             guard (try? await Task.sleep(for: .seconds(patience))) != nil else { return }
             hangUp()
         }
         defer { late.cancel() }
         return await withCheckedContinuation { asker in
-            let question = Array("{\"edge\": \(edge)\(ais.isEmpty ? "" : ", \"ais\": \(ais)")}\n".utf8)
-            let isAsked = lock.withLock {
-                guard !isClosed, waiting == nil, write(into, question, question.count) == question.count else { return false }
-                waiting = asker
+            let enqueued = lock.withLock { () -> Bool in
+                guard !isClosed else { return false }
+                if waiting == nil {
+                    guard write(into, question, question.count) == question.count else { return false }
+                    waiting = asker
+                    return true
+                }
+                pendingWrites.append((question, asker))
                 return true
             }
-            if !isAsked { asker.resume(returning: nil) }
+            if !enqueued { asker.resume(returning: nil) }
         }
     }
 
     /// The program ends by itself when nothing more can come in. One that doesn't is made to.
     func hangUp() {
-        let asker: CheckedContinuation<ComputerAnswer?, Never>? = lock.withLock {
-            guard !isClosed else { return nil }
+        let stranded: [CheckedContinuation<ComputerAnswer?, Never>] = lock.withLock {
+            guard !isClosed else { return [] }
             isClosed = true
             close(into)
             for (after, signal) in [(grace, SIGTERM), (2 * grace, SIGKILL)] {
                 DispatchQueue.global().asyncAfter(deadline: .now() + after) { self.end(signal) }
             }
-            defer { waiting = nil }
-            return waiting
+            var all: [CheckedContinuation<ComputerAnswer?, Never>] = []
+            if let waiting { all.append(waiting) }
+            all.append(contentsOf: pendingWrites.map(\.continuation))
+            waiting = nil
+            pendingWrites.removeAll()
+            return all
         }
-        asker?.resume(returning: nil)
+        for asker in stranded { asker.resume(returning: nil) }
     }
 
     /// Only ever its own program: the number is forgotten in the same moment the system may give it to another.
@@ -399,8 +471,26 @@ final class ComputerLine: @unchecked Sendable {
         var bytes = Data()
         while let answer = autoreleasepool(invoking: { self.answer(from, &bytes) }) {
             // Something nobody asked for ends it too.
-            guard let asker = lock.withLock({ defer { waiting = nil }; return waiting }) else { break }
+            let next: (current: CheckedContinuation<ComputerAnswer?, Never>?, failed: CheckedContinuation<ComputerAnswer?, Never>?) = lock.withLock {
+                let current = waiting
+                waiting = nil
+                while !isClosed, !pendingWrites.isEmpty {
+                    let queued = pendingWrites.removeFirst()
+                    if write(into, queued.bytes, queued.bytes.count) == queued.bytes.count {
+                        waiting = queued.continuation
+                        return (current, nil)
+                    } else {
+                        return (current, queued.continuation)
+                    }
+                }
+                return (current, nil)
+            }
+            guard let asker = next.current else { break }
             asker.resume(returning: answer)
+            if let failed = next.failed {
+                failed.resume(returning: nil)
+                break
+            }
         }
         close(from)
         hangUp()
@@ -453,6 +543,7 @@ private struct Said: Decodable {
     struct Job: Decodable { let what: String, seconds: Double?, lines: [String], chat: String? }
     struct Program: Decodable { let name: String, share: Double, seconds: Double }
     let busy: Double, jobs: [Job], programs: [Program], ready: [String], reached: [String: [Int32]]?, picture: Int
+    let input_ok: Bool?, input_error: String?
 
     var answer: ComputerAnswer {
         ComputerAnswer(
@@ -460,7 +551,9 @@ private struct Said: Decodable {
             jobs: jobs.prefix(20).map { ComputerAnswer.Job(what: Self.clean($0.what), seconds: $0.seconds, lines: $0.lines.prefix(20).map(Self.clean), chat: $0.chat) }.filter { !$0.what.isEmpty },
             programs: programs.prefix(20).map { ComputerAnswer.Program(name: Self.clean($0.name), share: Self.whole($0.share, most: 100_000), seconds: $0.seconds) }.filter { !$0.name.isEmpty },
             ready: ready.prefix(20).map(Self.clean).filter { !$0.isEmpty },
-            reached: (reached ?? [:]).mapValues(Set.init)
+            reached: (reached ?? [:]).mapValues(Set.init),
+            inputOK: input_ok,
+            inputError: input_error.map(Self.clean)
         )
     }
 
