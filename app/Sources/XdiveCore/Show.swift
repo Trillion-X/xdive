@@ -586,9 +586,12 @@ public extension Show {
                 let swayDeg = isCalm ? 0 : sin(atAlive * 1.65 + phase) * (motion.rest.sway * 0.45) * (1 - now.markBlend)
                 let rest = CGPoint(x: middle.x + s.x * Double(u) * sizeFactor * pull + bobX, y: middle.y + s.y * Double(u) * sizeFactor * pull + bobY)
                 // Compute each cursor's own angle from its top perch straight to the live spotlight target.
-                let rawAim = atan2(target.y - rest.y, target.x - rest.x) * 180 / .pi
-                let beamAim = min(max(rawAim, 15), 165)
-                let restingAim = Self.mixAngle(beamAim + swayDeg, naturalDeg, now.markBlend)
+                // Clamp vertical component to >= |dx| * tan(15°) so even targets above the perch stay cleanly in 15°..165° on the matching side.
+                let dx = target.x - rest.x
+                let dy = max(target.y - rest.y, max(abs(dx) * 0.268, 1))
+                let beamAim = atan2(dy, dx) * 180 / .pi
+                // Rotate consistently through 180° (left) into 234° (equivalent to natural -126°) on menu-bar fly-home so there is no 180° seam.
+                let restingAim = Show.mix(beamAim + swayDeg, naturalDeg + 360, now.markBlend)
                 if let bf = burstFrac, !isCalm {
                     let sAng = 360 * ShowEase.swing(min(bf / 0.72, 1))
                     let p = bf < 0.34 ? ShowEase.into(bf / 0.34) : max(0, 1 - ShowEase.out((bf - 0.34) / 0.42))
@@ -597,8 +600,11 @@ public extension Show {
                     let orbitPos = CGPoint(x: middle.x + cos(rad) * r, y: middle.y + sin(rad) * r * 0.85)
                     let blend = min(p * 1.4, 1)
                     let pos = Show.mix(rest, orbitPos, blend)
-                    let inwardAim = atan2(middle.y - pos.y, middle.x - pos.x) * 180 / .pi
-                    return (pos, Self.mixAngle(restingAim, inwardAim, blend))
+                    // Unwrapped continuous burst rotation: enters shortest arc from `restingAim`, turns a full 360° with the orbit, and unwinds smoothly into `restingAim + 360°`.
+                    let inward0 = spec.angle + 180
+                    let startDelta = Self.mixAngle(restingAim, inward0, 1) - restingAim
+                    let burstAim = restingAim + startDelta * blend + sAng
+                    return (pos, burstAim)
                 }
                 return (rest, restingAim)
             }

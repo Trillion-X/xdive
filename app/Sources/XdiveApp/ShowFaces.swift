@@ -39,7 +39,7 @@ struct FaceMotion {
     private var idle: Dice
     private var at: CGPoint?
     private var time: Double
-    private var turn = 0.0, spin = 0.0, bend = 0.0, bending = 0.0, stretch = 1.0, press = 0.0
+    private var turn = 0.0, spin = 0.0, lastWant: Double?, bend = 0.0, bending = 0.0, stretch = 1.0, press = 0.0
     private var shut = 0.0, wide = 0.0, laugh = 0.0
     private var stay = 0.0, wander = CGVector.zero, gaze = CGVector.zero
 
@@ -65,11 +65,13 @@ struct FaceMotion {
         let leanAt = max(motion.fly.lean.at, 0.5)
         let want = Self.wrapAngle(d.rest + sway + motion.fly.lean.most * 0.25 * Self.clamp(side / leanAt))
         if fresh || cut {
-            (turn, spin) = (want, 0)
+            (turn, spin, lastWant) = (want, 0, want)
         } else {
+            let wantSpeed = lastWant.map { min(max(Self.shortestAngle(want - $0) / max(dt, 1e-4), -720), 720) } ?? 0
             let diff = Self.shortestAngle(want - turn)
-            spin += (180 * diff - 22 * spin) * dt
+            spin += (240 * diff - 28 * (spin - wantSpeed)) * dt
             turn = Self.wrapAngle(turn + spin * dt)
+            lastWant = want
         }
         // Rubber: the feet come a moment later than the tip.
         let bent = Self.clamp(side / 11) * motion.fly.bend
