@@ -1454,6 +1454,19 @@ private struct OnScreen: NSViewRepresentable {
 
 // MARK: - What the window shows
 
+/// Environment action allowing any `SurfaceActionDock` (ComputerCard, ActorSurfaceTileView, future views)
+/// to open the contextual `SurfaceCommandPalette` (`⌘K`) without coupling to `DesktopWall.swift`.
+private struct OpenSurfacePaletteKey: EnvironmentKey {
+    static let defaultValue: @MainActor () -> Void = {}
+}
+
+private extension EnvironmentValues {
+    var openSurfacePalette: @MainActor () -> Void {
+        get { self[OpenSurfacePaletteKey.self] }
+        set { self[OpenSurfacePaletteKey.self] = newValue }
+    }
+}
+
 struct SurfaceViewerView: View {
     let state: AppState
     @ObservedObject var controller: SurfaceViewerController
@@ -1464,6 +1477,37 @@ struct SurfaceViewerView: View {
     var previewControlRequest: HostControlRequest? = nil
     var previewActiveController: ActiveGuestController? = nil
     var previewNow: Date = Date()
+    /// Optional deterministic Wave 3 palette preview (`SurfaceCommandPalette`).
+    var previewPaletteOpen: Bool = false
+    var previewPaletteSubViewID: String? = nil
+
+    @ViewState private var paletteNav = SurfacePaletteNavigationState()
+    @StateObject private var paletteService: SurfacePaletteService
+
+    init(
+        state: AppState,
+        controller: SurfaceViewerController,
+        initialDrawing: Bool = false,
+        initialControlling: Bool = false,
+        initialDraftStrokes: [SurfaceDrawingStroke] = [],
+        previewControlRequest: HostControlRequest? = nil,
+        previewActiveController: ActiveGuestController? = nil,
+        previewNow: Date = Date(),
+        previewPaletteOpen: Bool = false,
+        previewPaletteSubViewID: String? = nil
+    ) {
+        self.state = state
+        self.controller = controller
+        self.initialDrawing = initialDrawing
+        self.initialControlling = initialControlling
+        self.initialDraftStrokes = initialDraftStrokes
+        self.previewControlRequest = previewControlRequest
+        self.previewActiveController = previewActiveController
+        self.previewNow = previewNow
+        self.previewPaletteOpen = previewPaletteOpen
+        self.previewPaletteSubViewID = previewPaletteSubViewID
+        _paletteService = StateObject(wrappedValue: previewPaletteOpen ? SurfacePaletteService.previewFixture() : SurfacePaletteService(appState: state))
+    }
 
     @Environment(\.popoverShotStatic) private var shotStatic
 
@@ -1486,6 +1530,7 @@ struct SurfaceViewerView: View {
             }
         }
         .background { WallStudioSurface() }
+        .environment(\.openSurfacePalette, { paletteNav.open() })
         .blur(radius: controller.makingNew ? 12 : 0)
         .overlay(alignment: .top) {
             if let active = previewActiveController {
@@ -1508,6 +1553,50 @@ struct SurfaceViewerView: View {
             } else if !shotStatic {
                 HostControlRequestOverlay(share: state.surfaceShare)
                     .padding(.top, SurfaceViewerChrome.headerHeight + 8)
+            }
+        }
+        .overlay {
+            if previewPaletteOpen || paletteNav.isOpen, let spot = controller.openSpot() {
+                let targetName = spot.tile.computer?.entry.name ?? ActiveActors.shortName(for: spot.tile.actor.name)
+                let contract = SurfaceCapabilityContract.resolve(
+                    for: spot.tile,
+                    targetName: targetName,
+                    hasPeople: !spot.people.isEmpty || !spot.tile.isComputer,
+                    hasPinnedDrawings: !controller.drawings(for: spot.tile).isEmpty,
+                    isRoomShareActive: state.surfaceShare.isSharing
+                )
+                let binding = previewPaletteOpen
+                    ? Binding.constant(SurfacePaletteNavigationState(isOpen: true, activeSubViewID: previewPaletteSubViewID))
+                    : $paletteNav
+                ZStack {
+                    Color.black.opacity(0.24)
+                        .onTapGesture { paletteNav.isOpen = false; paletteNav.activeSubViewID = nil }
+                    SurfaceCommandPaletteView(
+                        contract: contract,
+                        surfaceKey: spot.tile.surfaceID,
+                        targetID: spot.tile.actor.id,
+                        service: paletteService,
+                        nav: binding,
+                        activeAttentionDevice: state.activeAttentionDevice,
+                        onClose: { paletteNav.isOpen = false; paletteNav.activeSubViewID = nil }
+                    )
+                }
+                .transition(.opacity)
+            }
+        }
+        .background {
+            if controller.openSpot() != nil && !shotStatic {
+                Button("") {
+                    if paletteNav.isOpen {
+                        paletteNav.isOpen = false
+                        paletteNav.activeSubViewID = nil
+                    } else {
+                        paletteNav.open()
+                    }
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .opacity(0.001)
+                .accessibilityHidden(true)
             }
         }
         .overlay {
@@ -2384,9 +2473,10 @@ struct SurfaceActionDock<ExtraMenuContent: View>: View {
     let hasExtraMenuItems: Bool
     let onAction: (String) -> Void
     @ViewBuilder let extraMenuContent: () -> ExtraMenuContent
+    @Environment(\.openSurfacePalette) private var openSurfacePalette
 
     var body: some View {
-        let showOverflowMenu = !contract.overflowActions.isEmpty || hasExtraMenuItems
+        let showOverflowMenu = !contract.overflowActions.isEmpty || !contract.paletteCommands.isEmpty || hasExtraMenuItems
         HStack(spacing: Theme.Space.s6) {
             ForEach(contract.primaryActions) { action in
                 primaryButton(for: action)
@@ -2394,6 +2484,12 @@ struct SurfaceActionDock<ExtraMenuContent: View>: View {
 
             if showOverflowMenu {
                 Menu {
+                    if !contract.paletteCommands.isEmpty {
+                        Button("More actions…") { openSurfacePalette() }
+                        if !contract.overflowActions.isEmpty || hasExtraMenuItems {
+                            Divider()
+                        }
+                    }
                     ForEach(contract.overflowActions) { action in
                         if action.id == "clear_drawings" {
                             Button(action.label, role: .destructive) { onAction(action.id) }

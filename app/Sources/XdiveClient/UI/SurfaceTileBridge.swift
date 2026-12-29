@@ -346,6 +346,88 @@ public struct SurfaceCapabilityAction: Codable, Equatable, Hashable, Identifiabl
     }
 }
 
+/// Open DATA row describing one contextual command inside `SurfaceCommandPalette` (`⌘K` / `...`, Wave 3).
+/// Uses open string IDs and Brand-locked plain English (`EXPERIENCE.md`, zero raw endpoints).
+public struct SurfacePaletteCommand: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public let id: String
+    /// Calm sentence-case group title (`"Share and capture"`, `"Screen and devices"`, `"Memory and voice"`).
+    public let group: String
+    public let title: String
+    public let subtitle: String
+    public let symbol: String
+    /// Optional quiet right-aligned keyboard cue (e.g. `"⌃⌥"`), never in parentheses in `title`.
+    public let shortcut: String?
+    /// True when selecting the command drills down in-place inside the same `440pt` palette.
+    public let opensSubView: Bool
+
+    public init(
+        id: String,
+        group: String,
+        title: String,
+        subtitle: String,
+        symbol: String,
+        shortcut: String? = nil,
+        opensSubView: Bool = false
+    ) {
+        self.id = id
+        self.group = group
+        self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
+        self.shortcut = shortcut
+        self.opensSubView = opensSubView
+    }
+}
+
+/// Pure two-step Escape navigation state machine for `SurfaceCommandPalette` (Brand lock #4).
+public struct SurfacePaletteNavigationState: Equatable, Sendable {
+    public enum EscapeOutcome: Equatable, Sendable {
+        case steppedBack
+        case closed
+    }
+
+    public var isOpen: Bool
+    public var activeSubViewID: String?
+    public var query: String
+    public var selectedIndex: Int
+
+    public init(
+        isOpen: Bool = false,
+        activeSubViewID: String? = nil,
+        query: String = "",
+        selectedIndex: Int = 0
+    ) {
+        self.isOpen = isOpen
+        self.activeSubViewID = activeSubViewID
+        self.query = query
+        self.selectedIndex = selectedIndex
+    }
+
+    public mutating func open(subViewID: String? = nil) {
+        isOpen = true
+        activeSubViewID = subViewID
+        query = ""
+        selectedIndex = 0
+    }
+
+    public mutating func drillInto(_ subViewID: String) {
+        activeSubViewID = subViewID
+    }
+
+    /// First Esc inside any drill-down steps back to the palette list; second Esc closes cleanly.
+    @discardableResult
+    public mutating func handleEscape() -> EscapeOutcome {
+        if activeSubViewID != nil {
+            activeSubViewID = nil
+            return .steppedBack
+        }
+        isOpen = false
+        query = ""
+        selectedIndex = 0
+        return .closed
+    }
+}
+
 /// ONE canonical capability & permission contract resolved for any surface (`surface.capabilities.v1`).
 /// Drives `SurfaceActionDock` uniformly across own computers (`Mac 2`, `Crokon on Mac 2`),
 /// local AI desktops, friend shared screens, and future targets without hardcoded `if tile.shared == nil` branches.
@@ -361,18 +443,29 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
     public let transportKind: String
     public let targetDisplayName: String
     public let actions: [SurfaceCapabilityAction]
+    /// Contextual secondary commands exposed through ONE `SurfaceCommandPalette` (`⌘K` / `...`, Wave 3).
+    public let paletteCommands: [SurfacePaletteCommand]
 
     public var primaryActions: [SurfaceCapabilityAction] { actions.filter { $0.tier == "primary" } }
     public var overflowActions: [SurfaceCapabilityAction] { actions.filter { $0.tier == "overflow" } }
     public var supportsDirectControl: Bool { controlState == "granted" }
     public func has(_ id: String) -> Bool { actions.contains { $0.id == id } }
+    public func hasPaletteCommand(_ id: String) -> Bool { paletteCommands.contains { $0.id == id } }
+
+    /// Brand-locked sentence-case group order; empty groups are omitted cleanly.
+    public static let paletteGroupOrder = [
+        "Share and capture",
+        "Screen and devices",
+        "Memory and voice",
+    ]
 
     public static func resolve(
         for tile: SurfaceTile,
         targetName: String,
         hasPeople: Bool,
         canGiveDesktop: Bool = false,
-        hasPinnedDrawings: Bool = false
+        hasPinnedDrawings: Bool = false,
+        isRoomShareActive: Bool = false
     ) -> SurfaceCapabilityContract {
         let isRemoteOwnComputer = tile.computer.map { !$0.entry.isThisMac } == true
         let isFriendShared = tile.shared != nil
@@ -508,13 +601,114 @@ public struct SurfaceCapabilityContract: Equatable, Sendable {
             ))
         }
 
+        // Wave 3 honest palette commands (`surface.capabilities.v1`): include ONLY capabilities live for this surface.
+        var palette: [SurfacePaletteCommand] = []
+
+        // Group 1: Share and capture
+        palette.append(SurfacePaletteCommand(
+            id: "drop_file",
+            group: "Share and capture",
+            title: "Drop a file…",
+            subtitle: "Send any file or link to \(targetName)",
+            symbol: "paperclip"
+        ))
+        if !isFriendShared && tile.hasScreen {
+            palette.append(SurfacePaletteCommand(
+                id: "clip_last_30s",
+                group: "Share and capture",
+                title: "Clip last 30 seconds",
+                subtitle: "Save an instant replay of what just happened",
+                symbol: "film"
+            ))
+        }
+        if tile.hasScreen {
+            palette.append(SurfacePaletteCommand(
+                id: "handwriting_to_text",
+                group: "Share and capture",
+                title: "Turn handwriting into text",
+                subtitle: "Convert drawn notes on this screen to clean text",
+                symbol: "text.viewfinder"
+            ))
+            palette.append(SurfacePaletteCommand(
+                id: "export_overlay",
+                group: "Share and capture",
+                title: "Export overlay",
+                subtitle: "Save current screen drawings and marks",
+                symbol: "square.and.arrow.up"
+            ))
+        }
+        if isRoomShareActive || isFriendShared {
+            palette.append(SurfacePaletteCommand(
+                id: "hide_from_room",
+                group: "Share and capture",
+                title: "Hide from room",
+                subtitle: "Keep your overlay private during live sharing",
+                symbol: "eye.slash"
+            ))
+        }
+
+        // Group 2: Screen and devices
+        palette.append(SurfacePaletteCommand(
+            id: "cursor_look",
+            group: "Screen and devices",
+            title: "Cursor look",
+            subtitle: "Adjust cursor size or wave on screen",
+            symbol: "cursorarrow.motionlines",
+            opensSubView: true
+        ))
+        if tile.hasScreen {
+            palette.append(SurfacePaletteCommand(
+                id: "circle_and_speak",
+                group: "Screen and devices",
+                title: "Circle and speak",
+                subtitle: "Hold to circle anything on screen while talking",
+                symbol: "lasso.badge.sparkles",
+                shortcut: "⌃⌥"
+            ))
+        }
+        palette.append(SurfacePaletteCommand(
+            id: "handoff_device",
+            group: "Screen and devices",
+            title: "Hand off to iPhone or Watch",
+            subtitle: "Move voice answers, mirror iPhone, or tap Watch",
+            symbol: "iphone.and.arrow.forward",
+            opensSubView: true
+        ))
+
+        // Group 3: Memory and voice
+        palette.append(SurfacePaletteCommand(
+            id: "search_memory",
+            group: "Memory and voice",
+            title: "Search screen memory",
+            subtitle: "Find facts remembered from your screens",
+            symbol: "magnifyingglass",
+            opensSubView: true
+        ))
+        palette.append(SurfacePaletteCommand(
+            id: "spoken_words",
+            group: "Memory and voice",
+            title: "Spoken words",
+            subtitle: "Help voice catch names like “ethös”",
+            symbol: "waveform",
+            opensSubView: true
+        ))
+        palette.append(SurfacePaletteCommand(
+            id: "ai_teams",
+            group: "Memory and voice",
+            title: "AI teams",
+            subtitle: "Join a saved team or switch AI presets",
+            symbol: "person.2",
+            opensSubView: true
+        ))
+
         return SurfaceCapabilityContract(
             schemaVersion: currentSchemaVersion,
             ownership: ownership,
             controlState: controlState,
             transportKind: transportKind,
             targetDisplayName: targetName,
-            actions: actions
+            actions: actions,
+            paletteCommands: palette
         )
     }
 }

@@ -105,6 +105,10 @@
       "part_of": "screen:xdive/surface-viewer"
     },
     {
+      "symbol": "SurfaceCommandPaletteView",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
       "symbol": "GesturePoolStudioView",
       "part_of": "screen:xdive/custom-gestures-sheet"
     },

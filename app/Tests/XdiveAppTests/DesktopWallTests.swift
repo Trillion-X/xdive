@@ -1563,4 +1563,104 @@ extension PlacedWindow {
         #expect(okCtrl.pendingControlRequest?.isStranger == false)
         #expect(okCtrl.pendingControlRequest?.canApprove(at: t0.addingTimeInterval(100)) == true)
     }
+
+    // MARK: - Wave 3: Contextual `⌘K` Surface Command Palette (`surface.capabilities.v1`)
+
+    @Test func surfacePaletteContractGatesHonestLiveActionsAndEnforcesTwoStepEscape() {
+        let remoteNow = ComputerNow(entry: OwnComputer(name: "Studio Mac", ssh: ["ssh", "mac2"], screen: true), state: .answers, last: ComputerAnswer(picture: PretendMac.picture("Build")))
+        let computerTile = SurfaceTile.fromComputer(remoteNow)
+
+        // Own computer (not in active room share): omits `hide_from_room` honestly, includes live capture/device/memory actions.
+        let ownContract = SurfaceCapabilityContract.resolve(for: computerTile, targetName: "Studio Mac", hasPeople: true, isRoomShareActive: false)
+        #expect(ownContract.hasPaletteCommand("drop_file"))
+        #expect(ownContract.hasPaletteCommand("clip_last_30s"))
+        #expect(ownContract.hasPaletteCommand("handwriting_to_text"))
+        #expect(ownContract.hasPaletteCommand("export_overlay"))
+        #expect(!ownContract.hasPaletteCommand("hide_from_room"), "Never show room-only privacy toggle when not sharing")
+        #expect(ownContract.hasPaletteCommand("cursor_look"))
+        #expect(ownContract.hasPaletteCommand("circle_and_speak"))
+        #expect(ownContract.hasPaletteCommand("handoff_device"))
+        #expect(ownContract.hasPaletteCommand("search_memory"))
+        #expect(ownContract.hasPaletteCommand("spoken_words"))
+        #expect(ownContract.hasPaletteCommand("ai_teams"))
+
+        // Brand-locked sentence-case groups & plain English labels (zero raw endpoints, shortcut right-aligned).
+        let circle = ownContract.paletteCommands.first { $0.id == "circle_and_speak" }
+        #expect(circle?.shortcut == "⌃⌥" && circle?.title == "Circle and speak")
+        let words = ownContract.paletteCommands.first { $0.id == "spoken_words" }
+        #expect(words?.title == "Spoken words" && words?.subtitle.contains("ethös") == true)
+
+        // Friend's shared screen: includes `hide_from_room`, omits local-only `clip_last_30s`.
+        let friendTile = SurfaceTile.fromShared(friend("Sam's Mac", "Sam"))
+        let friendContract = SurfaceCapabilityContract.resolve(for: friendTile, targetName: "Sam", hasPeople: false, isRoomShareActive: true)
+        #expect(friendContract.hasPaletteCommand("hide_from_room"))
+        #expect(!friendContract.hasPaletteCommand("clip_last_30s"))
+
+        // Brand lock #4: two-step Escape inside drill-downs.
+        var nav = SurfacePaletteNavigationState()
+        nav.open()
+        #expect(nav.isOpen && nav.activeSubViewID == nil)
+        nav.drillInto("search_memory")
+        #expect(nav.activeSubViewID == "search_memory")
+        #expect(nav.handleEscape() == .steppedBack, "First Esc from sub-view returns to palette list")
+        #expect(nav.isOpen && nav.activeSubViewID == nil)
+        #expect(nav.handleEscape() == .closed, "Second Esc at root closes palette")
+        #expect(!nav.isOpen)
+    }
+
+    @Test func surfacePaletteServiceCallsRealDaemonHTTPPathsForMemoryLexiconTeamsAndLayers() async {
+        final class CallRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var calls: [(method: String, path: String, query: [String: String])] = []
+            func record(_ method: String, _ path: String, _ query: [URLQueryItem]) {
+                lock.withLock {
+                    let map = Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
+                    calls.append((method, path, map))
+                }
+            }
+        }
+        let recorder = CallRecorder()
+        let service = SurfacePaletteService(appState: nil) { method, path, query, body in
+            recorder.record(method, path, query)
+            switch (method, path) {
+            case ("GET", "api/memory/facts"):
+                return ["facts": [["id": "m1", "text": "Build passed", "app": "Xcode"]]]
+            case ("GET", "api/voice/lexicon"):
+                return ["terms": ["ethös", "Crokon"]]
+            case ("POST", "api/voice/lexicon"):
+                let added = (body?["terms"] as? [String]) ?? []
+                return ["ok": true, "terms": ["ethös", "Crokon"] + added]
+            case ("GET", "api/teams"):
+                return ["teams": [["id": "team-1", "name": "Build & Ship", "members": ["Kai", "Mina"]]]]
+            case ("POST", "api/teams/team-1/join"):
+                return ["ok": true]
+            case ("POST", "api/marks/handwriting-to-text"):
+                return ["ok": true, "text": "Ship tonight"]
+            case ("POST", "api/layers/export"):
+                return ["ok": true]
+            case ("POST", "api/layers/silence"):
+                return ["ok": true]
+            default:
+                return ["ok": true]
+            }
+        }
+
+        await service.searchMemory(query: "Build")
+        #expect(service.memoryFacts.count == 1 && service.memoryFacts[0].text == "Build passed")
+
+        await service.loadLexicon()
+        #expect(service.lexiconTerms == ["ethös", "Crokon"])
+        #expect(await service.addLexiconTerm("xDive"))
+        #expect(service.lexiconTerms.contains("xDive"))
+
+        await service.loadTeamsAndPresets()
+        #expect(service.teams.count == 1 && service.teams[0].name == "Build & Ship")
+        #expect(await service.joinTeam(service.teams[0]))
+
+        #expect(await service.convertHandwritingToText(surfaceKey: "computer:studio"))
+        #expect(service.statusMessage?.contains("Ship tonight") == true)
+        #expect(await service.exportOverlay(surfaceKey: "computer:studio"))
+        #expect(await service.toggleHideFromRoom(surfaceKey: "computer:studio"))
+        #expect(service.layerHiddenInRoom)
+    }
 }

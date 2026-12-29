@@ -858,6 +858,21 @@ struct EveryScreenPictures {
                     .environment(\.popoverLookOverride, PopoverLookStore.houseID)
             }
 
+            // (a6) Wave 3 contextual `⌘K` SurfaceCommandPalette (main list + in-place sub-views: Search screen memory & Spoken words).
+            try await draw("surface-viewer--palette", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, previewPaletteOpen: true)
+            }
+            try await draw("surface-viewer--palette--house", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, previewPaletteOpen: true)
+                    .environment(\.popoverLookOverride, PopoverLookStore.houseID)
+            }
+            try await draw("surface-viewer--palette-memory", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, previewPaletteOpen: true, previewPaletteSubViewID: "search_memory")
+            }
+            try await draw("surface-viewer--palette-words", size: CGSize(width: 980, height: 620), turns: 14) {
+                SurfaceViewerView(state: studioState, controller: studioViewer, previewPaletteOpen: true, previewPaletteSubViewID: "spoken_words")
+            }
+
             // (b) Active Draw capsule dock with strokes + whisper-quiet clamped author pill ("Sam").
             let pinnedHiStrokes: [SurfaceDrawingStroke] = [
                 // Near top-left corner to prove >= 8pt clamping of the author pill.
