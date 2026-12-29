@@ -2300,3 +2300,12 @@ fn only_the_pen_they_took_off_hears_about_it_once() {
     app.mark(json!({"client":"pen","clear":true}));
     assert!(!draw("pen").contains(note));
 }
+
+/// At the lock screen an AI was sent to look for a missing permission.
+#[test]
+fn at_the_lock_screen_an_ai_hears_that_the_computer_is_locked() {
+    let locked = super::things::why_nothing(true);
+    assert!(locked.starts_with("This computer is locked"), "{locked}");
+    assert!(!locked.contains("Accessibility"), "{locked}");
+    assert!(super::things::why_nothing(false).contains("Accessibility"));
+}

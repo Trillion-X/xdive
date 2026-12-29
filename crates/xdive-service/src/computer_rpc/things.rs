@@ -13,8 +13,15 @@ use std::sync::{mpsc, LazyLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub(super) const NOTHING_TO_READ: &str =
+use super::locked::is_locked;
+
+const NOTHING_TO_READ: &str =
     "The names on the screen could not be read. Check that xDive is open on this computer and allowed under Accessibility, then try again.";
+const IS_LOCKED: &str = "This computer is locked, so nothing on it can be read or pressed. Go on with what needs no screen, and try again when the person is back.";
+/// Why there are no names. Behind the lock screen no program can read them, whatever it is allowed.
+pub(super) fn why_nothing(is_locked: bool) -> String {
+    if is_locked { IS_LOCKED } else { NOTHING_TO_READ }.to_string()
+}
 /// How long the app may take to say what is on the screen.
 pub(super) const MAY_TAKE: Duration = Duration::from_secs(2);
 /// How long it waits for a program that has just been asked for its names, and how often it looks whether they are there.
@@ -220,7 +227,7 @@ impl ComputerRpcHub {
             Wanted::Name(words) => {
                 ResolverPipeline::find(words, near, want, list, by.policy, &self.build_live_backend(by.state)).map_err(|tried| {
                     let said = list.and_then(|list| self.question(by.who, words, &look_up(words, near, want, list, by.policy), list, by.policy));
-                    NoThing { said: said.unwrap_or_else(|| NOTHING_TO_READ.to_string()), tried }
+                    NoThing { said: said.unwrap_or_else(|| why_nothing(is_locked())), tried }
                 })
             }
         }
@@ -260,7 +267,7 @@ impl ComputerRpcHub {
             self.show(&who, &mut things, list);
         }
         if in_words {
-            let list = list.ok_or_else(|| ServiceError::BadRequest(NOTHING_TO_READ.to_string()))?;
+            let list = list.ok_or_else(|| ServiceError::BadRequest(why_nothing(is_locked())))?;
             let nothing = || self.nothing_fits(&who, role, query, &list, &policy);
             let is_there = if things.is_empty() { nothing() } else { told(&things, count, &list, is_now, &policy) };
             // In Private mode the list is always about the one app AIs may see.

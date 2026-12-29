@@ -6,6 +6,7 @@ mod act;
 mod cursors;
 pub(crate) mod desks;
 mod line;
+mod locked;
 mod looks;
 mod marks;
 mod may_i;
