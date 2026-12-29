@@ -207,6 +207,15 @@ impl SqliteConn {
         Ok(SqliteStmt { raw, conn: self })
     }
 
+    /// A statement that writes, with its values in the order of their numbers.
+    fn write(&self, sql: &str, values: &[&dyn Put]) -> Result<(), String> {
+        let stmt = self.prepare(sql)?;
+        for (at, value) in (1..).zip(values) {
+            value.put(&stmt, at)?;
+        }
+        stmt.step().map(drop)
+    }
+
     fn query_i64(&self, sql: &str) -> Result<i64, String> {
         let stmt = self.prepare(sql)?;
         match stmt.step()? {
@@ -215,6 +224,16 @@ impl SqliteConn {
         }
     }
 }
+
+/// What a statement can be given.
+trait Put {
+    fn put(&self, stmt: &SqliteStmt, at: c_int) -> Result<(), String>;
+}
+impl Put for &str { fn put(&self, stmt: &SqliteStmt, at: c_int) -> Result<(), String> { stmt.bind_text(at, self) } }
+impl Put for String { fn put(&self, stmt: &SqliteStmt, at: c_int) -> Result<(), String> { stmt.bind_text(at, self) } }
+impl<T: AsRef<str>> Put for Option<T> { fn put(&self, stmt: &SqliteStmt, at: c_int) -> Result<(), String> { stmt.bind_opt_text(at, self.as_ref().map(AsRef::as_ref)) } }
+impl Put for i64 { fn put(&self, stmt: &SqliteStmt, at: c_int) -> Result<(), String> { stmt.bind_i64(at, *self) } }
+impl Put for bool { fn put(&self, stmt: &SqliteStmt, at: c_int) -> Result<(), String> { stmt.bind_i64(at, i64::from(*self)) } }
 
 struct SqliteStmt<'a> {
     raw: *mut Sqlite3Stmt,
@@ -958,26 +977,17 @@ impl IdentityStore {
     fn carry_over(conn: &SqliteConn, from: &PeerIdentity, to: &PeerIdentity, newer: bool) -> Result<(), String> {
         let (theirs, own) = (Self::weight_of_name(from), Self::weight_of_name(to));
         let name = if theirs > own || (newer && theirs == own && theirs > 0) { from } else { to };
-        let stmt = conn.prepare(
+        conn.write(
             "UPDATE peer_identities SET voice_id = (SELECT voice_id FROM peer_identities WHERE canonical_key = ?2), voice_locked = 2 \
              WHERE canonical_key = ?1 AND voice_locked = 0 AND EXISTS (SELECT 1 FROM peer_identities WHERE canonical_key = ?2 AND voice_locked > 0)",
+            &[&to.canonical_key, &from.canonical_key],
         )?;
-        stmt.bind_text(1, &to.canonical_key)?;
-        stmt.bind_text(2, &from.canonical_key)?;
-        stmt.step()?;
-        let stmt = conn.prepare(
+        conn.write(
             "UPDATE peer_identities SET call_name = ?1, name_source = ?2, name_locked = ?3, sex = ?4, \
              pinned = ?5, last_session_title = ?6, last_seen_at_ms = ?7 WHERE canonical_key = ?8",
-        )?;
-        stmt.bind_text(1, &name.call_name)?;
-        stmt.bind_text(2, &name.name_source)?;
-        stmt.bind_i64(3, i64::from(name.name_locked))?;
-        stmt.bind_opt_text(4, name.sex.as_deref())?;
-        stmt.bind_i64(5, i64::from(from.pinned || to.pinned))?;
-        stmt.bind_opt_text(6, to.last_session_title.as_deref().or(from.last_session_title.as_deref()))?;
-        stmt.bind_i64(7, from.last_seen_at_ms.max(to.last_seen_at_ms))?;
-        stmt.bind_text(8, &to.canonical_key)?;
-        stmt.step().map(drop)
+            &[&name.call_name, &name.name_source, &name.name_locked, &name.sex, &(from.pinned || to.pinned),
+              &to.last_session_title.as_ref().or(from.last_session_title.as_ref()), &from.last_seen_at_ms.max(to.last_seen_at_ms), &to.canonical_key],
+        )
     }
 
     /// The connections that have, or had, a seat of this kind: `client:<id>` and the seat.
@@ -1119,12 +1129,7 @@ impl IdentityStore {
         for name in names {
             known = known.or(Self::resolve_key_locked(&conn, name)?);
         }
-        let set = |sql: &str, key: &str| -> Result<(), String> {
-            let stmt = conn.prepare(sql)?;
-            stmt.bind_text(1, key)?;
-            stmt.bind_text(2, seat)?;
-            stmt.step().map(drop)
-        };
+        let set = |sql: &str, key: &str| conn.write(sql, &[&key, &seat]);
         let has_a_choice = {
             let stmt = conn.prepare("SELECT 1 FROM peer_voices WHERE canonical_key = ?1 AND by_person = 1")?;
             stmt.bind_text(1, seat)?;
@@ -1211,24 +1216,16 @@ impl IdentityStore {
         if Self::voices_said_locked(&conn, engine).is_ok_and(|before| before == voices) {
             return;
         }
-        let kept = conn.prepare("INSERT OR REPLACE INTO engine_voices (engine, voices_json) VALUES (?1, ?2)").and_then(|stmt| {
-            stmt.bind_text(1, engine)?;
-            stmt.bind_text(2, &json!(voices).to_string())?;
-            stmt.step().map(drop)
-        });
-        if let Err(problem) = kept {
+        if let Err(problem) = conn.write("INSERT OR REPLACE INTO engine_voices (engine, voices_json) VALUES (?1, ?2)", &[&engine, &json!(voices).to_string()]) {
             eprintln!("xdive-daemon: the voices of {engine} are not kept: {problem}");
         }
     }
 
     fn keep_voice_locked(conn: &SqliteConn, key: &str, engine: &str, voice: &str, by_person: bool) -> Result<(), String> {
-        let stmt = conn.prepare("INSERT OR REPLACE INTO peer_voices (canonical_key, engine, by_person, voice_id, since_ms) VALUES (?1, ?2, ?3, ?4, ?5)")?;
-        stmt.bind_text(1, key)?;
-        stmt.bind_text(2, engine)?;
-        stmt.bind_i64(3, i64::from(by_person))?;
-        stmt.bind_text(4, voice)?;
-        stmt.bind_i64(5, now_epoch_ms())?;
-        stmt.step().map(drop)
+        conn.write(
+            "INSERT OR REPLACE INTO peer_voices (canonical_key, engine, by_person, voice_id, since_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+            &[&key, &engine, &by_person, &voice, &now_epoch_ms()],
+        )
     }
 
     /// The person chose a voice for an AI. It holds with this engine. When that one `speaks_now`, an older xdive speaks with this voice too.
@@ -1237,11 +1234,7 @@ impl IdentityStore {
         let key = Self::resolve_key_locked(&conn, id_or_alias)?.ok_or("nobody has that id")?;
         Self::together(&conn, || {
             Self::keep_voice_locked(&conn, &key, engine, voice, true)?;
-            let stmt = conn.prepare("UPDATE peer_identities SET voice_id = ?2, voice_locked = 2 WHERE canonical_key = ?1 AND ?3")?;
-            stmt.bind_text(1, &key)?;
-            stmt.bind_text(2, voice)?;
-            stmt.bind_i64(3, i64::from(speaks_now))?;
-            stmt.step().map(drop)
+            conn.write("UPDATE peer_identities SET voice_id = ?2, voice_locked = 2 WHERE canonical_key = ?1 AND ?3", &[&key, &voice, &speaks_now])
         })
     }
 
@@ -1389,12 +1382,9 @@ impl IdentityStore {
     /// The person was told that they hear another voice than this one, which they chose for `who`. Once is enough.
     pub fn was_told(&self, who: &str, voice: &str) {
         let Ok(conn) = self.conn.lock() else { return };
-        let _ = Self::resolve_key_locked(&conn, who).and_then(|key| {
-            let stmt = conn.prepare(&format!("UPDATE peer_voices SET is_told = 1 WHERE {ITS_KEYS} AND by_person = 1 AND voice_id = ?2"))?;
-            stmt.bind_text(1, &key.unwrap_or_default())?;
-            stmt.bind_text(2, voice)?;
-            stmt.step().map(drop)
-        });
+        if let Ok(Some(key)) = Self::resolve_key_locked(&conn, who) {
+            let _ = conn.write(&format!("UPDATE peer_voices SET is_told = 1 WHERE {ITS_KEYS} AND by_person = 1 AND voice_id = ?2"), &[&key, &voice]);
+        }
     }
 
     /// Everything that was heard was heard an hour earlier, for a test that can't wait.
@@ -1447,15 +1437,7 @@ impl IdentityStore {
             // Register any newly discovered aliases pointing to `ck`
             for alias in &search_keys {
                 if alias != &ck {
-                    let astmt = conn.prepare(
-                        "INSERT OR IGNORE INTO peer_identity_aliases \
-                         (alias_key, canonical_key, alias_kind, created_at_ms) \
-                         VALUES (?1, ?2, 'discovered', ?3)",
-                    )?;
-                    astmt.bind_text(1, alias)?;
-                    astmt.bind_text(2, &ck)?;
-                    astmt.bind_i64(3, now)?;
-                    let _ = astmt.step();
+                    let _ = conn.write("INSERT OR IGNORE INTO peer_identity_aliases (alias_key, canonical_key, alias_kind, created_at_ms) VALUES (?1, ?2, 'discovered', ?3)", &[alias, &ck, &now]);
                 }
             }
             let mut changed = false;
@@ -1499,21 +1481,13 @@ impl IdentityStore {
                 }
             }
             if changed {
-                let stmt = conn.prepare(
+                conn.write(
                     "UPDATE peer_identities \
                      SET call_name = ?1, name_source = ?2, name_locked = ?3, sex = ?4, \
                          provider = ?5, last_session_title = ?6, last_seen_at_ms = ?7 \
                      WHERE canonical_key = ?8",
+                    &[&ident.call_name, &ident.name_source, &ident.name_locked, &ident.sex, &ident.provider, &ident.last_session_title, &ident.last_seen_at_ms, &ident.canonical_key],
                 )?;
-                stmt.bind_text(1, &ident.call_name)?;
-                stmt.bind_text(2, &ident.name_source)?;
-                stmt.bind_i64(3, if ident.name_locked { 1 } else { 0 })?;
-                stmt.bind_opt_text(4, ident.sex.as_deref())?;
-                stmt.bind_opt_text(5, ident.provider.as_deref())?;
-                stmt.bind_opt_text(6, ident.last_session_title.as_deref())?;
-                stmt.bind_i64(7, ident.last_seen_at_ms)?;
-                stmt.bind_text(8, &ident.canonical_key)?;
-                let _ = stmt.step()?;
             }
             return Ok(ident);
         }
@@ -1525,36 +1499,18 @@ impl IdentityStore {
 
         let avatar_seed = avatar_seed_for(&canonical_target);
 
-        let stmt = conn.prepare(
+        conn.write(
             "INSERT INTO peer_identities \
              (canonical_key, call_name, name_source, name_locked, sex, voice_id, voice_locked, \
               avatar_seed, provider, last_session_title, ephemeral_role, room_id, pinned, \
               created_at_ms, last_seen_at_ms) \
              VALUES (?1, ?2, ?3, ?4, ?5, '', 0, ?6, ?7, ?8, NULL, 'main', 0, ?9, ?10)",
+            &[&canonical_target, &call_name, &name_source, &name_locked, &sex, &avatar_seed, &req.provider, &req.session_title, &now, &now],
         )?;
-        stmt.bind_text(1, &canonical_target)?;
-        stmt.bind_text(2, &call_name)?;
-        stmt.bind_text(3, &name_source)?;
-        stmt.bind_i64(4, if name_locked { 1 } else { 0 })?;
-        stmt.bind_opt_text(5, sex.as_deref())?;
-        stmt.bind_text(6, &avatar_seed)?;
-        stmt.bind_opt_text(7, req.provider.as_deref())?;
-        stmt.bind_opt_text(8, req.session_title.as_deref())?;
-        stmt.bind_i64(9, now)?;
-        stmt.bind_i64(10, now)?;
-        let _ = stmt.step()?;
 
         for alias in search_keys.iter().skip(1) {
             if alias != &canonical_target {
-                let astmt = conn.prepare(
-                    "INSERT OR IGNORE INTO peer_identity_aliases \
-                     (alias_key, canonical_key, alias_kind, created_at_ms) \
-                     VALUES (?1, ?2, 'initial', ?3)",
-                )?;
-                astmt.bind_text(1, alias)?;
-                astmt.bind_text(2, &canonical_target)?;
-                astmt.bind_i64(3, now)?;
-                let _ = astmt.step();
+                let _ = conn.write("INSERT OR IGNORE INTO peer_identity_aliases (alias_key, canonical_key, alias_kind, created_at_ms) VALUES (?1, ?2, 'initial', ?3)", &[alias, &canonical_target, &now]);
             }
         }
 
@@ -1612,21 +1568,13 @@ impl IdentityStore {
                 ident.provider = Some(prov.to_string());
             }
             ident.last_seen_at_ms = now;
-            let stmt = conn.prepare(
+            conn.write(
                 "UPDATE peer_identities \
                  SET call_name = ?1, name_source = ?2, name_locked = ?3, sex = ?4, \
                      pinned = ?5, provider = ?6, last_seen_at_ms = ?7 \
                  WHERE canonical_key = ?8",
+                &[&ident.call_name, &ident.name_source, &ident.name_locked, &ident.sex, &ident.pinned, &ident.provider, &ident.last_seen_at_ms, &ident.canonical_key],
             )?;
-            stmt.bind_text(1, &ident.call_name)?;
-            stmt.bind_text(2, &ident.name_source)?;
-            stmt.bind_i64(3, if ident.name_locked { 1 } else { 0 })?;
-            stmt.bind_opt_text(4, ident.sex.as_deref())?;
-            stmt.bind_i64(5, if ident.pinned { 1 } else { 0 })?;
-            stmt.bind_opt_text(6, ident.provider.as_deref())?;
-            stmt.bind_i64(7, ident.last_seen_at_ms)?;
-            stmt.bind_text(8, &ident.canonical_key)?;
-            let _ = stmt.step()?;
             return Ok(ident);
         }
 
@@ -1644,23 +1592,14 @@ impl IdentityStore {
         let sex = infer_sex_from_name(&call_name, &[]);
         let avatar_seed = avatar_seed_for(clean_key);
         let is_pinned = pinned.unwrap_or(false);
-        let stmt = conn.prepare(
+        conn.write(
             "INSERT INTO peer_identities \
              (canonical_key, call_name, name_source, name_locked, sex, voice_id, voice_locked, \
               avatar_seed, provider, last_session_title, ephemeral_role, room_id, pinned, \
               created_at_ms, last_seen_at_ms) \
              VALUES (?1, ?2, ?3, 1, ?4, '', 0, ?5, ?6, NULL, NULL, 'main', ?7, ?8, ?9)",
+            &[&clean_key, &call_name, &name_source, &sex, &avatar_seed, &provider, &is_pinned, &now, &now],
         )?;
-        stmt.bind_text(1, clean_key)?;
-        stmt.bind_text(2, &call_name)?;
-        stmt.bind_text(3, name_source)?;
-        stmt.bind_opt_text(4, sex.as_deref())?;
-        stmt.bind_text(5, &avatar_seed)?;
-        stmt.bind_opt_text(6, provider)?;
-        stmt.bind_i64(7, if is_pinned { 1 } else { 0 })?;
-        stmt.bind_i64(8, now)?;
-        stmt.bind_i64(9, now)?;
-        let _ = stmt.step()?;
 
         Ok(PeerIdentity {
             canonical_key: clean_key.to_string(),
